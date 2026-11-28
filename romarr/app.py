@@ -8127,7 +8127,9 @@ class ROMarr:
         romm_file = None
         if peer.kind == "romm":
             try:
-                rom = self._romm_friend_client(peer).friend_rom(str(rom_id or ""))
+                rom = self._romm_friend_client(peer).friend_rom(
+                    str(rom_id or ""), title=str(title or "").strip(),
+                    platform=str(platform or "").strip())
             except (requests.RequestException, ValueError):
                 return {"ok": False, "error": "Could not read that game from your RomM friend's account"}
             if not rom["downloadable"] or not resolve(rom["platform"]):

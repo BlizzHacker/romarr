@@ -625,7 +625,10 @@ def test_romm_friend_browses_unhashed_rows_and_imports_an_authorized_file(tmp_pa
                     "items": shelf_rows, "total": 23,
                 })
             elif url.path in ("/api/roms/41", "/api/roms/42"):
-                self.respond(shelf_rows[int(url.path[-2:]) - 41])
+                if observed.get("detail_status"):
+                    self.respond({}, observed["detail_status"])
+                else:
+                    self.respond(shelf_rows[int(url.path[-2:]) - 41])
             elif url.path in ("/api/roms/41/content/Example%20%28USA%29.sfc",
                               "/api/roms/42/content/Unhashed%20%28USA%29.sfc"):
                 data = unhashed if "/42/" in url.path else body
@@ -668,9 +671,15 @@ def test_romm_friend_browses_unhashed_rows_and_imports_an_authorized_file(tmp_pa
                 Rom("Unhashed (USA).sfc", **hash_bytes(unhashed)),
             )),
         }))
+        observed["detail_status"] = 403
+        observed.pop("query", None)
+        denied = app.friend_fetch(peer.peer_id, "Example (USA)", "snes", rom_id="41")
+        assert not denied["ok"] and "query" not in observed
+
         for game_id, name, content in (("41", "Example (USA)", body),
                                        ("42", "Unhashed (USA)", unhashed)):
-            result = app.friend_fetch(peer.peer_id, "Ignored title", "nes", rom_id=game_id)
+            observed["detail_status"] = 500 if game_id == "41" else 0
+            result = app.friend_fetch(peer.peer_id, name, "snes", rom_id=game_id)
             assert result["ok"]
             deadline = time.monotonic() + 5
             while time.monotonic() < deadline:
