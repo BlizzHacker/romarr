@@ -1,7 +1,8 @@
-name: NAS packaging smoke tests
-run-name: ${{ inputs.candidate_sha && format('NAS candidate {0}', inputs.candidate_sha) || github.event.head_commit.message || github.event.pull_request.title || github.ref_name }}
+name: nas-packages
 
-# Build vendor packages and replay their lifecycle on hosted Ubuntu.
+# Builds the native NAS packages with each vendor's own tool, replays each
+# vendor's install sequence against the published image, and attaches the
+# packages to the release they were built for. See docs/NAS.md.
 #
 #   Synology  .spk   SynoCommunity spksrc       packaging/synology/test/dsm-spk-smoke.sh
 #   QNAP      .qpkg  QNAP QDK (qbuild)          packaging/qnap/test/qts-qpkg-smoke.sh
@@ -17,27 +18,9 @@ on:
       - "packaging/ugreen/**"
       - "packaging/openmediavault/**"
       - ".github/workflows/nas-packages.yml"
-  push:
-    branches: [main]
-    paths:
-      - "packaging/synology/**"
-      - "packaging/qnap/**"
-      - "packaging/asustor/**"
-      - "packaging/terramaster/**"
-      - "packaging/ugreen/**"
-      - "packaging/openmediavault/**"
-      - ".github/workflows/nas-packages.yml"
-  workflow_call:
-    inputs:
-      candidate_sha:
-        required: true
-        type: string
+  release:
+    types: [published]
   workflow_dispatch:
-    inputs:
-      candidate_sha:
-        description: Exact public fork candidate commit to validate (optional)
-        required: false
-        type: string
 
 permissions:
   contents: read
@@ -58,16 +41,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-          ref: ${{ inputs.candidate_sha || '' }}
-      - name: Verify exact candidate checkout
-        if: inputs.candidate_sha != ''
-        env:
-          EXPECTED_CANDIDATE: ${{ inputs.candidate_sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$EXPECTED_CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
-          test "$(git rev-parse HEAD)" = "$EXPECTED_CANDIDATE"
       - name: docker compose config, and a missing library refuses to start
         run: |
           set -eu
@@ -85,7 +58,6 @@ jobs:
           work="$RUNNER_TEMP/nas"
           sed -e "s#/volume1#$work/volume1#g" -e 's#"6868:6868"#"127.0.0.1:16868:6868"#' \
             packaging/synology/container-manager/docker-compose.yml > "$RUNNER_TEMP/syno.yml"
-          trap 'docker compose -p syno -f "$RUNNER_TEMP/syno.yml" down' EXIT
           mkdir -p "$work/volume1/downloads"
           if docker compose -p syno -f "$RUNNER_TEMP/syno.yml" up -d 2>"$RUNNER_TEMP/err"; then
             echo "started without the games folder"; exit 1
@@ -95,7 +67,7 @@ jobs:
           docker compose -p syno -f "$RUNNER_TEMP/syno.yml" up -d
           for _ in $(seq 1 40); do curl -fs http://127.0.0.1:16868/api/health && break; sleep 2; done
           curl -fsS http://127.0.0.1:16868/api/health
-
+          docker compose -p syno -f "$RUNNER_TEMP/syno.yml" down
 
   synology:
     name: Synology SPK (spksrc)
@@ -104,16 +76,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-          ref: ${{ inputs.candidate_sha || '' }}
-      - name: Verify exact candidate checkout
-        if: inputs.candidate_sha != ''
-        env:
-          EXPECTED_CANDIDATE: ${{ inputs.candidate_sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$EXPECTED_CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
-          test "$(git rev-parse HEAD)" = "$EXPECTED_CANDIDATE"
       - name: Build with spksrc
         run: |
           set -eu
@@ -128,7 +90,6 @@ jobs:
       - name: Install, start, upgrade and remove it the way DSM does
         run: sudo packaging/synology/test/dsm-spk-smoke.sh dist/romarr_noarch-dsm7_*.spk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: github.event_name != 'push' && inputs.candidate_sha == ''
         with:
           name: synology-spk
           path: dist/*.spk
@@ -140,16 +101,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-          ref: ${{ inputs.candidate_sha || '' }}
-      - name: Verify exact candidate checkout
-        if: inputs.candidate_sha != ''
-        env:
-          EXPECTED_CANDIDATE: ${{ inputs.candidate_sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$EXPECTED_CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
-          test "$(git rev-parse HEAD)" = "$EXPECTED_CANDIDATE"
       - name: Build with QDK
         run: |
           set -eu
@@ -172,7 +123,6 @@ jobs:
       - name: Run it the way QTS does
         run: sudo PORT=16869 packaging/qnap/test/qts-qpkg-smoke.sh dist/romarr_*.qpkg
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: github.event_name != 'push' && inputs.candidate_sha == ''
         with:
           name: qnap-qpkg
           path: dist/*.qpkg
@@ -184,16 +134,6 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-          ref: ${{ inputs.candidate_sha || '' }}
-      - name: Verify exact candidate checkout
-        if: inputs.candidate_sha != ''
-        env:
-          EXPECTED_CANDIDATE: ${{ inputs.candidate_sha }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ "$EXPECTED_CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
-          test "$(git rev-parse HEAD)" = "$EXPECTED_CANDIDATE"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
@@ -208,7 +148,24 @@ jobs:
       - name: Install and run it the way ADM does
         run: sudo PORT=16870 packaging/asustor/test/adm-apk-smoke.sh dist/romarr_*_any.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: github.event_name != 'push' && inputs.candidate_sha == ''
         with:
           name: asustor-apk
           path: dist/*.apk
+
+  attach:
+    name: Attach to the release
+    if: github.event_name == 'release' && github.repository == 'BlizzHacker/romarr'
+    needs: [compose, synology, qnap, asustor]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"

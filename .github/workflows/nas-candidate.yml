@@ -39,6 +39,6 @@ jobs:
   nas:
     name: NAS packaging jobs
     needs: candidate
-    uses: ./.github/workflows/nas-packages.yml
+    uses: ./.github/workflows/fork-nas-smoke.yml
     with:
       candidate_sha: ${{ needs.candidate.outputs.sha }}
