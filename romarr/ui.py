@@ -3970,24 +3970,25 @@ async function friendShelf(peerId, opts){
   const rows=r.items||[];
   const pages=Math.ceil((r.total||0)/100);
   const page=Math.floor(FSHELF.offset/100)+1;
-  const canFetch=r.access==='fetch'&&r.kind!=='romm';
+  const isRomM=r.kind==='romm';
+  const canFetch=r.access==='fetch'&&!isRomM;
   const sortedPlats=(r.platforms||[]).slice().sort((a,b)=>a.localeCompare(b,undefined,{sensitivity:'base',numeric:true}));
   out.innerHTML=`<div style="margin-top:18px;border-top:1px solid var(--line);
       padding-top:16px">
     <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px">
       <h3 style="margin:0">${esc(r.friend||'Your friend')}’s library</h3>
       <div class="row" style="gap:6px">
-        ${canFetch
+        ${isRomM?'<span class="pill">RomM account</span>':canFetch
           ?'<span class="pill imported">✓ They allow Direct P2P Download</span>'
           :'<span class="pill">They allow: '+esc(r.access||'catalogue')+' (ask them to set Sharing → Download from me)</span>'}
       </div>
     </div>
     <p class="help">${r.total||0} of ${r.shelf_total||0} shared title(s).
-      ${canFetch
+      ${isRomM?'Open a game in RomM to play there, or download and import a file your account can access. To share your library back, send a ROMarr invite.':canFetch
         ? 'You can download individual games directly P2P or pull an entire missing platform collection below.'
         : 'You can add anything here to your own Wanted list — your indexers fetch it, not your friend.'}
       ${r.stale?' <b>Showing the last copy — their server did not answer.</b>':''}</p>
-    ${sortedPlats.length?`<div class="proof-bar" style="margin-bottom:12px">
+    ${sortedPlats.length&&!isRomM?`<div class="proof-bar" style="margin-bottom:12px">
       <div class="row" style="align-items:center;flex-wrap:wrap;gap:8px">
         <b>Bulk Platform Recovery / Missing Sync:</b>
         <select id="fs-sync-plat" aria-label="Platform to compare">
@@ -4015,8 +4016,10 @@ async function friendShelf(peerId, opts){
         <td>${g.year||''}</td>
         <td>${g.verified?'<span class="pill imported">verified</span>':''}</td>
         <td style="text-align:right"><div class="rowact">
-          ${canFetch?`<button class="accent" data-ffetch="${esc(g.title||'')}"
-            data-ffplat="${esc(g.platform||'')}">Download P2P</button>`:''}
+          ${isRomM&&g.play_url?`<a class="btn ghost" href="${esc(g.play_url)}"
+            target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
+          ${canFetch||(isRomM&&g.downloadable)?`<button class="accent" data-ffetch="${esc(g.title||'')}"
+            data-ffplat="${esc(g.platform||'')}" data-rom-id="${esc(g.rom_id||'')}">${isRomM?'Download &amp; import':'Download P2P'}</button>`:''}
           <button data-fwant="${esc(g.title||'')}"
             data-fplat="${esc(g.platform||'')}">Add to Wanted</button>
           <button data-fplay="${esc(g.title||'')}"
@@ -4074,8 +4077,8 @@ async function friendShelf(peerId, opts){
     const res=await j('/api/v1/friends/fetch',{method:'POST',
       headers:{'content-type':'application/json'},
       body:JSON.stringify({peer_id:peerId,title:b.dataset.ffetch,
-        platform:b.dataset.ffplat})}).catch(()=>({error:'Request failed'}));
-    b.disabled=false; b.textContent=res.ok?'Queued ✓':'Download P2P';
+        platform:b.dataset.ffplat,rom_id:b.dataset.romId||''})}).catch(()=>({error:'Request failed'}));
+    b.disabled=false; b.textContent=res.ok?'Queued ✓':isRomM?'Download & import':'Download P2P';
     toast(res.ok?(res.detail||'Queued P2P download'):(res.error||'Could not start download'));
     if(res.ok) refreshPeerTransfers();
   });
