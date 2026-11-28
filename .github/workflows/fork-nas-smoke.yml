@@ -30,7 +30,6 @@ on:
       candidate_sha:
         required: true
         type: string
-  workflow_dispatch:
 
 permissions:
   contents: read
