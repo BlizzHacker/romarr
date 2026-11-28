@@ -1776,12 +1776,20 @@ class Romm:
                 "sha1": sha1 if re.fullmatch(r"[a-f0-9]{40}", sha1) else "",
                 "verified": False, "downloadable": download}
 
-    def friend_rom(self, rom_id: str) -> dict:
-        """Look up a game by its RomM ID using this account's permissions."""
+    def friend_rom(self, rom_id: str, *, title: str = "", platform: str = "") -> dict:
+        """Resolve the exact ID through this account's detail or catalogue view."""
         if not rom_id.isascii() or not rom_id.isdecimal() or len(rom_id) > 18:
             raise ValueError("a numeric RomM game ID is required")
         base = self._config.base_url.rstrip("/")
         reply = self._get(base + "/api/roms/" + rom_id, {}, self._config.timeout)
+        if reply.status_code >= 500 and title:
+            # Some RomM instances fail while expanding per-game metadata.
+            # Search hints narrow the request. Only the exact ID from the
+            # same authenticated catalogue may supply file metadata.
+            page = self.friend_page(limit=100, q=title[:300], platform=platform)
+            match = next((row for row in page["items"] if row["rom_id"] == rom_id), None)
+            if match is not None:
+                return match
         reply.raise_for_status()
         row = reply.json()
         if not isinstance(row, dict) or str(row.get("id")) != rom_id:
