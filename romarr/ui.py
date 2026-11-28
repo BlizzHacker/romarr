@@ -1830,8 +1830,8 @@ RENDER.hub=async()=>{
 
       +'<details class="adv"><summary>Advanced: Power tools, custom repositories &amp; sandbox status (Igir 1G1R, eXo2romm, custom git plugins)</summary>'
       +sandboxNote+solverNote
-      +'<div class="card"><h3>Igir v5.8.0 — 1G1R Front-End & RomM Sorter</h3>'
-      +'<p class="help">Run Igir v5.8.0 directly against your staging and DAT folders using ROMarr\'s 1G1R region priority and native <code>{romm}</code> folder tokens.</p>'
+      +'<div class="card"><h3>Igir v5.8.1 — 1G1R Front-End & RomM Sorter</h3>'
+      +'<p class="help">Run Igir v5.8.1 directly against your staging and DAT folders using ROMarr\'s 1G1R region priority and native <code>{romm}</code> folder tokens.</p>'
       +'<div class="panels" style="margin-top:8px">'
       +'<div class="field"><label>Input Folder (--input)</label><input id="igir-in" value="/downloads/rom-hub"></div>'
       +'<div class="field"><label>Output Template (--output)</label><input id="igir-out" value="/library/roms/{romm}"></div>'
@@ -1843,7 +1843,7 @@ RENDER.hub=async()=>{
       +'<button class="btn ghost" id="igir-run">Run 1G1R sort (copy + extract + test)</button>'
       +'<button class="btn ghost" id="igir-portal">Library & Devices</button>'
       +'<button class="btn ghost" id="igir-eco">RomM Ecosystem & Console Feeds</button>'
-      +'<a class="btn ghost" href="https://github.com/emmercm/igir/releases/tag/v5.8.0" target="_blank" rel="noopener">Igir v5.8.0 Docs</a>'
+      +'<a class="btn ghost" href="https://github.com/emmercm/igir/releases/tag/v5.8.1" target="_blank" rel="noopener">Igir v5.8.1 Docs</a>'
       +'</div>'
       +'<div id="igir-msg"></div></div>'
 
@@ -4898,7 +4898,7 @@ RENDER.ecosystem=async()=>{
   let activeTab='all';
   const tabs=[
     ['all','All Ecosystem'],
-    ['igir','Igir 1G1R (v5.8.0)'],
+    ['igir','Igir 1G1R (v5.8.1)'],
     ['first-party','First-Party Apps'],
     ['feeds','Console Feeds (CFW)'],
     ['retroarch','RetroArch WebDAV'],
@@ -4929,19 +4929,19 @@ RENDER.ecosystem=async()=>{
       return [name,kept];
     }).filter(([,kept])=>kept.length>0);
     const igirCard=(activeTab==='all'||activeTab==='igir')?`
-      <div class="card"><h3>Igir v5.8.0 — 1G1R Front-End & RomM Collection Manager</h3>
+      <div class="card"><h3>Igir v5.8.1 — 1G1R Front-End & RomM Collection Manager</h3>
         <p class="help">ROMarr already follows a 1G1R (One Game, One ROM) verification basis; pairing it with
-          <b>Igir v5.8.0</b> gives you a full visual front end for DAT-verified sorting, archive extraction,
+          <b>Igir v5.8.1</b> gives you a full visual front end for DAT-verified sorting, archive extraction,
           and native <code>{romm}</code> platform folder routing.</p>
         <div class="panel-note" style="margin-bottom:12px">
-          <b>Status:</b> ${igir.available?`Installed (${esc(igir.version||'v5.8.0')})`:`Binary not detected on PATH — install via <code>${esc(igir.install_cmd||'npm install -g igir@5.8.0')}</code>`}
+          <b>Status:</b> ${igir.available?`Installed (${esc(igir.version||'v5.8.1')})`:`Binary not detected on PATH — install via <code>${esc(igir.install_cmd||'npm install -g igir@5.8.1')}</code>`}
           <br><b>Default 1G1R Command:</b> <code>${esc(igir.command_preview||'igir test report --dat /config/dats --input /downloads/rom-hub --output /library/roms/{romm} --single --prefer-verified --prefer-good --prefer-region USA,WORLD,EUR,JPN')}</code>
         </div>
         <div class="row">
           <button class="btn" id="eco-open-hub">Open Igir 1G1R Runner in Hub</button>
           <button class="btn ghost" id="eco-open-portal">Library & Devices</button>
-          <button class="btn ghost" data-copy="${esc(igir.install_cmd||'npm install -g igir@5.8.0')}">Copy Igir v5.8.0 Install</button>
-          <a class="btn ghost" href="https://github.com/emmercm/igir/releases/tag/v5.8.0" target="_blank" rel="noopener">Igir v5.8.0 Release</a>
+          <button class="btn ghost" data-copy="${esc(igir.install_cmd||'npm install -g igir@5.8.1')}">Copy Igir v5.8.1 Install</button>
+          <a class="btn ghost" href="https://github.com/emmercm/igir/releases/tag/v5.8.1" target="_blank" rel="noopener">Igir v5.8.1 Release</a>
           <a class="btn ghost" href="https://docs.romm.app/latest/ecosystem/" target="_blank" rel="noopener">RomM Ecosystem Docs</a>
         </div>
       </div>`:'';
@@ -4949,7 +4949,7 @@ RENDER.ecosystem=async()=>{
       <p class="help">ROMarr acquires ROMs, verifies 1G1R dumps, and files them into your library.
         Use the tabs below to explore First-Party RomM companions (Argosy, Grout, Playnite),
         Console Homebrew Feeds (Tinfoil, pkgj, pkgi, fpkgi, Kekatsu), RetroArch WebDAV Cloud Sync,
-        Community Apps, Developer Sync Protocols, and the Igir v5.8.0 1G1R Engine.</p>
+        Community Apps, Developer Sync Protocols, and the Igir v5.8.1 1G1R Engine.</p>
       <div class="cat-bar" style="border-bottom:0;margin-bottom:0;padding-bottom:0">${tabChips}</div></div>`
       +igirCard
       +filtered.map(([name,projects])=>

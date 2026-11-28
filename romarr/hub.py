@@ -1041,10 +1041,10 @@ for _k, _v in _backend_env().items():
     os.environ.setdefault(_k, _v)
 
 
-# --------------------------------------------------------- Igir v5.8.0 1G1R --
+# --------------------------------------------------------- Igir v5.8.1 1G1R --
 
-IGIR_VERSION = "5.8.0"
-IGIR_RELEASE_URL = "https://github.com/emmercm/igir/releases/tag/v5.8.0"
+IGIR_VERSION = "5.8.1"
+IGIR_RELEASE_URL = "https://github.com/emmercm/igir/releases/tag/v5.8.1"
 
 DEFAULT_IGIR_PROFILE = {
     "commands": ["copy", "extract", "test", "report"],
@@ -1093,7 +1093,7 @@ def igir_status() -> dict:
 
 
 def build_igir_command(cfg: dict | None = None) -> list[str]:
-    """Build an Igir v5.8.0 1G1R command line using ROMarr's region/verification basis."""
+    """Build an Igir v5.8.1 1G1R command line using ROMarr's region/verification basis."""
     merged = dict(DEFAULT_IGIR_PROFILE)
     if isinstance(cfg, dict):
         merged.update({k: v for k, v in cfg.items() if v is not None})
@@ -1142,7 +1142,7 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
 
 
 def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
-    """Execute Igir v5.8.0 or return the planned 1G1R command line."""
+    """Execute Igir v5.8.1 or return the planned 1G1R command line."""
     import shlex
     import subprocess
     import tempfile

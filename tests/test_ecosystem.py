@@ -69,7 +69,7 @@ def test_the_page_and_route_exist():
     assert "data-copy" in p, "install commands are copyable"
 
 
-def test_romm_ecosystem_and_igir_v580_are_present():
+def test_romm_ecosystem_and_igir_are_present():
     names = {p.name for p in all_projects()}
     for item in (
         "Igir Collection Manager",

@@ -102,7 +102,7 @@ The separated vector icon ([`romarr-icon.svg`](docs/img/brand/romarr-icon.svg)) 
 | **Device Profiles & Handheld Cards** | ![Device Fleet cards for ES-DE, RetroPie, Batocera, Steam Deck, and Android handhelds](docs/img/portal-fleet.png) |
 | **AI Agents (MCP) Connector** | ![Authenticated MCP endpoint config for Claude Code, Codex, Hermes, and Antigravity](docs/img/ai-agents-mcp.png) |
 | **Emulator Hub & Cartridge Setup** | ![Cartridge plug-and-play toolbar and 1,220-entry Emulator Hub](docs/img/emulators-cartridge.png) |
-| **Ecosystem (Igir v5.8.0 & Backends)** | ![Igir v5.8.0 runner and RomM/Gaseous/Retrom/Gameyfin integrations](docs/img/ecosystem.png) |
+| **Ecosystem (Igir v5.8.1 & Backends)** | ![Igir v5.8.1 runner and RomM/Gaseous/Retrom/Gameyfin integrations](docs/img/ecosystem.png) |
 | **Collections & Set Torrents** | ![1G1R DAT comparison and budgeted qBittorrent set acquisition](docs/img/collections.png) |
 | **Statistics & Indexer Telemetry** | ![Library totals, platform imports, and grabs by indexer](docs/img/stats.png) |
 | **Friends & Federation** | ![Confirmed peer invitations and 198,106-hash netplay verification](docs/img/friends.png) |

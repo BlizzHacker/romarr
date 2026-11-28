@@ -58,7 +58,8 @@ ARG TARGETARCH
 RUN apk add --no-cache su-exec tzdata libarchive-tools libseccomp git rclone fuse3 setpriv nodejs
 COPY --from=builder /opt/romarr/igir /opt/romarr/igir
 RUN ln -s /opt/romarr/igir/node_modules/.bin/igir /usr/local/bin/igir \
- && igir --help >/tmp/igir-help && grep -q 'v5.8.0' /tmp/igir-help && rm /tmp/igir-help
+ && version="$(node -p 'require("/opt/romarr/igir/node_modules/igir/package.json").version')" \
+ && igir --help >/tmp/igir-help && grep -Fq "v$version" /tmp/igir-help && rm /tmp/igir-help
 
 # "Let other users read it" on a cloud mount is rclone's --allow-other, which
 # fusermount3 refuses to a non-root caller unless fuse.conf allows it. The

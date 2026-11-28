@@ -10,7 +10,7 @@ so the respect is also a convenience.
 
 Categories order the way a person actually assembles the stack: the library
 server first, first-party RomM apps, console URL feeds, RetroArch WebDAV sync,
-community apps, developer protocols, external 1G1R tooling (Igir v5.8.0),
+community apps, developer protocols, external 1G1R tooling (Igir v5.8.1),
 players, acquisition, and the databases that make verification possible.
 """
 
@@ -60,12 +60,12 @@ ECOSYSTEM: dict[str, list[Project]] = {
     "External tooling — 1G1R sorting & DAT verification": [
         Project(
             "Igir Collection Manager",
-            "Zero-setup ROM collection manager (v5.8.0) that sorts, filters (1G1R), "
+            "Zero-setup ROM collection manager (v5.8.1) that sorts, filters (1G1R), "
             "extracts, and verifies ROMs against No-Intro and Redump DATs with "
             "native {romm} output folder tokens.",
-            repo="https://github.com/emmercm/igir/releases/tag/v5.8.0",
+            repo="https://github.com/emmercm/igir/releases/tag/v5.8.1",
             site="https://igir.io",
-            install="npm install -g igir@5.8.0",
+            install="npm install -g igir@5.8.1",
             tab="igir"),
         Project(
             "eXo2romm",
