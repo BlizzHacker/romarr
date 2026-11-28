@@ -7968,9 +7968,8 @@ class ROMarr:
                      refresh: bool = False) -> dict:
         """Browse what a friend shares with me.
 
-        Fetched once and filtered locally: the projection is capped at 5,000
-        rows and asking their server again for every keystroke would make
-        somebody else's install pay for my typing.
+        RomM serves a page on demand. For ROMarr peers, cache their shared
+        shelf locally for browsing and search.
         """
         peer, why = self._friend(peer_id)
         if peer is None:
@@ -7979,13 +7978,15 @@ class ROMarr:
         if peer.kind == "romm":
             from urllib.parse import urlsplit
 
+            from .federation import ensure_scheme
+
             limit = max(1, min(int(limit or 200), 1000))
             offset = max(0, int(offset or 0))
-            base = peer.url.rstrip("/")
-            address = urlsplit(base)
-            if address.scheme not in ("https", "http") or not address.hostname or address.username:
-                return {"ok": False, "error": "RomM friend address must be an HTTP(S) URL"}
             try:
+                base = ensure_scheme(peer.url).rstrip("/")
+                address = urlsplit(base)
+                if address.scheme not in ("https", "http") or not address.hostname or address.username:
+                    return {"ok": False, "error": "RomM friend address must be an HTTP(S) URL"}
                 page = self._romm_friend_client(peer).friend_page(
                     limit=limit, offset=offset, q=q.strip(), platform=platform)
             except (requests.RequestException, ValueError) as err:
@@ -8170,6 +8171,12 @@ class ROMarr:
         if chosen is None:
             return {"ok": False, "error": "choose a platform to compare"}
         plat = chosen.slug
+        peer, why = self._friend(peer_id)
+        if peer is None:
+            return {"ok": False, "error": why}
+        if peer.kind == "romm":
+            return {"ok": False, "error": "Platform comparison requires a ROMarr friend. "
+                    "You can browse and download individual games from RomM."}
         shelf = self.friend_shelf(peer_id, platform=plat, offset=0, limit=1, refresh=dry_run)
         if not shelf.get("ok"):
             return {"ok": False, "error": shelf.get("error") or "could not read friend's library"}
@@ -8430,8 +8437,14 @@ class ROMarr:
                 page = self._romm_friend_client(peer).friend_page(limit=100, q=entry.name)
             except (requests.RequestException, ValueError):
                 return {"ok": False, "status": "error", "detail": "Could not read RomM for this game"}
-            theirs = [self._RommDump(row) for row in page["items"] if row.get("sha1")]
+            items = page["items"]
+            theirs = [self._RommDump(row) for row in items if row.get("sha1")]
             body = self.federation.netplay_answer(offer, theirs)
+            if body["status"] in ("missing", "mismatch") and (
+                    page["total"] > len(items) or any(not row["sha1"] for row in items)):
+                return {"ok": False, "status": "error",
+                        "detail": "RomM returned additional or unhashed matches. "
+                                  "Could not establish which dump your friend has."}
         else:
             body, err = self._call_friend(peer, "POST",
                                           "/api/v1/peer/netplay",

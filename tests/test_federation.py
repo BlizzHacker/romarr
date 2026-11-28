@@ -581,8 +581,10 @@ def test_romm_friend_browses_unhashed_rows_and_imports_an_authorized_file(tmp_pa
     from urllib.parse import parse_qs, urlsplit
 
     from romarr.app import ROMarr
+    from romarr.dat import Dat, Game, Rom, hash_bytes
 
     body = b"synthetic SNES cartridge"
+    unhashed = b"synthetic second cartridge"
     shelf_rows = [
         {"id": 41, "name": "Example (USA)", "platform_slug": "snes",
          "fs_name": "Example (USA).sfc", "sha1_hash": hashlib.sha1(body).hexdigest()},
@@ -619,14 +621,18 @@ def test_romm_friend_browses_unhashed_rows_and_imports_an_authorized_file(tmp_pa
                 self.respond([{"id": 4, "slug": "snes"}])
             elif url.path == "/api/roms":
                 observed["query"] = parse_qs(url.query)
-                self.respond({"items": shelf_rows, "total": 23})
-            elif url.path == "/api/roms/41":
-                self.respond(shelf_rows[0])
-            elif url.path == "/api/roms/41/content/Example%20%28USA%29.sfc":
+                self.respond(None if observed.get("malformed") else {
+                    "items": shelf_rows, "total": 23,
+                })
+            elif url.path in ("/api/roms/41", "/api/roms/42"):
+                self.respond(shelf_rows[int(url.path[-2:]) - 41])
+            elif url.path in ("/api/roms/41/content/Example%20%28USA%29.sfc",
+                              "/api/roms/42/content/Unhashed%20%28USA%29.sfc"):
+                data = unhashed if "/42/" in url.path else body
                 self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
-                self.wfile.write(body)
+                self.wfile.write(data)
             else:
                 self.respond({}, 404)
 
@@ -651,16 +657,29 @@ def test_romm_friend_browses_unhashed_rows_and_imports_an_authorized_file(tmp_pa
         assert "filename" not in page["items"][0]
         assert page["items"][1]["sha1"] == ""
         assert not page["items"][2]["downloadable"]
-        result = app.friend_fetch(peer.peer_id, "Ignored title", "nes", rom_id="41")
-        assert result["ok"]
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            transfer = app.friend_transfers_status()["items"][0]
-            if transfer["state"] in ("done", "failed"):
-                break
-            time.sleep(0.025)
-        assert transfer["state"] == "done", transfer["detail"]
-        assert (library / "snes" / "Example (USA).sfc").read_bytes() == body
+        assert not app.friend_sync_platform(peer.peer_id, "snes")["ok"]
+
+        observed["malformed"] = True
+        failed = app.friend_shelf(peer.peer_id)
+        assert not failed["ok"] and "ValueError" in failed["error"]
+        observed["malformed"] = False
+        app.dats.add(Dat("Nintendo - Super Nintendo Entertainment System", games={
+            "Unhashed (USA)": Game("Unhashed (USA)", (
+                Rom("Unhashed (USA).sfc", **hash_bytes(unhashed)),
+            )),
+        }))
+        for game_id, name, content in (("41", "Example (USA)", body),
+                                       ("42", "Unhashed (USA)", unhashed)):
+            result = app.friend_fetch(peer.peer_id, "Ignored title", "nes", rom_id=game_id)
+            assert result["ok"]
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                transfer = app.friend_transfers_status()["items"][0]
+                if transfer["state"] in ("done", "failed"):
+                    break
+                time.sleep(0.025)
+            assert transfer["state"] == "done", transfer["detail"]
+            assert (library / "snes" / f"{name}.sfc").read_bytes() == content
     finally:
         remote.shutdown()
         remote.server_close()

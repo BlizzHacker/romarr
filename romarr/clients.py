@@ -1731,7 +1731,7 @@ class Romm:
         reply = self._get(base + "/api/platforms", {}, self._config.timeout)
         reply.raise_for_status()
         payload = reply.json()
-        platforms = payload if isinstance(payload, list) else payload.get("items", [])
+        platforms = self._friend_rows(payload)
         ids = {str(row["slug"]): row["id"] for row in platforms
                if isinstance(row, dict) and row.get("slug") and row.get("id")}
         params = {"limit": limit, "offset": offset, "with_total": "true",
@@ -1745,11 +1745,23 @@ class Romm:
         reply = self._get(base + "/api/roms", params, self._config.timeout)
         reply.raise_for_status()
         payload = reply.json()
-        rows = payload if isinstance(payload, list) else payload.get("items", [])
-        total = len(rows) if isinstance(payload, list) else payload.get("total", len(rows))
+        rows = self._friend_rows(payload)
+        total = payload.get("total") if isinstance(payload, dict) else None
+        if total is None:
+            total = offset + len(rows) + int(len(rows) >= limit)
+        if type(total) is not int or total < 0:
+            raise ValueError("RomM returned an invalid game count")
         items = [self._friend_rom(row) for row in rows
-                 if isinstance(row, dict) and str(row.get("id") or "").isdigit()]
+                 if isinstance(row, dict) and re.fullmatch(r"[0-9]{1,18}", str(row.get("id") or ""))]
         return {"items": items, "total": total, "platforms": sorted(ids)}
+
+    @staticmethod
+    def _friend_rows(payload) -> list:
+        """Validate a RomM list or paginated response before inspecting its rows."""
+        rows = payload.get("items") if isinstance(payload, dict) else payload
+        if not isinstance(rows, list):
+            raise ValueError("RomM did not return a list of items")
+        return rows
 
     @staticmethod
     def _friend_rom(row: dict) -> dict:
@@ -1758,9 +1770,10 @@ class Romm:
         download = bool(filename and "/" not in filename and chr(92) not in filename
                         and filename not in (".", "..")
                         and not row.get("missing_from_fs") and not row.get("is_multi"))
+        sha1 = str(row.get("sha1_hash") or "").strip().lower()
         return {"rom_id": str(row["id"]), "title": str(row.get("name") or filename),
                 "platform": str(row.get("platform_slug") or ""), "filename": filename,
-                "sha1": str(row.get("sha1_hash") or "").strip().lower(),
+                "sha1": sha1 if re.fullmatch(r"[a-f0-9]{40}", sha1) else "",
                 "verified": False, "downloadable": download}
 
     def friend_rom(self, rom_id: str) -> dict:

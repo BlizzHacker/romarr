@@ -4019,7 +4019,7 @@ async function friendShelf(peerId, opts){
           ${isRomM&&g.play_url?`<a class="btn ghost" href="${esc(g.play_url)}"
             target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
           ${canFetch||(isRomM&&g.downloadable)?`<button class="accent" data-ffetch="${esc(g.title||'')}"
-            data-ffplat="${esc(g.platform||'')}" data-rom-id="${esc(g.rom_id||'')}">${isRomM?'Download &amp; import':'Download P2P'}</button>`:''}
+            data-ffplat="${esc(g.platform||'')}" data-rom-id="${esc(g.rom_id||'')}"${isRomM&&!g.sha1?' title="ROMarr needs a matching DAT entry to verify and import this game."':''}>${isRomM?(g.sha1?'Download &amp; import':'Download &amp; verify with DAT'):'Download P2P'}</button>`:''}
           <button data-fwant="${esc(g.title||'')}"
             data-fplat="${esc(g.platform||'')}">Add to Wanted</button>
           <button data-fplay="${esc(g.title||'')}"
