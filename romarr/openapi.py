@@ -385,7 +385,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/friends/netplay": ("POST", "Offer a friend a game to play, "
                                         "carrying the SHA1 of your dump so "
                                         "both sides agree on the bytes."),
-    "/api/v1/friends/fetch": ("POST", "Download one game directly P2P from a "
+    "/api/v1/friends/fetch": ("POST", "Download and import a game from a RomM or ROMarr "
                                       "confirmed friend whose sharing policy "
                                       "grants fetch access."),
     "/api/v1/friends/sync": ("POST", "Compare a friend's platform against your "

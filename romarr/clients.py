@@ -1336,6 +1336,7 @@ class RommConfig:
     password: str = ""
     api_token: str = ""
     timeout: int = 30
+    read_only: bool = False
 
 
 class Romm:
@@ -1462,7 +1463,8 @@ class Romm:
         if not (self._config.username and self._config.password):
             return None
         response = None
-        for scope in (self.SCOPES_WITH_TASKS, self.SCOPES):
+        scopes = (self.SCOPES,) if self._config.read_only else (self.SCOPES_WITH_TASKS, self.SCOPES)
+        for scope in scopes:
             response = self._session.post(
                 f"{self._config.base_url.rstrip('/')}/api/token",
                 data={
@@ -1474,7 +1476,7 @@ class Romm:
                 timeout=self._config.timeout,
             )
             if response.ok:
-                if scope is self.SCOPES:
+                if scope is self.SCOPES and not self._config.read_only:
                     log.info("romm issued a read-only token: this account "
                              "cannot run tasks, so imports will not trigger "
                              "a rescan and RomM picks them up on its own "
@@ -1721,6 +1723,70 @@ class Romm:
         `platform_folders` before imports create duplicate platforms in RomM.
         """
         return [row for row in self._fetch_platforms() if row["slug"]]
+
+    def friend_page(self, *, limit: int, offset: int = 0, q: str = "",
+                    platform: str = "") -> dict:
+        """Read one page of games a RomM account can see, including unhashed games."""
+        base = self._config.base_url.rstrip("/")
+        reply = self._get(base + "/api/platforms", {}, self._config.timeout)
+        reply.raise_for_status()
+        payload = reply.json()
+        platforms = self._friend_rows(payload)
+        ids = {str(row["slug"]): row["id"] for row in platforms
+               if isinstance(row, dict) and row.get("slug") and row.get("id")}
+        params = {"limit": limit, "offset": offset, "with_total": "true",
+                  **self.CHEAP_QUERY}
+        if q:
+            params["search_term"] = q
+        if platform:
+            if platform not in ids:
+                return {"items": [], "total": 0, "platforms": sorted(ids)}
+            params["platform_ids"] = ids[platform]
+        reply = self._get(base + "/api/roms", params, self._config.timeout)
+        reply.raise_for_status()
+        payload = reply.json()
+        rows = self._friend_rows(payload)
+        total = payload.get("total") if isinstance(payload, dict) else None
+        if total is None:
+            total = offset + len(rows) + int(len(rows) >= limit)
+        if type(total) is not int or total < 0:
+            raise ValueError("RomM returned an invalid game count")
+        items = [self._friend_rom(row) for row in rows
+                 if isinstance(row, dict) and re.fullmatch(r"[0-9]{1,18}", str(row.get("id") or ""))]
+        return {"items": items, "total": total, "platforms": sorted(ids)}
+
+    @staticmethod
+    def _friend_rows(payload) -> list:
+        """Validate a RomM list or paginated response before inspecting its rows."""
+        rows = payload.get("items") if isinstance(payload, dict) else payload
+        if not isinstance(rows, list):
+            raise ValueError("RomM did not return a list of items")
+        return rows
+
+    @staticmethod
+    def _friend_rom(row: dict) -> dict:
+        """Return the game identity and the file information needed for an import."""
+        filename = str(row.get("fs_name") or "")
+        download = bool(filename and "/" not in filename and chr(92) not in filename
+                        and filename not in (".", "..")
+                        and not row.get("missing_from_fs") and not row.get("is_multi"))
+        sha1 = str(row.get("sha1_hash") or "").strip().lower()
+        return {"rom_id": str(row["id"]), "title": str(row.get("name") or filename),
+                "platform": str(row.get("platform_slug") or ""), "filename": filename,
+                "sha1": sha1 if re.fullmatch(r"[a-f0-9]{40}", sha1) else "",
+                "verified": False, "downloadable": download}
+
+    def friend_rom(self, rom_id: str) -> dict:
+        """Look up a game by its RomM ID using this account's permissions."""
+        if not rom_id.isascii() or not rom_id.isdecimal() or len(rom_id) > 18:
+            raise ValueError("a numeric RomM game ID is required")
+        base = self._config.base_url.rstrip("/")
+        reply = self._get(base + "/api/roms/" + rom_id, {}, self._config.timeout)
+        reply.raise_for_status()
+        row = reply.json()
+        if not isinstance(row, dict) or str(row.get("id")) != rom_id:
+            raise ValueError("RomM did not return the requested game")
+        return self._friend_rom(row)
 
     def hashes(self, limit: int = 500, offset: int = 0,
                timeout: int | None = None) -> tuple[list[dict], int]:
