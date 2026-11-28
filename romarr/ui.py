@@ -1602,6 +1602,28 @@ const pluginDashboard=async(slug,onBack)=>{
 
 /* ---------------- pages ---------------- */
 const RENDER={};
+/** Where a plugin is listed: official, an added catalogue, or installed by hand. */
+function pluginOrigin(pl){
+  const label=pl.origin==='official'?'Official'
+    :pl.origin==='catalogue'?'Catalogue: '+(pl.catalogue||'added')
+    :pl.origin==='local'?'Installed by hand':'';
+  const hint=pl.origin==='official'?'Listed in the ROM Hub catalogue every install shares.'
+    :pl.origin==='catalogue'?'Listed by a catalogue added on this install only. Other installs will not show it until they add the same catalogue.'
+    :'Installed on this install without a catalogue listing. Other installs will not show it.';
+  return label?'<span class="pill" title="'+esc(hint)+'" style="font-size:11px">'+esc(label)+'</span>':'';
+}
+
+/** "42 official · 2 from added catalogues · 1 installed by hand". */
+function pluginSources(d){
+  const s=d.sources||{};
+  if(s.official===undefined)return '';
+  const parts=[s.official+' official'];
+  if(s.third_party)parts.push(s.third_party+' from '+((s.third_party_catalogues||[]).join(', ')||'added catalogues'));
+  if(s.local)parts.push(s.local+' installed by hand');
+  return '<p class="help" style="margin:4px 0 8px">'+esc(parts.join(' · '))
+    +'. Only the official plugins appear on every install; the rest are specific to this one.</p>';
+}
+
 RENDER.hub=async()=>{
   // Installing a plugin means running its author's code. Whether that code is
   // confined is the thing to know first, so it goes at the top of the page
@@ -1630,7 +1652,9 @@ RENDER.hub=async()=>{
   const card=pl=>{
     const caps=(pl.capabilities||[]).map(c=>'<span class="pill">'+esc(c)+'</span>').join(' ');
     const net=(pl.network||[]).slice(0,2).join(', ');
-    const action = pl.installed
+    const action = pl.runnable===false
+      ? '<span class="help" style="margin:0" title="Plugins run on a ROMarr server or desktop install.">Server or desktop only</span>'
+      : pl.installed
       ? '<span class="'+(pl.enabled?'dot-ok':'dot-off')+'"></span>'
         +'<span class="help" style="margin:0">'+(pl.enabled?'Enabled':'Disabled')+'</span>'
         +'<button class="mini accent" data-open="'+esc(pl.slug)+'">Open</button>'
@@ -1731,6 +1755,7 @@ RENDER.hub=async()=>{
         +'<p class="help">'+esc(ap.credit||'')+'</p></div>' : '';
     return '<div class="pcard'+(pl.installed?' installed':'')+'">'
       +'<h4>'+esc(pl.name)+(pl.author?'<span class="by">by '+esc(pl.author)+'</span>':'')+'</h4>'
+      +pluginOrigin(pl)
       +'<div class="desc">'+esc(pl.description||'No description supplied.')+'</div>'
       +'<div class="meta">'+(caps||'<span class="help" style="margin:0">no capabilities declared</span>')+'</div>'
       +(String(pl.repository||'').startsWith('https://')
@@ -1814,6 +1839,8 @@ RENDER.hub=async()=>{
       +starterBar+'</div>'
       +acqNote+'<div class="card"><h3>Plugins'
       +'<span class="help" style="margin-left:10px">'+items.length+' of '+(d.total||0)+'</span></h3>'
+      +pluginSources(d)
+      +(d.runtime===false?'<div class="panel-note" role="status">'+esc(d.notice||'This build cannot run ROM Hub plugins.')+'</div>':'')
       +'<div class="cat-bar">'
       +'<input id="pq" placeholder="Search plugins by name, author or description…" value="'+esc(q)+'">'
       +'<span class="chip'+(inst==='1'?' on':'')+'" data-inst="1">Installed</span>'
@@ -2413,7 +2440,9 @@ RENDER.library=async()=>{
       of ${d.total}${LIB.platform?` on ${esc(LIB.platform)}`:''}${q?` matching “${esc(q)}”`:''}
       · ${d.grand_total} cached across ${(d.platforms||[]).length} platforms
       ${scanRunning?' · <b>still loading from the library server…</b>':d.partial?' · <b>scan incomplete — see the scan status above</b>':''}
-      ${d.error?` · <span style="color:var(--warn)">last refresh: ${esc(d.error)}</span>`:''}</p>`;
+      ${d.error?` · <span style="color:var(--warn)">last refresh: ${esc(d.error)}</span>`:''}
+      ${d.scan&&d.scan.stage==='unchanged'?` · <span title="${esc(d.scan_message||'')}">up to date</span>`:''}
+      ${scanRunning?'':' · <button class="btn ghost" id="lib-rescan" style="padding:2px 8px;font-size:12px" title="Read every library again now. ROMarr also re-reads automatically when it detects new or changed files.">Rescan</button>'}</p>`;
   };
 
   if(!items.length){
@@ -2472,6 +2501,12 @@ function bindLibraryChips(p){
     LIB[s.dataset.lf]=s.value; LIB.offset=0; LIB.limit=120;
     go('library');
   });
+  const rescan=p.querySelector('#lib-rescan');
+  if(rescan) rescan.onclick=async()=>{
+    rescan.disabled=true; rescan.textContent='Rescanning…';
+    await post('/api/v1/command',{name:'RefreshLibrary'}).catch(()=>null);
+    setTimeout(()=>{ if(activePage==='library') RENDER.library(); },1500);
+  };
   const clear=p.querySelector('#lf-clear');
   if(clear) clear.onclick=()=>{
     LIB.genre=LIB.region=LIB.decade=LIB.origin=LIB.source=LIB.sort='';

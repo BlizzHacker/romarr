@@ -1624,6 +1624,28 @@ class Romm:
             return int(payload.get("total") or len(payload.get("items") or []))
         return len(payload)
 
+    def fingerprint(self) -> tuple:
+        """A cheap change signal: the total, the newest edit and the newest row.
+
+        Two `limit=1` queries, about a second each against a 76k library, in
+        place of the minutes-long walk they let the background reader skip. A
+        RomM scan, re-match or import moves `updated_at`; a new row moves the
+        highest id; a deletion moves the total.
+        """
+        url = f"{self._config.base_url.rstrip('/')}/api/roms"
+        marks = []
+        for order in ("updated_at", "id"):
+            response = self._get(url, {"limit": 1, **self.CHEAP_QUERY,
+                                       "order_by": order, "order_dir": "desc"},
+                                 self.HEALTH_TIMEOUT)
+            response.raise_for_status()
+            payload = response.json()
+            items = (payload.get("items") or []) if isinstance(payload, dict) else payload
+            top = items[0] if items and isinstance(items[0], dict) else {}
+            total = payload.get("total") if isinstance(payload, dict) else len(items)
+            marks.append((total, top.get("id"), top.get("updated_at")))
+        return tuple(marks)
+
     def counts(self) -> dict:
         """The three numbers a library has, not the one it usually reports.
 
