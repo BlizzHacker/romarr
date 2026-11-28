@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 from .platforms import resolve, same_machine
 
@@ -244,6 +245,8 @@ def _uncatalogued(registry, installed: dict, seen: set) -> list[dict]:
             "capabilities": sorted(getattr(manifest, "capabilities", None) or {}),
             "network": list(getattr(manifest, "network", None) or []),
             "description": "Installed; not listed in the plugin catalogue.",
+            "origin": "local",
+            "catalogue": "",
             "key_required": False,
             "platforms": [],
             "installed": True,
@@ -252,15 +255,100 @@ def _uncatalogued(registry, installed: dict, seen: set) -> list[dict]:
     return extra
 
 
+#: The catalogue ROM Hub bundles, read directly where the Hub cannot run.
+OFFICIAL_CATALOGUE_URL = ("https://raw.githubusercontent.com/BlizzHacker/rom-hub/"
+                          "master/src/rom_hub/catalog/plugins.json")
+_OFFICIAL_CACHE: dict = {}
+_OFFICIAL_TTL = 6 * 3600
+NO_RUNTIME = ("This build cannot run ROM Hub plugins. Install them on a ROMarr "
+              "server or desktop install (Windows, Linux, macOS, Docker or a NAS) "
+              "and open it from this device to search with them.")
+
+
+def _summary(items: list[dict]) -> dict:
+    """How many plugins come from where, so two installs' totals can be compared."""
+    third = sorted({i["catalogue"] for i in items if i.get("origin") == "catalogue"})
+    return {
+        "official": sum(1 for i in items if i.get("origin") == "official"),
+        "third_party": sum(1 for i in items if i.get("origin") == "catalogue"),
+        "third_party_catalogues": third,
+        "local": sum(1 for i in items if i.get("origin") == "local"),
+    }
+
+
+def _entry_item(d: dict, *, origin: str, catalogue: str, inst: dict | None) -> dict:
+    slug = d.get("slug")
+    return {
+        "slug": slug,
+        "name": d.get("name") or slug,
+        "author": d.get("author") or "",
+        "version": d.get("version") or "",
+        "repository": d.get("repository") or "",
+        "capabilities": list(d.get("capabilities") or []),
+        "network": list(d.get("network") or []),
+        "description": d.get("description") or "",
+        "key_required": bool(d.get("key_required")),
+        "platforms": list(d.get("platforms") or []),
+        "installed": inst is not None,
+        "enabled": inst["enabled"] if inst else False,
+        "origin": origin,
+        "catalogue": catalogue,
+    }
+
+
+def official_catalogue(fetch=None) -> dict:
+    """The official catalogue for an install that has no plugin runtime.
+
+    Read-only: nothing here can be installed or run, and the page says so.
+    Cached for six hours so browsing it is not a request per page view.
+    """
+    now = time.time()
+    cached = _OFFICIAL_CACHE.get("body")
+    if cached is not None and now - _OFFICIAL_CACHE.get("at", 0) < _OFFICIAL_TTL:
+        body = cached
+    else:
+        try:
+            if fetch is None:
+                import requests
+                response = requests.get(OFFICIAL_CATALOGUE_URL, timeout=15)
+                response.raise_for_status()
+                body = response.json()
+            else:
+                body = fetch(OFFICIAL_CATALOGUE_URL)
+            _OFFICIAL_CACHE.update(body=body, at=now)
+        except Exception as exc:                  # noqa: BLE001 - shown on the page
+            if cached is None:
+                return {"items": [], "runtime": False, "notice": NO_RUNTIME,
+                        "error": f"could not read the official catalogue: {exc.__class__.__name__}"}
+            body = cached
+    rows = body.get("plugins", []) if isinstance(body, dict) else []
+    items = [dict(_entry_item(r, origin="official", catalogue="bundled", inst=None),
+                  runnable=False)
+             for r in rows if isinstance(r, dict) and r.get("slug")]
+    items.sort(key=lambda x: x["slug"])
+    return {"items": items, "installed_count": 0, "total": len(items),
+            "sources": _summary(items), "runtime": False,
+            "notice": NO_RUNTIME, "error": None}
+
+
 def plugins() -> dict:
     """The whole plugin catalogue, annotated with install/enabled state.
 
     Shape mirrors ROMarr's other list endpoints: {"items": [...], "error": ...}.
-    Each item is safe to render directly in the Hub tab.
+    Each item is safe to render directly in the Hub tab. `origin` says where
+    a plugin is listed -- the official catalogue, a catalogue the operator
+    added, or nowhere (installed by hand) -- because "my server has 45 and my
+    PC has 43" is a question about exactly that.
     """
+    if os.environ.get("ROMARR_ANDROID") == "1":
+        return official_catalogue()
     try:
         catalog_sources, registry = _import()
     except Exception as exc:
+        fallback = official_catalogue()
+        if fallback["items"]:
+            fallback["notice"] = f"ROM Hub is not installed here ({exc.__class__.__name__}). " + NO_RUNTIME
+            return fallback
         return {"items": [], "error": f"ROM Hub is not installed: {exc}"}
 
     try:
@@ -273,22 +361,12 @@ def plugins() -> dict:
     for sourced in merged.entries:
         e = getattr(sourced, "entry", sourced)
         d = dataclasses.asdict(e) if dataclasses.is_dataclass(e) else dict(vars(e))
-        slug = d.get("slug")
-        inst = installed.get(slug)
-        items.append({
-            "slug": slug,
-            "name": d.get("name") or slug,
-            "author": d.get("author") or "",
-            "version": d.get("version") or "",
-            "repository": d.get("repository") or "",
-            "capabilities": list(d.get("capabilities") or []),
-            "network": list(d.get("network") or []),
-            "description": d.get("description") or "",
-            "key_required": bool(d.get("key_required")),
-            "platforms": list(d.get("platforms") or []),
-            "installed": inst is not None,
-            "enabled": inst["enabled"] if inst else False,
-        })
+        source = getattr(sourced, "source", None)
+        official = bool(getattr(source, "bundled", source is None))
+        items.append(_entry_item(
+            d, origin="official" if official else "catalogue",
+            catalogue=str(getattr(source, "name", "") or ""),
+            inst=installed.get(d.get("slug"))))
     seen = {item["slug"] for item in items}
     items.extend(_uncatalogued(registry, installed, seen))
     items.sort(key=lambda x: (not x["installed"], x["slug"]))
@@ -296,6 +374,8 @@ def plugins() -> dict:
         "items": items,
         "installed_count": sum(1 for i in items if i["installed"]),
         "total": len(items),
+        "sources": _summary(items),
+        "runtime": True,
         "error": None,
     }
 
