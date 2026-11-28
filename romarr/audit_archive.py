@@ -52,7 +52,7 @@ def _safe_member(name: str) -> bool:
             and not any(part in ("", ".", "..") for part in path.split("/")))
 
 
-_DOCUMENT_SUFFIXES = frozenset({".txt", ".nfo", ".diz", ".md", ".pdf"})
+_DOCUMENT_SUFFIXES = frozenset({".txt", ".nfo", ".diz", ".pdf"})
 
 
 @contextmanager

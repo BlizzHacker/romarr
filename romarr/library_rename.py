@@ -6,6 +6,7 @@ import shlex
 import threading
 import uuid
 import zipfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -256,7 +257,8 @@ def plan(library: Path, platform_slug: str, dat_index, *,
             fingerprint = list(_fingerprint(path))
             hashes = (single_zip_rom_hashes(path, pad_nds=platform_slug == "nds")
                       if archive else (hash_file(path),))
-        except (OSError, zipfile.BadZipFile, ValueError, RuntimeError, NotImplementedError) as err:
+        except (OSError, zipfile.BadZipFile, ValueError, RuntimeError,
+                NotImplementedError, EOFError, zlib.error) as err:
             entries.append({"file": rel, "target": "", "eligible": False,
                             "reason": f"Could not verify file: {err}",
                             "sha1": "", "size": 0})

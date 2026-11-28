@@ -1132,11 +1132,11 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
         args.extend(["--prefer-language", ",".join(langs)])
 
     if merged.get("no_demos", True):
-        args.append("--no-demos")
+        args.append("--no-demo")
     if merged.get("no_prototypes", True):
-        args.append("--no-prototypes")
+        args.append("--no-prototype")
     if merged.get("no_betas", True):
-        args.append("--no-betas")
+        args.append("--no-beta")
 
     return args
 
@@ -1145,7 +1145,13 @@ def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
     """Execute Igir v5.8.0 or return the planned 1G1R command line."""
     import shlex
     import subprocess
+    import tempfile
+
     cmd = build_igir_command(cfg)
+    reports = HOME.resolve() / "igir-reports"
+    commands = cmd[1:next(i for i, arg in enumerate(cmd) if arg.startswith("--"))]
+    if "report" in commands:
+        cmd.extend(["--report-output", str(reports / "igir-%x.csv")])
     cmd_str = " ".join(shlex.quote(part) for part in cmd)
     if isinstance(cfg, dict) and cfg.get("preview_only"):
         return {"ok": True, "command": cmd_str, "out": f"Planned 1G1R command: {cmd_str}", "err": ""}
@@ -1159,8 +1165,14 @@ def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
             "out": "",
         }
     try:
-        proc = subprocess.run([status["binary"], *cmd[1:]], capture_output=True,
-                              text=True, timeout=timeout, env=_host_env())
+        if "report" in commands:
+            reports.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="romarr-igir-") as scratch:
+            proc = subprocess.run(
+                [status["binary"], *cmd[1:], "--cache-path", str(Path(scratch) / "cache.json"),
+                 "--temp-dir", scratch],
+                capture_output=True, text=True, timeout=timeout, env=_host_env(),
+            )
         return {
             "ok": proc.returncode == 0,
             "command": cmd_str,

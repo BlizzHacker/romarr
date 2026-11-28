@@ -611,3 +611,39 @@ def test_single_cartridge_zip_is_renamed_and_restored_without_repacking(tmp_path
     assert (folder / (title + ".zip")).read_bytes() == original
     rollback(library, outcome["manifest_id"])
     assert source.read_bytes() == original
+
+
+def test_zip_cartridge_md_and_corrupt_member(tmp_path):
+    """Genesis .md files remain ROMs and a damaged ZIP does not abort the scan."""
+    import struct
+    import zipfile
+
+    from romarr.dat import Dat, DatIndex, hash_bytes
+
+    folder = tmp_path / "genesis"
+    folder.mkdir()
+    data = b"Synthetic Genesis cartridge"
+    title = "Example Cartridge (USA)"
+    index = DatIndex()
+    index.add(Dat("Sega - Mega Drive - Genesis", games={
+        title: Game(title, (Rom(title + ".md", **hash_bytes(data)),)),
+    }))
+    for name in ("corrupt.zip", "healthy.zip", "ambiguous.zip"):
+        source = folder / name
+        with zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("cartridge.md", data)
+            if name == "ambiguous.zip":
+                archive.writestr("different.bin", b"Another cartridge")
+            else:
+                archive.writestr("readme.txt", b"Cartridge notes")
+        if name == "corrupt.zip":
+            archive_bytes = bytearray(source.read_bytes())
+            name_size, extra_size = struct.unpack_from("<HH", archive_bytes, 26)
+            archive_bytes[30 + name_size + extra_size] = 0xff
+            source.write_bytes(archive_bytes)
+
+    result = plan(tmp_path, "genesis", index)
+    rows = {Path(row["file"]).name: row for row in result["entries"]}
+    assert rows["healthy.zip"]["eligible"]
+    assert not rows["corrupt.zip"]["eligible"]
+    assert not rows["ambiguous.zip"]["eligible"]
