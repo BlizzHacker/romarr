@@ -43,6 +43,9 @@ RUN set -eu; \
     echo "$sha  /tmp/igir.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/igir.tar.gz -C /usr/local/bin igir; \
     rm /tmp/igir.tar.gz; \
+    mkdir -p /usr/share/licenses/igir; \
+    python -c 'import urllib.request; urllib.request.urlretrieve("https://raw.githubusercontent.com/emmercm/igir/v5.8.0/LICENSE", "/usr/share/licenses/igir/LICENSE")'; \
+    echo '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  /usr/share/licenses/igir/LICENSE' | sha256sum -c -; \
     igir --help >/tmp/igir-help; grep -q 'v5.8.0' /tmp/igir-help; rm /tmp/igir-help
 
 COPY requirements.txt /tmp/requirements.txt
