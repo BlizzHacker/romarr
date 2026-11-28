@@ -31,11 +31,6 @@ on:
         required: true
         type: string
   workflow_dispatch:
-    inputs:
-      candidate_sha:
-        description: Exact public fork candidate commit to validate (optional)
-        required: false
-        type: string
 
 permissions:
   contents: read
