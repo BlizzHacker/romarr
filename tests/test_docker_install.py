@@ -216,3 +216,15 @@ def test_the_install_guide_exists_and_the_readme_sends_people_to_it():
     assert INSTALL.is_file()
     assert "docs/INSTALL.md" in README.read_text(encoding="utf-8"), (
         "the full install guide is unreachable from the README")
+
+
+def test_igir_package_browser_asset_and_advertised_version_agree():
+    """A dependency bump must update both Docker variants and the install UI."""
+    import json
+
+    from romarr.hub import IGIR_VERSION
+
+    package = json.loads((ROOT / "docker" / "igir" / "package.json").read_text())
+    assert package["dependencies"]["igir"] == IGIR_VERSION
+    browser = (ROOT / "Dockerfile.browser").read_text()
+    assert f"ARG IGIR_VERSION={IGIR_VERSION}\n" in browser
