@@ -87,6 +87,17 @@
   </keywords>
 
   <releases>
+    <release version="1.16.1" date="2026-11-28">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.16.1</url>
+      <description>
+        <ul>
+          <li>Library scans run only when files change, on request, or every six hours.</li>
+          <li>The Plugins page shows whether each plugin is official, from an added catalogue, or installed by hand.</li>
+          <li>Collections and the renamer match single-cartridge ZIPs and keep the archive intact.</li>
+          <li>Friends can browse and import from complete RomM libraries.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.16.0" date="2026-11-28">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.16.0</url>
       <description>
