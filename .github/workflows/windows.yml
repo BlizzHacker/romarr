@@ -4,6 +4,7 @@ run-name: ${{ inputs.candidate_sha && format('Windows candidate {0}', inputs.can
 on:
   push:
     branches: [main, 'romarr-windows-candidate/**']
+    tags: ['romarr-windows-candidate/**']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -34,9 +35,9 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.candidate_sha || '' }}
-          fetch-depth: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/romarr-windows-candidate/') && 2 || 1 }}
+          fetch-depth: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/romarr-windows-candidate/') || startsWith(github.ref, 'refs/tags/romarr-windows-candidate/')) && 2 || 1 }}
       - name: Verify and check out staged candidate
-        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/romarr-windows-candidate/') }}
+        if: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/romarr-windows-candidate/') || startsWith(github.ref, 'refs/tags/romarr-windows-candidate/')) }}
         shell: pwsh
         env:
           CARRIER_SHA: ${{ github.sha }}
@@ -227,9 +228,9 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.candidate_sha || '' }}
-          fetch-depth: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/romarr-windows-candidate/') && 2 || 1 }}
+          fetch-depth: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/romarr-windows-candidate/') || startsWith(github.ref, 'refs/tags/romarr-windows-candidate/')) && 2 || 1 }}
       - name: Verify and check out staged candidate
-        if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/heads/romarr-windows-candidate/') }}
+        if: ${{ github.event_name == 'push' && (startsWith(github.ref, 'refs/heads/romarr-windows-candidate/') || startsWith(github.ref, 'refs/tags/romarr-windows-candidate/')) }}
         shell: pwsh
         env:
           CARRIER_SHA: ${{ github.sha }}
