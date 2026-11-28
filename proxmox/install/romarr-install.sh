@@ -17,7 +17,8 @@ msg_info "Installing Dependencies"
 # libarchive-tools provides bsdtar, which reads the .7z and .rar archives the
 # disc platforms ship as. Without it every PlayStation, PS2 and Wii import
 # fails on a format it cannot open. Debian's GNU tar is not a substitute.
-$STD apt-get install -y python3-venv libarchive-tools
+# git: ROM Hub installs plugins from their git repositories.
+$STD apt-get install -y python3-venv libarchive-tools git
 msg_ok "Installed Dependencies"
 
 fetch_and_deploy_gh_release "romarr" "BlizzHacker/romarr" "tarball" "latest" "/opt/romarr"
@@ -39,7 +40,8 @@ msg_info "Setting up ROMarr"
 cd /opt/romarr
 $STD python3 -m venv .venv
 $STD /opt/romarr/.venv/bin/pip install --upgrade pip
-$STD /opt/romarr/.venv/bin/pip install -r requirements.txt
+# ROM Hub has no releases; install the commit this build's Dockerfile pins.
+$STD /opt/romarr/.venv/bin/pip install -r requirements.txt "$(grep -om1 'rom-hub @ [^"]*' Dockerfile)"
 
 # ROMarr talks to three services and stores nothing else. Every value here is
 # blank on purpose: it starts and serves its UI with none of them reachable,

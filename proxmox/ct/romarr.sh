@@ -217,7 +217,9 @@ pct exec "$CTID" -- bash -c "
   cd /opt/romarr
   python3 -m venv .venv
   ./.venv/bin/pip install --quiet --upgrade pip
-  ./.venv/bin/pip install --quiet -r requirements.txt
+  # ROM Hub, the plugin host behind the Plugins tab, has no releases; install the
+  # commit this build's Dockerfile pins, so the LXC matches the Docker image.
+  ./.venv/bin/pip install --quiet -r requirements.txt \"\$(grep -om1 'rom-hub @ [^\"]*' Dockerfile)\"
 " || die "Python environment setup failed."
 msg "Virtualenv ready"
 

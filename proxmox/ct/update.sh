@@ -119,7 +119,16 @@ done
 msg "Unpacked"
 
 info "Updating dependencies"
+# Installs made before ROM Hub was part of the LXC have no git, and ROM Hub
+# installs plugins from git. Add it once; later updates skip this.
+if ! command -v git >/dev/null 2>&1; then
+  { DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get update -qq \
+      && DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get install -y -qq git >/dev/null; } \
+    || die "Could not install git. State is in ${BACKUP}."
+fi
+# ROM Hub has no releases; install the commit this build's Dockerfile pins.
 "${ROOT}/.venv/bin/pip" install --quiet --upgrade -r "${ROOT}/requirements.txt" \
+  "$(grep -om1 'rom-hub @ [^"]*' "${ROOT}/Dockerfile")" \
   || die "Dependency update failed. State is in ${BACKUP}."
 msg "Dependencies updated"
 
