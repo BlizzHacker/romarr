@@ -34,8 +34,47 @@ env:
   APKG_TOOLS_SHA256: 4a3915571fd6568d4471c5cba612beb29ae0f22ad605c68666e568808a480a62
 
 jobs:
+  image:
+    name: published image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      # The compose, QNAP and Asustor smoke tests run the published image their
+      # package version names. docker.yml publishes it from the tag push, which
+      # starts alongside this release run, so a release waits for it. Any other
+      # run tests a version that must already be published.
+      - name: Wait for ghcr.io/blizzhacker/romarr at the packaged version
+        env:
+          WAIT_MINUTES: ${{ github.event_name == 'release' && '60' || '0' }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -eu
+          version=$(sed -n 's/^QPKG_VER="\(.*\)"$/\1/p' packaging/qnap/qpkg/romarr/qpkg.cfg)
+          if [ -n "$TAG" ] && [ "$TAG" != "v$version" ]; then
+            echo "::error::Packages name $version but the release is $TAG"; exit 1
+          fi
+          image="ghcr.io/blizzhacker/romarr:$version"
+          published() {
+            token=$(curl -fsS "https://ghcr.io/token?scope=repository:blizzhacker/romarr:pull" | jq -r .token)
+            curl -fsS -o /dev/null --head -H "Authorization: Bearer $token" \
+              -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json" \
+              "https://ghcr.io/v2/blizzhacker/romarr/manifests/$version"
+          }
+          deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
+          until published; do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::$image is not published. Push the v$version tag and let docker.yml publish it first."
+              exit 1
+            fi
+            echo "waiting for $image"; sleep 30
+          done
+          echo "$image is published"
+
   compose:
     name: compose templates
+    needs: image
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -96,6 +135,7 @@ jobs:
 
   qnap:
     name: QNAP QPKG (QDK)
+    needs: image
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -129,6 +169,7 @@ jobs:
 
   asustor:
     name: Asustor APK (apkg-tools)
+    needs: image
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
