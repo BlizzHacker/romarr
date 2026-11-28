@@ -25,6 +25,57 @@ Find games, verify ROMs, and import them into your library.
 
 **[Install](#install)** · **[First setup](docs/GETTING-STARTED.md)** · **[Discord](https://discord.gg/ywNFceuAd)** · **[Open Collective](https://opencollective.com/romarr)** · **[GG Requestz](https://github.com/XTREEMMAK/ggrequestz)** · **[RomM](https://github.com/rommapp/romm)** · **[r/romm](https://www.reddit.com/r/romm)** · **[r/arr](https://www.reddit.com/r/arr)** · **[Android App & APK](docs/ANDROID.md)** · **[Unraid App](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr)** · **[Plugins](docs/PLUGINS.md)** · **[Roadmap](ROADMAP.md)** · **[Releases](https://github.com/BlizzHacker/romarr/releases)** · **[Submit Package](docs/SUBMISSIONS.md)** · **[Privacy](docs/PRIVACY.md)**
 
+## Install in one line
+
+**Docker** (Linux, macOS, Windows, most NAS boxes), then open `http://localhost:6868`:
+
+```bash
+mkdir -p romarr/config romarr/roms romarr/downloads && docker run -d --name romarr --restart unless-stopped -p 6868:6868 -e PUID=$(id -u) -e PGID=$(id -g) -e LIBRARY_KIND=folder -e LIBRARY_PATH=/roms -v "$PWD/romarr/config:/config" -v "$PWD/romarr/roms:/roms" -v "$PWD/romarr/downloads:/downloads" ghcr.io/blizzhacker/romarr:latest
+```
+
+**Proxmox VE** (creates a Debian LXC; run as root on the host):
+
+```bash
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/BlizzHacker/romarr/main/proxmox/ct/romarr.sh)"
+```
+
+| Platform | Install |
+|---|---|
+| **Windows 10/11** | `winget install MoveWeight.ROMarr`, or the [ZIP / MSIX](https://github.com/BlizzHacker/romarr/releases/latest) |
+| **macOS & Linux** (Homebrew) | `brew install blizzhacker/romarr/romarr` |
+| **Android** phones, tablets, handhelds | [APK from the latest release](https://github.com/BlizzHacker/romarr/releases/latest) or the [Google Play beta](https://play.google.com/apps/internaltest/4700888732790045566) |
+| **Unraid** | Apps → search **ROMarr** ([listing](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr)) |
+| **TrueNAS SCALE** | Apps → Discover → **ROMarr** (Community train) |
+| **Synology, QNAP, Asustor** | `.spk`, `.qpkg` and `.apk` packages on the [latest release](https://github.com/BlizzHacker/romarr/releases/latest); [NAS guide](docs/NAS.md) |
+
+More choices, Docker Compose and first-run steps are under [Install](#install) below.
+
+## A quick look
+
+![ROMarr tour: Games, Interactive Search, Wanted, Plugins and Friends](docs/img/tour/tour.gif)
+
+| Games | Interactive Search | Wanted |
+|---|---|---|
+| [![Games: cover grid filtered to one platform](docs/img/tour/games.jpg)](docs/img/tour/games.jpg) | [![Interactive Search: every release scored, with the reasons beside it](docs/img/tour/interactive-search.png)](docs/img/tour/interactive-search.png) | [![Wanted: monitored games and why each search came back empty](docs/img/tour/wanted.png)](docs/img/tour/wanted.png) |
+| **Plugins** | **Friends** | |
+| [![Plugins: ROM Hub sources, guides and mods](docs/img/tour/plugins.png)](docs/img/tour/plugins.png) | [![Friends: share a library by invitation and match netplay by hash](docs/img/tour/friends.png)](docs/img/tour/friends.png) | |
+
+## Why ROMarr?
+
+If you already run Radarr or Sonarr, you know the loop: add what you want, let it search, grab the best release and file it with the right name. ROMarr runs that loop for games, plus the checks a ROM collection needs:
+
+| In Radarr / Sonarr | In ROMarr |
+|---|---|
+| Movies / Series | Games across 70+ platforms, from Atari 2600 to Switch, PS3 and PC |
+| Quality profiles | Profiles with preferred regions (or region-strict), NTSC/PAL, size limits and preferred file formats per platform |
+| Release scoring | A score per release, **with the reasons printed beside it**, so you can see why one outranked another |
+| Import and rename | Import **verified against No-Intro and Redump DATs**: verified, bad dump or unknown; renamed to the DAT name when it matches |
+| Plex / Jellyfin library | A plain folder, or RomM, Gaseous and Retrom; exports for ES-DE, RetroPie, Batocera, Steam Deck and Android handhelds |
+| Prowlarr, qBittorrent, SABnzbd, NZBGet | The same, plus built-in Usenet and direct downloads and sandboxed ROM Hub source plugins |
+| Collections | DAT set comparison with 1G1R: what a set has that your library is missing, with staged downloads from a set torrent |
+
+ROMarr is not the only *arr for games, and the others are good at different things: [Questarr](https://github.com/Doezer/Questarr) for PC game discovery and backlogs, [Gamarr](https://github.com/gamarr-app/Gamarr) for Radarr-style tracking of PC and console versions, updates and DLC, and [RetroArr](https://github.com/RiDDiX/RetroArr) for a library with in-browser emulation. Choose ROMarr when you want each file checked against a known-good dump, set-completion reports, and RomM or emulator-frontend libraries.
+
 > [!NOTE]
 > **Community & Support:**  
 > Join the official **[ROMarr Discord](https://discord.gg/ywNFceuAd)**, follow or sponsor the project on **[Open Collective](https://opencollective.com/romarr)**, or hang out on Reddit in **[r/romm](https://www.reddit.com/r/romm)** and **[r/arr](https://www.reddit.com/r/arr)**. Connect companion game request workflows via **[GG Requestz](https://github.com/XTREEMMAK/ggrequestz)** and frontend setups via **[RomM](https://github.com/rommapp/romm)**.
