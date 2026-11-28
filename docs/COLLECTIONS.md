@@ -237,7 +237,7 @@ files match your DAT.
 
 ### Will it re-download games I already have?
 
-Only titles the plan marks *missing* are requested. Preview shows which folders it scanned and how many files it saw. File and game-folder names can match the DAT regardless of case. For a renamed single-file ZIP, ROMarr can also match the stored file size and CRC to an unambiguous DAT entry without extracting the ROM. Other archives, including 7z, can match by name. Review the preview before requesting missing titles, especially if your copies use different regions or revisions.
+Only titles the plan marks *missing* are requested. Preview shows which folders it scanned and how many files it saw. File and game-folder names can match the DAT regardless of case. For a renamed ZIP with one ROM, ROMarr can match the stored ROM size and CRC to an unambiguous DAT entry without extracting the archive. Common documentation files inside the ZIP are allowed. For Nintendo DS and DSi, preview can also check the CRC after restoring zero padding. Use a DAT for the dump you have, including the encrypted or decrypted variant. Other archives, including 7z, can match by name. Review the preview before requesting missing titles, especially if your copies use different regions or revisions.
 
 ### How long does a 1,800-game set take?
 

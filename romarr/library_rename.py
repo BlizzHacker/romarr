@@ -5,6 +5,8 @@ import os
 import shlex
 import threading
 import uuid
+import zipfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -28,7 +30,7 @@ DISC_SUFFIXES = {".cue", ".gdi", ".m3u", ".ccd", ".sub", ".mds",
                  ".mdf", ".iso", ".chd", ".cso", ".pbp", ".pkg",
                  ".nsp", ".xci", ".nca", ".nsz", ".xcz", ".nup"}
 ROM_SUFFIXES = {
-    ".rom", ".bin", ".nes", ".fds", ".sfc", ".smc", ".gb", ".gbc",
+    ".rom", ".bin", ".zip", ".nes", ".fds", ".sfc", ".smc", ".gb", ".gbc",
     ".gba", ".nds", ".3ds", ".cia", ".n64", ".z64", ".v64", ".md",
     ".gen", ".sms", ".gg", ".pce", ".a26", ".a52", ".a78", ".j64",
     ".ws", ".wsc", ".ngp", ".ngc", ".vb", ".adf", ".dsk", ".tap",
@@ -206,7 +208,11 @@ def plan(library: Path, platform_slug: str, dat_index, *,
                 raise ValueError("scope must not pass through a symlink")
         if not scan_root.is_dir() or not scan_root.resolve().is_relative_to(root.resolve()):
             raise ValueError("scope folder is unavailable or outside the platform")
+    from .audit_archive import single_zip_rom_hashes
     from .dat import hash_file, VERIFIED
+    from .platforms import resolve
+
+    platform = resolve(platform_slug)
 
     protected = _reference_paths(root)
     disk_files = []
@@ -237,34 +243,36 @@ def plan(library: Path, platform_slug: str, dat_index, *,
     exact = _sha1_index(dat_index)
     for path in page:
         rel = path.relative_to(library).as_posix()
-        if path.suffix.lower() in DISC_SUFFIXES:
-            try:
-                size = path.stat().st_size
-                reason = "Disc images and their sets are left in place."
-            except OSError as err:
-                size = 0
-                reason = f"Could not read file: {err}"
-            entries.append({"file": rel, "target": "", "eligible": False,
-                            "reason": reason, "sha1": "", "size": size})
-            continue
+        archive = path.suffix.lower() == ".zip"
+        disc_or_romset = (path.suffix.lower() in DISC_SUFFIXES
+                          or (archive and platform and
+                              (platform.is_disc or platform.archive_is_the_rom)))
         try:
-            digest = hash_file(path)
-            sha1 = str(digest.get("sha1") or "").lower()
-            fingerprint = list(_fingerprint(path))
             size = path.stat().st_size
-        except OSError as err:
+            if disc_or_romset:
+                entries.append({"file": rel, "target": "", "eligible": False,
+                                "reason": "Disc images and their sets are left in place.",
+                                "sha1": "", "size": size})
+                continue
+            fingerprint = list(_fingerprint(path))
+            hashes = (single_zip_rom_hashes(path, pad_nds=platform_slug == "nds")
+                      if archive else (hash_file(path),))
+        except (OSError, zipfile.BadZipFile, ValueError, RuntimeError,
+                NotImplementedError, EOFError, zlib.error) as err:
             entries.append({"file": rel, "target": "", "eligible": False,
-                            "reason": f"Could not read file: {err}",
+                            "reason": f"Could not verify file: {err}",
                             "sha1": "", "size": 0})
             continue
 
         reason = ""
         target_name = ""
         raw_checksum = ""
-        lookup = dat_index.lookup(**digest)
-        if path.suffix.lower() in DISC_SUFFIXES:
-            reason = "Disc images and their sets are left in place."
-        elif path.resolve() in protected:
+        sha1 = hashes[0]["sha1"]
+        lookup = dat_index.lookup(**hashes[0])
+        if lookup.status != VERIFIED and len(hashes) > 1:
+            lookup = dat_index.lookup(**hashes[1])
+            sha1 = hashes[1]["sha1"]
+        if path.resolve() in protected:
             reason = "A CUE, GDI or M3U file refers to this file."
         elif lookup.status != VERIFIED or not lookup.rom:
             reason = "DAT could not verify this file exactly."
@@ -276,6 +284,8 @@ def plan(library: Path, platform_slug: str, dat_index, *,
             else:
                 try:
                     raw_checksum = raw_sha1(path)
+                    if list(_fingerprint(path)) != fingerprint:
+                        reason = "The source changed during verification."
                 except OSError as err:
                     reason = f"Could not read file: {err}"
                 canonical = str(lookup.rom.name or "")

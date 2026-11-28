@@ -229,7 +229,7 @@ class _Digest:
                 "md5": self.md5.hexdigest(), "sha1": self.sha1.hexdigest()}
 
 
-def hash_stream(stream, *, suffix: str = "", chunk: int = 1024 * 1024) -> dict:
+def _stream_digest(stream, suffix: str, chunk: int) -> _Digest:
     """`hash_bytes` for a readable stream, without holding it in memory.
 
     For an archive member piped out of `bsdtar` the length is not known until
@@ -254,8 +254,46 @@ def hash_stream(stream, *, suffix: str = "", chunk: int = 1024 * 1024) -> dict:
         seen += len(block)
     start = header_size(suffix, seen)
     if start and past_header is not None:
-        return past_header.result()
-    return whole.result()
+        return past_header
+    return whole
+
+
+
+def hash_stream(stream, *, suffix: str = "", chunk: int = 1024 * 1024) -> dict:
+    """Hash a readable stream with bounded memory and copier header handling."""
+    return _stream_digest(stream, suffix, chunk).result()
+
+
+def nds_padded_size(suffix: str, size: int) -> int:
+    """Return the possible untrimmed size for a DS cartridge."""
+    if suffix.lower() not in (".nds", ".dsi") or size <= 0:
+        return 0
+    padded = max(8 << 20, 1 << (size - 1).bit_length())
+    return padded if size < padded <= (512 << 20) else 0
+
+
+_ZERO_BLOCK = bytes(1024 * 1024)
+
+
+def zero_blocks(count: int):
+    """Supply a bounded stream of zero padding."""
+    while count >= len(_ZERO_BLOCK):
+        yield _ZERO_BLOCK
+        count -= len(_ZERO_BLOCK)
+    if count:
+        yield _ZERO_BLOCK[:count]
+
+
+def cartridge_hashes(stream, suffix: str, *, pad_nds: bool = False) -> tuple[dict, ...]:
+    """Hash the dump and optionally its zero-padded DS identity in one read."""
+    digest = _stream_digest(stream, suffix, 1024 * 1024)
+    exact = digest.result()
+    padded = nds_padded_size(suffix, digest.size) if pad_nds else 0
+    if not padded:
+        return (exact,)
+    for block in zero_blocks(padded - digest.size):
+        digest.update(block)
+    return exact, digest.result()
 
 
 def hash_file(path, *, chunk: int = 1024 * 1024) -> dict:

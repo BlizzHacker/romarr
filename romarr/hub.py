@@ -1047,7 +1047,7 @@ IGIR_VERSION = "5.8.0"
 IGIR_RELEASE_URL = "https://github.com/emmercm/igir/releases/tag/v5.8.0"
 
 DEFAULT_IGIR_PROFILE = {
-    "commands": ["copy", "extract", "test", "clean", "report"],
+    "commands": ["copy", "extract", "test", "report"],
     "input_dirs": ["/downloads/rom-hub"],
     "output_dir": "/library/roms/{romm}",
     "dat_dirs": ["/config/dats"],
@@ -1064,35 +1064,31 @@ DEFAULT_IGIR_PROFILE = {
 
 
 def igir_status() -> dict:
-    """Detect whether the igir binary (v5.8.0+) is on PATH and return its status."""
+    """Identify the bundled or locally installed executable and its version."""
+    import re
     import shutil
     import subprocess
+
     binary = shutil.which("igir")
-    cmd_preview = " ".join(build_igir_command(DEFAULT_IGIR_PROFILE))
-    if not binary:
-        return {
-            "available": False,
-            "version": "",
-            "target_version": IGIR_VERSION,
-            "release_url": IGIR_RELEASE_URL,
-            "install_cmd": f"npm install -g igir@{IGIR_VERSION}",
-            "default_profile": DEFAULT_IGIR_PROFILE,
-            "command_preview": cmd_preview,
-        }
-    try:
-        proc = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=10)
-        ver = (proc.stdout or proc.stderr or "").strip()
-    except Exception:
-        ver = "installed"
+    version = ""
+    if binary:
+        try:
+            proc = subprocess.run([binary, "--help"], capture_output=True,
+                                  text=True, timeout=10)
+            match = re.search(r"\bv(\d+\.\d+\.\d+)\b", proc.stdout or "")
+            if proc.returncode == 0 and match:
+                version = match[1]
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     return {
-        "available": True,
-        "binary": binary,
-        "version": ver,
+        "available": bool(version),
+        "binary": binary or "",
+        "version": version,
         "target_version": IGIR_VERSION,
         "release_url": IGIR_RELEASE_URL,
         "install_cmd": f"npm install -g igir@{IGIR_VERSION}",
         "default_profile": DEFAULT_IGIR_PROFILE,
-        "command_preview": cmd_preview,
+        "command_preview": " ".join(build_igir_command(DEFAULT_IGIR_PROFILE)),
     }
 
 
@@ -1136,11 +1132,11 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
         args.extend(["--prefer-language", ",".join(langs)])
 
     if merged.get("no_demos", True):
-        args.append("--no-demos")
+        args.append("--no-demo")
     if merged.get("no_prototypes", True):
-        args.append("--no-prototypes")
+        args.append("--no-prototype")
     if merged.get("no_betas", True):
-        args.append("--no-betas")
+        args.append("--no-beta")
 
     return args
 
@@ -1149,7 +1145,13 @@ def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
     """Execute Igir v5.8.0 or return the planned 1G1R command line."""
     import shlex
     import subprocess
+    import tempfile
+
     cmd = build_igir_command(cfg)
+    reports = HOME.resolve() / "igir-reports"
+    commands = cmd[1:next(i for i, arg in enumerate(cmd) if arg.startswith("--"))]
+    if "report" in commands:
+        cmd.extend(["--report-output", str(reports / "igir-%x.csv")])
     cmd_str = " ".join(shlex.quote(part) for part in cmd)
     if isinstance(cfg, dict) and cfg.get("preview_only"):
         return {"ok": True, "command": cmd_str, "out": f"Planned 1G1R command: {cmd_str}", "err": ""}
@@ -1158,11 +1160,19 @@ def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
         return {
             "ok": False,
             "command": cmd_str,
-            "error": f"igir binary not found on PATH. Install with: {status['install_cmd']}",
+            "error": ("Igir is unavailable in this ROMarr runtime. Update the Docker image "
+                      "to a build that bundles Igir, or install the executable where ROMarr runs."),
             "out": "",
         }
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=_host_env())
+        if "report" in commands:
+            reports.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="romarr-igir-") as scratch:
+            proc = subprocess.run(
+                [status["binary"], *cmd[1:], "--cache-path", str(Path(scratch) / "cache.json"),
+                 "--temp-dir", scratch],
+                capture_output=True, text=True, timeout=timeout, env=_host_env(),
+            )
         return {
             "ok": proc.returncode == 0,
             "command": cmd_str,

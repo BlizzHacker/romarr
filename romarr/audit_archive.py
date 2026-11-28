@@ -5,9 +5,10 @@ import stat
 import struct
 import posixpath
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
-from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match, hash_stream
+from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match, cartridge_hashes, hash_stream
 from .selection import (_cue_and_gdi_names, _names_in_sheet, _playlist_names,
                        pick_all_rom_sets)
 
@@ -51,26 +52,53 @@ def _safe_member(name: str) -> bool:
             and not any(part in ("", ".", "..") for part in path.split("/")))
 
 
-def single_zip_fingerprint(path: Path) -> tuple[int, str] | None:
-    """Read the sole file's size and CRC from bounded ZIP metadata."""
-    try:
-        if path.is_symlink():
-            return None
-        with path.open("rb") as source:
-            if not _bounded_directory(source):
-                return None
-            with zipfile.ZipFile(source) as archive:
-                members = [info for info in archive.infolist() if not info.is_dir()]
-                if len(members) != 1:
-                    return None
-                info = members[0]
-                if (not _safe_member(info.filename) or info.flag_bits & 1
+_DOCUMENT_SUFFIXES = frozenset({".txt", ".nfo", ".diz", ".pdf"})
+
+
+@contextmanager
+def _single_rom_zip(path: Path):
+    """Open one safe ROM member, allowing ordinary documentation alongside it."""
+    if path.is_symlink():
+        raise ValueError("ZIP symlinks are skipped")
+    with path.open("rb") as source:
+        if not _bounded_directory(source):
+            raise ValueError("ZIP uses an unsupported directory layout")
+        with zipfile.ZipFile(source) as archive:
+            files = []
+            seen = set()
+            for info in archive.infolist():
+                if info.is_dir():
+                    continue
+                name = info.orig_filename.replace(chr(92), "/")
+                key = name.casefold()
+                if (not _safe_member(name) or key in seen or info.flag_bits & 1
                         or stat.S_ISLNK(info.external_attr >> 16)
-                        or not 0 < info.file_size <= MAX_MEMBER_BYTES):
-                    return None
-                return info.file_size, f"{info.CRC:08x}"
+                        or not 0 <= info.file_size <= MAX_MEMBER_BYTES):
+                    raise ValueError("ZIP contains an unsafe or ambiguous member")
+                seen.add(key)
+                files.append(info)
+            roms = [info for info in files
+                    if PurePosixPath(info.filename).suffix.lower() not in _DOCUMENT_SUFFIXES]
+            if len(roms) != 1 or roms[0].file_size == 0:
+                raise ValueError("ZIP must contain a single ROM file")
+            yield archive, roms[0]
+
+
+def single_zip_fingerprint(path: Path) -> tuple[int, str, str] | None:
+    """Read a single ROM member's size, CRC and extension without decompressing it."""
+    try:
+        with _single_rom_zip(path) as (_, info):
+            return info.file_size, f"{info.CRC:08x}", PurePosixPath(info.filename).suffix.lower()
     except (OSError, zipfile.BadZipFile, ValueError, NotImplementedError):
         return None
+
+
+def single_zip_rom_hashes(path: Path, *, pad_nds: bool = False) -> tuple[dict, ...]:
+    """Read the ROM bytes through ZIP CRC verification without extracting files."""
+    with _single_rom_zip(path) as (archive, info):
+        with archive.open(info) as stream:
+            return cartridge_hashes(stream, PurePosixPath(info.filename).suffix,
+                                    pad_nds=pad_nds)
 
 
 def audit_zip(path: Path, platform, dats):

@@ -1839,8 +1839,8 @@ RENDER.hub=async()=>{
       +'<div class="field"><label>1G1R Region Priority (--prefer-region)</label><input id="igir-reg" value="USA,WORLD,EUR,JPN"></div>'
       +'</div>'
       +'<div class="row" style="margin-top:8px">'
-      +'<button class="btn" id="igir-dry">Preview / Dry-Run 1G1R (test + report)</button>'
-      +'<button class="btn ghost" id="igir-run">Execute 1G1R Sort (copy + extract + test + clean)</button>'
+      +'<button class="btn" id="igir-dry">Preview Igir command</button>'
+      +'<button class="btn ghost" id="igir-run">Run 1G1R sort (copy + extract + test)</button>'
       +'<button class="btn ghost" id="igir-portal">Library & Devices</button>'
       +'<button class="btn ghost" id="igir-eco">RomM Ecosystem & Console Feeds</button>'
       +'<a class="btn ghost" href="https://github.com/emmercm/igir/releases/tag/v5.8.0" target="_blank" rel="noopener">Igir v5.8.0 Docs</a>'
@@ -1896,9 +1896,9 @@ RENDER.hub=async()=>{
     $('#hub-search').onclick=()=>go('search');
     if($('#igir-portal')) $('#igir-portal').onclick=()=>go('portal');
     if($('#igir-eco')) $('#igir-eco').onclick=()=>go('ecosystem');
-    const runIgirJob=async(dry)=>{
+    const runIgirJob=async(preview)=>{
       const box=$('#igir-msg');
-      box.innerHTML='<div class="panel-note">Running Igir v5.8.0 1G1R pipeline…</div>';
+      box.textContent=preview?'Building Igir command…':'Running Igir 1G1R sort…';
       const payload={
         input_dirs:[$('#igir-in').value.trim()],
         output_dir:$('#igir-out').value.trim(),
@@ -1907,8 +1907,8 @@ RENDER.hub=async()=>{
         single_1g1r:true,
         prefer_verified:true,
         prefer_good:true,
-        dry_run:dry,
-        preview_only:dry
+        dry_run:false,
+        preview_only:preview
       };
       try{
         const r=await fetch('/api/v1/hub/igir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -4315,7 +4315,7 @@ RENDER.portal=async()=>{
         const srv=servers.find(s=>s.url===currentUrl)||servers[0]||{};
         const libPath=srv.path||libs.library_path||'/roms';
         $('#portal-status').innerHTML='<div class="panel-note">Building Igir 1G1R verification preview for <code>'+esc(libPath)+'</code>…</div>';
-        const r=await fetch('/api/v1/hub/igir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input_paths:[libPath],output_path:libPath+'/{romm}',dry_run:true,preview_only:true})}).then(x=>x.json()).catch(()=>({}));
+        const r=await fetch('/api/v1/hub/igir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input_dirs:[libPath],output_dir:libPath+'/{romm}',dry_run:true,preview_only:true})}).then(x=>x.json()).catch(()=>({}));
         $('#portal-status').innerHTML='<div class="panel-note" style="border-left-color:var(--ok)"><b>Igir 1G1R Preview Command (changes nothing):</b><br><code>'+esc(r.command||'')+'</code></div>';
       };
     } else if(!fleet){

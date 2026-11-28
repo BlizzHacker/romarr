@@ -5251,6 +5251,8 @@ class ROMarr:
         """Read the platform folders or the cached shelf, keyed by DAT title."""
         from .audit_archive import single_zip_fingerprint
         from .collections import PRESENT_UNKNOWN, PRESENT_VERIFIED, PRESENT_BAD
+        from .dat import nds_padded_size, zero_blocks
+        from zlib import crc32
 
         platform = resolve(platform_slug) if platform_slug else None
         slug = platform.slug if platform else platform_slug
@@ -5274,6 +5276,22 @@ class ROMarr:
                         fingerprints[key] = (
                             game.name if len(game.roms) == 1
                             and key not in fingerprints else None)
+
+        fingerprint_sizes = {size for size, _ in fingerprints}
+
+        def match_zip(member: tuple[int, str, str]) -> str | None:
+            size, crc, suffix = member
+            key = (size, crc)
+            if key in fingerprints:
+                return fingerprints[key]
+            if slug == "nds":
+                padded = nds_padded_size(suffix, size)
+                if padded in fingerprint_sizes:
+                    value = int(crc, 16)
+                    for block in zero_blocks(padded - size):
+                        value = crc32(block, value)
+                    return fingerprints.get((padded, f"{value:08x}"))
+            return None
 
         verdicts: dict[str, str] = {}
         for event in self.store.events:
@@ -5316,7 +5334,7 @@ class ROMarr:
                     if (not note(entry.stem) and entry.suffix.lower() == ".zip"
                             and fingerprints
                             and (fingerprint := single_zip_fingerprint(entry))
-                            and (name := fingerprints.get(fingerprint))):
+                            and (name := match_zip(fingerprint))):
                         # Central directory metadata identifies the dump. Only a
                         # full read can verify that the payload is intact.
                         present.setdefault(name, PRESENT_UNKNOWN)
