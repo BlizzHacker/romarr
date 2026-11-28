@@ -36,6 +36,8 @@ env:
 jobs:
   image:
     name: published image
+    # A hard bound over the 60-minute wait, whatever a single request does.
+    timeout-minutes: 62
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
