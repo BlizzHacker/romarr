@@ -577,3 +577,37 @@ def test_custom_platform_folder_rejects_unsafe_or_changed_folders(tmp_path):
     service.store.update_settings({"platform_folders": {"nes": "nes2"}})
     result = service.apply_library_renames("nes", ["nes/archive.nes"])
     assert "changed since preview" in result["error"]
+
+
+def test_single_cartridge_zip_is_renamed_and_restored_without_repacking(tmp_path):
+    """A trimmed DS member matches the full DAT hash and keeps its original ZIP bytes."""
+    import zipfile
+
+    from romarr.dat import Dat, DatIndex, hash_bytes
+
+    library = tmp_path / "library"
+    folder = library / "nds"
+    folder.mkdir(parents=True)
+    source = folder / "example cartridge.zip"
+    payload = b"A" + bytes((7 << 20) - 1)
+    with zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("Example Cartridge.nds", payload)
+        archive.writestr("readme.txt", b"Cartridge notes")
+    original = source.read_bytes()
+    title = "Example Cartridge (USA)"
+    index = DatIndex()
+    index.add(Dat("Nintendo - Nintendo DS (Decrypted)", games={
+        title: Game(title, (Rom(title + ".nds", **hash_bytes(payload + bytes(1 << 20))),)),
+    }))
+    with zipfile.ZipFile(folder / "two cartridges.zip", "w") as archive:
+        archive.writestr("first.nds", b"a")
+        archive.writestr("second.nds", b"b")
+
+    result = plan(library, "nds", index)
+    assert result["candidate_count"] == 2
+    selected, = [row for row in result["entries"] if row["eligible"]]
+    assert selected["sha1"] == hashlib.sha1(original).hexdigest()
+    outcome = apply(library, "nds", [selected["file"]], result["entries"])
+    assert (folder / (title + ".zip")).read_bytes() == original
+    rollback(library, outcome["manifest_id"])
+    assert source.read_bytes() == original

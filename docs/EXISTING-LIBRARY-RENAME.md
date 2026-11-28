@@ -1,5 +1,7 @@
 # Rename verified files in an existing library
 
+ZIPs containing one cartridge ROM can also be renamed. ROMarr reads the member, verifies its SHA-1 against the DAT, and moves the original ZIP intact. Nintendo DS and DSi ZIPs can match a full DAT dump through zero padding during hash verification. The stored ROM and ZIP stay byte-for-byte intact.
+
 This tool is for cleaning up files already in a configured library. It does not need Prowlarr, a download client or an indexer. It does need a loaded DAT that identifies the file by checksum.
 
 Open **Stats**, choose **Fix existing filenames**, select the platform and click **Preview safe renames**. Leave the optional subfolder blank to scan the whole platform folder. Enter a relative subfolder to work through a large library in smaller sections. The preview checks one page at a time and shows the current path, proposed path and why each file is skipped.

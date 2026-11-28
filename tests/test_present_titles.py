@@ -275,3 +275,26 @@ def test_a_zip_using_an_unsupported_version_does_not_abort_the_preview(tmp_path)
     plan = service.collection_plan("SNES", "snes")
     assert plan["counts"]["have"] == 0
     assert plan["counts"]["missing"] == 1
+
+
+def test_nds_zip_preview_matches_trimmed_rom_with_documentation(tmp_path):
+    """A renamed ZIP can identify the selected DAT dump by its padded CRC."""
+    from romarr.dat import hash_bytes
+
+    service, library = service_with(tmp_path)
+    folder = library / "nds"
+    folder.mkdir()
+    payload = b"A" + bytes((7 << 20) - 1)
+    full = hash_bytes(payload + bytes(1 << 20))
+    title = "Example Cartridge (USA)"
+    service.dats.add(Dat("Nintendo - Nintendo DS (Decrypted)", games={
+        title: DatGame(title, (Rom(title + ".nds", **full),)),
+    }))
+    with zipfile.ZipFile(folder / "example cartridge.zip", "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("Example Cartridge.nds", payload)
+        archive.writestr("readme.txt", b"Cartridge notes")
+
+    result = service.collection_plan("Nintendo - Nintendo DS (Decrypted)", "nds")
+    assert result["counts"]["have"] == 1
+    assert result["counts"]["verified"] == 0
+    assert result["titles"][0]["status"] == PRESENT_UNKNOWN

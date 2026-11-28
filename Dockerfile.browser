@@ -31,6 +31,20 @@ RUN apt-get update \
  && ln -s "$(command -v gosu)" /usr/local/bin/su-exec \
  && rm -rf /var/lib/apt/lists/*
 
+# The browser image uses the official standalone Linux build of Igir.
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) arch=amd64;   sha=4ead96c3d696fcd5670858a2407cbb6db090b379e0ec454713aed78f4bd4ce72 ;; \
+      arm64) arch=arm64v8; sha=504583f565206f99031f28bb0666de4b80acb087c44c438ffa93637edd907c5d ;; \
+      *) echo "Igir has no standalone build for $TARGETARCH"; exit 0 ;; \
+    esac; \
+    url="https://github.com/emmercm/igir/releases/download/v5.8.0/igir-5.8.0-Linux-$arch.tar.gz"; \
+    python -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], "/tmp/igir.tar.gz")' "$url"; \
+    echo "$sha  /tmp/igir.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/igir.tar.gz -C /usr/local/bin igir; \
+    rm /tmp/igir.tar.gz; \
+    igir --help >/tmp/igir-help; grep -q 'v5.8.0' /tmp/igir-help; rm /tmp/igir-help
+
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt \
  && pip install --no-cache-dir "playwright==${PLAYWRIGHT_VERSION}" \
