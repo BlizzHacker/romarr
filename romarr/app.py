@@ -63,7 +63,7 @@ import unicodedata
 import requests
 
 from .libraries import (
-    FolderScanError, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts,
+    FolderScanError, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
     load_backend_plugins, merge_library_secrets, redact_library, rom_file_extensions, route_library,
 )
 from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, RommConfig
@@ -1352,6 +1352,19 @@ class ROMarr:
                 self._wait(self.COUNT_TTL)
                 continue
 
+            # Reading a whole library every five minutes was the background
+            # cost of simply having ROMarr open: 76k RomM rows, or a walk of
+            # every folder on a NAS, whether or not anything had changed. A
+            # cheap change check now decides whether the read happens at all.
+            fingerprint = self._library_fingerprint()
+            if self._library_unchanged(fingerprint):
+                self._library_scan = dict(self._library_scan, running=False,
+                                          stage="unchanged",
+                                          checked=time.monotonic())
+                self._wait(self.COUNT_TTL)
+                continue
+            self._library_force = False
+
             self._library_scan = {"running": True, "started": time.monotonic(),
                                   "read": 0, "stage": "counting", "library": "",
                                   "limit_reached": False}
@@ -1537,6 +1550,8 @@ class ROMarr:
                                      "catalogued": catalogued}
                 self._publish_if_current(generation, shelf, "; ".join(failures),
                                          partial=not ok or self._library_scan["limit_reached"])
+                complete = ok and not self._library_scan["limit_reached"]
+                self._library_fingerprint_seen = fingerprint if complete else None
                 log.info("library refreshed: %d games across %d librar%s "
                          "(%s on disk, %s catalogued elsewhere)",
                          len(shelf), len(self.game_libraries),
@@ -1551,6 +1566,39 @@ class ROMarr:
 
             delay = self.COUNT_TTL if ok else min(delay * 2, 300)
             self._wait(delay)
+
+    def _library_fingerprint(self):
+        """Every library's change signal, or None when any of them cannot say."""
+        marks = []
+        for cfg, backend in self.game_libraries:
+            try:
+                mark = library_fingerprint(backend)
+            except Exception as err:          # noqa: BLE001 - unknown means read it
+                log.info("library change check unavailable for %s: %s",
+                         cfg.get("name") or getattr(backend, "name", "library"),
+                         err.__class__.__name__)
+                return None
+            if mark is None:
+                return None
+            marks.append(mark)
+        return (getattr(self, "_library_generation", 0), tuple(marks))
+
+    def _library_unchanged(self, fingerprint) -> bool:
+        """Whether the last complete read still describes every library."""
+        cached, at, _ = self._library_cache
+        return (fingerprint is not None
+                and not getattr(self, "_library_force", False)
+                and cached is not None
+                and not getattr(self, "_library_partial", True)
+                and fingerprint == getattr(self, "_library_fingerprint_seen", None)
+                and time.monotonic() - at < self.FULL_REFRESH_TTL)
+
+    def request_library_refresh(self) -> None:
+        """Read every library in full on the next pass, and start it now."""
+        self._library_force = True
+        event = getattr(self, "_refresh_now", None)
+        if event is not None:
+            event.set()
 
     def _wait(self, seconds: float) -> None:
         """Sleep, but wake early when the libraries change.
@@ -1581,6 +1629,11 @@ class ROMarr:
             message = f"Library read incomplete: {read:,} games read. Check the library connection or mount."
         elif state.get("limit_reached"):
             message = f"Scan limit reached after {read:,} games; more files may remain."
+        elif state.get("stage") == "unchanged":
+            ago = max(0, int(time.monotonic() - state.get("checked", time.monotonic())))
+            status["checked_seconds_ago"] = ago
+            message = (f"No changes since the last full read of {read:,} games; "
+                       f"checked {ago}s ago.")
         else:
             message = f"Read {read:,} games in {elapsed}s."
         return status, message
@@ -6657,8 +6710,11 @@ class ROMarr:
             "stream_unreachable": routes.stream_unreachable,
         }
 
-    # How often the count and library are refreshed in the background.
+    # How often the background reader checks each library for changes.
     COUNT_TTL = 300
+    # A library whose change check never moves is still read in full this
+    # often, for edits the check cannot see (deep folders, Gaseous metadata).
+    FULL_REFRESH_TTL = 6 * 3600
     # How many rows each backend request fetches during the background walk.
     LIBRARY_PAGE = 1000
     # The ceiling on rows held in memory. A row is a name, a slug and a
@@ -10044,6 +10100,7 @@ class ROMarr:
         if name == "PluginUpdate":
             return hub.update_plugins()
         if name == "RefreshLibrary":
+            self.request_library_refresh()
             counted, failed = 0, []
             for cfg, backend in self.game_libraries:
                 label = cfg.get("name") or getattr(backend, "name", "library")
@@ -10057,7 +10114,7 @@ class ROMarr:
                 return {"message": "no library configured"}
             where = f"{len(self.game_libraries)} librar" + \
                     ("y" if len(self.game_libraries) == 1 else "ies")
-            msg = f"{counted} games across {where}"
+            msg = f"Re-reading {where} in the background; {counted} games counted"
             return {"message": msg + ("; " + ", ".join(failed) if failed else "")}
         if name == "Decompress":
             return self.decompress_batch()
@@ -11506,6 +11563,9 @@ def make_handler(service: ROMarr):
                     "facets": hub_facets(items),
                     "total": len(items),
                     "matched": len(found),
+                    "sources": catalogue.get("sources") or {},
+                    "runtime": catalogue.get("runtime", True),
+                    "notice": catalogue.get("notice") or "",
                     "error": catalogue.get("error"),
                 })
             if route.path == "/api/v1/calendar":

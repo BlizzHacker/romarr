@@ -152,7 +152,7 @@ def call(service, name, arguments):
             return {"items": _rows(items[offset:offset + limit], ("kind", "game", "platform", "release", "at")),
                     "total": len(service.store.events), "offset": offset}
         if name == "romarr_refresh_library":
-            service._refresh_now.set()
+            service.request_library_refresh()
             return {"requested": True, "completed": False}
         if name == "romarr_add_wanted":
             from .platforms import PLATFORMS

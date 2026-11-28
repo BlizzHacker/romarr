@@ -217,6 +217,21 @@ def library_counts(backend) -> dict:
     return {"total": total, "on_disk": total, "catalogued": 0}
 
 
+def library_fingerprint(backend):
+    """A cheap value that changes when a library's contents do, or None.
+
+    None means the backend cannot tell, and the caller reads it in full. A
+    server without a dedicated signal falls back to its counts, which see
+    additions and removals; edits wait for the periodic full read.
+    """
+    mark = getattr(backend, "fingerprint", None)
+    if callable(mark):
+        return mark()
+    if callable(getattr(backend, "iter_games", None)):
+        return None
+    return tuple(sorted(library_counts(backend).items()))
+
+
 @runtime_checkable
 class Library(Protocol):
     """What ROMarr needs from a game library, and nothing more.
@@ -790,6 +805,31 @@ class FolderLibrary:
                        platform=path.parent.name if path.parent != self._root else "",
                        extension=path.suffix.lower(),
                        file_name=path.name, local_path=str(path))
+
+    # Past this many top-level folders the check stops being cheap, and the
+    # library is read in full instead.
+    FINGERPRINT_DIRS = 5_000
+
+    def fingerprint(self) -> tuple | None:
+        """The root's and each top-level folder's modification time.
+
+        Adding, removing or renaming a file changes its directory's mtime, and
+        every frontend layout puts ROMs one level under the root, so this sees
+        an import without listing a single platform folder. A change deeper
+        than that waits for the periodic full read.
+        """
+        if not self.configured:
+            return None
+        root = self._root
+        marks = [("", self._fs_call(lambda: root.stat().st_mtime_ns))]
+        for entry in self._directory_entries(root):
+            if not self._fs_call(lambda: entry.is_dir(follow_symlinks=False)):
+                continue
+            if len(marks) > self.FINGERPRINT_DIRS:
+                return None
+            marks.append((entry.name, self._fs_call(
+                lambda: entry.stat(follow_symlinks=False).st_mtime_ns)))
+        return tuple(sorted(marks))
 
     def reachable(self) -> bool:
         """Whether the directory is there. Cheap, because a page waits on it."""
