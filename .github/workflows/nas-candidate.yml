@@ -3,6 +3,7 @@ name: NAS packaging candidate checks
 on:
   push:
     branches: ['romarr-nas-candidate/**']
+    tags: ['romarr-nas-candidate/**']
 
 permissions:
   contents: read
