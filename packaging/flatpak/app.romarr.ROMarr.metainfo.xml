@@ -87,6 +87,17 @@
   </keywords>
 
   <releases>
+    <release version="1.16.0" date="2026-11-28">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.16.0</url>
+      <description>
+        <ul>
+          <li>Download a game directly from a confirmed ROMarr friend who grants fetch access.</li>
+          <li>Friend downloads verify the dump against the DAT before importing, then update Wanted and History.</li>
+          <li>Preview a platform recovery before queueing it, and fetch a matching dump from the Netplay comparison.</li>
+          <li>Legacy ROM Hub download clients that share a staging ledger are merged, keeping queued downloads.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.15.0" date="2026-11-27">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.15.0</url>
       <description>
