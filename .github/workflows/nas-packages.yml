@@ -57,8 +57,8 @@ jobs:
           fi
           image="ghcr.io/blizzhacker/romarr:$version"
           published() {
-            token=$(curl -fsS "https://ghcr.io/token?scope=repository:blizzhacker/romarr:pull" | jq -r .token)
-            curl -fsS -o /dev/null --head -H "Authorization: Bearer $token" \
+            token=$(curl -fsS --connect-timeout 10 --max-time 30 "https://ghcr.io/token?scope=repository:blizzhacker/romarr:pull" | jq -r .token)
+            curl -fsS --connect-timeout 10 --max-time 30 -o /dev/null --head -H "Authorization: Bearer $token" \
               -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json" \
               "https://ghcr.io/v2/blizzhacker/romarr/manifests/$version"
           }
