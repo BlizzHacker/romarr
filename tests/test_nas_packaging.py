@@ -210,9 +210,10 @@ def test_the_image_smoke_test_mounts_as_a_puid_user():
 
 def test_nas_smoke_tests_wait_for_the_image_they_run():
     jobs = re.split(r"\n  (?=\S)", read(ROOT / ".github/workflows/nas-packages.yml"))
-    for name in ("compose:", "qnap:", "asustor:"):
+    for name in ("compose:", "synology:", "qnap:", "asustor:"):
         job = next(j for j in jobs if j.startswith(name))
         assert "needs: image" in job, name
+        assert "ref: ${{ needs.image.outputs.metadata_revision }}" in job, name
     image = next(j for j in jobs if j.startswith("image:"))
     assert "QPKG_VER" in image and "/v2/blizzhacker/romarr/manifests/$version" in image
     assert "github.event_name == 'release' && '60'" in image
