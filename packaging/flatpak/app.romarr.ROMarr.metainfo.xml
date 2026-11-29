@@ -87,6 +87,17 @@
   </keywords>
 
   <releases>
+    <release version="1.17.0" date="2026-11-29">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.17.0</url>
+      <description>
+        <ul>
+          <li>An optional Discord bot searches the library, takes requests and posts activity to a channel.</li>
+          <li>The hash-verified renamer can select all, select none, or a shift-clicked range.</li>
+          <li>Adds NEC PC-88 and PC-98.</li>
+          <li>A friend's shelf lists the whole library, with one name per platform.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.16.1" date="2026-11-28">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.16.1</url>
       <description>
