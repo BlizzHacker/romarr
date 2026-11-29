@@ -331,38 +331,59 @@ public class StandaloneTest {
  }
 
  private static void proveAutoPostRequiresConsent(android.app.Instrumentation inst,MainActivity activity) throws Exception {
+  String server="https://form-server.example.invalid";
+  String serverPage=server+"/";
+  String authority="form-identity.example.invalid";
+  String form="<html><body><form id='sign-in' method='POST' action='https://"+authority+"/consume'><input name='fixture' value='harmless'></form></body></html>";
   java.lang.reflect.Method remote=MainActivity.class.getDeclaredMethod("remote",String.class);remote.setAccessible(true);
   java.lang.reflect.Field webField=MainActivity.class.getDeclaredField("web"),promptField=MainActivity.class.getDeclaredField("signInPrompt");
   webField.setAccessible(true);promptField.setAccessible(true);
   android.webkit.WebView web=(android.webkit.WebView)webField.get(activity);
+  java.util.concurrent.atomic.AtomicInteger serverRequests=new java.util.concurrent.atomic.AtomicInteger();
+  java.util.concurrent.atomic.AtomicInteger requestsBeforeApproval=new java.util.concurrent.atomic.AtomicInteger(-1);
   java.util.concurrent.atomic.AtomicInteger rendered=new java.util.concurrent.atomic.AtomicInteger();
   java.util.concurrent.atomic.AtomicReference<String> destinationMethod=new java.util.concurrent.atomic.AtomicReference<>("");
-  String form="<html><body><form method='POST' action='https://form-identity.example.invalid/consume'><input name='fixture' value='harmless'></form><script>document.forms[0].submit()</script></body></html>";
+  java.util.concurrent.CountDownLatch initialPage=new java.util.concurrent.CountDownLatch(1);
+  java.util.concurrent.CountDownLatch returnedToServer=new java.util.concurrent.CountDownLatch(1);
+  java.util.concurrent.CountDownLatch approvedPost=new java.util.concurrent.CountDownLatch(1);
   inst.runOnMainSync(() -> {
    try {
-    remote.invoke(activity,"https://form-server.example.invalid");
     java.lang.reflect.Field clientField=MainActivity.class.getDeclaredField("navigationClient");clientField.setAccessible(true);
     android.webkit.WebViewClient production=(android.webkit.WebViewClient)clientField.get(activity);
+    web.stopLoading();
     web.setWebViewClient(new android.webkit.WebViewClient() {
      @Override public boolean shouldOverrideUrlLoading(android.webkit.WebView v,android.webkit.WebResourceRequest r) {return production.shouldOverrideUrlLoading(v,r);}
      @Override public void onPageStarted(android.webkit.WebView v,String url,android.graphics.Bitmap icon) {production.onPageStarted(v,url,icon);}
+     @Override public void onPageFinished(android.webkit.WebView v,String url) {
+      if(!server.equals(url) && !serverPage.equals(url)) return;
+      int count=serverRequests.get(),beforeApproval=requestsBeforeApproval.get();
+      if(beforeApproval<0 && count>0) initialPage.countDown();
+      if(beforeApproval>=0 && count>beforeApproval) returnedToServer.countDown();
+     }
      @Override public android.webkit.WebResourceResponse shouldInterceptRequest(android.webkit.WebView v,android.webkit.WebResourceRequest r) {
       android.webkit.WebResourceResponse blocked=production.shouldInterceptRequest(v,r);
       if(blocked!=null) return blocked;
-      if("form-identity.example.invalid".equals(r.getUrl().getHost())) {
+      if(r.isForMainFrame() && "GET".equals(r.getMethod()) && (server.equals(r.getUrl().toString()) || serverPage.equals(r.getUrl().toString()))) {
+       serverRequests.incrementAndGet();
+       return new android.webkit.WebResourceResponse("text/html","UTF-8",200,"OK",java.util.Collections.singletonMap("Cache-Control","no-store"),new ByteArrayInputStream(form.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+      }
+      if(authority.equals(r.getUrl().getHost())) {
        if(!r.isForMainFrame()) return new android.webkit.WebResourceResponse("text/plain","UTF-8",new ByteArrayInputStream(new byte[0]));
-       destinationMethod.set(r.getMethod());rendered.incrementAndGet();
+       destinationMethod.set(r.getMethod());rendered.incrementAndGet();approvedPost.countDown();
        return new android.webkit.WebResourceResponse("text/html","UTF-8",new ByteArrayInputStream("<html><title>Approved destination</title><body>approved-destination</body></html>".getBytes(java.nio.charset.StandardCharsets.UTF_8)));
       }
       return null;
      }
     });
-    web.loadDataWithBaseURL("https://form-server.example.invalid",form,"text/html","UTF-8",null);
+    remote.invoke(activity,server);
    } catch(Exception e){throw new RuntimeException(e);}
   });
+  assertTrue("The fixture server page loaded",initialPage.await(30,java.util.concurrent.TimeUnit.SECONDS));
+  Runnable submit=() -> web.evaluateJavascript("document.getElementById('sign-in').submit()",null);
+  inst.runOnMainSync(submit);
   java.util.concurrent.atomic.AtomicBoolean consent=new java.util.concurrent.atomic.AtomicBoolean();
-  long deadline=android.os.SystemClock.elapsedRealtime()+30000;
-  while(!consent.get() && android.os.SystemClock.elapsedRealtime()<deadline) {
+  long consentDeadline=android.os.SystemClock.elapsedRealtime()+30000;
+  while(!consent.get() && android.os.SystemClock.elapsedRealtime()<consentDeadline) {
    inst.runOnMainSync(() -> {try{android.app.AlertDialog dialog=(android.app.AlertDialog)promptField.get(activity);consent.set(dialog!=null&&dialog.isShowing());}catch(Exception e){throw new RuntimeException(e);}});
    Thread.sleep(25);
   }
@@ -372,11 +393,19 @@ public class StandaloneTest {
   java.util.concurrent.CountDownLatch probed=new java.util.concurrent.CountDownLatch(1);
   inst.runOnMainSync(() -> web.evaluateJavascript("document.title",value -> {title.set(value);probed.countDown();}));
   assertTrue(probed.await(5,java.util.concurrent.TimeUnit.SECONDS));assertNotEquals("\"Approved destination\"",title.get());
-  inst.runOnMainSync(() -> {try{((android.app.AlertDialog)promptField.get(activity)).getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();}catch(Exception e){throw new RuntimeException(e);}});
-  inst.waitForIdleSync();
-  inst.runOnMainSync(() -> web.loadDataWithBaseURL("https://form-server.example.invalid",form,"text/html","UTF-8",null));
-  while(rendered.get()==0 && android.os.SystemClock.elapsedRealtime()<deadline) Thread.sleep(25);
-  assertEquals("Explicitly retried approved POST reaches destination",1,rendered.get());
+  inst.runOnMainSync(() -> {
+   try {
+    android.app.AlertDialog dialog=(android.app.AlertDialog)promptField.get(activity);
+    assertTrue("Consent applies to the fixture authority",((android.widget.TextView)dialog.findViewById(android.R.id.message)).getText().toString().contains(authority));
+    requestsBeforeApproval.set(serverRequests.get());
+    dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).performClick();
+   } catch(Exception e){throw new RuntimeException(e);}
+  });
+  assertTrue("Approval returned to the server with a loaded form",returnedToServer.await(30,java.util.concurrent.TimeUnit.SECONDS));
+  assertEquals("Approval did not replay the blocked POST",0,rendered.get());
+  inst.runOnMainSync(submit);
+  assertTrue("Explicitly retried approved POST reaches destination",approvedPost.await(30,java.util.concurrent.TimeUnit.SECONDS));
+  assertEquals("Only the explicit retry reaches destination",1,rendered.get());
   assertEquals("POST",destinationMethod.get());
  }
  @Test public void quarantinedAndInternalFilesCannotBeOfferedOrHandedOff() throws Exception {
