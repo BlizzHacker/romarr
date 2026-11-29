@@ -75,6 +75,7 @@ from .emulators import EmulatorHub
 from .libretro import CoreHub
 from .cartridge import CartridgeHub
 from .emulator_catalog import resource_catalog
+from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
 from .decompress import run_batch as run_decompress_batch
 from . import switch_compress
@@ -1202,6 +1203,10 @@ class ROMarr:
         #: peer_id -> (rows, fetched_at). A friend's shelf, so browsing and
         #: filtering it does not bill their server per keystroke.
         self._friend_shelves: dict[str, tuple[list, float]] = {}
+        # What each peer may see, projected once per library read: a friend
+        # pages through it 5,000 rows a request, and re-filtering the whole
+        # library for every page was ~17 full passes over 83k games.
+        self._peer_projections: dict[str, tuple[tuple, list[dict], list]] = {}
 
         #: (path, archive_is_the_rom, size, mtime_ns, ctime_ns) -> tuple of
         #: streamed member hash dicts for reconcile_platform (#161).
@@ -7274,14 +7279,26 @@ class ROMarr:
         return today.day if (today.year, today.month) == (cursor.year,
                                                           cursor.month) else 1
 
-    def peer_shelf(self, peer) -> list[dict]:
-        """The projection this peer is allowed to see, from the live cache."""
+    def peer_shelf(self, peer, offset: int = 0,
+                   limit: int = SHELF_PAGE) -> tuple[list[dict], int]:
+        """One page of the projection this peer may see, and the shelf's size."""
+        rows = self._peer_projection(peer)
+        return rows[offset:offset + limit], len(rows)
+
+    def _peer_projection(self, peer) -> list[dict]:
         games, _, _ = self._library_cache
-        projected = self.federation.project(peer, games or [])
+        games = games or []
+        key = (id(games), self.federation.name, peer.scope,
+               tuple(peer.platforms), peer.access)
+        cached = self._peer_projections.get(peer.peer_id)
+        if cached is not None and cached[0] == key and cached[2] is games:
+            return cached[1]
+        rows, _ = self.federation.project_page(peer, games, limit=len(games))
         if peer.access == "fetch":
-            for row in projected:
+            for row in rows:
                 row["fetchable"] = True
-        return projected
+        self._peer_projections[peer.peer_id] = (key, rows, games)
+        return rows
 
     def _library_roots(self) -> list[Path]:
         """All configured local library roots, deduplicated and resolved."""
@@ -8037,6 +8054,39 @@ class ROMarr:
     #: not change per keystroke, and filtering happens here.
     FRIEND_SHELF_TTL = 120.0
 
+    #: The most rows held for one friend's shelf. Far past any real library,
+    #: and a ceiling on what a misbehaving server can make this one hold.
+    FRIEND_SHELF_MAX = 500_000
+
+    def _fetch_friend_shelf(self, peer) -> tuple[dict | None, str]:
+        """A friend's whole shared shelf, a page at a time.
+
+        The first request carries no paging, so a friend on an older ROMarr
+        answers it as before; one that reports a `total` is asked for the
+        rest. Platforms are canonicalised on the way in, so a friend whose
+        server names one console two ways still shows it once.
+        """
+        body, err = self._call_friend(peer, "GET", "/api/v1/peer/shelf")
+        if body is None:
+            return None, err
+        rows = self._shelf_rows(body)
+        total = body.get("total")
+        while isinstance(total, int) and len(rows) < min(total, self.FRIEND_SHELF_MAX):
+            page, err = self._call_friend(
+                peer, "GET", f"/api/v1/peer/shelf?offset={len(rows)}")
+            if page is None:
+                return None, err
+            more = self._shelf_rows(page)
+            if not more:
+                break
+            rows.extend(more)
+        return {**body, "items": rows[:self.FRIEND_SHELF_MAX]}, ""
+
+    @staticmethod
+    def _shelf_rows(body: dict) -> list[dict]:
+        return [{**row, "platform": platform_slug(str(row.get("platform") or ""))}
+                for row in (body.get("items") or []) if isinstance(row, dict)]
+
     def friend_shelf(self, peer_id: str, *, q: str = "", platform: str = "",
                      offset: int = 0, limit: int = 200,
                      refresh: bool = False) -> dict:
@@ -8077,7 +8127,7 @@ class ROMarr:
         cached = self._friend_shelves.get(peer.peer_id)
         if refresh or cached is None or \
                 (time.monotonic() - cached[1]) > self.FRIEND_SHELF_TTL:
-            body, err = self._call_friend(peer, "GET", "/api/v1/peer/shelf")
+            body, err = self._fetch_friend_shelf(peer)
             if body is None:
                 if cached is None:
                     return {"ok": False, "error": err, "items": [], "total": 0}
@@ -8088,7 +8138,7 @@ class ROMarr:
                         "ok": True, "stale": True, "error": err,
                         "friend": peer.name, "access": remote_access,
                         "my_access": peer.access}
-            rows = [r for r in (body.get("items") or []) if isinstance(r, dict)]
+            rows = body["items"]
             remote_access = str(body.get("access") or (
                 "fetch" if any(r.get("fetchable") for r in rows) else "catalogue"))
             remote_scope = str(body.get("scope") or "")
@@ -8116,7 +8166,9 @@ class ROMarr:
         limit = max(1, min(int(limit or 200), 1000))
         return {"items": matched[offset:offset + limit],
                 "total": len(matched), "shelf_total": len(rows),
-                "offset": offset, "limit": limit, "platforms": platforms}
+                "offset": offset, "limit": limit, "platforms": platforms,
+                "platform_names": {slug: plat.name for slug in platforms
+                                   if (plat := by_slug(slug)) is not None}}
 
     def friend_want(self, peer_id: str, title: str, platform: str) -> dict:
         """Add something off a friend's shelf to MY wanted list.
@@ -11889,7 +11941,15 @@ def make_handler(service: ROMarr):
                             self.wfile.write(chunk)
                             remaining -= len(chunk)
                     return
-                return self._json(200, {"items": service.peer_shelf(peer),
+                try:
+                    offset = max(0, int((query.get("offset") or ["0"])[0] or 0))
+                    limit = max(1, min(int((query.get("limit") or [str(SHELF_PAGE)])[0]
+                                           or SHELF_PAGE), SHELF_PAGE))
+                except ValueError:
+                    return self._json(400, {"error": "offset and limit must be whole numbers"})
+                items, total = service.peer_shelf(peer, offset=offset, limit=limit)
+                return self._json(200, {"items": items,
+                                        "total": total, "offset": offset,
                                         "origin": service.federation.name,
                                         "access": peer.access,
                                         "scope": peer.scope})
