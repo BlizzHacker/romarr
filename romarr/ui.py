@@ -1875,7 +1875,8 @@ RENDER.hub=async()=>{
       +'<div class="card"><h3>Set up your own Vimm’s Lair–style game site</h3>'
       +'<p>Run your own game streaming and download site with Yarr.It, and connect ROMarr from the server side. '
       +'Keep the ROMarr admin interface on a private network. You can also connect Yarr.It to Radarr, Sonarr, and other supported services.</p>'
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#install-it-linux-or-macos" target="_blank" rel="noopener noreferrer">Install Yarr.It ↗</a></div>'
+      +'<a class="btn ghost" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#install-it-linux-or-macos" target="_blank" rel="noopener noreferrer">Install Yarr.It ↗</a>'
+      +'<a class="btn ghost" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#publish-a-game-site-with-romarr" target="_blank" rel="noopener noreferrer">Connect ROMarr to Yarr.It ↗</a></div>'
       +botCard+acqNote+'<div class="card"><h3>Plugins'
       +'<span class="help" style="margin-left:10px">'+items.length+' of '+(d.total||0)+'</span></h3>'
       +pluginSources(d)
