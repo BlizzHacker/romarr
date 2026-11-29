@@ -33,8 +33,10 @@ import logging
 import os
 import re
 import secrets
+import tempfile
 import threading
 import time
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -2318,6 +2320,17 @@ class DebridConfig:
     timeout: int = 30
 
 
+@dataclass(frozen=True)
+class _DebridJob:
+    """One finished remote download, with optional stable local identity."""
+
+    name: str
+    links: list
+    info_hash: str = ""
+    job_id: str = ""
+    folder: str = ""
+
+
 class DebridClient:
     """The half of a debrid service that is the same for all of them.
 
@@ -2355,6 +2368,7 @@ class DebridClient:
     #: Per service, so two rows pointed at the same save path do not read each
     #: other's ids and "import" the other's downloads.
     LEDGER = ".romarr-debrid.json"
+    _ledger_lock = threading.Lock()
 
     #: What the status row calls a finished item. Cosmetic, but each service
     #: has its own word for it and echoing theirs makes a log readable.
@@ -2464,16 +2478,35 @@ class DebridClient:
             return str(entry.get("id", ""))
         return str(entry)
 
-    def _remember(self, item_id, **extra) -> None:
-        entries = self._ours()
-        if any(self._entry_id(e) == str(item_id) for e in entries):
-            return
-        entries.append({"id": str(item_id), **extra} if extra else str(item_id))
-        try:
-            self._ledger_path().parent.mkdir(parents=True, exist_ok=True)
-            self._ledger_path().write_text(json.dumps(entries))
-        except OSError as err:
-            log.warning("could not record the %s item id: %s", self.name, err)
+    def _remember(self, item_id, **extra) -> bool:
+        """Atomically record a submitted job, including across concurrent grabs."""
+        path = self._ledger_path()
+        tmp = None
+        with self._ledger_lock:
+            try:
+                try:
+                    entries = json.loads(path.read_text(encoding="utf-8"))
+                except FileNotFoundError:
+                    entries = []
+                if not isinstance(entries, list):
+                    raise ValueError("expected a debrid ledger list")
+                if any(self._entry_id(entry) == str(item_id) for entry in entries):
+                    return True
+                entries.append({"id": str(item_id), **extra} if extra else str(item_id))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                                 prefix=".romarr-debrid-", delete=False) as handle:
+                    tmp = Path(handle.name)
+                    json.dump(entries, handle)
+                tmp.replace(path)
+                return True
+            except (OSError, ValueError) as err:
+                log.warning("could not record the %s item id: %s", self.name, type(err).__name__)
+                return False
+            finally:
+                if tmp is not None:
+                    with suppress(OSError):
+                        tmp.unlink(missing_ok=True)
 
     # -- file-host links ----------------------------------------------------
 
@@ -2774,16 +2807,17 @@ class DebridClient:
             self._set_probe_deadline(time.monotonic() + max(0.0, float(timeout)))
         try:
             for entry in self._finished():
-                # A service that knows the torrent's infohash may append it as a
-                # third element; the others still return `(name, links)`.
-                name, links, *rest = entry
-                target = Path(self._config.save_path) / name
+                job = entry if isinstance(entry, _DebridJob) else _DebridJob(*entry)
+                links = job.links
+                target = Path(self._config.save_path) / (job.folder or job.name)
                 if self._fetch_links(links, target, fetch=fetch):
-                    row = {"name": name, "content_path": str(target),
+                    row = {"name": job.name, "content_path": str(target),
                            "save_path": self._config.save_path,
                            "state": self.DONE_STATE}
-                    if rest and rest[0]:
-                        row["hash"] = str(rest[0])
+                    if job.info_hash:
+                        row["hash"] = str(job.info_hash)
+                    if job.job_id:
+                        row["id"] = job.job_id
                     if fetch and links:
                         recorded = self._recorded_links_for(target)
                         files = [recorded.get(self._link_key(link), "") for link in links]
@@ -3166,82 +3200,209 @@ class Premiumize(DebridClient):
         return []
 
 
+@dataclass(frozen=True)
+class TorBoxConfig(DebridConfig):
+    """TorBox's per-client submission options."""
+
+    base_url: str = "https://api.torbox.app/v1/api"
+    cached_only: bool = False
+    seed_mode: str = ""
+    allow_private: bool = False
+
+
 class TorBox(DebridClient):
-    """TorBox, whose download URLs are minted one file at a time.
-
-    `torrents/mylist` names the files but does not link them; a CDN URL comes
-    from `torrents/requestdl` per file and lasts three hours. So the links in
-    `_finished` are `(torrent id, file id, name)` triples and `_resolve` is
-    what actually asks for a URL -- which also means a sweep that finds
-    everything already downloaded asks for no URLs at all.
-
-    That one endpoint takes the key as a query parameter rather than in the
-    header, alone among all of them. It is not a mistake in the docs.
-    """
+    """Submit torrents to TorBox and stage completed files by their job ID."""
 
     name = "TorBox"
     LEDGER = ".romarr-torbox.json"
-    DEFAULT_URL = "https://api.torbox.app/v1/api"
+    DEFAULT_URL = TorBoxConfig.base_url
+    supports_torrent_file = True
+    SEED_MODES = {"auto": "1", "seed": "2", "never": "3"}
+    REFUSALS = {
+        "DOWNLOAD_NOT_CACHED": "TorBox does not have this torrent cached.",
+        "ACTIVE_LIMIT": "TorBox has no free download slots.",
+        "DOWNLOAD_TOO_LARGE": "This torrent exceeds the TorBox account's size limit.",
+    }
+
+    def __init__(self, config, session=None):
+        """Keep each submission's result on its calling thread."""
+        super().__init__(config, session)
+        self._submission = threading.local()
+
+    @property
+    def last_job_id(self) -> str:
+        """Queue identity from this thread's most recent submission."""
+        return getattr(self._submission, "job_id", "")
+
+    @property
+    def last_error(self) -> str:
+        """Credential-free explanation of this thread's last refusal."""
+        return getattr(self._submission, "error", "")
+
+    @property
+    def allows_private_torrents(self) -> bool:
+        """Whether the operator authorized private tracker metadata uploads."""
+        return getattr(self._config, "allow_private", False) is True
+
+    @staticmethod
+    def _id(value) -> str:
+        """Accept TorBox's integer IDs, including zero, as canonical strings."""
+        ident = str(value)
+        return ident if re.fullmatch(r"0|[1-9][0-9]{0,18}", ident) else ""
 
     def reachable(self) -> bool:
+        """Verify the API key against the authenticated user endpoint."""
         if not self.configured:
             return False
         body = self._get("/user/me")
-        return bool(body and body.get("success"))
+        return isinstance(body, dict) and body.get("success") is True
 
     def add(self, magnet_or_url: str, *, save_path: str | None = None) -> bool:
+        """Submit a magnet without handing TorBox an indexer or proxy URL."""
+        self._submission.job_id = ""
+        self._submission.error = ""
+        if not magnet_or_url.lower().startswith("magnet:?"):
+            self._submission.error = "TorBox requires a magnet or a locally fetched torrent file."
+            return False
+        return self._submit({"magnet": (None, magnet_or_url)})
+
+    def add_torrent_file(self, torrent: bytes, *, save_path: str | None = None) -> bool:
+        """Upload validated metainfo fetched by ROMarr."""
+        from .indexers import torrent_is_private
+
+        self._submission.job_id = ""
+        self._submission.error = ""
+        private = torrent_is_private(torrent)
+        if private is None:
+            self._submission.error = "TorBox needs a valid torrent file."
+            return False
+        if private and not self.allows_private_torrents:
+            self._submission.error = "TorBox private tracker uploads are disabled."
+            return False
+        return self._submit({"file": ("romarr.torrent", torrent, "application/x-bittorrent")})
+
+    def _submit(self, files: dict) -> bool:
+        """Submit one multipart request and record only TorBox-confirmed jobs."""
         if not self.configured:
+            self._submission.error = "TorBox needs an API key and save path."
             return False
-        # createtorrent is a multipart form even when all it carries is a
-        # magnet; a urlencoded body is answered with a validation error.
-        body = self._post("/torrents/createtorrent", None,
-                          files={"magnet": (None, magnet_or_url)})
-        data = (body or {}).get("data") or {}
-        if not body or not body.get("success") or not data.get("torrent_id"):
-            log.warning("torbox rejected the magnet: %s",
-                        (body or {}).get("detail"))
+        data = {}
+        seed = self.SEED_MODES.get(getattr(self._config, "seed_mode", ""))
+        if seed:
+            data["seed"] = seed
+        if getattr(self._config, "cached_only", False):
+            data["add_only_if_cached"] = "true"
+        try:
+            response = self._session.post(
+                f"{self._config.base_url}/torrents/createtorrent",
+                data=data, files=files, headers=self._headers(),
+                timeout=self._request_timeout(), allow_redirects=False)
+        except requests.RequestException:
+            self._submission.error = "Could not reach TorBox to submit the torrent."
             return False
-        self._remember(data["torrent_id"])
+        status = response.status_code
+        try:
+            body = response.json()
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        if not 200 <= status < 300 or body.get("success") is not True:
+            code = body.get("error")
+            label = self.REFUSALS.get(code) if isinstance(code, str) else None
+            self._submission.error = label or f"TorBox rejected the torrent (HTTP {status})."
+            return False
+        result = body.get("data")
+        ident = self._id(result.get("torrent_id")) if isinstance(result, dict) else ""
+        if not ident:
+            self._submission.error = "TorBox confirmed the submission without a torrent ID."
+            return False
+        if not self._remember(ident, staged_by_id=True):
+            self._submission.error = "TorBox accepted the torrent, but ROMarr could not save its job ID."
+            return False
+        self._submission.job_id = f"torbox:{ident}"
         return True
 
-    def _finished(self) -> list[tuple[str, list]]:
-        body = self._get("/torrents/mylist") or {}
-        mine = {self._entry_id(e) for e in self._ours()}
+    def _owned_torrents(self):
+        """Yield only ledger-owned torrents, paging past a large account's newest jobs."""
+        mine = {self._entry_id(entry): entry for entry in self._ours()}
+        if not mine:
+            return
+        limit = 1000
+        for offset in range(0, 4 * limit, limit):
+            body = self._get("/torrents/mylist", {"offset": offset, "limit": limit})
+            rows = body.get("data") if isinstance(body, dict) and body.get("success") is True else None
+            if not isinstance(rows, list):
+                return
+            for row in rows:
+                ident = self._id(row.get("id")) if isinstance(row, dict) else ""
+                if ident in mine:
+                    yield ident, row, mine.pop(ident)
+            if not mine or len(rows) < limit or self._probe_timed_out():
+                return
+
+    def _finished(self) -> list[_DebridJob]:
+        """Return complete and present torrents whose file IDs can all be resolved."""
         out = []
-        for torrent in body.get("data") or []:
-            if not isinstance(torrent, dict):
+        root = Path(self._config.save_path)
+        for ident, torrent, entry in self._owned_torrents():
+            if torrent.get("download_finished") is not True or torrent.get("download_present") is not True:
                 continue
-            ident = str(torrent.get("id"))
-            if ident not in mine:
+            files = torrent.get("files")
+            if not isinstance(files, list) or not files:
                 continue
-            # Finished is not the same as still here: `download_present` goes
-            # false when TorBox expires an old torrent off its storage, and
-            # asking for its links then returns nothing at all.
-            if not (torrent.get("download_finished")
-                    and torrent.get("download_present")):
+            links = [(ident, self._id(file.get("id")), file.get("short_name") or file.get("name") or "")
+                     for file in files if isinstance(file, dict)]
+            if len(links) != len(files) or any(not link[1] for link in links):
                 continue
-            links = []
-            for entry in torrent.get("files") or []:
-                if not isinstance(entry, dict):
-                    continue
-                links.append((ident, entry.get("id"),
-                              entry.get("short_name") or entry.get("name") or ""))
-            out.append((torrent.get("name") or ident, links))
+            name = str(torrent.get("name") or ident)
+            folder = (f"torbox-{ident}" if isinstance(entry, dict) and entry.get("staged_by_id")
+                      else self._job_folder_name(name, f"torbox-{ident}"))
+            try:
+                inside = (root / folder).resolve().is_relative_to(root.resolve())
+            except (OSError, RuntimeError):
+                continue
+            if not inside:
+                continue
+            info_hash = str(torrent.get("hash") or "").lower()
+            out.append(_DebridJob(name, links,
+                                  info_hash if re.fullmatch(r"[0-9a-f]{40}", info_hash) else "",
+                                  f"torbox:{ident}", folder))
+        return out
+
+    def active_downloads(self) -> list[dict]:
+        """Keep a live or paused owned TorBox download from being retired as stalled."""
+        states = {"paused": "pausedDL", "queuedDL": "queuedDL", "stoppedDL": "stoppedDL",
+                  "metaDL": "checkingDL", "checkingResumeData": "checkingDL",
+                  "downloading": "downloading", "forcedDL": "forcedDL"}
+        out = []
+        if not self.configured:
+            return out
+        for ident, row, _ in self._owned_torrents():
+            state = states.get(str(row.get("download_state") or ""))
+            ready = row.get("download_finished") is True and row.get("download_present") is True
+            if state or ready:
+                out.append({"id": f"torbox:{ident}", "name": row.get("name") or ident,
+                            "hash": str(row.get("hash") or ""), "state": state or "completed",
+                            "progress": 1.0 if ready else 0.0,
+                            "dlspeed": row.get("download_speed") or 0,
+                            "num_seeds": row.get("seeds") or row.get("seeders") or 0})
         return out
 
     def _resolve(self, link) -> tuple[str, str]:
+        """Mint a short-lived CDN URL for the exact file, with ID zero preserved."""
         torrent_id, file_id, filename = link
         body = self._get("/torrents/requestdl", {
             "token": self._config.api_token,
             "torrent_id": torrent_id, "file_id": file_id,
         })
-        url = (body or {}).get("data")
-        if not body or not body.get("success") or not isinstance(url, str):
+        url = body.get("data") if isinstance(body, dict) and body.get("success") is True else None
+        if not isinstance(url, str) or not url.startswith("https://"):
             return "", ""
-        # TorBox names files by their full path inside the torrent; only the
-        # last component is a filename, and the rest is not ours to create.
-        leaf = os.path.basename(str(filename).replace("\\", "/"))
-        return leaf or _basename_of(url), url
+        leaf = os.path.basename(str(filename).replace("\\", "/")) or _basename_of(url)
+        if not leaf.strip(" ."):
+            return "", ""
+        return leaf, url
 
 
 class DebridLink(DebridClient):
@@ -4962,9 +5123,17 @@ CLIENT_TYPES = {
         "protocol": "torrent",
         "default_port": 0,
         "fields": _debrid_fields(
-            "From torbox.app/settings. Download links last three hours, so "
-            "ROMarr asks for one per file as it fetches it.",
-            "/downloads/torbox"),
+            "From torbox.app/settings. Accepts magnets and torrent files fetched through Prowlarr.",
+            "/downloads/torbox", token_label="API Key") + [
+            FIELD("cached_only", "Cached torrents only", "bool", False,
+                  help="Ask TorBox to reject torrents that are not already cached."),
+            FIELD("seed_mode", "Seeding", "select", "",
+                  options=[("", "TorBox account default"), ("auto", "Automatic"),
+                           ("seed", "Seed"), ("never", "Do not seed")],
+                  help="Optional override of the TorBox account's seeding setting."),
+            FIELD("allow_private", "Allow private tracker torrents", "bool", False,
+                  help="Send private tracker metadata to TorBox only if your tracker permits it."),
+        ],
     },
     "debridlink": {
         "label": "Debrid-Link",
@@ -5294,6 +5463,13 @@ def build_client(cfg: dict, *, data_dir: str = ""):
         client = Porla(PorlaConfig(
             base_url=url, api_token=cfg.get("api_token", ""),
             save_path=cfg.get("save_path", ""), category=category))
+    elif kind == "torbox":
+        client = TorBox(TorBoxConfig(
+            api_token=cfg.get("api_token", ""),
+            save_path=cfg.get("save_path", ""),
+            cached_only=cfg.get("cached_only") is True,
+            seed_mode=str(cfg.get("seed_mode") or ""),
+            allow_private=cfg.get("allow_private") is True))
     elif kind in DEBRID_CLIENTS:
         # Every debrid service takes the same configuration and differs only
         # in the class that reads it, so they are built from a table rather

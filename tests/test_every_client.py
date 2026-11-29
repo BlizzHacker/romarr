@@ -646,8 +646,19 @@ def test_torbox_mints_a_url_per_file(tmp_path):
     client = debrid(TorBox, tmp_path, session)
     assert client.add("magnet:?xt=urn:btih:abc")
     assert session.calls[0]["files"]["magnet"][1] == "magnet:?xt=urn:btih:abc"
+    assert client.last_job_id == "torbox:5"
     done = client.completed()
-    assert [d["name"] for d in done] == ["Super Metroid (USA)"]
+    assert [(d["name"], d["id"]) for d in done] == [("Super Metroid (USA)", "torbox:5")]
+    assert (tmp_path / "torbox-5" / "rom.smc").read_bytes() == ROM
+    assert client.completed(fetch=False) == done
+
+
+def test_torbox_keeps_a_legacy_staging_directory(tmp_path):
+    """Read a saved bare ID and keep its previously staged files."""
+    client = debrid(TorBox, tmp_path, Router(torbox_handler))
+    client._remember(5)
+    done = client.completed()
+    assert done[0]["content_path"] == str(tmp_path / "Super Metroid (USA)")
     assert (tmp_path / "Super Metroid (USA)" / "rom.smc").read_bytes() == ROM
 
 
@@ -1027,3 +1038,114 @@ def test_every_credential_is_declared_a_secret():
             if field["name"] in ("password", "api_key", "api_token", "secret",
                                  "app_token"):
                 assert field["type"] == "secret", f"{kind}.{field['name']}"
+
+
+def test_torbox_uploads_file_and_saves_zero_id_with_torrent_options(tmp_path):
+    """Submit the documented multipart options and claim even job ID zero."""
+    session = Router(lambda *args: Reply({"success": True, "data": {"torrent_id": 0}}))
+    client = build_client({"type": "torbox", "api_token": "test", "save_path": str(tmp_path),
+                           "cached_only": True, "seed_mode": "never"})
+    client._session = session
+    torrent = b"d4:infod4:name4:Gameee"
+    assert client.add_torrent_file(torrent)
+    assert client.last_job_id == "torbox:0"
+    assert client._ours() == [{"id": "0", "staged_by_id": True}]
+    call, = session.calls
+    assert call["files"] == {"file": ("romarr.torrent", torrent, "application/x-bittorrent")}
+    assert call["data"] == {"seed": "3", "add_only_if_cached": "true"}
+    assert call["headers"] == {"Authorization": "Bearer test"}
+    assert call["allow_redirects"] is False
+
+
+def test_torbox_preserves_account_defaults_and_explains_cache_miss(tmp_path):
+    """Keep existing settings and report known API errors without server detail."""
+    session = Router(lambda *args: Reply({
+        "success": False, "error": "DOWNLOAD_NOT_CACHED", "detail": "private remote details",
+    }, status=404))
+    client = debrid(TorBox, tmp_path, session)
+    assert not client.add("magnet:?xt=urn:btih:abc")
+    assert session.calls[0]["data"] == {}
+    assert client.last_error == "TorBox does not have this torrent cached."
+    assert not client.last_job_id and not client._ours()
+    assert not client.add("http://prowlarr.test/private.torrent")
+    assert len(session.calls) == 1
+
+
+@pytest.mark.parametrize("allow_private", [False, True])
+def test_torbox_checks_the_metainfo_private_flag(tmp_path, allow_private):
+    """Private metadata only leaves ROMarr when the TorBox client is opted in."""
+    session = Router(lambda *args: Reply({"success": True, "data": {"torrent_id": 5}}))
+    client = build_client({"type": "torbox", "api_token": "test", "save_path": str(tmp_path),
+                           "allow_private": allow_private})
+    client._session = session
+    torrent = b"d4:infod4:name4:Game7:privatei1eee"
+    assert client.add_torrent_file(torrent) is allow_private
+    assert bool(session.calls) is allow_private
+    assert not client.add_torrent_file(b"<html>Login required</html>")
+    assert len(session.calls) == int(allow_private)
+
+
+def test_torbox_keeps_same_name_downloads_separate_and_ignores_foreign_ids(tmp_path):
+    """Do not collide if cloud jobs share a name or belong to another app."""
+    def handler(method, url, kwargs):
+        """Return two owned torrents plus an unrelated account download."""
+        if url.endswith("/torrents/mylist"):
+            return Reply({"success": True, "data": [
+                {"id": ident, "name": "../same", "download_finished": True, "download_present": True,
+                 "files": [{"id": 0, "name": "folder/game.sfc"}]}
+                for ident in (17, 18, 19)
+            ]})
+        if url.endswith("/torrents/requestdl"):
+            return Reply({"success": True, "data": "https://cdn.example/game.sfc"})
+        return Reply(content=ROM)
+
+    session = Router(handler)
+    client = debrid(TorBox, tmp_path, session)
+    client._remember(17, staged_by_id=True)
+    client._remember(18, staged_by_id=True)
+    rows = client.completed()
+    assert [(row["id"], row["content_path"]) for row in rows] == [
+        ("torbox:17", str(tmp_path / "torbox-17")), ("torbox:18", str(tmp_path / "torbox-18"))]
+    requests_made = [call["params"] for call in session.calls if call["url"].endswith("/requestdl")]
+    assert [(call["torrent_id"], call["file_id"]) for call in requests_made] == [("17", "0"), ("18", "0")]
+
+
+def test_torbox_poll_reports_paused_and_checks_presence(tmp_path):
+    """Only ROMarr-owned active jobs or fully present files protect the queue."""
+    session = Router(lambda *args: Reply({"success": True, "data": [
+        {"id": 5, "download_state": "paused"},
+        {"id": 6, "download_state": "stalled (no seeds)"},
+        {"id": 7, "download_finished": True, "download_present": False},
+        {"id": 8, "download_state": "metaDL"},
+        {"id": 9, "download_state": "paused"},
+    ]}))
+    client = debrid(TorBox, tmp_path, session)
+    for ident in (5, 6, 7, 8):
+        client._remember(ident)
+    assert [(d["id"], d["state"]) for d in client.active_downloads()] == [
+        ("torbox:5", "pausedDL"), ("torbox:8", "checkingDL")]
+
+
+def test_torbox_staged_file_uses_the_standard_import_pipeline(tmp_path, monkeypatch):
+    """Match a renamed cloud job to its original request and import locally."""
+    from romarr.app import ROMarr
+    from romarr.selection import Release
+
+    root = tmp_path / "library"
+    root.mkdir()
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"),
+                      "LIBRARY_KIND": "folder", "LIBRARY_PATH": str(root)})
+    monkeypatch.setattr(service, "notify", lambda *_: [])
+    client = debrid(TorBox, tmp_path / "staging", Router(torbox_handler))
+    client.romarr_id = "torbox-client"
+    service.clients = [client]
+    release = Release("Super Metroid.SNES.USA", 8, 15, (1000,),
+                      "magnet:?xt=urn:btih:" + "a" * 40, "torrent", indexer="Fixture")
+    assert service.grab(release, "Super Metroid", "snes")["ok"]
+    row = service.queue[-1]
+    assert row.download_id == "torbox:5"
+    results = service.import_finished()
+    assert results and results[0]["ok"], results
+    assert row.state == "imported"
+    files = list(root.rglob("*.smc"))
+    assert len(files) == 1 and files[0].read_bytes() == ROM

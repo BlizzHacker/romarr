@@ -84,7 +84,7 @@ from .switch_report import report as build_switch_report
 from .titled import classify_tid, TitleDBIndex, build_index as build_titled_index, validate_switch_rom
 from .downloaders import (
     Transmission, Blackhole, CLIENT_TYPES, DebridClient, HubDownloader, NZBGet, NzbgetConfig, SABnzbd, SabConfig, SiteDownloader, build_client,
-    active_torrent_queue_hash, hand_off_with_id, match_queue_item, merge_secrets, pick_client, redact,
+    TorBox, active_torrent_queue_hash, hand_off_with_id, match_queue_item, merge_secrets, pick_client, redact,
 )
 from .indexers import INDEXER_TYPES, build_indexer, indexer_timeout, merge_indexer_secrets, redact_indexer
 from .indexers import Prowlarr, ProwlarrConfig, ProwlarrDownloadError
@@ -3192,6 +3192,14 @@ class ROMarr:
         except ValueError as err:
             return {"ok": False, "error": str(err)}
         client = pick_client(pick.protocol, self.clients)
+        if (getattr(pick, "private", False) and isinstance(client, TorBox)
+                and not client.allows_private_torrents):
+            # Prefer a configured client that permits private trackers. If there
+            # is none, keep TorBox so the grab reports the policy refusal.
+            client = pick_client(pick.protocol, [
+                c for c in self.clients
+                if not isinstance(c, TorBox) or c.allows_private_torrents
+            ]) or client
         if pick.protocol == "torrent" and getattr(pick, "file_selection_required", False):
             selective = self._selective_torrent_client()
             if selective is not None:
@@ -3250,7 +3258,12 @@ class ROMarr:
             getattr(client, "supports_selective", False))
         supports_torrent_file = isinstance(client, QBittorrent) or bool(
             getattr(client, "supports_torrent_file", False))
-        if required_file and not selected_file:
+        if (isinstance(client, TorBox) and getattr(pick, "private", False)
+                and not client.allows_private_torrents):
+            ok, download_id = False, ""
+            release_fault = False
+            failure_detail = "TorBox private tracker uploads are disabled."
+        elif required_file and not selected_file:
             ok, download_id = False, ""
             release_fault = False
             failure_detail = "the source did not provide the exact file path"
@@ -3311,6 +3324,9 @@ class ROMarr:
         else:
             ok, download_id = hand_off_with_id(client, pick.download_url,
                                                name=pick.title)
+            if not ok and isinstance(client, TorBox):
+                release_fault = False
+                failure_detail = client.last_error or failure_detail
             if not ok and type(client) is Transmission and pick.download_url.lower().startswith("magnet:"):
                 from .retained_collection import magnet_hash
                 try:

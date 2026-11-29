@@ -1,13 +1,12 @@
 """Issue #90: stage Prowlarr torrent bytes locally for remote qBittorrent."""
-from pathlib import Path
+
+from unittest.mock import Mock
 
 import pytest
 
 from romarr.app import ROMarr
 from romarr.clients import QBittorrent, QbitConfig
-from romarr.indexers import (
-    Prowlarr, ProwlarrConfig, ProwlarrDownloadError,
-)
+from romarr.indexers import Prowlarr, ProwlarrConfig, ProwlarrDownloadError
 from romarr.selection import Release
 
 
@@ -368,3 +367,55 @@ def test_realdebrid_torrent_file_is_clear_failure_not_exception(debrid_service):
     service.prowlarr = prowlarr(FetchSession([Response(chunks=[TORRENT])]))
     result = service.grab(debrid_release("http://prowlarr:9696/1/download?apikey=SUPERSECRET"), "Halo 2", "xbox")
     assert not result["ok"] and "requires a magnet" in result["error"] and not calls
+
+
+def test_torbox_uploads_the_locally_fetched_torrent_and_records_queue_id(tmp_path, monkeypatch):
+    """The normal ROMarr grab path hands TorBox only metainfo and its own key."""
+    from romarr.downloaders import TorBox, TorBoxConfig, match_queue_item
+
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    monkeypatch.setattr(service, "notify", lambda *args: [])
+    indexer = FetchSession([Response(chunks=[TORRENT])])
+    service.prowlarr = prowlarr(indexer)
+    api = Mock()
+    api.post.return_value.status_code = 200
+    api.post.return_value.json.return_value = {"success": True, "data": {"torrent_id": 8}}
+    client = TorBox(TorBoxConfig(api_token="torbox-key", save_path=str(tmp_path / "staging")), api)
+    client.romarr_id = "torbox-client"
+    service.clients = [client]
+    release = debrid_release("http://prowlarr:9696/1/download?apikey=SUPERSECRET")
+    assert service.grab(release, "Halo 2", "xbox")["ok"]
+    assert len(indexer.calls) == 1
+    uploaded = api.post.call_args
+    assert uploaded.kwargs["files"]["file"][1] == TORRENT
+    assert "SUPERSECRET" not in repr(uploaded)
+    row = service.queue[-1]
+    assert row.download_id == "torbox:8" and row.download_client == "torbox-client"
+    assert match_queue_item(service.queue, {"id": "torbox:8", "name": "Renamed by TorBox"},
+                            client_id="torbox-client", client_protocol="torrent") is row
+
+
+@pytest.mark.parametrize("allow_private", [False, True])
+def test_torbox_private_tracker_policy_is_checked_before_a_proxy_fetch(tmp_path, monkeypatch, allow_private):
+    """A private result is not fetched or forwarded until its TorBox client is opted in."""
+    from dataclasses import replace
+
+    from romarr.downloaders import TorBox, TorBoxConfig
+
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    monkeypatch.setattr(service, "notify", lambda *args: [])
+    indexer = FetchSession([Response(chunks=[TORRENT])])
+    service.prowlarr = prowlarr(indexer)
+    api = Mock()
+    api.post.return_value.status_code = 200
+    api.post.return_value.json.return_value = {"success": True, "data": {"torrent_id": 8}}
+    service.clients = [TorBox(TorBoxConfig(api_token="test", save_path=str(tmp_path / "staging"),
+                                           allow_private=allow_private), api)]
+    release = replace(debrid_release("http://prowlarr:9696/1/download?apikey=SUPERSECRET"), private=True)
+    result = service.grab(release, "Halo 2", "xbox")
+    assert result["ok"] is allow_private
+    assert bool(indexer.calls) is allow_private
+    assert api.post.called is allow_private
+    assert not service.queue[-1].release_fault
+    if not allow_private:
+        assert "private tracker" in result["error"]
