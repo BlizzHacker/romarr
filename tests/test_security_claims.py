@@ -29,6 +29,17 @@ def test_the_document_exists_and_says_how_to_report(doc):
     assert "Reporting a vulnerability" in doc
 
 
+def test_the_project_pages_link_to_the_security_policy():
+    root = SECURITY.parent
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    website = (root / "website" / "index.html").read_text(encoding="utf-8")
+    assert re.search(r"\]\(SECURITY\.md\)", readme)
+    assert (
+        'href="https://github.com/BlizzHacker/romarr/blob/main/SECURITY.md"'
+        in website
+    )
+
+
 def test_the_documented_open_paths_are_the_actual_open_paths(doc, tmp_path):
     """The list in SECURITY.md is the one readers rely on."""
     handler = make_handler(ROMarr({"ROMARR_DATA": str(tmp_path / "s.json")}))
