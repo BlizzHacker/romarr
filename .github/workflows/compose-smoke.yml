@@ -17,6 +17,13 @@ permissions:
 
 jobs:
   compose-library:
-    uses: ./.github/workflows/compose-candidate-checks.yml
-    with:
-      candidate_sha: ${{ github.sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build the standard image
+        run: docker build --tag romarr-compose-smoke:local .
+      - name: Check startup with and without the library directory
+        run: bash scripts/compose-library-smoke.sh romarr-compose-smoke:local

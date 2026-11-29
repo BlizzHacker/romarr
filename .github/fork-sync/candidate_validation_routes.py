@@ -24,12 +24,12 @@ NAS_WORKFLOWS = {
     ".github/workflows/nas-packages.yml",
 }
 ANDROID_INPUTS = {
-    ".github/workflows/android-ci.yml", ".github/workflows/android-candidate-checks.yml",
+    ".github/workflows/android-ci.yml", ".github/workflows/fork-sync-quality-candidate.yml",
     "scripts/build-android.sh",
     "scripts/build-android-audit.py", "VERSION",
 }
 COMPOSE_INPUTS = {
-    ".github/workflows/compose-smoke.yml", ".github/workflows/compose-candidate-checks.yml",
+    ".github/workflows/compose-smoke.yml", ".github/workflows/fork-sync-quality-candidate.yml",
     "docker-compose.yml",
     "scripts/compose-library-smoke.sh",
 }
