@@ -150,3 +150,20 @@ def test_one_huge_directory_is_read_only_up_to_the_cap(tmp_path):
     exts = lib._extensions()
     files = lib._game_files(tmp_path / "dos" / "Big Game", exts, [])
     assert len(files) == 10
+
+
+def test_romm_platform_roms_layout_keeps_roms_as_a_container(tmp_path):
+    """RomM's `<platform>/roms/<game>` layout: `roms` is not a game."""
+    lib = library(tmp_path, "psx/roms/Tekken.chd", "psx/roms/Final Fantasy VII.chd",
+                  "dc/roms/Shenmue/Shenmue.gdi", "dc/roms/Shenmue/track01.bin")
+    assert platforms(lib) == {"Tekken": "psx", "Final Fantasy VII": "psx", "Shenmue": "dc"}
+
+
+def test_genesis_bin_cartridges_in_a_grouping_folder_stay_separate(tmp_path):
+    lib = library(tmp_path, "genesis/USA/Sonic.bin", "genesis/USA/Golden Axe.bin")
+    assert platforms(lib) == {"Sonic": "genesis", "Golden Axe": "genesis"}
+
+
+def test_a_disc_game_folder_of_bin_tracks_is_still_one_game(tmp_path):
+    lib = library(tmp_path, "psx/Ridge Racer/Track 01.bin", "psx/Ridge Racer/Track 02.bin")
+    assert platforms(lib) == {"Ridge Racer": "psx"}

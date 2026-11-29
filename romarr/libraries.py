@@ -789,10 +789,15 @@ class FolderLibrary:
     def _under_platforms(folders: tuple[str, ...]) -> tuple[str, ...]:
         """Folders from the platform down.
 
-        RomM's own layout nests every platform under `roms/`, so that folder is
-        dropped when it is not itself the platform.
+        RomM's two layouts put a `roms` folder above or below the platform:
+        `roms/<platform>/<game>` and `<platform>/roms/<game>`. Either one is a
+        container, dropped when it is not itself the platform.
         """
-        return folders[1:] if len(folders) > 1 and folders[0] == "roms" else folders
+        if len(folders) > 1 and folders[0] == "roms":
+            folders = folders[1:]
+        if len(folders) > 1 and folders[1] == "roms":
+            folders = folders[:1] + folders[2:]
+        return folders
 
     @classmethod
     def _platform_of(cls, parts: tuple[str, ...]) -> str:
@@ -846,8 +851,9 @@ class FolderLibrary:
     def _is_collection(self, folder: Path, files: list[Path]) -> bool:
         """Whether a folder groups separate cartridge games rather than holding one.
 
-        Zipped cartridges count too, but only under a cartridge platform: a
-        disc or PC game folder holding several archives is still one game.
+        Under a cartridge platform, its own extensions (Genesis `.bin`) and
+        zipped cartridges count too. A disc or PC game folder holding several
+        archives or `.bin` tracks is still one game.
         """
         direct = [f for f in files if f.parent == folder]
         if len(direct) < 2 or any(f.suffix.lower() in self.LAUNCH_FILES for f in files):
@@ -855,7 +861,7 @@ class FolderLibrary:
         cartridges = self.CARTRIDGE_ROMS
         platform = resolve_platform(folder.parent.name)
         if platform is not None and platform.media == CARTRIDGE:
-            cartridges = cartridges | self.CARTRIDGE_ARCHIVES
+            cartridges = cartridges | self.CARTRIDGE_ARCHIVES | set(platform.extensions)
         if not all(f.suffix.lower() in cartridges for f in direct):
             return False
         return len({self._bare_title(f.stem) for f in direct}) > 1
