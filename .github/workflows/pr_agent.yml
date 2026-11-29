@@ -23,7 +23,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Review with OpenRabbit
-        uses: aryanbrite/openrabbit@0350c5ff79e6efb3ba92898a46a2e420ae1c526c
+        uses: aryanbrite/openrabbit@main
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           llm_api_key: ${{ secrets.OPENROUTER_API_KEY }}
