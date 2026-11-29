@@ -334,7 +334,7 @@ jobs:
           }
       - name: Upload native proof and logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ROMarr-Windows-native-proof
           path: |
@@ -347,7 +347,7 @@ jobs:
           retention-days: 14
       - name: Upload desktop ZIP and unsigned MSIX
         if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.candidate_sha == '')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: ROMarr-Windows-desktop-packages
           path: |
@@ -365,7 +365,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
           name: ROMarr-Windows-desktop-packages
           path: assets
