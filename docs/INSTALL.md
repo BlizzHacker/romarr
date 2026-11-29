@@ -682,6 +682,24 @@ you want its own folder or a post-processing script.
 If a protocol has no client, releases of that protocol are ranked and then
 refused. The Download Clients page names any protocol left uncovered.
 
+#### TorBox
+
+In **Settings → Download Clients**, add **TorBox**, enter the API key from
+your TorBox settings and choose a writable **Save Path**. Click **Test** and
+save the client. ROMarr sends magnets or uploads torrent files it retrieves
+through Prowlarr, then stages finished files locally for verification and
+import. Use a separate Save Path for each TorBox account.
+
+Turn on **Cached torrents only** to skip torrents TorBox would need to fetch
+from peers. **Seeding** defaults to the account setting. The other choices
+request automatic seeding, seeding, or no seeding for this client. TorBox
+applies its account and plan limits. [TorBox torrent options](https://api-docs.torbox.app/docs/torrents).
+
+Known private tracker releases and torrent files marked private require
+**Allow private tracker torrents**. Use that option only when your tracker
+permits TorBox. A configured torrent client that permits private trackers
+can handle those releases while TorBox handles public ones.
+
 ### Library
 
 | Variable | Default | If it is wrong |

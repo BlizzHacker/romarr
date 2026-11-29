@@ -214,6 +214,32 @@ def _is_torrent_payload(data: bytes) -> bool:
         return False
 
 
+def torrent_is_private(data: bytes) -> bool | None:
+    """Read the metainfo's private flag, or None for invalid or ambiguous input."""
+    if not isinstance(data, bytes) or len(data) > MAX_TORRENT_BYTES or not _is_torrent_payload(data):
+        return None
+    pos = 1
+    private = None
+    budget = [MAX_BENCODE_TOKENS]
+    while pos < len(data) - 1:
+        key, pos = _read_bencoded_string(data, pos)
+        if key != b"info":
+            pos = _skip_bencoded(data, pos, depth=1, budget=budget)
+            continue
+        if private is not None:
+            return None
+        private = False
+        pos += 1  # The validated info value is a dictionary.
+        while data[pos] != ord("e"):
+            key, pos = _read_bencoded_string(data, pos)
+            end = _skip_bencoded(data, pos, depth=2, budget=budget)
+            if key == b"private" and data[pos:end] != b"i0e":
+                private = True
+            pos = end
+        pos += 1
+    return private
+
+
 # Trackers merged into a rebuilt magnet. An infoHash alone is enough only if
 # the client finds peers by DHT; indexers hand back bare hashes routinely, and
 # a magnet with no announce target can simply never start.
