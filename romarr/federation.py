@@ -42,6 +42,7 @@ import logging
 import secrets
 import time
 from dataclasses import asdict, dataclass, field, fields
+from functools import lru_cache
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, quote, urlsplit
 
@@ -213,13 +214,39 @@ class Peer:
         if self.scope == "verified":
             return bool(getattr(game, "verified", False))
         if self.scope == "platforms":
-            wanted = {p.lower() for p in self.platforms}
-            return str(getattr(game, "platform", "")).lower() in wanted
+            wanted = {platform_slug(p).casefold() for p in self.platforms}
+            return game_platform(game).casefold() in wanted
         return False
 
 
 def new_peer_id() -> str:
     return secrets.token_hex(8)
+
+
+#: The most rows one page of a shared shelf carries. A friend's server pages
+#: through the rest, so a library past this size is shared whole rather than cut.
+SHELF_PAGE = 5000
+
+
+@lru_cache(maxsize=4096)
+def platform_slug(value: str) -> str:
+    """One name per platform: `3ds` and `Nintendo 3DS` are the same shelf.
+
+    A folder library names platforms by folder and RomM by display name, so
+    a server with both shared every console twice. A name `resolve` does not
+    know is kept as it was rather than dropped.
+    """
+    from .platforms import resolve
+
+    text = str(value or "").strip()
+    parsed = resolve(text) if text else None
+    return parsed.slug if parsed else text
+
+
+def game_platform(game) -> str:
+    """The canonical platform of a library row."""
+    return platform_slug(str(getattr(game, "platform_slug", "")
+                             or getattr(game, "platform", "") or ""))
 
 
 def new_token() -> str:
@@ -551,28 +578,35 @@ class Federation:
             return None
         return peer
 
-    def project(self, peer: Peer, games, limit: int = 5000) -> list[dict]:
-        """What this peer is allowed to see, in a shape that leaks nothing.
+    def project(self, peer: Peer, games, limit: int = SHELF_PAGE) -> list[dict]:
+        """The first page of what this peer may see; see `project_page`."""
+        return self.project_page(peer, games, limit=limit)[0]
+
+    def project_page(self, peer: Peer, games, offset: int = 0,
+                     limit: int = SHELF_PAGE) -> tuple[list[dict], int]:
+        """One page of what this peer is allowed to see, and how much there is.
 
         No filesystem paths, no library-server URLs, no internal ids, no
         credentials -- a title, a platform, and whether it is verified. The
         origin marker travels so a downstream peer can see the content is
-        not that server's to give.
+        not that server's to give. The total is what lets the peer ask for
+        the next page instead of taking the first one for the whole shelf.
         """
         out = []
+        total = 0
         for game in games:
             if not peer.may_see(game):
                 continue
-            out.append({
-                "title": getattr(game, "name", ""),
-                "platform": getattr(game, "platform", ""),
-                "year": getattr(game, "year", 0) or 0,
-                "verified": bool(getattr(game, "verified", False)),
-                "origin": self.name,
-            })
-            if len(out) >= limit:
-                break
-        return out
+            if offset <= total < offset + limit:
+                out.append({
+                    "title": getattr(game, "name", ""),
+                    "platform": game_platform(game),
+                    "year": getattr(game, "year", 0) or 0,
+                    "verified": bool(getattr(game, "verified", False)),
+                    "origin": self.name,
+                })
+            total += 1
+        return out, total
 
     # -- netplay -------------------------------------------------------------
     #
@@ -630,12 +664,9 @@ class Federation:
         """
         wanted = str(offer.get("sha1") or "").lower()
         title = str(offer.get("title") or "")
-        from .platforms import resolve
 
         def platform_key(value):
-            text = str(value or "").casefold()
-            parsed = resolve(text)
-            return parsed.slug if parsed else text
+            return platform_slug(str(value or "")).casefold()
 
         platform = platform_key(offer.get("platform"))
         if not wanted:

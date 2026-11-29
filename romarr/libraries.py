@@ -27,9 +27,12 @@ import os
 import re
 import time
 from collections import deque
+from itertools import islice
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
+
+from .platforms import CARTRIDGE, resolve as resolve_platform
 
 import requests
 
@@ -783,55 +786,184 @@ class FolderLibrary:
                                         and parent.name.lower() == "contents")
 
     @staticmethod
-    def _platform_of(parts: tuple[str, ...]) -> str:
-        """The platform folder under the root, however deep the file sits.
+    def _under_platforms(folders: tuple[str, ...]) -> tuple[str, ...]:
+        """Folders from the platform down.
 
-        `snes/USA/Game.smc` and `switch/Game/update/Game.nsp` are snes and
-        switch, not USA and update. RomM's own layout nests every platform
-        under `roms/`, so that folder is skipped when it is not the platform.
+        RomM's two layouts put a `roms` folder above or below the platform:
+        `roms/<platform>/<game>` and `<platform>/roms/<game>`. Either one is a
+        container, dropped when it is not itself the platform.
         """
-        folders = parts[:-1]
         if len(folders) > 1 and folders[0] == "roms":
             folders = folders[1:]
+        if len(folders) > 1 and folders[1] == "roms":
+            folders = folders[:1] + folders[2:]
+        return folders
+
+    @classmethod
+    def _platform_of(cls, parts: tuple[str, ...]) -> str:
+        """The platform folder under the root, however deep the file sits.
+
+        `snes/Game.smc` and `switch/Game/update/Game.nsp` are snes and switch,
+        not Game and update.
+        """
+        folders = cls._under_platforms(parts[:-1])
         return folders[0] if folders else ""
 
+    @classmethod
+    def _is_game_dir(cls, folders: tuple[str, ...]) -> bool:
+        """Whether a folder, given relative to the root, holds one game.
+
+        A folder directly inside a platform folder is a game, the way RomM
+        reads `roms/<platform>/<game>/`: a Dreamcast GDI and its tracks, a
+        Switch base with its update and DLC, a DOS or Windows install. Read
+        file by file they surface as games called `track03` and `SETUP`.
+        `_is_collection` keeps a folder of separate cartridges file by file.
+        """
+        return len(cls._under_platforms(folders)) == 2
+
+    #: Files that say how to launch the rest of a game folder: a playlist or a
+    #: disc sheet. Without one, the largest file is the game.
+    LAUNCH_FILES = (".m3u", ".gdi", ".cue", ".ccd", ".mds")
+
+    #: A game folder stops being read past this many ROM-looking files; the
+    #: game is still listed from what was read. The largest seen is ~1,900.
+    GAME_FOLDER_MAX_FILES = 20_000
+
+    #: Cartridge dumps: one file is one whole game. A folder of several of
+    #: these with different titles is somebody's grouping -- `snes/USA/`,
+    #: `nes/Hacks/` -- not one game, so its files stay games of their own.
+    #: `.bin` is left out on purpose: it is a Genesis cartridge and also every
+    #: CD track and Xbox data file there is.
+    CARTRIDGE_ROMS = frozenset({
+        ".nes", ".fds", ".unf", ".sfc", ".smc", ".fig", ".swc", ".gb", ".gbc",
+        ".gba", ".n64", ".z64", ".v64", ".nds", ".3ds", ".md", ".gen", ".smd",
+        ".sms", ".gg", ".32x", ".sg", ".pce", ".sgx", ".a26", ".a52", ".a78",
+        ".lnx", ".j64", ".ngp", ".ngc", ".ws", ".wsc", ".vb", ".min", ".vec",
+    })
+
+    @staticmethod
+    def _bare_title(stem: str) -> str:
+        return re.sub(r"[\(\[][^\)\]]*[\)\]]", "", stem).strip().casefold()
+
+    #: Archives a cartridge set is usually kept in, one game per archive.
+    CARTRIDGE_ARCHIVES = frozenset({".zip", ".7z"})
+
+    def _is_collection(self, folder: Path, files: list[Path]) -> bool:
+        """Whether a folder groups separate cartridge games rather than holding one.
+
+        Under a cartridge platform, its own extensions (Genesis `.bin`) and
+        zipped cartridges count too. A disc or PC game folder holding several
+        archives or `.bin` tracks is still one game.
+        """
+        direct = [f for f in files if f.parent == folder]
+        if len(direct) < 2 or any(f.suffix.lower() in self.LAUNCH_FILES for f in files):
+            return False
+        cartridges = self.CARTRIDGE_ROMS
+        platform = resolve_platform(folder.parent.name)
+        if platform is not None and platform.media == CARTRIDGE:
+            cartridges = cartridges | self.CARTRIDGE_ARCHIVES | set(platform.extensions)
+        if not all(f.suffix.lower() in cartridges for f in direct):
+            return False
+        return len({self._bare_title(f.stem) for f in direct}) > 1
+
+    def _scan_dir(self, directory: Path, exts: set[str], failures: list):
+        """One directory's subfolders and ROM-looking files, as `(path, is_dir)`.
+
+        Hidden folders and NAND stores are left out. A read that fails is
+        recorded in `failures` rather than ending the scan.
+        """
+        try:
+            for entry in self._directory_entries(directory):
+                try:
+                    if self._fs_call(lambda: entry.is_dir(follow_symlinks=False)):
+                        if not self._skipped_dir(entry.name, directory):
+                            yield Path(entry.path), True
+                    elif (os.path.splitext(entry.name)[1].lower() in exts
+                          and self._fs_call(entry.is_file)):
+                        yield Path(entry.path), False
+                except OSError as err:
+                    failures.append(type(err).__name__)
+        except OSError as err:
+            failures.append(type(err).__name__)
+
+    def _game_files(self, folder: Path, exts: set[str], failures: list) -> list[Path]:
+        """Every ROM-looking file under one game folder, at any depth."""
+        files: list[Path] = []
+        pending = deque([folder])
+        while pending and len(files) < self.GAME_FOLDER_MAX_FILES:
+            for path, is_dir in self._scan_dir(pending.popleft(), exts, failures):
+                if is_dir:
+                    pending.append(path)
+                    continue
+                files.append(path)
+                if len(files) >= self.GAME_FOLDER_MAX_FILES:
+                    break
+        return files
+
+    def _launch_file(self, files: list[Path]) -> Path:
+        """The file that stands for a game folder: its playlist, else its largest."""
+        for ext in self.LAUNCH_FILES:
+            sheets = [f for f in files if f.suffix.lower() == ext]
+            if sheets:
+                return min(sheets, key=lambda f: (len(f.parts), str(f)))
+
+        def size(path: Path) -> int:
+            try:
+                return self._fs_call(lambda: path.stat().st_size)
+            except OSError:
+                return -1
+        return max(files, key=lambda f: (size(f), str(f)))
+
+    def _games(self, exts: set[str], failures: list):
+        """Every `(game, launch file)` under the root, breadth-first and unsorted.
+
+        A loose ROM is its own launch file; a game folder is read whole and
+        stands for one game.
+        """
+        depth = len(self._root.parts)
+        pending = deque([self._root])
+        while pending:
+            for path, is_dir in self._scan_dir(pending.popleft(), exts, failures):
+                if not is_dir:
+                    yield path, path
+                elif not self._is_game_dir(path.parts[depth:]):
+                    pending.append(path)
+                elif files := self._game_files(path, exts, failures):
+                    if self._is_collection(path, files):
+                        yield from ((f, f) for f in files)
+                    else:
+                        yield path, self._launch_file(files)
+
     def _walk(self, limit: int):
-        """Stream ROM-looking paths breadth-first, without sorting the whole tree."""
+        """Stream up to `limit` games; raise on any folder that could not be read."""
         if not self.configured or limit <= 0:
             return
-        exts = self._extensions()
-        pending = deque([self._root])
-        seen = 0
-        failures = []
-        while pending and seen < limit:
-            directory = pending.popleft()
-            try:
-                for entry in self._directory_entries(directory):
-                    try:
-                        if self._fs_call(lambda: entry.is_dir(follow_symlinks=False)):
-                            if not self._skipped_dir(entry.name, directory):
-                                pending.append(Path(entry.path))
-                        elif (os.path.splitext(entry.name)[1].lower() in exts
-                              and self._fs_call(entry.is_file)):
-                            seen += 1
-                            yield Path(entry.path)
-                            if seen >= limit:
-                                break
-                    except OSError as err:
-                        failures.append(type(err).__name__)
-            except OSError as err:
-                failures.append(type(err).__name__)
+        failures: list[str] = []
+        yield from islice(self._games(self._extensions(), failures), limit)
         if failures:
             raise FolderScanError(failures)
+
+    @staticmethod
+    def _title_of(game: Path, launch: Path, exts: set[str]) -> str:
+        """A loose ROM's stem, or a game folder's name.
+
+        A folder named the ES-DE way, `Cosmic Spacehead.dos`, loses that suffix;
+        `Shenmue (NA, Rev 1.003)` keeps its dots, since `.003)` is no extension.
+        """
+        if game == launch:
+            return game.stem
+        stem, ext = os.path.splitext(game.name)
+        return stem if stem and ext.lower() in exts else game.name
 
     def iter_games(self, limit: int | None = None):
         """Read a folder once for progressive refresh; propagate incomplete reads."""
         depth = len(self._root.parts)
-        for path in self._walk(self.MAX_SCAN if limit is None else limit):
-            yield Game(id=str(path), name=path.stem,
-                       platform=self._platform_of(path.parts[depth:]),
-                       extension=path.suffix.lower(),
-                       file_name=path.name, local_path=str(path))
+        exts = self._extensions()
+        for game, launch in self._walk(self.MAX_SCAN if limit is None else limit):
+            yield Game(id=str(launch), name=self._title_of(game, launch, exts),
+                       platform=self._platform_of(launch.parts[depth:]),
+                       extension=launch.suffix.lower(),
+                       file_name=launch.name, local_path=str(launch))
 
     # Past this many top-level folders the check stops being cheap, and the
     # library is read in full instead.
@@ -877,7 +1009,7 @@ class FolderLibrary:
 
     def games(self, limit: int = 60, offset: int = 0,
               timeout: int | None = None) -> list[Game]:
-        """One game per ROM file.
+        """One game per loose ROM file, and one per game folder.
 
         The platform is the folder under the root, because that is the layout
         every one of these frontends imposes -- and it is the same layout the

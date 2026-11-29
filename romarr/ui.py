@@ -4007,7 +4007,9 @@ async function friendShelf(peerId, opts){
   const page=Math.floor(FSHELF.offset/100)+1;
   const isRomM=r.kind==='romm';
   const canFetch=r.access==='fetch'&&!isRomM;
-  const sortedPlats=(r.platforms||[]).slice().sort((a,b)=>a.localeCompare(b,undefined,{sensitivity:'base',numeric:true}));
+  const platNames=r.platform_names||{};
+  const platName=pl=>Object.prototype.hasOwnProperty.call(platNames,pl)?platNames[pl]:pl;
+  const sortedPlats=(r.platforms||[]).slice().sort((a,b)=>platName(a).localeCompare(platName(b),undefined,{sensitivity:'base',numeric:true}));
   out.innerHTML=`<div style="margin-top:18px;border-top:1px solid var(--line);
       padding-top:16px">
     <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px">
@@ -4027,7 +4029,7 @@ async function friendShelf(peerId, opts){
       <div class="row" style="align-items:center;flex-wrap:wrap;gap:8px">
         <b>Bulk Platform Recovery / Missing Sync:</b>
         <select id="fs-sync-plat" aria-label="Platform to compare">
-          ${sortedPlats.map(pl=>`<option value="${esc(pl)}"${pl===FSHELF.platform?' selected':''}>${esc(pl)}</option>`).join('')}
+          ${sortedPlats.map(pl=>`<option value="${esc(pl)}"${pl===FSHELF.platform?' selected':''}>${esc(platName(pl))}</option>`).join('')}
         </select>
         <button class="btn ghost" id="fs-sync-preview">Compare Missing</button>
         ${canFetch?'<button class="btn" id="fs-sync-pull">Pull Missing from '+esc(r.friend||'Friend')+'</button>':''}
@@ -4039,7 +4041,7 @@ async function friendShelf(peerId, opts){
         value="${esc(FSHELF.q)}" style="flex:1;min-width:200px">
       <select id="fs-plat"><option value="">All platforms</option>
         ${sortedPlats.map(pl=>`<option value="${esc(pl)}"${
-          pl===FSHELF.platform?' selected':''}>${esc(pl)}</option>`).join('')}
+          pl===FSHELF.platform?' selected':''}>${esc(platName(pl))}</option>`).join('')}
       </select>
       <button class="btn ghost" id="fs-refresh">Refresh from them</button>
     </div>
@@ -4047,7 +4049,7 @@ async function friendShelf(peerId, opts){
       <th>Year</th><th>Verified</th><th></th></tr></thead><tbody>
       ${rows.map(g=>`<tr>
         <td>${esc(g.title||'')}</td>
-        <td>${esc(g.platform||'')}</td>
+        <td>${esc(platName(g.platform||''))}</td>
         <td>${g.year||''}</td>
         <td>${g.verified?'<span class="pill imported">verified</span>':''}</td>
         <td style="text-align:right"><div class="rowact">
