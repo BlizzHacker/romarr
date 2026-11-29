@@ -734,6 +734,14 @@ Do not set both names for the same thing — the new one wins.
 
 ---
 
+## ROMarr Lite and private administration
+
+Choose **ROMarr Lite** in the setup guide to organize folders or connect a library you already use. To start a fresh server in Lite mode, set `ROMARR_INSTALL_PROFILE=lite`. It defaults a new installation to a folder library and skips automatic ROM Hub plugin installation. Set `LIBRARY_KIND` explicitly to use another library and add individual plugins or services from Settings or Hub.
+
+On a direct install, set `ROMARR_PRIVATE_ACCESS=1` to bind ROMarr to IPv4 loopback. Access it locally or via a trusted private tunnel. In Docker, use a loopback host port such as `127.0.0.1:6868:6868` for local administration, or a dedicated private Docker network for connections from other containers. Keep authentication enabled and verify the admin port is inaccessible from outside your private network.
+
+For a public streaming or download site, self-host [Yarr.It](https://yarrit.com/games.html) and configure its selected game sources. Keep its connection to ROMarr server-side on the private network. Public sites are discoverable and service operators may see network metadata.
+
 ## Where your data lives
 
 | | Docker | Proxmox LXC / source |

@@ -241,3 +241,25 @@ def test_digest_stops_a_growing_stream_at_budget(monkeypatch):
     with pytest.raises(ValueError, match="size limit"):
         reports._digest(source)
     assert source.tell() == 9
+
+
+def test_feedback_uses_server_token_and_only_reviewed_fields(tmp_path, monkeypatch):
+    key_file = tmp_path / "issue-token"
+    key_file.write_text("service-key\n")
+    service = manager(tmp_path, env={"ROMARR_GITHUB_ISSUES_TOKEN_FILE": str(key_file),
+                                     "ROMARR_GITHUB_ISSUES_TOKEN": "fallback"})
+    monkeypatch.setattr(reports.requests, "post", lambda url, **kw: (
+        captured.update(kw) or SimpleNamespace(status_code=201, json=lambda: {
+            "html_url": "https://github.com/BlizzHacker/romarr/issues/999"})))
+    captured = {}
+    service.version = "1.18.0"
+    assert service.list()["direct_github"]
+    assert service.github("Improve filters", "Save presets", confirm=True, kind="idea")["mode"] == "submitted"
+    assert captured["headers"]["Authorization"] == "Bearer service-key"
+    assert captured["json"] == {
+        "title": "Improve filters",
+        "body": "ROMarr version: 1.18.0\n\nCategory: Idea\n\nSave presets",
+    }
+    with pytest.raises(ValueError, match="category"):
+        service.github("Improve filters", "Save presets", kind="unknown")
+    assert not captured["allow_redirects"]

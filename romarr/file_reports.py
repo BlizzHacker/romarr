@@ -496,6 +496,23 @@ class FileReports:
             out["status"] = "interrupted"
         return out
 
+    def _issue_token(self):
+        """Use a server-held reporter token, with a file taking precedence."""
+        filename = str(self.env.get("ROMARR_GITHUB_ISSUES_TOKEN_FILE") or "").strip()
+        if filename:
+            try:
+                path = Path(filename)
+                if not path.is_file():
+                    return ""
+                with path.open(encoding="utf-8") as stream:
+                    raw = stream.read(4097)
+                if len(raw) <= 4096:
+                    return raw.strip()
+            except (OSError, ValueError):
+                pass
+            return ""
+        return str(self.env.get("ROMARR_GITHUB_ISSUES_TOKEN") or "").strip()
+
     def list(self):
         """Return bounded local reports and whether direct GitHub submission is configured."""
         with self.lock:
@@ -505,7 +522,7 @@ class FileReports:
                     records.append(self._public(self._read(p.stem)))
                 except (OSError, ValueError, KeyError, TypeError):
                     continue
-            return {"items": records, "version": self.version, "direct_github": bool(self.env.get("ROMARR_GITHUB_ISSUES_TOKEN"))}
+            return {"items": records, "version": self.version, "direct_github": bool(self._issue_token())}
 
     def submit(self, relative, category, notes=""):
         """Queue a report only for a regular non-linked file in the configured library."""
@@ -700,24 +717,34 @@ class FileReports:
         lines.append("No file bytes are attached to this issue. No-detections is not a guarantee of safety.")
         return "\n".join(lines)
 
-    def github(self, title, body, confirm=False, report_id=""):
+    def github(self, title, body, confirm=False, report_id="", kind=""):
         """Create a reviewed issue only with an explicit configured token and user consent."""
         title, body = str(title or "").strip(), str(body or "").strip()
+        if not body:
+            raise ValueError("Describe the problem or idea before submitting")
+        kinds = {"problem": "Problem", "bug": "Bug", "suggestion": "Suggestion", "idea": "Idea"}
+        if not isinstance(kind, str) or (kind and kind not in kinds):
+            raise ValueError("Choose a feedback category")
+        if kind:
+            body = "Category: " + kinds[kind] + "\n\n" + body
         if self.version:
             body = "ROMarr version: " + self.version + "\n\n" + body
         if report_id:
             body = str(body or "") + "\n\n" + self.evidence_text(report_id)
         url = issue_draft(title, body)
-        token = str(self.env.get("ROMARR_GITHUB_ISSUES_TOKEN") or "")
+        token = self._issue_token()
         if not token or not confirm:
             return {"mode": "browser", "url": url, "requires_review": True}
         with self.lock:
             if self.last_issue and time.monotonic() - self.last_issue < 30:
                 raise ValueError("Wait 30 seconds between GitHub submissions")
             self.last_issue = time.monotonic()
-        response = requests.post("https://api.github.com/repos/BlizzHacker/romarr/issues",
-            headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"},
-            json={"title": title, "body": body}, timeout=(5, 25), allow_redirects=False)
+        try:
+            response = requests.post("https://api.github.com/repos/BlizzHacker/romarr/issues",
+                headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json"},
+                json={"title": title, "body": body}, timeout=(5, 25), allow_redirects=False)
+        except requests.RequestException:
+            raise ValueError("Could not confirm submission. Check GitHub before retrying.") from None
         if response.status_code != 201:
             raise ValueError("GitHub did not accept the issue (HTTP " + str(response.status_code) + ")")
         link = response.json().get("html_url", "")

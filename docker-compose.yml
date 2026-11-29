@@ -74,7 +74,9 @@ services:
       # Your game library. LIBRARY_KIND is romm, gaseous, retrom or folder.
       # `folder` needs no URL and no account -- only LIBRARY_PATH -- and is
       # what Batocera, ES-DE, EmuDeck and friends want.
-      LIBRARY_KIND: romm
+      # Leave the library kind blank to use the install profile's default.
+      ROMARR_INSTALL_PROFILE: ${ROMARR_INSTALL_PROFILE:-}
+      LIBRARY_KIND: ${LIBRARY_KIND:-}
       LIBRARY_URL: http://romm:8080
       LIBRARY_USERNAME: romarr
       LIBRARY_PASSWORD: ""

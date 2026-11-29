@@ -161,3 +161,20 @@ def test_issue_122_platform_placeholder_defaults_and_dropdown_display():
 
     # 3. enhancePlatformSelect excludes disabled empty-value placeholders from dropdown list & search
     assert "if(o.disabled && o.value==='') continue;" in html
+
+
+def test_sidebar_promotes_github_above_android_beta():
+    html = page()
+    assert html.index('id="github-star-link"') < html.index('id="github-star-goal"') < html.index('Android Beta')
+    assert "1,000" in html
+    assert 'href="#reports"' in html
+
+
+def test_only_v118_builds_render_the_release_dialog(monkeypatch):
+    from romarr import version
+
+    monkeypatch.setattr(version, "VERSION", "1.17.0")
+    assert '<dialog id="release-announcement"' not in page()
+    monkeypatch.setattr(version, "VERSION", "1.18.0+fixture")
+    assert '<dialog id="release-announcement"' in page()
+    assert 'data-version="1.18.0"' in page()
