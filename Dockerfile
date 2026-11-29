@@ -117,6 +117,10 @@ RUN set -eu; \
 
 COPY --from=builder /install /usr/local
 
+# Keep the installer and its vendored HTTP and MessagePack libraries current.
+RUN printf '%s\n' 'pip==26.3 --hash=sha256:f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13' \
+ | python -m pip --isolated install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /dev/stdin
+
 # pyseccomp asks ctypes.util.find_library("seccomp") before opening the C
 # library. On Alpine that helper relies on linker/compiler discovery tools
 # which belong in the builder, so it returns None even though the runtime
