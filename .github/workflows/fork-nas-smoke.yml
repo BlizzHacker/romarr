@@ -118,7 +118,7 @@ jobs:
           mkdir -p dist && cp "$RUNNER_TEMP"/spksrc/packages/romarr_noarch-dsm7_*.spk dist/
       - name: Install, start, upgrade and remove it the way DSM does
         run: sudo packaging/synology/test/dsm-spk-smoke.sh dist/romarr_noarch-dsm7_*.spk
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: github.event_name != 'push' && inputs.candidate_sha == ''
         with:
           name: synology-spk
@@ -162,7 +162,7 @@ jobs:
               cp build/*.qpkg /out/'
       - name: Run it the way QTS does
         run: sudo PORT=16869 packaging/qnap/test/qts-qpkg-smoke.sh dist/romarr_*.qpkg
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: github.event_name != 'push' && inputs.candidate_sha == ''
         with:
           name: qnap-qpkg
@@ -198,7 +198,7 @@ jobs:
           (cd "$RUNNER_TEMP" && python3 apkg-tools.py create apk --destination "$GITHUB_WORKSPACE/dist")
       - name: Install and run it the way ADM does
         run: sudo PORT=16870 packaging/asustor/test/adm-apk-smoke.sh dist/romarr_*_any.apk
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: github.event_name != 'push' && inputs.candidate_sha == ''
         with:
           name: asustor-apk
