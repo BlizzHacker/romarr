@@ -156,8 +156,10 @@ const j=(url,options)=>{
   throw Error(url);
 };
 """
-    result = subprocess.run([node, "-e", harness + JS[start:end] + checks],
-                            capture_output=True, text=True, timeout=15)
+    result = subprocess.run(
+        [node, "-"], input=harness + JS[start:end] + checks,
+        capture_output=True, encoding="utf-8", timeout=15,
+    )
     assert result.returncode == 0, result.stderr
 
 
