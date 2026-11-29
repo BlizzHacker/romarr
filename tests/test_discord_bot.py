@@ -339,3 +339,93 @@ def test_a_durable_want_saves_an_entry_it_already_had(service, monkeypatch):
     monkeypatch.setattr(service.store, "save", lambda **kw: saves.append(kw))
     service.store.want("EarthBound", "snes", monitored=False, durable=True)
     assert saves == [{"raise_on_error": True}]
+
+
+# -- the public server: setup help only, no access to this ROMarr ------------------
+
+def test_public_server_is_optional_and_must_differ_from_the_private_one(env):
+    assert DiscordBot(None, env).config.public_guild is None
+    env["ROMARR_DISCORD_PUBLIC_GUILD_ID"] = env["ROMARR_DISCORD_GUILD_ID"]
+    assert DiscordBot(None, env).status()["state"] == "invalid"
+    env["ROMARR_DISCORD_PUBLIC_GUILD_ID"], env["ROMARR_DISCORD_PUBLIC_CHANNEL_ID"] = "900", "901"
+    config = DiscordBot(None, env).config
+    assert (config.public_guild, config.public_channel) == (900, 901)
+
+
+def test_public_help_is_allowed_only_in_its_server_and_channel(env):
+    env["ROMARR_DISCORD_PUBLIC_GUILD_ID"], env["ROMARR_DISCORD_PUBLIC_CHANNEL_ID"] = "900", "901"
+    config = DiscordBot(None, env).config
+    nobody = SimpleNamespace(roles=())
+    assert config.allows_public(SimpleNamespace(guild_id=900, channel_id=901, user=nobody))
+    assert not config.allows_public(SimpleNamespace(guild_id=900, channel_id=902, user=nobody))
+    assert not config.allows_public(SimpleNamespace(guild_id=100, channel_id=901, user=nobody))
+    # Public members never pass the private commands' check.
+    assert not config.allows(SimpleNamespace(guild_id=900, channel_id=901, user=nobody))
+
+
+def test_public_help_runs_the_model_with_no_tools(service, monkeypatch):
+    from romarr import chat_agent
+    seen = {}
+
+    def fake_chat(svc, identity, text, **options):
+        seen.update(identity=identity, **options)
+        return iter([{"type": "text", "delta": "Mount /roms and open Settings → Libraries."},
+                     {"type": "done"}])
+
+    monkeypatch.setattr(chat_agent, "chat", fake_chat)
+    monkeypatch.setattr(chat_agent, "config", lambda svc: {"enabled": True})
+    bot = service.discord_bot
+    object.__setattr__(bot.config, "public_guild", 900)
+    assert "Settings → Libraries" in bot._public_help(7, "How do I add my ROM folder?")
+    assert seen["allowed_tools"] == frozenset()
+    assert seen["identity"] == "discord-public:900:7"
+    assert "no access to anyone's ROMarr server" in seen["system_prompt"]
+    assert "groups.google.com/g/romarr-testers" in seen["system_prompt"]
+
+
+def test_public_help_without_a_configured_agent_points_to_the_docs(service, monkeypatch):
+    from romarr import chat_agent
+    monkeypatch.setattr(chat_agent, "config", lambda svc: {"enabled": False})
+    assert "GETTING-STARTED" in service.discord_bot._public_help(7, "help")
+
+
+def test_no_tool_set_means_no_tools_reach_the_provider(service, monkeypatch):
+    """The empty allowlist yields no tool specs at all, not every tool."""
+    from romarr import chat_agent
+    sent = {}
+
+    def fake_stream(cfg, wire, tools, **kw):
+        sent["tools"] = tools
+        yield ("text", "ok")
+
+    monkeypatch.setattr(chat_agent.providers, "stream", fake_stream)
+    cfg = {**chat_agent.DEFAULTS, "enabled": True, "tool_mode": "native"}
+    list(chat_agent._loop(service, "u", cfg, [{"role": "user", "content": "hi"}],
+                          allowed_tools=frozenset(), system_prompt="x"))
+    assert not sent["tools"]
+
+
+def test_the_public_server_gets_only_the_help_command(service, env, monkeypatch):
+    """/romarr (library, requests, private chat) is never registered in the public server."""
+    discord = pytest.importorskip("discord")
+    env.update(ROMARR_DISCORD_AI_ENABLED="1", ROMARR_DISCORD_PUBLIC_GUILD_ID="900",
+               ROMARR_DISCORD_PUBLIC_CHANNEL_ID="901")
+    bot = DiscordBot(service, env)
+    sync = AsyncMock()
+    monkeypatch.setattr(discord.app_commands.CommandTree, "sync", sync)
+
+    async def exercise():
+        async with bot._make_client(discord) as client:
+            await client.setup_hook()
+            private, public = discord.Object(id=100), discord.Object(id=900)
+            assert sync.await_count == 2
+            tree = client._connection._command_tree
+            assert not tree.get_commands()
+            assert [c.name for c in tree.get_commands(guild=private)] == ["romarr"]
+            assert [c.name for c in tree.get_commands(guild=public)] == ["romarr-help"]
+            wrong_channel = _interaction(guild=900, channel=999)
+            await tree.get_command("romarr-help", guild=public).callback(wrong_channel, "help?")
+            assert wrong_channel.response.send_message.await_args.kwargs["ephemeral"]
+            wrong_channel.response.defer.assert_not_called()
+
+    asyncio.run(exercise())

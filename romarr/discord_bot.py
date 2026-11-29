@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import threading
+import time
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -45,6 +46,11 @@ def _id(env, name, *, required=False):
     return int(value)
 
 
+PUBLIC_COOLDOWN = 20.0  # seconds between one member's public questions
+PUBLIC_QUESTION_MAX = 1000
+SETUP_GUIDE = "https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md"
+
+
 @dataclass(frozen=True)
 class Config:
     """Deployment-owned Discord credentials and access rules."""
@@ -55,6 +61,8 @@ class Config:
     notify_channel: int | None
     ai: bool
     token: str = field(repr=False)
+    public_guild: int | None = None
+    public_channel: int | None = None
 
     @classmethod
     def from_env(cls, env):
@@ -86,7 +94,12 @@ class Config:
             token = str(env.get(prefix + "TOKEN") or "").strip()
         if not token or len(token) > 4096 or not token.isascii() or any(c.isspace() for c in token):
             raise ValueError("Set ROMARR_DISCORD_TOKEN_FILE or ROMARR_DISCORD_TOKEN to a bot token.")
-        return cls(guild, role, channel, notify, _enabled(env, prefix + "AI_ENABLED"), token)
+        public_guild = _id(env, prefix + "PUBLIC_GUILD_ID")
+        public_channel = _id(env, prefix + "PUBLIC_CHANNEL_ID")
+        if public_guild is not None and public_guild == guild:
+            raise ValueError("ROMARR_DISCORD_PUBLIC_GUILD_ID must be a different server.")
+        return cls(guild, role, channel, notify, _enabled(env, prefix + "AI_ENABLED"), token,
+                   public_guild, public_channel)
 
     def allows(self, interaction):
         """Check the server, channel and member's role on every interaction.
@@ -101,6 +114,11 @@ class Config:
         if self.role == self.guild:
             return True
         return any(role.id == self.role for role in getattr(interaction.user, "roles", ()))
+
+    def allows_public(self, interaction):
+        """The public server's help command: its server and, if set, its one channel."""
+        return (self.public_guild is not None and interaction.guild_id == self.public_guild
+                and (self.public_channel is None or interaction.channel_id == self.public_channel))
 
 
 def _activity_webhook(env):
@@ -345,6 +363,7 @@ class DiscordBot:
         """Register private slash commands with a guild-scoped command tree."""
         plugin, cfg = self, self.config
         guild = discord.Object(id=cfg.guild)
+        public = discord.Object(id=cfg.public_guild) if cfg.public_guild else None
         mentions = discord.AllowedMentions.none()
         app_commands = discord.app_commands
 
@@ -352,8 +371,10 @@ class DiscordBot:
             """Gateway callbacks for command registration and connection status."""
 
             async def setup_hook(self):
-                """Register commands once per login in the configured server."""
+                """Register commands once per login in the configured servers."""
                 await tree.sync(guild=guild)
+                if public is not None:
+                    await tree.sync(guild=public)
 
             async def on_ready(self):
                 """Report a ready session to ROMarr."""
@@ -460,7 +481,63 @@ class DiscordBot:
                 await interaction.response.send_message("ROMarr could not handle that command.", ephemeral=True)
 
         tree.add_command(group, guild=guild)
+        if public is not None:
+            tree.add_command(self._public_help_command(discord, cfg, mentions), guild=public)
         return client
+
+    def _public_help_command(self, discord, cfg, mentions):
+        """/romarr-help: the only command in the public server. It has no library access."""
+        app_commands = discord.app_commands
+        lock, last_asked = asyncio.Lock(), {}
+
+        @app_commands.command(name="romarr-help", description="Ask how to install, set up or fix ROMarr")
+        @app_commands.describe(question="Your ROMarr setup question")
+        async def romarr_help(interaction: discord.Interaction,
+                              question: app_commands.Range[str, 1, PUBLIC_QUESTION_MAX]):
+            if not cfg.allows_public(interaction):
+                await interaction.response.send_message(
+                    "Ask in the ROMarr help channel.", ephemeral=True)
+                return
+            member, now = interaction.user.id, time.monotonic()
+            if now - last_asked.get(member, -PUBLIC_COOLDOWN) < PUBLIC_COOLDOWN:
+                await interaction.response.send_message(
+                    "One question at a time; try again in a moment.", ephemeral=True)
+                return
+            if lock.locked():
+                await interaction.response.send_message(
+                    "The helper is answering someone else. Try again shortly.", ephemeral=True)
+                return
+            last_asked[member] = now
+            async with lock:
+                await interaction.response.defer(thinking=True)
+                try:
+                    answer = await _daemon_call(self._public_help, member, question)
+                except Exception as err:  # noqa: BLE001 - isolate the optional integration
+                    log.warning("Discord help failed (%s)", type(err).__name__)
+                    answer = "The helper could not answer right now."
+            quoted = _line(question, 200).replace("\n", " ")
+            reply = f"> {quoted}\n{answer}"
+            encoded = reply.encode("utf-16-le", errors="replace")
+            if len(encoded) > 3800:
+                reply = encoded[:3798].decode("utf-16-le", errors="ignore") + "…"
+            await interaction.followup.send(reply, allowed_mentions=mentions, suppress_embeds=True)
+
+        return romarr_help
+
+    def _public_help(self, member_id, question):
+        """Answer one public setup question. No tools, separate history namespace."""
+        from . import chat_agent
+
+        if not chat_agent.config(self.service)["enabled"]:
+            return "The ROMarr helper is not configured yet. See the setup guide: " + SETUP_GUIDE
+        identity = f"discord-public:{self.config.public_guild}:{member_id}"
+        answer = []
+        for event in chat_agent.public_help_chat(self.service, identity, question):
+            if event["type"] == "text":
+                answer.append(event["delta"])
+            elif event["type"] == "error":
+                return "The helper could not finish its reply. See the setup guide: " + SETUP_GUIDE
+        return "".join(answer).strip() or "The helper returned an empty reply."
 
     def _search(self, title, platform, escape):
         """Return a small page of game titles, without paths, URLs or backend errors."""

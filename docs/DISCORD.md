@@ -50,6 +50,12 @@ The optional Discord bot lets members of a role search your library and enabled 
 
 If AI chat is enabled, the configured provider receives the member's questions and the results of the chat tools it calls. The bot keeps conversations per member in ROMarr's local chat store and gives the Discord agent read-only tools.
 
+## A public help server
+
+The same bot can answer setup questions in a second, public server without exposing this ROMarr. Set `ROMARR_DISCORD_PUBLIC_GUILD_ID` to that server and, optionally, `ROMARR_DISCORD_PUBLIC_CHANNEL_ID` to the one channel it answers in. Install the bot there with the `bot` and `applications.commands` scopes.
+
+The public server gets a single command, `/romarr-help question`. It never sees `/romarr`, so members there cannot search the library, request games, see downloads or use the private chat. The answer comes from the configured [Chat Agent](CHAT-AGENT.md) with **no tools**, a system prompt limited to ROMarr's bundled setup reference (`romarr/public_help.md`), and a separate conversation history. Replies are posted in the channel so others can read them. Each member can ask once every 20 seconds, and the bot answers one question at a time.
+
 ## Webhook-only activity
 
 Create an incoming webhook for your Discord activity channel. Set `ROMARR_DISCORD_WEBHOOK_URL_FILE` to a file containing the URL, or use the `ROMARR_DISCORD_WEBHOOK_URL` environment secret. Mount the file read-only when using Docker. Restart ROMarr and check **Hub → Plugins → Discord bot** after the first activity event.
