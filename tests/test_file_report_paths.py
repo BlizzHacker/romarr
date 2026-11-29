@@ -30,7 +30,12 @@ def fixture(tmp_path, monkeypatch):
     def thread(*, target, args, **kwargs):
         """Keep the real review function but run it only when the test requests it."""
         return SimpleNamespace(start=lambda: pending.append(lambda: target(*args)))
-    monkeypatch.setattr(reports.threading, "Thread", thread)
+    # Patch only file-report workers. Other modules share the threading module.
+    monkeypatch.setattr(reports, "threading", SimpleNamespace(
+        Thread=thread,
+        RLock=reports.threading.RLock,
+        BoundedSemaphore=reports.threading.BoundedSemaphore,
+    ))
     return service, root, outside, seen, pending
 
 
