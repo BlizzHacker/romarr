@@ -12,7 +12,7 @@ from romarr import app, hub
 from romarr.discord_bot import Config, DiscordBot
 from romarr.libraries import Game
 from romarr.library import ImportResult
-from romarr.store import QueueItem, Store
+from romarr.store import QueueItem, Store, WantedItem
 
 
 @pytest.fixture
@@ -320,3 +320,22 @@ def test_a_dedicated_role_is_still_required_to_hold(env):
     assert not config.allows(NS(guild_id=guild, channel_id=channel, user=NS(roles=())))
     assert config.allows(NS(guild_id=guild, channel_id=channel,
                             user=NS(roles=(NS(id=int(env["ROMARR_DISCORD_ROLE_ID"])),))))
+
+
+def test_plugin_search_keeps_rows_when_another_plugin_errors(service, monkeypatch):
+    """An Archive.org login error must not hide homebrew results."""
+    monkeypatch.setattr(hub, "searchable_plugins", lambda: ["homebrew"])
+    monkeypatch.setattr(hub, "search", Mock(return_value=(
+        [{"title": "Homebrew Game"}], "archive-org: authentication failed")))
+    assert service.discord_bot._plugin_search("homebrew", "game", "", str) == "• Homebrew Game"
+    monkeypatch.setattr(hub, "search", Mock(return_value=([], "archive-org: authentication failed")))
+    assert "could not complete" in service.discord_bot._plugin_search("homebrew", "game", "", str)
+
+
+def test_a_durable_want_saves_an_entry_it_already_had(service, monkeypatch):
+    """A row another thread added but failed to save is written before it is reported."""
+    service.store.wanted.append(WantedItem(game="EarthBound", platform="snes", monitored=False))
+    saves = []
+    monkeypatch.setattr(service.store, "save", lambda **kw: saves.append(kw))
+    service.store.want("EarthBound", "snes", monitored=False, durable=True)
+    assert saves == [{"raise_on_error": True}]

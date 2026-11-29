@@ -711,6 +711,8 @@ class Store:
             item = next((w for w in self.wanted
                          if w.game.lower() == game.lower() and w.platform == platform), None)
             if item is not None and (stored is None or item.parts == stored):
+                if durable:
+                    self.save(raise_on_error=True)
                 return item
             previous_parts = item.parts if item is not None else None
             if item is None:

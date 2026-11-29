@@ -499,9 +499,9 @@ class DiscordBot:
             return "Choose an enabled search plugin from Hub → Plugins."
         rows, error = hub.search(query, platform=selected.slug if selected else None,
                                  limit=SEARCH_LIMIT, only=slug)
-        if error:
-            return "ROM Hub could not complete the search. Check the plugin in ROMarr."
         if not rows:
+            if error:
+                return "ROM Hub could not complete the search. Check the plugin in ROMarr."
             return "The plugin returned no matches."
         return "\n".join(f"• {escape(_line(row['title'], 100))}" for row in rows[:SEARCH_LIMIT])
 
