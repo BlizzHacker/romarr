@@ -27,7 +27,7 @@ Find games, verify ROMs, and import them into your library.
 
 ## Install in one line
 
-**Docker** (Linux, macOS, most NAS boxes), then open `http://localhost:6868`:
+**Docker** (Linux, macOS, most NAS boxes), then open `http://localhost:6868`, or `http://<server-IP>:6868` from another device when it runs on a NAS or server:
 
 ```bash
 mkdir -p romarr/config romarr/roms romarr/downloads && docker run -d --name romarr --restart unless-stopped -p 6868:6868 -e PUID=$(id -u) -e PGID=$(id -g) -e LIBRARY_KIND=folder -e LIBRARY_PATH=/roms -v "$PWD/romarr/config:/config" -v "$PWD/romarr/roms:/roms" -v "$PWD/romarr/downloads:/downloads" ghcr.io/blizzhacker/romarr:latest
