@@ -1,0 +1,166 @@
+name: Additional fork sync candidate validation
+
+on:
+  push:
+    tags: ['romarr-quality-candidate/**']
+
+permissions:
+  contents: read
+
+jobs:
+  selection:
+    name: Verify candidate and select required checks
+    if: github.repository == 'TenchiMisaki/romarr'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      candidate: ${{ steps.route.outputs.candidate }}
+      android: ${{ steps.route.outputs.android }}
+      compose: ${{ steps.route.outputs.compose }}
+      linux: ${{ steps.route.outputs.linux }}
+      packages: ${{ steps.route.outputs.packages }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify exact identities and select checks
+        id: route
+        shell: bash
+        env:
+          CARRIER: ${{ github.sha }}
+          CANDIDATE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_TAG" =~ ^romarr-quality-candidate/([0-9a-f]{40})$ ]]
+          candidate="${BASH_REMATCH[1]}"
+          test "$(git rev-parse HEAD)" = "$CARRIER"
+          read -r workflow_base staged unexpected < <(git show --format=%P -s HEAD)
+          test -n "$workflow_base"
+          test "$staged" = "$candidate"
+          test -z "$unexpected"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "$workflow_base^{tree}")"
+          read -r fork upstream unexpected < <(git show --format=%P -s "$candidate")
+          test -n "$upstream"
+          test -z "$unexpected"
+          git merge-base --is-ancestor "$workflow_base" "$fork"
+          python3 -I .github/fork-sync/candidate_validation_routes.py \
+            --repo . --fork "$fork" --candidate "$candidate" > "$RUNNER_TEMP/routes.json"
+          printf 'candidate=%s\n' "$candidate" >> "$GITHUB_OUTPUT"
+          python3 -I - "$RUNNER_TEMP/routes.json" >> "$GITHUB_OUTPUT" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+          routes = json.loads(Path(sys.argv[1]).read_text())
+          for key in ("android", "compose"):
+              print(f"{key}={json.dumps(routes[key])}")
+          print(f"linux={routes['linux']}")
+          print(f"packages={json.dumps(routes['packaging'], separators=(',', ':'))}")
+          PY
+
+  android:
+    name: Android candidate
+    needs: selection
+    if: needs.selection.outputs.android == 'true'
+    uses: ./.github/workflows/android-ci.yml
+    with:
+      candidate_sha: ${{ needs.selection.outputs.candidate }}
+
+  compose:
+    name: Root Compose candidate
+    needs: selection
+    if: needs.selection.outputs.compose == 'true'
+    uses: ./.github/workflows/compose-smoke.yml
+    with:
+      candidate_sha: ${{ needs.selection.outputs.candidate }}
+
+  linux:
+    name: Hosted Linux regression
+    needs: selection
+    if: needs.selection.outputs.linux == 'hosted'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ needs.selection.outputs.candidate }}
+          persist-credentials: false
+      - name: Verify exact candidate checkout
+        shell: bash
+        env:
+          EXPECTED_CANDIDATE: ${{ needs.selection.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_CANDIDATE"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          repository: BlizzHacker/rom-hub-archive-org
+          ref: 3b49c1c67ccedfc5f072c19e3dd4990fec0b0d5f
+          path: .archive-org-proof
+          persist-credentials: false
+      - name: Install candidate dependencies on the hosted runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libarchive-tools p7zip-full unar
+          python -m pip install -r requirements.txt pytest 'mcp==1.30.0' 'playwright==1.62.0'
+          python -m pip install 'rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/2936ffa8861b7768d7888670587ba6e15c8c3929.tar.gz'
+          python -m playwright install --with-deps chromium
+      - name: Run Linux regression and verify required coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          mv .archive-org-proof "$RUNNER_TEMP/archive-org-proof"
+          export ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE="$RUNNER_TEMP/archive-org-proof"
+          python -m pytest tests/ -q -rfEs --no-fold-skipped | tee "$RUNNER_TEMP/pytest.log"
+          if grep -E '^SKIPPED .*([Rr][Aa][Rr] support is not installed|no browser here:|Set ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE|test_the_unauthenticated_health_response_is_one_bit)' "$RUNNER_TEMP/pytest.log"; then
+            exit 1
+          fi
+
+  packages:
+    name: Packaging manifest validation
+    needs: selection
+    if: needs.selection.outputs.packages != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          path: trusted
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ needs.selection.outputs.candidate }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Verify checkout and validate changed packaging targets
+        shell: bash
+        env:
+          EXPECTED_CANDIDATE: ${{ needs.selection.outputs.candidate }}
+          PACKAGING_TARGETS: ${{ needs.selection.outputs.packages }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git -C candidate rev-parse HEAD)" = "$EXPECTED_CANDIDATE"
+          python -m pip install 'PyYAML==6.0.3' 'Jinja2==3.1.6'
+          python -I - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          targets = json.loads(os.environ["PACKAGING_TARGETS"])
+          assert type(targets) is list and targets
+          assert all(type(target) is str for target in targets)
+          subprocess.run(
+              [sys.executable, "-I", "trusted/.github/fork-sync/validate_package_manifests.py",
+               "--source", "candidate", "--", *targets], check=True,
+          )
+          PY
