@@ -344,7 +344,9 @@ public class StandaloneTest {
   String server="https://form-server.example.invalid";
   String serverPage=server+"/";
   String authority="form-identity.example.invalid";
-  String form="<html><body><form id='sign-in' method='POST' action='https://"+authority+"/consume'><input name='fixture' value='harmless'></form></body></html>";
+  String form="<html><body><form id='sign-in' method='POST' action='https://"+authority+"/consume'><input name='fixture' value='harmless'></form>";
+  String autoSubmit="<script>document.getElementById('sign-in').submit()</script>";
+  String pageEnd="</body></html>";
   java.lang.reflect.Method remote=MainActivity.class.getDeclaredMethod("remote",String.class);remote.setAccessible(true);
   java.lang.reflect.Field webField=MainActivity.class.getDeclaredField("web"),promptField=MainActivity.class.getDeclaredField("signInPrompt");
   webField.setAccessible(true);promptField.setAccessible(true);
@@ -353,7 +355,7 @@ public class StandaloneTest {
   java.util.concurrent.atomic.AtomicInteger requestsBeforeApproval=new java.util.concurrent.atomic.AtomicInteger(-1);
   java.util.concurrent.atomic.AtomicInteger rendered=new java.util.concurrent.atomic.AtomicInteger();
   java.util.concurrent.atomic.AtomicReference<String> destinationMethod=new java.util.concurrent.atomic.AtomicReference<>("");
-  java.util.concurrent.CountDownLatch initialPage=new java.util.concurrent.CountDownLatch(1);
+  java.util.concurrent.CountDownLatch initialResponse=new java.util.concurrent.CountDownLatch(1);
   java.util.concurrent.CountDownLatch returnedToServer=new java.util.concurrent.CountDownLatch(1);
   java.util.concurrent.CountDownLatch approvedPost=new java.util.concurrent.CountDownLatch(1);
   inst.runOnMainSync(() -> {
@@ -367,7 +369,6 @@ public class StandaloneTest {
      @Override public void onPageFinished(android.webkit.WebView v,String url) {
       if(!server.equals(url) && !serverPage.equals(url)) return;
       int count=serverRequests.get(),beforeApproval=requestsBeforeApproval.get();
-      if(beforeApproval<0 && count>0) initialPage.countDown();
       if(beforeApproval>=0 && count>beforeApproval) returnedToServer.countDown();
      }
      @Override public android.webkit.WebResourceResponse shouldInterceptRequest(android.webkit.WebView v,android.webkit.WebResourceRequest r) {
@@ -375,7 +376,10 @@ public class StandaloneTest {
       if(blocked!=null) return blocked;
       if(r.isForMainFrame() && "GET".equals(r.getMethod()) && (server.equals(r.getUrl().toString()) || serverPage.equals(r.getUrl().toString()))) {
        serverRequests.incrementAndGet();
-       return new android.webkit.WebResourceResponse("text/html","UTF-8",200,"OK",java.util.Collections.singletonMap("Cache-Control","no-store"),new ByteArrayInputStream(form.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+       boolean beforeConsent=requestsBeforeApproval.get()<0;
+       String html=form+(beforeConsent ? autoSubmit : "")+pageEnd;
+       if(beforeConsent) initialResponse.countDown();
+       return new android.webkit.WebResourceResponse("text/html","UTF-8",200,"OK",java.util.Collections.singletonMap("Cache-Control","no-store"),new ByteArrayInputStream(html.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
       }
       if(authority.equals(r.getUrl().getHost())) {
        if(!r.isForMainFrame()) return new android.webkit.WebResourceResponse("text/plain","UTF-8",new ByteArrayInputStream(new byte[0]));
@@ -388,9 +392,7 @@ public class StandaloneTest {
     remote.invoke(activity,server);
    } catch(Exception e){throw new RuntimeException(e);}
   });
-  assertTrue("The fixture server page loaded",initialPage.await(30,java.util.concurrent.TimeUnit.SECONDS));
-  Runnable submit=() -> web.evaluateJavascript("document.getElementById('sign-in').submit()",null);
-  inst.runOnMainSync(submit);
+  assertTrue("The WebView requested the auto-submitting fixture",initialResponse.await(30,java.util.concurrent.TimeUnit.SECONDS));
   java.util.concurrent.atomic.AtomicBoolean consent=new java.util.concurrent.atomic.AtomicBoolean();
   long consentDeadline=android.os.SystemClock.elapsedRealtime()+30000;
   while(!consent.get() && android.os.SystemClock.elapsedRealtime()<consentDeadline) {
@@ -420,7 +422,16 @@ public class StandaloneTest {
   });
   assertTrue("Approval returned to the server with a loaded form",returnedToServer.await(30,java.util.concurrent.TimeUnit.SECONDS));
   assertEquals("Approval did not replay the blocked POST",0,rendered.get());
-  inst.runOnMainSync(submit);
+  java.util.concurrent.atomic.AtomicBoolean formReady=new java.util.concurrent.atomic.AtomicBoolean();
+  long formDeadline=android.os.SystemClock.elapsedRealtime()+10000;
+  while(!formReady.get() && android.os.SystemClock.elapsedRealtime()<formDeadline) {
+   java.util.concurrent.CountDownLatch observed=new java.util.concurrent.CountDownLatch(1);
+   inst.runOnMainSync(() -> web.evaluateJavascript("document.readyState !== 'loading' && document.getElementById('sign-in') !== null",value -> {formReady.set("true".equals(value));observed.countDown();}));
+   if(!observed.await(1,java.util.concurrent.TimeUnit.SECONDS)) break;
+   if(!formReady.get()) Thread.sleep(25);
+  }
+  assertTrue("The returned server page contains the sign-in form",formReady.get());
+  inst.runOnMainSync(() -> web.evaluateJavascript("document.getElementById('sign-in').submit()",null));
   assertTrue("Explicitly retried approved POST reaches destination",approvedPost.await(30,java.util.concurrent.TimeUnit.SECONDS));
   assertEquals("Only the explicit retry reaches destination",1,rendered.get());
   assertEquals("POST",destinationMethod.get());
