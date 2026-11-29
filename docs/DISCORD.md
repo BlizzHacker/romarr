@@ -12,13 +12,13 @@ The optional Discord bot lets members of a role search your library and enabled 
    python -m pip install -r requirements-discord.txt
    ```
 
-   For Docker, build the Discord-enabled image from the ROMarr checkout.
+   Official 64-bit Docker releases include the slash-command dependency. To build it locally from source, use:
 
    ```sh
    docker build --build-arg ROMARR_WITH_DISCORD=1 -t romarr-discord:local .
    ```
 
-   Set `image: romarr-discord:local` on the ROMarr service in `docker-compose.yml`. For the browser edition, build with `-f Dockerfile.browser` as well. The stock images omit the optional Discord dependency.
+   Set `image: romarr-discord:local` on the ROMarr service in `docker-compose.yml`. For the browser edition, build with `-f Dockerfile.browser` as well. The webhook works with the standard dependencies on every architecture.
 
 4. Set these values in the ROMarr service environment, or in the Compose project's `.env`, and restart ROMarr.
 
@@ -50,9 +50,15 @@ The optional Discord bot lets members of a role search your library and enabled 
 
 If AI chat is enabled, the configured provider receives the member's questions and the results of the chat tools it calls. The bot keeps conversations per member in ROMarr's local chat store and gives the Discord agent read-only tools.
 
+## Webhook-only activity
+
+Create an incoming webhook for your Discord activity channel. Set `ROMARR_DISCORD_WEBHOOK_URL_FILE` to a file containing the URL, or use the `ROMARR_DISCORD_WEBHOOK_URL` environment secret. Mount the file read-only when using Docker. Restart ROMarr and check **Hub → Plugins → Discord bot** after the first activity event.
+
+The webhook works without a bot application or the optional Python dependency. The webhook takes precedence over `ROMARR_DISCORD_NOTIFY_CHANNEL_ID` when both are configured.
+
 ## GG Requestz and imports
 
-Set up the existing [GG Requestz webhook](INSTALL.md#connect-gg-requestz) and set `ROMARR_DISCORD_NOTIFY_CHANNEL_ID`. The bot posts when ROMarr accepts a GG Requestz game request or cannot start its download. Discord requests go to ROMarr's Wishlist.
+Set up the existing [GG Requestz webhook](INSTALL.md#connect-gg-requestz) and configure the activity webhook or set `ROMARR_DISCORD_NOTIFY_CHANNEL_ID`. The bot posts when ROMarr accepts a GG Requestz game request or cannot start its download. Discord requests go to ROMarr's Wishlist.
 
 The bot posts a success message after ROMarr confirms that the completed download's files landed in the configured library. The message names RomM when that library is the destination. This reports the file import. RomM picks up the files on its rescan, which may complete later. Activity posts contain the game and platform, so choose a channel the intended audience can see. Delivery is best effort and does not delay requests or imports.
 

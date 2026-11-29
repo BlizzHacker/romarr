@@ -1,6 +1,8 @@
 """Opt-in Discord Gateway plugin backed by ROMarr's library and Chat Agent."""
 
 import asyncio
+import http.client
+import json
 import logging
 import re
 import threading
@@ -8,6 +10,7 @@ from concurrent.futures import Future
 from dataclasses import dataclass, field
 from pathlib import Path
 from queue import Empty, Full, Queue
+from urllib.parse import urlsplit
 
 from .platforms import PLATFORMS, resolve
 
@@ -89,6 +92,35 @@ class Config:
                 and any(role.id == self.role for role in getattr(interaction.user, "roles", ())))
 
 
+def _activity_webhook(env):
+    """Load a Discord webhook secret and accept only Discord's HTTPS endpoint."""
+    key = "ROMARR_DISCORD_WEBHOOK_URL"
+    filename = str(env.get(key + "_FILE") or "").strip()
+    url = str(env.get(key) or "").strip()
+    if filename:
+        try:
+            path = Path(filename)
+            if not path.is_file():
+                raise ValueError
+            with path.open(encoding="utf-8") as handle:
+                url = handle.read(1025)
+            if len(url) > 1024:
+                raise ValueError
+            url = url.strip()
+        except (OSError, ValueError):
+            raise ValueError("Could not read ROMARR_DISCORD_WEBHOOK_URL_FILE.") from None
+    if url and not re.fullmatch(
+            r"https://discord\.com/api/(?:v[0-9]+/)?webhooks/[1-9][0-9]{0,19}/[A-Za-z0-9_-]{1,200}", url):
+        raise ValueError("Set ROMARR_DISCORD_WEBHOOK_URL to a Discord webhook URL.")
+    return url
+
+
+def _format_notice(kind, game, platform, escape):
+    """Render an activity event without exposing internal paths or URLs."""
+    title = f"**{escape(game)}** ({escape(platform)})"
+    return NOTICES[kind].format(game=title)
+
+
 def _line(value, limit):
     """Bound and flatten display text supplied by users or library backends."""
     return " ".join(str(value).split())[:limit]
@@ -119,6 +151,18 @@ class DiscordBot:
         self.config = None
         self._thread = None
         self._stop = Future()
+        self._webhook = ""
+        self._webhook_thread = None
+        self._webhook_stop = threading.Event()
+        self._webhook_status = ("disabled", "")
+        try:
+            self._webhook = _activity_webhook(env)
+        except ValueError as err:
+            self._webhook_status = ("invalid", str(err))
+            log.warning("Discord webhook configuration: %s", err)
+        else:
+            if self._webhook:
+                self._webhook_status = ("configured", "Waiting for the first activity event.")
         self._notices = Queue(maxsize=64)
         self._notification_channel_available = False
         self._status = ("disabled", "Enable the bot in the ROMarr service environment.")
@@ -136,30 +180,72 @@ class DiscordBot:
         state, detail = self._status
         return {"state": state, "detail": detail,
                 "ai": bool(self.config and self.config.ai),
-                "notifications": bool(self.config and self.config.notify_channel),
-                "notification_channel_available": self._notification_channel_available}
+                "notifications": bool(self._webhook or (self.config and self.config.notify_channel)),
+                "notification_channel_available": self._notification_channel_available,
+                "webhook": {"state": self._webhook_status[0], "detail": self._webhook_status[1]}}
 
     def start(self):
         """Start the optional Gateway client alongside the HTTP service."""
+        if self._webhook and self._webhook_thread is None:
+            self._webhook_thread = threading.Thread(target=self._send_webhook_notices,
+                                                    name="romarr-discord-webhook", daemon=True)
+            self._webhook_thread.start()
         if self.config is not None and self._thread is None:
             self._thread = threading.Thread(target=self._worker, name="romarr-discord", daemon=True)
             self._thread.start()
 
     def stop(self):
         """Request Gateway shutdown and wait briefly for the client to close."""
+        self._webhook_stop.set()
+        if self._webhook_thread is not None:
+            self._webhook_thread.join(timeout=1)
         if self._thread is not None and not self._stop.done():
             self._stop.set_result(None)
             self._thread.join(timeout=3)
 
     def publish(self, kind, game, platform):
         """Queue a sanitized activity event without blocking request or import work."""
-        if not self.config or not self.config.notify_channel or self._status[0] not in (
-                "starting", "ready", "reconnecting"):
+        gateway_available = (self.config and self.config.notify_channel
+                             and self._status[0] in ("starting", "ready", "reconnecting"))
+        if not self._webhook and not gateway_available:
             return
         try:
             self._notices.put_nowait((kind, _line(game, 150), _line(platform, 45)))
         except Full:
             log.warning("Discord activity queue full; dropped an event")
+
+    def _send_webhook_notices(self):
+        """Deliver activity without the optional Gateway SDK or any bot token."""
+        def escape(value):
+            """Escape Discord markup before formatting one event."""
+            return re.sub(r"([\\\\*_`~|\[\]<>])", r"\\\1", value)
+
+        endpoint = urlsplit(self._webhook)
+        while not self._webhook_stop.is_set():
+            try:
+                notice = self._notices.get(timeout=0.5)
+            except Empty:
+                continue
+            payload = {"content": _format_notice(*notice, escape), "allowed_mentions": {"parse": []},
+                       "flags": 4}
+            connection = http.client.HTTPSConnection(endpoint.hostname, timeout=10)
+            try:
+                connection.request("POST", endpoint.path + "?wait=true",
+                                   body=json.dumps(payload).encode(),
+                                   headers={"Content-Type": "application/json", "User-Agent": "ROMarr"})
+                with connection.getresponse() as response:
+                    status = response.status
+            except (OSError, http.client.HTTPException) as err:
+                log.warning("Discord activity webhook delivery failed (%s)", type(err).__name__)
+                self._webhook_status = ("failed", "Could not reach Discord.")
+                continue
+            finally:
+                connection.close()
+            if status in (200, 204):
+                self._webhook_status = ("ready", "Discord accepted the last activity message.")
+            else:
+                log.warning("Discord activity webhook delivery failed (HTTP %d)", status)
+                self._webhook_status = ("failed", f"Discord returned HTTP {status}.")
 
     def _worker(self):
         """Keep dependency and connection failures independent of HTTP serving."""
@@ -220,7 +306,7 @@ class DiscordBot:
 
     async def _send_notices(self, discord, client, client_error):
         """Deliver queued events only to the configured server's text channel."""
-        if self.config.notify_channel is None:
+        if self.config.notify_channel is None or self._webhook:
             return
         mentions = discord.AllowedMentions.none()
         escape = discord.utils.escape_markdown
@@ -238,8 +324,7 @@ class DiscordBot:
                     pass
                 else:
                     try:
-                        title = f"**{escape(game)}** ({escape(platform)})"
-                        await channel.send(NOTICES[kind].format(game=title),
+                        await channel.send(_format_notice(kind, game, platform, escape),
                                            allowed_mentions=mentions, suppress_embeds=True)
                     except (discord.HTTPException, OSError, client_error) as err:
                         log.warning("Could not send Discord activity (%s)", type(err).__name__)

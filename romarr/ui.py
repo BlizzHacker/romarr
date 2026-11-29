@@ -1835,7 +1835,8 @@ RENDER.hub=async()=>{
       +'<p class="help" role="status">'+esc(bot.detail)+'</p>'
       +'<p>Search the library, submit Wishlist requests and check progress with <code>/romarr</code>.</p>'
       +(bot.ai?'<p class="help">AI chat is enabled for the configured Discord role.</p>':'')
-      +(bot.notifications&&bot.state==='ready'?'<p class="help">'+(bot.notification_channel_available
+      +(bot.webhook&&bot.webhook.state!=='disabled'?'<p class="help">Activity webhook · '+esc(bot.webhook.detail)+'</p>'
+        :bot.notifications&&bot.state==='ready'?'<p class="help">'+(bot.notification_channel_available
         ?'GG Requestz and import activity goes to the configured channel.'
         :'The configured activity channel is unavailable to the bot.')+'</p>':'')
       +'<a class="btn ghost" href="https://github.com/BlizzHacker/romarr/blob/main/docs/DISCORD.md" target="_blank" rel="noopener">Discord setup</a></div>':'';

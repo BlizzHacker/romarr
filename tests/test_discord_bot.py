@@ -4,7 +4,7 @@ import asyncio
 import json
 import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
@@ -258,3 +258,41 @@ def test_activity_posts_only_to_configured_guild_channel(env):
         assert channel.send.await_args.kwargs["allowed_mentions"].to_dict() == {"parse": []}
 
     asyncio.run(exercise())
+
+
+def test_webhook_only_posts_without_gateway_and_keeps_url_private(monkeypatch, tmp_path):
+    """An explicitly configured Discord webhook works in the standard install."""
+    url = "https://" + "discord.com/api/webhooks/1234/" + "synthetic"
+    secret = tmp_path / "webhook"
+    secret.write_text(url + "\n")
+    bot = DiscordBot(None, {"ROMARR_DISCORD_WEBHOOK_URL_FILE": str(secret)})
+    sent = threading.Event()
+    conn = MagicMock()
+    response = conn.getresponse.return_value.__enter__.return_value
+    response.status = 200
+    conn.close.side_effect = sent.set
+    construct = Mock(return_value=conn)
+    monkeypatch.setattr("romarr.discord_bot.http.client.HTTPSConnection", construct)
+    bot.start()
+    try:
+        bot.publish("romm_import", "Demo", "snes")
+        assert sent.wait(3)
+    finally:
+        bot.stop()
+    assert bot._thread is None
+    assert bot.status()["webhook"]["state"] == "ready"
+    assert url not in json.dumps(bot.status())
+    construct.assert_called_once_with("discord.com", timeout=10)
+    assert conn.request.call_args.args == ("POST", "/api/webhooks/1234/synthetic?wait=true")
+    payload = json.loads(conn.request.call_args.kwargs["body"])
+    assert payload["allowed_mentions"] == {"parse": []}
+    assert payload["content"] == "Imported **Demo** (snes) into the RomM library."
+
+
+def test_webhook_rejects_other_hosts_without_echoing_input():
+    """The activity sender only contacts the intended Discord origin."""
+    url = "https://test.example/private"
+    bot = DiscordBot(None, {"ROMARR_DISCORD_WEBHOOK_URL": url})
+    assert bot.status()["webhook"]["state"] == "invalid"
+    assert not bot.status()["notifications"]
+    assert url not in json.dumps(bot.status())

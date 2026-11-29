@@ -22,9 +22,10 @@ COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --prefix=/install -r /tmp/requirements.txt
 
 # Opt-in Discord Gateway dependencies. The default build leaves them out.
+ARG TARGETARCH
 ARG ROMARR_WITH_DISCORD=0
 COPY requirements-discord.txt /tmp/requirements-discord.txt
-RUN if [ "$ROMARR_WITH_DISCORD" = "1" ]; then \
+RUN if [ "$ROMARR_WITH_DISCORD" = "1" ] && [ "$TARGETARCH" != "arm" ]; then \
       pip install --no-cache-dir --prefix=/install -r /tmp/requirements-discord.txt; \
     fi
 
@@ -37,7 +38,6 @@ RUN if [ "$ROMARR_WITH_DISCORD" = "1" ]; then \
 # musl wheel for 32-bit ARM and would drag a Rust toolchain into the build.
 # ROMarr itself runs fine there; the Hub tab reports plugins as unavailable,
 # which is the truth.
-ARG TARGETARCH
 RUN if [ "$TARGETARCH" != "arm" ]; then \
       pip install --no-cache-dir --prefix=/install \
         "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/2936ffa8861b7768d7888670587ba6e15c8c3929.tar.gz"; \

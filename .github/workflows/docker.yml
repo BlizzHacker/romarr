@@ -164,6 +164,7 @@ jobs:
           # build 1.7.0-browser and a branch build "latest", and neither parses
           # as a version. A non-tag build states that it does not know.
           build-args: |
+            ROMARR_WITH_DISCORD=1
             ROMARR_VERSION=${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '0.0.0+unknown' }}
             ROMARR_BUILD_KIND=${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'development' }}
             ROMARR_SOURCE_REF=${{ github.ref }}
@@ -257,6 +258,7 @@ jobs:
           # build 1.7.0-browser and a branch build "latest", and neither parses
           # as a version. A non-tag build states that it does not know.
           build-args: |
+            ROMARR_WITH_DISCORD=1
             ROMARR_VERSION=${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '0.0.0+unknown' }}
             ROMARR_BUILD_KIND=${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'development' }}
             ROMARR_SOURCE_REF=${{ github.ref }}
@@ -317,6 +319,7 @@ jobs:
           # build 1.7.0-browser and a branch build "latest", and neither parses
           # as a version. A non-tag build states that it does not know.
           build-args: |
+            ROMARR_WITH_DISCORD=1
             ROMARR_VERSION=${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '0.0.0+unknown' }}
             ROMARR_BUILD_KIND=${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'development' }}
             ROMARR_SOURCE_REF=${{ github.ref }}
@@ -358,6 +361,7 @@ jobs:
           # build 1.7.0-browser and a branch build "latest", and neither parses
           # as a version. A non-tag build states that it does not know.
           build-args: |
+            ROMARR_WITH_DISCORD=1
             ROMARR_VERSION=${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '0.0.0+unknown' }}
             ROMARR_BUILD_KIND=${{ startsWith(github.ref, 'refs/tags/') && 'release' || 'development' }}
             ROMARR_SOURCE_REF=${{ github.ref }}
