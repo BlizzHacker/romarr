@@ -1,0 +1,100 @@
+name: Docker candidate checks
+
+on:
+  push:
+    tags: ['romarr-docker-candidate/**']
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    if: github.repository == 'TenchiMisaki/romarr'
+    name: Docker candidate smoke (${{ matrix.edition }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: standard
+            dockerfile: Dockerfile
+          - edition: browser
+            dockerfile: Dockerfile.browser
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify and export exact staged candidate
+        id: candidate
+        shell: bash
+        env:
+          CANDIDATE_REF: ${{ github.ref_name }}
+          CARRIER_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_REF" =~ ^romarr-docker-candidate/([0-9a-f]{40})$ ]]
+          candidate="${BASH_REMATCH[1]}"
+          test "$(git rev-parse HEAD)" = "$CARRIER_SHA"
+          read -r base staged extra < <(git show --no-patch --format=%P HEAD)
+          test -n "$base"
+          test -z "$extra"
+          test "$staged" = "$candidate"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "$base^{tree}")"
+          mkdir -m 0700 "$RUNNER_TEMP/romarr-docker-source"
+          git archive "$candidate" | tar -xf - -C "$RUNNER_TEMP/romarr-docker-source"
+          printf 'sha=%s\n' "$candidate" >> "$GITHUB_OUTPUT"
+
+      - name: Build exact candidate image
+        shell: bash
+        env:
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          CANDIDATE_SHA: ${{ steps.candidate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          cd "$RUNNER_TEMP/romarr-docker-source"
+          test -f "$DOCKERFILE" && test ! -L "$DOCKERFILE" || exit 1
+          docker build --file "$DOCKERFILE" --tag romarr-candidate:smoke \
+            --build-arg ROMARR_BUILD_KIND=development \
+            --build-arg "ROMARR_SOURCE_REVISION=$CANDIDATE_SHA" \
+            --build-arg ROMARR_SOURCE_REF=local-staged-candidate \
+            --build-arg ROMARR_SOURCE_REPOSITORY=local-staged-candidate .
+
+      - name: Verify image readiness and authorization
+        shell: bash
+        run: |
+          set -euo pipefail
+          container="$(docker run -d --network none --security-opt no-new-privileges \
+            -e PUID=1000 -e PGID=1000 -e UMASK=002 \
+            --tmpfs /config:rw,nosuid,nodev,mode=0777,size=1g \
+            --tmpfs /roms:rw,nosuid,nodev,mode=0777,size=128m romarr-candidate:smoke)"
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          stable=0
+          for attempt in $(seq 1 40); do
+            if docker exec "$container" python -c 'import urllib.request; assert urllib.request.urlopen("http://127.0.0.1:6868/api/health", timeout=3).status == 200'; then
+              stable=$((stable + 1))
+            else
+              stable=0
+            fi
+            printf 'Readiness attempt %s/40, consecutive passes %s/2\n' "$attempt" "$stable"
+            if [[ "$stable" = 2 ]]; then break; fi
+            test "$(docker inspect --format '{{.State.Running}}' "$container")" = true
+            sleep 2
+          done
+          test "$stable" = 2
+          docker exec -i "$container" python - <<'PY'
+          import urllib.error
+          import urllib.request
+
+          try:
+              urllib.request.urlopen("http://127.0.0.1:6868/api/v1/system/status", timeout=3)
+          except urllib.error.HTTPError as error:
+              assert error.code == 401
+          else:
+              raise AssertionError("expected HTTP 401")
+          PY
+          docker exec "$container" sh -c 'command -v bsdtar >/dev/null && command -v git >/dev/null'
+          docker exec "$container" python -c 'import requests, romarr.app'
