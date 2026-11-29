@@ -279,6 +279,7 @@ You can use Cartridge alongside your existing setup or keep using your favorite 
 
 ## Community & Support
 
+- **Security:** Read the [security policy](SECURITY.md) for private vulnerability reporting.
 - **Discord:** Join the [ROMarr Discord server](https://discord.gg/ywNFceuAd) for release help, plugin tips, and troubleshooting.
 - **Open Collective:** Back ROMarr on [opencollective.com/romarr](https://opencollective.com/romarr) ([contributors badge](https://opencollective.com/romarr/tiers/backer/badge.svg?label=Backer&color=brightgreen)).
 
