@@ -5291,6 +5291,27 @@ RENDER.stats=async()=>{
 
   const rnOut=$('#rn-out'), rnJournals=$('#rn-journals');
   let rnTimer=null;
+  // Checkbox lists: Select all / Select none, and shift-click to tick a range (#314).
+  function wireCheckList(box, selector, onChange){
+    const boxes=()=>[...box.querySelectorAll(selector)];
+    let last=null;
+    box.addEventListener('click',e=>{
+      const t=e.target;
+      if(!t||!t.matches||!t.matches(selector))return;
+      const all=boxes(), i=all.indexOf(t);
+      if(e.shiftKey&&last!==null&&last!==i&&all[last]){
+        const lo=Math.min(last,i), hi=Math.max(last,i);
+        for(let k=lo;k<=hi;k++)all[k].checked=t.checked;
+      }
+      last=i;
+      if(onChange)onChange();
+    });
+    return {
+      set(value){boxes().forEach(x=>{x.checked=value;});last=null;if(onChange)onChange();},
+      count(){return boxes().filter(x=>x.checked).length;},
+    };
+  }
+  // end wireCheckList
   const paintRenameState=data=>{
     if(!rnOut||!rnJournals)return;
     const a=data.preview||{status:'never run'};
@@ -5312,8 +5333,12 @@ RENDER.stats=async()=>{
           '<button class="btn ghost" id="rn-prev-page" '+(a.offset===0?'disabled':'')+'>Previous batch</button>'+
           '<button class="btn ghost" id="rn-next-page" '+(!a.has_more||(a.truncated&&a.next_offset>=a.candidate_count)?'disabled':'')+'>Next batch</button></div>':'')+
         (a.message?'<p class="help">'+esc(a.message)+'</p>':'')+
-        (eligible.length?'<h4>Suggested changes</h4><div style="max-height:320px;overflow:auto">'+eligible.map(x=>
-          '<label style="display:block"><input type="checkbox" class="rn-file" value="'+esc(x.file)+'"> <code>'+
+        (eligible.length?'<h4>Suggested changes</h4><div class="row" style="align-items:center">'+
+          '<button class="btn ghost" id="rn-all">Select all</button>'+
+          '<button class="btn ghost" id="rn-none">Select none</button>'+
+          '<span class="help" id="rn-count">0 selected. Shift-click to select a range.</span></div>'+
+          '<div id="rn-list" style="max-height:320px;overflow:auto">'+eligible.map(x=>
+          '<label style="display:block;user-select:none"><input type="checkbox" class="rn-file" value="'+esc(x.file)+'"> <code>'+
           esc(x.file)+'</code> &rarr; <code>'+esc(x.target)+'</code></label>').join('')+'</div>':'')+
         (blocked.length?'<details><summary class="help" style="cursor:pointer">Why '+blocked.length+
           ' file(s) were skipped</summary><div style="max-height:260px;overflow:auto;font-size:12px;color:var(--dim)">'+
@@ -5323,7 +5348,16 @@ RENDER.stats=async()=>{
       const prevPage=$('#rn-prev-page'), nextPage=$('#rn-next-page');
       if(prevPage)prevPage.onclick=()=>startRenamePreview(Math.max(0,a.offset-500),a.platform,a.scope);
       if(nextPage)nextPage.onclick=()=>startRenamePreview(a.next_offset||0,a.platform,a.scope);
-      const applyButton=$('#rn-apply');
+      const applyButton=$('#rn-apply'), rnList=$('#rn-list');
+      if(rnList){
+        const picker=wireCheckList(rnList,'.rn-file',()=>{
+          const n=picker.count();
+          $('#rn-count').textContent=n+' of '+eligible.length+' selected. Shift-click to select a range.';
+          applyButton.textContent=n?'Rename '+n+' selected file'+(n===1?'':'s'):'Rename selected files';
+        });
+        $('#rn-all').onclick=()=>picker.set(true);
+        $('#rn-none').onclick=()=>picker.set(false);
+      }
       if(applyButton)applyButton.onclick=async()=>{
         const files=[...rnOut.querySelectorAll('.rn-file:checked')].map(x=>x.value);
         if(!files.length){toast('Select at least one file to rename.');return;}
