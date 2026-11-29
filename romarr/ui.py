@@ -4007,7 +4007,8 @@ async function friendShelf(peerId, opts){
   const page=Math.floor(FSHELF.offset/100)+1;
   const isRomM=r.kind==='romm';
   const canFetch=r.access==='fetch'&&!isRomM;
-  const platName=pl=>(r.platform_names||{})[pl]||pl;
+  const platNames=r.platform_names||{};
+  const platName=pl=>Object.prototype.hasOwnProperty.call(platNames,pl)?platNames[pl]:pl;
   const sortedPlats=(r.platforms||[]).slice().sort((a,b)=>platName(a).localeCompare(platName(b),undefined,{sensitivity:'base',numeric:true}));
   out.innerHTML=`<div style="margin-top:18px;border-top:1px solid var(--line);
       padding-top:16px">

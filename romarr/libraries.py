@@ -32,6 +32,8 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
+from .platforms import CARTRIDGE, resolve as resolve_platform
+
 import requests
 
 log = logging.getLogger(__name__)
@@ -838,12 +840,23 @@ class FolderLibrary:
     def _bare_title(stem: str) -> str:
         return re.sub(r"[\(\[][^\)\]]*[\)\]]", "", stem).strip().casefold()
 
+    #: Archives a cartridge set is usually kept in, one game per archive.
+    CARTRIDGE_ARCHIVES = frozenset({".zip", ".7z"})
+
     def _is_collection(self, folder: Path, files: list[Path]) -> bool:
-        """Whether a folder groups separate cartridge games rather than holding one."""
+        """Whether a folder groups separate cartridge games rather than holding one.
+
+        Zipped cartridges count too, but only under a cartridge platform: a
+        disc or PC game folder holding several archives is still one game.
+        """
         direct = [f for f in files if f.parent == folder]
         if len(direct) < 2 or any(f.suffix.lower() in self.LAUNCH_FILES for f in files):
             return False
-        if not all(f.suffix.lower() in self.CARTRIDGE_ROMS for f in direct):
+        cartridges = self.CARTRIDGE_ROMS
+        platform = resolve_platform(folder.parent.name)
+        if platform is not None and platform.media == CARTRIDGE:
+            cartridges = cartridges | self.CARTRIDGE_ARCHIVES
+        if not all(f.suffix.lower() in cartridges for f in direct):
             return False
         return len({self._bare_title(f.stem) for f in direct}) > 1
 
@@ -873,7 +886,12 @@ class FolderLibrary:
         pending = deque([folder])
         while pending and len(files) < self.GAME_FOLDER_MAX_FILES:
             for path, is_dir in self._scan_dir(pending.popleft(), exts, failures):
-                (pending if is_dir else files).append(path)
+                if is_dir:
+                    pending.append(path)
+                    continue
+                files.append(path)
+                if len(files) >= self.GAME_FOLDER_MAX_FILES:
+                    break
         return files
 
     def _launch_file(self, files: list[Path]) -> Path:

@@ -183,3 +183,35 @@ def test_the_peer_shelf_route_pages_and_reports_the_total(tmp_path):
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+# -- the projection cache -------------------------------------------------------
+
+def _shelf_service(tmp_path):
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "alice.json"),
+                      "ROMARR_API_KEY": "alicekey", "ROMARR_PEER_NAME": "Alice"})
+    peer = Peer(peer_id="bob", name="Bob", token="s3cret", confirmed=True,
+                scope="platforms", platforms=("snes",))
+    service.federation.peers[peer.peer_id] = peer
+    service._library_cache = ([G("Contra", "nes"), G("Zelda", "snes")], 0, "")
+    return service, peer
+
+
+def test_the_cached_projection_follows_a_policy_change(tmp_path):
+    service, peer = _shelf_service(tmp_path)
+    assert [r["title"] for r in service.peer_shelf(peer)[0]] == ["Zelda"]
+    peer.platforms = ("nes",)
+    assert [r["title"] for r in service.peer_shelf(peer)[0]] == ["Contra"]
+    peer.platforms = ("snes",)
+    assert [r["title"] for r in service.peer_shelf(peer)[0]] == ["Zelda"]
+
+
+def test_a_revoked_peer_leaves_no_cached_shelf(tmp_path):
+    service, peer = _shelf_service(tmp_path)
+    service.peer_shelf(peer)
+    assert "bob" in service._peer_projections
+    service.federation.revoke("bob")
+    service.forget_peer_projection("bob")
+    assert "bob" not in service._peer_projections
+    service.peer_shelf(peer)  # a build that was already in flight
+    assert "bob" not in service._peer_projections

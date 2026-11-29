@@ -121,3 +121,32 @@ def test_an_empty_game_folder_is_not_a_game(tmp_path):
     lib = library(tmp_path, "psx/Front Mission 3/readme.txt", "psx/Other.chd")
     assert platforms(lib) == {"Other": "psx"}
     assert os.path.isdir(tmp_path / "psx" / "Front Mission 3")
+
+
+# -- review follow-ups (CodeRabbit on #326) ------------------------------------
+
+def test_zipped_cartridges_in_a_grouping_folder_stay_separate_games(tmp_path):
+    lib = library(tmp_path, "snes/USA/Super Metroid (USA).zip",
+                  "snes/USA/Chrono Trigger (USA).zip")
+    assert platforms(lib) == {"Super Metroid (USA)": "snes", "Chrono Trigger (USA)": "snes"}
+
+
+def test_zipped_revisions_of_one_cartridge_are_still_one_game(tmp_path):
+    lib = library(tmp_path, "gba/Pokemon Emerald/Pokemon Emerald (USA).zip",
+                  "gba/Pokemon Emerald/Pokemon Emerald (USA) [Rev 1].zip")
+    assert platforms(lib) == {"Pokemon Emerald": "gba"}
+
+
+def test_a_disc_game_folder_of_archives_is_still_one_game(tmp_path):
+    lib = library(tmp_path, "psx/Final Fantasy VII/Final Fantasy VII (Disc 1).zip",
+                  "psx/Final Fantasy VII/Final Fantasy VII (Disc 2).zip",
+                  "psx/Final Fantasy VII/Bonus Disc.zip")
+    assert platforms(lib) == {"Final Fantasy VII": "psx"}
+
+
+def test_one_huge_directory_is_read_only_up_to_the_cap(tmp_path):
+    lib = library(tmp_path, *(f"dos/Big Game/DATA/F{i}.EXE" for i in range(30)))
+    lib.GAME_FOLDER_MAX_FILES = 10
+    exts = lib._extensions()
+    files = lib._game_files(tmp_path / "dos" / "Big Game", exts, [])
+    assert len(files) == 10

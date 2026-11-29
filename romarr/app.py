@@ -7286,19 +7286,37 @@ class ROMarr:
         return rows[offset:offset + limit], len(rows)
 
     def _peer_projection(self, peer) -> list[dict]:
+        """The rows this peer may see, cached per library snapshot and policy.
+
+        The policy is copied once and both the cache key and the filter are
+        taken from the copy, so a policy write landing mid-build cannot file
+        rows filtered under one scope under the key of another.
+        """
         games, _, _ = self._library_cache
         games = games or []
-        key = (id(games), self.federation.name, peer.scope,
-               tuple(peer.platforms), peer.access)
+        policy = replace(peer, platforms=tuple(peer.platforms))
+        key = (self.federation.name, policy.scope, policy.platforms, policy.access)
         cached = self._peer_projections.get(peer.peer_id)
         if cached is not None and cached[0] == key and cached[2] is games:
             return cached[1]
-        rows, _ = self.federation.project_page(peer, games, limit=len(games))
-        if peer.access == "fetch":
+        rows, _ = self.federation.project_page(policy, games, limit=len(games))
+        if policy.access == "fetch":
             for row in rows:
                 row["fetchable"] = True
-        self._peer_projections[peer.peer_id] = (key, rows, games)
+        # Keep only live peers on the current snapshot: a revoked peer or an
+        # old library must not stay pinned in memory, and a build that was
+        # in flight while its peer was revoked must not put it back.
+        live = self.federation.peers
+        kept = {pid: entry for pid, entry in self._peer_projections.items()
+                if entry[2] is games and pid in live}
+        if live.get(peer.peer_id) is peer:
+            kept[peer.peer_id] = (key, rows, games)
+        self._peer_projections = kept
         return rows
+
+    def forget_peer_projection(self, peer_id: str) -> None:
+        self._peer_projections = {pid: entry for pid, entry
+                                  in self._peer_projections.items() if pid != peer_id}
 
     def _library_roots(self) -> list[Path]:
         """All configured local library roots, deduplicated and resolved."""
@@ -13624,6 +13642,7 @@ def make_handler(service: ROMarr):
             if route.path.startswith("/api/v1/peer/"):
                 peer_id = route.path[len("/api/v1/peer/"):]
                 gone = service.federation.revoke(peer_id)
+                service.forget_peer_projection(peer_id)
                 if gone:
                     service.save_peers()
                 return self._json(200 if gone else 404, {"revoked": gone})
