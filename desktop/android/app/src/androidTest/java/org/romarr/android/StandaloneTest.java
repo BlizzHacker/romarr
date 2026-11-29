@@ -315,7 +315,6 @@ public class StandaloneTest {
   inst.waitForIdleSync();
   assertEquals("https://next-server.example.invalid",origin.get(activity));
   assertTrue(((java.util.Set<?>)approved.get(activity)).isEmpty());
-  proveAutoPostRequiresConsent(inst,activity);
   String selectedServer=origin.get(activity).toString();
   android.content.IntentFilter privacyFilter=new android.content.IntentFilter(android.content.Intent.ACTION_VIEW);
   privacyFilter.addDataScheme("https");privacyFilter.addDataAuthority("romarr.app",null);
@@ -328,6 +327,17 @@ public class StandaloneTest {
   assertEquals("Privacy does not change the selected server",selectedServer,origin.get(activity));
   inst.removeMonitor(privacyMonitor);
   inst.runOnMainSync(activity::finish);
+ }
+
+ @Test public void autoPostRequiresAuthorityConsentAndExplicitRetry() throws Exception {
+  android.app.Instrumentation inst=InstrumentationRegistry.getInstrumentation();
+  Context context=inst.getTargetContext();
+  MainActivity activity=(MainActivity)inst.startActivitySync(new android.content.Intent(context,MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+  try {
+   proveAutoPostRequiresConsent(inst,activity);
+  } finally {
+   inst.runOnMainSync(activity::finish);
+  }
  }
 
  private static void proveAutoPostRequiresConsent(android.app.Instrumentation inst,MainActivity activity) throws Exception {
@@ -384,7 +394,14 @@ public class StandaloneTest {
   java.util.concurrent.atomic.AtomicBoolean consent=new java.util.concurrent.atomic.AtomicBoolean();
   long consentDeadline=android.os.SystemClock.elapsedRealtime()+30000;
   while(!consent.get() && android.os.SystemClock.elapsedRealtime()<consentDeadline) {
-   inst.runOnMainSync(() -> {try{android.app.AlertDialog dialog=(android.app.AlertDialog)promptField.get(activity);consent.set(dialog!=null&&dialog.isShowing());}catch(Exception e){throw new RuntimeException(e);}});
+   inst.runOnMainSync(() -> {
+    try {
+     android.app.AlertDialog dialog=(android.app.AlertDialog)promptField.get(activity);
+     if(dialog==null || !dialog.isShowing()) return;
+     android.widget.TextView message=dialog.findViewById(android.R.id.message);
+     consent.set(message!=null && message.getText().toString().contains(authority));
+    } catch(Exception e){throw new RuntimeException(e);}
+   });
    Thread.sleep(25);
   }
   assertTrue("Auto-submitted POST requires native authority consent",consent.get());
