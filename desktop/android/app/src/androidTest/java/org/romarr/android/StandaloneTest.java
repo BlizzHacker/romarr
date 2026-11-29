@@ -164,6 +164,7 @@ public class StandaloneTest {
  @Test public void compactToolbarAndWebViewFitTheUsableWindowAndKeyboard() throws Exception {
   android.app.Instrumentation inst=InstrumentationRegistry.getInstrumentation();Context context=inst.getTargetContext();
   MainActivity activity=(MainActivity)inst.startActivitySync(new android.content.Intent(context,MainActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+  try {
   java.lang.reflect.Field browserField=MainActivity.class.getDeclaredField("web"),barField=MainActivity.class.getDeclaredField("toolbar"),actionsField=MainActivity.class.getDeclaredField("actions"),statusField=MainActivity.class.getDeclaredField("status"),localField=MainActivity.class.getDeclaredField("local"),originField=MainActivity.class.getDeclaredField("origin");
   for(java.lang.reflect.Field field:new java.lang.reflect.Field[]{browserField,barField,actionsField,statusField,localField,originField}) field.setAccessible(true);
   android.webkit.WebView browser=(android.webkit.WebView)browserField.get(activity);
@@ -184,49 +185,125 @@ public class StandaloneTest {
    if(status.getPaint().measureText(status.getText().toString())>status.getWidth()) assertTrue("Long server name ellipsizes instead of clipping controls",status.getLayout().getEllipsisCount(0)>0);
   });
   captureToolbarProof(inst,context,"remote");
-  java.lang.reflect.Method local=MainActivity.class.getDeclaredMethod("local");local.setAccessible(true);
-  inst.runOnMainSync(() -> {try{local.invoke(activity);}catch(Exception e){throw new RuntimeException(e);}});
-  while(!localField.get(activity).equals(originField.get(activity)) && android.os.SystemClock.elapsedRealtime()<ready) {Thread.sleep(25);inst.waitForIdleSync();}
-  String base=localField.get(activity).toString();
-  inst.runOnMainSync(() -> browser.loadDataWithBaseURL(base,"<meta name='viewport' content='width=device-width,initial-scale=1'><body style='margin:0'><input id='proof' style='width:95%;height:48px;font-size:18px' aria-label='Keyboard proof'></body>","text/html","UTF-8",null));
-  java.util.concurrent.atomic.AtomicBoolean inputReady=new java.util.concurrent.atomic.AtomicBoolean();
-  long deadline=android.os.SystemClock.elapsedRealtime()+10000;
-  while(!inputReady.get() && android.os.SystemClock.elapsedRealtime()<deadline) {
-   java.util.concurrent.CountDownLatch checked=new java.util.concurrent.CountDownLatch(1);
-   inst.runOnMainSync(() -> browser.evaluateJavascript("!!document.getElementById('proof')",value -> {inputReady.set("true".equals(value));checked.countDown();}));
-   assertTrue(checked.await(5,java.util.concurrent.TimeUnit.SECONDS));Thread.sleep(25);
+  } finally {
+   inst.runOnMainSync(activity::finish);
   }
-  assertTrue("WebView input fixture loaded",inputReady.get());
-  int[] point=new int[2];inst.runOnMainSync(() -> browser.getLocationOnScreen(point));
-  float density=context.getResources().getDisplayMetrics().density;
-  long touch=android.os.SystemClock.uptimeMillis();
-  android.view.MotionEvent down=android.view.MotionEvent.obtain(touch,touch,android.view.MotionEvent.ACTION_DOWN,point[0]+24*density,point[1]+24*density,0);
-  android.view.MotionEvent up=android.view.MotionEvent.obtain(touch,touch+30,android.view.MotionEvent.ACTION_UP,point[0]+24*density,point[1]+24*density,0);
-  inst.sendPointerSync(down);inst.sendPointerSync(up);down.recycle();up.recycle();
-  java.util.concurrent.CountDownLatch focused=new java.util.concurrent.CountDownLatch(1);
-  java.util.concurrent.atomic.AtomicBoolean fieldFocused=new java.util.concurrent.atomic.AtomicBoolean();
-  inst.runOnMainSync(() -> {
-   browser.requestFocus();
-   browser.evaluateJavascript("(function(){const field=document.getElementById('proof');field.focus();return document.activeElement===field;})()",value -> {fieldFocused.set("true".equals(value));focused.countDown();});
-  });
-  assertTrue(focused.await(5,java.util.concurrent.TimeUnit.SECONDS));assertTrue("WebView text input owns focus",fieldFocused.get());
-  java.util.concurrent.atomic.AtomicBoolean editorReady=new java.util.concurrent.atomic.AtomicBoolean();
+  // Use a fresh Activity for the real tap. The remote toolbar exercise can
+  // leave asynchronous navigation or a transient window behind.
+  try (androidx.test.core.app.ActivityScenario<MainActivity> scenario=
+      androidx.test.core.app.ActivityScenario.launch(MainActivity.class)) {
+   java.util.concurrent.atomic.AtomicReference<MainActivity> resumed=new java.util.concurrent.atomic.AtomicReference<>();
+   scenario.onActivity(resumed::set);
+   proveKeyboardTap(inst,context,resumed.get());
+  }
+ }
+
+ private static void proveKeyboardTap(android.app.Instrumentation inst,Context context,MainActivity activity) throws Exception {
+  java.lang.reflect.Field browserField=MainActivity.class.getDeclaredField("web"),barField=MainActivity.class.getDeclaredField("toolbar"),actionsField=MainActivity.class.getDeclaredField("actions"),statusField=MainActivity.class.getDeclaredField("status"),localField=MainActivity.class.getDeclaredField("local");
+  for(java.lang.reflect.Field field:new java.lang.reflect.Field[]{browserField,barField,actionsField,statusField,localField}) field.setAccessible(true);
+  android.webkit.WebView browser=(android.webkit.WebView)browserField.get(activity);
+  android.view.View bar=(android.view.View)barField.get(activity),actions=(android.view.View)actionsField.get(activity);
+  android.widget.TextView status=(android.widget.TextView)statusField.get(activity);
+  long deadline=android.os.SystemClock.elapsedRealtime()+30000;
+  String base;
+  String localDocument="false";
+  do {
+   java.util.concurrent.atomic.AtomicReference<String> address=new java.util.concurrent.atomic.AtomicReference<>();
+   inst.runOnMainSync(() -> {
+    try {address.set((String)localField.get(activity));}
+    catch(IllegalAccessException e) {throw new AssertionError(e);}
+   });
+   base=address.get();
+   if(base!=null && !base.isEmpty()) {
+    localDocument=readWebView(inst,browser,"document.readyState==='complete' && location.origin==="+org.json.JSONObject.quote(base));
+    if("true".equals(localDocument)) break;
+   }
+   Thread.sleep(50);
+  } while(android.os.SystemClock.elapsedRealtime()<deadline);
+  assertEquals("Fresh Activity loaded its local document", "true",localDocument);
+  String fixtureOrigin=base;
+  inst.runOnMainSync(() -> browser.loadDataWithBaseURL(fixtureOrigin,"<meta name='viewport' content='width=device-width,initial-scale=1'><body style='margin:0'><input id='proof' style='width:95%;height:48px;font-size:18px' aria-label='Keyboard proof'></body>","text/html","UTF-8",null));
   deadline=android.os.SystemClock.elapsedRealtime()+10000;
-  while(!editorReady.get() && android.os.SystemClock.elapsedRealtime()<deadline) {
-   inst.runOnMainSync(() -> editorReady.set(browser.hasFocus()&&browser.onCheckIsTextEditor()));Thread.sleep(25);
+  String fieldPresent;
+  do {
+   fieldPresent=readWebView(inst,browser,"!!document.getElementById('proof')");
+   if("true".equals(fieldPresent)) break;
+   Thread.sleep(50);
+  } while(android.os.SystemClock.elapsedRealtime()<deadline);
+  assertEquals("WebView input fixture loaded","true",fieldPresent);
+  java.util.concurrent.CountDownLatch rendered=new java.util.concurrent.CountDownLatch(1);
+  inst.runOnMainSync(() -> browser.postVisualStateCallback(1L,new android.webkit.WebView.VisualStateCallback(){@Override public void onComplete(long requestId){rendered.countDown();}}));
+  assertTrue("WebView input fixture rendered before tapping",rendered.await(5,java.util.concurrent.TimeUnit.SECONDS));
+
+  deadline=android.os.SystemClock.elapsedRealtime()+30000;
+  String hit;
+  int[] window=new int[3];
+  do {
+   inst.runOnMainSync(() -> {
+    browser.getLocationOnScreen(window);
+    window[2]=browser.isShown() && browser.hasWindowFocus() ? browser.getWidth() : 0;
+   });
+   hit=readWebView(inst,browser,"(()=>{const e=document.getElementById('proof');if(!e)return null;"
+     +"const r=e.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2,v=visualViewport;"
+     +"return document.elementFromPoint(x,y)===e && v ? [x-v.offsetLeft,y-v.offsetTop,v.width] : null})()");
+   if(window[2]>0 && hit!=null && hit.startsWith("[")) break;
+   Thread.sleep(50);
+  } while(android.os.SystemClock.elapsedRealtime()<deadline);
+  if(window[2]<=0 || hit==null || !hit.startsWith("[")) {
+   android.view.accessibility.AccessibilityNodeInfo active=inst.getUiAutomation().getRootInActiveWindow();
+   String activePackage=active==null ? "unknown" : String.valueOf(active.getPackageName());
+   fail("Input never became tappable in a focused window: hit="+hit+", width="+window[2]+", activePackage="+activePackage);
   }
-  assertTrue("Native WebView input connection is ready",editorReady.get());
-  inst.runOnMainSync(() -> {android.view.inputmethod.InputMethodManager manager=(android.view.inputmethod.InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE);manager.showSoftInput(browser,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);});
+  org.json.JSONArray point=new org.json.JSONArray(hit);
+  double viewportWidth=point.getDouble(2);
+  assertTrue("Visual viewport has positive width",viewportWidth>0);
+  float scale=(float)(window[2]/viewportWidth);
+  float x=window[0]+(float)point.getDouble(0)*scale;
+  float y=window[1]+(float)point.getDouble(1)*scale;
+  long touch=android.os.SystemClock.uptimeMillis();
+  android.view.MotionEvent down=android.view.MotionEvent.obtain(touch,touch,android.view.MotionEvent.ACTION_DOWN,x,y,0);
+  down.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+  try {
+   assertTrue("UiAutomation injected touchscreen down",inst.getUiAutomation().injectInputEvent(down,true));
+  } finally {down.recycle();}
+  android.view.MotionEvent up=android.view.MotionEvent.obtain(touch,android.os.SystemClock.uptimeMillis(),android.view.MotionEvent.ACTION_UP,x,y,0);
+  up.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+  try {
+   assertTrue("UiAutomation injected touchscreen up",inst.getUiAutomation().injectInputEvent(up,true));
+  } finally {up.recycle();}
+  deadline=android.os.SystemClock.elapsedRealtime()+5000;
+  String focused;
+  do {
+   focused=readWebView(inst,browser,"document.activeElement && document.activeElement.id");
+   if("\"proof\"".equals(focused)) break;
+   Thread.sleep(50);
+  } while(android.os.SystemClock.elapsedRealtime()<deadline);
+  assertEquals("Touchscreen tap focuses the HTML input at ("+x+","+y+"), target="+hit,"\"proof\"",focused);
+  java.util.concurrent.atomic.AtomicBoolean editorReady=new java.util.concurrent.atomic.AtomicBoolean();
+  deadline=android.os.SystemClock.elapsedRealtime()+5000;
+  while(!editorReady.get() && android.os.SystemClock.elapsedRealtime()<deadline) {
+   inst.runOnMainSync(() -> editorReady.set(activity.getWindow().getDecorView().hasWindowFocus()&&browser.hasFocus()&&browser.onCheckIsTextEditor()));
+   if(!editorReady.get()) Thread.sleep(25);
+  }
+  assertTrue("Focused WebView owns a native text input connection",editorReady.get());
   deadline=android.os.SystemClock.elapsedRealtime()+10000;
   java.util.concurrent.atomic.AtomicBoolean keyboard=new java.util.concurrent.atomic.AtomicBoolean();
   while(!keyboard.get() && android.os.SystemClock.elapsedRealtime()<deadline) {
    inst.runOnMainSync(() -> {androidx.core.view.WindowInsetsCompat insets=androidx.core.view.ViewCompat.getRootWindowInsets(browser);keyboard.set(insets!=null&&insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()));});Thread.sleep(25);
   }
-  assertTrue("Real WebView focus opens the keyboard",keyboard.get());
+  assertTrue("A real WebView input tap opens the keyboard",keyboard.get());
   inst.getUiAutomation().waitForIdle(300,5000);inst.waitForIdleSync();inst.runOnMainSync(() -> assertNativeBounds(activity,bar,actions,status,browser));
   captureToolbarProof(inst,context,"keyboard");
-  inst.runOnMainSync(() -> {((android.view.inputmethod.InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(browser.getWindowToken(),0);activity.finish();});
+  inst.runOnMainSync(() -> ((android.view.inputmethod.InputMethodManager)activity.getSystemService(Context.INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(browser.getWindowToken(),0));
  }
+ private static String readWebView(android.app.Instrumentation inst, android.webkit.WebView browser, String script) throws Exception {
+  java.util.concurrent.CountDownLatch done=new java.util.concurrent.CountDownLatch(1);
+  java.util.concurrent.atomic.AtomicReference<String> value=new java.util.concurrent.atomic.AtomicReference<>();
+  inst.runOnMainSync(() -> browser.evaluateJavascript(script,result -> {value.set(result);done.countDown();}));
+  assertTrue("WebView JavaScript responded: "+script,done.await(5,java.util.concurrent.TimeUnit.SECONDS));
+  return value.get();
+ }
+
  private static void captureToolbarProof(android.app.Instrumentation inst,Context context,String mode) throws IOException {
   if(!"true".equals(InstrumentationRegistry.getArguments().getString("toolbarProof","false"))) return;
   android.graphics.Bitmap screenshot=inst.getUiAutomation().takeScreenshot();assertNotNull(screenshot);
