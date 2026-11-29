@@ -1,0 +1,2 @@
+# Optional Gateway client for the built-in Discord plugin.
+discord.py>=2.5,<3

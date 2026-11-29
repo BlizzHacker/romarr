@@ -21,6 +21,13 @@ RUN npm ci --prefix /opt/romarr/igir --omit=dev --ignore-scripts --engine-strict
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --prefix=/install -r /tmp/requirements.txt
 
+# Opt-in Discord Gateway dependencies. The default build leaves them out.
+ARG ROMARR_WITH_DISCORD=0
+COPY requirements-discord.txt /tmp/requirements-discord.txt
+RUN if [ "$ROMARR_WITH_DISCORD" = "1" ]; then \
+      pip install --no-cache-dir --prefix=/install -r /tmp/requirements-discord.txt; \
+    fi
+
 # ROM Hub, the plugin host the Hub tab drives (issue #10: the image shipped
 # the bridge but never the package, so Docker installs reported "rom_hub is
 # missing" with nothing to be done about it). Pinned to a commit, because

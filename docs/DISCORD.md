@@ -1,0 +1,61 @@
+# Discord bot
+
+The optional Discord bot lets members of a role search your library and enabled ROM Hub plugins, request games, and track progress. You can also enable AI chat and post GG Requestz and import activity to a Discord channel. Check the connection under **Hub → Plugins → Discord bot**.
+
+## Set up the bot
+
+1. Create a dedicated Discord application and bot. Use **Server Install** with the `bot` and `applications.commands` scopes, then install it in your server. Leave privileged Gateway intents off and leave the **Interactions Endpoint URL** blank. ROMarr connects to Discord over the Gateway. [Discord app setup](https://docs.discord.com/developers/quick-start/getting-started).
+2. Turn on Discord **Developer Mode** and copy the server ID and the ID of a role you want to grant access. Assign that role to permitted members. Optionally copy a text channel ID to restrict where commands run and an activity channel ID for notifications. The bot needs **View Channel** and **Send Messages** in the activity channel. Members need **Use Application Commands** where they run slash commands.
+3. Install the optional dependency with the Python that runs ROMarr.
+
+   ```sh
+   python -m pip install -r requirements-discord.txt
+   ```
+
+   For Docker, build the Discord-enabled image from the ROMarr checkout.
+
+   ```sh
+   docker build --build-arg ROMARR_WITH_DISCORD=1 -t romarr-discord:local .
+   ```
+
+   Set `image: romarr-discord:local` on the ROMarr service in `docker-compose.yml`. For the browser edition, build with `-f Dockerfile.browser` as well. The stock images omit the optional Discord dependency.
+
+4. Set these values in the ROMarr service environment, or in the Compose project's `.env`, and restart ROMarr.
+
+   | Setting | Purpose |
+   | --- | --- |
+   | `ROMARR_DISCORD_ENABLED=1` | Starts the bot. Defaults to off. |
+   | `ROMARR_DISCORD_GUILD_ID` | Discord server ID. Required. |
+   | `ROMARR_DISCORD_ROLE_ID` | Role allowed to use all ROMarr commands. Required. |
+   | `ROMARR_DISCORD_TOKEN_FILE` | Path to a file containing the bot token, readable by the ROMarr service account. Takes precedence over an environment token. |
+   | `ROMARR_DISCORD_TOKEN` | Bot token if you use an environment secret. Required when a token file is absent. |
+   | `ROMARR_DISCORD_CHANNEL_ID` | Optional exact channel restriction for commands. Threads have their own channel IDs. |
+   | `ROMARR_DISCORD_NOTIFY_CHANNEL_ID` | Optional text channel in the same server for activity posts. |
+   | `ROMARR_DISCORD_AI_ENABLED=1` | Registers AI chat commands. Also requires a configured, enabled [Chat Agent](CHAT-AGENT.md) in ROMarr. |
+
+   For Docker, mount the token file into the ROMarr container read-only and use the **container** path for `ROMARR_DISCORD_TOKEN_FILE`. Keep the token file and any Compose `.env` containing a token private. Run one ROMarr instance per Discord bot application.
+
+5. Open **Hub → Plugins** and confirm the bot is connected. In Discord, select `/romarr search`. Commands and suggestions are served only to members matching the configured server, role and channel rules. Replies are visible only to the member who ran the command.
+
+## Commands
+
+| Command | What it does |
+| --- | --- |
+| `/romarr search title [platform]` | Searches the cached library for games on disk. |
+| `/romarr plugin-search plugin query [platform]` | Searches an enabled ROM Hub plugin by its slug. Returns result titles. |
+| `/romarr request title platform` | Adds a game to **Wanted → Wishlist** for review. The operator can monitor it or start a search from ROMarr. |
+| `/romarr status title platform` | Shows whether the game is available, downloading, on Wanted or on the Wishlist. It can also show a recent import outcome. |
+| `/romarr chat message` | Uses the configured model to answer questions about the library, Wanted, downloads and plugins. The agent can search enabled plugins. Use `/romarr request` to add a game to the Wishlist. |
+| `/romarr clear-chat` | Clears your Discord conversation history from ROMarr. |
+
+If AI chat is enabled, the configured provider receives the member's questions and the results of the chat tools it calls. The bot keeps conversations per member in ROMarr's local chat store and gives the Discord agent read-only tools.
+
+## GG Requestz and imports
+
+Set up the existing [GG Requestz webhook](INSTALL.md#connect-gg-requestz) and set `ROMARR_DISCORD_NOTIFY_CHANNEL_ID`. The bot posts when ROMarr accepts a GG Requestz game request or cannot start its download. Discord requests go to ROMarr's Wishlist.
+
+The bot posts a success message after ROMarr confirms that the completed download's files landed in the configured library. The message names RomM when that library is the destination. This reports the file import. RomM picks up the files on its rescan, which may complete later. Activity posts contain the game and platform, so choose a channel the intended audience can see. Delivery is best effort and does not delay requests or imports.
+
+To turn off the bot, set `ROMARR_DISCORD_ENABLED=0` and restart ROMarr. Remove the app from your Discord server to remove its command menu.
+
+The search and request flows were inspired by [RomM-ComM](https://github.com/idio-sync/romm-comm).
