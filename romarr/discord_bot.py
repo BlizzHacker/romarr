@@ -62,9 +62,12 @@ class Config:
         prefix = "ROMARR_DISCORD_"
         guild = _id(env, prefix + "GUILD_ID", required=True)
         role = _id(env, prefix + "ROLE_ID", required=True)
-        if guild == role:
-            raise ValueError("Use a dedicated role for ROMARR_DISCORD_ROLE_ID.")
         channel = _id(env, prefix + "CHANNEL_ID")
+        # The server's own ID is its @everyone role. Opening the bot to every
+        # member is allowed only inside one channel the operator chose.
+        if guild == role and channel is None:
+            raise ValueError("@everyone needs ROMARR_DISCORD_CHANNEL_ID; "
+                             "otherwise use a dedicated role for ROMARR_DISCORD_ROLE_ID.")
         notify = _id(env, prefix + "NOTIFY_CHANNEL_ID")
         token_file = str(env.get(prefix + "TOKEN_FILE") or "").strip()
         if token_file:
@@ -86,10 +89,18 @@ class Config:
         return cls(guild, role, channel, notify, _enabled(env, prefix + "AI_ENABLED"), token)
 
     def allows(self, interaction):
-        """Check the server, channel and member's role on every interaction."""
-        return (interaction.guild_id == self.guild
-                and (self.channel is None or interaction.channel_id == self.channel)
-                and any(role.id == self.role for role in getattr(interaction.user, "roles", ())))
+        """Check the server, channel and member's role on every interaction.
+
+        Discord leaves @everyone out of a member's role list, so that role
+        (ID equal to the server's) matches every member of the server.
+        """
+        if interaction.guild_id != self.guild:
+            return False
+        if self.channel is not None and interaction.channel_id != self.channel:
+            return False
+        if self.role == self.guild:
+            return True
+        return any(role.id == self.role for role in getattr(interaction.user, "roles", ()))
 
 
 def _activity_webhook(env):

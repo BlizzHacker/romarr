@@ -26,7 +26,7 @@ The optional Discord bot lets members of a role search your library and enabled 
    | --- | --- |
    | `ROMARR_DISCORD_ENABLED=1` | Starts the bot. Defaults to off. |
    | `ROMARR_DISCORD_GUILD_ID` | Discord server ID. Required. |
-   | `ROMARR_DISCORD_ROLE_ID` | Role allowed to use all ROMarr commands. Required. |
+   | `ROMARR_DISCORD_ROLE_ID` | Role allowed to use all ROMarr commands. Required. To open the bot to every member, use the server ID (its `@everyone` role); that requires `ROMARR_DISCORD_CHANNEL_ID`, so open access stays in one channel. |
    | `ROMARR_DISCORD_TOKEN_FILE` | Path to a file containing the bot token, readable by the ROMarr service account. Takes precedence over an environment token. |
    | `ROMARR_DISCORD_TOKEN` | Bot token if you use an environment secret. Required when a token file is absent. |
    | `ROMARR_DISCORD_CHANNEL_ID` | Optional exact channel restriction for commands. Threads have their own channel IDs. |

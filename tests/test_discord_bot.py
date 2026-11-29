@@ -53,7 +53,10 @@ def test_config_precedence_and_public_status(env, tmp_path):
     assert "file-token" not in repr(bot.config)
     assert "token" not in json.dumps(bot.status())
     env["ROMARR_DISCORD_ROLE_ID"] = env["ROMARR_DISCORD_GUILD_ID"]
-    assert DiscordBot(None, env).status()["state"] == "invalid"
+    channel = env.pop("ROMARR_DISCORD_CHANNEL_ID")
+    assert DiscordBot(None, env).status()["state"] == "invalid", "@everyone needs a channel"
+    env["ROMARR_DISCORD_CHANNEL_ID"] = channel
+    assert DiscordBot(None, env).status()["state"] != "invalid"
     env["ROMARR_DISCORD_ROLE_ID"] = "200"
     private.write_text("a" * 4097)
     assert DiscordBot(None, env).status()["state"] == "invalid"
@@ -296,3 +299,24 @@ def test_webhook_rejects_other_hosts_without_echoing_input():
     assert bot.status()["webhook"]["state"] == "invalid"
     assert not bot.status()["notifications"]
     assert url not in json.dumps(bot.status())
+
+
+def test_everyone_role_admits_any_member_but_only_in_its_channel(env):
+    """@everyone (the server's ID) admits members with no roles, in one channel."""
+    from types import SimpleNamespace as NS
+    env["ROMARR_DISCORD_ROLE_ID"] = env["ROMARR_DISCORD_GUILD_ID"]
+    config = DiscordBot(None, env).config
+    guild, channel = int(env["ROMARR_DISCORD_GUILD_ID"]), int(env["ROMARR_DISCORD_CHANNEL_ID"])
+    member = NS(roles=())
+    assert config.allows(NS(guild_id=guild, channel_id=channel, user=member))
+    assert not config.allows(NS(guild_id=guild, channel_id=channel + 1, user=member))
+    assert not config.allows(NS(guild_id=guild + 1, channel_id=channel, user=member))
+
+
+def test_a_dedicated_role_is_still_required_to_hold(env):
+    from types import SimpleNamespace as NS
+    config = DiscordBot(None, env).config
+    guild, channel = int(env["ROMARR_DISCORD_GUILD_ID"]), int(env["ROMARR_DISCORD_CHANNEL_ID"])
+    assert not config.allows(NS(guild_id=guild, channel_id=channel, user=NS(roles=())))
+    assert config.allows(NS(guild_id=guild, channel_id=channel,
+                            user=NS(roles=(NS(id=int(env["ROMARR_DISCORD_ROLE_ID"])),))))
