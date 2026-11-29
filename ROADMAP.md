@@ -8,7 +8,7 @@ This is a working list of priorities and delivery milestones, updated **2026-11-
 
 | Milestone | What is available | Details |
 |---|---|---|
-| **Android Companion & Handheld App** | `org.romarr.android` packaged with embedded core or remote connection, available via Google Play Internal Beta. | Handheld support for Odin 2, Retroid Pocket 4/5, Ayaneo, and AYN with Turnip/Adreno driver awareness. [Google Play Beta](https://play.google.com/apps/internaltest/4700888732790045566). |
+| **Android Companion & Handheld App** | `org.romarr.android` packaged with embedded core or remote connection, available via Google Play closed testing (open sign-up through the ROMarr Testers group). | Handheld support for Odin 2, Retroid Pocket 4/5, Ayaneo, and AYN with Turnip/Adreno driver awareness. [Google Play Beta](https://groups.google.com/g/romarr-testers). |
 | **macOS, Linux & SteamOS Standalone** | `scripts/start-desktop.sh` launcher mirrors Windows standalone experience without requiring Docker or manual Python setup. | Auto-detects SteamOS / Steam Deck, defaults to EmuDeck MicroSD storage (`/run/media/mmcblk0p1/Emulation/roms`), and connects to desktop browsers. |
 | **Supportive Library Shell & Device Fleet** | Device Fleet (`/api/v1/hub/fleet`) syncs verified 1G1R sets and `gamelist.xml` across LAN/SMB/SSH. | Out-of-the-box profiles for ES-DE, RetroPie / Arcade Punks images, Batocera 40+, Argosy Launcher, Grout (muOS/NextUI), Steam Deck, and RetroArch WebDAV. |
 | **Emulator Hub (1,214+ Catalog Entries)** | Searchable catalog of 1,214 emulators, forks, and tools with 350 RetroArch cores. | Includes missing firmware checks, source discovery, and safe inspection. |
