@@ -62,7 +62,7 @@ jobs:
     name: Android candidate
     needs: selection
     if: needs.selection.outputs.android == 'true'
-    uses: ./.github/workflows/android-ci.yml
+    uses: ./.github/workflows/android-candidate-checks.yml
     with:
       candidate_sha: ${{ needs.selection.outputs.candidate }}
 
@@ -70,7 +70,7 @@ jobs:
     name: Root Compose candidate
     needs: selection
     if: needs.selection.outputs.compose == 'true'
-    uses: ./.github/workflows/compose-smoke.yml
+    uses: ./.github/workflows/compose-candidate-checks.yml
     with:
       candidate_sha: ${{ needs.selection.outputs.candidate }}
 
