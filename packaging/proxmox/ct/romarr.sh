@@ -42,7 +42,7 @@ function update_script() {
 
     msg_info "Updating ROMarr"
     $STD uv venv --python 3.13 /opt/romarr/.venv
-    $STD uv pip install --python /opt/romarr/.venv/bin/python -r /opt/romarr/requirements.txt
+    $STD uv pip install --python /opt/romarr/.venv/bin/python -r /opt/romarr/requirements.txt "$(grep -om1 'rom-hub @ https://[^"]*' /opt/romarr/Dockerfile)"
     cat <<EOF >/opt/romarr/romarr/_version.py
 __version__ = "$(cat ~/.romarr)"
 EOF

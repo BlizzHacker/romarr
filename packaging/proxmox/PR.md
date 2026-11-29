@@ -2,7 +2,7 @@
 
 ## ✍️ Description
 
-ROMarr is the *arr for games: it searches indexers through Prowlarr, sends releases to qBittorrent, SABnzbd or NZBGet, and files the verified game into RomM, Gaseous, Retrom or a folder tree. Standard pattern: release tarball via `fetch_and_deploy_gh_release`, Python 3.13 via `setup_uv`, one systemd service, all state in `/opt/romarr_data`. One deviation: there is no `pyproject.toml`, so dependencies go in with `uv venv` + `uv pip install -r requirements.txt` instead of `uv sync`. Tested unattended on Proxmox VE 8.4.21 (install, then the update path from 1.9.3 to 1.10.0 with data kept). Drafted with Claude Opus 5.5 (high reasoning) following `AGENTS.md` and `pve-script-creator.agent.md`, then reviewed and tested by the author.
+ROMarr is the *arr for games: it searches indexers through Prowlarr, sends releases to qBittorrent, SABnzbd or NZBGet, and files the verified game into RomM, Gaseous, Retrom or a folder tree. Standard pattern: release tarball via `fetch_and_deploy_gh_release`, Python 3.13 via `setup_uv`, one systemd service, all state in `/opt/romarr_data`. Two deviations: there is no `pyproject.toml`, so dependencies go in with `uv venv` + `uv pip install -r requirements.txt` instead of `uv sync`; and the ROM Hub plugin host has no releases, so the script installs the commit that the same ROMarr release pins in its own `Dockerfile` (one commented line). Tested unattended on Proxmox VE 8.4.21 with ROMarr 1.16.1 (install, then the update path from 1.16.0 to 1.16.1 with `romarr.json` unchanged). Drafted with Claude Opus 5.5 (low reasoning effort) following `AGENTS.md` and `pve-script-creator.agent.md`, then reviewed and tested by the author.
 
 ## 🔗 Related PR / Issue
 
@@ -78,7 +78,7 @@ There is no default credential: the first visit to the web UI sets the password 
 
 - [ ] The application is **at least 6 months old** <!-- first release 2026-07-28; tick on or after 2027-01-28 -->
 - [x] The application is **actively maintained**
-- [ ] The application has **1,000+ GitHub stars** <!-- 371 on 2026-11-15 -->
+- [ ] The application has **1,000+ GitHub stars** <!-- 459 on 2026-11-28 -->
 - [x] Official **release tarballs** are published
 - [x] I understand that not all scripts will be accepted due to various reasons and criteria by the community-scripts ORG
 
@@ -93,4 +93,4 @@ https://github.com/BlizzHacker/romarr
 - [ ] **No AI used** – Scripts were written without AI assistance.
 - [x] **AI was used** – I confirm the scripts were built using [`AGENTS.md`](https://github.com/community-scripts/DevScripts/blob/main/AGENTS.md) and [`.github/agents/pve-script-creator.agent.md`](https://github.com/community-scripts/DevScripts/blob/main/.github/agents/pve-script-creator.agent.md) as guidance, and the output has been reviewed and corrected to match those guidelines.
 
-Claude Opus 5.5, high reasoning, drafted all three files from the agent guide and the Floppy script as a reference, then ran them on a Proxmox VE 8.4.21 host (fresh install and the update path).
+Claude Opus 5.5 drafted all three files from the agent guide (high reasoning on 2026-11-15; ROM Hub and retest added on 2026-11-28 with low reasoning effort), then ran them on a Proxmox VE 8.4.21 host (fresh install and the update path). <!-- Maintainer: review the scripts yourself before ticking the AI box above; the box is your statement. -->

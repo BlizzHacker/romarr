@@ -14,7 +14,9 @@ network_check
 update_os
 
 msg_info "Installing Dependencies"
-$STD apt install -y libarchive-tools
+$STD apt install -y \
+  libarchive-tools \
+  git
 msg_ok "Installed Dependencies"
 
 fetch_and_deploy_gh_release "romarr" "BlizzHacker/romarr" "tarball"
@@ -22,7 +24,8 @@ PYTHON_VERSION="3.13" setup_uv
 
 msg_info "Installing Python Dependencies"
 $STD uv venv --python 3.13 /opt/romarr/.venv
-$STD uv pip install --python /opt/romarr/.venv/bin/python -r /opt/romarr/requirements.txt
+# ROM Hub has no releases; use the commit this ROMarr release's Docker image pins
+$STD uv pip install --python /opt/romarr/.venv/bin/python -r /opt/romarr/requirements.txt "$(grep -om1 'rom-hub @ https://[^"]*' /opt/romarr/Dockerfile)"
 cat <<EOF >/opt/romarr/romarr/_version.py
 __version__ = "$(cat ~/.romarr)"
 EOF

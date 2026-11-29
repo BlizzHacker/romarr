@@ -48,6 +48,7 @@ SCREENSCRAPER_SYSTEMS: dict[str, int] = {
     "neogeoaes": 142, "neogeomvs": 142, "nes": 3, "ngc": 13,
     "odyssey-2-slash-videopac-g7000": 104, "pc-fx": 72, "ps2": 58,
     "psp": 61, "psx": 57, "saturn": 22, "sega32": 19, "segacd": 20,
+    "pc-8800-series": 221, "pc-9800-series": 208,
     "sfam": 4, "sg1000": 109, "sharp-x68000": 79, "sinclair-zx81": 77,
     "sms": 2, "snes": 4, "switch": 225, "turbografx16--1": 31,
     "turbografx-16-slash-pc-engine-cd": 114, "vectrex": 102, "vic-20": 73,

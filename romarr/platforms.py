@@ -451,6 +451,20 @@ PLATFORMS: tuple[Platform, ...] = (
     Platform("sharp-x68000", "Sharp X68000",
              (".m3u", ".dim", ".xdf", ".d88", ".zip"),
              ("x68000", "sharp x 68000"), max_size=256 * MB, media=COMPUTER),
+    # NEC's two Japanese home-computer lines, under RomM's (IGDB's) slugs so a
+    # RomM library and a `pc88`/`pc98` folder land on the same platform.
+    # Extensions are what QUASI88 and Neko Project II Kai open.
+    Platform("pc-8800-series", "NEC PC-88",
+             (".d88", ".88d", ".u88", ".t88", ".cmt", ".m3u", ".zip"),
+             ("pc88", "pc-88", "pc 88", "pc8801", "pc-8801", "nec pc-88",
+              "nec pc-8801", "pc-8800 series"),
+             max_size=256 * MB, media=COMPUTER),
+    Platform("pc-9800-series", "NEC PC-98",
+             (".hdi", ".fdi", ".d98", ".98d", ".hdm", ".nfd", ".nhd", ".thd",
+              ".hdd", ".fdd", ".tfd", ".d88", ".m3u", ".zip"),
+             ("pc98", "pc-98", "pc 98", "pc9801", "pc-9801", "nec pc-98",
+              "nec pc-9801", "pc-9800 series"),
+             max_size=2 * GB, media=COMPUTER),
     # -- home computers Archive.org holds in bulk ---------------------------
     #
     # Extensions here were sampled from the collections themselves rather than
