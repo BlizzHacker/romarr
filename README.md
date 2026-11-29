@@ -27,10 +27,16 @@ Find games, verify ROMs, and import them into your library.
 
 ## Install in one line
 
-**Docker** (Linux, macOS, Windows, most NAS boxes), then open `http://localhost:6868`:
+**Docker** (Linux, macOS, most NAS boxes), then open `http://localhost:6868`:
 
 ```bash
 mkdir -p romarr/config romarr/roms romarr/downloads && docker run -d --name romarr --restart unless-stopped -p 6868:6868 -e PUID=$(id -u) -e PGID=$(id -g) -e LIBRARY_KIND=folder -e LIBRARY_PATH=/roms -v "$PWD/romarr/config:/config" -v "$PWD/romarr/roms:/roms" -v "$PWD/romarr/downloads:/downloads" ghcr.io/blizzhacker/romarr:latest
+```
+
+**Docker Desktop on Windows**, from PowerShell (Git Bash rewrites the `/config` paths, so use PowerShell):
+
+```powershell
+mkdir romarr\config, romarr\roms, romarr\downloads -Force | Out-Null; docker run -d --name romarr --restart unless-stopped -p 6868:6868 -e LIBRARY_KIND=folder -e LIBRARY_PATH=/roms -v "${PWD}\romarr\config:/config" -v "${PWD}\romarr\roms:/roms" -v "${PWD}\romarr\downloads:/downloads" ghcr.io/blizzhacker/romarr:latest
 ```
 
 **Proxmox VE** (creates a Debian LXC; run as root on the host):
