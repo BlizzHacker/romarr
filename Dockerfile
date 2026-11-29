@@ -13,6 +13,11 @@ FROM python:3.13-alpine AS builder
 # pyseccomp compiles against -- the sandbox ROM Hub confines plugins with.
 RUN apk add --no-cache build-base libseccomp-dev
 
+# Igir runs against container mounts. npm stays in the build stage.
+RUN apk add --no-cache npm
+COPY docker/igir/package.json docker/igir/package-lock.json /opt/romarr/igir/
+RUN npm ci --prefix /opt/romarr/igir --omit=dev --ignore-scripts --engine-strict --no-audit --no-fund
+
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --prefix=/install -r /tmp/requirements.txt
 
@@ -50,7 +55,11 @@ ARG TARGETARCH
 # rclone is the cloud storage engine (romarr/cloud_rclone.py): Google Drive,
 # OneDrive, Dropbox, MEGA, S3 and the rest. fuse3 lets it mount a cloud folder
 # as a library root when the container is given /dev/fuse.
-RUN apk add --no-cache su-exec tzdata libarchive-tools libseccomp git rclone fuse3 setpriv
+RUN apk add --no-cache su-exec tzdata libarchive-tools libseccomp git rclone fuse3 setpriv nodejs
+COPY --from=builder /opt/romarr/igir /opt/romarr/igir
+RUN ln -s /opt/romarr/igir/node_modules/.bin/igir /usr/local/bin/igir \
+ && version="$(node -p 'require("/opt/romarr/igir/node_modules/igir/package.json").version')" \
+ && igir --help >/tmp/igir-help && grep -Fq "v$version" /tmp/igir-help && rm /tmp/igir-help
 
 # "Let other users read it" on a cloud mount is rclone's --allow-other, which
 # fusermount3 refuses to a non-root caller unless fuse.conf allows it. The

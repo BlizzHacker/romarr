@@ -577,3 +577,73 @@ def test_custom_platform_folder_rejects_unsafe_or_changed_folders(tmp_path):
     service.store.update_settings({"platform_folders": {"nes": "nes2"}})
     result = service.apply_library_renames("nes", ["nes/archive.nes"])
     assert "changed since preview" in result["error"]
+
+
+def test_single_cartridge_zip_is_renamed_and_restored_without_repacking(tmp_path):
+    """A trimmed DS member matches the full DAT hash and keeps its original ZIP bytes."""
+    import zipfile
+
+    from romarr.dat import Dat, DatIndex, hash_bytes
+
+    library = tmp_path / "library"
+    folder = library / "nds"
+    folder.mkdir(parents=True)
+    source = folder / "example cartridge.zip"
+    payload = b"A" + bytes((7 << 20) - 1)
+    with zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("Example Cartridge.nds", payload)
+        archive.writestr("readme.txt", b"Cartridge notes")
+    original = source.read_bytes()
+    title = "Example Cartridge (USA)"
+    index = DatIndex()
+    index.add(Dat("Nintendo - Nintendo DS (Decrypted)", games={
+        title: Game(title, (Rom(title + ".nds", **hash_bytes(payload + bytes(1 << 20))),)),
+    }))
+    with zipfile.ZipFile(folder / "two cartridges.zip", "w") as archive:
+        archive.writestr("first.nds", b"a")
+        archive.writestr("second.nds", b"b")
+
+    result = plan(library, "nds", index)
+    assert result["candidate_count"] == 2
+    selected, = [row for row in result["entries"] if row["eligible"]]
+    assert selected["sha1"] == hashlib.sha1(original).hexdigest()
+    outcome = apply(library, "nds", [selected["file"]], result["entries"])
+    assert (folder / (title + ".zip")).read_bytes() == original
+    rollback(library, outcome["manifest_id"])
+    assert source.read_bytes() == original
+
+
+def test_zip_cartridge_md_and_corrupt_member(tmp_path):
+    """Genesis .md files remain ROMs and a damaged ZIP does not abort the scan."""
+    import struct
+    import zipfile
+
+    from romarr.dat import Dat, DatIndex, hash_bytes
+
+    folder = tmp_path / "genesis"
+    folder.mkdir()
+    data = b"Synthetic Genesis cartridge"
+    title = "Example Cartridge (USA)"
+    index = DatIndex()
+    index.add(Dat("Sega - Mega Drive - Genesis", games={
+        title: Game(title, (Rom(title + ".md", **hash_bytes(data)),)),
+    }))
+    for name in ("corrupt.zip", "healthy.zip", "ambiguous.zip"):
+        source = folder / name
+        with zipfile.ZipFile(source, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("cartridge.md", data)
+            if name == "ambiguous.zip":
+                archive.writestr("different.bin", b"Another cartridge")
+            else:
+                archive.writestr("readme.txt", b"Cartridge notes")
+        if name == "corrupt.zip":
+            archive_bytes = bytearray(source.read_bytes())
+            name_size, extra_size = struct.unpack_from("<HH", archive_bytes, 26)
+            archive_bytes[30 + name_size + extra_size] = 0xff
+            source.write_bytes(archive_bytes)
+
+    result = plan(tmp_path, "genesis", index)
+    rows = {Path(row["file"]).name: row for row in result["entries"]}
+    assert rows["healthy.zip"]["eligible"]
+    assert not rows["corrupt.zip"]["eligible"]
+    assert not rows["ambiguous.zip"]["eligible"]

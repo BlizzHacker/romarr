@@ -569,3 +569,126 @@ def test_netplay_title_fallback_uses_the_offered_platform():
     snes = Entry("c" * 40, "Doom", "Super Nintendo")
     assert Federation.netplay_answer(offer, [gba])["status"] == "missing"
     assert Federation.netplay_answer(offer, [gba, snes])["their_sha1"] == snes.sha1
+
+
+def test_romm_friend_browses_unhashed_rows_and_imports_an_authorized_file(tmp_path):
+    """The RomM account controls the shelf and the selected file is imported intact."""
+    import hashlib
+    import json
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from urllib.parse import parse_qs, urlsplit
+
+    from romarr.app import ROMarr
+    from romarr.dat import Dat, Game, Rom, hash_bytes
+
+    body = b"synthetic SNES cartridge"
+    unhashed = b"synthetic second cartridge"
+    shelf_rows = [
+        {"id": 41, "name": "Example (USA)", "platform_slug": "snes",
+         "fs_name": "Example (USA).sfc", "sha1_hash": hashlib.sha1(body).hexdigest()},
+        {"id": 42, "name": "Unhashed (USA)", "platform_slug": "snes",
+         "fs_name": "Unhashed (USA).sfc"},
+        {"id": 43, "name": "Missing (USA)", "platform_slug": "snes",
+         "fs_name": "Missing (USA).sfc", "missing_from_fs": True},
+    ]
+    observed = {}
+
+    class Friend(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def respond(self, data, status=200):
+            payload = json.dumps(data).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def do_POST(self):
+            form = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
+            observed["scopes"] = form.get("scope")
+            self.respond({"access_token": "example-bearer"})
+
+        def do_GET(self):
+            if self.headers.get("Authorization") != "Bearer example-bearer":
+                self.respond({}, 403)
+                return
+            url = urlsplit(self.path)
+            if url.path == "/api/platforms":
+                self.respond([{"id": 4, "slug": "snes"}])
+            elif url.path == "/api/roms":
+                observed["query"] = parse_qs(url.query)
+                self.respond(None if observed.get("malformed") else {
+                    "items": shelf_rows, "total": 23,
+                })
+            elif url.path in ("/api/roms/41", "/api/roms/42"):
+                if observed.get("detail_status"):
+                    self.respond({}, observed["detail_status"])
+                else:
+                    self.respond(shelf_rows[int(url.path[-2:]) - 41])
+            elif url.path in ("/api/roms/41/content/Example%20%28USA%29.sfc",
+                              "/api/roms/42/content/Unhashed%20%28USA%29.sfc"):
+                data = unhashed if "/42/" in url.path else body
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.respond({}, 404)
+
+    remote = ThreadingHTTPServer(("127.0.0.1", 0), Friend)
+    threading.Thread(target=remote.serve_forever, daemon=True).start()
+    try:
+        library = tmp_path / "roms"
+        library.mkdir()
+        app = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json"),
+                      "ROMARR_API_KEY": "test-key", "LIBRARY_PATH": str(library),
+                      "LIBRARY_KIND": "folder"})
+        app.scheduler.stop()
+        peer = app.federation.add_romm(f"http://127.0.0.1:{remote.server_port}",
+                                       "friend", "private-test-value")
+        page = app.friend_shelf(peer.peer_id, q="Example", platform="snes", offset=20, limit=3)
+        assert page["ok"] and page["kind"] == "romm" and page["total"] == 23
+        assert observed["query"]["search_term"] == ["Example"]
+        assert observed["query"]["platform_ids"] == ["4"]
+        assert observed["query"]["offset"] == ["20"]
+        assert observed["scopes"] == ["roms.read platforms.read collections.read"]
+        assert page["items"][0]["play_url"].endswith("/rom/41")
+        assert "filename" not in page["items"][0]
+        assert page["items"][1]["sha1"] == ""
+        assert not page["items"][2]["downloadable"]
+        assert not app.friend_sync_platform(peer.peer_id, "snes")["ok"]
+
+        observed["malformed"] = True
+        failed = app.friend_shelf(peer.peer_id)
+        assert not failed["ok"] and "ValueError" in failed["error"]
+        observed["malformed"] = False
+        app.dats.add(Dat("Nintendo - Super Nintendo Entertainment System", games={
+            "Unhashed (USA)": Game("Unhashed (USA)", (
+                Rom("Unhashed (USA).sfc", **hash_bytes(unhashed)),
+            )),
+        }))
+        observed["detail_status"] = 403
+        observed.pop("query", None)
+        denied = app.friend_fetch(peer.peer_id, "Example (USA)", "snes", rom_id="41")
+        assert not denied["ok"] and "query" not in observed
+
+        for game_id, name, content in (("41", "Example (USA)", body),
+                                       ("42", "Unhashed (USA)", unhashed)):
+            observed["detail_status"] = 500 if game_id == "41" else 0
+            result = app.friend_fetch(peer.peer_id, name, "snes", rom_id=game_id)
+            assert result["ok"]
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                transfer = app.friend_transfers_status()["items"][0]
+                if transfer["state"] in ("done", "failed"):
+                    break
+                time.sleep(0.025)
+            assert transfer["state"] == "done", transfer["detail"]
+            assert (library / "snes" / f"{name}.sfc").read_bytes() == content
+    finally:
+        remote.shutdown()
+        remote.server_close()

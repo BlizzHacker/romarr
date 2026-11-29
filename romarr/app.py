@@ -63,7 +63,7 @@ import unicodedata
 import requests
 
 from .libraries import (
-    FolderScanError, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts,
+    FolderScanError, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
     load_backend_plugins, merge_library_secrets, redact_library, rom_file_extensions, route_library,
 )
 from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, RommConfig
@@ -1352,6 +1352,19 @@ class ROMarr:
                 self._wait(self.COUNT_TTL)
                 continue
 
+            # Reading a whole library every five minutes was the background
+            # cost of simply having ROMarr open: 76k RomM rows, or a walk of
+            # every folder on a NAS, whether or not anything had changed. A
+            # cheap change check now decides whether the read happens at all.
+            fingerprint = self._library_fingerprint()
+            if self._library_unchanged(fingerprint):
+                self._library_scan = dict(self._library_scan, running=False,
+                                          stage="unchanged",
+                                          checked=time.monotonic())
+                self._wait(self.COUNT_TTL)
+                continue
+            self._library_force = False
+
             self._library_scan = {"running": True, "started": time.monotonic(),
                                   "read": 0, "stage": "counting", "library": "",
                                   "limit_reached": False}
@@ -1537,6 +1550,8 @@ class ROMarr:
                                      "catalogued": catalogued}
                 self._publish_if_current(generation, shelf, "; ".join(failures),
                                          partial=not ok or self._library_scan["limit_reached"])
+                complete = ok and not self._library_scan["limit_reached"]
+                self._library_fingerprint_seen = fingerprint if complete else None
                 log.info("library refreshed: %d games across %d librar%s "
                          "(%s on disk, %s catalogued elsewhere)",
                          len(shelf), len(self.game_libraries),
@@ -1551,6 +1566,39 @@ class ROMarr:
 
             delay = self.COUNT_TTL if ok else min(delay * 2, 300)
             self._wait(delay)
+
+    def _library_fingerprint(self):
+        """Every library's change signal, or None when any of them cannot say."""
+        marks = []
+        for cfg, backend in self.game_libraries:
+            try:
+                mark = library_fingerprint(backend)
+            except Exception as err:          # noqa: BLE001 - unknown means read it
+                log.info("library change check unavailable for %s: %s",
+                         cfg.get("name") or getattr(backend, "name", "library"),
+                         err.__class__.__name__)
+                return None
+            if mark is None:
+                return None
+            marks.append(mark)
+        return (getattr(self, "_library_generation", 0), tuple(marks))
+
+    def _library_unchanged(self, fingerprint) -> bool:
+        """Whether the last complete read still describes every library."""
+        cached, at, _ = self._library_cache
+        return (fingerprint is not None
+                and not getattr(self, "_library_force", False)
+                and cached is not None
+                and not getattr(self, "_library_partial", True)
+                and fingerprint == getattr(self, "_library_fingerprint_seen", None)
+                and time.monotonic() - at < self.FULL_REFRESH_TTL)
+
+    def request_library_refresh(self) -> None:
+        """Read every library in full on the next pass, and start it now."""
+        self._library_force = True
+        event = getattr(self, "_refresh_now", None)
+        if event is not None:
+            event.set()
 
     def _wait(self, seconds: float) -> None:
         """Sleep, but wake early when the libraries change.
@@ -1581,6 +1629,11 @@ class ROMarr:
             message = f"Library read incomplete: {read:,} games read. Check the library connection or mount."
         elif state.get("limit_reached"):
             message = f"Scan limit reached after {read:,} games; more files may remain."
+        elif state.get("stage") == "unchanged":
+            ago = max(0, int(time.monotonic() - state.get("checked", time.monotonic())))
+            status["checked_seconds_ago"] = ago
+            message = (f"No changes since the last full read of {read:,} games; "
+                       f"checked {ago}s ago.")
         else:
             message = f"Read {read:,} games in {elapsed}s."
         return status, message
@@ -5273,6 +5326,8 @@ class ROMarr:
         """Read the platform folders or the cached shelf, keyed by DAT title."""
         from .audit_archive import single_zip_fingerprint
         from .collections import PRESENT_UNKNOWN, PRESENT_VERIFIED, PRESENT_BAD
+        from .dat import nds_padded_size, zero_blocks
+        from zlib import crc32
 
         platform = resolve(platform_slug) if platform_slug else None
         slug = platform.slug if platform else platform_slug
@@ -5296,6 +5351,22 @@ class ROMarr:
                         fingerprints[key] = (
                             game.name if len(game.roms) == 1
                             and key not in fingerprints else None)
+
+        fingerprint_sizes = {size for size, _ in fingerprints}
+
+        def match_zip(member: tuple[int, str, str]) -> str | None:
+            size, crc, suffix = member
+            key = (size, crc)
+            if key in fingerprints:
+                return fingerprints[key]
+            if slug == "nds":
+                padded = nds_padded_size(suffix, size)
+                if padded in fingerprint_sizes:
+                    value = int(crc, 16)
+                    for block in zero_blocks(padded - size):
+                        value = crc32(block, value)
+                    return fingerprints.get((padded, f"{value:08x}"))
+            return None
 
         verdicts: dict[str, str] = {}
         for event in self.store.events:
@@ -5338,7 +5409,7 @@ class ROMarr:
                     if (not note(entry.stem) and entry.suffix.lower() == ".zip"
                             and fingerprints
                             and (fingerprint := single_zip_fingerprint(entry))
-                            and (name := fingerprints.get(fingerprint))):
+                            and (name := match_zip(fingerprint))):
                         # Central directory metadata identifies the dump. Only a
                         # full read can verify that the payload is intact.
                         present.setdefault(name, PRESENT_UNKNOWN)
@@ -6684,8 +6755,11 @@ class ROMarr:
             "stream_unreachable": routes.stream_unreachable,
         }
 
-    # How often the count and library are refreshed in the background.
+    # How often the background reader checks each library for changes.
     COUNT_TTL = 300
+    # A library whose change check never moves is still read in full this
+    # often, for edits the check cannot see (deep folders, Gaseous metadata).
+    FULL_REFRESH_TTL = 6 * 3600
     # How many rows each backend request fetches during the background walk.
     LIBRARY_PAGE = 1000
     # The ceiling on rows held in memory. A row is a name, a slug and a
@@ -7948,45 +8022,7 @@ class ROMarr:
                                username=peer.username,
                                password=peer.password,
                                api_token=peer.token if not peer.username
-                               else "", timeout=30))
-
-    #: A RomM friend's library is read in pages of this size. Larger than the
-    #: poster grid uses because nothing here renders -- it is hashes and
-    #: titles going into a cache.
-    ROMM_FRIEND_PAGE = 500
-    ROMM_FRIEND_MAX = 10_000
-
-    def _romm_friend_rows(self, peer) -> tuple[list, str]:
-        """A RomM friend's shelf, in the same shape a ROMarr peer projects.
-
-        Projected to exactly the ROMarr peer fields on purpose: the rest of
-        the app should not need to know which kind of friend it is looking
-        at, and a RomM row carries far more (paths, ids) that has no business
-        being in a friends view.
-        """
-        client = self._romm_friend_client(peer)
-        rows, offset = [], 0
-        while offset < self.ROMM_FRIEND_MAX:
-            try:
-                page, raw = client.hashes(limit=self.ROMM_FRIEND_PAGE,
-                                          offset=offset)
-            except Exception as err:            # noqa: BLE001 - reported
-                if rows:
-                    break                        # partial is better than none
-                return [], f"could not read {peer.name}: {err}"
-            if not raw:
-                break
-            for row in page:
-                rows.append({"title": row["name"], "platform": row["platform"],
-                             "year": 0, "verified": False,
-                             "origin": peer.name,
-                             #: Carried for netplay, not for display. It is a
-                             #: fact about a file, not a credential.
-                             "sha1": row["sha1"]})
-            if len(page) < self.ROMM_FRIEND_PAGE:
-                break
-            offset += self.ROMM_FRIEND_PAGE
-        return rows, ""
+                               else "", timeout=30, read_only=True))
 
     def _friend(self, peer_id: str):
         """The peer I am about to call, or a reason I cannot."""
@@ -8053,30 +8089,41 @@ class ROMarr:
                      refresh: bool = False) -> dict:
         """Browse what a friend shares with me.
 
-        Fetched once and filtered locally: the projection is capped at 5,000
-        rows and asking their server again for every keystroke would make
-        somebody else's install pay for my typing.
+        RomM serves a page on demand. For ROMarr peers, cache their shared
+        shelf locally for browsing and search.
         """
         peer, why = self._friend(peer_id)
         if peer is None:
             return {"ok": False, "error": why, "items": [], "total": 0}
 
+        if peer.kind == "romm":
+            from urllib.parse import urlsplit
+
+            from .federation import ensure_scheme
+
+            limit = max(1, min(int(limit or 200), 1000))
+            offset = max(0, int(offset or 0))
+            try:
+                base = ensure_scheme(peer.url).rstrip("/")
+                address = urlsplit(base)
+                if address.scheme not in ("https", "http") or not address.hostname or address.username:
+                    return {"ok": False, "error": "RomM friend address must be an HTTP(S) URL"}
+                page = self._romm_friend_client(peer).friend_page(
+                    limit=limit, offset=offset, q=q.strip(), platform=platform)
+            except (requests.RequestException, ValueError) as err:
+                return {"ok": False, "error": f"could not read RomM's library: {type(err).__name__}",
+                        "items": [], "total": 0}
+            for row in page["items"]:
+                row["play_url"] = base + "/rom/" + row["rom_id"]
+                row["downloadable"] = bool(row["downloadable"] and resolve(row["platform"]))
+                row.pop("filename", None)
+            return {**page, "shelf_total": page["total"], "offset": offset, "limit": limit,
+                    "ok": True, "friend": peer.name, "kind": "romm", "access": "catalogue",
+                    "my_access": peer.access}
+
         cached = self._friend_shelves.get(peer.peer_id)
         if refresh or cached is None or \
                 (time.monotonic() - cached[1]) > self.FRIEND_SHELF_TTL:
-            if peer.kind == "romm":
-                rows, err = self._romm_friend_rows(peer)
-                if err and cached is None:
-                    return {"ok": False, "error": err, "items": [],
-                            "total": 0}
-                if not err:
-                    self._friend_shelves[peer.peer_id] = (rows,
-                                                          time.monotonic(),
-                                                          "catalogue", "all")
-                rows = self._friend_shelves[peer.peer_id][0]
-                return {**self._slice_shelf(rows, q, platform, offset, limit),
-                        "ok": True, "friend": peer.name, "kind": "romm",
-                        "access": "catalogue", "my_access": peer.access}
             body, err = self._call_friend(peer, "GET", "/api/v1/peer/shelf")
             if body is None:
                 if cached is None:
@@ -8174,14 +8221,27 @@ class ROMarr:
         return {"ok": True, "cancelled": cancelled}
 
     def friend_fetch(self, peer_id: str, title: str, platform: str = "",
-                     sha1: str = "") -> dict:
+                     sha1: str = "", rom_id: str = "") -> dict:
         """Enqueue a direct P2P download of one game from a friend's server."""
         import secrets
         peer, why = self._friend(peer_id)
         if peer is None:
             return {"ok": False, "error": why}
-        if peer.kind != "romarr":
-            return {"ok": False, "error": "Direct P2P fetch requires a ROMarr peer"}
+        romm_file = None
+        if peer.kind == "romm":
+            try:
+                rom = self._romm_friend_client(peer).friend_rom(
+                    str(rom_id or ""), title=str(title or "").strip(),
+                    platform=str(platform or "").strip())
+            except (requests.RequestException, ValueError):
+                return {"ok": False, "error": "Could not read that game from your RomM friend's account"}
+            if not rom["downloadable"] or not resolve(rom["platform"]):
+                return {"ok": False, "error": "This entry has no single downloadable file ROMarr can import"}
+            title, platform = rom["title"], rom["platform"]
+            sha1 = rom["sha1"] if re.fullmatch(r"[0-9a-f]{40}", rom["sha1"]) else ""
+            romm_file = {"id": rom["rom_id"], "filename": rom["filename"]}
+        elif peer.kind != "romarr":
+            return {"ok": False, "error": "Unsupported friend connection"}
         title = str(title or "").strip()
         platform = str(platform or "").strip()
         chosen = resolve(platform) if platform else None
@@ -8201,6 +8261,7 @@ class ROMarr:
             "title": title,
             "platform": platform,
             "sha1": sha1,
+            "romm_file": romm_file,
             "filename": "",
             "state": "queued",
             "bytes_done": 0,
@@ -8233,6 +8294,12 @@ class ROMarr:
         if chosen is None:
             return {"ok": False, "error": "choose a platform to compare"}
         plat = chosen.slug
+        peer, why = self._friend(peer_id)
+        if peer is None:
+            return {"ok": False, "error": why}
+        if peer.kind == "romm":
+            return {"ok": False, "error": "Platform comparison requires a ROMarr friend. "
+                    "You can browse and download individual games from RomM."}
         shelf = self.friend_shelf(peer_id, platform=plat, offset=0, limit=1, refresh=dry_run)
         if not shelf.get("ok"):
             return {"ok": False, "error": shelf.get("error") or "could not read friend's library"}
@@ -8335,17 +8402,24 @@ class ROMarr:
             job["state"], job["error"] = "failed", "peer has no reachable URL"
             return
 
-        qs = f"/api/v1/peer/shelf?download=1&title={quote(job['title'])}&platform={quote(job['platform'])}"
-        if job.get("sha1"):
-            qs += f"&sha1={quote(job['sha1'])}"
+        romm_file = job.get("romm_file")
+        if romm_file:
+            qs = f"/api/roms/{romm_file['id']}/content/{quote(romm_file['filename'], safe='')}"
+        else:
+            qs = f"/api/v1/peer/shelf?download=1&title={quote(job['title'])}&platform={quote(job['platform'])}"
+            if job.get("sha1"):
+                qs += f"&sha1={quote(job['sha1'])}"
         staging_dir = Path(self.store.path).parent / "peer-staging" / job["id"]
         try:
             response = None
             last_err = ""
+            headers = self._romm_friend_client(peer)._headers() if romm_file else peer.headers()
+            if romm_file and not headers.get("Authorization"):
+                raise ValueError("RomM refused the stored login")
             for base in candidates:
                 try:
-                    r = _rq.get(base.rstrip("/") + qs, headers=peer.headers(),
-                                stream=True, timeout=(15, 120), allow_redirects=False)
+                    r = _rq.get(base.rstrip("/") + qs, headers=headers, stream=True,
+                                timeout=(15, 120), allow_redirects=False)
                 except _rq.RequestException as exc:
                     last_err = str(exc)
                     continue
@@ -8366,7 +8440,8 @@ class ROMarr:
                 job["detail"] = job["error"]
                 return
 
-            raw_name = response.headers.get("X-ROMarr-Filename") or f"{job['title']}.bin"
+            raw_name = (romm_file["filename"] if romm_file else
+                        response.headers.get("X-ROMarr-Filename") or f"{job['title']}.bin")
             safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(raw_name).name).strip(" .") or "game.bin"
             requested = job["platform"]
             received = resolve(response.headers.get("X-ROMarr-Platform") or requested)
@@ -8422,8 +8497,11 @@ class ROMarr:
                     return
 
             expected_sha1 = job.get("sha1", "")
-            if expected_sha1 and hash_file(dest)["sha1"] != expected_sha1:
-                raise ValueError("the received file does not match the requested SHA1")
+            if expected_sha1:
+                from .quarantine import raw_sha1
+                received_sha1 = raw_sha1(dest) if romm_file else hash_file(dest)["sha1"]
+                if received_sha1 != expected_sha1:
+                    raise ValueError("the received file does not match the requested SHA1")
             with self._lock:
                 if job["id"] in cancel_set:
                     job["state"], job["detail"] = "cancelled", "Cancelled"
@@ -8478,22 +8556,18 @@ class ROMarr:
                  "host": self.federation.name}
 
         if peer.kind == "romm":
-            # Their RomM cannot answer an offer, so ROMarr answers it on
-            # their behalf from the hashes RomM already publishes. The
-            # verdict is decided by exactly the same function, so a RomM
-            # friend and a ROMarr friend cannot disagree about what the four
-            # words mean.
-            rows, err = (self._friend_shelves.get(peer.peer_id, ([], 0))[0],
-                         "")
-            if not rows:
-                rows, err = self._romm_friend_rows(peer)
-                if not err:
-                    self._friend_shelves[peer.peer_id] = (rows,
-                                                          time.monotonic())
-            if err:
-                return {"ok": False, "status": "error", "detail": err}
-            theirs = [self._RommDump(r) for r in rows if r.get("sha1")]
+            try:
+                page = self._romm_friend_client(peer).friend_page(limit=100, q=entry.name)
+            except (requests.RequestException, ValueError):
+                return {"ok": False, "status": "error", "detail": "Could not read RomM for this game"}
+            items = page["items"]
+            theirs = [self._RommDump(row) for row in items if row.get("sha1")]
             body = self.federation.netplay_answer(offer, theirs)
+            if body["status"] in ("missing", "mismatch") and (
+                    page["total"] > len(items) or any(not row["sha1"] for row in items)):
+                return {"ok": False, "status": "error",
+                        "detail": "RomM returned additional or unhashed matches. "
+                                  "Could not establish which dump your friend has."}
         else:
             body, err = self._call_friend(peer, "POST",
                                           "/api/v1/peer/netplay",
@@ -10084,6 +10158,7 @@ class ROMarr:
         if name == "PluginUpdate":
             return hub.update_plugins()
         if name == "RefreshLibrary":
+            self.request_library_refresh()
             counted, failed = 0, []
             for cfg, backend in self.game_libraries:
                 label = cfg.get("name") or getattr(backend, "name", "library")
@@ -10097,7 +10172,7 @@ class ROMarr:
                 return {"message": "no library configured"}
             where = f"{len(self.game_libraries)} librar" + \
                     ("y" if len(self.game_libraries) == 1 else "ies")
-            msg = f"{counted} games across {where}"
+            msg = f"Re-reading {where} in the background; {counted} games counted"
             return {"message": msg + ("; " + ", ".join(failed) if failed else "")}
         if name == "Decompress":
             return self.decompress_batch()
@@ -11564,6 +11639,9 @@ def make_handler(service: ROMarr):
                     "facets": hub_facets(items),
                     "total": len(items),
                     "matched": len(found),
+                    "sources": catalogue.get("sources") or {},
+                    "runtime": catalogue.get("runtime", True),
+                    "notice": catalogue.get("notice") or "",
                     "error": catalogue.get("error"),
                 })
             if route.path == "/api/v1/calendar":
@@ -12825,19 +12903,16 @@ def make_handler(service: ROMarr):
                         token=str(body.get("token") or ""))
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
-                rows, err = service._romm_friend_rows(peer)
-                if err:
+                page = service.friend_shelf(peer.peer_id, limit=1)
+                if not page.get("ok"):
                     # Do not keep a friend we could not read: a row that
                     # never works is worse than a clear failure now.
                     service.federation.revoke(peer.peer_id)
-                    return self._json(400, {"error": err})
-                service._friend_shelves[peer.peer_id] = (rows, time.monotonic())
+                    return self._json(400, {"error": page.get("error", "RomM refused the connection")})
                 service.save_peers()
                 return self._json(200, {
-                    "peer_id": peer.peer_id, "name": peer.name,
-                    "titles": len(rows),
-                    "detail": f"Connected to {peer.name}: {len(rows)} title(s) "
-                              f"with hashes ROMarr can match on."})
+                    "peer_id": peer.peer_id, "name": peer.name, "titles": page["total"],
+                    "detail": f"Connected to {peer.name}: {page['total']} shared title(s)."})
             if route.path == "/api/v1/friends/want":
                 # Something off a friend's shelf, into MY wanted list. My
                 # indexers fetch it; nothing comes from my friend.
@@ -12856,7 +12931,7 @@ def make_handler(service: ROMarr):
                     str(body.get("peer_id") or ""),
                     str(body.get("title") or ""),
                     str(body.get("platform") or ""),
-                    str(body.get("sha1") or "")))
+                    str(body.get("sha1") or ""), str(body.get("rom_id") or "")))
             if route.path == "/api/v1/friends/sync":
                 return self._json(200, service.friend_sync_platform(
                     str(body.get("peer_id") or ""),

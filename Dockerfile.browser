@@ -31,6 +31,24 @@ RUN apt-get update \
  && ln -s "$(command -v gosu)" /usr/local/bin/su-exec \
  && rm -rf /var/lib/apt/lists/*
 
+# The browser image uses the official standalone Linux build of Igir.
+ARG IGIR_VERSION=5.8.1
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) arch=amd64;   sha=baa12c8d203af5d27edd3945ffb07c5cb8fffc41c2c9628d1b46896c9a4f0f3c ;; \
+      arm64) arch=arm64v8; sha=f9b598aaacacc46d34c7739915ad9bafbaa3bffbdc08232b67102929ce20c76d ;; \
+      *) echo "Igir has no standalone build for $TARGETARCH"; exit 0 ;; \
+    esac; \
+    url="https://github.com/emmercm/igir/releases/download/v$IGIR_VERSION/igir-$IGIR_VERSION-Linux-$arch.tar.gz"; \
+    python -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], "/tmp/igir.tar.gz")' "$url"; \
+    echo "$sha  /tmp/igir.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/igir.tar.gz -C /usr/local/bin igir; \
+    rm /tmp/igir.tar.gz; \
+    mkdir -p /usr/share/licenses/igir; \
+    python -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], "/usr/share/licenses/igir/LICENSE")' "https://raw.githubusercontent.com/emmercm/igir/v$IGIR_VERSION/LICENSE"; \
+    echo '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  /usr/share/licenses/igir/LICENSE' | sha256sum -c -; \
+    igir --help >/tmp/igir-help; grep -Fq "v$IGIR_VERSION" /tmp/igir-help; rm /tmp/igir-help
+
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt \
  && pip install --no-cache-dir "playwright==${PLAYWRIGHT_VERSION}" \

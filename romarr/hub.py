@@ -17,6 +17,7 @@ import os
 import re
 import sys
 import threading
+import time
 from pathlib import Path
 from .platforms import resolve, same_machine
 
@@ -244,6 +245,8 @@ def _uncatalogued(registry, installed: dict, seen: set) -> list[dict]:
             "capabilities": sorted(getattr(manifest, "capabilities", None) or {}),
             "network": list(getattr(manifest, "network", None) or []),
             "description": "Installed; not listed in the plugin catalogue.",
+            "origin": "local",
+            "catalogue": "",
             "key_required": False,
             "platforms": [],
             "installed": True,
@@ -252,15 +255,100 @@ def _uncatalogued(registry, installed: dict, seen: set) -> list[dict]:
     return extra
 
 
+#: The catalogue ROM Hub bundles, read directly where the Hub cannot run.
+OFFICIAL_CATALOGUE_URL = ("https://raw.githubusercontent.com/BlizzHacker/rom-hub/"
+                          "master/src/rom_hub/catalog/plugins.json")
+_OFFICIAL_CACHE: dict = {}
+_OFFICIAL_TTL = 6 * 3600
+NO_RUNTIME = ("This build cannot run ROM Hub plugins. Install them on a ROMarr "
+              "server or desktop install (Windows, Linux, macOS, Docker or a NAS) "
+              "and open it from this device to search with them.")
+
+
+def _summary(items: list[dict]) -> dict:
+    """How many plugins come from where, so two installs' totals can be compared."""
+    third = sorted({i["catalogue"] for i in items if i.get("origin") == "catalogue"})
+    return {
+        "official": sum(1 for i in items if i.get("origin") == "official"),
+        "third_party": sum(1 for i in items if i.get("origin") == "catalogue"),
+        "third_party_catalogues": third,
+        "local": sum(1 for i in items if i.get("origin") == "local"),
+    }
+
+
+def _entry_item(d: dict, *, origin: str, catalogue: str, inst: dict | None) -> dict:
+    slug = d.get("slug")
+    return {
+        "slug": slug,
+        "name": d.get("name") or slug,
+        "author": d.get("author") or "",
+        "version": d.get("version") or "",
+        "repository": d.get("repository") or "",
+        "capabilities": list(d.get("capabilities") or []),
+        "network": list(d.get("network") or []),
+        "description": d.get("description") or "",
+        "key_required": bool(d.get("key_required")),
+        "platforms": list(d.get("platforms") or []),
+        "installed": inst is not None,
+        "enabled": inst["enabled"] if inst else False,
+        "origin": origin,
+        "catalogue": catalogue,
+    }
+
+
+def official_catalogue(fetch=None) -> dict:
+    """The official catalogue for an install that has no plugin runtime.
+
+    Read-only: nothing here can be installed or run, and the page says so.
+    Cached for six hours so browsing it is not a request per page view.
+    """
+    now = time.time()
+    cached = _OFFICIAL_CACHE.get("body")
+    if cached is not None and now - _OFFICIAL_CACHE.get("at", 0) < _OFFICIAL_TTL:
+        body = cached
+    else:
+        try:
+            if fetch is None:
+                import requests
+                response = requests.get(OFFICIAL_CATALOGUE_URL, timeout=15)
+                response.raise_for_status()
+                body = response.json()
+            else:
+                body = fetch(OFFICIAL_CATALOGUE_URL)
+            _OFFICIAL_CACHE.update(body=body, at=now)
+        except Exception as exc:                  # noqa: BLE001 - shown on the page
+            if cached is None:
+                return {"items": [], "runtime": False, "notice": NO_RUNTIME,
+                        "error": f"could not read the official catalogue: {exc.__class__.__name__}"}
+            body = cached
+    rows = body.get("plugins", []) if isinstance(body, dict) else []
+    items = [dict(_entry_item(r, origin="official", catalogue="bundled", inst=None),
+                  runnable=False)
+             for r in rows if isinstance(r, dict) and r.get("slug")]
+    items.sort(key=lambda x: x["slug"])
+    return {"items": items, "installed_count": 0, "total": len(items),
+            "sources": _summary(items), "runtime": False,
+            "notice": NO_RUNTIME, "error": None}
+
+
 def plugins() -> dict:
     """The whole plugin catalogue, annotated with install/enabled state.
 
     Shape mirrors ROMarr's other list endpoints: {"items": [...], "error": ...}.
-    Each item is safe to render directly in the Hub tab.
+    Each item is safe to render directly in the Hub tab. `origin` says where
+    a plugin is listed -- the official catalogue, a catalogue the operator
+    added, or nowhere (installed by hand) -- because "my server has 45 and my
+    PC has 43" is a question about exactly that.
     """
+    if os.environ.get("ROMARR_ANDROID") == "1":
+        return official_catalogue()
     try:
         catalog_sources, registry = _import()
     except Exception as exc:
+        fallback = official_catalogue()
+        if fallback["items"]:
+            fallback["notice"] = f"ROM Hub is not installed here ({exc.__class__.__name__}). " + NO_RUNTIME
+            return fallback
         return {"items": [], "error": f"ROM Hub is not installed: {exc}"}
 
     try:
@@ -273,22 +361,12 @@ def plugins() -> dict:
     for sourced in merged.entries:
         e = getattr(sourced, "entry", sourced)
         d = dataclasses.asdict(e) if dataclasses.is_dataclass(e) else dict(vars(e))
-        slug = d.get("slug")
-        inst = installed.get(slug)
-        items.append({
-            "slug": slug,
-            "name": d.get("name") or slug,
-            "author": d.get("author") or "",
-            "version": d.get("version") or "",
-            "repository": d.get("repository") or "",
-            "capabilities": list(d.get("capabilities") or []),
-            "network": list(d.get("network") or []),
-            "description": d.get("description") or "",
-            "key_required": bool(d.get("key_required")),
-            "platforms": list(d.get("platforms") or []),
-            "installed": inst is not None,
-            "enabled": inst["enabled"] if inst else False,
-        })
+        source = getattr(sourced, "source", None)
+        official = bool(getattr(source, "bundled", source is None))
+        items.append(_entry_item(
+            d, origin="official" if official else "catalogue",
+            catalogue=str(getattr(source, "name", "") or ""),
+            inst=installed.get(d.get("slug"))))
     seen = {item["slug"] for item in items}
     items.extend(_uncatalogued(registry, installed, seen))
     items.sort(key=lambda x: (not x["installed"], x["slug"]))
@@ -296,6 +374,8 @@ def plugins() -> dict:
         "items": items,
         "installed_count": sum(1 for i in items if i["installed"]),
         "total": len(items),
+        "sources": _summary(items),
+        "runtime": True,
         "error": None,
     }
 
@@ -1041,13 +1121,13 @@ for _k, _v in _backend_env().items():
     os.environ.setdefault(_k, _v)
 
 
-# --------------------------------------------------------- Igir v5.8.0 1G1R --
+# --------------------------------------------------------- Igir v5.8.1 1G1R --
 
-IGIR_VERSION = "5.8.0"
-IGIR_RELEASE_URL = "https://github.com/emmercm/igir/releases/tag/v5.8.0"
+IGIR_VERSION = "5.8.1"
+IGIR_RELEASE_URL = "https://github.com/emmercm/igir/releases/tag/v5.8.1"
 
 DEFAULT_IGIR_PROFILE = {
-    "commands": ["copy", "extract", "test", "clean", "report"],
+    "commands": ["copy", "extract", "test", "report"],
     "input_dirs": ["/downloads/rom-hub"],
     "output_dir": "/library/roms/{romm}",
     "dat_dirs": ["/config/dats"],
@@ -1064,40 +1144,36 @@ DEFAULT_IGIR_PROFILE = {
 
 
 def igir_status() -> dict:
-    """Detect whether the igir binary (v5.8.0+) is on PATH and return its status."""
+    """Identify the bundled or locally installed executable and its version."""
+    import re
     import shutil
     import subprocess
+
     binary = shutil.which("igir")
-    cmd_preview = " ".join(build_igir_command(DEFAULT_IGIR_PROFILE))
-    if not binary:
-        return {
-            "available": False,
-            "version": "",
-            "target_version": IGIR_VERSION,
-            "release_url": IGIR_RELEASE_URL,
-            "install_cmd": f"npm install -g igir@{IGIR_VERSION}",
-            "default_profile": DEFAULT_IGIR_PROFILE,
-            "command_preview": cmd_preview,
-        }
-    try:
-        proc = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=10)
-        ver = (proc.stdout or proc.stderr or "").strip()
-    except Exception:
-        ver = "installed"
+    version = ""
+    if binary:
+        try:
+            proc = subprocess.run([binary, "--help"], capture_output=True,
+                                  text=True, timeout=10)
+            match = re.search(r"\bv(\d+\.\d+\.\d+)\b", proc.stdout or "")
+            if proc.returncode == 0 and match:
+                version = match[1]
+        except (OSError, subprocess.TimeoutExpired):
+            pass
     return {
-        "available": True,
-        "binary": binary,
-        "version": ver,
+        "available": bool(version),
+        "binary": binary or "",
+        "version": version,
         "target_version": IGIR_VERSION,
         "release_url": IGIR_RELEASE_URL,
         "install_cmd": f"npm install -g igir@{IGIR_VERSION}",
         "default_profile": DEFAULT_IGIR_PROFILE,
-        "command_preview": cmd_preview,
+        "command_preview": " ".join(build_igir_command(DEFAULT_IGIR_PROFILE)),
     }
 
 
 def build_igir_command(cfg: dict | None = None) -> list[str]:
-    """Build an Igir v5.8.0 1G1R command line using ROMarr's region/verification basis."""
+    """Build an Igir v5.8.1 1G1R command line using ROMarr's region/verification basis."""
     merged = dict(DEFAULT_IGIR_PROFILE)
     if isinstance(cfg, dict):
         merged.update({k: v for k, v in cfg.items() if v is not None})
@@ -1136,20 +1212,26 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
         args.extend(["--prefer-language", ",".join(langs)])
 
     if merged.get("no_demos", True):
-        args.append("--no-demos")
+        args.append("--no-demo")
     if merged.get("no_prototypes", True):
-        args.append("--no-prototypes")
+        args.append("--no-prototype")
     if merged.get("no_betas", True):
-        args.append("--no-betas")
+        args.append("--no-beta")
 
     return args
 
 
 def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
-    """Execute Igir v5.8.0 or return the planned 1G1R command line."""
+    """Execute Igir v5.8.1 or return the planned 1G1R command line."""
     import shlex
     import subprocess
+    import tempfile
+
     cmd = build_igir_command(cfg)
+    reports = HOME.resolve() / "igir-reports"
+    commands = cmd[1:next(i for i, arg in enumerate(cmd) if arg.startswith("--"))]
+    if "report" in commands:
+        cmd.extend(["--report-output", str(reports / "igir-%x.csv")])
     cmd_str = " ".join(shlex.quote(part) for part in cmd)
     if isinstance(cfg, dict) and cfg.get("preview_only"):
         return {"ok": True, "command": cmd_str, "out": f"Planned 1G1R command: {cmd_str}", "err": ""}
@@ -1158,11 +1240,19 @@ def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
         return {
             "ok": False,
             "command": cmd_str,
-            "error": f"igir binary not found on PATH. Install with: {status['install_cmd']}",
+            "error": ("Igir is unavailable in this ROMarr runtime. Update the Docker image "
+                      "to a build that bundles Igir, or install the executable where ROMarr runs."),
             "out": "",
         }
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=_host_env())
+        if "report" in commands:
+            reports.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="romarr-igir-") as scratch:
+            proc = subprocess.run(
+                [status["binary"], *cmd[1:], "--cache-path", str(Path(scratch) / "cache.json"),
+                 "--temp-dir", scratch],
+                capture_output=True, text=True, timeout=timeout, env=_host_env(),
+            )
         return {
             "ok": proc.returncode == 0,
             "command": cmd_str,

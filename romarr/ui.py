@@ -1602,6 +1602,28 @@ const pluginDashboard=async(slug,onBack)=>{
 
 /* ---------------- pages ---------------- */
 const RENDER={};
+/** Where a plugin is listed: official, an added catalogue, or installed by hand. */
+function pluginOrigin(pl){
+  const label=pl.origin==='official'?'Official'
+    :pl.origin==='catalogue'?'Catalogue: '+(pl.catalogue||'added')
+    :pl.origin==='local'?'Installed by hand':'';
+  const hint=pl.origin==='official'?'Listed in the ROM Hub catalogue every install shares.'
+    :pl.origin==='catalogue'?'Listed by a catalogue added on this install only. Other installs will not show it until they add the same catalogue.'
+    :'Installed on this install without a catalogue listing. Other installs will not show it.';
+  return label?'<span class="pill" title="'+esc(hint)+'" style="font-size:11px">'+esc(label)+'</span>':'';
+}
+
+/** "42 official · 2 from added catalogues · 1 installed by hand". */
+function pluginSources(d){
+  const s=d.sources||{};
+  if(s.official===undefined)return '';
+  const parts=[s.official+' official'];
+  if(s.third_party)parts.push(s.third_party+' from '+((s.third_party_catalogues||[]).join(', ')||'added catalogues'));
+  if(s.local)parts.push(s.local+' installed by hand');
+  return '<p class="help" style="margin:4px 0 8px">'+esc(parts.join(' · '))
+    +'. Only the official plugins appear on every install; the rest are specific to this one.</p>';
+}
+
 RENDER.hub=async()=>{
   // Installing a plugin means running its author's code. Whether that code is
   // confined is the thing to know first, so it goes at the top of the page
@@ -1630,7 +1652,9 @@ RENDER.hub=async()=>{
   const card=pl=>{
     const caps=(pl.capabilities||[]).map(c=>'<span class="pill">'+esc(c)+'</span>').join(' ');
     const net=(pl.network||[]).slice(0,2).join(', ');
-    const action = pl.installed
+    const action = pl.runnable===false
+      ? '<span class="help" style="margin:0" title="Plugins run on a ROMarr server or desktop install.">Server or desktop only</span>'
+      : pl.installed
       ? '<span class="'+(pl.enabled?'dot-ok':'dot-off')+'"></span>'
         +'<span class="help" style="margin:0">'+(pl.enabled?'Enabled':'Disabled')+'</span>'
         +'<button class="mini accent" data-open="'+esc(pl.slug)+'">Open</button>'
@@ -1731,6 +1755,7 @@ RENDER.hub=async()=>{
         +'<p class="help">'+esc(ap.credit||'')+'</p></div>' : '';
     return '<div class="pcard'+(pl.installed?' installed':'')+'">'
       +'<h4>'+esc(pl.name)+(pl.author?'<span class="by">by '+esc(pl.author)+'</span>':'')+'</h4>'
+      +pluginOrigin(pl)
       +'<div class="desc">'+esc(pl.description||'No description supplied.')+'</div>'
       +'<div class="meta">'+(caps||'<span class="help" style="margin:0">no capabilities declared</span>')+'</div>'
       +(String(pl.repository||'').startsWith('https://')
@@ -1814,6 +1839,8 @@ RENDER.hub=async()=>{
       +starterBar+'</div>'
       +acqNote+'<div class="card"><h3>Plugins'
       +'<span class="help" style="margin-left:10px">'+items.length+' of '+(d.total||0)+'</span></h3>'
+      +pluginSources(d)
+      +(d.runtime===false?'<div class="panel-note" role="status">'+esc(d.notice||'This build cannot run ROM Hub plugins.')+'</div>':'')
       +'<div class="cat-bar">'
       +'<input id="pq" placeholder="Search plugins by name, author or description…" value="'+esc(q)+'">'
       +'<span class="chip'+(inst==='1'?' on':'')+'" data-inst="1">Installed</span>'
@@ -1830,8 +1857,8 @@ RENDER.hub=async()=>{
 
       +'<details class="adv"><summary>Advanced: Power tools, custom repositories &amp; sandbox status (Igir 1G1R, eXo2romm, custom git plugins)</summary>'
       +sandboxNote+solverNote
-      +'<div class="card"><h3>Igir v5.8.0 — 1G1R Front-End & RomM Sorter</h3>'
-      +'<p class="help">Run Igir v5.8.0 directly against your staging and DAT folders using ROMarr\'s 1G1R region priority and native <code>{romm}</code> folder tokens.</p>'
+      +'<div class="card"><h3>Igir v5.8.1 — 1G1R Front-End & RomM Sorter</h3>'
+      +'<p class="help">Run Igir v5.8.1 directly against your staging and DAT folders using ROMarr\'s 1G1R region priority and native <code>{romm}</code> folder tokens.</p>'
       +'<div class="panels" style="margin-top:8px">'
       +'<div class="field"><label>Input Folder (--input)</label><input id="igir-in" value="/downloads/rom-hub"></div>'
       +'<div class="field"><label>Output Template (--output)</label><input id="igir-out" value="/library/roms/{romm}"></div>'
@@ -1839,11 +1866,11 @@ RENDER.hub=async()=>{
       +'<div class="field"><label>1G1R Region Priority (--prefer-region)</label><input id="igir-reg" value="USA,WORLD,EUR,JPN"></div>'
       +'</div>'
       +'<div class="row" style="margin-top:8px">'
-      +'<button class="btn" id="igir-dry">Preview / Dry-Run 1G1R (test + report)</button>'
-      +'<button class="btn ghost" id="igir-run">Execute 1G1R Sort (copy + extract + test + clean)</button>'
+      +'<button class="btn" id="igir-dry">Preview Igir command</button>'
+      +'<button class="btn ghost" id="igir-run">Run 1G1R sort (copy + extract + test)</button>'
       +'<button class="btn ghost" id="igir-portal">Library & Devices</button>'
       +'<button class="btn ghost" id="igir-eco">RomM Ecosystem & Console Feeds</button>'
-      +'<a class="btn ghost" href="https://github.com/emmercm/igir/releases/tag/v5.8.0" target="_blank" rel="noopener">Igir v5.8.0 Docs</a>'
+      +'<a class="btn ghost" href="https://github.com/emmercm/igir/releases/tag/v5.8.1" target="_blank" rel="noopener">Igir v5.8.1 Docs</a>'
       +'</div>'
       +'<div id="igir-msg"></div></div>'
 
@@ -1896,9 +1923,9 @@ RENDER.hub=async()=>{
     $('#hub-search').onclick=()=>go('search');
     if($('#igir-portal')) $('#igir-portal').onclick=()=>go('portal');
     if($('#igir-eco')) $('#igir-eco').onclick=()=>go('ecosystem');
-    const runIgirJob=async(dry)=>{
+    const runIgirJob=async(preview)=>{
       const box=$('#igir-msg');
-      box.innerHTML='<div class="panel-note">Running Igir v5.8.0 1G1R pipeline…</div>';
+      box.textContent=preview?'Building Igir command…':'Running Igir 1G1R sort…';
       const payload={
         input_dirs:[$('#igir-in').value.trim()],
         output_dir:$('#igir-out').value.trim(),
@@ -1907,8 +1934,8 @@ RENDER.hub=async()=>{
         single_1g1r:true,
         prefer_verified:true,
         prefer_good:true,
-        dry_run:dry,
-        preview_only:dry
+        dry_run:false,
+        preview_only:preview
       };
       try{
         const r=await fetch('/api/v1/hub/igir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -2413,7 +2440,9 @@ RENDER.library=async()=>{
       of ${d.total}${LIB.platform?` on ${esc(LIB.platform)}`:''}${q?` matching “${esc(q)}”`:''}
       · ${d.grand_total} cached across ${(d.platforms||[]).length} platforms
       ${scanRunning?' · <b>still loading from the library server…</b>':d.partial?' · <b>scan incomplete — see the scan status above</b>':''}
-      ${d.error?` · <span style="color:var(--warn)">last refresh: ${esc(d.error)}</span>`:''}</p>`;
+      ${d.error?` · <span style="color:var(--warn)">last refresh: ${esc(d.error)}</span>`:''}
+      ${d.scan&&d.scan.stage==='unchanged'?` · <span title="${esc(d.scan_message||'')}">up to date</span>`:''}
+      ${scanRunning?'':' · <button class="btn ghost" id="lib-rescan" style="padding:2px 8px;font-size:12px" title="Read every library again now. ROMarr also re-reads automatically when it detects new or changed files.">Rescan</button>'}</p>`;
   };
 
   if(!items.length){
@@ -2472,6 +2501,12 @@ function bindLibraryChips(p){
     LIB[s.dataset.lf]=s.value; LIB.offset=0; LIB.limit=120;
     go('library');
   });
+  const rescan=p.querySelector('#lib-rescan');
+  if(rescan) rescan.onclick=async()=>{
+    rescan.disabled=true; rescan.textContent='Rescanning…';
+    await post('/api/v1/command',{name:'RefreshLibrary'}).catch(()=>null);
+    setTimeout(()=>{ if(activePage==='library') RENDER.library(); },1500);
+  };
   const clear=p.querySelector('#lf-clear');
   if(clear) clear.onclick=()=>{
     LIB.genre=LIB.region=LIB.decade=LIB.origin=LIB.source=LIB.sort='';
@@ -3971,24 +4006,25 @@ async function friendShelf(peerId, opts){
   const rows=r.items||[];
   const pages=Math.ceil((r.total||0)/100);
   const page=Math.floor(FSHELF.offset/100)+1;
-  const canFetch=r.access==='fetch'&&r.kind!=='romm';
+  const isRomM=r.kind==='romm';
+  const canFetch=r.access==='fetch'&&!isRomM;
   const sortedPlats=(r.platforms||[]).slice().sort((a,b)=>a.localeCompare(b,undefined,{sensitivity:'base',numeric:true}));
   out.innerHTML=`<div style="margin-top:18px;border-top:1px solid var(--line);
       padding-top:16px">
     <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:6px">
       <h3 style="margin:0">${esc(r.friend||'Your friend')}’s library</h3>
       <div class="row" style="gap:6px">
-        ${canFetch
+        ${isRomM?'<span class="pill">RomM account</span>':canFetch
           ?'<span class="pill imported">✓ They allow Direct P2P Download</span>'
           :'<span class="pill">They allow: '+esc(r.access||'catalogue')+' (ask them to set Sharing → Download from me)</span>'}
       </div>
     </div>
     <p class="help">${r.total||0} of ${r.shelf_total||0} shared title(s).
-      ${canFetch
+      ${isRomM?'Open a game in RomM to play there, or download and import a file your account can access. To share your library back, send a ROMarr invite.':canFetch
         ? 'You can download individual games directly P2P or pull an entire missing platform collection below.'
         : 'You can add anything here to your own Wanted list — your indexers fetch it, not your friend.'}
       ${r.stale?' <b>Showing the last copy — their server did not answer.</b>':''}</p>
-    ${sortedPlats.length?`<div class="proof-bar" style="margin-bottom:12px">
+    ${sortedPlats.length&&!isRomM?`<div class="proof-bar" style="margin-bottom:12px">
       <div class="row" style="align-items:center;flex-wrap:wrap;gap:8px">
         <b>Bulk Platform Recovery / Missing Sync:</b>
         <select id="fs-sync-plat" aria-label="Platform to compare">
@@ -4016,8 +4052,10 @@ async function friendShelf(peerId, opts){
         <td>${g.year||''}</td>
         <td>${g.verified?'<span class="pill imported">verified</span>':''}</td>
         <td style="text-align:right"><div class="rowact">
-          ${canFetch?`<button class="accent" data-ffetch="${esc(g.title||'')}"
-            data-ffplat="${esc(g.platform||'')}">Download P2P</button>`:''}
+          ${isRomM&&g.play_url?`<a class="btn ghost" href="${esc(g.play_url)}"
+            target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
+          ${canFetch||(isRomM&&g.downloadable)?`<button class="accent" data-ffetch="${esc(g.title||'')}"
+            data-ffplat="${esc(g.platform||'')}" data-rom-id="${esc(g.rom_id||'')}"${isRomM&&!g.sha1?' title="ROMarr needs a matching DAT entry to verify and import this game."':''}>${isRomM?(g.sha1?'Download &amp; import':'Download &amp; verify with DAT'):'Download P2P'}</button>`:''}
           <button data-fwant="${esc(g.title||'')}"
             data-fplat="${esc(g.platform||'')}">Add to Wanted</button>
           <button data-fplay="${esc(g.title||'')}"
@@ -4075,8 +4113,8 @@ async function friendShelf(peerId, opts){
     const res=await j('/api/v1/friends/fetch',{method:'POST',
       headers:{'content-type':'application/json'},
       body:JSON.stringify({peer_id:peerId,title:b.dataset.ffetch,
-        platform:b.dataset.ffplat})}).catch(()=>({error:'Request failed'}));
-    b.disabled=false; b.textContent=res.ok?'Queued ✓':'Download P2P';
+        platform:b.dataset.ffplat,rom_id:b.dataset.romId||''})}).catch(()=>({error:'Request failed'}));
+    b.disabled=false; b.textContent=res.ok?'Queued ✓':isRomM?'Download & import':'Download P2P';
     toast(res.ok?(res.detail||'Queued P2P download'):(res.error||'Could not start download'));
     if(res.ok) refreshPeerTransfers();
   });
@@ -4313,7 +4351,7 @@ RENDER.portal=async()=>{
         const srv=servers.find(s=>s.url===currentUrl)||servers[0]||{};
         const libPath=srv.path||libs.library_path||'/roms';
         $('#portal-status').innerHTML='<div class="panel-note">Building Igir 1G1R verification preview for <code>'+esc(libPath)+'</code>…</div>';
-        const r=await fetch('/api/v1/hub/igir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input_paths:[libPath],output_path:libPath+'/{romm}',dry_run:true,preview_only:true})}).then(x=>x.json()).catch(()=>({}));
+        const r=await fetch('/api/v1/hub/igir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input_dirs:[libPath],output_dir:libPath+'/{romm}',dry_run:true,preview_only:true})}).then(x=>x.json()).catch(()=>({}));
         $('#portal-status').innerHTML='<div class="panel-note" style="border-left-color:var(--ok)"><b>Igir 1G1R Preview Command (changes nothing):</b><br><code>'+esc(r.command||'')+'</code></div>';
       };
     } else if(!fleet){
@@ -4897,7 +4935,7 @@ RENDER.ecosystem=async()=>{
   let activeTab='all';
   const tabs=[
     ['all','All Ecosystem'],
-    ['igir','Igir 1G1R (v5.8.0)'],
+    ['igir','Igir 1G1R (v5.8.1)'],
     ['first-party','First-Party Apps'],
     ['feeds','Console Feeds (CFW)'],
     ['retroarch','RetroArch WebDAV'],
@@ -4928,19 +4966,19 @@ RENDER.ecosystem=async()=>{
       return [name,kept];
     }).filter(([,kept])=>kept.length>0);
     const igirCard=(activeTab==='all'||activeTab==='igir')?`
-      <div class="card"><h3>Igir v5.8.0 — 1G1R Front-End & RomM Collection Manager</h3>
+      <div class="card"><h3>Igir v5.8.1 — 1G1R Front-End & RomM Collection Manager</h3>
         <p class="help">ROMarr already follows a 1G1R (One Game, One ROM) verification basis; pairing it with
-          <b>Igir v5.8.0</b> gives you a full visual front end for DAT-verified sorting, archive extraction,
+          <b>Igir v5.8.1</b> gives you a full visual front end for DAT-verified sorting, archive extraction,
           and native <code>{romm}</code> platform folder routing.</p>
         <div class="panel-note" style="margin-bottom:12px">
-          <b>Status:</b> ${igir.available?`Installed (${esc(igir.version||'v5.8.0')})`:`Binary not detected on PATH — install via <code>${esc(igir.install_cmd||'npm install -g igir@5.8.0')}</code>`}
+          <b>Status:</b> ${igir.available?`Installed (${esc(igir.version||'v5.8.1')})`:`Binary not detected on PATH — install via <code>${esc(igir.install_cmd||'npm install -g igir@5.8.1')}</code>`}
           <br><b>Default 1G1R Command:</b> <code>${esc(igir.command_preview||'igir test report --dat /config/dats --input /downloads/rom-hub --output /library/roms/{romm} --single --prefer-verified --prefer-good --prefer-region USA,WORLD,EUR,JPN')}</code>
         </div>
         <div class="row">
           <button class="btn" id="eco-open-hub">Open Igir 1G1R Runner in Hub</button>
           <button class="btn ghost" id="eco-open-portal">Library & Devices</button>
-          <button class="btn ghost" data-copy="${esc(igir.install_cmd||'npm install -g igir@5.8.0')}">Copy Igir v5.8.0 Install</button>
-          <a class="btn ghost" href="https://github.com/emmercm/igir/releases/tag/v5.8.0" target="_blank" rel="noopener">Igir v5.8.0 Release</a>
+          <button class="btn ghost" data-copy="${esc(igir.install_cmd||'npm install -g igir@5.8.1')}">Copy Igir v5.8.1 Install</button>
+          <a class="btn ghost" href="https://github.com/emmercm/igir/releases/tag/v5.8.1" target="_blank" rel="noopener">Igir v5.8.1 Release</a>
           <a class="btn ghost" href="https://docs.romm.app/latest/ecosystem/" target="_blank" rel="noopener">RomM Ecosystem Docs</a>
         </div>
       </div>`:'';
@@ -4948,7 +4986,7 @@ RENDER.ecosystem=async()=>{
       <p class="help">ROMarr acquires ROMs, verifies 1G1R dumps, and files them into your library.
         Use the tabs below to explore First-Party RomM companions (Argosy, Grout, Playnite),
         Console Homebrew Feeds (Tinfoil, pkgj, pkgi, fpkgi, Kekatsu), RetroArch WebDAV Cloud Sync,
-        Community Apps, Developer Sync Protocols, and the Igir v5.8.0 1G1R Engine.</p>
+        Community Apps, Developer Sync Protocols, and the Igir v5.8.1 1G1R Engine.</p>
       <div class="cat-bar" style="border-bottom:0;margin-bottom:0;padding-bottom:0">${tabChips}</div></div>`
       +igirCard
       +filtered.map(([name,projects])=>
