@@ -27,7 +27,7 @@ ARG PLAYWRIGHT_VERSION=1.62.0
 # so the standard image explains how to add one instead.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-        gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar \
+        gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar libzstd1 \
  && ln -s "$(command -v gosu)" /usr/local/bin/su-exec \
  && rm -rf /var/lib/apt/lists/*
 
@@ -56,6 +56,10 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt \
       pip install --no-cache-dir \
         "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/2936ffa8861b7768d7888670587ba6e15c8c3929.tar.gz"; \
     fi
+
+# Keep the installer and its vendored HTTP and MessagePack libraries current.
+RUN printf '%s\n' 'pip==26.3 --hash=sha256:f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13' \
+ | python -m pip --isolated install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /dev/stdin
 
 WORKDIR /app
 COPY romarr/ /app/romarr/
