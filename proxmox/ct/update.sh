@@ -99,6 +99,25 @@ else
   info "Updating ${BEFORE:-unknown} -> ${AFTER:-unknown} (from ${SOURCE})"
 fi
 
+# Installs made before ROM Hub was part of the LXC have no git, and ROM Hub
+# installs plugins from git. Add it once, while ROMarr is still running, so an
+# apt failure leaves the old install up and untouched.
+if ! command -v git >/dev/null 2>&1; then
+  { DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get update -qq \
+      && DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get install -y -qq git >/dev/null; } \
+    || { rm -rf "$STAGE"; die "Could not install git. Nothing was changed."; }
+fi
+
+# ROM Hub has no releases; install the commit the new build's Dockerfile pins.
+# It needs Python 3.12, and ROMarr runs on 3.11, so an older virtualenv updates
+# without it rather than failing with the service down.
+ROM_HUB=()
+if "${ROOT}/.venv/bin/python" -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
+  ROM_HUB=("$(grep -om1 'rom-hub @ [^"]*' "${STAGE}/Dockerfile")")
+else
+  info "Python is older than 3.12: updating without ROM Hub (the Plugins tab stays off)"
+fi
+
 # Only now. Every check above can fail, and each one used to happen after the
 # service had already been stopped -- so a download that 404'd or an archive
 # that would not unpack left ROMarr down for a reason that had nothing to do
@@ -119,27 +138,29 @@ done
 msg "Unpacked"
 
 info "Updating dependencies"
-"${ROOT}/.venv/bin/pip" install --quiet --upgrade -r "${ROOT}/requirements.txt" \
-  || die "Dependency update failed. State is in ${BACKUP}."
-msg "Dependencies updated"
-
-systemctl start romarr
-
 PORT=$(grep -oP '(?<=^ROMARR_PORT=)\d+' "${ROOT}/.env" 2>/dev/null || echo 6868)
-for _ in $(seq 1 20); do
-  if curl -fsS -o /dev/null "http://127.0.0.1:${PORT}/api/health" 2>/dev/null; then
-    msg "ROMarr ${AFTER:-unknown} is up on port ${PORT} (was ${BEFORE:-unknown})"
-    echo
-    echo " Rolled forward. The previous build is in ${BACKUP} if you want it"
-    echo " back; delete that directory once you are happy."
-    exit 0
-  fi
-  sleep 2
-done
+# A failed install falls through to the rollback below instead of exiting
+# with the service stopped.
+if "${ROOT}/.venv/bin/pip" install --quiet --upgrade -r "${ROOT}/requirements.txt" "${ROM_HUB[@]}"; then
+  msg "Dependencies updated"
+  systemctl start romarr
+  for _ in $(seq 1 20); do
+    if curl -fsS -o /dev/null "http://127.0.0.1:${PORT}/api/health" 2>/dev/null; then
+      msg "ROMarr ${AFTER:-unknown} is up on port ${PORT} (was ${BEFORE:-unknown})"
+      echo
+      echo " Rolled forward. The previous build is in ${BACKUP} if you want it"
+      echo " back; delete that directory once you are happy."
+      exit 0
+    fi
+    sleep 2
+  done
+else
+  info "Dependency update failed"
+fi
 
 # It did not answer. Put back what was working rather than leaving a container
 # that is down and a directory of files the operator has to reassemble by hand.
-info "New build did not answer -- rolling back to ${BEFORE:-the previous build}"
+info "New build did not come up -- rolling back to ${BEFORE:-the previous build}"
 systemctl stop romarr 2>/dev/null || true
 if [[ -d "${BACKUP}/romarr" ]]; then
   rm -rf "${ROOT}/romarr"

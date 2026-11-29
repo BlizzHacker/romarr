@@ -217,7 +217,16 @@ pct exec "$CTID" -- bash -c "
   cd /opt/romarr
   python3 -m venv .venv
   ./.venv/bin/pip install --quiet --upgrade pip
-  ./.venv/bin/pip install --quiet -r requirements.txt
+  # ROM Hub, the plugin host behind the Plugins tab, has no releases; install the
+  # commit this build's Dockerfile pins, so the LXC matches the Docker image.
+  # It needs Python 3.12; ROMarr itself runs on 3.11 (OSVERSION=12), so an
+  # older interpreter installs ROMarr without it rather than not at all.
+  if ./.venv/bin/python -c 'import sys; sys.exit(sys.version_info < (3, 12))'; then
+    ./.venv/bin/pip install --quiet -r requirements.txt \"\$(grep -om1 'rom-hub @ [^\"]*' Dockerfile)\"
+  else
+    echo '  Python is older than 3.12: installing without ROM Hub, so the Plugins tab stays off.'
+    ./.venv/bin/pip install --quiet -r requirements.txt
+  fi
 " || die "Python environment setup failed."
 msg "Virtualenv ready"
 
