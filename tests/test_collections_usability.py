@@ -292,6 +292,8 @@ def test_every_live_style_dat_name_maps_where_romarr_has_the_platform():
         "Sega - Mega-CD - Sega CD": "segacd",
         "The 3DO Company - 3DO": "3do",
         # Systems ROMarr has no platform for stay blank rather than guessing.
-        "Nintendo - Pokemon Mini": "", "Sega - Naomi": "", "NEC - PC-98": "",
+        "Nintendo - Pokemon Mini": "", "Sega - Naomi": "",
+        # NEC PC-88 and PC-98 have platforms since #327.
+        "NEC - PC-98": "pc-9800-series", "NEC - PC-8801": "pc-8800-series",
     }
     assert {name: platform_for_dat(name) for name in expected} == expected

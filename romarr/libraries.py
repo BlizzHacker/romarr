@@ -939,6 +939,8 @@ RETROBAT_FOLDERS = {
     "pc-fx": "pcfx",
     "philips-cd-i": "cdi",
     "sega32": "sega32x",
+    "pc-8800-series": "pc88",
+    "pc-9800-series": "pc98",
     "sharp-x68000": "x68000",
     "sinclair-zx81": "zx81",
     "sms": "mastersystem",

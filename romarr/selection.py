@@ -1190,8 +1190,12 @@ def judge(release: Release, wanted: str,
     # Edition" as part of a real game name are untouched.
     if platform is not None:
         native_projects = _DUMP_PROJECT_FOR_MEDIUM.get(platform.media, ())
+        # A marker the wanted title carries itself is the game's own name:
+        # "Halo: The Master Chief Collection" is one game, and every release
+        # of it says "collection" (#328).
+        wanted_lowered = (wanted or "").lower()
         for marker in COMPILATION_MARKERS:
-            if marker in native_projects:
+            if marker in native_projects or _mentions(wanted_lowered, marker):
                 continue
             if _mentions(lowered, marker):
                 return Judgement(

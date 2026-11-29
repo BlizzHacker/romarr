@@ -205,6 +205,10 @@ NO_EJS_CORE: dict[str, str] = {
         "the stream server runs it server-side"),
     "sharp-x68000": (
         "EmulatorJS ships no X68000 core; px68k is server-side only"),
+    "pc-8800-series": (
+        "EmulatorJS ships no PC-88 core; QUASI88 is server-side only"),
+    "pc-9800-series": (
+        "EmulatorJS ships no PC-98 core; Neko Project II Kai is server-side only"),
 }
 
 #: When ARCHIVE_EMULATED was measured, and against what.
