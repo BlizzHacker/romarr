@@ -770,6 +770,31 @@ class FolderLibrary:
                     raise
                 time.sleep((0.05, 0.15)[attempt])
 
+    # Folders under `Contents/` that hold an emulator's own storage rather than
+    # games. A Switch release that bundles Yuzu or Ryujinx carries its NAND, and
+    # every file in `Contents/registered` is an .nca named by a content id --
+    # read as games they surface as hash titles under platforms called `00000000`.
+    NAND_CONTENT_DIRS = frozenset({"registered", "placehld"})
+
+    @classmethod
+    def _skipped_dir(cls, name: str, parent) -> bool:
+        """Hidden folders (ROMarr's own collection spool among them) and NAND stores."""
+        return name.startswith(".") or (name.lower() in cls.NAND_CONTENT_DIRS
+                                        and parent.name.lower() == "contents")
+
+    @staticmethod
+    def _platform_of(parts: tuple[str, ...]) -> str:
+        """The platform folder under the root, however deep the file sits.
+
+        `snes/USA/Game.smc` and `switch/Game/update/Game.nsp` are snes and
+        switch, not USA and update. RomM's own layout nests every platform
+        under `roms/`, so that folder is skipped when it is not the platform.
+        """
+        folders = parts[:-1]
+        if len(folders) > 1 and folders[0] == "roms":
+            folders = folders[1:]
+        return folders[0] if folders else ""
+
     def _walk(self, limit: int):
         """Stream ROM-looking paths breadth-first, without sorting the whole tree."""
         if not self.configured or limit <= 0:
@@ -784,7 +809,8 @@ class FolderLibrary:
                 for entry in self._directory_entries(directory):
                     try:
                         if self._fs_call(lambda: entry.is_dir(follow_symlinks=False)):
-                            pending.append(Path(entry.path))
+                            if not self._skipped_dir(entry.name, directory):
+                                pending.append(Path(entry.path))
                         elif (os.path.splitext(entry.name)[1].lower() in exts
                               and self._fs_call(entry.is_file)):
                             seen += 1
@@ -800,9 +826,10 @@ class FolderLibrary:
 
     def iter_games(self, limit: int | None = None):
         """Read a folder once for progressive refresh; propagate incomplete reads."""
+        depth = len(self._root.parts)
         for path in self._walk(self.MAX_SCAN if limit is None else limit):
             yield Game(id=str(path), name=path.stem,
-                       platform=path.parent.name if path.parent != self._root else "",
+                       platform=self._platform_of(path.parts[depth:]),
                        extension=path.suffix.lower(),
                        file_name=path.name, local_path=str(path))
 
@@ -852,7 +879,7 @@ class FolderLibrary:
               timeout: int | None = None) -> list[Game]:
         """One game per ROM file.
 
-        The platform is the containing directory, because that is the layout
+        The platform is the folder under the root, because that is the layout
         every one of these frontends imposes -- and it is the same layout the
         importer writes, so a ROM filed by ROMarr lands where it will be found.
         """
