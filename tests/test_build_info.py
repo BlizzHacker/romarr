@@ -105,7 +105,7 @@ def _check_docker_build_steps(workflow):
     # Every list-item key can start a workflow step (including 'if' or 'uses').
     for step in re.split(r"(?m)(?=^      - [A-Za-z_][\w-]*:)", workflow):
         if not re.search(
-            r"""(?m)^      (?:- uses:|  uses:) (?P<quote>['"]?)docker/build-push-action@\S+?(?P=quote)[ \t]*$""",
+            r"""(?m)^      (?:- uses:|  uses:) (?P<quote>['"]?)docker/build-push-action@[^\s'"]+(?P=quote)(?:[ \t]+#[^\n]*)?[ \t]*$""",
             step,
         ):
             continue
@@ -230,6 +230,17 @@ def test_docker_build_step_validator_rejects_misconfigured_steps():
     )
     assert commented != fixture
     _check_docker_build_steps(commented)
+    inline_comments = fixture.replace(
+        "uses: docker/build-push-action@v6",
+        "uses: 'docker/build-push-action@v6' # pinned release",
+    )
+    _check_docker_build_steps(inline_comments)
+    with pytest.raises(AssertionError, match="Incorrect ROMARR_SOURCE_REVISION"):
+        _check_docker_build_steps(inline_comments.replace(
+            "ROMARR_SOURCE_REVISION=${{ github.sha }}",
+            "ROMARR_SOURCE_REVISION=${{ github.repository }}",
+            1,
+        ))
 
     standard_publish = fixture_step("Dockerfile", True)
     assert fixture.count(standard_publish) == 1
