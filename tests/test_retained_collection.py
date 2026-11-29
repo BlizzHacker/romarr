@@ -61,6 +61,68 @@ def make_client():
     return client, session
 
 
+def patch_test_thread_clock(monkeypatch, *, sleep, monotonic=None):
+    """Fake `time.sleep` (and optionally `time.monotonic`) for the calling test thread only.
+
+    `romarr.clients.time` is the process-wide `time` module, so patching it
+    unfiltered hands the fakes to every thread in the process. Each `ROMarr()`
+    starts daemon workers that outlive their test, and a full run leaves
+    pollers from other files behind too. Their sleeps were recorded as this
+    test's resume polls and advanced its fake clock, so the sleep-count
+    assertions failed only when a neighbour happened to wake mid-test.
+    Other threads keep the real clock.
+    """
+    import time as time_mod
+    owner_thread = threading.get_ident()
+    real_sleep, real_monotonic = time_mod.sleep, time_mod.monotonic
+
+    def routed_sleep(seconds):
+        """Send only the test thread's sleeps to the fake."""
+        if threading.get_ident() != owner_thread:
+            return real_sleep(seconds)
+        return sleep(seconds)
+
+    monkeypatch.setattr(time_mod, "sleep", routed_sleep)
+    if monotonic is None:
+        return
+
+    def routed_monotonic():
+        """Send only the test thread's clock reads to the fake."""
+        if threading.get_ident() != owner_thread:
+            return real_monotonic()
+        return monotonic()
+
+    monkeypatch.setattr(time_mod, "monotonic", routed_monotonic)
+
+
+@pytest.fixture
+def noisy_neighbour():
+    """Keep another thread calling `time.sleep` and `time.monotonic` for the whole test.
+
+    Reproduces the full-suite condition on every run: a fake clock that is
+    not confined to the test thread sees these calls and miscounts.
+    """
+    import time as time_mod
+    stop = threading.Event()
+    calls = {"n": 0}
+
+    def churn():
+        """Sleep and read the clock until the test ends."""
+        while not stop.is_set():
+            time_mod.sleep(0)
+            time_mod.monotonic()
+            calls["n"] += 1
+
+    worker = threading.Thread(target=churn, name="noisy-neighbour", daemon=True)
+    worker.start()
+    while not calls["n"]:
+        time_mod.sleep(0)
+    yield
+    stop.set()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+
+
 def owner(name="A", index=0, size=100, tag="romarr-collection-A"):
     return QueueItem(name, "gb", name, 1, "grabbed", download_id="qbit-tag:"+tag,
                      download_client="qbit-one", file_selection_required=True,
@@ -365,9 +427,8 @@ def test_back_to_back_grabs_from_new_collection_wait_for_resumed_state(tmp_path,
     assert not any(endpoint == "torrents/delete" for endpoint, _ in session.posts)
 
 
-def test_reuse_waits_for_checking_resume_data_and_lagged_resume_retained(tmp_path, monkeypatch):
+def test_reuse_waits_for_checking_resume_data_and_lagged_resume_retained(tmp_path, monkeypatch, noisy_neighbour):
     """Issue #149: transitional states settle inside `_await_resumed_row()` polling."""
-    from romarr import clients as clients_mod
 
     clock = {"now": 100.0}
     sleeps: list[float] = []
@@ -385,19 +446,17 @@ def test_reuse_waits_for_checking_resume_data_and_lagged_resume_retained(tmp_pat
         if len(sleeps) >= 2:
             session.row["state"] = "stalledDL"
 
-    monkeypatch.setattr(clients_mod.time, "monotonic", fake_monotonic)
-    monkeypatch.setattr(clients_mod.time, "sleep", fake_sleep)
+    patch_test_thread_clock(monkeypatch, sleep=fake_sleep, monotonic=fake_monotonic)
     res = service.grab(release("B"), "B", "gb")
     assert res["ok"] is True
     assert len(sleeps) == 2
     assert [f["priority"] for f in session.files] == [7, 1, 0]
 
 
-def test_manually_stopped_torrent_after_resume_fails_without_polling(tmp_path, monkeypatch):
+def test_manually_stopped_torrent_after_resume_fails_without_polling(tmp_path, monkeypatch, noisy_neighbour):
     """A torrent stopped by the operator after running must still fail immediately with Resume guidance."""
-    from romarr import clients as clients_mod
     sleeps = []
-    monkeypatch.setattr(clients_mod.time, "sleep", lambda s: sleeps.append(s))
+    patch_test_thread_clock(monkeypatch, sleep=sleeps.append)
 
     service, client, session = service_with_retained(tmp_path)
     session.row["state"] = "stoppedUP"
@@ -411,9 +470,8 @@ def test_manually_stopped_torrent_after_resume_fails_without_polling(tmp_path, m
     assert sleeps == []
 
 
-def test_lagging_resume_retained_followed_by_grab_waits_grace_window(tmp_path, monkeypatch):
+def test_lagging_resume_retained_followed_by_grab_waits_grace_window(tmp_path, monkeypatch, noisy_neighbour):
     """Issue #149: if resume_retained_collection finishes polling before state flips, reuse still waits."""
-    from romarr import clients as clients_mod
 
     clock = {"now": 1000.0}
     phase = {"stage": "resume"}
@@ -445,8 +503,7 @@ def test_lagging_resume_retained_followed_by_grab_waits_grace_window(tmp_path, m
             return Response()
         return orig_post(url, data=data, **kwargs)
 
-    monkeypatch.setattr(clients_mod.time, "monotonic", fake_monotonic)
-    monkeypatch.setattr(clients_mod.time, "sleep", fake_sleep)
+    patch_test_thread_clock(monkeypatch, sleep=fake_sleep, monotonic=fake_monotonic)
     monkeypatch.setattr(session, "post", sticky_resume)
 
     assert service.queue_action(0, "resume-retained")["ok"]
@@ -461,9 +518,8 @@ def test_lagging_resume_retained_followed_by_grab_waits_grace_window(tmp_path, m
     assert [f["priority"] for f in session.files] == [7, 1, 0]
 
 
-def test_await_resumed_row_applies_confirmation_deadline_to_requests(tmp_path, monkeypatch):
+def test_await_resumed_row_applies_confirmation_deadline_to_requests(tmp_path, monkeypatch, noisy_neighbour):
     """`_await_resumed_row` bounds both tagged and hash-only requests by the confirmation deadline."""
-    from romarr import clients as clients_mod
 
     clock = {"now": 50.0}
     seen_timeouts: list[float] = []
@@ -486,8 +542,7 @@ def test_await_resumed_row_applies_confirmation_deadline_to_requests(tmp_path, m
         seen_timeouts.append(timeout)
         return orig_get(url, params=params, **kwargs)
 
-    monkeypatch.setattr(clients_mod.time, "monotonic", fake_monotonic)
-    monkeypatch.setattr(clients_mod.time, "sleep", fake_sleep)
+    patch_test_thread_clock(monkeypatch, sleep=fake_sleep, monotonic=fake_monotonic)
     monkeypatch.setattr(session, "get", recording_get)
 
     _, confirmed = client._await_resumed_row(session.row["hash"], timeout=1.0)
