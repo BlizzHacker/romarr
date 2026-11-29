@@ -10,6 +10,11 @@ on:
       - 'romarr/**'
       - 'VERSION'
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      candidate_sha:
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -22,6 +27,16 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          ref: ${{ inputs.candidate_sha || '' }}
+      - name: Verify exact candidate checkout
+        if: inputs.candidate_sha != ''
+        shell: bash
+        env:
+          EXPECTED_CANDIDATE: ${{ inputs.candidate_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_CANDIDATE" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$EXPECTED_CANDIDATE"
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
