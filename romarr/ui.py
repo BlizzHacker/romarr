@@ -938,7 +938,7 @@ def _theme_control_html() -> str:
         '</div>'
         '<button id="notes-restore" type="button" hidden>Show hidden notices</button>'
         '</div></details>'
-        '<a id="android-beta-link" href="https://play.google.com/apps/internaltest/4700888732790045566" '
+        '<a id="android-beta-link" href="https://groups.google.com/g/romarr-testers" '
         'target="_blank" rel="noopener noreferrer" class="nav" '
         'style="margin:8px 10px 4px;padding:7px 10px;font-size:12px;font-weight:600;'
         'color:var(--accent-text,#3ea6ff);background:var(--accent-soft,rgba(62,166,255,0.1));'
@@ -1830,6 +1830,17 @@ RENDER.hub=async()=>{
           +'</div>';
       }).join('')+'</div></div>';
 
+    const bot=hs.discord_bot;
+    const botCard=bot?'<div class="card"><h3>Discord bot</h3>'
+      +'<p class="help" role="status">'+esc(bot.detail)+'</p>'
+      +'<p>Search the library, submit Wishlist requests and check progress with <code>/romarr</code>.</p>'
+      +(bot.ai?'<p class="help">AI chat is enabled for the configured Discord role.</p>':'')
+      +(bot.webhook&&bot.webhook.state!=='disabled'?'<p class="help">Activity webhook · '+esc(bot.webhook.detail)+'</p>'
+        :bot.notifications&&bot.state==='ready'?'<p class="help">'+(bot.notification_channel_available
+        ?'GG Requestz and import activity goes to the configured channel.'
+        :'The configured activity channel is unavailable to the bot.')+'</p>':'')
+      +'<a class="btn ghost" href="https://github.com/BlizzHacker/romarr/blob/main/docs/DISCORD.md" target="_blank" rel="noopener">Discord setup</a></div>':'';
+
     p.innerHTML='<div class="card"><h3>Add game, mod, guide, bot &amp; repo sources with ROM Hub</h3>'
       +'<p>ROM Hub brings ROMs, <b>game mods</b> (CurseForge, ModDB, Nexus Mods, Modrinth, Thunderstore, GameBanana), <b>guides &amp; FAQs</b> (GameFAQs, StrategyWiki, Game Manuals), <b>video tutorials</b> (YouTube), and <b>open-source games &amp; bots</b> (GitHub) into ROMarr. Pick a source below, install it, and enable it.</p>'
       +'<p class="help">To download files through Interactive Search, add a ROM Hub download client and choose a writable download folder. Eight of the eleven new community plugins require zero API keys.</p>'
@@ -1837,7 +1848,7 @@ RENDER.hub=async()=>{
       +'<a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub" target="_blank" rel="noopener">Plugin catalogue and help</a>'
       +'<button class="btn ghost" id="hub-search">Open Interactive Search</button></div>'
       +starterBar+'</div>'
-      +acqNote+'<div class="card"><h3>Plugins'
+      +botCard+acqNote+'<div class="card"><h3>Plugins'
       +'<span class="help" style="margin-left:10px">'+items.length+' of '+(d.total||0)+'</span></h3>'
       +pluginSources(d)
       +(d.runtime===false?'<div class="panel-note" role="status">'+esc(d.notice||'This build cannot run ROM Hub plugins.')+'</div>':'')
@@ -8212,7 +8223,7 @@ RENDER.setup=async()=>{
       +'<h4 style="margin-top:22px">Want a dedicated player?</h4><p class="help">Cartridge is an optional companion for a RomM library. Choose the version for your device; ROMarr works without it.</p>'
       +'<div class="row" style="flex-wrap:wrap"><a class="btn ghost" href="https://github.com/BlizzHacker/romarr/releases/download/v1.8.0/Cartridge-Windows-Portable-0.2.0-x64.exe" target="_blank" rel="noopener">Cartridge for Windows</a><a class="btn ghost" href="https://apps.microsoft.com/detail/9MXC51W17LH4" target="_blank" rel="noopener">Cartridge for Xbox</a></div>'
       +'<h4 style="margin-top:22px">Mobile App Beta &amp; Community</h4><p class="help">We are looking for 12 testers for the official ROMarr Android release on Google Play, and you can connect with the community on Discord or back ROMarr on Open Collective.</p>'
-      +'<div class="row" style="flex-wrap:wrap"><a class="btn ghost" href="https://play.google.com/apps/internaltest/4700888732790045566" target="_blank" rel="noopener">📲 Join Android Beta on Google Play</a><a class="btn ghost" href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Join ROMarr Discord</a><a class="btn ghost" href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Support on Open Collective</a></div>'
+      +'<div class="row" style="flex-wrap:wrap"><a class="btn ghost" href="https://groups.google.com/g/romarr-testers" target="_blank" rel="noopener">📲 Join the Android beta testers group</a><a class="btn ghost" href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Join ROMarr Discord</a><a class="btn ghost" href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Support on Open Collective</a></div>'
       +'<p class="help">Stuck? You do not need to know the technical terms. Tell us the last step you reached. <a href="https://github.com/BlizzHacker/romarr/issues" target="_blank" rel="noopener">Open a GitHub issue</a> with your ROMarr version, what you expected, and the relevant error. Remove passwords and API keys from logs.</p>';
   }
   $('#page').innerHTML='<div class="card" style="max-width:900px"><div class="row" style="justify-content:space-between"><span class="help">Setup Guide</span><button class="btn ghost" id="setup-dismiss">Set up later</button></div>'

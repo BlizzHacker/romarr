@@ -10,7 +10,7 @@ If you maintain a package registry or community catalog (such as TrueNAS Scale, 
 
 | Store / Platform | Listing & Package Info | Status | Link |
 |---|---|---|---|
-| **Google Play (Android)** | App ID: `org.romarr.android` (Internal Beta Track) | Active Beta (12 Testers Needed) | [Join Android Beta](https://play.google.com/apps/internaltest/4700888732790045566) |
+| **Google Play (Android)** | App ID: `org.romarr.android` (Closed Testing Track) | Active Beta (12 Testers Needed) | [Join the testers group](https://groups.google.com/g/romarr-testers), then [opt in](https://play.google.com/apps/testing/org.romarr.android) |
 | **Unraid Community Applications** | Official Template: `BlizzHacker/cartridge-unraid` | Live in Unraid CA | [Unraid CA Listing](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr) |
 | **GitHub Container Registry** | Image: `ghcr.io/blizzhacker/romarr:latest` | Continuous Multi-Arch | [GHCR Package](https://github.com/BlizzHacker/romarr/pkgs/container/romarr) |
 | **SynoCommunity (Synology)** | Package: `romarr` (noarch, DSM 7) | Submitted, awaiting review | [SynoCommunity/spksrc#7826](https://github.com/SynoCommunity/spksrc/pull/7826) |

@@ -61,6 +61,12 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt \
 RUN printf '%s\n' 'pip==26.3 --hash=sha256:f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13' \
  | python -m pip --isolated install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /dev/stdin
 
+ARG ROMARR_WITH_DISCORD=0
+COPY requirements-discord.txt /tmp/requirements-discord.txt
+RUN if [ "$ROMARR_WITH_DISCORD" = "1" ]; then \
+      pip install --no-cache-dir -r /tmp/requirements-discord.txt; \
+    fi
+
 WORKDIR /app
 COPY romarr/ /app/romarr/
 

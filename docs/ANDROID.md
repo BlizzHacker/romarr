@@ -15,7 +15,7 @@ including on compatible Android desktop environments; it is not a Linux desktop 
 ROMarr is available for Android in two convenient ways:
 
 1. 📲 **Google Play Closed Beta Track (12 Testers Needed)**:
-   👉 **[Join the Android Beta on Google Play](https://play.google.com/apps/internaltest/4700888732790045566)**  
+   👉 **[Join the ROMarr Testers group](https://groups.google.com/g/romarr-testers)** (anyone can join), then **[opt in on Google Play](https://play.google.com/apps/testing/org.romarr.android)** with the same Google account and install ROMarr from Play.  
    Opting in allows direct install and automatic updates from Google Play on your phone, tablet, or gaming handheld.
 
 2. 📦 **Direct APK Sideload (GitHub Releases)**:
