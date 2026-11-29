@@ -57,6 +57,12 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt \
         "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/2936ffa8861b7768d7888670587ba6e15c8c3929.tar.gz"; \
     fi
 
+ARG ROMARR_WITH_DISCORD=0
+COPY requirements-discord.txt /tmp/requirements-discord.txt
+RUN if [ "$ROMARR_WITH_DISCORD" = "1" ]; then \
+      pip install --no-cache-dir -r /tmp/requirements-discord.txt; \
+    fi
+
 WORKDIR /app
 COPY romarr/ /app/romarr/
 

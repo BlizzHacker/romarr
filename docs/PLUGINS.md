@@ -4,6 +4,8 @@
 
 **ROM Hub** is the plugin host. A **plugin** adds a source or capability: for example, searching a homebrew catalogue or looking up metadata. Installing ROMarr and installing a plugin are separate steps.
 
+The [optional Discord bot](DISCORD.md) runs in ROMarr and can search enabled ROM Hub plugins. Set up its server, role and credentials to enable Discord commands and activity posts.
+
 ## Is ROM Hub already installed?
 
 | ROMarr installation | Availability |

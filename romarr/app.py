@@ -70,6 +70,7 @@ from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, Rom
 from . import soundtracks as soundtracks_mod
 from . import hub  # ROM Hub bridge -- the Cartridge plugin layer
 from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it)
+from .discord_bot import DiscordBot
 from . import clamav, scanners, nup, mdm
 from .emulators import EmulatorHub
 from .libretro import CoreHub
@@ -805,6 +806,7 @@ class ROMarr:
         # Kept so reload_libraries can seed from the environment on first run
         # without the caller having to hand it back in.
         self._env = e
+        self.discord_bot = DiscordBot(self, e)
         self.prowlarr = Prowlarr(ProwlarrConfig(
             base_url=e.get("PROWLARR_URL", ""),
             api_key=e.get("PROWLARR_API_KEY", ""),
@@ -1646,7 +1648,7 @@ class ROMarr:
     def library_view(self, platform: str = "", q: str = "",
                      offset: int = 0, limit: int = 120, genre: str = "",
                      region: str = "", decade: str = "", origin: str = "",
-                     sort: str = "", source: str = "") -> dict:
+                     sort: str = "", source: str = "", *, platform_slug: str = "") -> dict:
         """One page of the library, organised the way RomM organises it.
 
         Platform chips, alphabetical within a platform, server-side search
@@ -1676,6 +1678,8 @@ class ROMarr:
         needle = str(q or "").strip().lower()
         if needle:
             rows = [g for g in rows if needle in str(g.name).lower()]
+        if platform_slug:
+            rows = [g for g in rows if self._slug_of(g).casefold() == platform_slug]
         if genre:
             low = genre.lower()
             rows = [g for g in rows if any(x.lower() == low for x in g.genres)]
@@ -2473,9 +2477,20 @@ class ROMarr:
                     "game": game}
 
         log.info("GG Requestz webhook accepted: %r for %s", game, platform.slug)
-        threading.Thread(target=self.request, args=(game, platform.slug),
+        self.discord_bot.publish("request", game, platform.slug)
+        threading.Thread(target=self._dispatch_gg_request, args=(game, platform.slug),
                          daemon=True).start()
         return {"ok": True, "accepted": True, "game": game, "platform": platform.slug}
+
+    def _dispatch_gg_request(self, game, platform_slug):
+        """Run the usual GG Requestz workflow and report a failed handoff."""
+        try:
+            result = self.request(game, platform_slug)
+        except Exception:
+            self.discord_bot.publish("request_failed", game, platform_slug)
+            raise
+        if result and not result.get("ok"):
+            self.discord_bot.publish("request_failed", game, platform_slug)
 
     def test_indexer(self, cfg: dict) -> dict:
         """Try an indexer configuration without saving it.
@@ -10716,6 +10731,8 @@ class ROMarr:
                                 log.warning("could not clean up collection torrent %r: %s",
                                             queue_item.download_id, err)
             if all_ok:
+                kind = "romm_import" if isinstance(target_lib, Romm) else "import"
+                self.discord_bot.publish(kind, game_title, platform.slug)
                 if self.store.settings.get("rescan_after_import", True):
                     self._rescan_library(target_lib, target_cfg, platform.slug,
                                          platform_folders=target_folders)
@@ -12262,6 +12279,7 @@ def make_handler(service: ROMarr):
                                         "compressatorium": _compressatorium_status(service),
                                         "mdm": _mdm_status(),
                                         "arcade_punks": _arcade_punks_status(service),
+                                        "discord_bot": service.discord_bot.status(),
                                         "flaresolverr_configured": bool(hub.flaresolverr_url()),
                                         "searchable_plugins": searchable,
                                         "minerva_search_ready": minerva_ready,
@@ -13824,4 +13842,9 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
         signal.signal(signal.SIGTERM, _terminate)
     except (ValueError, AttributeError, OSError):   # not the main thread, or no SIGTERM
         pass
-    httpd.serve_forever()
+    service.discord_bot.start()
+    try:
+        httpd.serve_forever()
+    finally:
+        service.discord_bot.stop()
+        httpd.server_close()

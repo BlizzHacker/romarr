@@ -504,3 +504,35 @@ def test_expanded_tools_audit_plugins_clients_history_devices_and_confirmations(
                                  {"slug": "../bad", "action": "install"}, "owner")
     assert ok is False and "error" in json.loads(raw)
 
+
+
+def test_discord_chat_runs_plugin_search_but_never_write_tools(service, provider, monkeypatch):
+    """The model can use enabled plugins but cannot even stage an app action."""
+    from romarr import hub
+
+    configure(service, provider)
+    queried = []
+
+    def search(query, **kwargs):
+        """Return a plugin row with a private source URL."""
+        queried.append((query, kwargs))
+        return [{"title": "Example", "platform": "snes", "url": "https://example.test/private"}], ""
+
+    monkeypatch.setattr(hub, "search", search)
+    FakeProvider.script["/api/chat"] = [
+        ollama_tool("run_plugin_search", {"slug": "homebrew", "query": "Example", "platform": "snes"}),
+        ollama_tool("add_to_wanted", {"game": "Example", "platform": "snes"}),
+        ollama_text("I found Example."),
+    ]
+    identity = "discord:100:600"
+    events = run(chat_agent.discord_chat(service, identity, "Search a ROM Hub plugin"))
+    assert queried == [("Example", {"platform": "snes", "limit": 15, "only": "homebrew"})]
+    offered = {tool["function"]["name"] for tool in FakeProvider.seen[0]["body"]["tools"]}
+    assert "run_plugin_search" in offered and "add_to_wanted" not in offered
+    results = [event for event in events if event["type"] == "tool_result"]
+    assert "Example" in results[0]["result"] and "example.test" not in results[0]["result"]
+    assert not results[1]["ok"] and "unknown tool" in results[1]["result"]
+    assert all(event["type"] != "confirm" for event in events)
+    assert not service.calls
+    assert chat_agent.load_history(service, chat_agent.user_key(identity))
+    assert not chat_agent.load_history(service, chat_agent.user_key("owner"))
