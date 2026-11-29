@@ -647,6 +647,16 @@ class RetromLibrary:
 LIBRARY_KINDS = ("romm", "gaseous", "retrom", "folder")
 
 
+def lite_install(env) -> bool:
+    """Whether the operator selected the opt-in Lite profile."""
+    return str(env.get("ROMARR_INSTALL_PROFILE") or "").strip().lower() == "lite"
+
+
+def initial_library_kind(env) -> str:
+    """Resolve the environment's first library before stored settings load."""
+    return (env.get("LIBRARY_KIND") or ("folder" if lite_install(env) else "romm")).strip().lower()
+
+
 def build_library(kind: str, env: dict[str, str]):
     """Construct the configured library backend.
 
