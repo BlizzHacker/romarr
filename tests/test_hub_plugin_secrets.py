@@ -35,3 +35,16 @@ def test_every_in_process_plugin_start_passes_secrets():
     assert "secrets_for=_plugin_secrets" in source
     assert source.count("secrets=_plugin_secrets(plugin)") == 2
     assert source.count("PluginProcess(") == source.count("secrets=_plugin_secrets(plugin)")
+
+
+def test_lite_folder_skips_implicit_romm_bridge(monkeypatch):
+    from romarr import hub
+
+    monkeypatch.setenv("ROMARR_INSTALL_PROFILE", "Lite")
+    monkeypatch.setenv("LIBRARY_KIND", "")
+    monkeypatch.setenv("LIBRARY_URL", "http://romm:8080")
+    assert hub._backend_env() == {}
+
+    monkeypatch.setenv("LIBRARY_KIND", "romm")
+    assert hub._backend_env()["ROMM_URL"] == "http://romm:8080"
+    assert hub._backend_env()["ROM_HUB_BACKEND"] == "romm"

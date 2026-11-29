@@ -64,7 +64,7 @@ import requests
 
 from .libraries import (
     FolderScanError, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
-    load_backend_plugins, merge_library_secrets, redact_library, rom_file_extensions, route_library,
+    initial_library_kind, lite_install, load_backend_plugins, merge_library_secrets, redact_library, rom_file_extensions, route_library,
 )
 from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, RommConfig
 from . import soundtracks as soundtracks_mod
@@ -838,8 +838,8 @@ class ROMarr:
         # NOT self.library: that name is already the ROM directory Path, and
         # assigning both silently leaves whichever ran last -- the same
         # collision that forced library_view() to be renamed.
-        self.lite_profile = str(e.get("ROMARR_INSTALL_PROFILE") or "").strip().lower() == "lite"
-        self.initial_library_kind = (e.get("LIBRARY_KIND") or ("folder" if self.lite_profile else "romm")).strip().lower()
+        self.lite_profile = lite_install(e)
+        self.initial_library_kind = initial_library_kind(e)
         self.game_library = build_library(self.initial_library_kind, e)
         # Kept under the old name so the rest of the service, and anything that
         # already reads it, does not have to care which backend is attached.
@@ -13830,12 +13830,12 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
     private_access = str(bind_env.get("ROMARR_PRIVATE_ACCESS") or "").strip().lower() in (
         "1", "true", "yes", "on")
     host = "127.0.0.1" if private_access else str(bind_env.get("ROMARR_HOST") or "0.0.0.0").strip()
-    if not private_access and host in ("127.0.0.1", "localhost", "::1") and (
+    if host in ("127.0.0.1", "localhost", "::1") and (
             Path("/.dockerenv").exists() or bind_env.get("container")):
         log.warning(
             "ROMARR_HOST=%s inside a container only accepts loopback traffic; "
             "Docker port publishing and Gluetun (network_mode: service:gluetun) "
-            "will reset external connections. Set ROMARR_HOST=0.0.0.0 to expose the UI.",
+            "will reset external connections. For Docker host access, unset ROMARR_PRIVATE_ACCESS, use ROMARR_HOST=0.0.0.0 in the container and scope the published host port.",
             host,
         )
     ThreadingHTTPServer.request_queue_size = 256

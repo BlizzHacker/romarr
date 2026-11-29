@@ -304,7 +304,9 @@ async function render(status,setup){
     assert result.returncode == 0, result.stderr
 
 
-def test_lite_seeds_standalone_and_preserves_optional_library_choice(tmp_path):
+def test_lite_seeds_standalone_and_preserves_optional_library_choice(tmp_path, monkeypatch):
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
+    monkeypatch.setattr(ROMarr, "start_hash_seed", lambda self, **kwargs: {})
     lite = {"ROMARR_INSTALL_PROFILE": " Lite ", "LIBRARY_KIND": "",
             "LIBRARY_PATH": str(tmp_path / "roms"), "ROMM_URL": "https://library.example",
             "ROMM_API_TOKEN": "unused-credential", "ROMARR_DATA": str(tmp_path / "lite.json")}

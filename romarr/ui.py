@@ -950,7 +950,7 @@ def _theme_control_html() -> str:
         'border:1px solid var(--border,#333);border-radius:6px;display:flex;align-items:center;gap:7px;">'
         '<span aria-hidden="true">📲</span><span>Android Beta</span>'
         '<span style="margin-left:auto;font-size:10px;opacity:.7">Play ↗</span></a>'
-        '<a id="report-issue-link" class="nav rail-community" href="#reports">Report an issue or idea</a>'
+        '<a id="report-issue-link" class="nav rail-community" data-page="reports" href="#reports">Report an issue or idea</a>'
         '<div id="community-links" style="display:flex;gap:6px;margin:4px 10px 6px;">'
         '<a id="discord-link" href="https://discord.gg/ywNFceuAd" '
         'target="_blank" rel="noopener noreferrer" class="nav" '
