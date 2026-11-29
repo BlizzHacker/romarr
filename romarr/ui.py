@@ -938,6 +938,11 @@ def _theme_control_html() -> str:
         '</div>'
         '<button id="notes-restore" type="button" hidden>Show hidden notices</button>'
         '</div></details>'
+        '<a id="github-star-link" class="nav rail-community" href="https://github.com/BlizzHacker/romarr" '
+        'target="_blank" rel="noopener noreferrer" aria-describedby="github-star-goal">'
+        '<span aria-hidden="true">★</span><span>Star us on GitHub</span></a>'
+        '<p id="github-star-goal" class="rail-community-note">1,000+ stars helps ROMarr qualify for '
+        '<a href="https://community-scripts.org/" target="_blank" rel="noopener noreferrer">Proxmox Community Scripts</a>.</p>'
         '<a id="android-beta-link" href="https://groups.google.com/g/romarr-testers" '
         'target="_blank" rel="noopener noreferrer" class="nav" '
         'style="margin:8px 10px 4px;padding:7px 10px;font-size:12px;font-weight:600;'
@@ -945,6 +950,7 @@ def _theme_control_html() -> str:
         'border:1px solid var(--border,#333);border-radius:6px;display:flex;align-items:center;gap:7px;">'
         '<span aria-hidden="true">📲</span><span>Android Beta</span>'
         '<span style="margin-left:auto;font-size:10px;opacity:.7">Play ↗</span></a>'
+        '<a id="report-issue-link" class="nav rail-community" data-page="reports" href="#reports">Report an issue or idea</a>'
         '<div id="community-links" style="display:flex;gap:6px;margin:4px 10px 6px;">'
         '<a id="discord-link" href="https://discord.gg/ywNFceuAd" '
         'target="_blank" rel="noopener noreferrer" class="nav" '
@@ -1841,13 +1847,36 @@ RENDER.hub=async()=>{
         :'The configured activity channel is unavailable to the bot.')+'</p>':'')
       +'<a class="btn ghost" href="https://github.com/BlizzHacker/romarr/blob/main/docs/DISCORD.md" target="_blank" rel="noopener">Discord setup</a></div>':'';
 
-    p.innerHTML='<div class="card"><h3>Add game, mod, guide, bot &amp; repo sources with ROM Hub</h3>'
+    p.innerHTML='<div class="card"><h3>From finding a game to playing it</h3>'
+      +'<p>ROM Hub adds sources. ROMarr handles requests, verification, and imports into your chosen library. '
+      +'Cartridge plays your library on supported devices. Yarr.It publishes the games you choose to share.</p>'
+      +'<div class="row"><a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub/tree/master/catalog" '
+      +'target="_blank" rel="noopener noreferrer">Browse ROM Hub plugins</a>'
+      +'<a class="btn ghost" href="https://github.com/BlizzHacker/romarr/releases" '
+      +'target="_blank" rel="noopener noreferrer">View ROMarr releases</a>'
+      +'<a class="btn ghost" href="https://github.com/BlizzHacker/romarr/releases/tag/v1.8.0" '
+      +'target="_blank" rel="noopener noreferrer">Download Cartridge for Windows</a>'
+      +'<a class="btn ghost" href="https://yarrit.com/games.html" '
+      +'target="_blank" rel="noopener noreferrer">See the live Yarr.It catalog</a></div></div>'
+      +'<div class="card"><h3>Add game, mod, guide, bot &amp; repo sources with ROM Hub</h3>'
       +'<p>ROM Hub brings ROMs, <b>game mods</b> (CurseForge, ModDB, Nexus Mods, Modrinth, Thunderstore, GameBanana), <b>guides &amp; FAQs</b> (GameFAQs, StrategyWiki, Game Manuals), <b>video tutorials</b> (YouTube), and <b>open-source games &amp; bots</b> (GitHub) into ROMarr. Pick a source below, install it, and enable it.</p>'
       +'<p class="help">To download files through Interactive Search, add a ROM Hub download client and choose a writable download folder. Eight of the eleven new community plugins require zero API keys.</p>'
       +'<div class="row"><button class="btn" id="hub-connect">Set up ROM Hub downloads</button>'
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub" target="_blank" rel="noopener">Plugin catalogue and help</a>'
+      +'<a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub" target="_blank" rel="noopener">Install ROM Hub and view setup help</a>'
       +'<button class="btn ghost" id="hub-search">Open Interactive Search</button></div>'
       +starterBar+'</div>'
+      +'<div class="card"><h3>Cartridge Player</h3><p>Install and launch Cartridge on a Windows ROMarr host. '
+      +'For browser play or streaming, see the routes available for your library.</p>'
+      +'<div class="row">'+(hs.cartridge?.can_auto_install&&!hs.cartridge?.installed
+        ?'<button class="btn" type="button" id="hub-install-cartridge">Install Cartridge</button>' : '')
+      +'<a class="btn ghost" href="#emulators">Open Emulator Hub</a>'
+      +'<a class="btn ghost" href="#portal">Library &amp; Devices</a></div>'
+      +'<p class="help" id="hub-cartridge-result" role="status"></p></div>'
+      +'<div class="card"><h3>Set up your own Vimm’s Lair–style game site</h3>'
+      +'<p>Run your own game streaming and download site with Yarr.It, and connect ROMarr from the server side. '
+      +'Keep the ROMarr admin interface on a private network. You can also connect Yarr.It to Radarr, Sonarr, and other supported services.</p>'
+      +'<a class="btn ghost" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#install-it-linux-or-macos" target="_blank" rel="noopener noreferrer">Install Yarr.It ↗</a>'
+      +'<a class="btn ghost" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#publish-a-game-site-with-romarr" target="_blank" rel="noopener noreferrer">Connect ROMarr to Yarr.It ↗</a></div>'
       +botCard+acqNote+'<div class="card"><h3>Plugins'
       +'<span class="help" style="margin-left:10px">'+items.length+' of '+(d.total||0)+'</span></h3>'
       +pluginSources(d)
@@ -1932,6 +1961,18 @@ RENDER.hub=async()=>{
 
     $('#hub-connect').onclick=()=>editItem('downloadclient',{type:'hub'},()=>RENDER.hub());
     $('#hub-search').onclick=()=>go('search');
+    const cartridge=$('#hub-install-cartridge');
+    if(cartridge)cartridge.onclick=async()=>{
+      cartridge.disabled=true;
+      const status=$('#hub-cartridge-result');
+      status.textContent='Downloading and verifying Cartridge…';
+      const result=await j('/api/v1/cartridge/install',{method:'POST',
+        headers:{'Content-Type':'application/json'},body:'{}'}).catch(()=>({error:'Installation could not finish.'}));
+      if(!current()||!cartridge.isConnected)return;
+      status.textContent=result.ok?'Cartridge is ready. Open Emulator Hub to launch it.':
+        (result.error||'Cartridge could not be installed.');
+      cartridge.disabled=Boolean(result.ok);
+    };
     if($('#igir-portal')) $('#igir-portal').onclick=()=>go('portal');
     if($('#igir-eco')) $('#igir-eco').onclick=()=>go('ecosystem');
     const runIgirJob=async(preview)=>{
@@ -5293,6 +5334,27 @@ RENDER.stats=async()=>{
 
   const rnOut=$('#rn-out'), rnJournals=$('#rn-journals');
   let rnTimer=null;
+  // Checkbox lists: Select all / Select none, and shift-click to tick a range (#314).
+  function wireCheckList(box, selector, onChange){
+    const boxes=()=>[...box.querySelectorAll(selector)];
+    let last=null;
+    box.addEventListener('click',e=>{
+      const t=e.target;
+      if(!t||!t.matches||!t.matches(selector))return;
+      const all=boxes(), i=all.indexOf(t);
+      if(e.shiftKey&&last!==null&&last!==i&&all[last]){
+        const lo=Math.min(last,i), hi=Math.max(last,i);
+        for(let k=lo;k<=hi;k++)all[k].checked=t.checked;
+      }
+      last=i;
+      if(onChange)onChange();
+    });
+    return {
+      set(value){boxes().forEach(x=>{x.checked=value;});last=null;if(onChange)onChange();},
+      count(){return boxes().filter(x=>x.checked).length;},
+    };
+  }
+  // end wireCheckList
   const paintRenameState=data=>{
     if(!rnOut||!rnJournals)return;
     const a=data.preview||{status:'never run'};
@@ -5314,8 +5376,12 @@ RENDER.stats=async()=>{
           '<button class="btn ghost" id="rn-prev-page" '+(a.offset===0?'disabled':'')+'>Previous batch</button>'+
           '<button class="btn ghost" id="rn-next-page" '+(!a.has_more||(a.truncated&&a.next_offset>=a.candidate_count)?'disabled':'')+'>Next batch</button></div>':'')+
         (a.message?'<p class="help">'+esc(a.message)+'</p>':'')+
-        (eligible.length?'<h4>Suggested changes</h4><div style="max-height:320px;overflow:auto">'+eligible.map(x=>
-          '<label style="display:block"><input type="checkbox" class="rn-file" value="'+esc(x.file)+'"> <code>'+
+        (eligible.length?'<h4>Suggested changes</h4><div class="row" style="align-items:center">'+
+          '<button class="btn ghost" id="rn-all">Select all</button>'+
+          '<button class="btn ghost" id="rn-none">Select none</button>'+
+          '<span class="help" id="rn-count">0 selected. Shift-click to select a range.</span></div>'+
+          '<div id="rn-list" style="max-height:320px;overflow:auto">'+eligible.map(x=>
+          '<label style="display:block;user-select:none"><input type="checkbox" class="rn-file" value="'+esc(x.file)+'"> <code>'+
           esc(x.file)+'</code> &rarr; <code>'+esc(x.target)+'</code></label>').join('')+'</div>':'')+
         (blocked.length?'<details><summary class="help" style="cursor:pointer">Why '+blocked.length+
           ' file(s) were skipped</summary><div style="max-height:260px;overflow:auto;font-size:12px;color:var(--dim)">'+
@@ -5325,7 +5391,16 @@ RENDER.stats=async()=>{
       const prevPage=$('#rn-prev-page'), nextPage=$('#rn-next-page');
       if(prevPage)prevPage.onclick=()=>startRenamePreview(Math.max(0,a.offset-500),a.platform,a.scope);
       if(nextPage)nextPage.onclick=()=>startRenamePreview(a.next_offset||0,a.platform,a.scope);
-      const applyButton=$('#rn-apply');
+      const applyButton=$('#rn-apply'), rnList=$('#rn-list');
+      if(rnList){
+        const picker=wireCheckList(rnList,'.rn-file',()=>{
+          const n=picker.count();
+          $('#rn-count').textContent=n+' of '+eligible.length+' selected. Shift-click to select a range.';
+          applyButton.textContent=n?'Rename '+n+' selected file'+(n===1?'':'s'):'Rename selected files';
+        });
+        $('#rn-all').onclick=()=>picker.set(true);
+        $('#rn-none').onclick=()=>picker.set(false);
+      }
       if(applyButton)applyButton.onclick=async()=>{
         const files=[...rnOut.querySelectorAll('.rn-file:checked')].map(x=>x.value);
         if(!files.length){toast('Select at least one file to rename.');return;}
@@ -8052,16 +8127,20 @@ RENDER.reports=async()=>{
   if(!current())return;
   if(!data||data.error){$('#page').innerHTML='<div class="card">Could not read reports. Try again.</div>';return;}
   const labels={'queued':'Waiting for scan','scanning':'Scanning a private copy','interrupted':'Scan interrupted — report again','antivirus-test-fixture':'Antivirus test signature reported (EICAR)','detection-reported':'Scanner reported a detection','reputation-flagged':'Hash reputation flagged','no-detections':'No detections from completed checks','needs-review':'Needs review / scanner unavailable','review-failed':'Review could not finish'};
-  $('#page').innerHTML='<div class="card"><h3>Report a file</h3><p>Found something suspicious or something that is not a game? Report it here. ROMarr scans a private snapshot; it leaves the original in place until you choose quarantine.</p>'
-    +'<p class="help">A user report is a claim. Scanner evidence is recorded with the file hash. No detections is not a guarantee of safety, and antivirus cannot prove that a file is a playable game. Configure scanners in <a href="#media">Media Management</a>.</p>'
-    +'<div class="field"><label for="report-file">File path inside your library</label><input id="report-file" placeholder="snes/My game.sfc" maxlength="2000"><small>Use a relative path, not a web link or a path to your settings. If antivirus already removed the file, describe the alert in the help form below; do not restore it just to make a report.</small></div>'
-    +'<div class="field"><label for="report-category">What seems wrong?</label><select id="report-category"><option value="malware">Malware or virus concern</option><option value="not-a-game">Not a game</option><option value="unwanted-file">Unwanted or nuisance file</option><option value="false-positive">Possible scanner false positive</option></select></div>'
-    +'<div class="field"><label for="report-notes">What did you notice? (kept locally)</label><textarea id="report-notes" maxlength="2000" placeholder="For example, my scanner showed a warning, or this opened as a document."></textarea></div><button class="btn" id="report-send">Report and scan</button></div>'
-    +'<div class="card" style="margin-top:16px"><h3>Local reports</h3><p class="help">Reports stay on this server. Nothing is posted to GitHub automatically. Quarantine moves a reviewed file out of the library; restore refuses to overwrite an existing file.</p><div id="report-list"></div></div>'
-    +'<div class="card" id="issue-form" style="margin-top:16px"><h3>Ask for help or suggest an improvement</h3><p class="help">Tell us what you expected and where you got stuck. You do not need to diagnose the problem. Review the text and remove passwords, API keys and private paths before publishing.</p>'
+  $('#page').innerHTML='<div class="card" id="issue-form"><h3>Send ROMarr feedback</h3><p class="help">Tell us what you expected and where you got stuck. You do not need to diagnose the problem. Review the text and remove passwords, API keys and private paths before publishing.</p>'
+    +'<div class="field"><label for="issue-kind">What are you reporting?</label><select id="issue-kind">'
+    +'<option value="problem">Problem</option><option value="bug">Bug</option>'
+    +'<option value="suggestion">Suggestion</option><option value="idea">Idea</option></select></div>'
     +'<div class="field"><label for="issue-title">Issue title</label><input id="issue-title" maxlength="180" placeholder="What went wrong, or what would help?"></div><div class="field"><label for="issue-body">Details to share</label><textarea id="issue-body" maxlength="3000" rows="6" placeholder="Your install method, the steps you tried, and the exact error help us reproduce it."></textarea></div>'
     +'<div class="help" id="issue-evidence"></div><div id="issue-result" role="status"></div><button class="btn ghost" id="issue-review">Review on GitHub</button>'
-    +(data.direct_github?'<div style="margin-top:12px"><label><input type="checkbox" id="issue-confirm"> I reviewed this text and want to publish it to BlizzHacker/romarr.</label><p><button class="btn" id="issue-submit">Submit to GitHub</button></p></div>':'<p class="help">GitHub opens with your draft. Sign in there and press Submit when you are ready. ROMarr does not need your GitHub password.</p>')+'</div>';
+    +(data.direct_github?'<div style="margin-top:12px"><label><input type="checkbox" id="issue-confirm"> I reviewed this text and want to publish it to BlizzHacker/romarr under this server’s configured account.</label><p><button class="btn" id="issue-submit">Submit to GitHub</button></p></div>':'<p class="help">GitHub opens with your draft. Sign in there and press Submit when you are ready. Your GitHub account will be visible on issues you submit there.</p>')
+    +'<p class="help"><a href="https://github.com/BlizzHacker/romarr/fork" target="_blank" rel="noopener noreferrer">Contribute a code change</a></p>'+'</div>'
+    +'<div class="card" style="margin-top:16px"><h3>Report a file</h3><p>Found something suspicious or something that is not a game? Report it here. ROMarr scans a private snapshot; it leaves the original in place until you choose quarantine.</p>'
+    +'<p class="help">A user report is a claim. Scanner evidence is recorded with the file hash. No detections is not a guarantee of safety, and antivirus cannot prove that a file is a playable game. Configure scanners in <a href="#media">Media Management</a>.</p>'
+    +'<div class="field"><label for="report-file">File path inside your library</label><input id="report-file" placeholder="snes/My game.sfc" maxlength="2000"><small>Use a relative path, not a web link or a path to your settings. If antivirus already removed the file, describe the alert in the help form above; do not restore it just to make a report.</small></div>'
+    +'<div class="field"><label for="report-category">What seems wrong?</label><select id="report-category"><option value="malware">Malware or virus concern</option><option value="not-a-game">Not a game</option><option value="unwanted-file">Unwanted or nuisance file</option><option value="false-positive">Possible scanner false positive</option></select></div>'
+    +'<div class="field"><label for="report-notes">What did you notice? (kept locally)</label><textarea id="report-notes" maxlength="2000" placeholder="For example, my scanner showed a warning, or this opened as a document."></textarea></div><button class="btn" id="report-send">Report and scan</button></div>'
+    +'<div class="card" style="margin-top:16px"><h3>Local reports</h3><p class="help">Reports stay on this server. Nothing is posted to GitHub automatically. Quarantine moves a reviewed file out of the library; restore refuses to overwrite an existing file.</p><div id="report-list"></div></div>';
   let items=data.items||[],lastReportRows=null;
   const paint=rows=>{
     items=rows;
@@ -8105,7 +8184,7 @@ RENDER.reports=async()=>{
     const b=e.target.closest('button[data-action]');if(!b)return;
     const r=items.find(x=>x.id===b.dataset.id);if(!r)return;
     if(b.dataset.action==='share'){
-      selected=r.id;$('#issue-title').value='File report: '+r.file.split('/').pop();
+      selected=r.id;$('#issue-kind').value='problem';$('#issue-title').value='File report: '+r.file.split('/').pop();
       $('#issue-body').value='Please review this file report. What I noticed: ';
       $('#issue-evidence').textContent='The selected report will include its file name, SHA-256, category, review status and scanner signatures. Local notes and absolute paths are excluded.';
       $('#issue-form').scrollIntoView({block:'start'});return;
@@ -8118,7 +8197,7 @@ RENDER.reports=async()=>{
   };
   const publish=async direct=>{
     if(direct&&!$('#issue-confirm').checked){toast('Review and confirm the text first.');return;}
-    const r=await j('/api/v1/support/github',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:$('#issue-title').value,body:$('#issue-body').value,report_id:selected,confirm:direct})}).catch(()=>({error:'Could not prepare the issue'}));
+    const r=await j('/api/v1/support/github',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title:$('#issue-title').value,body:$('#issue-body').value,report_id:selected,kind:$('#issue-kind').value,confirm:direct})}).catch(()=>({error:'Could not prepare the issue'}));
     if(!current())return;
     if(r.error){toast(r.error);return;}
     const a=document.createElement('a');a.href=r.url;a.target='_blank';a.rel='noopener noreferrer';a.className='btn ghost';a.textContent=r.mode==='submitted'?'Open submitted issue':'Open your GitHub draft';$('#issue-result').replaceChildren(a);a.click();
@@ -8176,8 +8255,8 @@ RENDER.setup=async()=>{
   let content='';
   if(active===0){
     content='<h3>Welcome to ROMarr</h3><p class="help">Let’s get one game into your library. Choose a starting point; you can add more connections later.</p>'
-      +'<div class="pick"><button data-setup-mode="organize" aria-pressed="'+(SETUP.mode==='organize')+'">I already have ROMs<small>Connect a folder or library, preview existing files, and check what is missing. No indexer or download client needed.</small></button>'
-      +'<button data-setup-mode="download" aria-pressed="'+(SETUP.mode==='download')+'">Find and download games<small>Connect your library, a download client, and a search source.</small></button></div>'
+      +'<div class="pick"><button data-setup-mode="organize" aria-pressed="'+(SETUP.mode==='organize')+'">ROMarr Lite · I already have ROMs<small>Use your own folders or connect a library you already run. Add search, downloads, or integrations whenever you need them.</small></button>'
+      +'<button data-setup-mode="download" aria-pressed="'+(SETUP.mode==='download')+'">Find and download games<small>Choose a library, a download client, and a search source. Use built-in engines or services you already run.</small></button></div>'
       +'<p class="help" style="margin-top:16px"><b>ROMarr finds, checks and organizes games.</b> Your emulator plays them. <b>RomM</b> is an optional library frontend with playback support for supported systems. If you already use Sonarr or Radarr, the search-and-import workflow will feel familiar.</p>';
     content+='<p><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></p><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p>';
   }else if(active===1){
@@ -9916,7 +9995,48 @@ window.addEventListener('appinstalled', () => {
 });
 """
 
+def _release_announcement() -> str:
+    """Render the announcement only for builds carrying the 1.18 release version."""
+    from .version import VERSION
+
+    if VERSION.split("+", 1)[0] != "1.18.0":
+        return ""
+    return (
+        '<dialog id="release-announcement" aria-labelledby="release-announcement-title" '
+        'data-version="1.18.0">'
+        '<form method="dialog"><h2 id="release-announcement-title">New in ROMarr 1.18</h2>'
+        '<ul><li>Choose a Lite setup for your own folders and add integrations as you need them.</li>'
+        '<li>Find Cartridge in Hub and open issue reporting from the sidebar.</li>'
+        '<li>Use TorBox as a torrent client and publish selected game links through Yarr.It.</li></ul>'
+        '<p>Star ROMarr on GitHub to help reach the 1,000-star requirement for Proxmox Community Scripts.</p>'
+        '<div class="row"><a class="btn" href="https://github.com/BlizzHacker/romarr" '
+        'target="_blank" rel="noopener noreferrer">Star us on GitHub</a>'
+        '<button class="btn ghost" autofocus>Close</button></div></form></dialog>'
+    )
+
+
+RELEASE_ANNOUNCEMENT_JS = """
+(() => {
+  const notice = document.getElementById('release-announcement');
+  if (!notice || typeof notice.showModal !== 'function') return;
+  const key = 'romarr:seen-release:' + notice.dataset.version;
+  try {
+    if (localStorage.getItem(key)) return;
+    localStorage.setItem(key, '1');
+    try {
+      notice.showModal();
+    } catch {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // A blocked storage policy would otherwise show the dialog on every visit.
+  }
+})();
+"""
+
+
 def page() -> str:
+    """Render the shared web, desktop and mobile interface."""
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>ROMarr</title><meta name="viewport" content="width=device-width,initial-scale=1">
 {FAVICON_LINK}{APP_HEAD}<style>{CSS}</style><script>{THEME_BOOT}</script></head><body>
@@ -9948,7 +10068,8 @@ def page() -> str:
     <button type="button" class="btn" id="cd-send">Send</button>
   </div>
 </aside>
-<script>{JS}</script><script>{APP_BOOT}</script></body></html>"""
+{_release_announcement()}
+<script>{JS}</script><script>{APP_BOOT}</script><script>{RELEASE_ANNOUNCEMENT_JS}</script></body></html>"""
 
 
 # ------------------------------------------------------------ the door in --
@@ -9969,6 +10090,19 @@ def page() -> str:
 #
 # An operator who does not want an unclaimed window at all sets ROMARR_PASSWORD
 # or ROMARR_API_KEY in their template, and never sees the setup screen.
+
+CSS += """
+.rail-community.nav{margin:8px 10px 4px;padding:7px 10px;font-size:12px;border:1px solid var(--line);
+  gap:7px;color:var(--accent-text);background:var(--accent-soft)}
+.rail-community-note{margin:4px 10px 8px;font-size:11px;color:var(--dim);line-height:1.4}
+.rail-community-note a{color:var(--accent-text)}
+#release-announcement{margin:auto;width:min(480px,calc(100% - 32px));padding:24px;
+  color:var(--fg);background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg)}
+#release-announcement::backdrop{background:rgba(0,0,0,.66)}
+#release-announcement li,#release-announcement p{margin:8px 0}
+#release-announcement ul{padding-left:20px}
+#release-announcement .row{gap:8px;margin-top:16px;flex-wrap:wrap}
+"""
 
 LOGIN_CSS = """
 /* The stored mode and accent reach this screen too -- it is served before any

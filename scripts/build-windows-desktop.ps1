@@ -9,7 +9,7 @@ Python, ROM Hub, MinGit, .NET and a fixed WebView2 runtime ship in the package.
 [CmdletBinding()]
 param(
     [string]$OutputDirectory,
-    [string]$Version = '1.16.1',
+    [string]$Version = '1.18.0',
     [string]$PythonPath = 'python',
     [string]$StoreIdentityName = 'MoveWeight.ROMarr.Desktop',
     [string]$StorePublisher = 'CN=MoveWeight',
@@ -115,7 +115,7 @@ Copy-Item -LiteralPath $webExe[0].Directory.FullName -Destination (Join-Path $bu
 
 # Build-only pip installs all Windows wheels into the embedded interpreter.
 # The final package does not need pip, an external Python, or an external Git.
-& $PythonPath -m pip install --disable-pip-version-check --no-cache-dir --target $site -r (Join-Path $repo 'requirements.txt') "rom-hub @ $hubUrl"
+& $PythonPath -m pip install --disable-pip-version-check --no-cache-dir --target $site -r (Join-Path $repo 'requirements.txt') -r (Join-Path $repo 'requirements-discord.txt') "rom-hub @ $hubUrl"
 if ($LASTEXITCODE -ne 0) { throw 'Could not bundle the Python dependencies and pinned ROM Hub.' }
 Copy-Item -LiteralPath (Join-Path $repo 'romarr') -Destination (Join-Path $backendApp 'romarr') -Recurse
 [IO.File]::WriteAllText((Join-Path $backendApp 'romarr\_version.py'), "__version__ = '$Version'`n")

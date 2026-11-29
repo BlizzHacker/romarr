@@ -59,7 +59,7 @@ class CartridgeHub:
             "path": str(installed_binary) if installed_binary else None,
             "version": receipt.get("version", "0.2.0" if installed else None),
             "host_platform": host_system,
-            "can_auto_install": host_system == "windows" or "win" in host_system,
+            "can_auto_install": host_system == "windows",
             "download_url": CARTRIDGE_DOWNLOAD_URL,
             "expected_sha256": CARTRIDGE_EXPECTED_SHA256,
             "platforms": {

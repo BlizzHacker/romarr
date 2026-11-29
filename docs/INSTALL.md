@@ -682,6 +682,24 @@ you want its own folder or a post-processing script.
 If a protocol has no client, releases of that protocol are ranked and then
 refused. The Download Clients page names any protocol left uncovered.
 
+#### TorBox
+
+In **Settings → Download Clients**, add **TorBox**, enter the API key from
+your TorBox settings and choose a writable **Save Path**. Click **Test** and
+save the client. ROMarr sends magnets or uploads torrent files it retrieves
+through Prowlarr, then stages finished files locally for verification and
+import. Use a separate Save Path for each TorBox account.
+
+Turn on **Cached torrents only** to skip torrents TorBox would need to fetch
+from peers. **Seeding** defaults to the account setting. The other choices
+request automatic seeding, seeding, or no seeding for this client. TorBox
+applies its account and plan limits. [TorBox torrent options](https://api-docs.torbox.app/docs/torrents).
+
+Known private tracker releases and torrent files marked private require
+**Allow private tracker torrents**. Use that option only when your tracker
+permits TorBox. A configured torrent client that permits private trackers
+can handle those releases while TorBox handles public ones.
+
 ### Library
 
 | Variable | Default | If it is wrong |
@@ -715,6 +733,14 @@ Do not set both names for the same thing — the new one wins.
 | `ROMARR_PUBLIC_URL` / `ROMARR_PEER_NAME` | unset / `ROMarr` | How a friend's server reaches this one. Peering is the only feature that needs ROMarr to know its own address |
 
 ---
+
+## ROMarr Lite and private administration
+
+Choose **ROMarr Lite** in the setup guide to organize folders or connect a library you already use. To start a fresh server in Lite mode, set `ROMARR_INSTALL_PROFILE=lite`. It defaults a new installation to a folder library and skips automatic ROM Hub plugin installation. Set `LIBRARY_KIND` explicitly to use another library and add individual plugins or services from Settings or Hub.
+
+On a direct install, set `ROMARR_PRIVATE_ACCESS=1` to bind ROMarr to IPv4 loopback. Access it locally or via a trusted private tunnel. In Docker, use a loopback host port such as `127.0.0.1:6868:6868` for local administration, or a dedicated private Docker network for connections from other containers. Keep authentication enabled and verify the admin port is inaccessible from outside your private network.
+
+For a public streaming or download site, self-host [Yarr.It](https://yarrit.com/games.html) and configure its selected game sources. Keep its connection to ROMarr server-side on the private network. Public sites are discoverable and service operators may see network metadata.
 
 ## Where your data lives
 
