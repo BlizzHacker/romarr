@@ -9217,6 +9217,7 @@ RENDER.health=async()=>{
     const res=await j('/api/v1/health/fix',{method:'POST',
       headers:{'content-type':'application/json'},
       body:JSON.stringify({id:btn.dataset.fix,confirm:destructive})}).catch(()=>({ok:false,message:'The request failed.'}));
+    if(!current())return;
     out.textContent=res.message||(res.ok?'Done.':'It did not work.');
     btn.disabled=false;
     if(res.ok&&btn.dataset.fix!=='create-backup')setTimeout(()=>{if(current())RENDER.health();},1200);

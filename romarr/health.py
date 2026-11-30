@@ -76,9 +76,12 @@ def finding(fid: str, category: str, severity: str, title: str,
             explanation: str, fix: str, *, fixes_: list | tuple = (),
             detail: str = "") -> dict:
     """One finding, in the shared shape."""
+    # Every displayed field is scrubbed: a service address typed with
+    # credentials in it ends up in an explanation as readily as in a detail.
     return {"id": fid, "category": category, "severity": severity,
-            "title": title, "explanation": explanation, "fix": fix,
-            "fixes": list(fixes_), "detail": scrub_text(detail)}
+            "title": scrub_text(title), "explanation": scrub_text(explanation),
+            "fix": scrub_text(fix), "fixes": list(fixes_),
+            "detail": scrub_text(detail)}
 
 
 def action(fid: str, label: str, *, destructive: bool = False,
@@ -111,17 +114,56 @@ def _indexer_probes(service) -> dict:
     return results
 
 
+def _stalled_probe(service) -> list[str]:
+    """Titles of grabs past the stall timeout that no client says is alive.
+
+    Same rule the dead-download sweep applies: effective age (time spent
+    queued or paused does not count) and the client's own word on whether the
+    download is transferring or finished. When a client cannot say, the row is
+    given the benefit of the doubt.
+    """
+    stall = _stall_minutes(service)
+    if stall <= 0:
+        return []
+    now = datetime.now(timezone.utc)
+    found = []
+    for row in list(service.queue):
+        if getattr(row, "state", "") != "grabbed":
+            continue
+        age = service._row_age_minutes(row, now)
+        if age is None or age < stall:
+            continue
+        waited = getattr(row, "waited_at", "")
+        try:
+            alive = service._is_download_active_or_complete(row)
+        except Exception:  # noqa: BLE001 - cannot tell, so do not accuse
+            alive = True
+        finally:
+            # The liveness check records "waiting in the client's queue" on the
+            # row; a report only looks, so put it back.
+            row.waited_at = waited
+        if not alive:
+            found.append(str(getattr(row, "release", "")))
+    return found
+
+
+_inflight_lock = threading.Lock()
+
+
 def run_probes(service, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
     """Run the network probes side by side under one deadline.
 
     Daemon threads rather than a pool: a probe stuck on a dead socket must not
-    be able to hold the process open at shutdown.
+    be able to hold the process open at shutdown. A probe that is still
+    running from an earlier report keeps its slot, so reloading the page while
+    a service hangs does not pile up blocked threads or repeat the call.
     """
     jobs = {
         "clients": service.download_clients,
         "libraries": service.libraries_status,
         "indexers": lambda: _indexer_probes(service),
         "ggrequestz": service.ggrequestz,
+        "queue": lambda: _stalled_probe(service),
     }
     results: dict = {}
 
@@ -131,12 +173,20 @@ def run_probes(service, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
         except Exception as exc:  # noqa: BLE001 - reported as a finding
             results[name] = {"error": exc.__class__.__name__}
 
-    threads = [threading.Thread(target=runner, args=(name, fn), daemon=True,
-                                name=f"health-{name}") for name, fn in jobs.items()]
-    for thread in threads:
+    registry = service.__dict__.setdefault("_health_inflight", {})
+    started = []
+    for name, fn in jobs.items():
+        with _inflight_lock:
+            held = registry.get(name)
+            if held is not None and held.is_alive():
+                continue
+            thread = threading.Thread(target=runner, args=(name, fn), daemon=True,
+                                      name=f"health-{name}")
+            registry[name] = thread
         thread.start()
+        started.append(thread)
     end = time.monotonic() + deadline
-    for thread in threads:
+    for thread in started:
         thread.join(max(0.0, end - time.monotonic()))
     return {name: dict(results.get(name) or {"timed_out": True}) for name in jobs}
 
@@ -277,7 +327,7 @@ def _indexer_name(service, ident: str) -> str:
 
 
 def _check_other_services(service, probes) -> list[dict]:
-    out = []
+    out = _probe_problem(probes, "ggrequestz", "GG Requestz")
     gg = _value(probes, "ggrequestz") or {}
     if gg.get("configured") and not gg.get("ok"):
         out.append(finding(
@@ -476,27 +526,21 @@ def _stall_minutes(service) -> int:
         return 0
 
 
-def _check_queue(service, _probes) -> list[dict]:
-    stall = _stall_minutes(service)
-    now = datetime.now(timezone.utc)
-    stalled, failed = [], 0
-    for item in list(service.queue):
-        state = getattr(item, "state", "")
-        if state == "failed":
-            failed += 1
-        stamped = _parse_iso(getattr(item, "at", ""))
-        if state == "grabbed" and stall > 0 and stamped is not None \
-                and (now - stamped).total_seconds() / 60 >= stall:
-            stalled.append(item)
-    out = []
+def _check_queue(service, probes) -> list[dict]:
+    out = _probe_problem(probes, "queue", "Download activity")
+    stalled = _value(probes, "queue") or []
+    failed = sum(1 for item in list(service.queue)
+                 if getattr(item, "state", "") == "failed")
     if stalled:
         out.append(finding(
             "queue:stalled", "queue", "warning", f"{len(stalled)} download(s) have stalled",
-            f"{len(stalled)} grab(s) sat unfinished for more than {stall} minutes. "
-            "The download client probably lost the source (no seeders, dead link).",
+            f"{len(stalled)} grab(s) have made no progress for more than "
+            f"{_stall_minutes(service)} minutes and their download client does not "
+            "report them as transferring or finished. The source is probably gone "
+            "(no seeders, dead link).",
             "Run the dead-download sweep: it retires them and grabs the next best release.",
             fixes_=[action("retry-task:FailedDownloads", "Retire dead downloads and re-grab")],
-            detail=", ".join(str(getattr(i, "release", "")) for i in stalled[:3])))
+            detail=", ".join(stalled[:3])))
     if failed >= 5:
         out.append(finding(
             "queue:failures", "queue", "info", f"{failed} downloads failed",
@@ -656,6 +700,13 @@ def _check_update_path(service, _probes) -> list[dict]:
                            confirm="Release the update lock after a failed update? "
                                    "Only do this once you have read the update log.")],
             detail=str(state.get("reason") or "")))
+    if kind == "unknown":
+        out.append(finding(
+            "update:lock-unknown", "update", "warning", "ROMarr cannot tell whether an update is running",
+            "An update lock exists and ROMarr could not ask the service manager "
+            "whether its worker is alive. Nothing was changed. It will not offer "
+            "to release the lock until it can be sure the worker is gone.",
+            "Check `systemctl list-units 'romarr-selfupdate-*'`, then reload this page."))
     try:
         text = update_safety.read_log(env, 40)
     except Exception:  # noqa: BLE001

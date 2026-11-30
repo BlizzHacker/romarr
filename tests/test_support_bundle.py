@@ -187,3 +187,34 @@ def test_bundle_never_includes_the_raw_store_file(service):
     members = _members(sb.build_bundle(service))
     assert not any(n.endswith(".json") and n.startswith("romarr.") for n in members)
     assert "romarr.json" not in members
+
+
+def test_declared_credential_fields_are_removed_even_when_bare_in_a_log(service):
+    npsso = "a1" * 32
+    service.store.settings["import_lists"] = [
+        {"id": "p1", "type": "psn", "enable": True, "npsso": npsso}]
+    service.logring.add("WARNING", "romarr.lists", f"sync failed for token value {npsso} twice")
+    members = _members(sb.build_bundle(service))
+    for name, text in members.items():
+        assert npsso not in text, f"npsso leaked into {name}"
+
+
+def test_global_download_folders_become_placeholders(service, tmp_path):
+    private = tmp_path / "private-downloads"
+    private.mkdir()
+    service.store.settings["download_path"] = str(private)
+    service.logring.add("INFO", "romarr.import", f"scanning {private}/Game.zip")
+    members = _members(sb.build_bundle(service))
+    for name, text in members.items():
+        assert "private-downloads" not in text, f"folder leaked into {name}"
+
+
+def test_a_hung_status_cannot_stop_the_bundle_downloading(service, monkeypatch):
+    import threading
+    release = threading.Event()
+    monkeypatch.setattr(sb, "STATUS_BUDGET_SECONDS", 0.2)
+    monkeypatch.setattr(service, "status", lambda: release.wait(5) or {})
+    members = _members(sb.build_bundle(service))
+    release.set()
+    assert "TimeoutError" in members["status.json"]
+    assert "settings.json" in members

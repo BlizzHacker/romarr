@@ -21,7 +21,9 @@ import logging
 import os
 import shutil
 import subprocess
+import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -88,6 +90,9 @@ def create_backup(service, _arg: str = "") -> dict:
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         target = target_dir / f"romarr-{stamp}.json.bak"
         shutil.copy2(source, target)
+        # copy2 keeps the source's modification time, and the age of a backup
+        # is when it was taken, not when the settings last changed.
+        os.utime(target, None)
         os.chmod(target, 0o600)
         old = sorted(target_dir.glob("romarr-*.json.bak"),
                      key=lambda p: p.stat().st_mtime, reverse=True)
@@ -130,7 +135,7 @@ def unit_active(run_id: str) -> bool | None:
 
 
 def inspect_update_lock(lock: Path | None, *, now: float | None = None,
-                        active=unit_active) -> dict:
+                        active=None) -> dict:
     """What state the update lock is in.
 
     `absent`    nothing to do.
@@ -138,10 +143,13 @@ def inspect_update_lock(lock: Path | None, *, now: float | None = None,
     `stale`     empty and older than STALE_LOCK_SECONDS: no worker was ever
                 handed it, so removing it cannot interrupt anything.
     `running`   a worker holds it and systemd says it is alive.
-    `recovery`  a worker claimed it and is gone. The updater leaves the lock
-                in place after a failure on purpose, so someone looks at the
-                log before another update starts.
+    `recovery`  a worker claimed it and systemd says it is gone. The updater
+                leaves the lock in place after a failure on purpose, so
+                someone looks at the log before another update starts.
+    `unknown`   a worker claimed the lock and systemd could not be asked. Never
+                treated as gone: it is left alone.
     """
+    active = active or unit_active
     if lock is None:
         return {"state": "absent"}
     try:
@@ -165,8 +173,15 @@ def inspect_update_lock(lock: Path | None, *, now: float | None = None,
         run_id = (lock / "run_id").read_text(encoding="ascii").strip()
     except OSError:
         pass
-    if run_id and active(run_id):
+    if not run_id:
+        return {"state": "recovery", "age_seconds": int(age),
+                "reason": "the lock holds files but no worker was ever recorded"}
+    alive = active(run_id)
+    if alive:
         return {"state": "running", "age_seconds": int(age)}
+    if alive is None:
+        return {"state": "unknown", "age_seconds": int(age),
+                "reason": "the service manager could not be asked about the worker"}
     return {"state": "recovery", "age_seconds": int(age),
             "reason": "an update worker claimed the lock and is no longer running"}
 
@@ -187,22 +202,49 @@ def _clear_stale_lock(service, _arg: str = "") -> dict:
     return {"ok": True, "message": "Cleared a stale update lock. Updates can run again."}
 
 
+_release_guard = threading.Lock()
+
+
 def _release_update_lock(service, _arg: str = "") -> dict:
-    lock = update_lock_dir(service)
-    state = inspect_update_lock(lock)
-    if state["state"] != "recovery":
-        return refusal(f"Nothing to release: the update lock is {state['state']}.",
-                       state=state["state"])
+    """Release a failed update's lock without racing a new updater.
+
+    The directory is first renamed away, which is atomic: from that instant a
+    new update can reserve a fresh lock under the old name, and nothing here
+    can touch it. The renamed copy is then checked again, and put back if it
+    turned out not to be a dead worker's.
+    """
+    if not _release_guard.acquire(blocking=False):
+        return refusal("Another release is already in progress.")
     try:
-        for name in ("run_id", "run.sh"):
-            (lock / name).unlink(missing_ok=True)
-        lock.rmdir()
-    except OSError as exc:
-        return refusal(f"The lock could not be released ({exc.__class__.__name__}); "
-                       "remove it by hand after reading the update log.")
-    return {"ok": True,
-            "message": "Released the update lock. Read the update log before "
-                       "updating again; the checkout may need attention."}
+        lock = update_lock_dir(service)
+        state = inspect_update_lock(lock)
+        if state["state"] != "recovery":
+            return refusal(f"Nothing to release: the update lock is {state['state']}.",
+                           state=state["state"])
+        claimed = lock.with_name(f"{lock.name}.releasing-{uuid.uuid4().hex[:8]}")
+        try:
+            os.rename(lock, claimed)
+        except OSError as exc:
+            return refusal(f"The lock could not be claimed ({exc.__class__.__name__}); "
+                           "it may have just been released or restarted.")
+        again = inspect_update_lock(claimed)
+        if again["state"] != "recovery":
+            try:
+                os.rename(claimed, lock)
+            except OSError:
+                log.warning("update lock %s could not be put back", claimed.name)
+            return refusal("The lock changed while it was being released, so it "
+                           "was left alone.", state=again["state"])
+        try:
+            shutil.rmtree(claimed)
+        except OSError as exc:
+            return refusal(f"The lock could not be removed ({exc.__class__.__name__}); "
+                           "remove it by hand after reading the update log.")
+        return {"ok": True,
+                "message": "Released the update lock. Read the update log before "
+                           "updating again; the checkout may need attention."}
+    finally:
+        _release_guard.release()
 
 
 # --- re-tests and retries ---------------------------------------------------
@@ -261,12 +303,23 @@ def _retest_metadata(service, arg: str) -> dict:
 
 
 def _retry_task(service, arg: str) -> dict:
-    described = service.scheduler.run_now(arg)
-    if described is None:
-        return refusal("That task does not exist.")
-    if described.get("last_error"):
-        return refusal(scrub_text(described["last_error"]))
-    return {"ok": True, "message": scrub_text(described.get("last_result") or "Done.")}
+    """Run a task the way the Tasks page's Run button does.
+
+    That path (`run_command`) gives `UpdateCheck` manual semantics, so a
+    retry here can never install an update by itself. Tasks it does not know
+    fall back to the scheduler's own run.
+    """
+    result = service.run_command(arg)
+    if str(result.get("error", "")).startswith("unknown command"):
+        described = service.scheduler.run_now(arg)
+        if described is None:
+            return refusal("That task does not exist.")
+        if described.get("last_error"):
+            return refusal(scrub_text(described["last_error"]))
+        return {"ok": True, "message": scrub_text(described.get("last_result") or "Done.")}
+    if result.get("error"):
+        return refusal(scrub_text(str(result["error"])))
+    return {"ok": True, "message": scrub_text(str(result.get("message") or "Done."))}
 
 
 HANDLERS = {

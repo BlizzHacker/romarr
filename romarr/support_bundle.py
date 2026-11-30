@@ -29,6 +29,7 @@ import os
 import platform
 import re
 import sys
+import threading
 import zipfile
 from pathlib import Path
 
@@ -47,8 +48,27 @@ _SECRET_WORDS = frozenset({
 _WORD = re.compile(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])")
 
 
+_declared: frozenset | None = None
+
+
+def declared_secret_fields() -> frozenset:
+    """Credential fields ROMarr itself declares (import lists, connections,
+    metadata providers), whatever they are called. `url` is left out: it is
+    masked on those screens but its host is exactly what support needs."""
+    global _declared
+    if _declared is None:
+        from .app import MASKED_ITEM_FIELDS
+        from .metadata import SECRET_FIELDS
+        names = {n for fields in MASKED_ITEM_FIELDS.values() for n in fields}
+        names |= set(SECRET_FIELDS)
+        _declared = frozenset(names - {"url", "urls"})
+    return _declared
+
+
 def is_secret_key(name: object) -> bool:
     """Whether a field *name* says its value is a credential."""
+    if str(name) in declared_secret_fields():
+        return True
     words = [w.lower() for w in _WORD.findall(str(name))]
     if not words:
         return False
@@ -227,6 +247,13 @@ def known_roots(service) -> dict[str, str]:
         add(Path.home(), "<home>")
     except Exception:  # noqa: BLE001
         pass
+    try:
+        # Every other folder the service is confined to (global download and
+        # completed folders, remapped client paths).
+        for n, extra in enumerate(service._host_roots(), 1):
+            add(extra, f"<folder-{n}>")
+    except Exception:  # noqa: BLE001
+        pass
     return roots
 
 
@@ -302,6 +329,31 @@ def _log_lines(service, limit: int = 1000) -> str:
                      for r in rows)
 
 
+#: How long the status page's own probes may run for the bundle. The report
+#: has already been bounded; this keeps the second look from undoing that.
+STATUS_BUDGET_SECONDS = 10.0
+
+
+def _bounded(fn, seconds: float):
+    """`fn()` on a daemon thread, or TimeoutError after `seconds`."""
+    box: dict = {}
+
+    def run():
+        try:
+            box["value"] = fn()
+        except Exception as exc:  # noqa: BLE001 - re-raised below
+            box["error"] = exc
+
+    thread = threading.Thread(target=run, daemon=True, name="bundle-section")
+    thread.start()
+    thread.join(seconds)
+    if thread.is_alive():
+        raise TimeoutError("section did not finish in time")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
 def build_bundle(service) -> bytes:
     """The redacted support archive for this service, as zip bytes."""
     from . import health
@@ -320,7 +372,7 @@ def build_bundle(service) -> bytes:
 
     sections = {
         "report.json": section(lambda: health.build_report(service)),
-        "status.json": section(service.status),
+        "status.json": section(lambda: _bounded(service.status, STATUS_BUDGET_SECONDS)),
         "settings.json": section(service.safe_settings),
         "tasks.json": section(lambda: {"items": service.scheduler.status()}),
         "queue.json": section(lambda: {"items": _queue_rows(service)}),

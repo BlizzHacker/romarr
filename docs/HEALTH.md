@@ -22,7 +22,7 @@ Each finding has a severity (`error`, `warning`, `info`), a title, an explanatio
 
 ## API
 
-* `GET /api/v1/health/report`: the report as JSON. Authenticated, like every route except `/api/health`, which stays a minimal liveness check for container health checks.
+* `GET /api/v1/health/report`: the report as JSON. All three Health routes require authentication. `/api/health` is unchanged: it keeps its minimal unauthenticated answer for container health checks (it is one of the few open paths listed in `SECURITY.md`, alongside the sign-in pages).
 * `POST /api/v1/health/fix` with `{"id": "<fix id>", "confirm": false}`: run one fix.
 * `GET /api/v1/health/support-bundle`: download the redacted support bundle (zip).
 
@@ -31,13 +31,13 @@ Each finding has a severity (`error`, `warning`, `info`), a title, an explanatio
 Safe fixes run on one click and only repeat something you could do by hand:
 
 * `retest-client:<id>`, `retest-library:<id>`, `retest-indexer:<id>`, `retest-metadata:<id>`: test the connection again.
-* `retry-task:<name>`: run a scheduled task now (the same as the Tasks page's Run button).
+* `retry-task:<name>`: run a task now exactly as the Tasks page's Run button does (so `UpdateCheck` only checks; it never installs).
 * `create-backup`: copy the settings file into `backups/` beside it (owner-only, newest 10 kept).
 * `clear-update-lock`: remove the self-update lock, but only when it is **provably stale**: an empty directory older than ten minutes, which means no worker was ever started.
 
 Destructive repairs need an explicit `confirm: true` **and** a settings backup less than a day old, otherwise they answer with `needs_confirmation` or `needs_backup` and change nothing:
 
-* `release-update-lock`: release the lock a failed update left on purpose. Refused unless the worker is gone and the lock holds a claim; read the update log first.
+* `release-update-lock`: release the lock a failed update left on purpose. Refused unless systemd positively reports the worker gone (an unanswered query is never treated as gone). The lock is renamed away atomically and re-checked before it is deleted, so a new update cannot lose its own lock to this repair. Read the update log first.
 
 ## Support bundle
 

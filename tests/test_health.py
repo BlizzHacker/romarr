@@ -340,7 +340,7 @@ def test_lock_states(tmp_path):
     claimed = make_lock(tmp_path / "c", files=("run_id", "run.sh"), age=3600)
     assert inspect(claimed, active=lambda run_id: True)["state"] == "running"
     assert inspect(claimed, active=lambda run_id: False)["state"] == "recovery"
-    assert inspect(claimed, active=lambda run_id: None)["state"] == "recovery"
+    assert inspect(claimed, active=lambda run_id: None)["state"] == "unknown"
 
 
 def test_a_stale_lock_is_found_and_cleared_by_a_safe_fix(service, tmp_path, monkeypatch):
@@ -604,3 +604,143 @@ def test_backup_with_no_settings_file_is_refused(service):
     if path.exists():
         path.unlink()
     assert health.apply_fix(service, "create-backup")["ok"] is False
+
+
+# --- review fixes ------------------------------------------------------------
+
+def test_every_displayed_field_is_scrubbed_of_url_credentials(service):
+    service.libraries_status = lambda: [
+        {"id": "l1", "name": "RomM", "type": "romm",
+         "url": "http://admin:s3cretpw@library:8080", "path": "/mnt/roms",
+         "path_exists": True, "path_hint": "", "is_default": True,
+         "ok": False, "readable": True, "detail": ""}]
+    blob = json.dumps(health.build_report(service))
+    assert "s3cretpw" not in blob
+
+
+def test_a_failed_gg_requestz_probe_is_reported(service):
+    def boom():
+        raise RuntimeError("down")
+    service.ggrequestz = boom
+    assert "check-failed:ggrequestz" in ids(health.build_report(service))
+
+
+def test_a_hung_probe_is_not_restarted_by_the_next_report(service):
+    release = threading.Event()
+    calls = []
+
+    def hang():
+        calls.append(1)
+        release.wait(5)
+        return []
+    service.download_clients = hang
+    health.build_report(service, deadline=0.2)
+    second = health.build_report(service, deadline=0.2)
+    release.set()
+    assert len(calls) == 1
+    assert "slow:clients" in ids(second)
+
+
+def test_a_download_the_client_says_is_alive_is_not_stalled(service, monkeypatch):
+    service.store.settings["stalled_timeout_minutes"] = 60
+    old = (datetime.now(timezone.utc) - timedelta(hours=5)).isoformat()
+    row = QueueItem(game="Big", platform="psx", release="Big.zip", seeders=3,
+                    state="grabbed", at=old)
+    service.queue = [row]
+    monkeypatch.setattr(service, "_is_download_active_or_complete", lambda r: True)
+    assert "queue:stalled" not in ids(health.build_report(service))
+
+
+def test_time_spent_waiting_in_the_client_queue_does_not_count(service):
+    service.store.settings["stalled_timeout_minutes"] = 60
+    now = datetime.now(timezone.utc)
+    row = QueueItem(game="Queued", platform="psx", release="Queued.zip", seeders=3,
+                    state="grabbed", at=(now - timedelta(hours=5)).isoformat())
+    row.waited_at = (now - timedelta(minutes=5)).isoformat(timespec="seconds")
+    service.queue = [row]
+    assert "queue:stalled" not in ids(health.build_report(service))
+
+
+def test_the_stall_probe_leaves_the_row_as_it_found_it(service, monkeypatch):
+    service.store.settings["stalled_timeout_minutes"] = 60
+    old = (datetime.now(timezone.utc) - timedelta(hours=5)).isoformat()
+    row = QueueItem(game="G", platform="psx", release="G.zip", seeders=1,
+                    state="grabbed", at=old)
+    service.queue = [row]
+
+    def noting(r):
+        r.waited_at = "2020-01-01T00:00:00+00:00"
+        return False
+    monkeypatch.setattr(service, "_is_download_active_or_complete", noting)
+    health.build_report(service)
+    assert getattr(row, "waited_at", "") == ""
+
+
+def test_an_unanswered_service_manager_never_makes_a_lock_releasable(
+        service, tmp_path, monkeypatch):
+    lock = make_lock(tmp_path, files=("run_id", "run.sh"), age=7200)
+    monkeypatch.setattr(health_fixes, "update_lock_dir", lambda s, env=None: lock)
+    monkeypatch.setattr(health_fixes, "unit_active", lambda run_id: None)
+    Path(service.store.path).write_text("{}")
+    assert health.apply_fix(service, "create-backup")["ok"]
+    result = health.apply_fix(service, "release-update-lock", confirm=True)
+    assert result["ok"] is False and lock.exists()
+
+
+def test_a_lock_that_changes_during_release_is_put_back(service, tmp_path, monkeypatch):
+    lock = make_lock(tmp_path, files=("run_id", "run.sh"), age=7200)
+    monkeypatch.setattr(health_fixes, "update_lock_dir", lambda s, env=None: lock)
+    answers = iter([{"state": "recovery"}, {"state": "running"}])
+    monkeypatch.setattr(health_fixes, "inspect_update_lock", lambda l, **k: next(answers))
+    Path(service.store.path).write_text("{}")
+    assert health.apply_fix(service, "create-backup")["ok"]
+    result = health.apply_fix(service, "release-update-lock", confirm=True)
+    assert result["ok"] is False and result["state"] == "running"
+    assert lock.exists(), "a live worker's lock must be restored"
+    assert not list(tmp_path.glob("*.releasing-*"))
+
+
+def test_a_new_lock_taken_during_release_is_never_deleted(service, tmp_path, monkeypatch):
+    lock = make_lock(tmp_path, files=("run_id", "run.sh"), age=7200)
+    monkeypatch.setattr(health_fixes, "update_lock_dir", lambda s, env=None: lock)
+    state = {"calls": 0}
+
+    def inspect(path, **kwargs):
+        state["calls"] += 1
+        if state["calls"] == 2:
+            lock.mkdir()          # a new update reserved the freed name
+            (lock / "run_id").write_text("new-worker")
+            return {"state": "running"}
+        return {"state": "recovery"}
+    monkeypatch.setattr(health_fixes, "inspect_update_lock", inspect)
+    Path(service.store.path).write_text("{}")
+    assert health.apply_fix(service, "create-backup")["ok"]
+    result = health.apply_fix(service, "release-update-lock", confirm=True)
+    assert result["ok"] is False
+    assert (lock / "run_id").read_text() == "new-worker"
+
+
+def test_a_backup_of_an_old_settings_file_counts_as_fresh(service):
+    source = Path(service.store.path)
+    source.write_text("{}")
+    stamp = time.time() - 5 * 86400
+    os.utime(source, (stamp, stamp))
+    assert health.apply_fix(service, "create-backup")["ok"]
+    assert health_fixes.backup_age_seconds(service) < 60
+
+
+def test_retrying_the_update_check_never_installs(service, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(service, "check_update",
+                        lambda manual=False: seen.update(manual=manual) or {"message": "up to date"})
+    result = health.apply_fix(service, "retry-task:UpdateCheck")
+    assert result == {"ok": True, "message": "up to date"}
+    assert seen["manual"] is True
+
+
+def test_http_fix_rejects_a_non_object_body(served):
+    _service, url = served
+    for payload in ([], None, "x", 5):
+        status, _b, _h = _call(url + "/api/v1/health/fix", method="POST",
+                               body=payload, key=KEY)
+        assert status == 400, payload

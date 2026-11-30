@@ -13703,6 +13703,8 @@ def make_handler(service: ROMarr):
                 # reason in our response and logs.
                 return self._json(202 if result.get("ok") else 422, result)
             if route.path == "/api/v1/health/fix":
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "a JSON object is required"})
                 fix_id = str(body.get("id") or "").strip()
                 if not fix_id:
                     return self._json(400, {"error": "id is required"})
