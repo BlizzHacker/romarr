@@ -55,3 +55,11 @@ jobs:
           mode: ${{ github.event_name == 'pull_request' && 'code-change' || 'batch' }}
           sanitizer: address
           output-sarif: true
+
+      # output-sarif only writes the file; this is what puts it in code scanning.
+      - name: Upload findings to code scanning
+        if: ${{ always() && hashFiles('cifuzz-sarif/results.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: cifuzz-sarif/results.sarif
+          category: clusterfuzzlite

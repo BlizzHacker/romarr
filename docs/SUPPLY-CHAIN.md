@@ -43,8 +43,9 @@ signed or attested.** The release workflow checks signature and provenance for
 each release image and fails visibly if either is missing.
 
 The Android APK is built outside CI (see [`docs/ANDROID.md`](ANDROID.md)), so
-GitHub cannot attest its provenance. The signing workflow signs the file that was
-uploaded, which proves it has not changed since, not how it was built. Download it
+GitHub cannot attest its provenance. The signing workflow signs the file as it is
+attached at signing time, so a later change to it is detected; it does not show the
+file was unchanged between upload and signing, and says nothing about how it was built. Download it
 only from the official release page, and prefer the Google Play build where you
 can. The Microsoft Store, winget, Homebrew, Unraid and other store listings are
 submitted from these same releases but are separate distribution channels with
@@ -77,12 +78,18 @@ gh attestation verify oci://ghcr.io/blizzhacker/romarr:1.20.0 --repo BlizzHacker
   --predicate-type https://spdx.dev/Document/v2.3
 ```
 
-**Any release file (cosign signature bundle).** Every file attached to a release
-is signed by the [`sign-release-assets`](../.github/workflows/sign-release-assets.yml)
-workflow, which attaches `<file>.sigstore.json` next to it. The signature says
-this repository's workflow saw exactly these bytes attached to the release; it is
-not a build-provenance claim. Releases published before the workflow existed were
-signed after the fact, so their signing time is later than their publish time.
+**Any release file (cosign signature bundle).** Files attached to a release are
+signed by the [`sign-release-assets`](../.github/workflows/sign-release-assets.yml)
+workflow, which attaches `<file>.sigstore.json` next to each. It waits until the
+list of attached files has stopped changing for 10 minutes before signing, so a file
+attached later than that (or uploaded by hand afterwards) has no bundle until the
+workflow is run again for that tag. The signature says this repository's workflow
+saw exactly these bytes attached to the release; it is not a build-provenance claim.
+
+**Status:** this workflow has not yet been run against a published release. This
+page is updated with the first verified run. Signing releases that predate the
+workflow (1.15.0 to 1.19.0) is planned by running it manually per tag, and those
+signatures will carry a later signing time than the publish time.
 
 ```bash
 cosign verify-blob ROMarr-1.20.0-win-x64.zip \

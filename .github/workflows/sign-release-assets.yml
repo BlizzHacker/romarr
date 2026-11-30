@@ -49,9 +49,18 @@ jobs:
       SETTLE_SECONDS: ${{ github.event_name == 'release' && '600' || '60' }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Check the tag
+      - name: Check the tag and the ref this run signs as
+        env:
+          RUN_REF: ${{ github.ref }}
         run: |
           set -eu
+          # The signing identity includes the workflow ref, and the check below
+          # only accepts a release tag or main. Refuse any other ref up front.
+          case "$RUN_REF" in
+            refs/heads/main) ;;
+            refs/tags/v[0-9]*) ;;
+            *) echo "::error::run this workflow from main or a release tag, not $RUN_REF"; exit 1 ;;
+          esac
           printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$' \
             || { echo "::error::'$TAG' is not a release tag like v1.20.0"; exit 1; }
 
@@ -92,18 +101,28 @@ jobs:
           find assets -type f \( -name '*.sigstore.json' -o -name '*.sig' -o -name '*.asc' \
             -o -name '*.minisig' -o -name '*.intoto.jsonl' \) -print
 
-      - name: Sign every file that has no signature bundle yet
+      - name: Sign every file that has no valid signature bundle
         run: |
           set -eu
           cd assets
+          identity='^https://github\.com/BlizzHacker/romarr/\.github/workflows/sign-release-assets\.yml@refs/(tags/v[0-9].*|heads/main)$'
+          issuer='https://token.actions.githubusercontent.com'
           signed=0
           for file in *; do
             case "$file" in
               *.sigstore.json|*.sig|*.asc|*.minisig|*.intoto.jsonl) continue ;;
             esac
             [ -f "$file" ] || continue
+            # A bundle left from an earlier run is kept only if it still matches
+            # the file: a producer that re-uploaded a package (--clobber) leaves a
+            # stale bundle behind, which is replaced here instead of blocking.
             if [ -e "$file.sigstore.json" ]; then
-              echo "already signed: $file"; continue
+              if cosign verify-blob "$file" --bundle "$file.sigstore.json" \
+                   --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" > /dev/null 2>&1; then
+                echo "already signed: $file"; continue
+              fi
+              echo "stale bundle for $file; signing again"
+              rm -f "$file.sigstore.json"
             fi
             cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
             signed=$(( signed + 1 ))
