@@ -69,6 +69,7 @@ from .libraries import (
 from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, RommConfig
 from . import soundtracks as soundtracks_mod
 from . import hub  # ROM Hub bridge -- the Cartridge plugin layer
+from . import health, support_bundle  # Health page, redacted support bundle
 from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it)
 from .discord_bot import DiscordBot
 from . import clamav, scanners, nup, mdm
@@ -4971,6 +4972,12 @@ class ROMarr:
         healthy speed -- or a completed download waiting for import -- must not
         be retired as stalled.
         """
+        return self._download_liveness(row) is True
+
+    def _download_liveness(self, row: QueueItem) -> bool | None:
+        """True if a client says `row` is alive, False if clients answered and it is not,
+        None if a client could not be asked (so nothing can be said either way)."""
+        errored = False
         for client in self.clients:
             if not getattr(client, "configured", True):
                 continue
@@ -4990,7 +4997,7 @@ class ROMarr:
                         if match_queue_item([row], item, client_id=client_id, client_protocol=client_protocol) is not None:
                             return True
             except Exception:
-                pass
+                errored = True
             try:
                 active_fn = (getattr(client, "active_downloads", None)
                              or getattr(client, "torrents", None))
@@ -5023,8 +5030,8 @@ class ROMarr:
                                 continue
                             return True
             except Exception:
-                pass
-        return False
+                errored = True
+        return None if errored else False
 
     def _remove_dead_from_client(self, row: QueueItem) -> bool:
         """Best-effort removal of a retired/stalled download from its client (#108)."""
@@ -12019,6 +12026,15 @@ def make_handler(service: ROMarr):
                 return self._json(200, {"api_key": service.auth.api_key})
             if route.path == "/api/v1/system/tasks":
                 return self._json(200, {"items": service.scheduler.status()})
+            if route.path == "/api/v1/health/report":
+                return self._json(200, health.build_report(service))
+            if route.path == "/api/v1/health/support-bundle":
+                stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+                return self._send(
+                    200, support_bundle.build_bundle(service), "application/zip",
+                    (("Content-Disposition",
+                      f'attachment; filename="romarr-support-{stamp}.zip"'),
+                     ("Cache-Control", "no-store")))
             if route.path == "/api/v1/capture/status":
                 # What the extension's options page calls to prove its
                 # settings work. Authenticated, so a wrong key answers 401 --
@@ -13692,6 +13708,15 @@ def make_handler(service: ROMarr):
                 # the sender log a rejected event and gives the operator a
                 # reason in our response and logs.
                 return self._json(202 if result.get("ok") else 422, result)
+            if route.path == "/api/v1/health/fix":
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "a JSON object is required"})
+                fix_id = str(body.get("id") or "").strip()
+                if not fix_id:
+                    return self._json(400, {"error": "id is required"})
+                result = health.apply_fix(
+                    service, fix_id, confirm=body.get("confirm") is True)
+                return self._json(200 if result.get("ok") else 409, result)
             if route.path == "/api/v1/command":
                 name = (body.get("name") or "").strip()
                 if not name:
