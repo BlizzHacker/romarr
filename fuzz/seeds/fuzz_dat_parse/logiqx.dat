@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<datafile>
+ <header><name>Test System</name><version>1</version></header>
+ <game name="Super Test Game (USA) (En,Fr)">
+  <description>Super Test Game</description>
+  <rom name="Super Test Game (USA).sfc" size="524288" crc="deadbeef" md5="0123456789abcdef0123456789abcdef" sha1="0123456789abcdef0123456789abcdef01234567"/>
+ </game>
+</datafile>

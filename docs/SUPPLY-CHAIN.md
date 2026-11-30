@@ -19,6 +19,8 @@ For how to report a vulnerability and what ROMarr protects at run time, see
 | [Dependabot version updates](../.github/dependabot.yml) | weekly, grouped, capped | No | Pull requests |
 | GitHub secret scanning with push protection | every push | Blocks the push | Security tab → Secret scanning |
 | CodeRabbit review ([`.coderabbit.yaml`](../.coderabbit.yaml)) | every pull request | Review threads must be resolved | Pull request comments |
+| [ClusterFuzzLite](../.github/workflows/clusterfuzzlite.yml) (Atheris targets in [`fuzz/`](../fuzz)) | pull requests that change `romarr/` or `fuzz/` (90 s), weekly (10 min) | No | Findings in Code scanning |
+| [Gradle wrapper validation](../.github/workflows/gradle-wrapper-validation.yml) | changes to the checked-in `gradle-wrapper.jar` | No | Fails if the jar is not an official Gradle release |
 | [SonarCloud](../.github/workflows/sonarcloud.yml) and [Snyk](../.github/workflows/snyk.yml) | only once the maintainer adds `SONAR_TOKEN` / `SNYK_TOKEN` | No | Skipped, and says so, until then |
 
 The six required checks on `main` (`test`, `image`, `image-browser`, the native
@@ -29,10 +31,10 @@ desktop proof and the two `source-smoke` jobs) are unchanged by this tooling.
 | Artifact | Integrity | Provenance | SBOM |
 |---|---|---|---|
 | Container images `ghcr.io/blizzhacker/romarr` (standard and `-browser`) | cosign keyless signature | GitHub build-provenance attestation | SPDX, attached to the release and attested against the image digest |
-| Windows ZIP and unsigned MSIX | `SHA256SUMS.txt` | GitHub build-provenance attestation | Source SBOM covers them |
-| NAS packages (Synology `.spk`, QNAP `.qpkg`, Asustor `.apk`) | none beyond the attestation | GitHub build-provenance attestation | Source SBOM covers them |
+| Windows ZIP and unsigned MSIX | `SHA256SUMS.txt`, cosign signature bundle (`<file>.sigstore.json`) | GitHub build-provenance attestation | Source SBOM covers them |
+| NAS packages (Synology `.spk`, QNAP `.qpkg`, Asustor `.apk`) | cosign signature bundle (`<file>.sigstore.json`) | GitHub build-provenance attestation | Source SBOM covers them |
 | Source tree | git tag | n/a | `ROMarr-<version>-source.spdx.json` on the release |
-| Android APK | **none from CI** | **none** | none |
+| Android APK | cosign signature bundle added after upload (see below) | **none** | none |
 
 Signing and attestation start with the first release cut from a commit that
 contains these workflows, and with the `nightly` image published after they
@@ -41,7 +43,8 @@ signed or attested.** The release workflow checks signature and provenance for
 each release image and fails visibly if either is missing.
 
 The Android APK is built outside CI (see [`docs/ANDROID.md`](ANDROID.md)), so
-GitHub cannot attest it and nothing in this pipeline vouches for it. Download it
+GitHub cannot attest its provenance. The signing workflow signs the file that was
+uploaded, which proves it has not changed since, not how it was built. Download it
 only from the official release page, and prefer the Google Play build where you
 can. The Microsoft Store, winget, Homebrew, Unraid and other store listings are
 submitted from these same releases but are separate distribution channels with
@@ -72,6 +75,20 @@ release page, or verify the attestation stored with the image:
 ```bash
 gh attestation verify oci://ghcr.io/blizzhacker/romarr:1.20.0 --repo BlizzHacker/romarr \
   --predicate-type https://spdx.dev/Document/v2.3
+```
+
+**Any release file (cosign signature bundle).** Every file attached to a release
+is signed by the [`sign-release-assets`](../.github/workflows/sign-release-assets.yml)
+workflow, which attaches `<file>.sigstore.json` next to it. The signature says
+this repository's workflow saw exactly these bytes attached to the release; it is
+not a build-provenance claim. Releases published before the workflow existed were
+signed after the fact, so their signing time is later than their publish time.
+
+```bash
+cosign verify-blob ROMarr-1.20.0-win-x64.zip \
+  --bundle ROMarr-1.20.0-win-x64.zip.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/BlizzHacker/romarr/\.github/workflows/sign-release-assets\.yml@refs/(tags/v[0-9].*|heads/main)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
 
 **Windows and NAS packages:**

@@ -1,0 +1,10 @@
+clrmamepro (
+	name "Test System"
+	version 1
+)
+
+game (
+	name "Super Test Game (Europe)"
+	description "Super Test Game"
+	rom ( name "Super Test Game (Europe).sfc" size 524288 crc deadbeef md5 0123456789abcdef0123456789abcdef sha1 0123456789abcdef0123456789abcdef01234567 )
+)
