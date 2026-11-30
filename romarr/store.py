@@ -905,14 +905,16 @@ class Store:
             if notes is not None:
                 row["notes"] = str(notes)
             if preferred_version is not None:
-                # {"source", "id"} of the library entry this game opens to;
-                # {} clears it. Only a reference: no file is touched.
+                # A library can be renamed. Keep the stable ID when present
+                # and accept old references written with just source and id.
                 if not isinstance(preferred_version, dict):
-                    raise ValueError("preferred_version is {source, id} or {}")
+                    raise ValueError("preferred_version is {source, id, library_id?} or {}")
                 pick = {k: str(preferred_version.get(k) or "")
                         for k in ("source", "id")}
+                if library_id := preferred_version.get("library_id"):
+                    pick["library_id"] = str(library_id)
                 if any(len(v) > 4096 for v in pick.values()):
-                    raise ValueError("preferred_version source and id are at most 4096 characters")
+                    raise ValueError("preferred_version values are at most 4096 characters")
                 row["preferred_version"] = pick if pick["id"] else {}
             fields = {k: v for k, v in row.items()
                       if k in ("status", "rating", "notes", "identity", "preferred_version")

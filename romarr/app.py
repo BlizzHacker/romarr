@@ -1427,6 +1427,8 @@ class ROMarr:
             generation = getattr(self, "_library_generation", 0)
             for cfg, backend in self.game_libraries:
                 label = cfg.get("name") or getattr(backend, "name", "library")
+                library_id = str(cfg.get("id") or "")
+                reason_key = library_id or label
                 self._library_scan.update(library=label, stage="counting")
                 streamer = getattr(backend, "iter_games", None)
                 if callable(streamer):
@@ -1450,8 +1452,8 @@ class ROMarr:
                             except Exception as err:
                                 read_error = err
                             if batch:
-                                shelf.extend(replace(g, source=label) if multiple else g
-                                             for g in batch)
+                                shelf.extend(replace(g, source=label if multiple else g.source,
+                                                     library_id=library_id) for g in batch)
                                 read += len(batch)
                                 total += len(batch)
                                 if on_disk is not None:
@@ -1469,7 +1471,7 @@ class ROMarr:
                     except Exception as err:
                         ok = False
                         failures.append(f"{label}: {err.__class__.__name__}")
-                        reasons[label] = _read_failure(err)
+                        reasons[reason_key] = _read_failure(err)
                         log.warning("library refresh failed for %s: %s",
                                     label, err.__class__.__name__)
                     finally:
@@ -1527,8 +1529,8 @@ class ROMarr:
                         if not batch:
                             break
                         shelf.extend(
-                            replace(g, source=label) if multiple else g
-                            for g in batch)
+                            replace(g, source=label if multiple else g.source,
+                                    library_id=library_id) for g in batch)
                         offset += len(batch)
                         self._library_scan["read"] = len(shelf)
                         self._publish_if_current(generation, shelf, "", partial=True)
@@ -1544,7 +1546,7 @@ class ROMarr:
                 except Exception as err:
                     ok = False
                     failures.append(f"{label}: {err.__class__.__name__}")
-                    reasons.setdefault(label, _read_failure(err))
+                    reasons.setdefault(reason_key, _read_failure(err))
                     log.warning("library refresh failed for %s: %s",
                                 label, err.__class__.__name__)
 
@@ -1855,7 +1857,8 @@ class ROMarr:
         # Rows from a server that is no longer configured must not answer for
         # its replacement: RomM game ids are only unique per server.
         identity = tuple((str(cfg.get("romarr_id") or cfg.get("id") or cfg.get("name") or ""),
-                          str(cfg.get("type") or ""), str(cfg.get("url") or ""), str(cfg.get("path") or ""))
+                          str(cfg.get("type") or ""), str(cfg.get("url") or ""), str(cfg.get("path") or ""),
+                          str(cfg.get("name") or ""))
                          for cfg, _backend in built)
         if getattr(self, "_library_identity", identity) != identity:
             # Refresh passes already reading the old server check this before publishing.
@@ -2044,6 +2047,7 @@ class ROMarr:
         for cfg, backend in self.game_libraries:
             root = self.library_root(cfg)
             name = cfg.get("name") or getattr(backend, "name", "")
+            detail = self._library_reasons.get(str(cfg.get("id") or name), "")
             out.append({
                 "id": cfg.get("id"),
                 "name": name,
@@ -2061,8 +2065,8 @@ class ROMarr:
                 # does not stall the page; that makes it a liveness check, not
                 # a verdict on whether the library works.
                 "ok": bool(backend.reachable()),
-                "readable": name not in self._library_reasons,
-                "detail": self._library_reasons.get(name, ""),
+                "readable": not detail,
+                "detail": detail,
             })
         return out
 
@@ -4618,14 +4622,11 @@ class ROMarr:
         return result
 
     def game_detail(self, platform_slug: str, game_id: str = "", title: str = "",
-                    source: str = "") -> dict:
+                    source: str = "", library_id: str = "") -> dict:
         """Everything the game page shows, assembled from what ROMarr already has.
 
-        Library ids are only unique within one source. When a title or an id
-        matches several entries, the page shows them all side by side
-        (`versions`) and opens the one the operator chose for this game, or
-        else the recommended one, instead of stopping at "ambiguous". Nothing
-        here deletes or moves a file.
+        Game ids are local to their library. Title links compare the matching
+        versions, and source-qualified links stay within the specified library.
         """
         from .game_versions import compare
 
@@ -4634,42 +4635,54 @@ class ROMarr:
         library, _, _ = self._library_cache
         on_platform = [g for g in (library or [])
                        if self._slug_of(g).casefold() == slug.casefold()]
+        title_key = self._title_key(title)
         matches = [g for g in on_platform
-                   if (not source or str(getattr(g, "source", "")) == source)
-                   and ((game_id and str(getattr(g, "id", "")) == str(game_id))
-                        or (not game_id and self._title_key(g.name) == self._title_key(title)))]
+                   if (g.library_id == library_id if library_id
+                       else not source or g.source == source)
+                   and (str(g.id) == game_id if game_id
+                        else title_key and self._title_key(g.name) == title_key)]
         regions = (self.store.settings.get("preferred_regions")
                    or ("usa", "world", "europe", "japan"))
         row = matches[0] if matches else None
         lookup_title = (row.name if row is not None else title) or ""
         # Every row this link matched (an id two libraries share can name two
         # different games), plus same-title rows from any library.
-        keys = {self._title_key(g.name) for g in matches} or {self._title_key(lookup_title)}
+        keys = {self._title_key(g.name) for g in matches} or ({title_key} if title_key else set())
         matched = {id(g) for g in matches}
         siblings = [g for g in on_platform
                     if id(g) in matched or self._title_key(g.name) in keys]
-        comparison = compare(siblings, regions) if len(siblings) > 1 else {}
+        comparison = compare(siblings, regions) if len(siblings) > 1 or (row is None and siblings) else {}
         chosen = (self.store.game_meta(slug, lookup_title).get("preferred_version")
                   if lookup_title else None) or {}
-        if len(matches) > 1:
-            # Open the operator's chosen version, else the best-ranked one,
-            # but only among the rows this link's source and id allow.
-            allowed = {(str(getattr(g, "source", "") or ""), str(getattr(g, "id", ""))): g
-                       for g in matches}
-            ranked = [v for v in comparison.get("versions", [])
-                      if (v["source"], v["id"]) in allowed]
-            pick = next((v for v in ranked if v["source"] == chosen.get("source")
-                         and v["id"] == chosen.get("id")), ranked[0] if ranked else None)
-            row = allowed[(pick["source"], pick["id"])] if pick else matches[0]
+        if not isinstance(chosen, dict):
+            chosen = {}
+
+        def version_key(game_id, source, library_id):
+            return str(game_id), library_id, "" if library_id else source
+
         versions = comparison.get("versions", [])
+        preferred = [v for v in versions if v["id"] == chosen.get("id")
+                     and (v["library_id"] == chosen["library_id"] if chosen.get("library_id")
+                          else v["source"] == chosen.get("source"))]
+        # A reference saved by an older version only has a display name.
+        # If several libraries now share it, don't apply that default.
+        preferred_row = preferred[0] if len(preferred) == 1 else None
+        if len(matches) > 1:
+            allowed = {version_key(g.id, g.source, g.library_id): g for g in matches}
+            ranked = [v for v in versions
+                      if version_key(v["id"], v["source"], v["library_id"]) in allowed]
+            pick = preferred_row if preferred_row in ranked else (ranked[0] if ranked else None)
+            if pick:
+                row = allowed[version_key(pick["id"], pick["source"], pick["library_id"])]
+
+        current = version_key(row.id, row.source, row.library_id) if row is not None else None
         for v in versions:
-            v["current"] = (row is not None and v["id"] == str(getattr(row, "id", ""))
-                            and v["source"] == str(getattr(row, "source", "") or ""))
-            v["preferred"] = (v["source"] == chosen.get("source") and v["id"] == chosen.get("id"))
-            base = self._romm_link_base(v["source"])
-            v["romm_url"] = (f"{base}/rom/{quote(v['id'], safe='')}"
-                             if base and isinstance(self._library_backend(v["source"]), Romm)
-                             else "")
+            source_entry = self._library_source(v["source"], v["library_id"])
+            v["library_name"] = ((source_entry[0].get("name") or source_entry[1].name)
+                                 if source_entry else v["source"])
+            v["current"] = version_key(v["id"], v["source"], v["library_id"]) == current
+            v["preferred"] = v is preferred_row
+            v.update(self._romm_version_actions(slug, v))
         name = (row.name if row is not None else title) or ""
         key = self._title_key(name)
         wanted = next((asdict(w) for w in self.store.wanted
@@ -4678,11 +4691,14 @@ class ROMarr:
                  if q.platform == slug and self._title_key(q.game) == key]
         history = [e for e in self.store.history(500)
                    if e.get("platform") == slug and self._title_key(e.get("game")) == key][:25]
-        row_source = str(getattr(row, "source", "") or "") if row is not None else source
-        rom_id = str(getattr(row, "id", "") or "") if row is not None else ""
-        romm = self._romm_link_base(row_source)
+        row_source = row.source if row is not None else source
+        row_library_id = row.library_id if row is not None else library_id
+        rom_id = str(row.id) if row is not None else ""
+        romm = self._romm_link_base(row_source, row_library_id) if rom_id else ""
         return {"platform": slug, "platform_name": platform.name if platform else slug,
                 "title": name, "source": row_source if row is not None else "",
+                "library_id": row_library_id if row is not None else "",
+                "result": "found" if row is not None else self._game_detail_missing(source, library_id),
                 "in_library": row is not None and self._is_local(row),
                 "item": asdict(row) if row is not None else None,
                 "rom_id": rom_id, "wanted": wanted, "queue": queue, "history": history,
@@ -4697,48 +4713,72 @@ class ROMarr:
                 # row is showing.
                 "preference_title": lookup_title}
 
-    def _library_backend(self, source: str):
-        """The backend behind one library source name, or None.
+    def _game_detail_missing(self, source: str, library_id: str) -> str:
+        """Explain an unavailable version without guessing which game it was."""
+        if self._library_cache[0] is None or self._library_scan.get("running"):
+            return "reading"
+        if source or library_id:
+            entry = self._library_source(source, library_id)
+            if entry is None:
+                return "source-unavailable"
+            cfg, backend = entry
+            key = str(cfg.get("id") or cfg.get("name") or getattr(backend, "name", ""))
+            if key in self._library_reasons:
+                return "source-unavailable"
+        return "missing"
 
-        With one library the refresh leaves `Game.source` empty, so "" means
-        that library; with several, "" stays unresolved.
-        """
-        if not source and len(self.game_libraries) == 1:
-            return self.game_libraries[0][1]
-        for cfg, backend in self.game_libraries:
-            if (cfg.get("name") or getattr(backend, "name", "library")) == source:
-                return backend
-        return None
+    def _library_source(self, source: str, library_id: str = "") -> tuple[dict, object] | None:
+        """Resolve a library ID or an unambiguous legacy source label."""
+        matches = [(cfg, backend) for cfg, backend in self.game_libraries
+                   if (str(cfg.get("id") or "") == library_id if library_id
+                       else not source or (cfg.get("name") or getattr(backend, "name", "library")) == source)]
+        return matches[0] if len(matches) == 1 else None
 
-    def _romm_link_base(self, source: str) -> str:
-        """The RomM address for one library source, without credentials.
-
-        With several RomM libraries the link must come from the row's own
-        source; the global public URL is only trusted when there is one.
-        """
+    def _romm_link_base(self, source: str, library_id: str = "") -> str:
+        """The browser address for the selected RomM, without credentials."""
         settings = self.store.settings
-        candidates = [cfg for cfg, backend in self.game_libraries
-                      if isinstance(backend, Romm)
-                      and (not source
-                           or (cfg.get("name") or getattr(backend, "name", "library")) == source)]
+        entry = self._library_source(source, library_id)
         url = ""
-        if len(candidates) == 1:
-            # A library's own Browser URL wins; the global public URL is only
-            # the fallback for a single library that names none.
-            own = str(candidates[0].get("public_url") or "")
-            url = own or str(candidates[0].get("url") or "")
+        if entry is not None and isinstance(entry[1], Romm):
+            cfg, _ = entry
+            own = str(cfg.get("public_url") or "")
+            url = own or str(cfg.get("url") or "")
             if not own and len(self.game_libraries) == 1:
                 url = str(settings.get("romm_public_url") or url)
-        elif len(self.game_libraries) <= 1 and not source:
+        elif not self.game_libraries and not (source or library_id):
             url = str(settings.get("romm_public_url") or settings.get("_romm_url") or "")
         try:
             parts = urlsplit(url)
         except ValueError:
             return ""
-        if parts.scheme not in ("http", "https"):
+        if parts.scheme not in ("http", "https") or not parts.hostname:
             return ""
         return urlunsplit((parts.scheme, parts.netloc.rsplit("@", 1)[-1],
                            parts.path.rstrip("/"), "", ""))
+
+    def _romm_version_actions(self, slug: str, version: dict) -> dict:
+        """Use the chosen RomM's own session and existing play and download paths."""
+        from .game_versions import SAVE_EXTENSIONS
+        from .playability import EMULATORJS, LOCAL, RUFFLE
+
+        base = self._romm_link_base(version["source"], version["library_id"])
+        rom_id = version["id"]
+        actions = {"romm_url": "", "play_url": "", "download_url": ""}
+        if not base or not re.fullmatch(r"[0-9]+", rom_id):
+            return actions
+        actions["romm_url"] = f"{base}/rom/{rom_id}"
+        if not version["local"] or version["content"] in SAVE_EXTENSIONS:
+            return actions
+        name = version["file_name"]
+        if version["file_name_known"] and name and name not in (".", "..") and not any(ch in "/\\" or ord(ch) < 32 for ch in name):
+            actions["download_url"] = f"{base}/api/roms/{rom_id}/content/{quote(name, safe='')}"
+        playback = routes_for_file(version["content"] or version["extension"], slug, players=self.players)
+        paths = {EMULATORJS: "ejs", RUFFLE: "ruffle"}
+        for route in playback.routes:
+            if route.kind == LOCAL and route.player in paths:
+                actions["play_url"] = f"{actions['romm_url']}/{paths[route.player]}"
+                break
+        return actions
 
     def drop_request(self, game: str, platform_name: str) -> bool:
         """Take something off Wanted without pretending it arrived.
@@ -11553,7 +11593,8 @@ def make_handler(service: ROMarr):
                     (query.get("platform") or [""])[0],
                     (query.get("id") or [""])[0],
                     (query.get("title") or [""])[0],
-                    (query.get("source") or [""])[0]))
+                    (query.get("source") or [""])[0],
+                    (query.get("library_id") or [""])[0]))
             if route.path == "/api/v1/queue":
                 return self._json(200, {
                     "items": service.queue_rows(),

@@ -16,6 +16,7 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 from romarr.app import ROMarr, make_handler
+from romarr.clients import Romm, RommConfig
 from romarr.game_versions import compare, describe, inner_extension
 from romarr.libraries import Game
 
@@ -75,7 +76,7 @@ def test_super_mario_world_opens_instead_of_stopping(server):
     assert out["ambiguous"] is True
     assert out["rom_id"] == "61627" and out["source"] == "RomM"
     assert len(out["versions"]) == 5
-    assert "verified good dump" in out["recommended_reason"]
+    assert "filename has a good dump tag" in out["recommended_reason"]
     assert "USA" in out["recommended_reason"]
 
 
@@ -213,9 +214,9 @@ def test_one_library_resolves_its_empty_source():
     svc = ROMarr.__new__(ROMarr)
     only = object()
     svc.game_libraries = [({"name": "RomM"}, only)]
-    assert svc._library_backend("") is only
+    assert svc._library_source("")[1] is only
     svc.game_libraries = [({"name": "RomM"}, only), ({"name": "Folder"}, object())]
-    assert svc._library_backend("") is None
+    assert svc._library_source("") is None
 
 
 def test_the_default_saves_and_loads_under_one_title(server):
@@ -245,3 +246,139 @@ def test_a_numbered_sequel_is_not_a_subtitle():
     assert not same_title("Dragon Quest", "Dragon Quest VIII - Journey of the Cursed King")
     assert same_title("Dragon Quest VIII", "Dragon Quest VIII - Journey of the Cursed King")
     assert same_title("Zelda", "Zelda: A Link to the Past")
+
+
+def overlapping_libraries(svc):
+    """Two RomM instances can share a display name and a backend-local game ID."""
+    configs = [
+        {"id": "games-east", "name": "Games", "url": "https://east.example"},
+        {"id": "games-west", "name": "Games", "url": "https://west.example"},
+    ]
+    svc.game_libraries = [(cfg, Romm(RommConfig(base_url=cfg["url"]))) for cfg in configs]
+    svc._library_cache = ([
+        Game(id="61627", name="Super Mario World", platform_slug="snes", source="Games",
+             library_id="games-east", file_name="Super Mario World (U) [!].sfc",
+             languages=("English",), size_bytes=524288),
+        Game(id="61627", name="Super Mario World", platform_slug="snes", source="Games",
+             library_id="games-west", file_name="Super Mario World (J).sfc"),
+    ], 0.0, "")
+
+
+def test_same_named_libraries_open_the_exact_version(server):
+    """A backend-local ID cannot send the browser to the other RomM."""
+    base, svc = server
+    overlapping_libraries(svc)
+    _, out = call(base, TITLE_URL)
+    assert out["library_id"] == "games-east"
+    assert out["romm_url"] == "https://east.example/rom/61627"
+    assert [(v["library_id"], v["current"], v["romm_url"]) for v in out["versions"]] == [
+        ("games-east", True, "https://east.example/rom/61627"),
+        ("games-west", False, "https://west.example/rom/61627"),
+    ]
+
+    _, out = call(base, "/api/v1/game/detail?platform=snes&id=61627&source=Games&library_id=games-west")
+    assert out["library_id"] == "games-west"
+    assert not out["ambiguous"]
+    assert out["romm_url"] == "https://west.example/rom/61627"
+
+
+def test_library_id_survives_a_name_change_and_legacy_defaults_are_safe(server):
+    """Keep a new default across a rename and ignore a collided older default."""
+    from dataclasses import replace
+
+    base, svc = server
+    overlapping_libraries(svc)
+    preference = {"platform": "snes", "game": "Super Mario World"}
+    call(base, "/api/v1/game/meta", {**preference, "preferred_version": {"source": "Games", "id": "61627"}})
+    _, out = call(base, TITLE_URL)
+    assert out["library_id"] == "games-east"
+    assert not any(v["preferred"] for v in out["versions"])
+
+    choice = {"source": "Games", "id": "61627", "library_id": "games-west"}
+    assert call(base, "/api/v1/game/meta", {**preference, "preferred_version": choice})[0] == 200
+    cfg, backend = svc.game_libraries[1]
+    svc.game_libraries[1] = ({**cfg, "name": "Renamed"}, backend)
+    first, second = svc._library_cache[0]
+    svc._library_cache = ([first, replace(second, source="Renamed")], 0.0, "")
+    _, out = call(base, TITLE_URL)
+    assert out["library_id"] == "games-west"
+    assert [v["source"] for v in out["versions"] if v["preferred"]] == ["Renamed"]
+    _, out = call(base, "/api/v1/game/detail?platform=snes&id=61627&source=Games&library_id=games-west")
+    assert out["source"] == "Renamed"
+
+
+def test_missing_qualified_version_offers_other_versions_without_opening_them(server):
+    """Keep the clicked source unavailable while offering exact alternatives."""
+    base, svc = server
+    overlapping_libraries(svc)
+    svc._library_cache = (svc._library_cache[0][:1], 0.0, "")
+    svc.game_libraries.pop()
+    result, out = call(base, "/api/v1/game/detail?platform=snes&id=61627&source=Games"
+                       "&library_id=games-west&title=Super%20Mario%20World")
+    assert result == 200 and out["result"] == "source-unavailable"
+    assert out["title"] == "Super Mario World"
+    assert out["item"] is None and not out["romm_url"]
+    assert [(v["library_id"], v["current"]) for v in out["versions"]] == [("games-east", False)]
+
+    _, out = call(base, "/api/v1/game/detail?platform=snes&id=61627&source=Games&library_id=missing")
+    assert out["result"] == "source-unavailable" and out["item"] is None and out["versions"] == []
+
+
+def test_library_still_reading_does_not_report_a_missing_game(server):
+    """A deep link can be reopened once the background library read completes."""
+    base, svc = server
+    svc._library_cache = (None, 0.0, "")
+    _, out = call(base, TITLE_URL)
+    assert out["result"] == "reading" and out["title"] == "Super Mario World"
+
+
+def test_compare_offers_source_actions_only_for_present_game_files(server):
+    """Use the chosen RomM for playable files and leave save rows actionable only there."""
+    base, svc = server
+    overlapping_libraries(svc)
+    extra = [
+        Game(id="7", name="Super Mario World", platform_slug="snes", source="Games", library_id="games-east",
+             file_name="Super Mario World (U).srm.zip"),
+        Game(id="8", name="Super Mario World", platform_slug="snes", source="Games", library_id="games-west",
+             file_name="Super Mario World.zip", origin="cloud"),
+    ]
+    svc._library_cache = (svc._library_cache[0] + extra, 0.0, "")
+    _, result = call(base, TITLE_URL)
+    versions = {(v["library_id"], v["id"]): v for v in result["versions"]}
+    east = versions["games-east", "61627"]
+    assert east["languages"] == ["English"] and east["size_bytes"] == 524288
+    assert east["download_url"] == "https://east.example/api/roms/61627/content/Super%20Mario%20World%20%28U%29%20%5B%21%5D.sfc"
+    assert east["play_url"] == "https://east.example/rom/61627/ejs"
+    for key in (("games-east", "7"), ("games-west", "8")):
+        row = versions[key]
+        assert row["romm_url"] and not row["play_url"] and not row["download_url"]
+
+
+def test_romm_version_metadata_uses_the_existing_library_response(monkeypatch):
+    """Missing, malformed, and valid metadata require no per-game network fetch."""
+    from types import SimpleNamespace
+
+    backend = Romm(RommConfig(base_url="https://example.test"))
+    response = SimpleNamespace(
+        json=lambda: {"items": [
+            {"id": 1, "name": "Game", "languages": ["English", "French", "English"], "fs_size_bytes": 524288},
+            {"id": 2, "name": "Game", "languages": "English", "fs_size_bytes": True},
+            {"id": 3, "name": "Game"},
+        ]},
+        raise_for_status=lambda: None)
+    monkeypatch.setattr(backend, "_get", lambda *_: response)
+    a, b, c = backend.games()
+    assert a.languages == ("English", "French") and a.size_bytes == 524288
+    assert b.languages == c.languages == () and b.size_bytes is c.size_bytes is None
+
+
+def test_unavailable_library_status_is_specific_with_duplicate_labels(server):
+    """A failure in one backend with the same name does not mark both unavailable."""
+    base, svc = server
+    overlapping_libraries(svc)
+    svc._library_cache = ([], 0.0, "")
+    svc._library_reasons = {"games-west": "TimeoutError"}
+    _, west = call(base, "/api/v1/game/detail?platform=snes&id=61627&source=Games&library_id=games-west")
+    _, east = call(base, "/api/v1/game/detail?platform=snes&id=61627&source=Games&library_id=games-east")
+    assert west["result"] == "source-unavailable"
+    assert east["result"] == "missing"
