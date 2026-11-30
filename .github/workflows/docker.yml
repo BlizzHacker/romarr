@@ -33,10 +33,9 @@ jobs:
           python-version: "3.13"
 
       - name: Install
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-discord.txt pytest "mcp==1.30.0"
-          pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/2936ffa8861b7768d7888670587ba6e15c8c3929.tar.gz"
+        # Hash-pinned: every package and file hash is in locks/ci.txt
+        # (regenerate with scripts/lock-requirements.sh).
+        run: pip install --require-hashes -r locks/ci.txt
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
