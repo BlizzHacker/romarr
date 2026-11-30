@@ -381,8 +381,9 @@ jobs:
           AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
           AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
           SELLER_ID: ${{ secrets.SELLER_ID }}
-        run: scripts/release/require_secrets.sh "Microsoft Store" AZURE_AD_TENANT_ID AZURE_AD_APPLICATION_CLIENT_ID \
-          AZURE_AD_APPLICATION_SECRET SELLER_ID
+        run: |
+          scripts/release/require_secrets.sh "Microsoft Store" AZURE_AD_TENANT_ID AZURE_AD_APPLICATION_CLIENT_ID \
+            AZURE_AD_APPLICATION_SECRET SELLER_ID
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         if: steps.cfg.outputs.configured == 'true'
         with:
