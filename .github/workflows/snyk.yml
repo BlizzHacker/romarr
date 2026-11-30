@@ -1,0 +1,121 @@
+name: snyk
+
+# Snyk Open Source (dependency) analysis of the Python requirements. It
+# activates the moment the repository has a SNYK_TOKEN secret, and until then
+# every step is skipped and the run says so. No Snyk badge is shown in the
+# README, because none would be true yet.
+#
+# To turn it on (project owner only): create a Snyk account via GitHub, then add
+# the repository secret SNYK_TOKEN (Snyk account settings > Auth token). To also
+# run Snyk Code (SAST), enable it in the Snyk organization and set the
+# repository variable SNYK_CODE_ENABLED to true.
+#
+# Findings are reported to code scanning and the job summary; a vulnerability
+# does not fail the run (the same advisories are already tracked by Dependabot
+# alerts and Trivy), but a Snyk CLI failure does. This is not a required status
+# check.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "requirements*.txt"
+      - ".github/workflows/snyk.yml"
+  schedule:
+    - cron: "23 5 * * 4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: snyk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  snyk:
+    name: Snyk
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write # upload SARIF to code scanning
+    steps:
+      # Secrets cannot be tested in a job-level `if`, so the gate is a step
+      # output. Pull requests from forks never receive secrets and skip here.
+      - name: Check for a Snyk token
+        id: gate
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: |
+          if [ -n "$SNYK_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SNYK_TOKEN is not available; Snyk analysis skipped."
+            echo "### Snyk: skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "No \`SNYK_TOKEN\` is available to this run (not configured, or a fork pull request). No analysis was performed." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - if: steps.gate.outputs.enabled == 'true'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - if: steps.gate.outputs.enabled == 'true'
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.13"
+
+      - if: steps.gate.outputs.enabled == 'true'
+        name: Install the requirements so Snyk sees resolved versions
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-discord.txt
+
+      - if: steps.gate.outputs.enabled == 'true'
+        uses: snyk/actions/setup@9adf32b1121593767fc3c057af55b55db032dc04 # v1.0.0
+
+      - if: steps.gate.outputs.enabled == 'true'
+        name: Snyk Open Source
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: |
+          set +e
+          snyk test --file=requirements.txt --package-manager=pip \
+            --severity-threshold=medium --sarif-file-output=snyk-open-source.sarif
+          code=$?
+          set -e
+          # Exit 0: nothing found. Exit 1: vulnerabilities found (reported, not
+          # fatal). Anything else means the CLI itself failed.
+          if [ "$code" -gt 1 ]; then
+            echo "::error::snyk test failed to run (exit $code)"; exit "$code"
+          fi
+          echo "### Snyk Open Source: exit $code (0 = clean, 1 = vulnerabilities reported)" >> "$GITHUB_STEP_SUMMARY"
+
+      - if: steps.gate.outputs.enabled == 'true' && hashFiles('snyk-open-source.sarif') != ''
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: snyk-open-source.sarif
+          category: snyk-open-source
+
+      - if: steps.gate.outputs.enabled == 'true' && vars.SNYK_CODE_ENABLED == 'true'
+        name: Snyk Code
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: |
+          set +e
+          snyk code test --severity-threshold=high --sarif-file-output=snyk-code.sarif
+          code=$?
+          set -e
+          if [ "$code" -gt 1 ]; then
+            echo "::error::snyk code test failed to run (exit $code)"; exit "$code"
+          fi
+          echo "### Snyk Code: exit $code" >> "$GITHUB_STEP_SUMMARY"
+
+      - if: steps.gate.outputs.enabled == 'true' && vars.SNYK_CODE_ENABLED == 'true' && hashFiles('snyk-code.sarif') != ''
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: snyk-code.sarif
+          category: snyk-code

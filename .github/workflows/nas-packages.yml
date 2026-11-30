@@ -222,6 +222,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write # build-provenance attestation
+      attestations: write
     steps:
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
@@ -240,3 +242,13 @@ jobs:
             test -f "$asset" || { echo "Package version does not match $TAG: $asset"; exit 1; }
           done
           gh release upload "$TAG" "$@" --clobber --repo "$GITHUB_REPOSITORY"
+
+      # The packages were built by the jobs of this workflow run, so the
+      # attestation names the right builder (verify: docs/SUPPLY-CHAIN.md).
+      - name: Attest build provenance for the attached packages
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/*.spk
+            dist/*.qpkg
+            dist/*.apk

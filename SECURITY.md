@@ -339,10 +339,20 @@ What *is* enforced:
 Treat installing a plugin as equivalent to running its author's code on your
 server, because that is what it is.
 
-## Dependencies
+## Dependencies and supply chain
 
-ROMarr's own code is Python standard library plus `requests`. The small
-surface is deliberate: fewer dependencies is fewer supply-chain paths.
+ROMarr's server is the Python standard library plus `requests`. Linux installs
+add `pyseccomp` for plugin confinement, and the optional Discord bot adds
+`discord.py`. The small surface is deliberate: fewer dependencies is fewer
+supply-chain paths.
+
+The container images also carry system tools (`git`, `rclone`, `bsdtar`, 7-Zip
+and, in the browser image, the Playwright client). Their vulnerabilities are
+tracked by a scheduled image scan, not by the Python requirements. Container
+images built by the current release pipeline are signed and carry
+build-provenance attestations, and releases carry software bills of materials;
+older releases do not. What is and is not covered, and how to verify a download,
+is in [docs/SUPPLY-CHAIN.md](docs/SUPPLY-CHAIN.md).
 
 ## What is not protected
 
