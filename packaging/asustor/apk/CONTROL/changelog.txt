@@ -1,3 +1,6 @@
+1.19.0
+- Update ROMarr to 1.19.0.
+
 1.17.0
 - Update ROMarr to 1.17.0.
 
