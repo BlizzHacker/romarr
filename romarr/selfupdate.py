@@ -194,14 +194,21 @@ def build_script(env: Environment, target: str, log_path: str) -> str:
         state["gitdir"] / update_safety.LOCK_NAME)
 
 
-def launch(env: Environment, target: str) -> dict:
+def launch(env: Environment, target: str, *, expected_revision: str = "") -> dict:
     """Reserve and launch one fail-closed worker outside the ROMarr service."""
+    if expected_revision:
+        return update_safety.launch(env, target, expected_revision=expected_revision)
     return update_safety.launch(env, target)
 
 
 def read_log(env: Environment, tail_lines: int = 40) -> str:
     """Read the persistent worker log from the checkout's Git metadata."""
     return update_safety.read_log(env, tail_lines=tail_lines)
+
+
+def worker_reserved(env: Environment) -> bool | None:
+    """Expose the shared updater claim to the status UI."""
+    return update_safety.worker_reserved(env)
 
 
 def docker_guidance(image: str = "ghcr.io/blizzhacker/romarr:latest") -> dict:

@@ -50,3 +50,79 @@ def test_all_channel_choices_persist_through_real_settings_api(endpoint):
         current = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5)
         assert current.status_code == 200
         assert current.json()["settings"]["update_channel"] == channel
+
+
+def test_apply_command_passes_the_displayed_target_to_the_service(endpoint, monkeypatch):
+    """The browser's optional expectation reaches the actual ApplyUpdate route."""
+    captured = []
+    monkeypatch.setattr(ROMarr, "apply_update",
+                        lambda self, **kwargs: captured.append(kwargs) or {"ok": True})
+    url = endpoint + "/api/v1/command"
+    headers = {"X-Api-Key": "test-update-owner"}
+    target = {"channel": "beta", "candidate": "1.9.0-beta.1"}
+    assert requests.post(url, headers=headers, timeout=5,
+                         json={"name": "ApplyUpdate", "target": target}).json()["ok"]
+    assert requests.post(url, headers=headers, timeout=5,
+                         json={"name": "ApplyUpdate", "target": None}).status_code == 400
+    assert requests.post(url, headers=headers, timeout=5,
+                         json={"name": "ApplyUpdate"}).json()["ok"]
+    assert captured == [{"displayed_target": target}, {}]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_update_summary_reads_preferences_saved_by_general(endpoint, enabled):
+    """The existing settings route feeds the Update summary without a second store."""
+    headers = {"X-Api-Key": "test-update-owner"}
+    settings = {
+        "update_check": enabled,
+        "auto_update": enabled,
+        "auto_update_plugins": enabled,
+        "update_channel": "rc",
+    }
+    saved = requests.put(endpoint + "/api/v1/config", headers=headers,
+                         json=settings, timeout=5)
+    assert saved.status_code == 200
+    update = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5)
+    assert update.status_code == 200
+    summary = update.json()["settings"]
+    assert {key: summary[key] for key in settings} == settings
+    assert summary["auto_update_effective"] is False
+
+
+def test_pending_preview_is_visible_before_worker_reservation(endpoint, monkeypatch):
+    """A pending preview is visible even before the detached worker starts."""
+    entered = threading.Event()
+    finish = threading.Event()
+    completion = []
+
+    def apply(_service, _body):
+        entered.set()
+        assert finish.wait(5)
+        return {"ok": False, "error": "Preview validation did not pass"}
+
+    monkeypatch.setattr(release_controls, "apply_pr", apply)
+    headers = {"X-Api-Key": "test-update-owner"}
+
+    def post():
+        completion.append(requests.post(endpoint + "/api/v1/update/pr/apply",
+                                        headers={**headers, "X-Romarr-Preview-Request": "a" * 32},
+                                        json={}, timeout=5))
+
+    request = threading.Thread(target=post)
+    request.start()
+    try:
+        assert entered.wait(5)
+        status = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+        assert status["preview_request_pending"] is True
+        assert status["worker_reserved"] is False
+        busy = requests.post(endpoint + "/api/v1/update/pr/restore",
+                             headers=headers, json={}, timeout=5).json()
+        assert busy["ok"] is False and busy["busy"] is True
+    finally:
+        finish.set()
+        request.join(6)
+
+    assert completion[0].json()["ok"] is False
+    status = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert status["preview_request_pending"] is False
+    assert status["last_preview_request_id"] == "a" * 32

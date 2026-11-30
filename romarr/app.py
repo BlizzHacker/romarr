@@ -868,6 +868,9 @@ class ROMarr:
         self._lock = threading.Lock()
         # A manual check and the daily sweep must never overlap or auto-apply twice.
         self._update_check_lock = threading.Lock()
+        # Preview validation can do network I/O before the detached worker claims ownership.
+        self._preview_request_lock = threading.Lock()
+        self._last_preview_request_id = ""
         # First-run setup claims serialize here after pre-hashing so concurrent
         # claimants cannot both observe an unclaimed install and mint sessions.
         self._setup_lock = threading.Lock()
@@ -9302,12 +9305,19 @@ class ROMarr:
                 settings["_latest_version"] = latest
             if state in ("current", "available"):
                 settings["_update_last_success"] = stamp
+                settings["_update_last_success_id"] = uuid.uuid4().hex
+                settings["_update_last_success_channel"] = checked_channel
+                settings["_update_last_success_version"] = latest
             self.store.save()
 
     def _update_check_view(self) -> dict:
         """Snapshot the check verdict; invalidate it after a build/channel change."""
         with self._lock:
             settings = dict(self.store.settings)
+        return self._update_check_from_settings(settings)
+
+    def _update_check_from_settings(self, settings: dict) -> dict:
+        """Read a settings snapshot, or live settings while the caller holds _lock."""
         channel = str(settings.get("update_channel") or "stable").lower()
         state = str(settings.get("_update_state") or "never_checked")
         reason = str(settings.get("_update_reason") or "not_checked")
@@ -9339,6 +9349,9 @@ class ROMarr:
             "channel": channel,
             "last_attempt_at": settings.get("_update_last_attempt") or "",
             "last_success_at": settings.get("_update_last_success") or "",
+            "last_success_id": settings.get("_update_last_success_id") or "",
+            "last_success_channel": settings.get("_update_last_success_channel") or "",
+            "last_success_version": settings.get("_update_last_success_version") or "",
             "last_error": (settings.get("_update_error") or ""
                            if state == "error" else ""),
             "latest_version": settings.get("_latest_version") or "",
@@ -9530,14 +9543,26 @@ class ROMarr:
         finally:
             self._update_check_lock.release()
 
-    def apply_update(self, *, expected_channel: str = "",
-                     expected_release: str = "") -> dict:
-        """Launch an explicit Git update; scheduled calls pin the checked target.
+    def run_preview_request(self, body: dict, *, restore: bool = False,
+                            request_id: str = "") -> dict:
+        """Track a preview request from validation through worker reservation."""
+        if request_id and not re.fullmatch(r"[0-9a-f]{32}", request_id):
+            raise ValueError("Invalid preview request ID")
+        with self._lock:
+            if not self._preview_request_lock.acquire(blocking=False):
+                return {"ok": False, "busy": True, "error": "A preview request is still running"}
+        try:
+            action = release_controls.restore_preview if restore else release_controls.apply_pr
+            return action(self, body)
+        finally:
+            with self._lock:
+                if request_id:
+                    self._last_preview_request_id = request_id
+                self._preview_request_lock.release()
 
-        The optional expectation is only passed by a completed stable check.
-        Manual ApplyUpdate retains its original setting-driven behavior. The
-        channel, queue and target are validated under one lock through launch.
-        """
+    def apply_update(self, *, expected_channel: str = "",
+                     expected_release: str = "", displayed_target: dict | None = None) -> dict:
+        """Launch the checked update, validating any caller's target under the launch lock."""
         from . import selfupdate
 
         env = selfupdate.detect()
@@ -9546,10 +9571,28 @@ class ROMarr:
         if not env.can_apply:
             return {"ok": False, "error": env.detail}
         with self._lock:
+            if self._preview_request_lock.locked():
+                return {"ok": False, "busy": True, "error": "A preview request is still running"}
             channel = str(self.store.settings.get("update_channel")
                           or "stable").lower()
+            revision = ""
             if channel not in release_controls.CHANNELS:
                 return {"ok": False, "error": f"unknown update channel {channel!r}"}
+            if displayed_target is not None:
+                if not isinstance(displayed_target, dict):
+                    return {"ok": False, "error": "Invalid update target"}
+                if release_controls.active_preview(env):
+                    return {"ok": False, "stale": True,
+                            "error": "A pull request preview is active. Restore your previous build before installing an update."}
+                check = self._update_check_from_settings(self.store.settings)
+                candidate = check["latest_revision"] if channel == "nightly" else check["latest_version"]
+                if (check["state"] != "available" or check["in_progress"]
+                        or not candidate or displayed_target.get("channel") != channel
+                        or displayed_target.get("candidate") != candidate):
+                    return {"ok": False, "stale": True,
+                            "error": "The available update changed. Check again before installing."}
+                if channel == "nightly":
+                    revision = candidate
             if expected_channel and (
                     channel != expected_channel
                     or not self.store.settings.get("auto_update", False)
@@ -9580,7 +9623,8 @@ class ROMarr:
                 return {"ok": False, "error": why}
             # The same lock protects HTTP settings writes. The target remains
             # pinned to the checked release, never re-read as origin/main.
-            result = selfupdate.launch(env, target)
+            result = (selfupdate.launch(env, target, expected_revision=revision)
+                      if revision else selfupdate.launch(env, target))
         if result.get("ok"):
             self.store.record(Event(kind="update", game="", platform="",
                                     release=VERSION,
@@ -9620,6 +9664,9 @@ class ROMarr:
         return {
             "running_version": VERSION,
             "preview": release_controls.active_preview(env),
+            "preview_request_pending": self._preview_request_lock.locked(),
+            "last_preview_request_id": self._last_preview_request_id,
+            "worker_reserved": selfupdate.worker_reserved(env),
             "channels": list(release_controls.CHANNELS),
             "build": get_build_info(VERSION),
             "latest_version": check["latest_version"],
@@ -9638,6 +9685,7 @@ class ROMarr:
                 "auto_update_plugins": bool(
                     self.store.settings.get("auto_update_plugins", False)),
             },
+            "plugin_update_pending": hub.plugin_update_pending(),
             "plugins": hub.plugin_sources(),
             "docker_guidance": (selfupdate.docker_guidance()["guidance"]
                                 if env.kind == "docker" else []),
@@ -12605,9 +12653,12 @@ def make_handler(service: ROMarr):
                     if not isinstance(body, dict):
                         raise ValueError("Expected an object")
                     if route.path.endswith("/apply"):
-                        result = release_controls.apply_pr(service, body)
+                        result = service.run_preview_request(
+                            body, request_id=self.headers.get("X-ROMarr-Preview-Request", ""))
                     elif route.path.endswith("/restore"):
-                        result = release_controls.restore_preview(service, body)
+                        result = service.run_preview_request(
+                            body, restore=True,
+                            request_id=self.headers.get("X-ROMarr-Preview-Request", ""))
                     else:
                         result = release_controls.inspect_pr(body.get("number"))
                     return self._json(200, result)
@@ -13647,13 +13698,20 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"error": "name is required"})
                 # The Decompress command takes options in the body: which
                 # directory, whether to delete originals after verification,
-                # and whether this is a dry run. Every other command keeps its
-                # no-argument shape.
+                # and whether this is a dry run. ApplyUpdate can pin the
+                # displayed candidate.
                 if name == "Decompress":
                     return self._json(200, service.decompress_batch(
                         str(body.get("directory") or ""),
                         delete_originals=bool(body.get("delete_originals")),
                         dry_run=bool(body.get("dry_run"))))
+                if name == "ApplyUpdate" and "target" in body:
+                    target = body["target"]
+                    if (not isinstance(target, dict)
+                            or not isinstance(target.get("channel"), str)
+                            or not isinstance(target.get("candidate"), str)):
+                        return self._json(400, {"error": "Invalid update target"})
+                    return self._json(200, service.apply_update(displayed_target=target))
                 return self._json(200, service.run_command(name))
             return self._json(404, {"error": "not found"})
 

@@ -503,3 +503,19 @@ def test_check_update_offers_final_release_to_prerelease_build(tmp_path, monkeyp
     assert out["update_available"] is True
     assert out["latest"] == "1.7.0"
     assert len(told) == 1
+
+
+def test_manual_and_scheduled_plugin_updates_share_one_batch(monkeypatch):
+    """A competing caller observes the batch without starting another."""
+    from romarr import hub
+
+    def update():
+        assert hub.plugin_update_pending()
+        competing = hub.update_plugins()
+        assert competing["busy"] and not competing["ok"]
+        return {"ok": True, "message": "complete"}
+
+    monkeypatch.setattr(hub, "_update_plugins", update)
+    assert not hub.plugin_update_pending()
+    assert hub.update_plugins()["ok"]
+    assert not hub.plugin_update_pending()
