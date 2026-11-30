@@ -87,6 +87,17 @@
   </keywords>
 
   <releases>
+    <release version="1.19.0" date="2026-11-30">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.19.0</url>
+      <description>
+        <ul>
+          <li>A game that matches several library entries now opens. The page shows every version, recommends one and says why, and lets you pick the default.</li>
+          <li>Warnings flag save files, hacks matched to the wrong game, and duplicates across libraries.</li>
+          <li>Docker images are signed with cosign and carry build provenance. Releases include an SBOM.</li>
+          <li>One tag now drives the whole release: Google Play, the Microsoft Store, winget and the Homebrew tap publish from CI after one approval.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.17.0" date="2026-11-29">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.17.0</url>
       <description>
