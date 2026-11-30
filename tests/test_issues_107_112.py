@@ -363,8 +363,10 @@ def test_issue_93_rom_hub_pin_updated():
     catalogue pointing at 23 republished plugin tags."""
     root = pathlib.Path(__file__).resolve().parents[1]
     expected_sha = "2936ffa8861b7768d7888670587ba6e15c8c3929"
+    # The CI install pin lives in the hash-pinned lock (locks/ci.in, locks/ci.txt),
+    # not in the workflow, so the lock files take docker.yml's place here.
     for rel in ("Dockerfile", "Dockerfile.browser", "docs/PLUGINS.md",
-                "scripts/build-windows-desktop.ps1", ".github/workflows/docker.yml"):
+                "scripts/build-windows-desktop.ps1", "locks/ci.in", "locks/ci.txt"):
         content = (root / rel).read_text(encoding="utf-8")
         assert expected_sha in content, f"{rel} does not pin {expected_sha}"
         assert "dgmora/rom-hub" not in content, f"{rel} still references fork URL"

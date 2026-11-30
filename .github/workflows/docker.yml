@@ -36,10 +36,15 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libarchive-tools p7zip-full unar
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-discord.txt pytest "mcp==1.30.0" "playwright==1.62.0"
+          # Keep the fork's browser tests while using the upstream hash-pinned CI lock.
+          # The supplemental wheels are pinned for this Linux x64 Python 3.13 job.
+          cat > "$RUNNER_TEMP/romarr-browser-requirements.txt" <<'REQUIREMENTS'
+          playwright==1.62.0 --hash=sha256:ba33bae6a13b3d9d354c751cb618af357d20fe1d57767cbcce52079bbef17ad3
+          greenlet==3.2.4 --hash=sha256:23768528f2911bcd7e475210822ffb5254ed10d71f4028387e5a99b4c6699671 --hash=sha256:d76383238584e9711e20ebe14db6c88ddcedc1829a9ad31a584389463b5aa504
+          pyee==13.0.0 --hash=sha256:48195a3cddb3b1515ce0695ed76036b5ccc2ef3a9f963ff9f77aec0139845498
+          REQUIREMENTS
+          python -m pip install --require-hashes -r locks/ci.txt -r "$RUNNER_TEMP/romarr-browser-requirements.txt"
           python -m playwright install --with-deps chromium
-          pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/2936ffa8861b7768d7888670587ba6e15c8c3929.tar.gz"
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
