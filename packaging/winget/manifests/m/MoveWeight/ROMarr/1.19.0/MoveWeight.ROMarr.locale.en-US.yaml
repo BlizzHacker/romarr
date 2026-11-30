@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.17.0
+PackageVersion: 1.19.0
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,11 +29,11 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Library scans run only when files change, on request, or every six hours.
-  - The Plugins page shows whether each plugin is official, from an added catalogue, or installed by hand.
-  - Collections and the renamer match single-cartridge ZIPs and keep the archive intact.
-  - Friends can browse and import from complete RomM libraries.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.17.0
+  - A game that matches several library entries now opens. The page shows every version, recommends one and says why, and lets you pick the default.
+  - Warnings flag save files, hacks matched to the wrong game, and duplicates across libraries.
+  - Docker images are signed with cosign and carry build provenance. Releases include an SBOM.
+  - One tag now drives the whole release: Google Play, the Microsoft Store, winget and the Homebrew tap publish from CI after one approval.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.19.0
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
