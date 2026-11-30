@@ -114,6 +114,13 @@ of vulnerabilities; that is what the scans above are for.
 - **Scan results are reported, not gated.** A scanner finding does not stop a
   release, because the published image already exists when the scan runs and
   most Debian advisories have no fix available. Findings are tracked as work.
+- **CI installs are hash-pinned; the shipped images' are not yet.** The test and Snyk jobs
+  install from `locks/ci.txt` with `pip install --require-hashes` (regenerate with
+  `scripts/lock-requirements.sh`). The Dockerfiles still install from the ranges in
+  `requirements.txt`, because the Proxmox installer and the updater read the `rom-hub`
+  line out of the Dockerfile; hashing those installs needs that change coordinated
+  with them and is tracked as follow-up work. Dependabot does not update `locks/`;
+  regenerate it when a dependency alert names a package in it.
 - **`requirements.txt` holds ranges** (`requests>=2.31`), not a lock file, so a
   source scan resolves them to versions the shipped image may not contain. The
   image scan is the reliable one, which is why OSV-Scanner has no scheduled
