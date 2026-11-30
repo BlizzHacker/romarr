@@ -1,5 +1,6 @@
 """Update-check status and manual safety regressions at the service boundary."""
 
+from datetime import datetime, timezone
 import threading
 
 import pytest
@@ -45,6 +46,46 @@ def test_initial_status_is_never_checked_even_with_legacy_cached_flag(tmp_path):
     assert status["check_status"]["state"] == "never_checked"
     assert status["update_available"] is False
     assert svc.stats()["update_available"] is False
+
+
+def test_failed_checks_keep_the_last_successful_channel_and_version(tmp_path, monkeypatch):
+    svc = _svc(tmp_path)
+    monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
+    svc._record_update_check("available", "stable_release_version",
+                             checked_channel="stable", latest="1.8.2")
+    stamp = svc.update_status()["check_status"]["last_success_at"]
+    assert stamp
+    svc._record_update_check("error", "request_failed", checked_channel="stable",
+                             latest="9.9.9", error="test failure")
+    status = svc.update_status()
+    check = status["check_status"]
+    assert check["state"] == "error" and not status["update_available"]
+    assert (check["last_success_channel"], check["last_success_version"],
+            check["last_success_at"]) == ("stable", "1.8.2", stamp)
+
+
+def test_successful_checks_have_distinct_ids_at_the_same_timestamp(tmp_path, monkeypatch):
+    """Preserve the last successful ID through failures and distinguish fast checks."""
+    svc = _svc(tmp_path)
+    monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
+    class FixedTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 11, 29, tzinfo=timezone.utc)
+
+    monkeypatch.setattr("romarr.app.datetime", FixedTime)
+
+    def record(state):
+        svc._record_update_check(state, "test", checked_channel="stable", latest="1.8.2")
+        return svc.update_status()["check_status"]
+
+    first = record("available")
+    failed = record("error")
+    second = record("available")
+    assert first["last_success_at"] == second["last_success_at"]
+    assert failed["last_success_id"] == first["last_success_id"]
+    assert first["last_success_id"] and second["last_success_id"]
+    assert second["last_success_id"] != first["last_success_id"]
 
 
 def test_manual_command_cannot_notify_or_auto_apply(tmp_path, monkeypatch):
@@ -499,6 +540,39 @@ def test_explicit_scheduled_apply_checks_enabled_flag_under_launch_lock(
     assert result["ok"] is False
     assert "scheduled update preference" in result["error"]
     assert launched == []
+
+
+@pytest.mark.parametrize("target,active_preview,expected", [
+    ({"channel": "stable", "candidate": "1.8.2"}, False, True),
+    ("stable", False, False),
+    ([], False, False),
+    ({"channel": "beta", "candidate": "1.8.2"}, False, False),
+    ({"channel": "stable", "candidate": "1.8.3"}, False, False),
+    ({"channel": "stable", "candidate": "1.8.2"}, True, False),
+])
+def test_explicit_apply_requires_the_displayed_channel_and_candidate(
+        tmp_path, monkeypatch, target, active_preview, expected):
+    svc = _svc(tmp_path)
+    monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
+    monkeypatch.setattr("romarr.app.get_build_info", lambda _version: {"type": "release"})
+    monkeypatch.setattr("romarr.app.release_controls.active_preview",
+                        lambda _env: {"backup_id": "fixture"} if active_preview else None)
+    svc._record_update_check("available", "stable_release_version",
+                             checked_channel="stable", latest="1.8.2")
+    env = selfupdate.Environment(kind="git", repo=str(tmp_path), branch="main",
+                                 python="python3", commit="abc", service="romarr")
+    monkeypatch.setattr(selfupdate, "detect", lambda: env)
+    launches = []
+    monkeypatch.setattr(selfupdate, "launch",
+                        lambda _env, ref: launches.append(ref) or {"ok": True})
+    result = svc.apply_update(displayed_target=target)
+    assert result["ok"] is expected
+    assert launches == (["refs/tags/v1.8.2"] if expected else [])
+    if not isinstance(target, dict):
+        assert result["error"] == "Invalid update target"
+    elif not expected:
+        assert result["stale"]
+        assert ("preview" in result["error"]) == active_preview
 
 def test_changing_channel_after_record_does_not_reserve_notice(
         tmp_path, monkeypatch):

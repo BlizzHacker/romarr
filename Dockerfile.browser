@@ -12,7 +12,7 @@
 # `playwright install --with-deps chromium` yourself if you want one in here.
 # Tag: ghcr.io/blizzhacker/romarr:browser  (and :<version>-browser)
 
-FROM python:3.13-slim
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 ARG TARGETARCH
 # Must match the playwright run-server you point at (client/server skew is the

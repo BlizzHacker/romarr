@@ -1,0 +1,65 @@
+name: clusterfuzzlite
+
+# Coverage-guided fuzzing (Atheris, via ClusterFuzzLite) of the code that parses
+# untrusted input: DAT files, release titles from indexers, request-supplied
+# paths, and ZIP central directories. The targets are in fuzz/ and state the
+# contract each one checks.
+#
+#   pull request  Only when the parsers or the fuzz setup change; fuzzes the
+#                 changed code for 90 seconds ("code-change" mode).
+#   weekly        Fuzzes everything for 10 minutes ("batch" mode).
+#
+# Findings are uploaded to code scanning. The corpus is not persisted between
+# runs (no storage repository is configured), so each run starts from the seeds
+# the fuzzer builds. This is not a required status check.
+
+on:
+  pull_request:
+    paths:
+      - "romarr/**"
+      - "fuzz/**"
+      - ".clusterfuzzlite/**"
+      - ".github/workflows/clusterfuzzlite.yml"
+  schedule:
+    - cron: "37 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clusterfuzzlite-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: fuzz the parsers
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write # upload findings to code scanning
+    steps:
+      - name: Build the fuzzers
+        id: build
+        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          language: python
+          sanitizer: address
+
+      - name: Run the fuzzers
+        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          fuzz-seconds: ${{ github.event_name == 'pull_request' && 90 || 600 }}
+          mode: ${{ github.event_name == 'pull_request' && 'code-change' || 'batch' }}
+          sanitizer: address
+          output-sarif: true
+
+      # output-sarif only writes the file; this is what puts it in code scanning.
+      - name: Upload findings to code scanning
+        if: ${{ always() && hashFiles('cifuzz-sarif/results.sarif') != '' }}
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: cifuzz-sarif/results.sarif
+          category: clusterfuzzlite
