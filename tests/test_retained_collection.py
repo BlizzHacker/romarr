@@ -62,37 +62,42 @@ def make_client():
 
 
 def patch_test_thread_clock(monkeypatch, *, sleep, monotonic=None):
-    """Fake `time.sleep` (and optionally `time.monotonic`) for the calling test thread only.
+    """Fake `time.sleep` (and optionally `time.monotonic`) for qBittorrent client code
+    running on the calling test thread only.
 
-    `romarr.clients.time` is the process-wide `time` module, so patching it
-    unfiltered hands the fakes to every thread in the process. Each `ROMarr()`
-    starts daemon workers that outlive their test, and a full run leaves
-    pollers from other files behind too. Their sleeps were recorded as this
-    test's resume polls and advanced its fake clock, so the sleep-count
-    assertions failed only when a neighbour happened to wake mid-test.
-    Other threads keep the real clock.
+    Two things leaked into these fakes before. Patching the process-wide
+    `time` module handed them to every thread, so daemon pollers left by
+    other tests counted as this test's resume polls (fixed in #331). It also
+    handed them to every caller on the test thread: `ROMarr()` runs
+    `git rev-parse` through `subprocess.run(timeout=...)`, and when git has
+    not exited by the time its output is read, `Popen.wait` polls with
+    `time.sleep`. On a loaded CI runner that sleep was recorded as a resume
+    poll. So the fakes go on `romarr.clients` alone, through its own `time`
+    attribute, and still only for the test thread.
     """
     import time as time_mod
+    from romarr import clients as clients_mod
     owner_thread = threading.get_ident()
-    real_sleep, real_monotonic = time_mod.sleep, time_mod.monotonic
 
-    def routed_sleep(seconds):
-        """Send only the test thread's sleeps to the fake."""
-        if threading.get_ident() != owner_thread:
-            return real_sleep(seconds)
-        return sleep(seconds)
+    class ClientClock:
+        """`romarr.clients.time`, with the test thread's sleeps and clock reads faked."""
 
-    monkeypatch.setattr(time_mod, "sleep", routed_sleep)
-    if monotonic is None:
-        return
+        def __getattr__(self, name):
+            return getattr(time_mod, name)
 
-    def routed_monotonic():
-        """Send only the test thread's clock reads to the fake."""
-        if threading.get_ident() != owner_thread:
-            return real_monotonic()
-        return monotonic()
+        @staticmethod
+        def sleep(seconds):
+            if threading.get_ident() != owner_thread:
+                return time_mod.sleep(seconds)
+            return sleep(seconds)
 
-    monkeypatch.setattr(time_mod, "monotonic", routed_monotonic)
+        @staticmethod
+        def monotonic():
+            if monotonic is None or threading.get_ident() != owner_thread:
+                return time_mod.monotonic()
+            return monotonic()
+
+    monkeypatch.setattr(clients_mod, "time", ClientClock())
 
 
 @pytest.fixture
@@ -558,3 +563,21 @@ def test_await_resumed_row_applies_confirmation_deadline_to_requests(tmp_path, m
     assert confirmed_tag is False
     assert seen_timeouts
     assert all(t <= 1.0 for t in seen_timeouts)
+
+
+def test_the_fake_clock_reaches_only_qbittorrent_code_on_the_test_thread(monkeypatch):
+    """A subprocess wait (git rev-parse in ROMarr()) or another thread's sleep is not a resume poll."""
+    import time as time_mod
+    from romarr import clients as clients_mod
+    sleeps = []
+    patch_test_thread_clock(monkeypatch, sleep=sleeps.append, monotonic=lambda: 42.0)
+    time_mod.sleep(0)                      # what Popen.wait does while git is still running
+    worker = threading.Thread(target=lambda: clients_mod.time.sleep(0))
+    worker.start()
+    worker.join()
+    assert sleeps == []
+    clients_mod.time.sleep(1.5)
+    assert sleeps == [1.5]
+    assert clients_mod.time.monotonic() == 42.0
+    assert time_mod.monotonic() != 42.0
+    assert clients_mod.time.time() > 0, "everything else is the real time module"
