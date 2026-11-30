@@ -13,6 +13,7 @@ Find games, verify ROMs, and import them into your library.
 [![Downloads](https://img.shields.io/github/downloads/BlizzHacker/romarr/total)](https://github.com/BlizzHacker/romarr/releases)
 [![GHCR](https://img.shields.io/badge/ghcr.io-blizzhacker%2Fromarr-2496ED?logo=docker&logoColor=white)](https://github.com/BlizzHacker/romarr/pkgs/container/romarr)
 [![CodeQL](https://github.com/BlizzHacker/romarr/actions/workflows/dynamic/github-code-scanning/codeql/badge.svg)](https://github.com/BlizzHacker/romarr/security/code-scanning)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/BlizzHacker/romarr/badge)](https://scorecard.dev/viewer/?uri=github.com/BlizzHacker/romarr)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join_ROMarr-5865F2?logo=discord&logoColor=white)](https://discord.gg/ywNFceuAd)
 [![Open Collective](https://opencollective.com/romarr/tiers/badge.svg)](https://opencollective.com/romarr)
