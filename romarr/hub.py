@@ -573,7 +573,26 @@ def plugin_sources() -> dict:
     return out
 
 
+_plugin_update_lock = threading.Lock()
+
+
+def plugin_update_pending() -> bool:
+    """Report whether a manual or scheduled batch is running."""
+    return _plugin_update_lock.locked()
+
+
 def update_plugins() -> dict:
+    """Run one plugin batch at a time across manual and scheduled callers."""
+    if not _plugin_update_lock.acquire(blocking=False):
+        return {"ok": False, "busy": True, "updated": [], "failed": {},
+                "message": "A plugin update is already running"}
+    try:
+        return _update_plugins()
+    finally:
+        _plugin_update_lock.release()
+
+
+def _update_plugins() -> dict:
     """Re-install every plugin from its recorded source, pulling the latest.
 
     A plugin pinned to a ref updates within that ref (a branch moves, a tag

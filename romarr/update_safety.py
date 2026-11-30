@@ -14,6 +14,7 @@ import shlex
 import shutil
 import subprocess
 import uuid
+from collections import deque
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -181,6 +182,8 @@ def preflight(env, target: str, *, expected_revision: str = "", expected_base: s
     pull_preview = target.startswith("refs/pull/")
     if pull_preview and (not re.fullmatch(r"[0-9a-f]{40}", expected_revision) or not re.fullmatch(r"[0-9a-f]{40}", expected_base)):
         raise ValueError("PR previews require exact head and base revisions")
+    if target == "origin/main" and expected_revision and not re.fullmatch(r"[0-9a-f]{40}", expected_revision):
+        raise ValueError("Nightly updates require an exact revision")
     if not SAFE_SERVICE.fullmatch(env.service) or env.service in (".", ".."):
         raise ValueError("invalid service unit name")
     if not env.branch or env.branch == "HEAD":
@@ -195,6 +198,11 @@ def preflight(env, target: str, *, expected_revision: str = "", expected_base: s
     if not all(shutil.which(x) for x in ("git", "systemctl", "systemd-run")):
         raise ValueError("Git and systemd manager tools are required")
     git = shutil.which("git")
+    if target == "origin/main" and expected_revision:
+        version = re.match(r"git version (\d+)\.(\d+)(?:\.|\s|$)",
+                           _cmd(git, "--version", cwd=repo))
+        if not version or tuple(map(int, version.groups())) < (2, 29):
+            raise ValueError("Pinned Nightly updates require Git 2.29 or newer")
     if Path(_cmd(git, "rev-parse", "--show-toplevel", cwd=repo)).resolve() != repo:
         raise ValueError("Git checkout root does not match running installation")
     try:
@@ -232,6 +240,8 @@ def preflight(env, target: str, *, expected_revision: str = "", expected_base: s
               "python": str(interpreter), "target": target, "health_url": health}
     if pull_preview:
         result.update(expected_revision=expected_revision, expected_base=expected_base)
+    elif target == "origin/main" and expected_revision:
+        result["expected_revision"] = expected_revision
     if target.startswith("refs/romarr/rollback/"):
         ident = target.rsplit("/", 1)[-1]
         metadata = gitdir / "romarr-preview-backups" / (ident + ".json")
@@ -262,6 +272,7 @@ def build_script(state: dict, run_id: str, log_path: Path, lock: Path) -> str:
         'headers={"Cache-Control":"no-cache"}),timeout=4); '
         'sys.exit(0 if r.status==200 and json.load(r).get("ok") is True else 1)'
     )
+    expected = state.get("expected_revision", "")
     fetch = "git fetch --tags origin"
     resolve = 'POST=$(git rev-parse --verify "$TARGET^{commit}")'
     if state.get("expected_base"):
@@ -271,7 +282,13 @@ def build_script(state: dict, run_id: str, log_path: Path, lock: Path) -> str:
         resolve = 'POST=$(git rev-parse --verify "FETCH_HEAD^{commit}")'
     elif state.get("rollback"):
         fetch = ":"
-    expected = state.get("expected_revision", "")
+    elif expected and state["target"] == "origin/main":
+        worker_ref = "refs/romarr/update/" + run_id
+        fetch = "git fetch --no-tags --no-write-fetch-head origin " + q("refs/heads/main:" + worker_ref)
+        resolve = ("MAIN_TIP=$(git rev-parse --verify " + q(worker_ref + "^{commit}") + ") && "
+                   + "git update-ref -d " + q(worker_ref) + ' "$MAIN_TIP" && '
+                   + "git merge-base --is-ancestor " + q(expected) + ' "$MAIN_TIP" && '
+                   + "POST=$(git rev-parse --verify " + q(expected + "^{commit}") + ")")
     collision_check = (
         "import os,subprocess,sys;from pathlib import Path;"
         "old=set(subprocess.check_output(['git','ls-files','-z']).split(bytes([0])));"
@@ -345,7 +362,7 @@ fi
   echo 'ERROR: target ref cannot be resolved; RECOVERY REQUIRED'; exit 1;
 }}
 if test -n {q(expected)} && test "$POST" != {q(expected)}; then
-  echo 'ERROR: pinned preview revision changed; RECOVERY REQUIRED'; exit 1
+  echo 'ERROR: pinned update revision changed; RECOVERY REQUIRED'; exit 1
 fi
 if ! valid_state || test "$(git rev-parse HEAD)" != "$PRE"; then
   echo 'ERROR: checkout changed during fetch; RECOVERY REQUIRED'
@@ -473,12 +490,40 @@ def launch(env, target: str, *, expected_revision: str = "", expected_base: str 
                 pass
 
 
+def worker_reserved(env) -> bool | None:
+    """Report the existing updater claim, including an outstanding recovery."""
+    if env.kind != "git" or not env.repo:
+        return False
+    try:
+        gitdir = _cmd("git", "rev-parse", "--absolute-git-dir", cwd=env.repo)
+        try:
+            (Path(gitdir) / LOCK_NAME).lstat()
+        except FileNotFoundError:
+            return False
+        return True
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def read_log(env, tail_lines: int = 40) -> str:
-    """Read the durable Git-metadata worker log without touching the checkout."""
+    """Read a bounded log tail and preserve the latest worker identity."""
     try:
         root = Path(env.repo).resolve(strict=True)
         gitdir = _cmd("git", "rev-parse", "--absolute-git-dir", cwd=root)
         log = Path(gitdir) / LOG_NAME
-        return "\n".join(log.read_text(encoding="utf-8", errors="replace").splitlines()[-tail_lines:])
+        if tail_lines <= 0:
+            return ""
+        lines = deque(maxlen=tail_lines)
+        start = ""
+        with log.open(encoding="utf-8", errors="replace") as stream:
+            for raw in stream:
+                line = raw.rstrip("\r\n")
+                if line.startswith("START: "):
+                    start = line
+                lines.append(line)
+        if start and tail_lines > 1 and start not in lines:
+            lines.popleft()
+            lines.appendleft(start)
+        return "\n".join(lines)
     except (OSError, subprocess.SubprocessError):
         return ""

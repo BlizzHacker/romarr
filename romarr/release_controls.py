@@ -300,10 +300,10 @@ def restore_preview(service, body):
     if not isinstance(body, dict) or body.get("confirm") is not True:
         raise ValueError("Confirm restoring the previous code")
     env = selfupdate.detect()
-    info = active_preview(env)
-    if not info or body.get("backup_id") != info["backup_id"]:
-        raise ValueError("No matching active preview exists, or the checkout changed")
     with service._lock:
+        info = active_preview(env)
+        if not info or body.get("backup_id") != info["backup_id"]:
+            raise ValueError("No matching active preview exists, or the checkout changed")
         if selfupdate.queue_busy(service.queue):
             raise ValueError("Wait for downloads and imports to finish")
         return update_safety.launch(env, "refs/romarr/rollback/" + info["backup_id"])
