@@ -24,10 +24,10 @@ jobs:
       matrix:
         python: ['3.11', '3.13']
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - name: Prepare the native launcher
@@ -147,13 +147,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v6
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.x'
       - name: Check desktop version and release-tag validation
@@ -215,7 +215,7 @@ jobs:
           }
       - name: Upload native proof and logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ROMarr-Windows-native-proof
           path: |
@@ -227,7 +227,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - name: Upload desktop ZIP and unsigned MSIX
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ROMarr-Windows-desktop-packages
           path: |
@@ -247,7 +247,7 @@ jobs:
       id-token: write # build-provenance attestation
       attestations: write
     steps:
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: ROMarr-Windows-desktop-packages
           path: assets
