@@ -1,0 +1,35 @@
+name: gradle-wrapper-validation
+
+# desktop/android/gradle/wrapper/gradle-wrapper.jar is a binary checked into the
+# source tree. This job proves it is byte-for-byte one of Gradle's published
+# wrapper releases (it fails on any other jar), which is what makes keeping it
+# in the repository safe, and what OpenSSF Scorecard's Binary-Artifacts check
+# recognises. Not a required status check.
+
+on:
+  pull_request:
+    paths:
+      - "desktop/android/gradle/wrapper/**"
+      - "desktop/android/gradlew*"
+      - ".github/workflows/gradle-wrapper-validation.yml"
+  push:
+    branches: [main]
+    paths:
+      - "desktop/android/gradle/wrapper/**"
+      - ".github/workflows/gradle-wrapper-validation.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: validate the Gradle wrapper
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1

@@ -105,7 +105,7 @@ def _check_docker_build_steps(workflow):
     # Every list-item key can start a workflow step (including 'if' or 'uses').
     for step in re.split(r"(?m)(?=^      - [A-Za-z_][\w-]*:)", workflow):
         if not re.search(
-            r"""(?m)^      (?:- uses:|  uses:) (?P<quote>['"]?)docker/build-push-action@\S+?(?P=quote)[ \t]*$""",
+            r"""(?m)^      (?:- uses:|  uses:) (?P<quote>['"]?)docker/build-push-action@\S+?(?P=quote)(?:[ \t]+#[^\n]*)?[ \t]*$""",
             step,
         ):
             continue
