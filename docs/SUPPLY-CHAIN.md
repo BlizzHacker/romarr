@@ -86,10 +86,11 @@ attached later than that (or uploaded by hand afterwards) has no bundle until th
 workflow is run again for that tag. The signature says this repository's workflow
 saw exactly these bytes attached to the release; it is not a build-provenance claim.
 
-**Status:** this workflow has not yet been run against a published release. This
-page is updated with the first verified run. Signing releases that predate the
-workflow (1.15.0 to 1.19.0) is planned by running it manually per tag, and those
-signatures will carry a later signing time than the publish time.
+**Status:** the workflow ran on 2026-11-30 for v1.16.0, v1.16.1, v1.17.0, v1.18.0 and
+v1.19.0, which predate it, so those signatures carry a later signing time than the
+publish time. A v1.18.0 download verified against its bundle with cosign outside CI,
+and a copy with one byte appended failed verification. It has not yet run for a release
+published after it existed; the first such release is its next real test.
 
 ```bash
 cosign verify-blob ROMarr-1.20.0-win-x64.zip \
