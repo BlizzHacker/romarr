@@ -139,6 +139,11 @@ jobs:
           for bundle in *.sigstore.json; do
             [ -e "$bundle" ] || { echo "::error::nothing was signed"; exit 1; }
             file="${bundle%.sigstore.json}"
+            # A bundle whose file was deleted or renamed on the release has
+            # nothing to verify against; ignore it so it cannot block the rest.
+            if [ ! -f "$file" ]; then
+              echo "ignoring bundle without a file: $bundle"; rm -f "$bundle"; continue
+            fi
             cosign verify-blob "$file" --bundle "$bundle" \
               --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$issuer" > /dev/null
             echo "verified: $file" >> "$GITHUB_STEP_SUMMARY"
