@@ -224,7 +224,7 @@ def test_native_navigation_preserves_routes_in_requested_order():
         'Activity': 'queue history blocklist reports switch',
         'Hub': 'hub emulators portal peers ecosystem agents assistant',
         'Settings': 'general media profiles indexers clients libraries cloud connections metadata setup getstarted',
-        'System': 'status stats update platforms collections manualimport tasks logs',
+        'System': 'status health stats update platforms collections manualimport tasks logs',
     }
     nodes = Elements(ui._nav_html()).nodes
     groups = [a for t, a in nodes if t == 'details']
@@ -235,7 +235,7 @@ def test_native_navigation_preserves_routes_in_requested_order():
     assert [g['data-group'] for g in groups if 'open' in g] == ['library']
     assert all(g['name'] == 'romarr-groups' for g in groups)
     links = [a for t, a in nodes if t == 'a']
-    assert len(links) == len({a['data-page'] for a in links}) == 39
+    assert len(links) == len({a['data-page'] for a in links}) == 40
     assert all(a['href'] == '#' + a['data-page'] for a in links)
     assert [a['data-ct'] for _, a in nodes if 'data-ct' in a] == [
         'games', 'missing', 'queued', 'queued', 'switch_gaps']

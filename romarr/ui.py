@@ -1015,6 +1015,7 @@ NAV = [
     ]),
     ('System', [
         ('status', 'Status', None),
+        ('health', 'Health', None),
         ('stats', 'Stats', None),
         ('update', 'Update', None),
         ('platforms', 'Platforms', None),
@@ -1413,7 +1414,7 @@ function go(pageSpec){
     queue:'Queue',history:'History',media:'Media Management',profiles:'Profiles',
     indexers:'Indexers',clients:'Download Clients',libraries:'Libraries',
     general:'General',
-    status:'System Status',platforms:'Platforms',tasks:'Tasks',logs:'Logs',
+    status:'System Status',health:'Health',platforms:'Platforms',tasks:'Tasks',logs:'Logs',
     update:'Update',
     blocklist:'Blocklist',connections:'Connections',metadata:'Metadata',
     calendar:'Release Calendar',manualimport:'Manual Import',
@@ -7239,7 +7240,7 @@ RENDER.status=async()=>{
     <td><span class="dot ${ok?'up':'down'}"></span>${ok?'OK':'Not available'}</td>
     <td style="color:var(--dim)">${esc(extra)}</td></tr>`;
   const g=h.ggrequestz||{};
-  $('#page').innerHTML=`<div class="card"><h3>Health</h3><table><tbody>
+  $('#page').innerHTML=`<div class="card"><h3>Connections</h3><p class="help">Problems, explanations and fixes are on the <a href="#health" data-go="health">Health page</a>.</p><table><tbody>
       ${row('Prowlarr',h.prowlarr,h.prowlarr_url)}
       ${(h.clients||[]).map(c=>row(
         `${c.name} <span class="pill">${esc(c.protocol)}</span>`,
@@ -9160,6 +9161,67 @@ RENDER.manualimport=async()=>{
   };
 };
 
+
+RENDER.health=async()=>{
+  const viewVersion=typeof pageVersion==='number'?pageVersion:null;
+  const runId=RENDER._healthRunId=(RENDER._healthRunId||0)+1;
+  const current=()=>runId===RENDER._healthRunId
+    &&(typeof activePage!=='string'||activePage==='health')
+    &&(viewVersion===null||pageVersion===viewVersion);
+  $('#page').innerHTML='<div class="card"><h3>Health</h3><p class="help">Checking every '
+    +'connected service, tool, task and folder. This can take up to half a minute '
+    +'if something is not answering.</p></div>';
+  const r=await j('/api/v1/health/report').catch(()=>null);
+  if(!current())return;
+  if(!r||!r.findings){
+    $('#page').innerHTML='<div class="panel-note panel-warn">Could not read the health report.</div>';
+    return;
+  }
+  const label={error:'Problem',warning:'Warning',info:'Note'};
+  const tone={error:'failed',warning:'queued',info:'grabbed'};
+  const age=s=>s==null?'never':s<3600?Math.max(1,Math.round(s/60))+' min ago'
+    :s<172800?Math.round(s/3600)+' h ago':Math.round(s/86400)+' days ago';
+  const item=f=>`<div class="card" data-sev="${esc(f.severity)}" data-finding="${esc(f.id)}">
+    <h3><span class="pill ${tone[f.severity]||''}">${esc(label[f.severity]||f.severity)}</span>
+      ${esc(f.title)}</h3>
+    <p>${esc(f.explanation)}</p>
+    <p><b>What to do:</b> ${esc(f.fix)}</p>
+    ${f.detail?`<p class="help"><code>${esc(f.detail)}</code></p>`:''}
+    <div>${(f.fixes||[]).map(x=>`<button class="btn ghost" data-fix="${esc(x.id)}"
+      data-destructive="${x.destructive?1:0}" data-confirm="${esc(x.confirm||'')}">${
+      esc(x.label)}${x.destructive?' (asks first)':''}</button>`).join(' ')}
+      <span class="help fix-result" style="margin-left:8px"></span></div></div>`;
+  const b=r.backup||{};
+  $('#page').innerHTML=`<div class="card"><h3>Health</h3>
+    <p><span class="dot ${r.status==='ok'?'up':'down'}"></span> <b>${esc(r.summary)}</b></p>
+    <p class="help">Checked ${r.checks_run} areas in ${esc(r.took_seconds)} s.
+      Settings backup: ${b.exists?esc(age(b.age_seconds)):'none yet'}.</p>
+    <button class="btn" id="health-recheck">Check again</button>
+    <button class="btn ghost" data-fix="create-backup">Back up settings</button>
+    <a class="btn ghost" href="/api/v1/health/support-bundle" download>Download support bundle</a>
+    <span class="help fix-result" style="margin-left:8px"></span>
+    <p class="help" style="margin-top:12px">The support bundle holds this report, the
+      status, settings, tasks, queue and recent logs. Passwords, API keys, tokens,
+      credentials inside URLs, e-mail addresses and personal folder names are replaced
+      by placeholders. Read it before you share it.</p></div>
+    ${r.findings.length?r.findings.map(item).join(''):
+      '<div class="card"><p>Nothing needs attention.</p></div>'}`;
+  $('#health-recheck').onclick=()=>RENDER.health();
+  document.querySelectorAll('[data-fix]').forEach(btn=>btn.onclick=async()=>{
+    const out=btn.parentElement.querySelector('.fix-result');
+    const destructive=btn.dataset.destructive==='1';
+    if(destructive&&!window.confirm((btn.dataset.confirm||'Run this repair?')
+        +'\n\nIt cannot be undone automatically and needs a settings backup '
+        +'less than a day old.'))return;
+    btn.disabled=true; out.textContent='Working…';
+    const res=await j('/api/v1/health/fix',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({id:btn.dataset.fix,confirm:destructive})}).catch(()=>({ok:false,message:'The request failed.'}));
+    out.textContent=res.message||(res.ok?'Done.':'It did not work.');
+    btn.disabled=false;
+    if(res.ok&&btn.dataset.fix!=='create-backup')setTimeout(()=>{if(current())RENDER.health();},1200);
+  });
+};
 
 RENDER.tasks=async()=>{
   const d=await j('/api/v1/system/tasks').catch(()=>({items:[]}));

@@ -286,6 +286,17 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
         "returns a stable request_id to poll. GET lists all tracked requests."),
     "/api/v1/integration/requests/current": ("GET", "The most recently updated integration request — "
         "id, name, platform, status, assets, error."),
+    "/api/v1/health/report": ("GET", "The Health report: every problem ROMarr can detect "
+        "(unreachable or rejected services, old upstream versions, missing tools, "
+        "broken plugins, failed or stalled jobs, stalled downloads, low disk, "
+        "permissions, invalid settings, a broken update path), each with a "
+        "plain-language explanation, a recommended fix and any safe one-click fixes."),
+    "/api/v1/health/fix": ("POST", "Run one Health fix by id. Safe fixes (re-test, "
+        "retry a task, back up, clear a provably stale update lock) run at once; "
+        "destructive ones need confirm=true and a settings backup under a day old."),
+    "/api/v1/health/support-bundle": ("GET", "Download a redacted support bundle (zip): "
+        "report, status, settings, tasks, queue and logs with secrets, URL credentials "
+        "and personal paths replaced by placeholders."),
     "/api/v1/system/tasks": ("GET", "The scheduled jobs: interval, last run, "
                                     "last result."),
     "/api/v1/log/tail": ("GET", "The live process log: records after ?since=, "
