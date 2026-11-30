@@ -1,0 +1,164 @@
+"""Every library entry behind one game page, compared and ranked.
+
+A title can match several rows: the same file seen by two libraries, a
+verified dump beside an unverified one, a save file a library server
+catalogued as a game, or a hack its metadata provider matched to the
+original. The game page used to stop there ("matches more than one library
+entry"). This module turns those rows into a comparison the page can show,
+with a recommended version and the reason it was picked.
+
+Nothing here is destructive: it only reads rows and ranks them.
+"""
+from __future__ import annotations
+
+import os
+import re
+import unicodedata
+
+_TAG = re.compile(r"[\(\[]([^\)\]]{1,60})[\)\]]")
+_WORD = re.compile(r"[a-z0-9]+")
+
+#: GoodTools single-letter region codes, and No-Intro region names.
+_GOODTOOLS = {"u": "USA", "e": "Europe", "j": "Japan", "w": "World", "k": "Korea",
+              "f": "France", "g": "Germany", "s": "Spain", "i": "Italy",
+              "a": "Australia", "b": "Brazil", "c": "China", "nl": "Netherlands",
+              "sw": "Sweden", "ue": "USA, Europe", "ju": "Japan, USA",
+              "jue": "Japan, USA, Europe"}
+_REGIONS = {"usa", "europe", "japan", "world", "korea", "france", "germany", "spain",
+            "italy", "australia", "brazil", "china", "netherlands", "sweden", "asia",
+            "canada", "uk", "taiwan", "hong kong", "russia"}
+
+#: Files a library server sometimes catalogues that are not playable games.
+SAVE_EXTENSIONS = {".srm", ".sav", ".state", ".sta", ".mcr", ".mcd", ".dsv", ".eep", ".fla"}
+_INNER_ARCHIVES = (".zip", ".7z", ".rar", ".gz")
+
+_ISSUES = {
+    "b": "Bad dump", "o": "Overdump", "h": "Hacked dump", "t": "Translation",
+    "f": "Fixed dump", "p": "Pirate", "a": "Alternate dump",
+}
+
+
+def _fold(value: str) -> str:
+    text = unicodedata.normalize("NFKD", str(value or "")).lower()
+    return " ".join(_WORD.findall("".join(c for c in text if not unicodedata.combining(c))))
+
+
+def inner_extension(file_name: str) -> str:
+    """`.srm` for `Game (U).srm.zip`: what an archive actually holds, if it says."""
+    low = str(file_name or "").lower()
+    for archive in _INNER_ARCHIVES:
+        if low.endswith(archive):
+            inner = os.path.splitext(low[: -len(archive)])[1]
+            return inner or archive
+    return os.path.splitext(low)[1]
+
+
+def describe(file_name: str) -> dict:
+    """Region, revision, verification and warnings read from a file name."""
+    stem = str(file_name or "")
+    for _ in range(2):
+        root, ext = os.path.splitext(stem)
+        if ext and len(ext) <= 6:
+            stem = root
+    tags = [t.strip() for t in _TAG.findall(stem) if t.strip()]
+    regions, notes, revision = [], [], ""
+    verified = False
+    for tag in tags:
+        low = tag.lower()
+        if low == "!":
+            verified = True
+        elif low in _GOODTOOLS:
+            regions.extend(r.strip() for r in _GOODTOOLS[low].split(","))
+        elif all(part.strip() in _REGIONS for part in low.split(",")):
+            regions.extend(part.strip().title().replace("Usa", "USA").replace("Uk", "UK")
+                           for part in low.split(","))
+        elif re.fullmatch(r"(rev\s*[\w.]+|v\d[\w.]*)", low):
+            revision = tag
+        elif re.fullmatch(r"([bohtfpa])\d*(\s.*|[+\-].*)?", low):
+            notes.append(_ISSUES.get(low[0], tag))
+        elif low in {"unl", "unlicensed"}:
+            notes.append("Unlicensed")
+        elif low.startswith(("beta", "proto", "sample", "demo")):
+            notes.append(tag.title())
+        elif low.startswith("hack"):
+            notes.append("Hack")
+    title = _fold(_TAG.sub(" ", stem))
+    return {"tags": tags, "regions": list(dict.fromkeys(regions)), "revision": revision,
+            "verified": verified, "notes": list(dict.fromkeys(notes)), "file_title": title}
+
+
+def _row(game, preferred: list[str]) -> dict:
+    name = str(getattr(game, "name", "") or "")
+    file_name = str(getattr(game, "file_name", "") or "") or name
+    info = describe(file_name)
+    regions = list(getattr(game, "regions", ()) or ()) or info["regions"]
+    inner = inner_extension(file_name)
+    warnings = list(info["notes"])
+    if inner in SAVE_EXTENSIONS:
+        warnings.insert(0, f"Save file ({inner}), not a playable game")
+    game_title = _fold(name)
+    if info["file_title"] and game_title and not (
+            info["file_title"].startswith(game_title) or game_title.startswith(info["file_title"])):
+        warnings.append("File name names a different game; the match may be wrong")
+    local = str(getattr(game, "origin", "local") or "local").casefold() == "local"
+    if not local:
+        warnings.append("Catalogued only; the file is not on disk here")
+    region_rank = next((i for i, r in enumerate(preferred)
+                        if any(r == x.casefold() for x in regions)), len(preferred))
+    score = (
+        0 if inner not in SAVE_EXTENSIONS else 1,
+        0 if not any("different game" in w for w in warnings) else 1,
+        0 if local else 1,
+        0 if not info["notes"] else 1,
+        0 if info["verified"] else 1,
+        region_rank,
+        info["revision"] and -1 or 0,
+    )
+    return {"id": str(getattr(game, "id", "") or ""),
+            "source": str(getattr(game, "source", "") or ""),
+            "name": name, "file_name": file_name,
+            "extension": str(getattr(game, "extension", "") or "") or inner,
+            "content": inner, "regions": regions, "revision": info["revision"],
+            "verified": info["verified"], "tags": info["tags"], "warnings": warnings,
+            "local": local, "file_key": file_name.casefold(), "score": score}
+
+
+def _reason(best: dict, preferred: list[str]) -> str:
+    parts = []
+    if best["verified"]:
+        parts.append("verified good dump ([!])")
+    hit = next((r for r in best["regions"] if r.casefold() in preferred), "")
+    if hit:
+        parts.append(f"{hit} is one of your preferred regions")
+    elif best["regions"]:
+        parts.append("region " + ", ".join(best["regions"]))
+    if best["revision"]:
+        parts.append(f"revision {best['revision']}")
+    if best["local"]:
+        parts.append("the file is on disk")
+    if not best["warnings"]:
+        parts.append("no warnings")
+    return "Recommended: " + ", ".join(parts or ["the best match available"]) + "."
+
+
+def compare(rows: list, preferred_regions=()) -> dict:
+    """Rank every entry behind one game page.
+
+    Returns `versions` (best first, each with `recommended`, `warnings` and
+    `duplicate_of` when another library holds the same file name),
+    `recommended` (its index, always 0 when there are rows) and `reason`.
+    """
+    preferred = [str(r).casefold() for r in (preferred_regions or ())]
+    versions = sorted((_row(g, preferred) for g in rows),
+                      key=lambda v: (v["score"], v["source"], v["file_name"].casefold()))
+    seen: dict[str, str] = {}
+    for v in versions:
+        first = seen.setdefault(v["file_key"], v["source"])
+        v["duplicate_of"] = first if first != v["source"] else ""
+        v["recommended"] = False
+    for v in versions:
+        del v["score"], v["file_key"]
+    if not versions:
+        return {"versions": [], "recommended": None, "reason": ""}
+    versions[0]["recommended"] = True
+    return {"versions": versions, "recommended": 0, "reason": _reason(versions[0], preferred)}

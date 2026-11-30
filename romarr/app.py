@@ -4621,22 +4621,49 @@ class ROMarr:
                     source: str = "") -> dict:
         """Everything the game page shows, assembled from what ROMarr already has.
 
-        Library ids are only unique within one source, so an id that two
-        sources share is reported as ambiguous instead of guessing.
+        Library ids are only unique within one source. When a title or an id
+        matches several entries, the page shows them all side by side
+        (`versions`) and opens the one the operator chose for this game, or
+        else the recommended one, instead of stopping at "ambiguous". Nothing
+        here deletes or moves a file.
         """
+        from .game_versions import compare
+
         platform = resolve(platform_slug)
         slug = platform.slug if platform else platform_slug
         library, _, _ = self._library_cache
-        matches = [g for g in (library or [])
-                   if self._slug_of(g).casefold() == slug.casefold()
-                   and (not source or str(getattr(g, "source", "")) == source)
+        on_platform = [g for g in (library or [])
+                       if self._slug_of(g).casefold() == slug.casefold()]
+        matches = [g for g in on_platform
+                   if (not source or str(getattr(g, "source", "")) == source)
                    and ((game_id and str(getattr(g, "id", "")) == str(game_id))
                         or (not game_id and self._title_key(g.name) == self._title_key(title)))]
-        if len(matches) > 1:
-            return {"error": "This game matches more than one library entry. "
-                             "Open it from a specific library source.",
-                    "ambiguous": True}
+        regions = (self.store.settings.get("preferred_regions")
+                   or ("usa", "world", "europe", "japan"))
         row = matches[0] if matches else None
+        lookup_title = (row.name if row is not None else title) or ""
+        siblings = [g for g in on_platform
+                    if self._title_key(g.name) == self._title_key(lookup_title)] or matches
+        comparison = compare(siblings, regions) if len(siblings) > 1 else {}
+        chosen = (self.store.game_meta(slug, lookup_title).get("preferred_version")
+                  if lookup_title else None) or {}
+        if len(matches) > 1:
+            # Open the operator's chosen version, else the recommended one.
+            pick = next((v for v in comparison.get("versions", [])
+                         if v["source"] == chosen.get("source") and v["id"] == chosen.get("id")),
+                        (comparison.get("versions") or [None])[0])
+            row = next((g for g in matches
+                        if pick and str(getattr(g, "id", "")) == pick["id"]
+                        and str(getattr(g, "source", "")) == pick["source"]), matches[0])
+        versions = comparison.get("versions", [])
+        for v in versions:
+            v["current"] = (row is not None and v["id"] == str(getattr(row, "id", ""))
+                            and v["source"] == str(getattr(row, "source", "") or ""))
+            v["preferred"] = (v["source"] == chosen.get("source") and v["id"] == chosen.get("id"))
+            base = self._romm_link_base(v["source"])
+            v["romm_url"] = (f"{base}/rom/{quote(v['id'], safe='')}"
+                             if base and isinstance(self._library_backend(v["source"]), Romm)
+                             else "")
         name = (row.name if row is not None else title) or ""
         key = self._title_key(name)
         wanted = next((asdict(w) for w in self.store.wanted
@@ -4655,7 +4682,18 @@ class ROMarr:
                 "rom_id": rom_id, "wanted": wanted, "queue": queue, "history": history,
                 "meta": (self.store.game_meta(str(getattr(row, "platform", "") or slug), name)
                          if name else {}),
-                "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else ""}
+                "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else "",
+                "versions": versions,
+                "recommended_reason": comparison.get("reason", ""),
+                "ambiguous": len(matches) > 1,
+                "preferred_version": chosen}
+
+    def _library_backend(self, source: str):
+        """The backend behind one library source name, or None."""
+        for cfg, backend in self.game_libraries:
+            if (cfg.get("name") or getattr(backend, "name", "library")) == source:
+                return backend
+        return None
 
     def _romm_link_base(self, source: str) -> str:
         """The RomM address for one library source, without credentials.
@@ -13026,7 +13064,8 @@ def make_handler(service: ROMarr):
                         platform, game,
                         status=body.get("status"),
                         rating=body.get("rating"),
-                        notes=body.get("notes"))
+                        notes=body.get("notes"),
+                        preferred_version=body.get("preferred_version"))
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 return self._json(200, meta)
