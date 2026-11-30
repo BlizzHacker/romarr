@@ -90,7 +90,13 @@ def test_every_version_says_what_it_is(server):
     folder = by_id["/mnt/usb3/roms/snes/Super Mario World.zip"]
     romm_copy = by_id["61637"]
     assert {folder["duplicate_of"], romm_copy["duplicate_of"]} == {"", "Folder"}
-    assert out["versions"][-1]["id"] == "61628"          # the save file ranks last
+    assert [(v["source"], v["id"]) for v in out["versions"]] == [
+        ("RomM", "61627"),                                   # verified (U) [!]
+        ("Folder", "/mnt/usb3/roms/snes/Super Mario World.zip"),
+        ("RomM", "61637"),                                   # same file, second library
+        ("RomM", "61588"),                                   # hack matched to SMW
+        ("RomM", "61628"),                                   # save file
+    ]
 
 
 def test_a_specific_version_link_still_opens_that_version(server):
@@ -148,3 +154,65 @@ def test_preferred_regions_order_the_recommendation():
             Game(id="2", name="Game", file_name="Game (Japan).zip")]
     assert compare(rows, ["japan", "europe"])["versions"][0]["id"] == "2"
     assert compare(rows, ["europe"])["versions"][0]["id"] == "1"
+
+
+def test_a_source_link_never_opens_another_librarys_default(server):
+    base, _ = server
+    call(base, "/api/v1/game/meta", {
+        "platform": "snes", "game": "Super Mario World",
+        "preferred_version": {"source": "Folder", "id": "/mnt/usb3/roms/snes/Super Mario World.zip"}})
+    _, out = call(base, "/api/v1/game/detail?platform=snes&title=Super%20Mario%20World&source=RomM")
+    assert (out["source"], out["rom_id"]) == ("RomM", "61627")
+    assert len(out["versions"]) == 5
+
+
+def test_an_id_two_libraries_share_compares_both_games(server):
+    base, svc = server
+    svc._library_cache = ([Game(id="1", name="Alpha", platform_slug="snes", source="A",
+                                file_name="Alpha.sfc"),
+                           Game(id="1", name="Beta", platform_slug="snes", source="B",
+                                file_name="Beta.sfc")], 0.0, "")
+    _, out = call(base, "/api/v1/game/detail?platform=snes&id=1&source=")
+    assert out["ambiguous"] is True
+    assert sorted(v["source"] for v in out["versions"]) == ["A", "B"]
+
+
+def test_a_compilation_is_not_the_game():
+    rows = [Game(id="1", name="Super Mario World", file_name="Super Mario World.zip"),
+            Game(id="2", name="Super Mario World",
+                 file_name="Super Mario World + Super Mario All-Stars (U) [!].zip")]
+    got = compare(rows, ["usa"])["versions"]
+    assert got[0]["id"] == "1"
+    assert any("different game" in w for w in got[1]["warnings"])
+
+
+def test_subtitles_and_articles_still_match():
+    from romarr.game_versions import same_title
+    assert same_title("The Legend of Zelda", "Legend of Zelda, The")
+    assert same_title("Zelda", "Zelda - A Link to the Past")
+    assert not same_title("Super Mario World", "Super Demo World - The Legend Continues")
+
+
+def test_tags_need_word_boundaries_and_keep_revisions():
+    assert describe("Game (Demolition).zip")["notes"] == []
+    assert describe("Game (Hackensack).zip")["notes"] == []
+    assert describe("Game (Beta 1).zip")["notes"] == ["Beta 1"]
+    assert describe("Game (USA) (Rev 1.1).zip")["revision"] == "Rev 1.1"
+
+
+def test_a_too_long_default_is_refused_not_truncated(server):
+    base, _ = server
+    code, out = call(base, "/api/v1/game/meta", {"platform": "snes", "game": "x",
+                                                 "preferred_version": {"source": "Folder",
+                                                                       "id": "a" * 5000}})
+    assert code == 400 and "4096" in out["error"]
+
+
+def test_one_library_resolves_its_empty_source():
+    from romarr.app import ROMarr
+    svc = ROMarr.__new__(ROMarr)
+    only = object()
+    svc.game_libraries = [({"name": "RomM"}, only)]
+    assert svc._library_backend("") is only
+    svc.game_libraries = [({"name": "RomM"}, only), ({"name": "Folder"}, object())]
+    assert svc._library_backend("") is None

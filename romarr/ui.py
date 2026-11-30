@@ -2878,11 +2878,15 @@ RENDER.game=async()=>{
     ${gameVersionsCard(d)}
     <div class="card"><h3>Downloads</h3>${(d.queue||[]).map(q=>`<p>${esc(q.release)} · ${esc(q.state)}<br><span class="help">${esc(q.detail||'')}</span></p>`).join('')||'<p class="help">No downloads for this game.</p>'}</div>
     <div class="card"><h3>History</h3>${(d.history||[]).map(h=>`<p>${esc(h.kind)} · ${esc(h.detail||'')}</p>`).join('')||'<p class="help">No events yet.</p>'}</div>`;
-  $('#page').querySelectorAll('[data-prefer-id]').forEach(b=>b.onclick=async()=>{
+  const preferButtons=[...$('#page').querySelectorAll('[data-prefer-id]')];
+  preferButtons.forEach(b=>b.onclick=async()=>{
+    // One save at a time: overlapping saves could leave the shown default stale.
+    preferButtons.forEach(x=>{x.disabled=true;});
     const pick=b.dataset.preferId?{source:b.dataset.preferSource,id:b.dataset.preferId}:{};
     const r=await j('/api/v1/game/meta',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({platform:d.platform,game:d.title,preferred_version:pick})}).catch(()=>({error:'unreachable'}));
     if(!current())return;
+    preferButtons.forEach(x=>{x.disabled=false;});
     toast(r&&!r.error?(pick.id?'This version now opens by default':'Default version cleared'):(r?.error||'Could not save'));
     if(r&&!r.error)go(ROUTE_SPEC);
   });

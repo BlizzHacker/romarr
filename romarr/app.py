@@ -4642,19 +4642,25 @@ class ROMarr:
                    or ("usa", "world", "europe", "japan"))
         row = matches[0] if matches else None
         lookup_title = (row.name if row is not None else title) or ""
+        # Every row this link matched (an id two libraries share can name two
+        # different games), plus same-title rows from any library.
+        keys = {self._title_key(g.name) for g in matches} or {self._title_key(lookup_title)}
+        matched = {id(g) for g in matches}
         siblings = [g for g in on_platform
-                    if self._title_key(g.name) == self._title_key(lookup_title)] or matches
+                    if id(g) in matched or self._title_key(g.name) in keys]
         comparison = compare(siblings, regions) if len(siblings) > 1 else {}
         chosen = (self.store.game_meta(slug, lookup_title).get("preferred_version")
                   if lookup_title else None) or {}
         if len(matches) > 1:
-            # Open the operator's chosen version, else the recommended one.
-            pick = next((v for v in comparison.get("versions", [])
-                         if v["source"] == chosen.get("source") and v["id"] == chosen.get("id")),
-                        (comparison.get("versions") or [None])[0])
-            row = next((g for g in matches
-                        if pick and str(getattr(g, "id", "")) == pick["id"]
-                        and str(getattr(g, "source", "")) == pick["source"]), matches[0])
+            # Open the operator's chosen version, else the best-ranked one,
+            # but only among the rows this link's source and id allow.
+            allowed = {(str(getattr(g, "source", "") or ""), str(getattr(g, "id", ""))): g
+                       for g in matches}
+            ranked = [v for v in comparison.get("versions", [])
+                      if (v["source"], v["id"]) in allowed]
+            pick = next((v for v in ranked if v["source"] == chosen.get("source")
+                         and v["id"] == chosen.get("id")), ranked[0] if ranked else None)
+            row = allowed[(pick["source"], pick["id"])] if pick else matches[0]
         versions = comparison.get("versions", [])
         for v in versions:
             v["current"] = (row is not None and v["id"] == str(getattr(row, "id", ""))
@@ -4689,7 +4695,13 @@ class ROMarr:
                 "preferred_version": chosen}
 
     def _library_backend(self, source: str):
-        """The backend behind one library source name, or None."""
+        """The backend behind one library source name, or None.
+
+        With one library the refresh leaves `Game.source` empty, so "" means
+        that library; with several, "" stays unresolved.
+        """
+        if not source and len(self.game_libraries) == 1:
+            return self.game_libraries[0][1]
         for cfg, backend in self.game_libraries:
             if (cfg.get("name") or getattr(backend, "name", "library")) == source:
                 return backend

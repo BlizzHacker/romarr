@@ -909,8 +909,10 @@ class Store:
                 # {} clears it. Only a reference: no file is touched.
                 if not isinstance(preferred_version, dict):
                     raise ValueError("preferred_version is {source, id} or {}")
-                pick = {k: str(preferred_version.get(k) or "")[:1024]
+                pick = {k: str(preferred_version.get(k) or "")
                         for k in ("source", "id")}
+                if any(len(v) > 4096 for v in pick.values()):
+                    raise ValueError("preferred_version source and id are at most 4096 characters")
                 row["preferred_version"] = pick if pick["id"] else {}
             fields = {k: v for k, v in row.items()
                       if k in ("status", "rating", "notes", "identity", "preferred_version")

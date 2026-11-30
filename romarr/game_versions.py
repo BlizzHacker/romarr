@@ -16,6 +16,10 @@ import re
 import unicodedata
 
 _TAG = re.compile(r"[\(\[]([^\)\]]{1,60})[\)\]]")
+_EXTENSION = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,4}")
+_STATUS = re.compile(r"(beta|proto|prototype|sample|demo|preview)(\s*\d+[\w.]*)?(\s.*)?")
+_HACK = re.compile(r"hack(\s.*)?")
+_BUNDLE = re.compile(r"\s[+&]\s|\b(compilation|collection|\d+\s*in\s*1)\b", re.I)
 _WORD = re.compile(r"[a-z0-9]+")
 
 #: GoodTools single-letter region codes, and No-Intro region names.
@@ -58,7 +62,9 @@ def describe(file_name: str) -> dict:
     stem = str(file_name or "")
     for _ in range(2):
         root, ext = os.path.splitext(stem)
-        if ext and len(ext) <= 6:
+        # A real extension starts with a letter and has no punctuation;
+        # ".1)" in "(Rev 1.1)" is part of a tag, not an extension.
+        if _EXTENSION.fullmatch(ext):
             stem = root
     tags = [t.strip() for t in _TAG.findall(stem) if t.strip()]
     regions, notes, revision = [], [], ""
@@ -78,13 +84,43 @@ def describe(file_name: str) -> dict:
             notes.append(_ISSUES.get(low[0], tag))
         elif low in {"unl", "unlicensed"}:
             notes.append("Unlicensed")
-        elif low.startswith(("beta", "proto", "sample", "demo")):
+        elif _STATUS.fullmatch(low):
             notes.append(tag.title())
-        elif low.startswith("hack"):
+        elif _HACK.fullmatch(low):
             notes.append("Hack")
-    title = _fold(_TAG.sub(" ", stem))
-    return {"tags": tags, "regions": list(dict.fromkeys(regions)), "revision": revision,
+    raw_title = " ".join(_TAG.sub(" ", stem).split())
+    title = _fold(raw_title)
+    return {"raw_title": raw_title, "tags": tags, "regions": list(dict.fromkeys(regions)), "revision": revision,
             "verified": verified, "notes": list(dict.fromkeys(notes)), "file_title": title}
+
+
+def _bare(title: str) -> str:
+    """Fold a title and drop a leading or trailing "the" ("Zelda, The")."""
+    words = _fold(title).split()
+    if words[:1] == ["the"]:
+        words = words[1:]
+    if words[-1:] == ["the"]:
+        words = words[:-1]
+    return " ".join(words)
+
+
+def same_title(game_name: str, file_title: str) -> bool:
+    """Whether a file's own title names the same game as the library row.
+
+    Equal after folding, or the file adds a subtitle ("Game - Subtitle",
+    "Game: Subtitle"). A bundle ("Game + Other", "Collection", "3 in 1")
+    never counts: compilations are a known mis-grab.
+    """
+    a, b = _bare(game_name), _bare(file_title)
+    if not a or not b or a == b:
+        return True
+    if _BUNDLE.search(file_title) or _BUNDLE.search(game_name):
+        return False
+    if b.startswith(a + " "):
+        return bool(re.search(r"\s-\s|:", file_title))
+    if a.startswith(b + " "):
+        return bool(re.search(r"\s-\s|:", game_name))
+    return False
 
 
 def _row(game, preferred: list[str]) -> dict:
@@ -96,9 +132,7 @@ def _row(game, preferred: list[str]) -> dict:
     warnings = list(info["notes"])
     if inner in SAVE_EXTENSIONS:
         warnings.insert(0, f"Save file ({inner}), not a playable game")
-    game_title = _fold(name)
-    if info["file_title"] and game_title and not (
-            info["file_title"].startswith(game_title) or game_title.startswith(info["file_title"])):
+    if not same_title(name, info["raw_title"]):
         warnings.append("File name names a different game; the match may be wrong")
     local = str(getattr(game, "origin", "local") or "local").casefold() == "local"
     if not local:
