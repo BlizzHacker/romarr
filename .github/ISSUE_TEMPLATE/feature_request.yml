@@ -1,0 +1,33 @@
+name: Feature request
+description: Suggest an improvement to ROMarr
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ROMarr finds, verifies and organizes your game library; an emulator plays. Please describe the problem you are trying to solve before the solution you have in mind.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The situation or limitation you ran into.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would you like ROMarr to do?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and workarounds
+      description: What you do today, or other tools that handle this well.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and the roadmap and did not find this request.
+          required: true

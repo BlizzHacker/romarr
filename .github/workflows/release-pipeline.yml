@@ -1,0 +1,492 @@
+name: release-pipeline
+
+# One tag, every channel. After a release `vX.Y.Z` is published (docker.yml and
+# windows.yml have built and attached everything), this workflow
+#   - opens the packaging PR that nas-packages waits for,
+#   - builds the Android App Bundle,
+#   - and, once the protected `release` environment is approved, publishes:
+#       Google Play (closed test)   fastlane supply, Play Developer API
+#       Microsoft Store             msstore CLI, Store submission API
+#       winget                      komac -> microsoft/winget-pkgs PR
+#       Homebrew tap                BlizzHacker/homebrew-romarr
+# Each publishing job skips with a clear message when its secrets are missing.
+# Nothing here uploads to, or replaces, a GitHub release asset.
+# Setup, secrets and one-time console steps: docs/RELEASING.md.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag, vX.Y.Z"
+        required: true
+        type: string
+      dry_run:
+        description: "Rehearse only: check, build and render everything, publish nothing"
+        required: true
+        type: boolean
+        default: true
+  # Rehearses the unprivileged jobs against the latest release whenever the
+  # pipeline itself changes. The publishing jobs never run for a pull request.
+  pull_request:
+    paths:
+      - ".github/workflows/release-pipeline.yml"
+      - "scripts/release/**"
+      - "tests/test_release_*.py"
+
+concurrency:
+  group: release-pipeline-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # Pinned tools, each downloaded and checked against a recorded SHA-256.
+  BUNDLETOOL_VERSION: "1.18.3"
+  BUNDLETOOL_SHA256: a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
+  FASTLANE_VERSION: "2.242.0"
+  KOMAC_VERSION: "2.17.2"
+  KOMAC_SHA256: b03b020eec98acfb0b53e284a6e21815b884be33de6785b97e7a120f0e748966
+  MSSTORE_VERSION: "0.4.4"
+  MSSTORE_SHA256: 8c1283643530afede36d935c532e252dd69240d30432775794ad1598bce3c162
+  PLAY_PACKAGE: org.romarr.android
+  DEFAULT_MS_STORE_PRODUCT_ID: 9PN1VX549NSW
+
+jobs:
+  validate:
+    name: validate tag, source and release
+    runs-on: ubuntu-latest
+    # Covers waiting for docker.yml and windows.yml to finish on the tag.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      tag: ${{ steps.which.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      version_code: ${{ steps.resolve.outputs.version_code }}
+      dry_run: ${{ steps.which.outputs.dry_run }}
+      skip: ${{ steps.resolve.outputs.prerelease }}
+    steps:
+      - name: Work out which release this run is for
+        id: which
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -eu
+          case "$EVENT_NAME" in
+            release) tag="$RELEASE_TAG"; dry_run=false ;;
+            workflow_dispatch) tag="$INPUT_TAG"; dry_run="$INPUT_DRY_RUN" ;;
+            *) tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name); dry_run=true ;;
+          esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
+          echo "Release $tag, dry run: $dry_run"
+      # Pipeline code always comes from the default branch for a release (so an
+      # old tag can be re-run with today's pipeline) and from the run's own ref
+      # otherwise, so changes to the pipeline are rehearsed before they merge.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
+          path: pipeline
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ steps.which.outputs.tag }}
+          path: tagged
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The tag, the desktop project and the Android build must name one version
+        id: resolve
+        env:
+          TAG: ${{ steps.which.outputs.tag }}
+        run: python3 pipeline/scripts/release/release_cli.py resolve --tag "$TAG" --root tagged
+      - name: Wait for docker.yml to pass on the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.which.outputs.tag }}
+          DRY_RUN: ${{ steps.which.outputs.dry_run }}
+        run: |
+          set -eu
+          sha=$(git -C tagged rev-parse HEAD)
+          deadline=$(( $(date +%s) + 3600 ))
+          while :; do
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/docker.yml/runs?head_sha=$sha&event=push&per_page=30" |
+              jq -c --arg tag "$TAG" '[.workflow_runs[] | select(.head_branch == $tag)] | sort_by(.created_at) | last // empty')
+            if [ -z "$run" ]; then
+              if [ "$DRY_RUN" = true ]; then echo "::notice::No docker.yml run found for $TAG; continuing because this is a dry run."; exit 0; fi
+              state="has not started"
+            else
+              status=$(jq -r .status <<<"$run"); conclusion=$(jq -r '.conclusion // ""' <<<"$run")
+              if [ "$status" = completed ]; then
+                [ "$conclusion" = success ] && { echo "docker.yml passed on $TAG: $(jq -r .html_url <<<"$run")"; exit 0; }
+                echo "::error::docker.yml ended '$conclusion' on $TAG: $(jq -r .html_url <<<"$run"). Fix it and re-run before anything is published."; exit 1
+              fi
+              state="is $status"
+            fi
+            if [ "$(date +%s)" -ge "$deadline" ]; then echo "::error::docker.yml $state after 60 minutes."; exit 1; fi
+            echo "docker.yml $state; waiting"; sleep 30
+          done
+      - name: Wait for the release assets and read the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.which.outputs.tag }}
+          DRY_RUN: ${{ steps.which.outputs.dry_run }}
+        run: |
+          wait=45; [ "$DRY_RUN" = true ] && wait=0
+          python3 pipeline/scripts/release/release_cli.py release-info --tag "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --wait-minutes "$wait" --out record
+      - name: Say what a prerelease skips
+        if: steps.resolve.outputs.prerelease == 'true'
+        env:
+          TAG: ${{ steps.which.outputs.tag }}
+        run: |
+          echo "::notice::$TAG is a prerelease: no store, winget, Homebrew or packaging step runs."
+          echo "### release-pipeline: $TAG is a prerelease, nothing published" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-record
+          path: record/
+          retention-days: 7
+
+  packaging-pr:
+    name: packaging PR
+    needs: validate
+    if: needs.validate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
+          path: pipeline
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: main
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: release-record
+          path: record
+      - name: Rewrite every store and NAS package for the tag
+        id: bump
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: python3 pipeline/scripts/release/release_cli.py bump --tag "$TAG" --root main --release-dir record
+      - name: Open the packaging PR
+        if: steps.bump.outputs.changed != '0'
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+          RELEASE_PAT_SET: ${{ secrets.RELEASE_PAT != '' }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+          AUTOMERGE: ${{ vars.RELEASE_PACKAGING_AUTOMERGE }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: pipeline/scripts/release/open_packaging_pr.sh main packaging.patch
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: steps.bump.outputs.changed != '0'
+        with:
+          name: packaging-patch
+          path: packaging.patch
+          retention-days: 14
+
+  render-packaging:
+    name: packaging files for winget and Homebrew
+    needs: validate
+    if: needs.validate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    # A real release waits up to 60 minutes for the packaging PR to merge.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
+          path: pipeline
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: main
+          persist-credentials: false
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: release-record
+          path: record
+      - name: Use the merged packaging, or (dry run only) render it, and check it against the release
+        env:
+          TAG: ${{ needs.validate.outputs.tag }}
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -eu
+          if [ "$DRY_RUN" = true ]; then
+            python3 pipeline/scripts/release/release_cli.py prepare --tag "$TAG" --root main --release-dir record \
+              --branch "$DEFAULT_BRANCH" --render --check-zip
+          else
+            python3 pipeline/scripts/release/release_cli.py prepare --tag "$TAG" --root main --release-dir record \
+              --branch "$DEFAULT_BRANCH" --wait-minutes 60 --check-zip
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: packaging-render
+          path: |
+            main/packaging/winget/manifests/m/MoveWeight/ROMarr/${{ needs.validate.outputs.version }}
+            main/packaging/homebrew/Formula/romarr.rb
+          retention-days: 7
+
+  android-build:
+    name: Android App Bundle (unsigned)
+    needs: validate
+    if: needs.validate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: "3.13"
+      - name: Android SDK platform and build tools
+        run: |
+          set -eu
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+      - name: Build the release bundle from the tag (no signing key is present)
+        run: ROMARR_BUILD_PYTHON="$(command -v python)" ./scripts/build-android.sh bundleRelease
+      - name: The bundle names the tag's version and versionCode
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          VERSION_CODE: ${{ needs.validate.outputs.version_code }}
+        run: |
+          set -eu
+          aab=desktop/android/app/build/outputs/bundle/release/app-release.aab
+          curl -fsSL -o "$RUNNER_TEMP/bundletool.jar" \
+            "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar"
+          echo "$BUNDLETOOL_SHA256  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
+          dump() { java -jar "$RUNNER_TEMP/bundletool.jar" dump manifest --bundle "$aab" --xpath "$1"; }
+          [ "$(dump /manifest/@android:versionName)" = "$VERSION" ] || { echo "::error::bundle versionName is not $VERSION"; exit 1; }
+          [ "$(dump /manifest/@android:versionCode)" = "$VERSION_CODE" ] || { echo "::error::bundle versionCode is not $VERSION_CODE"; exit 1; }
+          [ "$(dump /manifest/@package)" = "$PLAY_PACKAGE" ] || { echo "::error::bundle package is not $PLAY_PACKAGE"; exit 1; }
+          echo "PASS: $aab is $PLAY_PACKAGE $VERSION (versionCode $VERSION_CODE)"
+          sha256sum "$aab"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-aab-unsigned
+          path: desktop/android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 3
+
+  play:
+    name: Google Play closed test
+    needs: [validate, android-build]
+    if: github.event_name != 'pull_request' && needs.validate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Promotion gate: add required reviewers to this environment (docs/RELEASING.md).
+    environment: release
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
+          persist-credentials: false
+      - name: Check configuration
+        id: cfg
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          ANDROID_UPLOAD_KEYSTORE_BASE64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+          ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+        run: |
+          scripts/release/require_secrets.sh "Google Play" PLAY_SERVICE_ACCOUNT_JSON ANDROID_UPLOAD_KEYSTORE_BASE64 \
+            ANDROID_UPLOAD_KEYSTORE_PASSWORD ANDROID_UPLOAD_KEY_ALIAS ANDROID_UPLOAD_KEY_PASSWORD
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: steps.cfg.outputs.configured == 'true'
+        with:
+          name: android-aab-unsigned
+          path: aab
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: steps.cfg.outputs.configured == 'true'
+        with:
+          name: release-record
+          path: record
+      - name: Sign the bundle with the upload key
+        if: steps.cfg.outputs.configured == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+          EXPECTED_UPLOAD_KEY_SHA256: ${{ vars.ANDROID_UPLOAD_KEY_SHA256 }}
+        run: scripts/release/sign_aab.sh aab/app-release.aab signed.aab
+      - name: Release notes for Play
+        if: steps.cfg.outputs.configured == 'true'
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          VERSION_CODE: ${{ needs.validate.outputs.version_code }}
+        run: |
+          python3 scripts/release/release_cli.py notes --release-dir record --version "$VERSION" --kind play \
+            --out "play/android/en-US/changelogs/$VERSION_CODE.txt"
+      - name: Install fastlane
+        if: steps.cfg.outputs.configured == 'true'
+        run: gem install fastlane --version "$FASTLANE_VERSION" --no-document
+      - name: Upload to Google Play
+        if: steps.cfg.outputs.configured == 'true'
+        env:
+          SUPPLY_JSON_KEY_DATA: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_TRACK: ${{ vars.PLAY_TRACK }}
+          PLAY_RELEASE_STATUS: ${{ vars.PLAY_RELEASE_STATUS }}
+          PLAY_ROLLOUT: ${{ vars.PLAY_ROLLOUT }}
+          PLAY_CHANGES_NOT_SENT_FOR_REVIEW: ${{ vars.PLAY_CHANGES_NOT_SENT_FOR_REVIEW }}
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          VERSION_CODE: ${{ needs.validate.outputs.version_code }}
+        run: scripts/release/play_publish.sh signed.aab play/android
+      - name: Remove the signing material
+        if: always()
+        run: rm -f signed.aab "$RUNNER_TEMP"/upload.keystore
+
+  msstore:
+    name: Microsoft Store
+    needs: [validate]
+    if: github.event_name != 'pull_request' && needs.validate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: release
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
+          persist-credentials: false
+      - name: Check configuration
+        id: cfg
+        env:
+          AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          SELLER_ID: ${{ secrets.SELLER_ID }}
+        run: |
+          scripts/release/require_secrets.sh "Microsoft Store" AZURE_AD_TENANT_ID AZURE_AD_APPLICATION_CLIENT_ID \
+            AZURE_AD_APPLICATION_SECRET SELLER_ID
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: steps.cfg.outputs.configured == 'true'
+        with:
+          name: release-record
+          path: record
+      - name: Download the MSIX and check it against SHA256SUMS.txt
+        if: steps.cfg.outputs.configured == 'true'
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: scripts/release/fetch_release_asset.sh "$VERSION" "ROMarr-$VERSION-win-x64-unsigned.msix" record/SHA256SUMS.txt msix
+      - name: Publish the submission
+        if: steps.cfg.outputs.configured == 'true'
+        env:
+          AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          SELLER_ID: ${{ secrets.SELLER_ID }}
+          PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID || env.DEFAULT_MS_STORE_PRODUCT_ID }}
+          ROLLOUT_PERCENT: ${{ vars.MS_STORE_ROLLOUT_PERCENT }}
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: scripts/release/msstore_publish.sh "msix/ROMarr-$VERSION-win-x64-unsigned.msix"
+
+  winget:
+    name: winget
+    needs: [validate, render-packaging]
+    if: github.event_name != 'pull_request' && needs.validate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: release
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
+          persist-credentials: false
+      - name: Check configuration
+        id: cfg
+        env:
+          WINGET_PAT: ${{ secrets.WINGET_PAT }}
+        run: scripts/release/require_secrets.sh "winget" WINGET_PAT
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: steps.cfg.outputs.configured == 'true'
+        with:
+          name: packaging-render
+          path: render
+      - name: Submit the version to microsoft/winget-pkgs
+        if: steps.cfg.outputs.configured == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.WINGET_PAT }}
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: scripts/release/winget_submit.sh "render/winget/manifests/m/MoveWeight/ROMarr/$VERSION"
+
+  homebrew:
+    name: Homebrew tap
+    needs: [validate, render-packaging]
+    if: github.event_name != 'pull_request' && needs.validate.outputs.skip != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
+          persist-credentials: false
+      - name: Check configuration
+        id: cfg
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: scripts/release/require_secrets.sh "Homebrew tap" HOMEBREW_TAP_TOKEN
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: steps.cfg.outputs.configured == 'true'
+        with:
+          name: packaging-render
+          path: render
+      - name: Update BlizzHacker/homebrew-romarr
+        if: steps.cfg.outputs.configured == 'true'
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: scripts/release/homebrew_publish.sh render/homebrew/Formula/romarr.rb
+
+  summary:
+    name: summary
+    needs: [validate, packaging-pr, render-packaging, android-build, play, msstore, winget, homebrew]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report every job's result
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+        run: |
+          {
+            echo "### release-pipeline: $TAG (dry run: $DRY_RUN)"
+            echo
+            echo "| Job | Result |"
+            echo "|---|---|"
+            jq -r 'to_entries[] | "| \(.key) | \(.value.result) |"' <<<"$RESULTS"
+            echo
+            echo "A job that skipped itself for missing secrets reports success; its step summary says so."
+          } >> "$GITHUB_STEP_SUMMARY"
+          if jq -e '[.[] | select(.result == "failure")] | length > 0' <<<"$RESULTS" > /dev/null; then exit 1; fi

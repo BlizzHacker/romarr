@@ -1,2 +1,26 @@
-# ROMarr maintainers
-* @BlizzHacker
+# ROMarr maintainers. There is one maintainer today, so every path has the same
+# owner; the sections below mark the files that deserve a deliberate review if
+# more maintainers join, and keep that list in one place.
+*                         @BlizzHacker
+
+# Authentication, sessions, federation and plugin confinement
+/romarr/auth.py           @BlizzHacker
+/romarr/sso.py            @BlizzHacker
+/romarr/oidc.py           @BlizzHacker
+/romarr/totp.py           @BlizzHacker
+/romarr/federation.py     @BlizzHacker
+/romarr/path_guard.py     @BlizzHacker
+/romarr/plugin_safety.py  @BlizzHacker
+/romarr/store.py          @BlizzHacker
+
+# Security policy and the tests that hold it to the code
+/SECURITY.md              @BlizzHacker
+/tests/test_security_claims.py @BlizzHacker
+
+# Build, release and supply-chain configuration
+/.github/                 @BlizzHacker
+/.coderabbit.yaml         @BlizzHacker
+/Dockerfile*              @BlizzHacker
+/docker/                  @BlizzHacker
+/packaging/               @BlizzHacker
+/sonar-project.properties @BlizzHacker

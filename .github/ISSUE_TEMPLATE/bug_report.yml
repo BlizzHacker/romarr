@@ -1,0 +1,68 @@
+name: Bug report
+description: Something in an official ROMarr build does not work
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please **remove API keys, passwords, cookies, webhook URLs and private download links** from anything you paste.
+        Exploitable security problems go to a [private advisory](https://github.com/BlizzHacker/romarr/security/advisories/new), not here.
+  - type: input
+    id: version
+    attributes:
+      label: ROMarr version
+      description: Shown on the System page, or in the footer of the web UI. For a source install, give the commit.
+      placeholder: "1.20.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install ROMarr?
+      options:
+        - Docker (standard image)
+        - Docker (browser image)
+        - Windows desktop app (ZIP or MSIX)
+        - Android app
+        - NAS package (Synology, QNAP, Asustor, Unraid, TrueNAS, Umbrel, CasaOS...)
+        - Proxmox LXC script
+        - Home Assistant add-on
+        - From source
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and browser
+      placeholder: "Debian 13 host, Firefox 140"
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to ...
+        2. Click ...
+        3. See ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant log or error text
+      description: Copy only the relevant lines. Redact secrets first.
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and did not find this one.
+          required: true
+        - label: I removed credentials and private URLs from everything above.
+          required: true

@@ -1,0 +1,63 @@
+name: osv-scanner
+
+# OSV-Scanner checks dependency manifests against the OSV database.
+#
+# On a pull request it runs only when a dependency manifest changed and fails
+# only on vulnerabilities the pull request *introduces* (the reusable workflow
+# scans the base and the head and compares), so it cannot be turned red by an
+# advisory that was already there.
+#
+# There is deliberately no scheduled full scan of the source tree.
+# requirements.txt holds ranges (`requests>=2.31`), so a source scan resolves
+# them to whatever a resolver picks, and reports advisories against versions the
+# image never ships (the shipped image is installed fresh and checked by the
+# trivy-image workflow instead). Run the full scan by hand with
+# "Run workflow" when you want it.
+#
+# This is not a required status check.
+
+on:
+  pull_request:
+    paths:
+      - "requirements*.txt"
+      - "packaging/synology/spksrc/spk/romarr/src/requirements-pure.txt"
+      - "docker/igir/package-lock.json"
+      - "desktop/android/build.gradle"
+      - "desktop/android/app/build.gradle"
+      - "desktop/windows/*.csproj"
+      - ".github/workflows/osv-scanner.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pull-request:
+    name: new vulnerabilities in this change
+    if: github.event_name == 'pull_request'
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    with:
+      scan-args: |-
+        -r
+        ./
+      # A fork's token cannot write code-scanning results; the comparison still
+      # runs and still fails the job.
+      upload-sarif: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+
+  full-scan:
+    name: full scan (manual)
+    if: github.event_name == 'workflow_dispatch'
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    with:
+      scan-args: |-
+        -r
+        ./
+      fail-on-vuln: false

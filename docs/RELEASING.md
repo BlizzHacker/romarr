@@ -1,0 +1,203 @@
+# Releasing ROMarr
+
+One tag publishes every channel. After a release `vX.Y.Z` exists on GitHub,
+`.github/workflows/release-pipeline.yml` does the rest, and the steps that
+promote a build to people wait for one approval.
+
+## What you do
+
+1. Open the **release PR**: raise `versionCode` and `versionName` in
+   `desktop/android/app/build.gradle` and `<Version>` in
+   `desktop/windows/ROMarr.Desktop.csproj`. Merge it.
+2. Publish the release on the merge commit (use its full SHA, a short one is rejected):
+
+   ```bash
+   gh release create vX.Y.Z --target <full-sha> --title "ROMarr X.Y.Z" --notes-file notes.md
+   ```
+
+   Start the notes with `## New in ROMarr X.Y` and a bullet list. The same bullets
+   become the Google Play changelog, the winget release notes and the Flatpak
+   release entry; text after the next heading is ignored.
+3. Merge the **packaging PR** that the pipeline opens (below). `nas-packages` waits
+   up to 60 minutes after the release for it.
+4. Open the `release-pipeline` run, choose **Review deployments**, and approve
+   `release`. Google Play, the Microsoft Store, winget and the Homebrew tap start together.
+
+## What runs, and when
+
+| Job | Starts | Needs |
+|---|---|---|
+| `validate` | at once | Tag is `vX.Y.Z`; the desktop project and the Android build name the same version; `versionCode` is higher than the previous release's; `docker.yml` passed on the tag; the release has the ZIP, the MSIX and `SHA256SUMS.txt` (it waits for `windows.yml` to attach them). |
+| `packaging-pr` | at once | Rewrites all store and NAS packages for the tag and opens the PR. Every repeated checksum is checked against the release before the PR exists: source tarball (Flatpak, Homebrew, Synology), image digest (Umbrel, TrueNAS), `SHA256SUMS.txt` (winget). |
+| `render-packaging` | at once | Waits up to 60 minutes for that PR to merge, then verifies the merged files, including that the ZIP really contains `ROMarr-X.Y.Z-win-x64/ROMarr.exe`. |
+| `android-build` | at once | Builds the App Bundle from the tag with no signing key present, and checks its package, `versionName` and `versionCode`. |
+| `play` | after approval | Signs with the upload key, uploads to the closed track with `fastlane supply`. |
+| `msstore` | after approval | Downloads the MSIX, checks it against `SHA256SUMS.txt`, submits it with Microsoft's `msstore` CLI. |
+| `winget` | after approval | Opens the new-version PR on `microsoft/winget-pkgs` with `komac`. |
+| `homebrew` | after approval | Pushes the merged `packaging/homebrew` formula to `BlizzHacker/homebrew-romarr`. |
+
+A prerelease tag (`-alpha.N`, `-beta.N`, `-rc.N`) validates and then stops.
+Nothing in the pipeline uploads to, replaces or deletes a GitHub release asset.
+
+## One-time setup (the owner does this)
+
+Nothing below can be done by CI or an assistant: each step needs the owner's
+sign-in. Add secrets under **Settings > Environments > release > Environment secrets**
+unless a row says repository secret.
+
+### 1. The `release` environment
+
+Settings > Environments > **release**:
+
+- **Required reviewers**: add yourself. This is the promotion gate.
+- **Deployment branches and tags**: *Selected*, then add the branch `main` and the tag pattern `v*`.
+
+### 2. Secrets and variables
+
+| Name | Kind | What it is |
+|---|---|---|
+| `RELEASE_PAT` | repository secret | Fine-grained token on `BlizzHacker/romarr`: Contents and Pull requests, read and write. Opens the packaging PR. A PR opened by the workflow's own token never starts the required checks, so it cannot merge. |
+| `PLAY_SERVICE_ACCOUNT_JSON` | environment secret | The whole service-account key file (step 3). |
+| `ANDROID_UPLOAD_KEYSTORE_BASE64` | environment secret | The Play **upload** key store, base64 on one line. |
+| `ANDROID_UPLOAD_KEYSTORE_PASSWORD` | environment secret | Its store password. |
+| `ANDROID_UPLOAD_KEY_ALIAS` | environment secret | The key alias in it. |
+| `ANDROID_UPLOAD_KEY_PASSWORD` | environment secret | The key password. |
+| `AZURE_AD_TENANT_ID` | environment secret | Microsoft Entra tenant ID (step 4). |
+| `AZURE_AD_APPLICATION_CLIENT_ID` | environment secret | The Entra app's client ID. |
+| `AZURE_AD_APPLICATION_SECRET` | environment secret | The Entra app's client secret value. |
+| `SELLER_ID` | environment secret | Partner Center seller ID. |
+| `WINGET_PAT` | environment secret | **Classic** token, scope `public_repo`, from the account that owns the `winget-pkgs` fork. Fine-grained tokens cannot open a PR on someone else's repository. |
+| `HOMEBREW_TAP_TOKEN` | environment secret | Fine-grained token on `BlizzHacker/homebrew-romarr` only: Contents, read and write. |
+| `PLAY_TRACK` | variable | Track to publish to. Default `alpha`, the closed test track. |
+| `PLAY_RELEASE_STATUS` | variable | `completed` (default), `draft`, `halted` or `inProgress`. |
+| `PLAY_ROLLOUT` | variable | Optional staged rollout fraction such as `0.1`. Google Play allows it on `production` only; the job refuses it anywhere else. |
+| `PLAY_CHANGES_NOT_SENT_FOR_REVIEW` | variable | Set `true` if Play Console has managed publishing on, then press **Send for review** under Publishing overview yourself. |
+| `ANDROID_UPLOAD_KEY_SHA256` | variable | Optional. The upload-key certificate SHA-256 Play Console shows; signing refuses any other key. |
+| `MS_STORE_PRODUCT_ID` | variable | Defaults to `9PN1VX549NSW`. |
+| `MS_STORE_ROLLOUT_PERCENT` | variable | Optional gradual package rollout, 1 to 99. |
+| `RELEASE_PACKAGING_AUTOMERGE` | variable | Optional. `true` asks GitHub to merge the packaging PR when its checks pass. Off by default; the repository must allow auto-merge. |
+
+A job whose secrets are missing prints which ones, writes the same line to its
+summary, and ends green. Nothing is published for that channel.
+
+### 3. Google Play
+
+1. Google Cloud Console: create a service account, enable the **Google Play Android
+   Developer API** for its project, and create a JSON key for it.
+2. Play Console > **Users and permissions** > Invite new users: the service
+   account's email address. Grant it access to ROMarr (`org.romarr.android`) with
+   **Release to testing tracks**. Add **Release to production** only when you
+   promote to production through CI.
+3. **The upload key is your decision.** Play only accepts bundles signed with the
+   upload key it has registered. The signing key kept on the build server is the
+   one in use today (certificate `76ade6d9...868c`) and it stays there: it is not
+   used by this pipeline. Choose one:
+   - *Recommended, a new upload key.* Create it, register it, and keep the old key off GitHub:
+
+     ```bash
+     keytool -genkeypair -v -keystore upload.keystore -alias upload -keyalg RSA -keysize 4096 -validity 9125
+     keytool -export -rfc -keystore upload.keystore -alias upload -file upload_certificate.pem
+     ```
+
+     Play Console > Test and release > **App integrity** > App signing > **Request upload key reset**
+     and give it `upload_certificate.pem`. Wait for Google's confirmation before the first run.
+   - *Reuse the existing key.* Only if you decide that key may live in GitHub as an
+     environment secret. It cannot be moved back out of GitHub's trust boundary.
+
+   Then store the keystore: `base64 -w0 upload.keystore` (PowerShell:
+   `[Convert]::ToBase64String([IO.File]::ReadAllBytes("upload.keystore"))`) into
+   `ANDROID_UPLOAD_KEYSTORE_BASE64`, and set `ANDROID_UPLOAD_KEY_SHA256` to the
+   fingerprint Play Console lists for the upload key.
+4. Production and open testing stay locked until 12 testers have been opted in for
+   14 days. The pipeline publishes to the closed track until you set `PLAY_TRACK=production`.
+5. The first release of an app that has not finished Play's setup can only be a
+   draft. If a run fails with a message about draft apps, finish setup in Play
+   Console or set `PLAY_RELEASE_STATUS=draft`.
+
+### 4. Microsoft Store
+
+1. Partner Center > **Account settings** > Tenant: associate your Microsoft Entra tenant
+   if none is linked.
+2. Partner Center > Account settings > **User management** > Microsoft Entra applications >
+   **Add Entra application**: create or pick an app and give it the **Manager** role.
+3. In that app, create a **client secret**. Copy its value at once (it is shown once).
+   Secrets expire, at most after 24 months: put the expiry in your calendar.
+4. Note the **Tenant ID**, the **Client ID**, and your **Seller ID** (Account settings >
+   Identifiers, shown as Seller ID or Publisher ID). Add the four `AZURE_AD_*` / `SELLER_ID` secrets.
+5. The Store rejects a new submission while another is in certification. If `msstore`
+   reports that, wait for certification or delete the pending submission in Partner Center, then re-run.
+
+### 5. winget and Homebrew
+
+`WINGET_PAT` and `HOMEBREW_TAP_TOKEN` are the only setup. The `BlizzHacker/winget-pkgs`
+fork already exists. Microsoft's bot validates and installs the winget PR, and a moderator merges it.
+
+## Rehearsing (dry runs)
+
+```bash
+gh workflow run release-pipeline.yml -f tag=vX.Y.Z -f dry_run=true
+```
+
+A dry run publishes nothing. The publishing jobs still wait for the `release`
+environment approval, because that is where their secrets live. With no secrets set
+each of them reports that it skipped. With secrets set, the same run makes **read-only** checks
+and so proves the credentials before a real release:
+
+| Job | A dry run proves |
+|---|---|
+| `packaging-pr` | The bump for that tag renders and passes every checksum check; the patch is attached as `packaging-patch`. No branch or PR. |
+| `render-packaging` | If the packaging PR has not merged, the same files are rendered in place and checked against the release. |
+| `android-build` | The tag builds, and the bundle names the right package and version. |
+| `play` | Play accepts the signed bundle for the track (`fastlane supply --validate_only`). |
+| `msstore` | The Entra app can read the product. The MSIX matches `SHA256SUMS.txt`. Nothing is submitted. |
+| `winget` | `komac submit --dry-run` accepts the manifests. |
+| `homebrew` | The formula is valid and the diff against the tap is shown. Nothing is pushed. |
+
+A change to the pipeline itself also runs the jobs that need no secrets, against
+the latest release, on its pull request.
+
+## Rehearsal record
+
+Dry runs on `main` for `v1.18.0`, with no publishing secrets set:
+
+| Run | Result |
+|---|---|
+| [46332390795](https://github.com/BlizzHacker/romarr/actions/runs/46332390795) | `validate`, `android-build`, `packaging-pr` and `render-packaging` passed; Google Play, winget and Homebrew printed their "secret(s) not set" skip. `msstore` failed: a folded multi-line `run:` broke its secret check. Fixed in #348. |
+| [46334341199](https://github.com/BlizzHacker/romarr/actions/runs/46334341199) | Every job green: the four unprivileged jobs passed and all four publishing jobs, Microsoft Store included, skipped cleanly. |
+
+These runs prove the unprivileged jobs and the skip paths. The upload, submission,
+pull-request and push steps have not run against the live services: that needs the
+secrets above, then a `dry_run=true` dispatch to check the credentials.
+
+## Re-running
+
+Every publishing step is safe to run again for the same tag.
+
+| Channel | A second run |
+|---|---|
+| Packaging PR | Does nothing if packaging already names the version, or if a branch or PR for it exists (open, merged or closed). |
+| Google Play | A `versionCode` already uploaded is reported and left alone. |
+| Microsoft Store | A submission already naming the version is left alone. |
+| winget | A version already in `winget-pkgs`, or an open PR for it, is left alone. |
+| Homebrew tap | Identical content is left alone; a tap that is already newer is never overwritten. |
+
+To re-run one tag after a fix, use **Re-run failed jobs**, or dispatch the
+workflow with `dry_run=false`.
+
+## If something fails
+
+- `validate` reports a version mismatch: fix the release PR's files. A tag cannot be moved
+  (the "Immutable release tags" ruleset), so publish the next patch version.
+- The packaging PR is not merged within 60 minutes: merge it, then re-run
+  `render-packaging` and the jobs after it. `nas-packages` can be re-run the same way.
+- A store rejects the upload: nothing was changed on the GitHub release. Fix the cause
+  and re-run that job.
+- Wrong build published to Play: halt the release in Play Console. The pipeline never promotes
+  past the track set in `PLAY_TRACK`.
+
+## What stays manual
+
+- Store listings, screenshots and Play's content and data-safety forms.
+- Moving Play from closed testing to production (Play's 12 testers for 14 days rule applies).
+- Merging the packaging PR (CodeRabbit and the required checks still apply), unless you opt into `RELEASE_PACKAGING_AUTOMERGE`.
+- The Android preview APK attached to the GitHub release, and updating your own servers.

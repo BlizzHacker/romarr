@@ -2835,9 +2835,39 @@ RENDER.search=async()=>{
 };
 
 
+/** Every library entry behind one game page, best first, with the reason. */
+function gameVersionsCard(d){
+  const v=d.versions||[];
+  if(v.length<2)return '';
+  const safeUrl=u=>{try{const x=new URL(u);return ['http:','https:'].includes(x.protocol)?x.href:'';}catch{return '';}};
+  const rows=v.map(x=>{
+    const badges=[x.recommended?'<span class="pill" style="background:var(--ok);color:#08210d">Recommended</span>':'',
+      x.preferred?'<span class="pill">Your default</span>':'',
+      x.current?'<span class="pill">Showing</span>':'',
+      x.duplicate_of?'<span class="pill" title="The same file name is also in '+esc(x.duplicate_of)+'">Also in '+esc(x.duplicate_of)+'</span>':''].join(' ');
+    const romm=safeUrl(x.romm_url||'');
+    return `<tr${x.current?' aria-current="true"':''}><td><b>${esc(x.file_name)}</b> ${badges}
+        ${(x.warnings||[]).map(w=>'<div class="help" style="margin:2px 0;color:var(--warn)">'+esc(w)+'</div>').join('')}</td>
+      <td>${esc(x.source||'—')}</td><td>${esc((x.regions||[]).join(', ')||'—')}${x.revision?' · '+esc(x.revision):''}</td>
+      <td>${esc(x.content||x.extension||'—')}</td><td>${x.verified?'Yes':'—'}</td><td>${x.local?'On disk':'Catalogued'}</td>
+      <td style="white-space:nowrap">${x.current?'':`<a class="mini" href="${esc(gameHref(d.platform,x.id,'',x.source))}">Open</a>`}
+        ${x.preferred?`<button class="mini" data-prefer-id="" data-prefer-source="">Clear default</button>`
+          :`<button class="mini" data-prefer-id="${esc(x.id)}" data-prefer-source="${esc(x.source)}" title="Open this version whenever this game's page is opened">Make default</button>`}
+        ${romm?`<a class="mini" href="${esc(romm)}" target="_blank" rel="noopener noreferrer" title="Fix the match or metadata in RomM">RomM</a>`:''}</td></tr>`;
+  }).join('');
+  return `<div class="card"><h3>${v.length} versions in your libraries</h3>
+    <p class="help">${esc(d.recommended_reason||'')} Nothing here changes or deletes a file; warnings point at entries worth checking in your library server.</p>
+    <div class="tablewrap"><table><thead><tr><th>File</th><th>Library</th><th>Region</th><th>Format</th><th>Verified</th><th>Where</th><th></th></tr></thead>
+    <tbody>${rows}</tbody></table></div></div>`;
+}
+
+let GAME_PREF_SAVE=null;
 RENDER.game=async()=>{
   const version=pageVersion,[slug,idOrTitle,source]=ROUTE_ARGS;
   const current=()=>version===pageVersion&&activePage==='game';
+  // Opening another version while a default is saving must not read the old one.
+  if(GAME_PREF_SAVE)await GAME_PREF_SAVE.catch(()=>null);
+  if(!current())return;
   const isTitle=(idOrTitle||'').startsWith('~');
   const d=await j('/api/v1/game/detail?platform='+encodeURIComponent(slug||'')+(isTitle?'&title='+encodeURIComponent(idOrTitle.slice(1)):'&id='+encodeURIComponent(idOrTitle||''))+'&source='+encodeURIComponent(source||'')).catch(()=>null);
   if(!current())return;
@@ -2849,8 +2879,24 @@ RENDER.game=async()=>{
     ${w?`<button class="btn ghost" id="game-monitor" aria-pressed="${w.monitored}">${w.monitored?'Pause monitoring':'Resume monitoring'}</button>`:''}
     <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
     <p class="help">${esc(it.summary||'')}</p></div>
+    ${gameVersionsCard(d)}
     <div class="card"><h3>Downloads</h3>${(d.queue||[]).map(q=>`<p>${esc(q.release)} · ${esc(q.state)}<br><span class="help">${esc(q.detail||'')}</span></p>`).join('')||'<p class="help">No downloads for this game.</p>'}</div>
     <div class="card"><h3>History</h3>${(d.history||[]).map(h=>`<p>${esc(h.kind)} · ${esc(h.detail||'')}</p>`).join('')||'<p class="help">No events yet.</p>'}</div>`;
+  const preferButtons=[...$('#page').querySelectorAll('[data-prefer-id]')];
+  preferButtons.forEach(b=>b.onclick=async()=>{
+    // One save at a time: overlapping saves could leave the shown default stale.
+    preferButtons.forEach(x=>{x.disabled=true;});
+    const pick=b.dataset.preferId?{source:b.dataset.preferSource,id:b.dataset.preferId}:{};
+    const saving=j('/api/v1/game/meta',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({platform:d.platform,game:d.preference_title||d.title,preferred_version:pick})}).catch(()=>({error:'unreachable'}));
+    GAME_PREF_SAVE=saving;
+    const r=await saving;
+    if(GAME_PREF_SAVE===saving)GAME_PREF_SAVE=null;
+    if(!current())return;
+    preferButtons.forEach(x=>{x.disabled=false;});
+    toast(r&&!r.error?(pick.id?'This version now opens by default':'Default version cleared'):(r?.error||'Could not save'));
+    if(r&&!r.error)go(ROUTE_SPEC);
+  });
   const romm=$('#game-romm');if(romm){try{const url=new URL(d.romm_url);if(['http:','https:'].includes(url.protocol))romm.href=url.href;else romm.remove();}catch{romm.remove();}}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
   $('#game-search').onclick=()=>{go('search');$('#s-name').value=d.title;$('#s-plat').value=d.platform;$('#s-plat').dispatchEvent(new Event('change'));$('#s-go').click();};

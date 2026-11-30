@@ -1,0 +1,14 @@
+# Blank issues stay enabled on purpose: ROMarr's "Review on GitHub" buttons open
+# a prefilled blank issue (title and body in the URL), and disabling blank
+# issues would send those links to this chooser and drop the prefill.
+blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability (private)
+    url: https://github.com/BlizzHacker/romarr/security/advisories/new
+    about: Do not open a public issue for anything exploitable. Use a private security advisory.
+  - name: Ask a question or chat on Discord
+    url: https://discord.gg/ywNFceuAd
+    about: Setup help and general questions are quicker on Discord than in an issue.
+  - name: Which build is official?
+    url: https://github.com/BlizzHacker/romarr/blob/main/docs/OFFICIAL-DISTRIBUTION.md
+    about: Support covers official builds only. Check this page if you are not sure what you installed.

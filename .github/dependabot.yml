@@ -1,0 +1,76 @@
+# Version updates. Security updates for vulnerable dependencies are separate and
+# are already enabled in the repository settings.
+#
+# Updates are weekly, grouped, and capped so they cannot flood the six required
+# checks. `cooldown` waits a week after a release is published before proposing
+# it, which keeps a freshly compromised release from being offered immediately.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "ci(deps)"
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore(deps)"
+
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    groups:
+      python:
+        update-types: ["minor", "patch"]
+    commit-message:
+      prefix: "chore(deps)"
+
+  - package-ecosystem: gradle
+    directory: /desktop/android
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    groups:
+      android:
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(deps)"
+
+  - package-ecosystem: npm
+    directory: /docker/igir
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "chore(deps)"
+
+  # NuGet is deliberately absent: the Windows desktop project targets Windows and
+  # cannot be restored on the Linux runners that Dependabot's dependency
+  # submission uses (NETSDK1100), which turned a check red. Its NuGet
+  # dependencies are covered by the OSV-Scanner pull request check instead.

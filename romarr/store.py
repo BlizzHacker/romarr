@@ -921,7 +921,7 @@ class Store:
         return f"{platform}/{game.strip().lower()}"
 
     def set_game_meta(self, platform: str, game: str, *, status=None,
-                      rating=None, notes=None) -> dict:
+                      rating=None, notes=None, preferred_version=None) -> dict:
         """Update the fields that were sent and leave the rest alone.
 
         `None` means "not in this request"; empty string (or 0) means
@@ -946,8 +946,18 @@ class Store:
                 row["rating"] = rating
             if notes is not None:
                 row["notes"] = str(notes)
+            if preferred_version is not None:
+                # {"source", "id"} of the library entry this game opens to;
+                # {} clears it. Only a reference: no file is touched.
+                if not isinstance(preferred_version, dict):
+                    raise ValueError("preferred_version is {source, id} or {}")
+                pick = {k: str(preferred_version.get(k) or "")
+                        for k in ("source", "id")}
+                if any(len(v) > 4096 for v in pick.values()):
+                    raise ValueError("preferred_version source and id are at most 4096 characters")
+                row["preferred_version"] = pick if pick["id"] else {}
             fields = {k: v for k, v in row.items()
-                      if k in ("status", "rating", "notes", "identity")
+                      if k in ("status", "rating", "notes", "identity", "preferred_version")
                       and v not in ("", 0, None, {})}
             if fields:
                 row = {**fields, "game": game, "platform": platform}
