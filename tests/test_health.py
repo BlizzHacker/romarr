@@ -647,7 +647,7 @@ def test_a_download_the_client_says_is_alive_is_not_stalled(service, monkeypatch
     row = QueueItem(game="Big", platform="psx", release="Big.zip", seeders=3,
                     state="grabbed", at=old)
     service.queue = [row]
-    monkeypatch.setattr(service, "_is_download_active_or_complete", lambda r: True)
+    monkeypatch.setattr(service, "_download_liveness", lambda r: True)
     assert "queue:stalled" not in ids(health.build_report(service))
 
 
@@ -669,9 +669,10 @@ def test_the_stall_probe_leaves_the_row_as_it_found_it(service, monkeypatch):
     service.queue = [row]
 
     def noting(r):
+        assert r is not row, "the probe must work on a detached copy"
         r.waited_at = "2020-01-01T00:00:00+00:00"
         return False
-    monkeypatch.setattr(service, "_is_download_active_or_complete", noting)
+    monkeypatch.setattr(service, "_download_liveness", noting)
     health.build_report(service)
     assert getattr(row, "waited_at", "") == ""
 
@@ -744,3 +745,66 @@ def test_http_fix_rejects_a_non_object_body(served):
         status, _b, _h = _call(url + "/api/v1/health/fix", method="POST",
                                body=payload, key=KEY)
         assert status == 400, payload
+
+
+def test_an_unreachable_client_is_not_evidence_of_a_stall(service, monkeypatch):
+    service.store.settings["stalled_timeout_minutes"] = 60
+    old = (datetime.now(timezone.utc) - timedelta(hours=5)).isoformat()
+    service.queue = [QueueItem(game="G", platform="psx", release="G.zip", seeders=1,
+                               state="grabbed", at=old)]
+
+    class Down:
+        configured = True
+        protocol = "torrent"
+
+        def completed(self, **kw):
+            raise ConnectionError("down")
+
+        def torrents(self):
+            raise ConnectionError("down")
+    service.clients = [Down()]
+    assert service._download_liveness(service.queue[0]) is None
+    assert service._is_download_active_or_complete(service.queue[0]) is False
+    assert "queue:stalled" not in ids(health.build_report(service))
+
+
+def test_retrying_decompress_is_only_a_dry_run(service, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(service, "decompress_batch",
+                        lambda directory="", delete_originals=False, dry_run=False:
+                        seen.update(dry=dry_run, delete=delete_originals) or {"message": "preview"})
+    assert health.apply_fix(service, "retry-task:Decompress")["ok"] is True
+    assert seen == {"dry": True, "delete": False}
+
+
+def test_a_busy_task_refusal_is_a_failure_not_a_success(service, monkeypatch):
+    monkeypatch.setattr(service, "check_update",
+                        lambda manual=False: {"ok": False, "busy": True,
+                                              "message": "an update check is already running"})
+    result = health.apply_fix(service, "retry-task:UpdateCheck")
+    assert result["ok"] is False and "already running" in result["message"]
+
+
+def test_a_lock_swapped_for_a_new_claim_before_the_rename_is_not_deleted(
+        service, tmp_path, monkeypatch):
+    lock = make_lock(tmp_path, files=("run_id", "run.sh"), age=7200)
+    monkeypatch.setattr(health_fixes, "update_lock_dir", lambda s, env=None: lock)
+    real = health_fixes.inspect_update_lock
+
+    def swap_after_inspection(path, **kwargs):
+        verdict = real(path, **kwargs) if path == lock else {"state": "recovery"}
+        if path == lock and not swap_after_inspection.done:
+            swap_after_inspection.done = True
+            verdict = {"state": "recovery"}
+            import shutil
+            shutil.rmtree(lock)            # the old lock goes away...
+            lock.mkdir()                   # ...and a new update claims the name
+            (lock / "run_id").write_text("brand-new-worker")
+        return verdict
+    swap_after_inspection.done = False
+    monkeypatch.setattr(health_fixes, "inspect_update_lock", swap_after_inspection)
+    Path(service.store.path).write_text("{}")
+    assert health.apply_fix(service, "create-backup")["ok"]
+    result = health.apply_fix(service, "release-update-lock", confirm=True)
+    assert result["ok"] is False
+    assert (lock / "run_id").read_text() == "brand-new-worker"

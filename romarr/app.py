@@ -4972,6 +4972,12 @@ class ROMarr:
         healthy speed -- or a completed download waiting for import -- must not
         be retired as stalled.
         """
+        return self._download_liveness(row) is True
+
+    def _download_liveness(self, row: QueueItem) -> bool | None:
+        """True if a client says `row` is alive, False if clients answered and it is not,
+        None if a client could not be asked (so nothing can be said either way)."""
+        errored = False
         for client in self.clients:
             if not getattr(client, "configured", True):
                 continue
@@ -4991,7 +4997,7 @@ class ROMarr:
                         if match_queue_item([row], item, client_id=client_id, client_protocol=client_protocol) is not None:
                             return True
             except Exception:
-                pass
+                errored = True
             try:
                 active_fn = (getattr(client, "active_downloads", None)
                              or getattr(client, "torrents", None))
@@ -5024,8 +5030,8 @@ class ROMarr:
                                 continue
                             return True
             except Exception:
-                pass
-        return False
+                errored = True
+        return None if errored else False
 
     def _remove_dead_from_client(self, row: QueueItem) -> bool:
         """Best-effort removal of a retired/stalled download from its client (#108)."""

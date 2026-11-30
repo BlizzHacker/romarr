@@ -218,3 +218,16 @@ def test_a_hung_status_cannot_stop_the_bundle_downloading(service, monkeypatch):
     release.set()
     assert "TimeoutError" in members["status.json"]
     assert "settings.json" in members
+
+
+def test_repeated_bundles_do_not_stack_status_workers(service, monkeypatch):
+    import threading
+    release = threading.Event()
+    calls = []
+    monkeypatch.setattr(sb, "STATUS_BUDGET_SECONDS", 0.2)
+    monkeypatch.setattr(service, "status", lambda: calls.append(1) or release.wait(5) or {})
+    sb.build_bundle(service)
+    members = _members(sb.build_bundle(service))
+    release.set()
+    assert len(calls) == 1
+    assert "TimeoutError" in members["status.json"]

@@ -334,8 +334,16 @@ def _log_lines(service, limit: int = 1000) -> str:
 STATUS_BUDGET_SECONDS = 10.0
 
 
-def _bounded(fn, seconds: float):
-    """`fn()` on a daemon thread, or TimeoutError after `seconds`."""
+_bounded_lock = threading.Lock()
+
+
+def _bounded(service, name: str, fn, seconds: float):
+    """`fn()` on a daemon thread, or TimeoutError after `seconds`.
+
+    One worker per `name` per service: while a timed-out worker is still
+    running it keeps its slot, so repeated downloads cannot stack up blocked
+    workers or repeat the same network calls.
+    """
     box: dict = {}
 
     def run():
@@ -344,7 +352,13 @@ def _bounded(fn, seconds: float):
         except Exception as exc:  # noqa: BLE001 - re-raised below
             box["error"] = exc
 
-    thread = threading.Thread(target=run, daemon=True, name="bundle-section")
+    registry = service.__dict__.setdefault("_bundle_inflight", {})
+    with _bounded_lock:
+        held = registry.get(name)
+        if held is not None and held.is_alive():
+            raise TimeoutError("an earlier attempt is still running")
+        thread = threading.Thread(target=run, daemon=True, name=f"bundle-{name}")
+        registry[name] = thread
     thread.start()
     thread.join(seconds)
     if thread.is_alive():
@@ -372,7 +386,7 @@ def build_bundle(service) -> bytes:
 
     sections = {
         "report.json": section(lambda: health.build_report(service)),
-        "status.json": section(lambda: _bounded(service.status, STATUS_BUDGET_SECONDS)),
+        "status.json": section(lambda: _bounded(service, "status", service.status, STATUS_BUDGET_SECONDS)),
         "settings.json": section(service.safe_settings),
         "tasks.json": section(lambda: {"items": service.scheduler.status()}),
         "queue.json": section(lambda: {"items": _queue_rows(service)}),

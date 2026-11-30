@@ -31,7 +31,7 @@ Each finding has a severity (`error`, `warning`, `info`), a title, an explanatio
 Safe fixes run on one click and only repeat something you could do by hand:
 
 * `retest-client:<id>`, `retest-library:<id>`, `retest-indexer:<id>`, `retest-metadata:<id>`: test the connection again.
-* `retry-task:<name>`: run a task now exactly as the Tasks page's Run button does (so `UpdateCheck` only checks; it never installs).
+* `retry-task:<name>`: run a task now exactly as the Tasks page's Run button does (so `UpdateCheck` only checks and never installs, and `Decompress` is only ever a dry-run preview).
 * `create-backup`: copy the settings file into `backups/` beside it (owner-only, newest 10 kept).
 * `clear-update-lock`: remove the self-update lock, but only when it is **provably stale**: an empty directory older than ten minutes, which means no worker was ever started.
 

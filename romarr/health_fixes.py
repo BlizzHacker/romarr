@@ -205,6 +205,17 @@ def _clear_stale_lock(service, _arg: str = "") -> dict:
 _release_guard = threading.Lock()
 
 
+def _identity(path) -> tuple | None:
+    """Which directory this is (device and inode) and which worker it names."""
+    try:
+        info = Path(path).lstat()
+        run_id = (Path(path) / "run_id").read_text(encoding="ascii").strip() \
+            if (Path(path) / "run_id").exists() else ""
+    except OSError:
+        return None
+    return (info.st_dev, info.st_ino, run_id)
+
+
 def _release_update_lock(service, _arg: str = "") -> dict:
     """Release a failed update's lock without racing a new updater.
 
@@ -217,6 +228,7 @@ def _release_update_lock(service, _arg: str = "") -> dict:
         return refusal("Another release is already in progress.")
     try:
         lock = update_lock_dir(service)
+        inspected = _identity(lock)
         state = inspect_update_lock(lock)
         if state["state"] != "recovery":
             return refusal(f"Nothing to release: the update lock is {state['state']}.",
@@ -228,6 +240,10 @@ def _release_update_lock(service, _arg: str = "") -> dict:
             return refusal(f"The lock could not be claimed ({exc.__class__.__name__}); "
                            "it may have just been released or restarted.")
         again = inspect_update_lock(claimed)
+        if _identity(claimed) != inspected:
+            # Not the directory that was inspected: someone else's claim took
+            # the name between the check and the rename.
+            again = {"state": "changed"}
         if again["state"] != "recovery":
             try:
                 os.rename(claimed, lock)
@@ -309,7 +325,12 @@ def _retry_task(service, arg: str) -> dict:
     retry here can never install an update by itself. Tasks it does not know
     fall back to the scheduler's own run.
     """
-    result = service.run_command(arg)
+    if arg == "Decompress":
+        # The Tasks page only ever previews this one; a real extraction is
+        # started by an API call that names its directory.
+        result = service.decompress_batch("", delete_originals=False, dry_run=True)
+    else:
+        result = service.run_command(arg)
     if str(result.get("error", "")).startswith("unknown command"):
         described = service.scheduler.run_now(arg)
         if described is None:
@@ -317,8 +338,9 @@ def _retry_task(service, arg: str) -> dict:
         if described.get("last_error"):
             return refusal(scrub_text(described["last_error"]))
         return {"ok": True, "message": scrub_text(described.get("last_result") or "Done.")}
-    if result.get("error"):
-        return refusal(scrub_text(str(result["error"])))
+    if result.get("error") or result.get("ok") is False:
+        return refusal(scrub_text(str(result.get("error") or result.get("message")
+                                      or "The task did not run.")))
     return {"ok": True, "message": scrub_text(str(result.get("message") or "Done."))}
 
 

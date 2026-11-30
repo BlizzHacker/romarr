@@ -27,6 +27,7 @@ the page that explains failures must not be the thing that fails.
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import re
@@ -133,16 +134,16 @@ def _stalled_probe(service) -> list[str]:
         age = service._row_age_minutes(row, now)
         if age is None or age < stall:
             continue
-        waited = getattr(row, "waited_at", "")
         try:
-            alive = service._is_download_active_or_complete(row)
+            # A detached copy: the liveness check records "waiting in the
+            # client's queue" on the row it is given, and a report must not
+            # write to (or overwrite the sweep's writes on) the live queue.
+            alive = service._download_liveness(copy.copy(row))
         except Exception:  # noqa: BLE001 - cannot tell, so do not accuse
-            alive = True
-        finally:
-            # The liveness check records "waiting in the client's queue" on the
-            # row; a report only looks, so put it back.
-            row.waited_at = waited
-        if not alive:
+            alive = None
+        # Only an explicit "clients answered and it is not there" is a stall;
+        # a client that could not be asked says nothing.
+        if alive is False:
             found.append(str(getattr(row, "release", "")))
     return found
 
