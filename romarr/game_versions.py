@@ -20,7 +20,8 @@ _EXTENSION = re.compile(r"\.[A-Za-z][A-Za-z0-9]{0,4}")
 _STATUS = re.compile(r"(beta|proto|prototype|sample|demo|preview)(\s*\d+[\w.]*)?(\s.*)?")
 _HACK = re.compile(r"hack(\s.*)?")
 _BUNDLE = re.compile(r"\s[+&]\s|\b(compilation|collection|\d+\s*in\s*1)\b", re.I)
-_WORD = re.compile(r"[a-z0-9]+")
+_WORD = re.compile(r"[^\W_]+")
+_SUBTITLE = re.compile(r"\s+-\s+|\s*:\s*")
 
 #: GoodTools single-letter region codes, and No-Intro region names.
 _GOODTOOLS = {"u": "USA", "e": "Europe", "j": "Japan", "w": "World", "k": "Korea",
@@ -43,8 +44,18 @@ _ISSUES = {
 
 
 def _fold(value: str) -> str:
-    text = unicodedata.normalize("NFKD", str(value or "")).lower()
-    return " ".join(_WORD.findall("".join(c for c in text if not unicodedata.combining(c))))
+    """Lowercase words in any script; Latin letters lose their accents.
+
+    Pokémon and Pokemon compare equal; ガ and カ stay different, and a
+    Japanese title never folds to nothing.
+    """
+    out = []
+    for ch in unicodedata.normalize("NFKC", str(value or "")).casefold():
+        parts = unicodedata.normalize("NFKD", ch)
+        if parts and parts[0].isascii():
+            ch = "".join(c for c in parts if not unicodedata.combining(c))
+        out.append(ch)
+    return " ".join(_WORD.findall("".join(out)))
 
 
 def inner_extension(file_name: str) -> str:
@@ -112,15 +123,20 @@ def same_title(game_name: str, file_title: str) -> bool:
     never counts: compilations are a known mis-grab.
     """
     a, b = _bare(game_name), _bare(file_title)
-    if not a or not b or a == b:
+    if not a and not b:
+        return True
+    if not a or not b:
+        return False                     # an empty title is no evidence of a match
+    if a == b:
         return True
     if _BUNDLE.search(file_title) or _BUNDLE.search(game_name):
         return False
-    if b.startswith(a + " "):
-        return bool(re.search(r"\s-\s|:", file_title))
-    if a.startswith(b + " "):
-        return bool(re.search(r"\s-\s|:", game_name))
-    return False
+    # "Zelda - A Link to the Past" is Zelda with a subtitle; "Dragon Quest
+    # VIII - ..." is not Dragon Quest. Compare the whole title before the
+    # first subtitle delimiter.
+    head_file = _bare(_SUBTITLE.split(file_title, maxsplit=1)[0])
+    head_name = _bare(_SUBTITLE.split(game_name, maxsplit=1)[0])
+    return head_file == a or head_name == b
 
 
 def _row(game, preferred: list[str]) -> dict:

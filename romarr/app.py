@@ -4692,7 +4692,10 @@ class ROMarr:
                 "versions": versions,
                 "recommended_reason": comparison.get("reason", ""),
                 "ambiguous": len(matches) > 1,
-                "preferred_version": chosen}
+                "preferred_version": chosen,
+                # The key the default is saved and read under, whichever
+                # row is showing.
+                "preference_title": lookup_title}
 
     def _library_backend(self, source: str):
         """The backend behind one library source name, or None.

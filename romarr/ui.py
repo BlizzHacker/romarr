@@ -2861,9 +2861,13 @@ function gameVersionsCard(d){
     <tbody>${rows}</tbody></table></div></div>`;
 }
 
+let GAME_PREF_SAVE=null;
 RENDER.game=async()=>{
   const version=pageVersion,[slug,idOrTitle,source]=ROUTE_ARGS;
   const current=()=>version===pageVersion&&activePage==='game';
+  // Opening another version while a default is saving must not read the old one.
+  if(GAME_PREF_SAVE)await GAME_PREF_SAVE.catch(()=>null);
+  if(!current())return;
   const isTitle=(idOrTitle||'').startsWith('~');
   const d=await j('/api/v1/game/detail?platform='+encodeURIComponent(slug||'')+(isTitle?'&title='+encodeURIComponent(idOrTitle.slice(1)):'&id='+encodeURIComponent(idOrTitle||''))+'&source='+encodeURIComponent(source||'')).catch(()=>null);
   if(!current())return;
@@ -2883,8 +2887,11 @@ RENDER.game=async()=>{
     // One save at a time: overlapping saves could leave the shown default stale.
     preferButtons.forEach(x=>{x.disabled=true;});
     const pick=b.dataset.preferId?{source:b.dataset.preferSource,id:b.dataset.preferId}:{};
-    const r=await j('/api/v1/game/meta',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({platform:d.platform,game:d.title,preferred_version:pick})}).catch(()=>({error:'unreachable'}));
+    const saving=j('/api/v1/game/meta',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({platform:d.platform,game:d.preference_title||d.title,preferred_version:pick})}).catch(()=>({error:'unreachable'}));
+    GAME_PREF_SAVE=saving;
+    const r=await saving;
+    if(GAME_PREF_SAVE===saving)GAME_PREF_SAVE=null;
     if(!current())return;
     preferButtons.forEach(x=>{x.disabled=false;});
     toast(r&&!r.error?(pick.id?'This version now opens by default':'Default version cleared'):(r?.error||'Could not save'));

@@ -216,3 +216,32 @@ def test_one_library_resolves_its_empty_source():
     assert svc._library_backend("") is only
     svc.game_libraries = [({"name": "RomM"}, only), ({"name": "Folder"}, object())]
     assert svc._library_backend("") is None
+
+
+def test_the_default_saves_and_loads_under_one_title(server):
+    base, svc = server
+    svc._library_cache = ([Game(id="1", name="Alpha", platform_slug="snes", source="A",
+                                file_name="Alpha.sfc"),
+                           Game(id="1", name="Beta", platform_slug="snes", source="B",
+                                file_name="Beta (U) [!].sfc")], 0.0, "")
+    _, out = call(base, "/api/v1/game/detail?platform=snes&id=1&source=")
+    key = out["preference_title"]
+    call(base, "/api/v1/game/meta", {"platform": "snes", "game": key,
+                                     "preferred_version": {"source": "A", "id": "1"}})
+    _, again = call(base, "/api/v1/game/detail?platform=snes&id=1&source=")
+    assert again["source"] == "A" and again["preference_title"] == key
+
+
+def test_non_latin_titles_keep_their_identity():
+    from romarr.game_versions import same_title
+    assert not same_title("ゼルダの伝説", "スーパーマリオワールド")
+    assert same_title("ゼルダの伝説", "ゼルダの伝説")
+    assert same_title("Pokémon Red", "Pokemon Red")
+    assert not same_title("", "Super Mario World")
+
+
+def test_a_numbered_sequel_is_not_a_subtitle():
+    from romarr.game_versions import same_title
+    assert not same_title("Dragon Quest", "Dragon Quest VIII - Journey of the Cursed King")
+    assert same_title("Dragon Quest VIII", "Dragon Quest VIII - Journey of the Cursed King")
+    assert same_title("Zelda", "Zelda: A Link to the Past")
