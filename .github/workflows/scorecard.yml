@@ -1,0 +1,54 @@
+name: scorecard
+
+# OpenSSF Scorecard: an automated, third-party-readable score for how the
+# repository is run (pinned actions, token permissions, branch protection,
+# dependency updates, signed releases...). Results are published to
+# https://scorecard.dev so the README badge reads a real score, and uploaded to
+# code scanning so individual findings are visible in the Security tab.
+#
+# Scorecard only publishes results for a run on the default branch, so the
+# badge starts reporting after the first run on `main`.
+
+on:
+  branch_protection_rule:
+  schedule:
+    - cron: "17 4 * * 2"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Scorecard refuses to publish from a workflow with write permissions at the
+# top level, so everything is granted per job.
+permissions: read-all
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      security-events: write # upload SARIF to code scanning
+      id-token: write # publish results (OIDC) to scorecard.dev
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: ossf/scorecard-action@fa7117db83c52d787ae5a89f350999701505d78e # v2.5.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scorecard-sarif
+          path: results.sarif
+          retention-days: 5
+
+      - uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: results.sarif
+          category: scorecard

@@ -1,0 +1,71 @@
+name: sonarcloud
+
+# SonarCloud static analysis. It activates the moment the repository has a
+# SONAR_TOKEN secret, and until then every step is skipped and the run says so.
+# Nothing here pretends a scan happened: with no token the job summary reads
+# "skipped", and no badge for SonarCloud is shown in the README.
+#
+# To turn it on (project owner only):
+#   1. Sign in at https://sonarcloud.io with GitHub and import BlizzHacker/romarr.
+#   2. In the project's Administration > Analysis Method, turn OFF
+#      "Automatic Analysis" (CI analysis and automatic analysis cannot both run).
+#   3. Add the repository secret SONAR_TOKEN. If the project key or organization
+#      differ from BlizzHacker_romarr / blizzhacker, set the repository variables
+#      SONAR_PROJECT_KEY and SONAR_ORGANIZATION.
+#
+# Static analysis only. There is no coverage import yet, so SonarCloud's
+# coverage figure stays empty rather than showing a number that was not
+# measured. This is not a required status check.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sonarcloud-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sonarcloud:
+    name: SonarCloud
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read # decorate the pull request
+    steps:
+      # Secrets cannot be tested in a job-level `if`, so the gate is a step
+      # output. Pull requests from forks never receive secrets and skip here.
+      - name: Check for a SonarCloud token
+        id: gate
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          if [ -n "$SONAR_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::SONAR_TOKEN is not available; SonarCloud analysis skipped."
+            echo "### SonarCloud: skipped" >> "$GITHUB_STEP_SUMMARY"
+            echo "No \`SONAR_TOKEN\` is available to this run (not configured, or a fork pull request). No analysis was performed." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - if: steps.gate.outputs.enabled == 'true'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0 # blame data for new-code detection
+          persist-credentials: false
+
+      - if: steps.gate.outputs.enabled == 'true'
+        uses: SonarSource/sonarqube-scan-action@59202af334b4ba7b5db01b701b8e79f8b3bef0f4 # v8.5.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >-
+            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY || 'BlizzHacker_romarr' }}
+            -Dsonar.organization=${{ vars.SONAR_ORGANIZATION || 'blizzhacker' }}

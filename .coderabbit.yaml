@@ -37,6 +37,8 @@ reviews:
     - "!**/*.lock"
     - "!**/vendor/**"
     - "!**/__pycache__/**"
+    - "!**/*.spdx.json"
+    - "!docs/img/**"
 
   path_instructions:
     - path: "romarr/**/*.py"
@@ -79,11 +81,91 @@ reviews:
         adding an ENV here can silently override a user's existing configuration
         on upgrade. Flag any new ENV that shadows a runtime-configurable
         setting.
+    - path: "romarr/{auth,sso,oidc,totp,federation,path_guard,plugin_safety,store}.py"
+      instructions: >-
+        Security boundary. Every route that answers without a credential is
+        listed in Handler.OPEN_PATHS and in SECURITY.md, and
+        tests/test_security_claims.py asserts the two agree; a new open route
+        needs both, plus a stated reason it cannot require a session.
+
+        Keep the session cookie HttpOnly and SameSite=Strict (never Secure,
+        never Lax), compare secrets with hmac.compare_digest, and generate keys
+        and nonces with the secrets module. Flag random, bare ==, or a hash
+        used where a credential comparison is meant.
+
+        An unreadable state file must stop startup, never fall back to defaults:
+        that regenerated the API key and reopened an unclaimed install once.
+        Flag any except that turns StateUnreadable or a read error into
+        defaults. Secrets stay out of config responses, backups, logs and
+        exception text; peer tokens, _api_key and _password_hash are removed by
+        name, not by prefix.
+    - path: "romarr/{library,selective_import,nested_zip,decompress,decompress_local}.py"
+      instructions: >-
+        Archive and filesystem safety. Resolve every member against its
+        destination before extracting, for zip, 7z and rar alike, and drop a
+        member that escapes rather than sanitising its name. Never overwrite an
+        existing file unless the caller asked. Flag path joins built from
+        torrent or archive names that skip the check.
+    - path: "romarr/{dat,dat_table,hashes}.py"
+      instructions: >-
+        DAT verification must keep first-hit lookup semantics and match the
+        frozen oracle in tests/test_dat_compact.py. MD5 and SHA-1 here identify
+        dumps and must stay usedforsecurity=False; they are not a security
+        control, so do not describe them as one.
+    - path: "romarr/app.py"
+      instructions: >-
+        Every route served here must be registered in romarr/openapi.py with a
+        unique operationId, and an unauthenticated route must be added to
+        OPEN_PATHS and SECURITY.md. Network fan-out needs a shared deadline and
+        a concurrency cap, and shared state mutations need the existing locks.
+    - path: "romarr/ui.py"
+      instructions: >-
+        Every NAV slug needs a RENDER entry and a title, and a late-resolving
+        fetch must not write into a page the user has left (check activePage and
+        the page version). No bundler and no external JS framework.
+    - path: "docker/**"
+      instructions: >-
+        The entrypoint drops privileges to PUID and PGID and must not rewrite
+        mounted download files. Keep LF endings. A Docker Compose variable that
+        is required uses ${VAR:?message}, never ${VAR:-?message}.
+    - path: "packaging/**"
+      instructions: >-
+        Store and NAS packages must name the same version as the release and the
+        image tag they install. Packages that are not signed by their vendor's
+        store say so in the docs rather than implying otherwise. A packaging
+        change states whether it affects a required check.
+    - path: "desktop/**"
+      instructions: >-
+        Keep signing material, keystores and their passwords out of the
+        repository and out of logs. A change to the Windows or Android client
+        says how it was built and which proof ran against it; CI does not build
+        or attest the Android APK.
+    - path: "docs/**"
+      instructions: >-
+        Spell the product ROMarr. A claim about security, verification or
+        compatibility needs a test, a dated proof note, or an honest statement
+        that it is unverified. Do not document a feature, badge or service the
+        repository does not actually run.
+    - path: "SECURITY.md"
+      instructions: >-
+        Every property claimed here must be checkable: name the test, or say
+        plainly that nothing protects it. Keep the open-route table in sync with
+        Handler.OPEN_PATHS.
     - path: ".github/workflows/**"
       instructions: >-
         Check for unpinned third-party actions, secrets exposed to
         pull_request_target, and steps interpolating untrusted PR text into run
         blocks.
+
+        New third-party actions are pinned to a full commit SHA with the version
+        in a trailing comment. Permissions are granted per job, never write at
+        the top level. A job that needs a secret must skip cleanly, and say it
+        skipped, when the secret is absent (forks never receive secrets); a
+        skipped scan must not read as a passing one. State in the pull request
+        whether a change adds, removes or renames a required status check (test,
+        image, image-browser, Native desktop package and EXE proof, and the
+        source-smoke jobs); the sign and attest steps in docker.yml, windows.yml
+        and nas-packages.yml are not checks but are part of the release path.
 
   auto_review:
     enabled: true

@@ -1,0 +1,203 @@
+name: release-supply-chain
+
+# What a release publishes beyond the packages themselves:
+#
+#   * an SPDX software bill of materials for the source tree and one for each
+#     container image (standard and -browser), attached to the GitHub release;
+#   * each image SBOM attested against the image digest (GitHub attestation,
+#     also stored in the registry next to the image);
+#   * a check that the image carries the cosign signature and the build
+#     provenance attestation that docker.yml created when it published it,
+#     verified against this repository's own workflow identity;
+#   * a Trivy report of the release images (trivy.yml).
+#
+# The signature and the build-provenance attestation are made by docker.yml,
+# the workflow that builds and pushes the image, because provenance has to name
+# the workflow that actually built the artifact. The desktop and NAS packages
+# are attested by the jobs in windows.yml and nas-packages.yml that attach them.
+# The Android APK is built and signed outside CI and is not attested; see
+# docs/SUPPLY-CHAIN.md.
+#
+# Runs on a published release, or by hand for a tag that already exists.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag, for example v1.20.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-supply-chain-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  meta:
+    name: resolve the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - id: release
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -eu
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$'; then
+            echo "::error::'$TAG' is not a release tag like v1.20.0"; exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  source:
+    name: source SBOM
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write # attach the SBOM to the release
+    env:
+      TAG: ${{ needs.meta.outputs.tag }}
+      VERSION: ${{ needs.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: refs/tags/${{ needs.meta.outputs.tag }}
+          persist-credentials: false
+
+      - uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          path: .
+          format: spdx-json
+          output-file: ROMarr-${{ needs.meta.outputs.version }}-source.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "ROMarr-${VERSION}-source.spdx.json" --clobber --repo "$GITHUB_REPOSITORY"
+
+  images:
+    name: image SBOM and verification (${{ matrix.name }})
+    needs: meta
+    runs-on: ubuntu-latest
+    # The image is built by docker.yml when the tag is pushed. Wait for it, as
+    # nas-packages.yml does, rather than failing a release that is a few
+    # minutes ahead of its image.
+    timeout-minutes: 75
+    permissions:
+      contents: write # attach the SBOM to the release
+      packages: write # store the SBOM attestation next to the image
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: standard
+            suffix: ""
+          - name: browser
+            suffix: "-browser"
+    env:
+      TAG: ${{ needs.meta.outputs.tag }}
+      VERSION: ${{ needs.meta.outputs.version }}
+      IMAGE_NAME: ghcr.io/blizzhacker/romarr
+      IMAGE_TAG: ${{ needs.meta.outputs.version }}${{ matrix.suffix }}
+    steps:
+      - name: Wait for the published image
+        id: image
+        run: |
+          set -eu
+          deadline=$(( $(date +%s) + 60 * 60 ))
+          digest_of() {
+            token=$(curl -fsS --connect-timeout 10 --max-time 30 \
+              "https://ghcr.io/token?scope=repository:blizzhacker/romarr:pull" | jq -r .token)
+            curl -fsSI --connect-timeout 10 --max-time 30 -H "Authorization: Bearer $token" \
+              -H "Accept: application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json" \
+              "https://ghcr.io/v2/blizzhacker/romarr/manifests/$IMAGE_TAG" \
+              | tr -d '\r' | awk -F': ' 'tolower($1) == "docker-content-digest" { print $2 }'
+          }
+          digest=""
+          until digest=$(digest_of) && [ -n "$digest" ]; do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::$IMAGE_NAME:$IMAGE_TAG is not published. Let docker.yml finish for $TAG first."
+              exit 1
+            fi
+            echo "waiting for $IMAGE_NAME:$IMAGE_TAG"; sleep 30
+          done
+          echo "$IMAGE_NAME:$IMAGE_TAG is $digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      - uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c # v0.24.3
+        with:
+          image: ${{ env.IMAGE_NAME }}@${{ steps.image.outputs.digest }}
+          format: spdx-json
+          output-file: ROMarr-${{ needs.meta.outputs.version }}-image${{ matrix.suffix }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Attest the SBOM against the image digest
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ env.IMAGE_NAME }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          sbom-path: ROMarr-${{ needs.meta.outputs.version }}-image${{ matrix.suffix }}.spdx.json
+          push-to-registry: true
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          set -eu
+          gh release upload "$TAG" "ROMarr-${VERSION}-image${{ matrix.suffix }}.spdx.json" \
+            --clobber --repo "$GITHUB_REPOSITORY"
+          echo "${IMAGE_NAME}:${IMAGE_TAG} -> ${DIGEST}" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+
+      # The check that the claims in docs/SUPPLY-CHAIN.md hold for this very
+      # image: signed by docker.yml of this repository, from a release tag, and
+      # carrying a build-provenance attestation. Releases cut before signing was
+      # added fail here, and say so.
+      - name: Verify signature and build provenance
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          set -eu
+          ref="${IMAGE_NAME}@${DIGEST}"
+          cosign verify "$ref" \
+            --certificate-identity-regexp '^https://github\.com/BlizzHacker/romarr/\.github/workflows/docker\.yml@refs/tags/v[0-9]' \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null \
+            || { echo "::error::$ref has no cosign signature from docker.yml on a release tag"; exit 1; }
+          gh attestation verify "oci://$ref" --repo "$GITHUB_REPOSITORY" > /dev/null \
+            || { echo "::error::$ref has no build-provenance attestation"; exit 1; }
+          echo "signature and provenance verified for $ref" >> "$GITHUB_STEP_SUMMARY"
+
+  scan:
+    name: Trivy report
+    needs: [meta, images]
+    # Report even when the verification above failed: that is when it matters.
+    if: ${{ !cancelled() && needs.meta.result == 'success' }}
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/trivy.yml
+    with:
+      tag: ${{ needs.meta.outputs.version }}
