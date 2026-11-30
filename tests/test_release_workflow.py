@@ -81,6 +81,15 @@ def test_untrusted_values_never_reach_a_shell_as_text():
                     f"{name}: {fragment} is interpolated into a script"
 
 
+def test_multi_line_commands_use_block_scalars():
+    """YAML folds a multi-line plain `run:` into one line, so a trailing backslash escapes the next space."""
+    for name, job in jobs().items():
+        for block in run_blocks(job):
+            first, *rest = block.split("\n")
+            if first.strip() and not first.lstrip().startswith(("|", ">")):
+                assert not [line for line in rest if line.strip()], f"{name}: write `run: |` for a command on several lines"
+
+
 def test_the_workflow_never_touches_release_assets_or_the_signing_keystore():
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "gh release upload" not in text and "gh release delete" not in text
