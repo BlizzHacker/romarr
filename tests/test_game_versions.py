@@ -382,3 +382,163 @@ def test_unavailable_library_status_is_specific_with_duplicate_labels(server):
     _, east = call(base, "/api/v1/game/detail?platform=snes&id=61627&source=Games&library_id=games-east")
     assert west["result"] == "source-unavailable"
     assert east["result"] == "missing"
+
+
+# ---- 1.20: identity across libraries and recovery for an unavailable source ----
+
+def test_refresh_stamps_every_row_with_its_librarys_stable_id():
+    """Two libraries with one display name and one record ID stay two rows."""
+    from test_library_change_check import Server, make_service, run
+
+    class Backend(Server):
+        def __init__(self, title):
+            super().__init__()
+            self.title = title
+
+        def count(self):
+            return 1
+
+        def games(self, limit=60, offset=0, timeout=None):
+            return [] if offset else [Game(id="7", name=self.title, platform="snes",
+                                           platform_slug="snes", file_name=f"{self.title}.sfc")]
+
+    service = make_service(Backend("Chrono Trigger"))
+    service.game_libraries = [({"id": "lib-a", "name": "Games"}, Backend("Chrono Trigger")),
+                              ({"id": "lib-b", "name": "Games"}, Backend("Chrono Trigger"))]
+    run(service, 1)
+    rows = service._library_cache[0]
+    assert [(g.id, g.library_id, g.source) for g in rows] == [("7", "lib-a", "Games"), ("7", "lib-b", "Games")]
+    assert [r["library_id"] for r in call_rows(rows)] == ["lib-a", "lib-b"]
+
+
+def call_rows(rows):
+    from dataclasses import asdict
+    return [asdict(g) for g in rows]
+
+
+def test_a_default_in_one_same_named_library_never_marks_the_other(server):
+    """Both libraries hold record 61627; the default belongs to one of them."""
+    base, svc = server
+    overlapping_libraries(svc)
+    pref = {"platform": "snes", "game": "Super Mario World"}
+    choice = {"source": "Games", "id": "61627", "library_id": "games-west"}
+    assert call(base, "/api/v1/game/meta", {**pref, "preferred_version": choice})[0] == 200
+    _, out = call(base, TITLE_URL)
+    assert [(v["library_id"], v["preferred"]) for v in out["versions"]] == [
+        ("games-east", False), ("games-west", True)]
+    assert out["library_id"] == "games-west"
+    # The other library's own link still opens the other library's row.
+    _, east = call(base, "/api/v1/game/detail?platform=snes&id=61627&source=Games&library_id=games-east")
+    assert east["library_id"] == "games-east" and east["item"]["file_name"].endswith("[!].sfc")
+
+
+def test_an_old_link_with_a_shared_name_says_it_was_ambiguous(server):
+    """`#game/snes/61627/Games` predates library IDs: open one, but say so."""
+    base, svc = server
+    overlapping_libraries(svc)
+    _, out = call(base, "/api/v1/game/detail?platform=snes&id=61627&source=Games")
+    assert out["result"] == "found" and out["ambiguous"]
+    assert "61627" in out["link_notice"] and "2 libraries" in out["link_notice"]
+    assert len(out["versions"]) == 2
+    # A link that names its library, or a title link, needs no warning.
+    _, exact = call(base, "/api/v1/game/detail?platform=snes&id=61627&source=Games&library_id=games-east")
+    assert exact["link_notice"] == ""
+    _, titled = call(base, TITLE_URL)
+    assert titled["link_notice"] == ""
+
+
+@pytest.mark.parametrize("link, kind, wording", [
+    ("&id=61627&source=Games&library_id=gone&title=Super%20Mario%20World", "library-removed", "no longer configured"),
+    ("&id=61627&source=Old%20name&title=Super%20Mario%20World", "library-not-found", "renamed or removed"),
+])
+def test_a_link_to_a_library_that_is_gone_explains_and_opens_nothing(server, link, kind, wording):
+    """Removed, or an older name-only link whose library was renamed away."""
+    base, svc = server
+    overlapping_libraries(svc)
+    _, out = call(base, "/api/v1/game/detail?platform=snes" + link)
+    assert out["result"] == "source-unavailable" and out["recovery"]["kind"] == kind
+    assert wording in out["recovery"]["message"]
+    assert out["item"] is None and out["library_id"] == "" and out["romm_url"] == ""
+    # The same-title entries are offered for the person to choose, never chosen.
+    assert [(v["library_id"], v["current"]) for v in out["versions"]] == [
+        ("games-east", False), ("games-west", False)]
+    assert out["recovery"]["basis"] == "title"
+    assert {c["library_id"] for c in out["recovery"]["candidates"]} == {"games-east", "games-west"}
+
+
+def test_an_offline_library_is_not_called_gone(server):
+    """The reason ROMarr last recorded is passed on, and its sibling still answers."""
+    base, svc = server
+    overlapping_libraries(svc)
+    svc._library_cache = (svc._library_cache[0][:1], 0.0, "")
+    svc._library_reasons = {"games-west": "credentials rejected (HTTP 401). Check the API key."}
+    _, out = call(base, "/api/v1/game/detail?platform=snes&id=61627&source=Games"
+                  "&library_id=games-west&title=Super%20Mario%20World")
+    recovery = out["recovery"]
+    assert recovery["kind"] == "library-offline" and out["result"] == "source-unavailable"
+    assert "could not be read just now" in recovery["message"]
+    assert "credentials rejected" in recovery["message"]
+    assert recovery["library"] == {"id": "games-west", "name": "Games"}
+    assert out["item"] is None
+    assert [v["library_id"] for v in out["versions"]] == ["games-east"]
+    assert not any(v["current"] for v in out["versions"])
+    # Nothing is double-reported: the failing library is the subject, not a footnote.
+    assert recovery["offline"] == [{"id": "games-west", "name": "Games",
+                                    "detail": "credentials rejected (HTTP 401). Check the API key."}]
+
+
+def test_a_readable_library_that_dropped_the_record_says_so(server):
+    base, svc = server
+    overlapping_libraries(svc)
+    _, out = call(base, "/api/v1/game/detail?platform=snes&id=99999&source=Games"
+                  "&library_id=games-west&title=Super%20Mario%20World")
+    assert out["result"] == "missing" and out["recovery"]["kind"] == "missing"
+    assert "no longer lists this version" in out["recovery"]["message"]
+    assert out["item"] is None and out["recovery"]["library"]["id"] == "games-west"
+    assert len(out["versions"]) == 2
+
+
+def test_an_id_only_link_to_a_gone_library_offers_record_matches_with_a_warning(server):
+    """No title in an old bookmark: same-ID rows are listed, flagged as a guess, never opened."""
+    base, svc = server
+    overlapping_libraries(svc)
+    _, out = call(base, "/api/v1/game/detail?platform=snes&id=61627&source=Games&library_id=gone")
+    recovery = out["recovery"]
+    assert recovery["kind"] == "library-removed" and recovery["basis"] == "record-id"
+    assert out["item"] is None and out["title"] == "" and out["versions"] == []
+    assert [c["library_id"] for c in recovery["candidates"]] == ["games-east", "games-west"]
+    assert all(c["library_name"] == "Games" for c in recovery["candidates"])
+
+    _, nothing = call(base, "/api/v1/game/detail?platform=snes&id=424242&source=Gone")
+    assert nothing["recovery"]["candidates"] == [] and nothing["item"] is None
+
+
+def test_an_unresolved_title_mentions_libraries_that_could_not_be_read(server):
+    base, svc = server
+    overlapping_libraries(svc)
+    svc._library_reasons = {"games-west": "HTTP 502 from the library server."}
+    _, out = call(base, "/api/v1/game/detail?platform=snes&title=Nonexistent%20Game")
+    assert out["result"] == "missing" and out["recovery"]["kind"] == "missing"
+    assert "1 could not be read" in out["recovery"]["message"]
+    assert out["item"] is None and out["recovery"]["candidates"] == []
+
+
+def test_a_found_game_has_no_recovery_block(server):
+    base, _ = server
+    _, out = call(base, TITLE_URL)
+    assert out["result"] == "found" and out["recovery"] is None
+
+
+def test_the_game_page_script_keeps_the_phone_layout_and_recovery_hooks():
+    """The versions card is one card per version on a phone, with real cell labels."""
+    from romarr.ui import JS, CSS
+    card = JS[JS.index("function gameVersionsCard(d){"):JS.index("function gameRecoveryCard(d){")]
+    cells = card.count("<td role=\"cell\"")
+    assert cells == 8
+    assert card.count("data-label=") == 6 and "class=\"vfile\"" in card and "class=\"vact\"" in card
+    assert "class=\"vtable\"" in card and "data-ver-current" in card and "data-ver-jump" in card
+    assert "@media(max-width:700px){\n  table.vtable," in CSS
+    assert "content:attr(data-label)" in CSS and "table.vtable thead{position:absolute" in CSS
+    assert "gameRecoveryCard(d)+gameVersionsCard(d)" in JS and "d.recovery" in JS
+    # Old links keep working: the route still takes `#game/<slug>/<id>/<source>`.
+    assert "const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;" in JS

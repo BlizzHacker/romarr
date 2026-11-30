@@ -333,6 +333,12 @@ def _find_dats(root: "Path") -> tuple[list["Path"], str]:
 
 
 
+#: How a recovery kind is reported in `game_detail["result"]`.
+RECOVERY_RESULT = {"reading": "reading", "library-removed": "source-unavailable",
+                   "library-not-found": "source-unavailable",
+                   "library-offline": "source-unavailable", "missing": "missing"}
+
+
 def _read_failure(err: Exception) -> str:
     """Why a library read failed, in words that suggest a fix.
 
@@ -4680,9 +4686,7 @@ class ROMarr:
 
         current = version_key(row.id, row.source, row.library_id) if row is not None else None
         for v in versions:
-            source_entry = self._library_source(v["source"], v["library_id"])
-            v["library_name"] = ((source_entry[0].get("name") or source_entry[1].name)
-                                 if source_entry else v["source"])
+            v["library_name"] = self._library_label(v["source"], v["library_id"])
             v["current"] = version_key(v["id"], v["source"], v["library_id"]) == current
             v["preferred"] = v is preferred_row
             v.update(self._romm_version_actions(slug, v))
@@ -4694,6 +4698,13 @@ class ROMarr:
                  if q.platform == slug and self._title_key(q.game) == key]
         history = [e for e in self.store.history(500)
                    if e.get("platform") == slug and self._title_key(e.get("game")) == key][:25]
+        recovery = (None if row is not None else
+                    self._game_recovery(on_platform, title_key, game_id, source, library_id))
+        link_notice = ""
+        if len(matches) > 1 and game_id and not library_id:
+            link_notice = (f"This older link names record {game_id} without saying which library, and "
+                           f"{len(matches)} libraries have it. ROMarr opened the best-ranked one; "
+                           "the versions below tell them apart.")
         row_source = row.source if row is not None else source
         row_library_id = row.library_id if row is not None else library_id
         rom_id = str(row.id) if row is not None else ""
@@ -4701,7 +4712,9 @@ class ROMarr:
         return {"platform": slug, "platform_name": platform.name if platform else slug,
                 "title": name, "source": row_source if row is not None else "",
                 "library_id": row_library_id if row is not None else "",
-                "result": "found" if row is not None else self._game_detail_missing(source, library_id),
+                "result": "found" if row is not None else RECOVERY_RESULT[recovery["kind"]],
+                "recovery": recovery,
+                "link_notice": link_notice,
                 "in_library": row is not None and self._is_local(row),
                 "item": asdict(row) if row is not None else None,
                 "rom_id": rom_id, "wanted": wanted, "queue": queue, "history": history,
@@ -4716,19 +4729,80 @@ class ROMarr:
                 # row is showing.
                 "preference_title": lookup_title}
 
-    def _game_detail_missing(self, source: str, library_id: str) -> str:
-        """Explain an unavailable version without guessing which game it was."""
+    def _library_key(self, cfg: dict, backend: object) -> str:
+        """The key a library failure is recorded under: its ID, else its name."""
+        return str(cfg.get("id") or cfg.get("name") or getattr(backend, "name", ""))
+
+    def _offline_libraries(self) -> list[dict]:
+        """Configured libraries whose last read failed, with the reason."""
+        return [{"id": str(cfg.get("id") or ""),
+                 "name": str(cfg.get("name") or getattr(backend, "name", "library")),
+                 "detail": self._library_reasons[self._library_key(cfg, backend)]}
+                for cfg, backend in self.game_libraries
+                if self._library_key(cfg, backend) in self._library_reasons]
+
+    def _library_label(self, source: str, library_id: str) -> str:
+        """The library's current display name, else the label the row carries."""
+        entry = self._library_source(source, library_id)
+        return (entry[0].get("name") or entry[1].name) if entry else source
+
+    def _game_recovery(self, on_platform: list, title_key: str, game_id: str,
+                       source: str, library_id: str) -> dict:
+        """Say why a link opened nothing and list what could be meant instead.
+
+        The candidates are only offered: nothing here picks one, because a
+        record ID from a library that is gone or unreadable can name a
+        different game in the library that does answer.
+        """
+        offline = self._offline_libraries()
+        detail = {"kind": "missing", "message": "", "library": None, "offline": offline,
+                  "basis": "title" if title_key else "record-id", "candidates": []}
         if self._library_cache[0] is None or self._library_scan.get("running"):
-            return "reading"
-        if source or library_id:
-            entry = self._library_source(source, library_id)
-            if entry is None:
-                return "source-unavailable"
-            cfg, backend = entry
-            key = str(cfg.get("id") or cfg.get("name") or getattr(backend, "name", ""))
-            if key in self._library_reasons:
-                return "source-unavailable"
-        return "missing"
+            detail.update(kind="reading", message=(
+                "ROMarr is still reading your libraries, so it cannot tell yet whether "
+                "this version exists. Try again in a moment."))
+            return detail
+        label = source or "that library"
+        configured = [(cfg, backend) for cfg, backend in self.game_libraries
+                      if (str(cfg.get("id") or "") == library_id if library_id
+                          else bool(source)
+                          and (cfg.get("name") or getattr(backend, "name", "library")) == source)]
+        if library_id and not configured:
+            detail.update(kind="library-removed", message=(
+                f"The library this link points to ({label}) is no longer configured. "
+                "It was removed or disabled, so ROMarr cannot say which game this was."))
+        elif source and not configured:
+            detail.update(kind="library-not-found", message=(
+                f"No library is named {source}. It was renamed or removed, and this older "
+                "link only carries the name, so ROMarr cannot tell which."))
+        else:
+            ids = {str(cfg.get("id") or "") for cfg, _ in configured}
+            names = {str(cfg.get("name") or "") for cfg, _ in configured}
+            down = [o for o in offline if o["id"] in ids or (not o["id"] and o["name"] in names)]
+            if down:
+                detail.update(kind="library-offline", library={"id": down[0]["id"], "name": down[0]["name"]},
+                              message=(f"{down[0]['name']} could not be read just now, so this "
+                                       f"version is unavailable rather than gone. {down[0]['detail']}"))
+            elif configured:
+                cfg = configured[0][0]
+                detail.update(library={"id": str(cfg.get("id") or ""), "name": str(cfg.get("name") or "")},
+                              message=f"{label} is readable, but it no longer lists this version.")
+            elif offline:
+                detail["message"] = ("No readable library lists this game. "
+                                     f"{len(offline)} could not be read, so it may be in one of those.")
+            else:
+                detail["message"] = "No library lists this game on this platform."
+        if title_key:
+            rows = [g for g in on_platform if self._title_key(g.name) == title_key]
+        elif game_id:
+            rows = [g for g in on_platform if str(g.id) == game_id]
+        else:
+            rows = []
+        detail["candidates"] = [
+            {"id": str(g.id), "name": g.name, "file_name": g.file_name, "source": g.source,
+             "library_id": g.library_id, "library_name": self._library_label(g.source, g.library_id)}
+            for g in rows[:12]]
+        return detail
 
     def _library_source(self, source: str, library_id: str = "") -> tuple[dict, object] | None:
         """Resolve a library ID or an unambiguous legacy source label."""
