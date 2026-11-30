@@ -1,8 +1,8 @@
 # Releasing ROMarr
 
-One tag publishes every channel. After a release `vX.Y.Z` exists on GitHub,
-`.github/workflows/release-pipeline.yml` does the rest, and the steps that
-promote a build to people wait for one approval.
+A stable tag starts the release workflows. GitHub Releases and GHCR receive
+artifacts after their build checks pass. Store publishing requires the
+protected release environment and credentials for each channel.
 
 ## What you do
 
@@ -18,8 +18,8 @@ promote a build to people wait for one approval.
    Start the notes with `## New in ROMarr X.Y` and a bullet list. The same bullets
    become the Google Play changelog, the winget release notes and the Flatpak
    release entry; text after the next heading is ignored.
-3. Merge the **packaging PR** that the pipeline opens (below). `nas-packages` waits
-   up to 60 minutes after the release for it.
+3. Merge the **packaging PR** that the pipeline opens for the store manifests.
+   The native NAS packages build independently from the release tag.
 4. Open the `release-pipeline` run, choose **Review deployments**, and approve
    `release`. Google Play, the Microsoft Store, winget and the Homebrew tap start together.
 
@@ -30,6 +30,7 @@ promote a build to people wait for one approval.
 | `validate` | at once | Tag is `vX.Y.Z`; the desktop project and the Android build name the same version; `versionCode` is higher than the previous release's; `docker.yml` passed on the tag; the release has the ZIP, the MSIX and `SHA256SUMS.txt` (it waits for `windows.yml` to attach them). |
 | `packaging-pr` | at once | Rewrites all store and NAS packages for the tag and opens the PR. Every repeated checksum is checked against the release before the PR exists: source tarball (Flatpak, Homebrew, Synology), image digest (Umbrel, TrueNAS), `SHA256SUMS.txt` (winget). |
 | `render-packaging` | at once | Waits up to 60 minutes for that PR to merge, then verifies the merged files, including that the ZIP really contains `ROMarr-X.Y.Z-win-x64/ROMarr.exe`. |
+| `nas-packages` | at once | Checks out the release tag, waits for its GHCR image, refreshes the NAS versions and Synology archive checksums, and attaches packages after the vendor smoke tests. |
 | `android-build` | at once | Builds the App Bundle from the tag with no signing key present, and checks its package, `versionName` and `versionCode`. |
 | `play` | after approval | Signs with the upload key, uploads to the closed track with `fastlane supply`. |
 | `msstore` | after approval | Downloads the MSIX, checks it against `SHA256SUMS.txt`, submits it with Microsoft's `msstore` CLI. |
@@ -37,7 +38,7 @@ promote a build to people wait for one approval.
 | `homebrew` | after approval | Pushes the merged `packaging/homebrew` formula to `BlizzHacker/homebrew-romarr`. |
 
 A prerelease tag (`-alpha.N`, `-beta.N`, `-rc.N`) validates and then stops.
-Nothing in the pipeline uploads to, replaces or deletes a GitHub release asset.
+The store pipeline leaves the existing GitHub Release assets in place.
 
 ## One-time setup (the owner does this)
 
@@ -189,7 +190,14 @@ workflow with `dry_run=false`.
 - `validate` reports a version mismatch: fix the release PR's files. A tag cannot be moved
   (the "Immutable release tags" ruleset), so publish the next patch version.
 - The packaging PR is not merged within 60 minutes: merge it, then re-run
-  `render-packaging` and the jobs after it. `nas-packages` can be re-run the same way.
+  `render-packaging` and the jobs after it.
+- A native NAS build failed: use the workflow on the default branch to rebuild
+  the published tag. Omit `-f publish=true` to keep the resulting packages in
+  Actions artifacts while you review the run.
+
+  ```bash
+  gh workflow run nas-packages.yml -f tag=vX.Y.Z -f publish=true
+  ```
 - A store rejects the upload: nothing was changed on the GitHub release. Fix the cause
   and re-run that job.
 - Wrong build published to Play: halt the release in Play Console. The pipeline never promotes

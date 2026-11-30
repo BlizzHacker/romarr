@@ -18,9 +18,22 @@ on:
       - "packaging/ugreen/**"
       - "packaging/openmediavault/**"
       - ".github/workflows/nas-packages.yml"
+      - "scripts/release/**"
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Published stable release tag to rebuild, or blank to test the current templates"
+        type: string
+      publish:
+        description: "Attach tested packages to the named release"
+        type: boolean
+        default: false
+
+concurrency:
+  group: nas-packages-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -35,44 +48,73 @@ env:
 
 jobs:
   image:
-    name: published image
-    # A hard bound over the 60-minute wait, whatever a single request does.
+    name: tagged NAS inputs and published image
+    if: github.event_name != 'release' || !github.event.release.prerelease
     timeout-minutes: 62
     runs-on: ubuntu-latest
     outputs:
-      metadata_revision: ${{ steps.metadata.outputs.revision }}
+      tag: ${{ steps.target.outputs.tag }}
+      publish: ${{ steps.target.outputs.publish }}
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
-          persist-credentials: false
-      # Published tags cannot contain their own source checksum. Release runs
-      # wait for the matching package metadata to land on the default branch,
-      # then use that exact checkout throughout the workflow.
-      - name: Resolve package metadata and wait for the release image
-        id: metadata
+      - name: Resolve the source and validate any publication target
+        id: target
         env:
+          EVENT: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          WAIT_MINUTES: ${{ github.event_name == 'release' && '60' || '0' }}
-          TAG: ${{ github.event.release.tag_name }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
-          package_version() {
-            sed -n 's/^QPKG_VER="\(.*\)"$/\1/p' packaging/qnap/qpkg/romarr/qpkg.cfg
-          }
-          version=$(package_version)
-          while [ -n "$TAG" ] && [ "$TAG" != "v$version" ]; do
-            if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "::error::Packages name $version but the release is $TAG"; exit 1
+          tag=""
+          publish=false
+          case "$EVENT" in
+            release) tag="$RELEASE_TAG"; publish=true ;;
+            workflow_dispatch) tag="$INPUT_TAG"; publish="${INPUT_PUBLISH:-false}" ;;
+          esac
+          ref="$GITHUB_SHA"
+          if [ -n "$tag" ]; then
+            if ! [[ "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "::error::NAS packages require a stable release tag, vX.Y.Z."
+              exit 1
             fi
-            echo "waiting for package metadata for $TAG"
-            sleep 30
-            git fetch -q --depth 1 origin "refs/heads/$DEFAULT_BRANCH"
-            git checkout -q --detach FETCH_HEAD
-            version=$(package_version)
-          done
-          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName \
+              | jq -e --arg tag "$tag" '.tagName == $tag and (.isDraft or .isPrerelease | not)' >/dev/null
+            ref="refs/tags/$tag"
+          fi
+          if [ "$publish" = true ] && { [ -z "$tag" ] ||
+               { [ "$EVENT" = workflow_dispatch ] && [ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]; }; }; then
+            echo "::error::To attach NAS packages, run on the default branch and name a published stable release."
+            exit 1
+          fi
+          printf 'ref=%s\ntag=%s\npublish=%s\n' "$ref" "$tag" "$publish" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ steps.target.outputs.ref }}
+          path: source
+          persist-credentials: false
+      # Use the workflow revision's renderer so a dispatch can rebuild older tags.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: steps.target.outputs.tag != ''
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/release
+          path: tooling
+          persist-credentials: false
+      - name: Wait for the image and prepare one shared NAS input snapshot
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          set -eu
+          if [ -n "$TAG" ]; then
+            version="${TAG#v}"
+            wait_minutes=60
+          else
+            version=$(sed -n 's/^QPKG_VER="\(.*\)"$/\1/p' source/packaging/qnap/qpkg/romarr/qpkg.cfg)
+            wait_minutes=0
+          fi
+          deadline=$(( $(date +%s) + wait_minutes * 60 ))
           image="ghcr.io/blizzhacker/romarr:$version"
           published() {
             token=$(curl -fsS --connect-timeout 10 --max-time 30 "https://ghcr.io/token?scope=repository:blizzhacker/romarr:pull" | jq -r .token)
@@ -82,22 +124,33 @@ jobs:
           }
           until published; do
             if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "::error::$image is not published. Push the v$version tag and let docker.yml publish it first."
+              echo "::error::$image is not published. Verify docker.yml passed on v$version."
               exit 1
             fi
             echo "waiting for $image"; sleep 30
           done
-          echo "$image is published"
+          if [ -n "$TAG" ]; then
+            python3 tooling/scripts/release/release_cli.py prepare-nas --tag "$TAG" --root source
+          fi
+          echo "NAS inputs from $(git -C source rev-parse HEAD) using $image" >> "$GITHUB_STEP_SUMMARY"
+          tar -C source -cf "$RUNNER_TEMP/nas-inputs.tar" \
+            packaging/{asustor,openmediavault,qnap,synology,terramaster,ugreen}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nas-inputs
+          path: ${{ runner.temp }}/nas-inputs.tar
+          if-no-files-found: error
 
   compose:
     name: compose templates
     needs: image
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          ref: ${{ needs.image.outputs.metadata_revision }}
-          persist-credentials: false
+          name: nas-inputs
+          path: ${{ runner.temp }}/nas-inputs
+      - run: tar -xf "$RUNNER_TEMP/nas-inputs/nas-inputs.tar"
       - name: docker compose config, and a missing library refuses to start
         run: |
           set -eu
@@ -131,10 +184,11 @@ jobs:
     needs: image
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          ref: ${{ needs.image.outputs.metadata_revision }}
-          persist-credentials: false
+          name: nas-inputs
+          path: ${{ runner.temp }}/nas-inputs
+      - run: tar -xf "$RUNNER_TEMP/nas-inputs/nas-inputs.tar"
       - name: Build with spksrc
         run: |
           set -eu
@@ -150,7 +204,7 @@ jobs:
         run: sudo packaging/synology/test/dsm-spk-smoke.sh dist/romarr_noarch-dsm7_*.spk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: synology-spk
+          name: nas-package-synology-spk
           path: dist/*.spk
 
   qnap:
@@ -158,10 +212,11 @@ jobs:
     needs: image
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          ref: ${{ needs.image.outputs.metadata_revision }}
-          persist-credentials: false
+          name: nas-inputs
+          path: ${{ runner.temp }}/nas-inputs
+      - run: tar -xf "$RUNNER_TEMP/nas-inputs/nas-inputs.tar"
       - name: Build with QDK
         run: |
           set -eu
@@ -185,7 +240,7 @@ jobs:
         run: sudo PORT=16869 packaging/qnap/test/qts-qpkg-smoke.sh dist/romarr_*.qpkg
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: qnap-qpkg
+          name: nas-package-qnap-qpkg
           path: dist/*.qpkg
 
   asustor:
@@ -193,10 +248,11 @@ jobs:
     needs: image
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          ref: ${{ needs.image.outputs.metadata_revision }}
-          persist-credentials: false
+          name: nas-inputs
+          path: ${{ runner.temp }}/nas-inputs
+      - run: tar -xf "$RUNNER_TEMP/nas-inputs/nas-inputs.tar"
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: "3.12"
@@ -212,13 +268,13 @@ jobs:
         run: sudo PORT=16870 packaging/asustor/test/adm-apk-smoke.sh dist/romarr_*_any.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: asustor-apk
+          name: nas-package-asustor-apk
           path: dist/*.apk
 
   attach:
     name: Attach to the release
-    if: github.event_name == 'release'
-    needs: [compose, synology, qnap, asustor]
+    if: needs.image.outputs.publish == 'true'
+    needs: [image, compose, synology, qnap, asustor]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -228,11 +284,12 @@ jobs:
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           path: dist
+          pattern: nas-package-*
           merge-multiple: true
       - name: Upload
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ needs.image.outputs.tag }}
         run: |
           set -eu
           version="${TAG#v}"

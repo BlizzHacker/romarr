@@ -16,6 +16,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "release"))
 
+import rel_nas  # noqa: E402
 import rel_notes  # noqa: E402
 import rel_packaging as pkg  # noqa: E402
 import rel_sources  # noqa: E402
@@ -236,6 +237,34 @@ def test_zip_members_are_listed_without_downloading_the_archive():
 def test_the_checked_in_packaging_is_consistent():
     """A package that names another release than its neighbours is a broken release."""
     assert pkg.verify(ROOT, pkg.detect_version(ROOT)) == []
+
+
+def test_tagged_nas_build_renders_inputs_without_store_files(packaging_tree):
+    """Tagged NAS templates can carry their previous version without store metadata."""
+    shutil.rmtree(packaging_tree / pkg.WINGET_ROOT)
+    (packaging_tree / pkg.FORMULA).unlink()
+    source = facts().source
+    changed = rel_nas.prepare(packaging_tree, "99.0.0", source)
+
+    assert all(path.startswith(rel_nas.PREFIXES) for path in changed)
+    assert pkg.detect_version(packaging_tree) == "99.0.0"
+    assert (packaging_tree / pkg.DIGESTS).read_text() == pkg._digests("99.0.0", source)
+    assert (packaging_tree / pkg.ASUSTOR_LOG).read_text().startswith("99.0.0\n")
+    assert 'PKG_VERS = 99.0.0' in (
+        packaging_tree / 'packaging/synology/spksrc/cross/romarr/Makefile'
+    ).read_text()
+    assert rel_nas.prepare(packaging_tree, "99.0.0", source) == []
+
+
+def test_tagged_nas_build_rejects_stale_template_before_editing(packaging_tree):
+    """A mismatched template cannot partially update the other files."""
+    config = packaging_tree / 'packaging/asustor/apk/CONTROL/config.json'
+    old = pkg.detect_version(packaging_tree)
+    config.write_text(config.read_text().replace(old, "42.0.0"))
+
+    with pytest.raises(ReleaseError, match="expected the NAS template version"):
+        rel_nas.prepare(packaging_tree, "99.0.0", facts().source)
+    assert pkg.detect_version(packaging_tree) == old
 
 
 def test_swap_replaces_whole_versions_only():

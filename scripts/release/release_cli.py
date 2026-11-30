@@ -17,6 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import rel_nas  # noqa: E402
 import rel_notes  # noqa: E402
 import rel_packaging  # noqa: E402
 import rel_sources  # noqa: E402
@@ -191,6 +192,16 @@ def cmd_prepare(args) -> None:
          winget_dir=f"{rel_packaging.WINGET_ROOT}/{version}", formula=rel_packaging.FORMULA)
 
 
+def cmd_prepare_nas(args) -> None:
+    """Render NAS inputs from the stable tag without requiring store metadata."""
+    tag = rel_versions.parse_tag(args.tag)
+    if tag["prerelease"]:
+        raise ReleaseError("NAS packages require a stable release tag.")
+    version = tag["version"]
+    changed = rel_nas.prepare(Path(args.root), version, rel_sources.source_hashes(version))
+    summarise(f"Prepared NAS inputs for {args.tag}", changed)
+
+
 def cmd_notes(args) -> None:
     """Print release notes in a store's format; --out writes them to a file."""
     record = json.loads((Path(args.release_dir) / "release.json").read_text(encoding="utf-8"))
@@ -221,6 +232,7 @@ def parser() -> argparse.ArgumentParser:
     add("prepare", cmd_prepare, ("--release-dir", {"required": True}),
         ("--wait-minutes", {"type": float, "default": 0}), ("--branch", {"default": ""}),
         ("--render", {"action": "store_true"}), ("--check-zip", {"action": "store_true"}))
+    add("prepare-nas", cmd_prepare_nas)
     notes = sub.add_parser("notes")
     notes.add_argument("--release-dir", required=True)
     notes.add_argument("--version", required=True)
