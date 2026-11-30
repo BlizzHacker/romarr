@@ -51,15 +51,31 @@ const toast=()=>{},go=()=>{},confirm=()=>false;
 """
 
 
-def _update(payload: dict) -> dict:
+def _update(payload: dict, *, click_apply: bool = False) -> dict:
     """Execute the real Update renderer, including its conditional controls."""
     start = ui.JS.index("RENDER.update=async()=>")
     stop = ui.JS.index("RENDER.logs=async()=>", start)
-    script = (_BASE + _helpers() + ui.JS[start:stop] + """
-RENDER.update().then(()=>console.log(JSON.stringify({
-  html:root.innerHTML,
-  check_bound:typeof controls['#up-check']?.onclick==='function'
-}))).catch(e=>{console.error(String(e));process.exitCode=1;});
+    setup = _BASE.replace("const j=async()=>data;", """
+let command=null;
+const j=async(path, options)=>{
+  if(path==='/api/v1/command'){
+    command=JSON.parse(options.body);
+    return {ok:true};
+  }
+  return data;
+};
+""").replace("confirm=()=>false;", "confirm=()=>true,setTimeout=()=>{};")
+    script = (setup + _helpers() + ui.JS[start:stop]
+              + "const clickApply=" + json.dumps(click_apply) + ";"
+              + """
+RENDER.update().then(async()=>{
+  const button=controls['#up-apply'];
+  if(clickApply&&button)await button.onclick({target:button});
+  console.log(JSON.stringify({
+    html:root.innerHTML, command,
+    check_bound:typeof controls['#up-check']?.onclick==='function'
+  }));
+}).catch(e=>{console.error(String(e));process.exitCode=1;});
 """)
     return json.loads(_node(script, payload))
 
@@ -122,12 +138,39 @@ def test_update_page_docker_configured_is_not_effective():
 def test_update_page_git_eligible_keeps_manual_action():
     """Keep the original Update now action for capable Git installations."""
     html = _update(_payload(
-        check_status={"state": "available"},
+        check_status={"state": "available", "channel": "stable"},
         install={"kind": "git", "can_apply": True},
         settings={"auto_update": True, "auto_update_effective": True},
     ))["html"]
     assert "effective for this installation" in html
     assert 'id="up-apply"' in html
+
+
+@pytest.mark.parametrize("channel,candidate", [("stable", "1.8.2"), ("nightly", "b" * 40)])
+def test_update_page_sends_the_displayed_target(channel, candidate):
+    """The real button submits the displayed release or full Nightly revision."""
+    result = _update(_payload(
+        check_status={"state": "available", "channel": channel,
+                      "latest_revision": candidate if channel == "nightly" else ""},
+        install={"kind": "git", "can_apply": True},
+    ), click_apply=True)
+    assert result["command"] == {
+        "name": "ApplyUpdate", "target": {"channel": channel, "candidate": candidate},
+    }
+
+
+@pytest.mark.parametrize("check", [
+    {"state": "error", "channel": "stable"},
+    {"state": "available", "channel": "stable", "in_progress": True},
+    {"state": "available", "channel": "nightly", "latest_revision": "b" * 8},
+])
+def test_update_page_requires_a_verified_target_for_install(check):
+    """Never offer an unpinned install while the check is missing or stale."""
+    result = _update(_payload(
+        check_status=check, install={"kind": "git", "can_apply": True},
+    ), click_apply=True)
+    assert 'id="up-apply"' not in result["html"]
+    assert result["command"] is None
 
 
 def test_update_page_legacy_absence_is_honest():

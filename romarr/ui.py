@@ -9218,9 +9218,13 @@ RENDER.update=async()=>{
   const validSha=sha=>typeof sha==='string'&&/^[0-9a-f]{40}$/i.test(sha);
   const runningLabel=nightly&&validSha(check.running_revision)
     ?'Nightly · '+check.running_revision.slice(0,8):(d.running_version||'unknown');
-  const latestLabel=nightly
-    ?(validSha(check.latest_revision)?check.latest_revision.slice(0,8):'—')
-    :(d.latest_version||'—');
+  const candidate=nightly
+    ?(validSha(check.latest_revision)?check.latest_revision:'')
+    :d.latest_version;
+  const latestLabel=(nightly&&candidate?candidate.slice(0,8):candidate)||'—';
+  const applyTarget=verdict.state==='available'&&!check.in_progress&&!d.preview
+    &&typeof check.channel==='string'&&check.channel&&typeof candidate==='string'&&candidate
+    ?{channel:check.channel,candidate}:null;
   const latestTitle=nightly?'Latest Nightly revision'
     :(verdict.state==='available'||verdict.state==='current'?'Latest on GitHub':'Last known release');
   const kindLabel={git:'git checkout (self-update possible)',
@@ -9255,7 +9259,7 @@ RENDER.update=async()=>{
     +'</tbody></table>'
     +'<div class="row" style="gap:8px;margin-top:10px">'
     +'<button class="btn ghost" id="up-check">Check now</button>'
-    +(inst.can_apply?'<button class="btn" id="up-apply">Update now</button>':'')
+    +(inst.can_apply&&applyTarget?'<button class="btn" id="up-apply">Update now</button>':'')
     +(plugins.length?'<button class="btn ghost" id="up-plugins">Update plugins now</button>':'')
     +'</div>'
     +'<div id="up-msg" style="margin-top:10px"></div>'
@@ -9297,13 +9301,13 @@ RENDER.update=async()=>{
     }catch(err){say('request failed: '+err, true);}
     e.target.disabled=false;
   };
-  const cmd=(name)=>j('/api/v1/command',{method:'POST',
+  const cmd=(name,target)=>j('/api/v1/command',{method:'POST',
     headers:{'content-type':'application/json'},
-    body:JSON.stringify({name})});
+    body:JSON.stringify(target?{name,target}:{name})});
   $('#up-check').onclick=run('UpdateCheck',()=>cmd('UpdateCheck'));
   if($('#up-apply'))$('#up-apply').onclick=async e=>{
     if(!confirm('Update ROMarr now? Downloads in flight will defer the update; otherwise ROMarr restarts itself.'))return;
-    await run('ApplyUpdate',()=>cmd('ApplyUpdate'))(e);
+    await run('ApplyUpdate',()=>cmd('ApplyUpdate',applyTarget))(e);
   };
   if($('#up-plugins'))$('#up-plugins').onclick=run('PluginUpdate',()=>cmd('PluginUpdate'));
   const currentUpdate=()=>activePage==='update'&&(viewVersion===null||pageVersion===viewVersion);
