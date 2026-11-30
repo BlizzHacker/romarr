@@ -56,7 +56,7 @@ env:
 
 jobs:
   published:
-    name: published image (${{ matrix.name }})
+    name: scan published image (${{ matrix.name }})
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -119,7 +119,7 @@ jobs:
           category: trivy-image-${{ matrix.name }}
 
   pull-request:
-    name: built image (${{ matrix.name }})
+    name: scan built image (${{ matrix.name }})
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
