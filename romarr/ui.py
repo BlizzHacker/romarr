@@ -687,6 +687,28 @@ CSS += """
   .page{padding-bottom:max(36px,env(safe-area-inset-bottom))}
   .grid{grid-template-columns:repeat(auto-fill,minmax(130px,1fr))}
 }
+
+/* The version comparison reads as one card per version on a phone. A
+   horizontally scrolling eight-column table hid the actions off-screen. */
+.vtable td.vact{min-width:14rem}
+.vtable td.vact .mini{white-space:nowrap}
+.vtable tr[aria-current=true]{background:var(--accent-soft,rgba(142,174,210,.10))}
+ul.vcand{list-style:none;margin:0 0 10px;padding:0}
+ul.vcand li{padding:8px 0;border-bottom:1px solid var(--line-soft)}
+@media(max-width:700px){
+  table.vtable,table.vtable tbody,table.vtable tr,table.vtable td{display:block;max-width:100%;overflow:visible}
+  table.vtable thead{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+  table.vtable tr{border:1px solid var(--line);border-radius:var(--r-sm);margin:0 0 12px;padding:4px 0}
+  table.vtable tr[aria-current=true]{border-color:var(--accent-line);box-shadow:inset 3px 0 0 var(--accent)}
+  table.vtable td{border:0;padding:6px 12px;min-width:0;display:grid;grid-template-columns:7rem minmax(0,1fr);gap:8px;white-space:normal}
+  table.vtable td::before{content:attr(data-label);color:var(--dim);font-size:11px;text-transform:uppercase;letter-spacing:.04em;padding-top:2px}
+  table.vtable td.vfile{display:block}
+  table.vtable td.vfile::before,table.vtable td.vact::before{content:none}
+  table.vtable td.vact{display:flex;flex-wrap:wrap;gap:8px;padding-top:10px;white-space:normal}
+  table.vtable td.vact .mini{white-space:normal;flex:1 1 9rem;display:inline-flex;align-items:center;justify-content:center;text-align:center}
+  #game-recovery .row>*{flex:1 1 9rem;text-align:center}
+  table.vtable .mini,#game-recovery .btn,#game-recovery .mini{min-height:44px}
+}
 """
 
 
@@ -1392,7 +1414,10 @@ let metadataCachedFilename='', metadataCachedResult=null;
 let metadataProviderRevision='';
 function metadataInvalidate(){metadataCachedFilename='';metadataCachedResult=null;}
 let ROUTE_ARGS=[], ROUTE_SPEC="";
-function gameHref(platform,id,title,source=""){return "#game/"+encodeURIComponent(platform||"")+"/"+encodeURIComponent(id?String(id):"~"+title)+"/"+encodeURIComponent(source);}
+function gameHref(platform,id,title,source="",libraryId=""){
+  const route="#game/"+encodeURIComponent(platform||"")+"/"+encodeURIComponent(id?String(id):"~"+title)+"/"+encodeURIComponent(source);
+  return libraryId?route+"/"+encodeURIComponent(libraryId)+"/"+encodeURIComponent(id?title||"":""):route;
+}
 function go(pageSpec){
   const parts=String(pageSpec).split("/");
   let page=parts[0];
@@ -2568,7 +2593,7 @@ RENDER.library=async()=>{
   const moreBtn=p.querySelector('#lib-more');
   if(moreBtn) moreBtn.onclick=()=>{LIB.limit+=240;go('library');};
   document.querySelectorAll('[data-shelf]').forEach(t=>{
-    const open=()=>{const g=items[Number(t.dataset.shelf)];go(gameHref(g.platform_slug||g.platform,g.id,g.name,g.source||"").slice(1));};
+    const open=()=>{const g=items[Number(t.dataset.shelf)];go(gameHref(g.platform_slug||g.platform,g.id,g.name,g.source||"",g.library_id||"").slice(1));};
     t.onclick=open;t.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}};
   });
 };
@@ -2875,55 +2900,83 @@ RENDER.search=async()=>{
 /** Every library entry behind one game page, best first, with the reason. */
 function gameVersionsCard(d){
   const v=d.versions||[];
-  if(v.length<2)return '';
-  const safeUrl=u=>{try{const x=new URL(u);return ['http:','https:'].includes(x.protocol)?x.href:'';}catch{return '';}};
+  if(!v.length)return '';
+  const identities=new Map();
+  for(const x of v){
+    const name=x.library_name||x.source||'';
+    if(!identities.has(name))identities.set(name,new Set());
+    identities.get(name).add(x.library_id||'');
+  }
+  const at=v.findIndex(x=>x.current);
   const rows=v.map(x=>{
     const badges=[x.recommended?'<span class="pill" style="background:var(--ok);color:#08210d">Recommended</span>':'',
       x.preferred?'<span class="pill">Your default</span>':'',
       x.current?'<span class="pill">Showing</span>':'',
       x.duplicate_of?'<span class="pill" title="The same file name is also in '+esc(x.duplicate_of)+'">Also in '+esc(x.duplicate_of)+'</span>':''].join(' ');
-    const romm=safeUrl(x.romm_url||'');
-    return `<tr${x.current?' aria-current="true"':''}><td><b>${esc(x.file_name)}</b> ${badges}
+    const romm=gameDetailURL(x.romm_url),play=gameDetailURL(x.play_url),download=gameDetailURL(x.download_url);
+    const name=x.library_name||x.source||'';
+    const distinct=identities.get(name).size>1&&x.library_id;
+    return `<tr role="row"${x.current?' aria-current="true" data-ver-current="1" tabindex="-1"':''}><td role="cell" class="vfile"><b>${esc(x.file_name)}</b> ${badges}
         ${(x.warnings||[]).map(w=>'<div class="help" style="margin:2px 0;color:var(--warn)">'+esc(w)+'</div>').join('')}</td>
-      <td>${esc(x.source||'—')}</td><td>${esc((x.regions||[]).join(', ')||'—')}${x.revision?' · '+esc(x.revision):''}</td>
-      <td>${esc(x.content||x.extension||'—')}</td><td>${x.verified?'Yes':'—'}</td><td>${x.local?'On disk':'Catalogued'}</td>
-      <td style="white-space:nowrap">${x.current?'':`<a class="mini" href="${esc(gameHref(d.platform,x.id,'',x.source))}">Open</a>`}
+      <td role="cell" data-label="Library">${esc(name||'—')}${distinct?`<div class="help">Library ${esc(x.library_id.slice(-8))}</div>`:''}</td>
+      <td role="cell" data-label="Region">${esc((x.regions||[]).join(', ')||'—')}${x.revision?' · '+esc(x.revision):''}</td>
+      <td role="cell" data-label="Language">${esc((x.languages||[]).join(', ')||'—')}</td>
+      <td role="cell" data-label="Format / size">${esc(x.content||x.extension||'—')}${x.size_bytes==null?'':`<div class="help">${esc(fmtBytes(x.size_bytes))}</div>`}</td>
+      <td role="cell" data-label="Good dump tag">${x.verified?'Yes':'—'}</td><td role="cell" data-label="Where">${x.local?'On disk':'Catalogued'}</td>
+      <td role="cell" class="vact">${x.current?'':`<a class="mini" href="${esc(gameHref(d.platform,x.id,x.name,x.source,x.library_id))}">Open</a>`}
         ${x.preferred?`<button class="mini" data-prefer-id="" data-prefer-source="">Clear default</button>`
-          :`<button class="mini" data-prefer-id="${esc(x.id)}" data-prefer-source="${esc(x.source)}" title="Open this version whenever this game's page is opened">Make default</button>`}
+          :`<button class="mini" data-prefer-id="${esc(x.id)}" data-prefer-source="${esc(x.source)}" data-prefer-library="${esc(x.library_id||'')}" title="Use this version when opening a title link">Make default</button>`}
+        ${play?`<a class="mini" href="${esc(play)}" target="_blank" rel="noopener noreferrer">Play in RomM</a>`:''}
+        ${download?`<a class="mini" href="${esc(download)}" target="_blank" rel="noopener noreferrer">Download from RomM</a>`:''}
         ${romm?`<a class="mini" href="${esc(romm)}" target="_blank" rel="noopener noreferrer" title="Fix the match or metadata in RomM">RomM</a>`:''}</td></tr>`;
   }).join('');
-  return `<div class="card"><h3>${v.length} versions in your libraries</h3>
-    <p class="help">${esc(d.recommended_reason||'')} Nothing here changes or deletes a file; warnings point at entries worth checking in your library server.</p>
-    <div class="tablewrap"><table><thead><tr><th>File</th><th>Library</th><th>Region</th><th>Format</th><th>Verified</th><th>Where</th><th></th></tr></thead>
-    <tbody>${rows}</tbody></table></div></div>`;
+  const where=at>=0&&v.length>2?`<p class="help" id="ver-where">Showing version ${at+1} of ${v.length}. <button class="mini" type="button" data-ver-jump>Jump to it</button></p>`:'';
+  return `<div class="card"><h3>${v.length} ${v.length===1?'version':'versions'} in your libraries</h3>
+    <p class="help">${esc(d.recommended_reason||'')}</p>${where}
+    <div class="tablewrap" tabindex="0" role="region" aria-label="Compare library versions" style="overflow-x:auto"><table class="vtable" role="table"><thead role="rowgroup"><tr role="row"><th role="columnheader">File</th><th role="columnheader">Library</th><th role="columnheader">Region</th><th role="columnheader">Language</th><th role="columnheader">Format / size</th><th role="columnheader">Good dump tag</th><th role="columnheader">Where</th><th role="columnheader"><span class="sr-only">Actions</span></th></tr></thead>
+    <tbody role="rowgroup">${rows}</tbody></table></div>
+    <p><a href="#reports">Report an incorrect match</a></p></div>`;
+}
+
+/** Why a link opened nothing, what the operator can do, and what it might have meant. Nothing here is opened for them. */
+function gameRecoveryCard(d){
+  const r=d.recovery;
+  if(!r)return '';
+  const heading={reading:'ROMarr is still reading your libraries',
+    'library-removed':'This library was removed','library-not-found':'This library name no longer exists',
+    'library-offline':'This library is offline',missing:'This version is no longer listed'}[r.kind]||'This version is unavailable';
+  const others=(r.offline||[]).filter(o=>!(r.library&&r.library.id===o.id&&o.id));
+  const offline=others.length?`<p class="help">Libraries that could not be read right now: ${others.map(o=>'<b>'+esc(o.name)+'</b>').join(', ')}.</p>`:'';
+  const showList=r.basis==='record-id'&&!(d.versions||[]).length&&(r.candidates||[]).length;
+  const list=showList?`<h4>Entries with the same record number</h4>
+    <p class="help">They share a record number, which only means something inside one library, so they may be different games. Nothing was opened for you.</p>
+    <ul class="vcand">${r.candidates.map(c=>`<li><a href="${esc(gameHref(d.platform,c.id,c.name,c.source,c.library_id))}"><b>${esc(c.name)}</b></a>
+      <span class="help"> ${esc(c.library_name||c.source||'')}${c.file_name?' · '+esc(c.file_name):''}</span></li>`).join('')}</ul>`:'';
+  const versions=(d.versions||[]).length?'<p class="help">These versions of the same title are in the libraries that answered. Pick one to open it.</p>':'';
+  return `<div class="card" role="status" id="game-recovery"><h2>${esc(heading)}</h2>
+    ${d.title?`<p><b>${esc(d.title)}</b> <span class="help">${esc(d.platform_name||'')}</span></p>`:''}
+    <p>${esc(r.message||'')}</p>${offline}${versions}${list}
+    <div class="row"><button class="btn ghost" id="game-retry">Check again</button>
+    <a class="btn ghost" href="#library">Browse games</a><a class="btn ghost" href="#libraries">Manage libraries</a></div></div>`;
+}
+
+function gameDetailURL(value, allowRelative=false){
+  if(!value)return '';
+  try{
+    const relative=allowRelative&&value.startsWith('/');
+    const url=relative?new URL(value,location.origin):new URL(value);
+    if(relative&&url.origin!==location.origin)return '';
+    return ['http:','https:'].includes(url.protocol)&&!url.username&&!url.password?url.href:'';
+  }catch{return '';}
 }
 
 let GAME_PREF_SAVE=null;
-RENDER.game=async()=>{
-  const version=pageVersion,[slug,idOrTitle,source]=ROUTE_ARGS;
-  const current=()=>version===pageVersion&&activePage==='game';
-  // Opening another version while a default is saving must not read the old one.
-  if(GAME_PREF_SAVE)await GAME_PREF_SAVE.catch(()=>null);
-  if(!current())return;
-  const isTitle=(idOrTitle||'').startsWith('~');
-  const d=await j('/api/v1/game/detail?platform='+encodeURIComponent(slug||'')+(isTitle?'&title='+encodeURIComponent(idOrTitle.slice(1)):'&id='+encodeURIComponent(idOrTitle||''))+'&source='+encodeURIComponent(source||'')).catch(()=>null);
-  if(!current())return;
-  if(!d||!d.title){$('#page').innerHTML='<div class="empty">'+esc(d?.error||'Game not found.')+'</div>';return;}
-  const w=d.wanted,it=d.item||{};
-  $('#page').innerHTML=`<div class="card"><h2>${esc(d.title)}</h2><p class="help">${esc(d.platform_name)} · ${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
-    <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
-    ${!d.in_library?'<button class="btn" id="game-add">Monitor and search now</button><button class="btn ghost" id="game-wish">Save to wishlist</button>':''}
-    ${w?`<button class="btn ghost" id="game-monitor" aria-pressed="${w.monitored}">${w.monitored?'Pause monitoring':'Resume monitoring'}</button>`:''}
-    <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
-    <p class="help">${esc(it.summary||'')}</p></div>
-    ${gameVersionsCard(d)}
-    <div class="card"><h3>Downloads</h3>${(d.queue||[]).map(q=>`<p>${esc(q.release)} · ${esc(q.state)}<br><span class="help">${esc(q.detail||'')}</span></p>`).join('')||'<p class="help">No downloads for this game.</p>'}</div>
-    <div class="card"><h3>History</h3>${(d.history||[]).map(h=>`<p>${esc(h.kind)} · ${esc(h.detail||'')}</p>`).join('')||'<p class="help">No events yet.</p>'}</div>`;
+function wireVersionActions(d,current){
   const preferButtons=[...$('#page').querySelectorAll('[data-prefer-id]')];
   preferButtons.forEach(b=>b.onclick=async()=>{
     // One save at a time: overlapping saves could leave the shown default stale.
     preferButtons.forEach(x=>{x.disabled=true;});
-    const pick=b.dataset.preferId?{source:b.dataset.preferSource,id:b.dataset.preferId}:{};
+    const pick=b.dataset.preferId?{source:b.dataset.preferSource,id:b.dataset.preferId,library_id:b.dataset.preferLibrary}:{};
     const saving=j('/api/v1/game/meta',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({platform:d.platform,game:d.preference_title||d.title,preferred_version:pick})}).catch(()=>({error:'unreachable'}));
     GAME_PREF_SAVE=saving;
@@ -2934,7 +2987,58 @@ RENDER.game=async()=>{
     toast(r&&!r.error?(pick.id?'This version now opens by default':'Default version cleared'):(r?.error||'Could not save'));
     if(r&&!r.error)go(ROUTE_SPEC);
   });
-  const romm=$('#game-romm');if(romm){try{const url=new URL(d.romm_url);if(['http:','https:'].includes(url.protocol))romm.href=url.href;else romm.remove();}catch{romm.remove();}}
+  const jump=$('#page').querySelector('[data-ver-jump]');
+  if(jump)jump.onclick=()=>{const r=$('#page').querySelector('[data-ver-current]');if(r){r.scrollIntoView({block:'center'});r.focus({preventScroll:true});}};
+}
+
+RENDER.game=async()=>{
+  const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;
+  const current=()=>version===pageVersion&&activePage==='game';
+  // Opening another version while a default is saving must not read the old one.
+  if(GAME_PREF_SAVE)await GAME_PREF_SAVE.catch(()=>null);
+  if(!current())return;
+  const isTitle=(idOrTitle||'').startsWith('~');
+  const query=new URLSearchParams({platform:slug||'',source:source||'',library_id:libraryId||''});
+  if(isTitle)query.set('title',idOrTitle.slice(1));
+  else{
+    query.set('id',idOrTitle||'');
+    if(fallbackTitle)query.set('title',fallbackTitle);
+  }
+  const d=await j('/api/v1/game/detail?'+query).catch(()=>null);
+  if(!current())return;
+  if(!d||(!d.title&&!d.recovery)){
+    $('#page').innerHTML=`<div class="card"><h2>Game unavailable</h2><p class="help">${esc(d?.error||'ROMarr could not load this game.')}</p>
+      <div class="row"><button class="btn ghost" id="game-retry">Try again</button><a class="btn ghost" href="#library">Browse games</a></div></div>`;
+    $('#game-retry').onclick=()=>go(ROUTE_SPEC);
+    return;
+  }
+  const explicitLibrary=Boolean(!isTitle||libraryId||source);
+  if(d.recovery&&explicitLibrary){
+    $('#page').innerHTML=gameRecoveryCard(d)+gameVersionsCard(d);
+    $('#game-retry').onclick=()=>go(ROUTE_SPEC);
+    wireVersionActions(d,current);
+    return;
+  }
+  const w=d.wanted,it=d.item||{};
+  const cover=gameDetailURL(it.cover,true);
+  const details=[d.platform_name,it.year,...(it.genres||[])].filter(Boolean).map(esc).join(' · ');
+  const offlineNote=(!explicitLibrary&&d.recovery&&Array.isArray(d.recovery.offline)&&d.recovery.offline.length)?d.recovery.message:'';
+  $('#page').innerHTML=`<div class="card"><h2>${esc(d.title)}</h2><p class="help">${details}</p>
+    ${cover?`<img src="${esc(cover)}" alt="${esc(d.title)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
+    <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
+    ${offlineNote?`<p class="help" role="status">${esc(offlineNote)}</p>`:''}
+    ${d.link_notice?`<p class="help" role="status" id="game-link-notice">${esc(d.link_notice)}</p>`:''}
+    <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
+    ${!d.in_library?'<button class="btn" id="game-add">Monitor and search now</button><button class="btn ghost" id="game-wish">Save to wishlist</button>':''}
+    ${w?`<button class="btn ghost" id="game-monitor" aria-pressed="${w.monitored}">${w.monitored?'Pause monitoring':'Resume monitoring'}</button>`:''}
+    <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
+    <p class="help">${esc(it.summary||'')}</p></div>
+    ${gameVersionsCard(d)}
+    <div class="card"><h3>Downloads</h3>${(d.queue||[]).map(q=>`<p>${esc(q.release)} · ${esc(q.state)}<br><span class="help">${esc(q.detail||'')}</span></p>`).join('')||'<p class="help">No downloads for this game.</p>'}</div>
+    <div class="card"><h3>History</h3>${(d.history||[]).map(h=>`<p>${esc(h.kind)} · ${esc(h.detail||'')}</p>`).join('')||'<p class="help">No events yet.</p>'}</div>`;
+  wireVersionActions(d,current);
+  const romm=$('#game-romm');
+  if(romm){const url=gameDetailURL(d.romm_url);if(url)romm.href=url;else romm.remove();}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
   $('#game-search').onclick=()=>{go('search');$('#s-name').value=d.title;$('#s-plat').value=d.platform;$('#s-plat').dispatchEvent(new Event('change'));$('#s-go').click();};
   const save=async(monitored,search)=>{
@@ -3192,7 +3296,7 @@ RENDER.lists=async()=>{
       return;
     }
     const rows=games.map(game=>{
-      if(mode==='roms')return `<tr><td><a href="${esc(gameHref(game.platform_slug||game.platform,game.id,game.name,game.source))}">${esc(game.name)}</a></td>
+      if(mode==='roms')return `<tr><td><a href="${esc(gameHref(game.platform_slug||game.platform,game.id,game.name,game.source,game.library_id))}">${esc(game.name)}</a></td>
         <td>${esc(game.platform||'—')}</td><td>${esc(game.source||'ROM library')}</td></tr>`;
       const steamId=game.provider==='steam'&&/^[1-9][0-9]{0,9}$/.test(game.store_id||'')?game.store_id:'';
       const installed=game.installed_on?.length?`<small class="help" style="display:block">Installed on ${esc(game.installed_on.join(', '))}</small>`:'';

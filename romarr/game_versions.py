@@ -141,7 +141,8 @@ def same_title(game_name: str, file_title: str) -> bool:
 
 def _row(game, preferred: list[str]) -> dict:
     name = str(getattr(game, "name", "") or "")
-    file_name = str(getattr(game, "file_name", "") or "") or name
+    actual_name = str(getattr(game, "file_name", "") or "")
+    file_name = actual_name or name
     info = describe(file_name)
     regions = list(getattr(game, "regions", ()) or ()) or info["regions"]
     inner = inner_extension(file_name)
@@ -166,9 +167,12 @@ def _row(game, preferred: list[str]) -> dict:
     )
     return {"id": str(getattr(game, "id", "") or ""),
             "source": str(getattr(game, "source", "") or ""),
-            "name": name, "file_name": file_name,
+            "library_id": str(getattr(game, "library_id", "") or ""),
+            "name": name, "file_name": file_name, "file_name_known": bool(actual_name),
             "extension": str(getattr(game, "extension", "") or "") or inner,
             "content": inner, "regions": regions, "revision": info["revision"],
+            "languages": list(getattr(game, "languages", ()) or ()),
+            "size_bytes": getattr(game, "size_bytes", None),
             "verified": info["verified"], "tags": info["tags"], "warnings": warnings,
             "local": local, "file_key": file_name.casefold(), "score": score}
 
@@ -176,7 +180,7 @@ def _row(game, preferred: list[str]) -> dict:
 def _reason(best: dict, preferred: list[str]) -> str:
     parts = []
     if best["verified"]:
-        parts.append("verified good dump ([!])")
+        parts.append("the filename has a good dump tag ([!])")
     hit = next((r for r in best["regions"] if r.casefold() in preferred), "")
     if hit:
         parts.append(f"{hit} is one of your preferred regions")
@@ -201,10 +205,11 @@ def compare(rows: list, preferred_regions=()) -> dict:
     preferred = [str(r).casefold() for r in (preferred_regions or ())]
     versions = sorted((_row(g, preferred) for g in rows),
                       key=lambda v: (v["score"], v["source"], v["file_name"].casefold()))
-    seen: dict[str, str] = {}
+    seen: dict[str, tuple[str, str]] = {}
     for v in versions:
-        first = seen.setdefault(v["file_key"], v["source"])
-        v["duplicate_of"] = first if first != v["source"] else ""
+        library = (v["library_id"], v["source"])
+        first = seen.setdefault(v["file_key"], library)
+        v["duplicate_of"] = first[1] if first != library else ""
         v["recommended"] = False
     for v in versions:
         del v["score"], v["file_key"]

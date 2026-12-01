@@ -1920,6 +1920,8 @@ class Romm:
             meta = it.get("metadatum") if isinstance(it.get("metadatum"), dict) else {}
             genres = _vocabulary(meta.get("genres"))
             regions = _vocabulary(it.get("regions"))
+            languages = it.get("languages")
+            size_bytes = it.get("fs_size_bytes")
             # The whole date, and the year derived from it rather than read
             # separately -- two parses of the same field are two chances to
             # disagree about what year a game came out in.
@@ -1990,6 +1992,8 @@ class Romm:
                 extension=extension,
                 platform_slug=str(it.get("platform_slug") or ""),
                 file_name=str(it.get("fs_name") or ""),
+                languages=_vocabulary(languages) if isinstance(languages, list) else (),
+                size_bytes=size_bytes if type(size_bytes) is int and size_bytes >= 0 else None,
             ))
         return out
 
