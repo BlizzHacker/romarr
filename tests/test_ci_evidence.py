@@ -1,10 +1,13 @@
 """CI evidence must fail closed on stale source, missing cases and leaked data."""
 from __future__ import annotations
 
+from email.message import Message
 import importlib.util
+from io import BytesIO
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
+from urllib.error import HTTPError
 
 import pytest
 
@@ -133,6 +136,60 @@ def test_official_base_identity_and_full_sha_are_required():
         ci.live("188", "", fetch=lambda _: data)
     with pytest.raises(ValueError, match="invalid PR"):
         ci.live("../../188", "", fetch=lambda _: data)
+
+
+def test_metadata_api_retries_server_errors_only(monkeypatch):
+    """A successful retry still returns live metadata for source verification."""
+    responses = iter((503, 502, 200))
+    waits = []
+
+    def fetch(request, *, timeout):
+        result = next(responses)
+        if result != 200:
+            raise HTTPError(request.full_url, result, "private detail", Message(), None)
+        return BytesIO(b'{"state":"open"}')
+
+    monkeypatch.setattr(ci, "urlopen", fetch)
+    monkeypatch.setattr(ci, "sleep", waits.append)
+    assert ci.api("pulls/188") == {"state": "open"}
+    assert waits == [2, 4]
+
+
+@pytest.mark.parametrize(("code", "retry_after", "waits"), [
+    (403, None, []), (404, None, []), (429, "60", []),
+    (503, "60", []), (503, None, [2, 4]),
+])
+def test_metadata_api_fails_closed_outside_retry_budget(monkeypatch, code, retry_after, waits):
+    """Respect rate limits and longer delays without hiding a persistent error."""
+    delays = []
+
+    def fetch(request, *, timeout):
+        headers = Message()
+        if retry_after is not None:
+            headers["Retry-After"] = retry_after
+        raise HTTPError(request.full_url, code, "private detail", headers, None)
+
+    monkeypatch.setattr(ci, "urlopen", fetch)
+    monkeypatch.setattr(ci, "sleep", delays.append)
+    with pytest.raises(HTTPError) as caught:
+        ci.api("pulls/188")
+    assert caught.value.code == code
+    assert delays == waits
+
+
+@pytest.mark.parametrize(("repository", "head", "clean", "message"), [
+    ("fork/romarr", HEAD, True, "workflow repository"),
+    ("BlizzHacker/romarr", BASE, True, "live revision"),
+    ("BlizzHacker/romarr", HEAD, False, "checkout is unclean"),
+])
+def test_source_pin_reports_why_it_rejected_a_checkout(args, monkeypatch, repository, head, clean, message):
+    """Keep the repository, live head and checkout gates independently enforced."""
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
+    monkeypatch.setattr(ci, "live", lambda *a: {"head": head, "base": BASE})
+    monkeypatch.setattr(ci, "clean", lambda *a: clean)
+    with pytest.raises(ci.SourcePinError, match=message):
+        ci.pin(args)
+    assert not (args.private / "pin.json").exists()
 
 
 def test_git_status_checks_real_head_and_untracked_files(tmp_path, monkeypatch):
