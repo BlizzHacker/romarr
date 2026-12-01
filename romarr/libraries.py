@@ -124,6 +124,10 @@ class Game:
     platform_slug: str = ""
     file_name: str = ""
     local_path: str = ""
+    #: Stable configured library ID. The display name can change or be shared.
+    library_id: str = ""
+    languages: tuple[str, ...] = ()
+    size_bytes: int | None = None
 
 
 # Budget for the background shelf fetch. Nothing waits on it, so it is

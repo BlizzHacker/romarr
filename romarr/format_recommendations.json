@@ -1,0 +1,253 @@
+{
+  "schema": 1,
+  "upstream": {
+    "name": "rom-converto",
+    "author": "DevYukine",
+    "repo": "https://github.com/DevYukine/rom-converto",
+    "license": "MIT",
+    "doc": "docs/formats.md",
+    "section": "Recommended formats",
+    "doc_commit": "f109a4f7a",
+    "release": "v0.25.0",
+    "upstream_sources_checked": "2026-10-09",
+    "reviewed_by_romarr": "2026-11-30"
+  },
+  "validated": {
+    "chd": {"evidence": "tests/test_format_convert.py: round trip through a stand-in service", "scope": "synthetic fixtures; the real chdman path is proven only by a live run"},
+    "rvz": {"evidence": "tests/test_format_convert.py: round trip through a stand-in service", "scope": "synthetic fixtures"},
+    "wia": {"evidence": "tests/test_format_convert.py: round trip through a stand-in service", "scope": "synthetic fixtures"},
+    "gcz": {"evidence": "tests/test_format_convert.py: round trip through a stand-in service", "scope": "synthetic fixtures"},
+    "cso": {"evidence": "tests/test_format_convert.py: round trip through a stand-in service", "scope": "synthetic fixtures"},
+    "zso": {"evidence": "tests/test_format_convert.py: round trip through a stand-in service", "scope": "synthetic fixtures"},
+    "z3ds": {"evidence": "tests/test_format_convert.py: round trip through a stand-in service", "scope": "synthetic fixtures"},
+    "nsz": {"evidence": "tests/test_format_convert.py: round trip through a stand-in service", "scope": "synthetic fixtures"},
+    "wux": {"evidence": "tests/test_format_convert.py: round trip through a stand-in service", "scope": "synthetic fixtures"}
+  },
+  "declined_rows": {
+    "laserdisc": "ROMarr has no LaserDisc platform, and Compressatorium has no LaserDisc mode."
+  },
+  "platforms": {
+    "3ds": {
+      "default_player": "azahar",
+      "players": {
+        "azahar": {
+          "label": "Azahar",
+          "formats": ["z3ds"],
+          "basis": "rom-converto",
+          "upstream_row": "3ds",
+          "note": "Reads compressed Z3DS ROMs (.zcci, .zcxi, .z3dsx) and installs .zcia packages. The ROM must be decrypted; the tool refuses an encrypted one."
+        }
+      }
+    },
+    "ngc": {
+      "default_player": "dolphin",
+      "players": {
+        "dolphin": {
+          "label": "Dolphin",
+          "formats": ["rvz"],
+          "basis": "rom-converto",
+          "upstream_row": "gc-wii",
+          "note": "RVZ is Dolphin's own compressed format and restores to the original ISO."
+        }
+      }
+    },
+    "wii": {
+      "default_player": "dolphin",
+      "players": {
+        "dolphin": {
+          "label": "Dolphin",
+          "formats": ["rvz"],
+          "basis": "rom-converto",
+          "upstream_row": "gc-wii",
+          "note": "RVZ is Dolphin's own compressed format and restores to the original ISO."
+        },
+        "usb-loader-gx": {
+          "label": "USB Loader GX (real Wii)",
+          "formats": ["wbfs"],
+          "basis": "romarr",
+          "note": "A real Wii loads WBFS or ISO from a USB drive, not RVZ."
+        }
+      }
+    },
+    "wiiu": {
+      "default_player": "cemu",
+      "players": {
+        "cemu": {
+          "label": "Cemu",
+          "formats": ["wua"],
+          "also_reads": ["wux"],
+          "basis": "rom-converto",
+          "upstream_row": "wiiu",
+          "note": "WUA can bundle a game, its update and its DLC. WUX is a lossless disc-image container Cemu also reads."
+        }
+      }
+    },
+    "switch": {
+      "default_player": "eden",
+      "players": {
+        "eden": {
+          "label": "Eden",
+          "formats": ["nsp", "xci"],
+          "basis": "rom-converto",
+          "upstream_row": "switch",
+          "note": "Loads plain NSP and XCI. NSZ and XCZ are storage formats: restore them before playing."
+        },
+        "storage": {
+          "label": "Smallest storage (play after restoring)",
+          "formats": ["nsz"],
+          "basis": "romarr",
+          "note": "NSZ and XCZ shrink a library but no emulator loads them directly. Needs the operator's prod.keys on the conversion service."
+        }
+      }
+    },
+    "psx": {
+      "default_player": "duckstation",
+      "players": {
+        "duckstation": {
+          "label": "DuckStation",
+          "formats": ["chd-cd"],
+          "basis": "rom-converto",
+          "upstream_row": "psx",
+          "keep": ["sbi"],
+          "note": "Keep a game's .sbi file beside its CHD: LibCrypt games need it."
+        },
+        "retroarch": {
+          "label": "RetroArch (PlayStation cores)",
+          "formats": ["chd-cd"],
+          "basis": "romarr",
+          "keep": ["sbi"],
+          "note": "The libretro PlayStation cores read CHD. Multi-disc games need an .m3u playlist."
+        },
+        "psp-pops": {
+          "label": "PSP custom firmware (PS1 EBOOT)",
+          "formats": ["pbp"],
+          "basis": "romarr",
+          "note": "A PSP runs PS1 games from an EBOOT.PBP on custom firmware."
+        }
+      }
+    },
+    "ps2": {
+      "default_player": "pcsx2",
+      "players": {
+        "pcsx2": {
+          "label": "PCSX2",
+          "formats": ["chd-dvd", "chd-cd"],
+          "basis": "rom-converto",
+          "upstream_row": "ps2",
+          "note": "PCSX2 reads CHD. A disc image over the CD size limit is a DVD CHD."
+        },
+        "opl": {
+          "label": "Open PS2 Loader (real PS2)",
+          "formats": ["zso"],
+          "basis": "rom-converto",
+          "upstream_row": "ps2",
+          "note": "Open PS2 Loader reads ZSO from a real console's drive."
+        }
+      }
+    },
+    "psp": {
+      "default_player": "ppsspp",
+      "players": {
+        "ppsspp": {
+          "label": "PPSSPP",
+          "formats": ["cso"],
+          "basis": "rom-converto",
+          "upstream_row": "psp",
+          "note": "CSO works in PPSSPP and on a real PSP with custom firmware."
+        }
+      }
+    },
+    "saturn": {
+      "default_player": "retroarch",
+      "players": {
+        "retroarch": {
+          "label": "RetroArch (Beetle Saturn)",
+          "formats": ["chd-cd"],
+          "basis": "rom-converto",
+          "upstream_row": "saturn",
+          "note": "Convert from the cue sheet so the track layout is kept."
+        }
+      }
+    },
+    "dc": {
+      "default_player": "flycast",
+      "players": {
+        "flycast": {
+          "label": "Flycast",
+          "formats": ["chd-gd"],
+          "basis": "rom-converto",
+          "upstream_row": "dc",
+          "note": "Convert from the .gdi set and keep it: extracting a Dreamcast CHD gives a cue sheet and drops the inter-track gaps."
+        }
+      }
+    },
+    "segacd": {
+      "default_player": "retroarch",
+      "players": {
+        "retroarch": {
+          "label": "RetroArch (Genesis Plus GX)",
+          "formats": ["chd-cd"],
+          "basis": "romarr",
+          "note": "Not in rom-converto's list. The libretro core reads CHD; check your core's documentation."
+        }
+      }
+    },
+    "turbografx-16-slash-pc-engine-cd": {
+      "default_player": "retroarch",
+      "players": {
+        "retroarch": {
+          "label": "RetroArch (Beetle PCE)",
+          "formats": ["chd-cd"],
+          "basis": "romarr",
+          "note": "Not in rom-converto's list. The libretro core reads CHD; check your core's documentation."
+        }
+      }
+    },
+    "xbox": {
+      "default_player": "xemu",
+      "players": {
+        "xemu": {
+          "label": "xemu",
+          "formats": ["xiso"],
+          "basis": "rom-converto",
+          "upstream_row": "xbox",
+          "note": "xemu needs the game-partition image, not a full redump ISO. XISO trims padding; it does not compress, and it cannot be restored byte for byte."
+        }
+      }
+    },
+    "xbox360": {
+      "default_player": "xenia-canary",
+      "players": {
+        "xenia-canary": {
+          "label": "Xenia Canary",
+          "formats": ["zar"],
+          "basis": "rom-converto",
+          "upstream_row": "xbox360",
+          "note": "Loads ZAR directly. Upstream Xenia does not read ZAR."
+        },
+        "xenia": {
+          "label": "Xenia (upstream)",
+          "formats": ["iso"],
+          "basis": "romarr",
+          "note": "Upstream Xenia does not read ZAR; keep the disc image as it is."
+        }
+      }
+    }
+  },
+  "cartridge": {
+    "players": {
+      "retroarch": {
+        "label": "RetroArch (libretro cores)",
+        "formats": ["7z", "zip"],
+        "basis": "romarr",
+        "note": "libretro opens a ROM inside a 7z or zip. 7z is smaller."
+      },
+      "universal": {
+        "label": "Any player (widest support)",
+        "formats": ["zip"],
+        "basis": "romarr",
+        "note": "Almost every emulator and frontend opens a zip. Check yours before using 7z."
+      }
+    }
+  }
+}
