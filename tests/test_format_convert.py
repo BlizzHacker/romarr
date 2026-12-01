@@ -8,6 +8,7 @@ authorisation and only what still matches.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -71,7 +72,12 @@ def test_the_manifest_records_tool_versions_and_identities(tmp_path):
     assert data["tools"]["recommendations"]["doc_commit"]
     assert "untouched" in data["originals"]
     row = data["items"][0]["payload"][0]
-    assert row["sha256"] and len(row["identity"]) == 4
+    source = Path(row["path"])
+    info = source.lstat()
+    assert row["sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
+    assert row["identity"] == [
+        info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns,
+    ]
     assert [r["run_id"] for r in list_runs(manifests)] == [report.run_id]
 
 

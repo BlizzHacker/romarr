@@ -387,6 +387,8 @@ def test_windows_native_rename_survives_both_parent_replacements(tmp_path):
 def test_android_private_anchor_never_opens_filesystem_root(tmp_path, monkeypatch):
     """Android's private native anchor works when SELinux denies opening '/'."""
     import json
+    import threading
+    owner_thread = threading.get_ident()
     anchor = tmp_path / "app-files"
     root = anchor / "library"
     root.mkdir(parents=True)
@@ -397,12 +399,22 @@ def test_android_private_anchor_never_opens_filesystem_root(tmp_path, monkeypatc
     opened = []
     def guarded(path, *args, **kwargs):
         """Simulate Android app policy while preserving real dirfd-relative opens."""
+        if threading.get_ident() != owner_thread:
+            return original(path, *args, **kwargs)
         opened.append(str(path))
         if str(path) == "/":
             raise PermissionError("SELinux filesystem root denied")
         return original(path, *args, **kwargs)
     monkeypatch.setattr(os, "open", guarded)
     monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {guarded})
+    def unrelated_open():
+        """Prove another worker cannot pollute the operation's open trace."""
+        descriptor = os.open(os.devnull, os.O_RDONLY)
+        os.close(descriptor)
+    worker = threading.Thread(target=unrelated_open)
+    worker.start()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
     with reports._PinnedLibrary(root) as pins:
         assert pins.root_id == [root.stat().st_dev, root.stat().st_ino]
     assert opened == [str(anchor), "library"]
