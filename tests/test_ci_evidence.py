@@ -140,8 +140,10 @@ def test_official_base_identity_and_full_sha_are_required(monkeypatch):
         ci.live("../../188", "", fetch=lambda _: data)
 
 
-def test_metadata_api_retries_server_errors_only(monkeypatch):
+@pytest.mark.parametrize("repository", sorted(ci.TRUSTED_REPOSITORIES))
+def test_metadata_api_retries_server_errors_only(monkeypatch, repository):
     """A successful retry still returns live metadata for source verification."""
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
     responses = iter((503, 502, 200))
     waits = []
 
@@ -161,8 +163,10 @@ def test_metadata_api_retries_server_errors_only(monkeypatch):
     (403, None, []), (404, None, []), (429, "60", []),
     (503, "60", []), (503, None, [2, 4]),
 ])
-def test_metadata_api_fails_closed_outside_retry_budget(monkeypatch, code, retry_after, waits):
+@pytest.mark.parametrize("repository", sorted(ci.TRUSTED_REPOSITORIES))
+def test_metadata_api_fails_closed_outside_retry_budget(monkeypatch, code, retry_after, waits, repository):
     """Respect rate limits and longer delays without hiding a persistent error."""
+    monkeypatch.setenv("GITHUB_REPOSITORY", repository)
     delays = []
 
     def fetch(request, *, timeout):
