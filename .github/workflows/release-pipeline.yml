@@ -91,12 +91,12 @@ jobs:
       # Pipeline code always comes from the default branch for a release (so an
       # old tag can be re-run with today's pipeline) and from the run's own ref
       # otherwise, so changes to the pipeline are rehearsed before they merge.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
           path: pipeline
           persist-credentials: false
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.which.outputs.tag }}
           path: tagged
@@ -149,7 +149,7 @@ jobs:
         run: |
           echo "::notice::$TAG is a prerelease: no store, winget, Homebrew or packaging step runs."
           echo "### release-pipeline: $TAG is a prerelease, nothing published" >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-record
           path: record/
@@ -162,17 +162,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
           path: pipeline
           persist-credentials: false
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: main
           persist-credentials: false
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-record
           path: record
@@ -191,7 +191,7 @@ jobs:
           AUTOMERGE: ${{ vars.RELEASE_PACKAGING_AUTOMERGE }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: pipeline/scripts/release/open_packaging_pr.sh main packaging.patch
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.bump.outputs.changed != '0'
         with:
           name: packaging-patch
@@ -206,17 +206,17 @@ jobs:
     # A real release waits up to 60 minutes for the packaging PR to merge.
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
           path: pipeline
           persist-credentials: false
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: main
           persist-credentials: false
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-record
           path: record
@@ -234,7 +234,7 @@ jobs:
             python3 pipeline/scripts/release/release_cli.py prepare --tag "$TAG" --root main --release-dir record \
               --branch "$DEFAULT_BRANCH" --wait-minutes 60 --check-zip
           fi
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: packaging-render
           path: |
@@ -249,15 +249,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate.outputs.tag }}
           persist-credentials: false
-      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: "17"
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
       - name: Android SDK platform and build tools
@@ -285,7 +285,7 @@ jobs:
           [ "$(dump /manifest/@package)" = "$PLAY_PACKAGE" ] || { echo "::error::bundle package is not $PLAY_PACKAGE"; exit 1; }
           echo "PASS: $aab is $PLAY_PACKAGE $VERSION (versionCode $VERSION_CODE)"
           sha256sum "$aab"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-aab-unsigned
           path: desktop/android/app/build/outputs/bundle/release/app-release.aab
@@ -301,7 +301,7 @@ jobs:
     # Promotion gate: add required reviewers to this environment (docs/RELEASING.md).
     environment: release
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
           persist-credentials: false
@@ -316,12 +316,12 @@ jobs:
         run: |
           scripts/release/require_secrets.sh "Google Play" PLAY_SERVICE_ACCOUNT_JSON ANDROID_UPLOAD_KEYSTORE_BASE64 \
             ANDROID_UPLOAD_KEYSTORE_PASSWORD ANDROID_UPLOAD_KEY_ALIAS ANDROID_UPLOAD_KEY_PASSWORD
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.cfg.outputs.configured == 'true'
         with:
           name: android-aab-unsigned
           path: aab
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.cfg.outputs.configured == 'true'
         with:
           name: release-record
@@ -370,7 +370,7 @@ jobs:
     timeout-minutes: 45
     environment: release
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
           persist-credentials: false
@@ -384,7 +384,7 @@ jobs:
         run: |
           scripts/release/require_secrets.sh "Microsoft Store" AZURE_AD_TENANT_ID AZURE_AD_APPLICATION_CLIENT_ID \
             AZURE_AD_APPLICATION_SECRET SELLER_ID
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.cfg.outputs.configured == 'true'
         with:
           name: release-record
@@ -415,7 +415,7 @@ jobs:
     timeout-minutes: 20
     environment: release
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
           persist-credentials: false
@@ -424,7 +424,7 @@ jobs:
         env:
           WINGET_PAT: ${{ secrets.WINGET_PAT }}
         run: scripts/release/require_secrets.sh "winget" WINGET_PAT
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.cfg.outputs.configured == 'true'
         with:
           name: packaging-render
@@ -445,7 +445,7 @@ jobs:
     timeout-minutes: 15
     environment: release
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
           persist-credentials: false
@@ -454,7 +454,7 @@ jobs:
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: scripts/release/require_secrets.sh "Homebrew tap" HOMEBREW_TAP_TOKEN
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: steps.cfg.outputs.configured == 'true'
         with:
           name: packaging-render

@@ -58,7 +58,7 @@ jobs:
           "CARTRIDGE_BINARY=$binary" | Out-File -FilePath $env:GITHUB_ENV -Append
           "CARTRIDGE_IDENTITY=$(Join-Path $root 'binary-identity.json')" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Hand the verified binary to the token-free proof job
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Cartridge-approved-portable
           path: |
@@ -74,7 +74,7 @@ jobs:
     timeout-minutes: 8
     permissions: {}
     steps:
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: Cartridge-approved-portable
           path: ${{ runner.temp }}/cartridge-approved-binary
@@ -135,7 +135,7 @@ jobs:
           }
       - name: Upload proof without the binary or browser profile
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Cartridge-Windows-portable-proof
           path: |
