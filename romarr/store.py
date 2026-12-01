@@ -1178,6 +1178,12 @@ class Store:
                     and (mapping if mapping is not None
                          else self.settings.get("dat_catalog_platforms") or {})):
                 raise ValueError("Clear DAT catalog mappings before changing the DAT directory")
+            if ("update_channel" in patch
+                    and str(patch["update_channel"] or "stable").lower()
+                    != str(self.settings.get("update_channel") or "stable").lower()):
+                # Keep the last successful result for display, but require a
+                # new comparison after changing the saved release channel.
+                self.settings.pop("_update_checked_channel", None)
             for key, value in patch.items():
                 if key in DEFAULT_SETTINGS:
                     self.settings[key] = mapping if key == "dat_catalog_platforms" else value

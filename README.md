@@ -297,6 +297,7 @@ You can use Cartridge alongside your existing setup or keep using your favorite 
 | Docker Desktop, NAS mounts and slow library scans | [NAS library guide](docs/NAS-LIBRARIES.md) |
 | Safely rename existing library files | [Preview, selection and rollback guide](docs/EXISTING-LIBRARY-RENAME.md) |
 | Installation, Windows, backups, updates and environment variables | [Install guide](docs/INSTALL.md) |
+| Update channels, Nightly requirements and PR previews | [Update channels guide](docs/UPDATE-CHANNELS.md) |
 | Plugin availability and installation | [ROM Hub guide](docs/PLUGINS.md) |
 | API, library routing, players and browser downloads | [Feature reference](docs/FEATURES.md) |
 | Current work and requested features | [Roadmap](ROADMAP.md) |

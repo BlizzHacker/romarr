@@ -11,6 +11,7 @@ registry on disk (`$ROM_HUB_HOME`). ROMarr never edits it directly.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import dataclasses
 import logging
 import os
@@ -574,22 +575,40 @@ def plugin_sources() -> dict:
 
 
 _plugin_update_lock = threading.Lock()
+_plugin_batch_running = False
 
 
 def plugin_update_pending() -> bool:
     """Report whether a manual or scheduled batch is running."""
-    return _plugin_update_lock.locked()
+    return _plugin_batch_running
 
 
-def update_plugins() -> dict:
-    """Run one plugin batch at a time across manual and scheduled callers."""
-    if not _plugin_update_lock.acquire(blocking=False):
-        return {"ok": False, "busy": True, "updated": [], "failed": {},
-                "message": "A plugin update is already running"}
+@contextmanager
+def plugin_update_guard():
+    """Exclude plugin writes while admitting a ROMarr update."""
+    acquired = _plugin_update_lock.acquire(blocking=False)
     try:
-        return _update_plugins()
+        yield acquired
     finally:
-        _plugin_update_lock.release()
+        if acquired:
+            _plugin_update_lock.release()
+
+
+def update_plugins(*, updater_reserved=None) -> dict:
+    """Run one plugin batch at a time across manual and scheduled callers."""
+    global _plugin_batch_running
+    with plugin_update_guard() as acquired:
+        if not acquired:
+            return {"ok": False, "busy": True, "updated": [], "failed": {},
+                    "message": "Another update operation is already running"}
+        if updater_reserved is not None and updater_reserved() is not False:
+            return {"ok": False, "busy": True, "updated": [], "failed": {},
+                    "message": "ROMarr updater status must be idle before updating plugins"}
+        _plugin_batch_running = True
+        try:
+            return _update_plugins()
+        finally:
+            _plugin_batch_running = False
 
 
 def _update_plugins() -> dict:
