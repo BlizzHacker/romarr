@@ -230,13 +230,18 @@ def _convert_item(item: PlanItem, unit: SourceUnit, client: Any, timeout: int,
     run = RunItem(item.source, format=fmt.id, mode=item.mode, tool=item.tool)
     final = Path(item.expected_output)
     out_dir = final.parent
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        run.status, run.error = "failed", str(exc)
+        return run
     problem = _space_error(out_dir, 2 * item.input_bytes)
     if problem:
         run.status, run.error = "blocked", problem
         return run
-    run.payload, run.payload_sha256 = _payload_record(unit)
     staging = out_dir / f"{STAGING_PREFIX}convert-{uuid.uuid4().hex[:8]}"
     try:
+        run.payload, run.payload_sha256 = _payload_record(unit)
         run.job_id, files, error = _job(client, source=unit.primary, mode=item.mode,
                                         out_dir=staging / "out", timeout=timeout,
                                         poll=poll)
@@ -281,14 +286,16 @@ def _verify(run: RunItem, fmt, output: Path, check_dir: Path, client: Any,
 
 def _publish(run: RunItem, staged: Path, final: Path) -> None:
     """Move the output to its final name without replacing anything."""
+    output_bytes = staged.stat().st_size
+    output_sha256 = sha256_files([staged])
     try:
         library.publish_staged(staged, final, overwrite=False)
     except FileExistsError:
         run.status, run.error = "failed", f"{final.name} appeared while converting; nothing overwritten"
         return
     run.output = str(final)
-    run.output_bytes = final.stat().st_size
-    run.output_sha256 = sha256_files([final])
+    run.output_bytes = output_bytes
+    run.output_sha256 = output_sha256
     run.cleanup = {"eligible": run.status == "verified",
                    "reason": "" if run.status == "verified" else
                              "verification did not pass: " + run.verification.get("detail", "")}
@@ -306,7 +313,7 @@ def run_plan(plan: Plan, client: CompressatoriumClient, manifest_dir: str | Path
         report.error = "the conversion service is not reachable; nothing was converted"
         return report
     report.tools = tool_record(client, romarr_version)
-    wanted = set(only) if only else None
+    wanted = set(only) if only is not None else None
     for item in plan.items:
         if wanted is not None and item.source not in wanted:
             continue
@@ -331,6 +338,10 @@ def _write_playlists(plan: Plan, report: RunReport, create_missing: bool) -> lis
     for info in plan.sets:
         members = [by_source.get(d) for d in info["discs"]]
         if not members or any(m is None for m in members):
+            continue
+        if info.get("playlist") and info.get("problems"):
+            written.append({"set": info["title"], "written": "",
+                            "reason": "original playlist has unresolved entries"})
             continue
         if any(m.status not in ("verified", "already-target") for m in members):
             written.append({"set": info["title"], "written": "",
@@ -436,13 +447,13 @@ def cleanup(manifest_dir: str | Path, run_id: str, *, authorize: bool = False,
     data = load_run(manifest_dir, run_id)
     if data is None:
         return {"ok": False, "error": "no such run"}
-    wanted = set(only) if only else None
+    wanted = set(only) if only is not None else None
     results = []
     for item in data["items"]:
         if wanted is not None and item["source"] not in wanted:
             continue
         results.append(_cleanup_item(item, roots))
-    playlists = _replace_playlists(data)
+    playlists = _replace_playlists(data, roots)
     data["cleanup_log"] = data.get("cleanup_log", []) + [
         {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
          "results": results, "playlists": playlists}]
@@ -494,13 +505,17 @@ def _cleanup_item(item: dict, roots: list[str] | None = None) -> dict:
     return {"source": source, "status": "removed", "removed": removed}
 
 
-def _replace_playlists(data: dict) -> list[dict]:
+def _replace_playlists(data: dict, roots: list[str] | None = None) -> list[dict]:
     """Point an original playlist at the converted files once every disc is done."""
     items = {i["source"]: i for i in data["items"]}
     out = []
     for pl in data.get("playlists", []):
         original = pl.get("replaces")
         if not pl.get("written") or not original:
+            continue
+        if not (_inside(original, roots) and _inside(pl["written"], roots)):
+            out.append({"playlist": original, "status": "kept",
+                        "reason": "outside the allowed library roots"})
             continue
         pending = [m for m in pl.get("members", [])
                    if items.get(m, {}).get("status") != "already-target"

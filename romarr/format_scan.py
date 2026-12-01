@@ -407,7 +407,7 @@ def _disc_sets(units: list[SourceUnit], playlists: list[Playlist]) -> list[DiscS
     by_primary = {unit.primary: unit for unit in units}
     for playlist in playlists:
         members = [by_primary[e.path] for e in playlist.entries
-                   if e.path in by_primary and e.path not in placed]
+                   if e.path in by_primary]
         if len(playlist.entries) < 2 and len(members) < 2:
             continue
         found = DiscSet(playlist.path.stem, members, playlist=playlist)
@@ -427,9 +427,12 @@ def _disc_sets(units: list[SourceUnit], playlists: list[Playlist]) -> list[DiscS
         for number in sorted(set(n for n in numbers if numbers.count(n) > 1)):
             found.problems.append(f"disc {number} appears more than once")
         expected = total or max(n for n in numbers if n is not None)
-        for number in range(1, expected + 1):
-            if number not in numbers:
-                found.problems.append(f"disc {number} is missing")
+        if expected > 64:
+            found.problems.append(f"declared disc total ({expected}) exceeds maximum supported (64)")
+        else:
+            for number in range(1, expected + 1):
+                if number not in numbers:
+                    found.problems.append(f"disc {number} is missing")
         if len(members) > 1 or total:
             found.problems.append("no .m3u playlist ties these discs together")
             sets.append(found)
