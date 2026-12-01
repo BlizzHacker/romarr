@@ -19,6 +19,8 @@ import shutil
 import signal
 import subprocess
 import sys
+from time import sleep
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 
@@ -27,6 +29,10 @@ STATES = ("passed", "failed", "error", "skipped")
 FILES = {"summary.json", "cases.json"}
 STRUCTURAL = [f"tests/test_{name}.py" for name in (
     "wired", "ui_pages", "openapi", "security_claims", "brand", "docker_install", "repo_hygiene")]
+
+
+class SourcePinError(ValueError):
+    """A fixed, safe explanation for a rejected source pin."""
 
 
 def sha(value):
@@ -58,8 +64,22 @@ def api(path):
     if token:
         headers["Authorization"] = "Bearer " + token
     request = Request("https://api.github.com/repos/" + REPOSITORY + "/" + path, headers=headers)
-    with urlopen(request, timeout=15) as response:
-        return json.load(response)
+    for attempt, delay in enumerate((2, 4, 0), start=1):
+        try:
+            with urlopen(request, timeout=15) as response:
+                return json.load(response)
+        except HTTPError as error:
+            if not delay or error.code not in (500, 502, 503, 504):
+                raise
+            retry_after = error.headers.get("Retry-After")
+            if retry_after is not None and (not retry_after.isascii()
+                    or not retry_after.isdecimal() or len(retry_after) > 2
+                    or int(retry_after) > delay):
+                raise
+            error.close()
+        print(f"CI metadata API unavailable (attempt {attempt}/3); retrying in {delay}s",
+              file=sys.stderr)
+        sleep(delay)
 
 
 def live(pr, ref, fetch=api):
@@ -143,10 +163,12 @@ def collect(path):
 def pin(args):
     """Save the pre-test official source snapshot after checking exact checkout."""
     if os.environ.get("GITHUB_REPOSITORY") != REPOSITORY:
-        raise ValueError("unexpected workflow repository")
+        raise SourcePinError("workflow repository does not match")
     target = live(args.pr, args.ref)
-    if target["head"] != sha(args.expected) or not clean(args.root, target["head"]):
-        raise ValueError("source changed before tests")
+    if target["head"] != sha(args.expected):
+        raise SourcePinError("live revision does not match the expected revision")
+    if not clean(args.root, target["head"]):
+        raise SourcePinError("checkout is unclean, inaccessible, or at the wrong revision")
     write(args.private / "pin.json", {**target, "pr": args.pr, "ref": args.ref})
 
 
@@ -250,6 +272,15 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+    except SourcePinError as error:
+        print(f"CI source pin rejected: {error}", file=sys.stderr)
+        raise SystemExit(2)
+    except HTTPError as error:
+        print(f"CI metadata lookup failed: HTTP {error.code}", file=sys.stderr)
+        raise SystemExit(2)
+    except (URLError, TimeoutError):
+        print("CI metadata lookup failed: connection or timeout error", file=sys.stderr)
+        raise SystemExit(2)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, ET.ParseError):
         print("CI evidence could not be verified", file=sys.stderr)
         raise SystemExit(2)

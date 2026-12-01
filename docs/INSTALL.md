@@ -837,6 +837,12 @@ problem), the container, or `/opt/romarr` beyond `.env` and `romarr.json`.
 
 ### Docker
 
+If your Compose file pins a version tag or digest, choose the desired release
+and image variant using [Which tag to use](#which-tag-to-use). Use the published
+tag for that variant, or its digest from the official ROMarr container package,
+and update the Compose image reference before pulling. Deployments on a moving
+tag can keep their current image reference.
+
 ```bash
 cd /srv/romarr
 docker compose pull

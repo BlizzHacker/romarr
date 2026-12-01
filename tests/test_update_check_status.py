@@ -75,13 +75,16 @@ def test_successful_checks_have_distinct_ids_at_the_same_timestamp(tmp_path, mon
 
     monkeypatch.setattr("romarr.app.datetime", FixedTime)
 
-    def record(state):
-        svc._record_update_check(state, "test", checked_channel="stable", latest="1.8.2")
+    def record(state, request_id=""):
+        svc._record_update_check(state, "test", checked_channel="stable", latest="1.8.2",
+                                 request_id=request_id)
         return svc.update_status()["check_status"]
 
-    first = record("available")
-    failed = record("error")
+    first = record("available", "a" * 32)
+    failed = record("error", "b" * 32)
     second = record("available")
+    assert first["last_success_request_id"] == failed["last_success_request_id"] == "a" * 32
+    assert second["last_success_request_id"] == ""
     assert first["last_success_at"] == second["last_success_at"]
     assert failed["last_success_id"] == first["last_success_id"]
     assert first["last_success_id"] and second["last_success_id"]
@@ -600,3 +603,218 @@ def test_changing_channel_after_record_does_not_reserve_notice(
     assert not notified
     assert svc.store.settings.get("_update_notified") != "1.8.2"
     assert svc.update_status()["check_status"]["state"] == "unknown"
+
+
+def test_browser_apply_requires_an_unused_check_receipt(tmp_path, monkeypatch):
+    """A second submission cannot launch from the same successful check."""
+    svc = _svc(tmp_path)
+    monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
+    monkeypatch.setattr("romarr.app.get_build_info", lambda _: {"type": "release"})
+    env = selfupdate.Environment(kind="git", repo=str(tmp_path), branch="main",
+                                 python="python3", commit="abc", service="romarr")
+    monkeypatch.setattr(selfupdate, "detect", lambda: env)
+    launches = []
+    monkeypatch.setattr(selfupdate, "launch",
+                        lambda _env, ref: launches.append(ref) or {"ok": True})
+
+    def checked_target():
+        svc._record_update_check("available", "stable_release_version",
+                                 checked_channel="stable", latest="1.8.2")
+        return {"channel": "stable", "candidate": "1.8.2",
+                "check_id": svc.store.settings["_update_last_success_id"]}
+
+    first = checked_target()
+    legacy_target = {key: first[key] for key in ("channel", "candidate")}
+    assert svc.apply_update(displayed_target=legacy_target)["ok"]
+    assert svc.apply_update(displayed_target=legacy_target)["stale"]
+    assert svc.apply_update(displayed_target=first)["stale"]
+    reopened = _svc(tmp_path)
+    assert reopened.update_status()["check_status"]["apply_check_consumed"]
+    assert reopened.apply_update(displayed_target=first)["stale"]
+    assert launches == ["refs/tags/v1.8.2"]
+    second = checked_target()
+    assert svc.apply_update(displayed_target=first)["stale"]
+    assert svc.apply_update(displayed_target=second)["ok"]
+    assert launches == ["refs/tags/v1.8.2", "refs/tags/v1.8.2"]
+
+
+def test_browser_apply_does_not_launch_if_receipt_cannot_be_saved(tmp_path, monkeypatch):
+    """Keep the update worker idle when the consumed receipt cannot persist."""
+    svc = _svc(tmp_path)
+    monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
+    monkeypatch.setattr("romarr.app.get_build_info", lambda _: {"type": "release"})
+    env = selfupdate.Environment(kind="git", repo=str(tmp_path), branch="main",
+                                 python="python3", commit="abc", service="romarr")
+    monkeypatch.setattr(selfupdate, "detect", lambda: env)
+    svc._record_update_check("available", "stable_release_version",
+                             checked_channel="stable", latest="1.8.2")
+    target = {"channel": "stable", "candidate": "1.8.2",
+              "check_id": svc.store.settings["_update_last_success_id"]}
+
+    save_attempts = []
+
+    def fail_save(*, raise_on_error=False):
+        """Simulate a state file write failure before worker launch."""
+        save_attempts.append(raise_on_error)
+        assert raise_on_error
+        raise OSError("state write failed")
+
+    monkeypatch.setattr(svc.store, "save", fail_save)
+    monkeypatch.setattr(selfupdate, "launch", lambda *_: pytest.fail("worker launched"))
+    assert not svc.apply_update(displayed_target=target)["ok"]
+    assert save_attempts == [True]
+    assert not svc.update_status()["check_status"]["apply_check_consumed"]
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_git_status_distinguishes_source_checkout_from_worker_tools(tmp_path, monkeypatch, available):
+    """Keep Git detection compatible while reporting the worker prerequisites."""
+    from romarr import update_safety
+
+    svc = _svc(tmp_path)
+    env = selfupdate.Environment(kind="git", repo=str(tmp_path))
+    monkeypatch.setattr(selfupdate, "detect", lambda: env)
+    monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
+    monkeypatch.setattr("romarr.app.get_build_info", lambda _: {"type": "release"})
+    monkeypatch.setattr(update_safety.shutil, "which",
+                        lambda tool: tool if available or tool != "systemd-run" else None)
+    svc.store.settings.update(auto_update=True, update_check=True)
+    status = svc.update_status()
+    assert status["install"]["can_apply"]
+    assert status["install"]["worker_tools_available"] is available
+    assert status["settings"]["auto_update_effective"] is available
+
+
+
+def test_store_settings_save_preserves_the_server_owned_consumed_update_receipt(tmp_path):
+    """An older configuration form cannot replace the server's receipt state."""
+    svc = _svc(tmp_path)
+    snapshot = svc.safe_settings()
+    snapshot["_update_consumed_check_id"] = ""
+    svc.store.settings["_update_consumed_check_id"] = "a" * 32
+    snapshot["auto_update"] = not svc.store.settings["auto_update"]
+
+    saved = svc.store.update_settings(svc.restore_masked_items(snapshot))
+
+    assert saved["auto_update"] is snapshot["auto_update"]
+    assert saved["_update_consumed_check_id"] == "a" * 32
+
+
+def test_saved_channel_change_requires_a_fresh_comparison(tmp_path, monkeypatch):
+    """Keep the last release visible while invalidating its comparison."""
+    svc = _svc(tmp_path)
+    monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
+    monkeypatch.setattr("romarr.app.get_build_info", lambda _: {"type": "release"})
+    svc._record_update_check("available", "stable_release_version",
+                             checked_channel="stable", latest="1.8.2")
+    previous = svc.update_status()["check_status"]
+    svc.store.update_settings({"auto_update": True, "update_channel": "stable"})
+    assert svc.update_status()["check_status"]["state"] == "available"
+    svc.store.update_settings({"update_channel": "beta"})
+    svc.store.update_settings({"update_channel": "stable"})
+    status = svc.update_status()["check_status"]
+    assert status["state"] == "unknown"
+    assert status["reason"] == "build_or_channel_changed"
+    assert status["last_success_version"] == previous["last_success_version"]
+    svc._record_update_check("available", "stable_release_version",
+                             checked_channel="stable", latest="1.8.2")
+    status = svc.update_status()["check_status"]
+    assert status["state"] == "available"
+    assert status["last_success_id"] != previous["last_success_id"]
+
+
+def test_plugin_batch_and_update_launch_exclude_each_other(tmp_path, monkeypatch):
+    """Reject overlapping plugin writes and worker launch in either order."""
+    from romarr import hub
+
+    svc = _svc(tmp_path)
+    env = selfupdate.Environment(kind="git", repo=str(tmp_path), branch="main",
+                                 python="python3", commit="abc", service="romarr")
+    monkeypatch.setattr(selfupdate, "detect", lambda: env)
+    worker = False
+    launches = []
+
+    def launch(_env, target):
+        nonlocal worker
+        assert not hub.plugin_update_pending()
+        assert not worker
+        assert svc.run_command("PluginUpdate")["busy"]
+        launches.append(target)
+        worker = True
+        return {"ok": True}
+
+    monkeypatch.setattr(selfupdate, "worker_reserved", lambda _env: worker)
+    monkeypatch.setattr(selfupdate, "launch", launch)
+    svc.store.settings["_latest_version"] = "1.8.2"
+
+    def batch():
+        assert hub.plugin_update_pending()
+        result = svc.apply_update()
+        assert result["busy"] and not launches
+        return {"ok": True}
+
+    monkeypatch.setattr(hub, "_update_plugins", batch)
+    assert svc.run_command("PluginUpdate")["ok"]
+    assert not hub.plugin_update_pending()
+    assert svc.apply_update()["ok"]
+    assert svc.run_command("PluginUpdate")["busy"]
+    assert launches == ["refs/tags/v1.8.2"]
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_preview_and_plugin_batch_exclude_each_other(tmp_path, monkeypatch, restore):
+    """Keep the preview guard usable on contention and protect both admission orders."""
+    from romarr import hub, release_controls
+
+    svc = _svc(tmp_path)
+    reserved = False
+    calls = []
+    request_id = "a" * 32
+    guard = svc._preview_request_guard
+
+    def launch_preview(_service, _body):
+        nonlocal reserved
+        calls.append(restore)
+        assert svc.update_plugins()["busy"]
+        reserved = True
+        return {"ok": True}
+
+    def batch():
+        result = svc.run_preview_request({}, restore=restore, request_id=request_id, guard=guard)
+        assert result["busy"]
+        assert svc._preview_request_guard == guard
+        assert not calls
+        return {"ok": True}
+
+    monkeypatch.setattr(selfupdate, "worker_reserved", lambda _env: reserved)
+    monkeypatch.setattr(release_controls, "restore_preview" if restore else "apply_pr",
+                        launch_preview)
+    monkeypatch.setattr(hub, "_update_plugins", batch)
+    assert svc.update_plugins()["ok"]
+    assert svc.run_preview_request({}, restore=restore, request_id=request_id, guard=guard)["ok"]
+    assert svc.update_plugins()["busy"]
+    assert calls == [restore]
+
+
+@pytest.mark.parametrize("kind", ["docker", "none"])
+def test_non_git_install_allows_plugin_batch_without_worker(tmp_path, monkeypatch, kind):
+    """Allow the existing plugin command on installs without a Git worker."""
+    from romarr import hub
+
+    svc = _svc(tmp_path)
+    monkeypatch.setattr(selfupdate, "detect", lambda: selfupdate.Environment(kind=kind))
+    monkeypatch.setattr(hub, "_update_plugins", lambda: {"ok": True})
+    assert svc.run_command("PluginUpdate") == {"ok": True}
+
+
+def test_lxc_marker_preserves_git_worker_capability(tmp_path, monkeypatch):
+    """Treat the installer marker as presentation guidance only."""
+    monkeypatch.setattr(selfupdate, "_container_marker", lambda: False)
+    monkeypatch.delenv("ROMARR_ANDROID", raising=False)
+    monkeypatch.delenv("ROMARR_INSTALL_METHOD", raising=False)
+    monkeypatch.setattr(selfupdate, "_git", lambda *_: "fixture")
+    (tmp_path / ".git").mkdir()
+    baseline = selfupdate.detect(tmp_path)
+    monkeypatch.setenv("ROMARR_INSTALL_METHOD", "lxc")
+    assert selfupdate.detect(tmp_path) == baseline
+    assert baseline.kind == "git" and baseline.can_apply

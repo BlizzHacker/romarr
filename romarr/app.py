@@ -879,6 +879,7 @@ class ROMarr:
         # Preview validation can do network I/O before the detached worker claims ownership.
         self._preview_request_lock = threading.Lock()
         self._last_preview_request_id = ""
+        self._preview_request_guard = uuid.uuid4().hex
         # First-run setup claims serialize here after pre-hashing so concurrent
         # claimants cannot both observe an unclaimed install and mint sessions.
         self._setup_lock = threading.Lock()
@@ -1326,7 +1327,7 @@ class ROMarr:
             "PluginUpdate", "Update ROM Hub plugins from their sources",
             lambda: (86400 if self.store.settings.get(
                 "auto_update_plugins", False) else 0),
-            lambda: hub.update_plugins()["message"])
+            lambda: self.update_plugins()["message"])
         # Netplay is useless without hashes, and a shelf this size takes
         # minutes to read. Nobody should have to know that, or press a
         # button for it, so it runs daily and once at startup.
@@ -9543,7 +9544,7 @@ class ROMarr:
     def _record_update_check(self, state: str, reason: str, *,
                              checked_channel: str, latest: str = "",
                              error: str = "", checked_revision: str = "",
-                             latest_revision: str = "") -> None:
+                             latest_revision: str = "", request_id: str = "") -> None:
         """Persist one completed check without erasing the last good comparison.
 
         The legacy Boolean is cleared for unknown/error outcomes, rather than
@@ -9568,6 +9569,7 @@ class ROMarr:
             if state in ("current", "available"):
                 settings["_update_last_success"] = stamp
                 settings["_update_last_success_id"] = uuid.uuid4().hex
+                settings["_update_last_success_request_id"] = request_id
                 settings["_update_last_success_channel"] = checked_channel
                 settings["_update_last_success_version"] = latest
             self.store.save()
@@ -9576,9 +9578,10 @@ class ROMarr:
         """Snapshot the check verdict; invalidate it after a build/channel change."""
         with self._lock:
             settings = dict(self.store.settings)
-        return self._update_check_from_settings(settings)
+            in_progress = self._update_check_lock.locked()
+        return self._update_check_from_settings(settings, in_progress=in_progress)
 
-    def _update_check_from_settings(self, settings: dict) -> dict:
+    def _update_check_from_settings(self, settings: dict, *, in_progress: bool) -> dict:
         """Read a settings snapshot, or live settings while the caller holds _lock."""
         channel = str(settings.get("update_channel") or "stable").lower()
         state = str(settings.get("_update_state") or "never_checked")
@@ -9605,13 +9608,16 @@ class ROMarr:
         elif state in ("available", "current") and channel != "nightly" and (
                 get_build_info(VERSION).get("type") == "development"):
             state, reason = "unknown", "development_build"
+        success_id = settings.get("_update_last_success_id") or ""
         return {
             "state": state,
             "reason": reason,
             "channel": channel,
             "last_attempt_at": settings.get("_update_last_attempt") or "",
             "last_success_at": settings.get("_update_last_success") or "",
-            "last_success_id": settings.get("_update_last_success_id") or "",
+            "last_success_id": success_id,
+            "last_success_request_id": settings.get("_update_last_success_request_id") or "",
+            "apply_check_consumed": bool(success_id and success_id == settings.get("_update_consumed_check_id")),
             "last_success_channel": settings.get("_update_last_success_channel") or "",
             "last_success_version": settings.get("_update_last_success_version") or "",
             "last_error": (settings.get("_update_error") or ""
@@ -9622,14 +9628,15 @@ class ROMarr:
                 settings.get("_update_latest_revision") or ""
                 if channel == "nightly" and state in ("current", "available") else ""),
             "update_available": state == "available",
-            "in_progress": self._update_check_lock.locked(),
+            "in_progress": in_progress,
         }
 
-    def check_update(self, *, manual: bool = False) -> dict:
+    def check_update(self, *, manual: bool = False, request_id: str = "") -> dict:
         """Check release tags or verified Nightly ancestry without stale writes.
 
         A Nightly check is always informational, including scheduled checks.
         Only the existing stable scheduled path may notify or apply.
+        The optional request ID correlates the reply to a browser action.
         """
         import requests as _requests
 
@@ -9679,7 +9686,7 @@ class ROMarr:
                     state, reason, checked_channel=channel,
                     checked_revision=running,
                     latest_revision=verdict.get("latest_revision", ""),
-                    error=verdict.get("error", ""))
+                    error=verdict.get("error", ""), request_id=request_id)
                 message = ("new Nightly available" if state == "available" else
                            "Nightly is up to date" if state == "current" else
                            verdict.get("error") or "could not verify Nightly update availability")
@@ -9689,7 +9696,7 @@ class ROMarr:
                         "update_available": state == "available",
                         "message": message}
             if channel in ("alpha", "beta", "rc"):
-                return release_controls.check_channel(self, channel, VERSION)
+                return release_controls.check_channel(self, channel, VERSION, request_id=request_id)
             if channel != "stable":
                 self._record_update_check("unknown", "unsupported_update_channel",
                                           checked_channel=channel)
@@ -9768,7 +9775,7 @@ class ROMarr:
             newer = compare_key(latest) > compare_key(VERSION)
             state = "available" if newer else "current"
             self._record_update_check(state, "stable_release_version",
-                                      latest=latest, checked_channel=channel)
+                                      latest=latest, checked_channel=channel, request_id=request_id)
 
             if newer and not manual:
                 with self._lock:
@@ -9806,21 +9813,40 @@ class ROMarr:
             self._update_check_lock.release()
 
     def run_preview_request(self, body: dict, *, restore: bool = False,
-                            request_id: str = "") -> dict:
-        """Track a preview request from validation through worker reservation."""
+                            request_id: str = "", guard: str = "") -> dict:
+        """Admit a pinned preview request once, then track it through reservation."""
         if request_id and not re.fullmatch(r"[0-9a-f]{32}", request_id):
             raise ValueError("Invalid preview request ID")
-        with self._lock:
-            if not self._preview_request_lock.acquire(blocking=False):
-                return {"ok": False, "busy": True, "error": "A preview request is still running"}
-        try:
-            action = release_controls.restore_preview if restore else release_controls.apply_pr
-            return action(self, body)
-        finally:
+        if request_id or guard:
+            if not request_id or not re.fullmatch(r"[0-9a-f]{32}", guard):
+                raise ValueError("A preview request ID requires a valid preview request guard")
+        with ExitStack() as admission:
             with self._lock:
-                if request_id:
-                    self._last_preview_request_id = request_id
-                self._preview_request_lock.release()
+                if request_id and request_id == self._last_preview_request_id:
+                    return {"ok": False, "error": "This preview request was already processed. Check update status."}
+                if guard and guard != self._preview_request_guard:
+                    return {"ok": False, "error": "Preview status changed. Refresh status before trying again."}
+                if not self._preview_request_lock.acquire(blocking=False):
+                    return {"ok": False, "busy": True, "error": "A preview request is still running"}
+                if not admission.enter_context(hub.plugin_update_guard()):
+                    self._preview_request_lock.release()
+                    return {"ok": False, "busy": True, "error": "A plugin update is still running"}
+                self._preview_request_guard = uuid.uuid4().hex
+            try:
+                action = release_controls.restore_preview if restore else release_controls.apply_pr
+                return action(self, body)
+            finally:
+                with self._lock:
+                    if request_id:
+                        self._last_preview_request_id = request_id
+                    self._preview_request_lock.release()
+
+    def update_plugins(self) -> dict:
+        """Admit plugin writes only when no ROMarr worker can restart the service."""
+        from . import selfupdate
+
+        return hub.update_plugins(
+            updater_reserved=lambda: selfupdate.worker_reserved(selfupdate.detect()))
 
     def apply_update(self, *, expected_channel: str = "",
                      expected_release: str = "", displayed_target: dict | None = None) -> dict:
@@ -9832,12 +9858,15 @@ class ROMarr:
             return selfupdate.docker_guidance()
         if not env.can_apply:
             return {"ok": False, "error": env.detail}
-        with self._lock:
+        with self._lock, hub.plugin_update_guard() as plugin_idle:
+            if not plugin_idle:
+                return {"ok": False, "busy": True, "error": "A plugin update is still running"}
             if self._preview_request_lock.locked():
                 return {"ok": False, "busy": True, "error": "A preview request is still running"}
             channel = str(self.store.settings.get("update_channel")
                           or "stable").lower()
             revision = ""
+            check_id = None
             if channel not in release_controls.CHANNELS:
                 return {"ok": False, "error": f"unknown update channel {channel!r}"}
             if displayed_target is not None:
@@ -9846,13 +9875,19 @@ class ROMarr:
                 if release_controls.active_preview(env):
                     return {"ok": False, "stale": True,
                             "error": "A pull request preview is active. Restore your previous build before installing an update."}
-                check = self._update_check_from_settings(self.store.settings)
+                check = self._update_check_from_settings(
+                    self.store.settings, in_progress=self._update_check_lock.locked())
                 candidate = check["latest_revision"] if channel == "nightly" else check["latest_version"]
                 if (check["state"] != "available" or check["in_progress"]
                         or not candidate or displayed_target.get("channel") != channel
                         or displayed_target.get("candidate") != candidate):
                     return {"ok": False, "stale": True,
                             "error": "The available update changed. Check again before installing."}
+                # Older target objects use the current matching check receipt.
+                check_id = displayed_target.get("check_id", check["last_success_id"])
+                if not check_id or check_id != check["last_success_id"] or check["apply_check_consumed"]:
+                    return {"ok": False, "stale": True,
+                            "error": "The update check is no longer valid for installation. Check again before installing."}
                 if channel == "nightly":
                     revision = candidate
             if expected_channel and (
@@ -9869,9 +9904,10 @@ class ROMarr:
             except (TypeError, ValueError):
                 stall = 0
             if selfupdate.queue_busy(self.queue, stall_minutes=stall):
+                retry = ("the next daily check can try again"
+                         if expected_channel else "try again when downloads and imports finish")
                 return {"ok": False, "deferred": True,
-                        "error": "downloads or imports are in flight; the update "
-                                 "will apply on the next daily check"}
+                        "error": f"Downloads or imports are in flight. No update started; {retry}."}
             if channel in ("alpha", "beta", "rc") and (
                     self.store.settings.get("_update_checked_channel") != channel
                     or self.store.settings.get("_update_state") != "available"):
@@ -9885,8 +9921,24 @@ class ROMarr:
                 return {"ok": False, "error": why}
             # The same lock protects HTTP settings writes. The target remains
             # pinned to the checked release, never re-read as origin/main.
+            # Persist consumption before launch so recovery on the same build
+            # cannot make that browser receipt usable again.
+            if check_id is not None:
+                settings = self.store.settings
+                previous = settings.get("_update_consumed_check_id")
+                settings["_update_consumed_check_id"] = check_id
+                try:
+                    self.store.save(raise_on_error=True)
+                except OSError:
+                    if previous is None:
+                        settings.pop("_update_consumed_check_id", None)
+                    else:
+                        settings["_update_consumed_check_id"] = previous
+                    return {"ok": False, "error": "Could not save the update receipt. No update was started."}
             result = (selfupdate.launch(env, target, expected_revision=revision)
                       if revision else selfupdate.launch(env, target))
+            if check_id is not None and not result.get("ok"):
+                result["check_required"] = True
         if result.get("ok"):
             self.store.record(Event(kind="update", game="", platform="",
                                     release=VERSION,
@@ -9897,21 +9949,22 @@ class ROMarr:
 
     def update_status(self) -> dict:
         """Expose the current verdict separately from cached release and errors."""
-        from . import selfupdate
+        from . import selfupdate, update_safety
 
         env = selfupdate.detect()
+        worker_available = env.can_apply and update_safety.worker_tools_available()
         check = self._update_check_view()
         configured = bool(self.store.settings.get("auto_update", False))
         scheduled = bool(self.store.settings.get("update_check", True))
         development = get_build_info(VERSION).get("type") == "development"
-        effective = (configured and scheduled and env.can_apply
+        effective = (configured and scheduled and worker_available
                      and check["channel"] == "stable"
                      and _comparable_version(VERSION) and not development)
         if not configured:
             capability_reason = "disabled"
         elif not scheduled:
             capability_reason = "update_check_disabled"
-        elif not env.can_apply:
+        elif not worker_available:
             capability_reason = "install_cannot_self_update"
         elif check["channel"] in ("alpha", "beta", "rc"):
             capability_reason = "preview_channel_manual_apply"
@@ -9923,11 +9976,16 @@ class ROMarr:
             capability_reason = "development_build"
         else:
             capability_reason = "enabled"
+        with self._lock:
+            preview_pending = self._preview_request_lock.locked()
+            last_preview_request_id = self._last_preview_request_id
+            preview_request_guard = self._preview_request_guard
         return {
             "running_version": VERSION,
             "preview": release_controls.active_preview(env),
-            "preview_request_pending": self._preview_request_lock.locked(),
-            "last_preview_request_id": self._last_preview_request_id,
+            "preview_request_pending": preview_pending,
+            "last_preview_request_id": last_preview_request_id,
+            "preview_request_guard": preview_request_guard,
             "worker_reserved": selfupdate.worker_reserved(env),
             "channels": list(release_controls.CHANNELS),
             "build": get_build_info(VERSION),
@@ -9937,7 +9995,8 @@ class ROMarr:
                              if key not in ("latest_version", "update_available")},
             "install": {"kind": env.kind, "detail": env.detail,
                         "branch": env.branch, "commit": env.commit,
-                        "repo": env.repo, "can_apply": env.can_apply},
+                        "repo": env.repo, "can_apply": env.can_apply,
+                        "worker_tools_available": worker_available},
             "settings": {
                 "update_check": scheduled,
                 "auto_update": configured,
@@ -10568,7 +10627,7 @@ class ROMarr:
         if name == "ApplyUpdate":
             return self.apply_update()
         if name == "PluginUpdate":
-            return hub.update_plugins()
+            return self.update_plugins()
         if name == "RefreshLibrary":
             self.request_library_refresh()
             counted, failed = 0, []
@@ -12928,13 +12987,11 @@ def make_handler(service: ROMarr):
                 try:
                     if not isinstance(body, dict):
                         raise ValueError("Expected an object")
-                    if route.path.endswith("/apply"):
+                    if route.path.endswith(("/apply", "/restore")):
                         result = service.run_preview_request(
-                            body, request_id=self.headers.get("X-ROMarr-Preview-Request", ""))
-                    elif route.path.endswith("/restore"):
-                        result = service.run_preview_request(
-                            body, restore=True,
-                            request_id=self.headers.get("X-ROMarr-Preview-Request", ""))
+                            body, restore=route.path.endswith("/restore"),
+                            request_id=self.headers.get("X-ROMarr-Preview-Request", ""),
+                            guard=self.headers.get("X-ROMarr-Preview-Guard", ""))
                     else:
                         result = release_controls.inspect_pr(body.get("number"))
                     return self._json(200, result)
@@ -13996,11 +14053,17 @@ def make_handler(service: ROMarr):
                         str(body.get("directory") or ""),
                         delete_originals=bool(body.get("delete_originals")),
                         dry_run=bool(body.get("dry_run"))))
+                if name == "UpdateCheck" and "request_id" in body:
+                    request_id = body["request_id"]
+                    if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
+                        return self._json(400, {"error": "Invalid update check request ID"})
+                    return self._json(200, service.check_update(manual=True, request_id=request_id))
                 if name == "ApplyUpdate" and "target" in body:
                     target = body["target"]
                     if (not isinstance(target, dict)
                             or not isinstance(target.get("channel"), str)
-                            or not isinstance(target.get("candidate"), str)):
+                            or not isinstance(target.get("candidate"), str)
+                            or ("check_id" in target and not isinstance(target["check_id"], str))):
                         return self._json(400, {"error": "Invalid update target"})
                     return self._json(200, service.apply_update(displayed_target=target))
                 return self._json(200, service.run_command(name))

@@ -173,6 +173,11 @@ def _confined_layout(repo: Path, gitdir: Path, python: str) -> Path:
     return interpreter
 
 
+def worker_tools_available() -> bool:
+    """Report whether the tools needed to start the systemd worker are present."""
+    return all(shutil.which(tool) for tool in ("git", "systemctl", "systemd-run"))
+
+
 def preflight(env, target: str, *, expected_revision: str = "", expected_base: str = "") -> dict:
     """Verify exact Git root, branch, origin, clean worktree and service before launch."""
     if env.kind != "git" or not env.repo:
@@ -195,7 +200,7 @@ def preflight(env, target: str, *, expected_revision: str = "", expected_base: s
         raise ValueError("invalid Git checkout directory")
     if repo == Path("/") or any(char.isspace() for char in str(repo)):
         raise ValueError("checkout path is unsafe for a scoped systemd write allowance")
-    if not all(shutil.which(x) for x in ("git", "systemctl", "systemd-run")):
+    if not worker_tools_available():
         raise ValueError("Git and systemd manager tools are required")
     git = shutil.which("git")
     if target == "origin/main" and expected_revision:
