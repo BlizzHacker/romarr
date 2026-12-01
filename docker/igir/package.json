@@ -1,1 +1,1 @@
-{"name":"romarr-embedded-igir","private":true,"dependencies":{"igir":"5.8.1"}}
+{"name":"romarr-embedded-igir","private":true,"dependencies":{"igir":"5.8.1"},"overrides":{"tar":">=8.0.4"}}
