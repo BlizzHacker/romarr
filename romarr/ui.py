@@ -2975,7 +2975,8 @@ RENDER.game=async()=>{
     $('#game-retry').onclick=()=>go(ROUTE_SPEC);
     return;
   }
-  if(d.recovery){
+  const explicitLibrary=Boolean(!isTitle||libraryId||source);
+  if(d.recovery&&explicitLibrary){
     $('#page').innerHTML=gameRecoveryCard(d)+gameVersionsCard(d);
     $('#game-retry').onclick=()=>go(ROUTE_SPEC);
     wireVersionActions(d,current);
@@ -2984,9 +2985,11 @@ RENDER.game=async()=>{
   const w=d.wanted,it=d.item||{};
   const cover=gameDetailURL(it.cover,true);
   const details=[d.platform_name,it.year,...(it.genres||[])].filter(Boolean).map(esc).join(' · ');
+  const offlineNote=(!explicitLibrary&&d.recovery&&Array.isArray(d.recovery.offline)&&d.recovery.offline.length)?d.recovery.message:'';
   $('#page').innerHTML=`<div class="card"><h2>${esc(d.title)}</h2><p class="help">${details}</p>
     ${cover?`<img src="${esc(cover)}" alt="${esc(d.title)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
+    ${offlineNote?`<p class="help" role="status">${esc(offlineNote)}</p>`:''}
     ${d.link_notice?`<p class="help" role="status" id="game-link-notice">${esc(d.link_notice)}</p>`:''}
     <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
     ${!d.in_library?'<button class="btn" id="game-add">Monitor and search now</button><button class="btn ghost" id="game-wish">Save to wishlist</button>':''}

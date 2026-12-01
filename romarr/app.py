@@ -4757,11 +4757,6 @@ class ROMarr:
         offline = self._offline_libraries()
         detail = {"kind": "missing", "message": "", "library": None, "offline": offline,
                   "basis": "title" if title_key else "record-id", "candidates": []}
-        if self._library_cache[0] is None or self._library_scan.get("running"):
-            detail.update(kind="reading", message=(
-                "ROMarr is still reading your libraries, so it cannot tell yet whether "
-                "this version exists. Try again in a moment."))
-            return detail
         label = source or "that library"
         configured = [(cfg, backend) for cfg, backend in self.game_libraries
                       if (str(cfg.get("id") or "") == library_id if library_id
@@ -4783,6 +4778,12 @@ class ROMarr:
                 detail.update(kind="library-offline", library={"id": down[0]["id"], "name": down[0]["name"]},
                               message=(f"{down[0]['name']} could not be read just now, so this "
                                        f"version is unavailable rather than gone. {down[0]['detail']}"))
+            elif self._library_scan.get("running") or (
+                    self._library_cache[0] is None and not offline):
+                detail.update(kind="reading", message=(
+                    "ROMarr is still reading your libraries, so it cannot tell yet whether "
+                    "this version exists. Try again in a moment."))
+                return detail
             elif configured:
                 cfg = configured[0][0]
                 detail.update(library={"id": str(cfg.get("id") or ""), "name": str(cfg.get("name") or "")},
