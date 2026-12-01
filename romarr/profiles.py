@@ -494,7 +494,9 @@ class Blocklist:
             reason=reason)
 
     def add_entry(self, entry_id: str, *, title: str = "", indexer: str = "",
-                  size: int = 0, reason: str = "") -> dict:
+                  size: int = 0, reason: str = "", game: str = "",
+                  platform: str = "", download_client: str = "",
+                  download_id: str = "", manual: bool = False) -> dict:
         """Block an identity rather than a release object.
 
         A dead download is retired long after the `Release` that started it
@@ -512,8 +514,22 @@ class Blocklist:
             "reason": reason or "blocked by the operator",
             "blocked_at": int(time.time()),
         }
+        if game:
+            entry["game"] = game
+        if platform:
+            entry["platform"] = platform
+        if download_client:
+            entry["download_client"] = download_client
+        if download_id:
+            entry["download_id"] = download_id
+        if manual:
+            entry["manual"] = True
         self._entries[entry["id"]] = entry
         return entry
+
+    def get(self, entry_id: str) -> dict | None:
+        entry = self._entries.get(str(entry_id))
+        return dict(entry) if entry is not None else None
 
     def remove(self, entry_id: str) -> bool:
         return self._entries.pop(str(entry_id), None) is not None

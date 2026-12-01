@@ -7761,7 +7761,10 @@ RENDER.blocklist=async()=>{
        +'A release lands here when a download fails or you reject it.</div>')
     +'</div>';
   $('#page').querySelectorAll('button[data-un]').forEach(b=>b.onclick=async()=>{
-    await fetch('/api/v1/blocklist/'+encodeURIComponent(b.dataset.un),{method:'DELETE'});
+    b.disabled=true;
+    const d=await j('/api/v1/blocklist/'+encodeURIComponent(b.dataset.un),{method:'DELETE'}).catch(()=>({}));
+    if(d.message) toast(d.message);
+    refreshCounts();
     RENDER.blocklist();
   });
 };
@@ -9261,11 +9264,20 @@ RENDER.manualimport=async()=>{
   $('#miscan').onclick=async()=>{
     const out=$('#mires');
     out.innerHTML='<div class="empty">Scanning…</div>';
-    const d=await j('/api/v1/manualimport?path='
-      +encodeURIComponent($('#mipath').value)).catch(()=>({error:'scan failed'}));
+    let d;
+    try{
+      const r=await fetch('/api/v1/manualimport?path='+encodeURIComponent($('#mipath').value));
+      const text=await r.text();
+      try{ d=JSON.parse(text); }catch(_){ d={error:'Scan failed (HTTP '+r.status+'): '+(text.slice(0,200)||r.statusText||'empty response')}; }
+      if(!r.ok && !d.error) d.error='Scan failed (HTTP '+r.status+' '+r.statusText+')';
+    }catch(err){
+      d={error:'Scan request failed: '+(err&&err.message?err.message:String(err))};
+    }
     if(d.error){out.innerHTML='<div class="panel-note panel-warn">'+esc(d.error)+'</div>';return;}
     const c=d.candidates||[];
-    out.innerHTML='<p class="help">'+c.length+' importable, '+(d.skipped||0)+' skipped.</p>'
+    const warns=Array.isArray(d.warnings)&&d.warnings.length
+      ? '<div class="panel-note panel-warn">'+d.warnings.map(w=>esc(w)).join('<br>')+'</div>' : '';
+    out.innerHTML=warns+'<p class="help">'+c.length+' importable, '+(d.skipped||0)+' skipped.</p>'
       +(c.length
         ?'<div class="row" style="margin-bottom:10px">'
          +'<button class="btn ghost" id="miall">Import everything verified</button></div>'
