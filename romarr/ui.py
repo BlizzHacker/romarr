@@ -1703,7 +1703,18 @@ RENDER.hub=async()=>{
         +'<div class="row"><button class="mini accent" type="submit">Save</button>'
         +(cm.api_key_set&&cm.source!=='env'?'<button class="mini" id="cm-clear" type="button">Clear API key</button>':'')
         +'</div></form>'
-        +'<p class="help">'+esc(cm.credit||'')+'</p></div>' : '';
+        +'<p class="help">'+esc(cm.credit||'')+'</p></div>'
+        +'<div style="margin-top:12px"><b>Format preview</b>'
+        +'<p class="help">See which format each file would become for a platform and player, '
+        +'what cannot be done and why, and the estimated saving. Read-only: nothing is converted, '
+        +'written or removed. Running a conversion and cleaning up originals are separate API '
+        +'requests (see docs/CONVERSION.md).</p>'
+        +'<form id="fp-form" autocomplete="off"><div class="row">'
+        +'<input id="fp-dir" placeholder="/library/psx" maxlength="1024" required>'
+        +'<input id="fp-platform" placeholder="platform, e.g. psx" maxlength="64">'
+        +'<input id="fp-player" placeholder="player, e.g. duckstation" maxlength="64"></div>'
+        +'<div class="row"><button class="mini accent" type="submit">Preview</button></div></form>'
+        +'<div id="fp-out"></div></div>' : '';
     const md=hs.mdm||{};
     const mdOpt=(value,label,current)=>'<option value="'+esc(value)+'"'
       +(current===value?' selected':'')+'>'+esc(label)+'</option>';
@@ -2171,6 +2182,31 @@ RENDER.hub=async()=>{
     };
     if(cmClear) cmClear.onclick=async()=>{
       await submitCm({clear_api_key:true},'Compressatorium API key cleared');
+    };
+    const fpF=$('#fp-form');
+    if(fpF) fpF.onsubmit=async e=>{
+      e.preventDefault();
+      const out=$('#fp-out');
+      out.innerHTML='<p class="help">Reading the folder...</p>';
+      let d;
+      try{
+        d=await j('/api/v1/conversion/preview',{method:'POST',
+          headers:{'content-type':'application/json'},
+          body:JSON.stringify({directory:$('#fp-dir').value.trim(),
+            platform:$('#fp-platform').value.trim(),player:$('#fp-player').value.trim()})});
+      }catch(err){out.innerHTML='<p class="help">Could not read the folder.</p>';return;}
+      if(d.error){out.innerHTML='<p class="help">'+esc(d.error)+'</p>';return;}
+      const t=d.totals||{},sv=t.estimated_saving_bytes||[0,0];
+      const rows=(d.items||[]).map(i=>'<tr><td>'+esc(i.source.split(/[\/]/).pop())+'</td><td>'
+        +esc(i.status)+'</td><td>'+esc(i.format||'')+'</td><td>'
+        +esc(i.reason||i.verification||'')+(i.code?' ['+esc(i.code)+']':'')+'</td></tr>').join('');
+      const sets=(d.sets||[]).map(s=>'<li><b>'+esc(s.title)+'</b>: '
+        +esc((s.problems||[]).join('; ')||'playlist ties the discs together')+'</li>').join('');
+      out.innerHTML='<p class="help">'+esc(String(t.items||0))+' file(s). Estimated saving '
+        +fmtBytes(sv[0])+' to '+fmtBytes(sv[1])+' ('+esc(t.estimate_basis||'')+').</p>'
+        +(rows?'<table><thead><tr><th>File</th><th>Status</th><th>Format</th><th>Why / how it is checked</th></tr></thead><tbody>'
+          +rows+'</tbody></table>':'<p class="help">Nothing there ROMarr can convert.</p>')
+        +(sets?'<p class="help">Multi-disc sets</p><ul>'+sets+'</ul>':'');
     };
     const mdF=$('#md-form');
     const mdClear=$('#md-clear');

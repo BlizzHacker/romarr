@@ -316,6 +316,8 @@ Thanks to the library, emulator and preservation projects ROMarr works with, and
 
 Batch decompression and opt-in Switch NSZ/XCZ compression hand files to [Compressatorium](https://github.com/pacnpal/compressatorium) by pacnpal over its HTTP API, through the preinstalled [Compressatorium plugin](https://github.com/BlizzHacker/rom-hub-compressatorium); no Compressatorium code is included.
 
+Before converting a library, ROMarr can preview the format each player wants, flag multi-disc playlists and companion files, estimate the saving, and verify every output before any original is touched: see [Converting a library](docs/CONVERSION.md). Its recommendations were written with reference to [rom-converto](https://github.com/DevYukine/rom-converto) by DevYukine (MIT).
+
 ScreenScraper and SteamGridDB metadata are ported from MIT-licensed [RetroArr](https://github.com/RiDDiX/RetroArr), Copyright (c) 2026 RetroArr.
 
 Demo and executable refusals, Usenet minimum age and retention, and complete-edition detection follow the behaviour of [Gamarr](https://github.com/gamarr-app/Gamarr); no Gamarr code is included.

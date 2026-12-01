@@ -79,6 +79,7 @@ from .cartridge import CartridgeHub
 from .emulator_catalog import resource_catalog
 from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
+from . import conversion_api
 from .decompress import run_batch as run_decompress_batch
 from . import switch_compress
 from .switch_report import report as build_switch_report
@@ -12376,6 +12377,10 @@ def make_handler(service: ROMarr):
                 return self._json(200, hub.exo2romm_status())
             if route.path == "/api/v1/hub/compressatorium":
                 return self._json(200, _compressatorium_status(service))
+            if route.path == "/api/v1/conversion/formats":
+                return self._json(*conversion_api.formats(query))
+            if route.path == "/api/v1/conversion/runs":
+                return self._json(*conversion_api.runs(service, query))
             if route.path == "/api/v1/hub/mdm":
                 return self._json(200, _mdm_status())
             if route.path == "/api/v1/arcade-punks":
@@ -13388,6 +13393,12 @@ def make_handler(service: ROMarr):
                     "ok": got.ok, "url": got.url, "host": got.host,
                     "reason": got.reason,
                 })
+            if route.path == "/api/v1/conversion/preview":
+                return self._json(*conversion_api.preview(service, body))
+            if route.path == "/api/v1/conversion/run":
+                return self._json(*conversion_api.run(service, body))
+            if route.path == "/api/v1/conversion/cleanup":
+                return self._json(*conversion_api.cleanup(service, body))
             if route.path == "/api/v1/hub/compressatorium":
                 from . import compressatorium_plugin
                 payload = body if isinstance(body, dict) else {}
