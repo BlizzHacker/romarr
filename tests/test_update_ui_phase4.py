@@ -1673,15 +1673,17 @@ const note=$('#up-plugin-inventory-note');
 const warning=note.textContent;
 const oldInventory=$('#up-plugin-panel').innerHTML??$('#page').innerHTML;
 const retry=!!$('#up-status-retry');
+const blocked=$('#up-plugins').disabled;
 failInventory=false;
 await click('#up-status-retry');
 await new Promise(resolve=>setImmediate(resolve));
-return {warning,oldInventory,retry,cleared:note.hidden,writes,
-  message:$('#up-plugin-msg').innerHTML,inventory:$('#up-plugin-panel').innerHTML};
+return {warning,oldInventory,retry,blocked,enabled:!$('#up-plugins').disabled,
+  cleared:note.hidden,writes,message:$('#up-plugin-msg').innerHTML,inventory:$('#up-plugin-panel').innerHTML};
 """, _payload(plugins={"Example":{"source":"fixture","commit":"a"*40}},
               plugin_update_pending=False, replyLost=reply_lost))
     assert result["warning"] == "Installed plugin revisions could not be refreshed. Use Refresh status."
     assert result["retry"] and result["cleared"] and result["writes"] == 1
+    assert result["blocked"] and result["enabled"]
     assert "aaaaaaaa" in result["oldInventory"] and "bbbbbbbb" in result["inventory"]
     expected = "outcome could not be verified" if reply_lost else "Plugin updated"
     assert expected in result["message"]
@@ -2409,6 +2411,43 @@ return {commands,preserved,saved};
         timer="const timers=[];const setTimeout=callback=>timers.push(callback);")
     assert result == {"commands": ["beta"] if changed else ["beta", "beta"],
                       "preserved": True, "saved": "alpha" if changed else "beta"}
+
+
+def test_auto_recheck_keeps_deferred_save_when_the_server_is_busy():
+    """Preserve Save and check when the automatic timer runs before status poll."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let activePage='update',pageVersion=1;
+let phase=0, statusReads=0, checks=0, finishStatus;
+const j=async(url)=>{
+  if(url==='/api/v1/command'){
+    checks++;
+    return {ok:false,busy:true};
+  }
+  if(!phase)return data;
+  if(++statusReads===1)return {...data,check_status:{
+    ...data.check_status,state:'unknown',reason:'build_or_channel_changed'}};
+  if(statusReads===2)return new Promise(resolve=>{finishStatus=resolve;});
+  return data;
+};
+""", """
+phase=1;
+pageVersion++;
+const deferred={channel:'stable'};
+RENDER.update.channelSave=deferred;
+RENDER.update.deferredChannelCheck=deferred;
+await RENDER.update();
+const timer=timers.find(entry=>entry.delay===0);
+timer.callback();
+await new Promise(resolve=>setImmediate(resolve));
+const retained=RENDER.update.deferredChannelCheck===deferred;
+activePage='status';
+finishStatus(data);
+await new Promise(resolve=>setImmediate(resolve));
+return {checks,retained};
+""", _payload(worker_reserved=False),
+        timer="const timers=[];const setTimeout=(callback,delay)=>timers.push({callback,delay});")
+    assert result == {"checks": 1, "retained": True}
 
 
 def test_unverified_worker_status_disables_plugin_writes():

@@ -110,6 +110,16 @@ def test_the_installer_verifies_the_service_actually_answers():
         "a failed start must say where to look")
 
 
+def test_the_lxc_update_adds_the_install_marker_before_restarting():
+    """Give existing units the same update guidance as a fresh LXC install."""
+    body = UPDATE.read_text(encoding="utf-8")
+    marker = "Environment=ROMARR_INSTALL_METHOD=lxc"
+    assert marker in CT.read_text(encoding="utf-8")
+    install = body.index("/etc/systemd/system/romarr.service.d/10-romarr-install-method.conf")
+    assert body.index(marker) < install < body.index("systemctl daemon-reload")
+    assert body.index("systemctl daemon-reload") < body.index("systemctl stop romarr")
+
+
 def test_the_update_path_preserves_state():
     """romarr.json holds the API key and the password hash; .env holds every
     credential. An update that loses them is a reinstall."""

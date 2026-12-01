@@ -700,6 +700,29 @@ def test_store_settings_save_preserves_the_server_owned_consumed_update_receipt(
     assert saved["_update_consumed_check_id"] == "a" * 32
 
 
+def test_saved_channel_change_requires_a_fresh_comparison(tmp_path, monkeypatch):
+    """Keep the last release visible while invalidating its comparison."""
+    svc = _svc(tmp_path)
+    monkeypatch.setattr("romarr.app.VERSION", "1.8.1")
+    monkeypatch.setattr("romarr.app.get_build_info", lambda _: {"type": "release"})
+    svc._record_update_check("available", "stable_release_version",
+                             checked_channel="stable", latest="1.8.2")
+    previous = svc.update_status()["check_status"]
+    svc.store.update_settings({"auto_update": True, "update_channel": "stable"})
+    assert svc.update_status()["check_status"]["state"] == "available"
+    svc.store.update_settings({"update_channel": "beta"})
+    svc.store.update_settings({"update_channel": "stable"})
+    status = svc.update_status()["check_status"]
+    assert status["state"] == "unknown"
+    assert status["reason"] == "build_or_channel_changed"
+    assert status["last_success_version"] == previous["last_success_version"]
+    svc._record_update_check("available", "stable_release_version",
+                             checked_channel="stable", latest="1.8.2")
+    status = svc.update_status()["check_status"]
+    assert status["state"] == "available"
+    assert status["last_success_id"] != previous["last_success_id"]
+
+
 def test_plugin_batch_and_update_launch_exclude_each_other(tmp_path, monkeypatch):
     """Reject overlapping plugin writes and worker launch in either order."""
     from romarr import hub
@@ -713,6 +736,7 @@ def test_plugin_batch_and_update_launch_exclude_each_other(tmp_path, monkeypatch
 
     def launch(_env, target):
         nonlocal worker
+        assert not hub.plugin_update_pending()
         assert not worker
         assert svc.run_command("PluginUpdate")["busy"]
         launches.append(target)
@@ -724,12 +748,14 @@ def test_plugin_batch_and_update_launch_exclude_each_other(tmp_path, monkeypatch
     svc.store.settings["_latest_version"] = "1.8.2"
 
     def batch():
+        assert hub.plugin_update_pending()
         result = svc.apply_update()
         assert result["busy"] and not launches
         return {"ok": True}
 
     monkeypatch.setattr(hub, "_update_plugins", batch)
     assert svc.run_command("PluginUpdate")["ok"]
+    assert not hub.plugin_update_pending()
     assert svc.apply_update()["ok"]
     assert svc.run_command("PluginUpdate")["busy"]
     assert launches == ["refs/tags/v1.8.2"]

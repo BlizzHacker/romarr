@@ -9370,7 +9370,7 @@ RENDER.update=async()=>{
     ||d.check_status?.in_progress===true||(statusRetryRequired&&!(checkOnly&&legacyCheckReady));
   const pluginBatchActive=data=>updatingPlugins||pluginStatusUnverified||data.plugin_update_pending===true;
   const applyBlocked=()=>operationBlocked()||pluginBatchActive(d);
-  const pluginBlocked=()=>pluginBatchActive(d)
+  const pluginBlocked=()=>pluginBatchActive(d)||pluginInventoryStale
     ||applyPending||previewPending||statusRetryRequired||pendingWorker!==null||workerStatusBlocks(d);
   const validPreviewGuard=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
   const canRetryPreview=data=>!pluginBatchActive(data)&&previewRetryVerified&&validPreviewGuard(unverifiedPreviewRequest?.guard)
@@ -9992,8 +9992,17 @@ RENDER.update=async()=>{
     if(invalidatedCheckScheduled||!canRecheck())return;
     invalidatedCheckScheduled=true;
     setTimeout(()=>{
-      if(canRecheck())void run($('#up-check'),'UpdateCheck');
-      else invalidatedCheckScheduled=false;
+      if(!canRecheck()){
+        invalidatedCheckScheduled=false;
+        return;
+      }
+      const deferred=RENDER.update.deferredChannelCheck;
+      const channel=d.settings?.update_channel||d.check_status?.channel||'stable';
+      if(deferred?.channel===channel){
+        void run($('#up-check'),'UpdateCheck',null,'#up-advanced-message',deferred);
+      }else{
+        void run($('#up-check'),'UpdateCheck');
+      }
     },0);
   }
   if(waitingForCheck())void poll(!!RENDER.update.deferredChannelCheck);

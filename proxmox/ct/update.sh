@@ -118,6 +118,15 @@ else
   info "Python is older than 3.12: updating without ROM Hub (the Plugins tab stays off)"
 fi
 
+# Add the same install marker as a fresh LXC install without replacing
+# the existing service unit or its operator settings.
+install -d -m 0755 /etc/systemd/system/romarr.service.d
+MARKER_TMP=$(mktemp /etc/systemd/system/romarr.service.d/.install-method.XXXXXXXX)
+printf '%s\n' '[Service]' 'Environment=ROMARR_INSTALL_METHOD=lxc' > "$MARKER_TMP"
+chmod 0644 "$MARKER_TMP"
+mv -f -- "$MARKER_TMP" /etc/systemd/system/romarr.service.d/10-romarr-install-method.conf
+systemctl daemon-reload
+
 # Only now. Every check above can fail, and each one used to happen after the
 # service had already been stopped -- so a download that 404'd or an archive
 # that would not unpack left ROMarr down for a reason that had nothing to do
