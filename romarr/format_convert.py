@@ -381,11 +381,26 @@ def _write_json(path: Path, data: dict) -> None:
     os.replace(part, path)
 
 
-def load_run(manifest_dir: str | Path, run_id: str) -> dict | None:
-    """A recorded run, or None. `run_id` is checked: it names a file."""
+def _manifest_path(manifest_dir: str | Path, run_id: str) -> Path | None:
+    """The manifest file for `run_id`, kept inside `manifest_dir`, or None.
+
+    A run id names a file, so it must look like one ROMarr issued and, once
+    joined to the folder, still resolve inside it.
+    """
     if not _RUN_ID.fullmatch(str(run_id or "")):
         return None
-    path = Path(manifest_dir) / f"{run_id}.json"
+    folder = str(manifest_dir)
+    try:
+        return Path(confined(os.path.join(folder, f"{run_id}.json"), [folder]))
+    except ValueError:
+        return None
+
+
+def load_run(manifest_dir: str | Path, run_id: str) -> dict | None:
+    """A recorded run, or None."""
+    path = _manifest_path(manifest_dir, run_id)
+    if path is None:
+        return None
     try:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -431,7 +446,7 @@ def cleanup(manifest_dir: str | Path, run_id: str, *, authorize: bool = False,
     data["cleanup_log"] = data.get("cleanup_log", []) + [
         {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
          "results": results, "playlists": playlists}]
-    _write_json(Path(manifest_dir) / f"{run_id}.json", data)
+    _write_json(_manifest_path(manifest_dir, run_id), data)
     return {"ok": True, "run_id": run_id, "results": results, "playlists": playlists}
 
 
