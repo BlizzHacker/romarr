@@ -17,6 +17,7 @@ upgrade the only one in this class of tool that cannot be wrong.
 from __future__ import annotations
 
 import logging
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -124,6 +125,7 @@ class ScanResult:
     candidates: list[Candidate] = field(default_factory=list)
     skipped: int = 0
     error: str = ""
+    warnings: list[str] = field(default_factory=list)
 
 
 #: Never offered for import. Nothing here is a ROM, and listing them makes an
@@ -147,8 +149,16 @@ def scan(directory, platforms, dats=None, *, limit: int = 2000) -> ScanResult:
     Drive, Atari 2600 and a PlayStation track, and `.iso` is five systems --
     so a file sitting in a folder called `psx` is taken at its word.
     """
-    root = Path(directory)
-    if not root.is_dir():
+    raw_dir = str(directory or "").strip()
+    if not raw_dir:
+        return ScanResult(error="Enter a directory path to scan.")
+    root = Path(raw_dir)
+    try:
+        is_dir = root.is_dir()
+    except OSError as exc:
+        log.warning("manual import cannot access %s: %s", root, exc)
+        return ScanResult(error=f"Cannot access {root}: {exc}")
+    if not is_dir:
         return ScanResult(error=f"{root} is not a directory")
 
     by_extension: dict[str, list] = {}
@@ -159,52 +169,77 @@ def scan(directory, platforms, dats=None, *, limit: int = 2000) -> ScanResult:
             by_extension.setdefault(extension.lower(), []).append(platform)
 
     result = ScanResult()
-    for path in sorted(root.rglob("*")):
+    max_warnings = 20
+
+    def _on_walk_error(err: OSError) -> None:
+        target = getattr(err, "filename", None) or str(root)
+        detail = getattr(err, "strerror", None) or str(err)
+        log.warning("manual import skipped unreadable path %s: %s", target, detail)
+        if len(result.warnings) < max_warnings:
+            result.warnings.append(f"Skipped unreadable directory {target}: {detail}")
+
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_on_walk_error):
+        dirnames.sort()
+        filenames.sort()
+        for fname in filenames:
+            if len(result.candidates) >= limit:
+                break
+            path = Path(dirpath) / fname
+            try:
+                if not path.is_file():
+                    continue
+                size = path.stat().st_size
+            except OSError as exc:
+                result.skipped += 1
+                log.warning("manual import could not read %s: %s", path, exc)
+                if len(result.warnings) < max_warnings:
+                    result.warnings.append(f"Skipped unreadable file {path}: {exc.strerror or exc}")
+                continue
+            suffix = path.suffix.lower()
+            if suffix in _IGNORE_SUFFIXES:
+                result.skipped += 1
+                continue
+
+            # The parent directory wins when it names a platform: it is a
+            # deliberate statement by whoever laid the library out, and an
+            # extension shared by five systems is not.
+            parent = by_slug.get(path.parent.name.lower())
+            options = by_extension.get(suffix) or []
+            if parent is not None and (not options or parent in options):
+                platform, reason = parent, f"in a folder named {path.parent.name!r}"
+            elif len(options) == 1:
+                platform, reason = options[0], f"{suffix} is unique to it"
+            elif options:
+                platform = options[0]
+                reason = (f"{suffix} is used by "
+                          f"{', '.join(p.slug for p in options)} -- confirm before "
+                          "importing")
+            else:
+                result.skipped += 1
+                continue
+
+            candidate = Candidate(
+                path=str(path), filename=path.name,
+                size=size,
+                platform=platform.slug, reason=reason,
+            )
+            if dats is not None:
+                from .dat import hash_file
+
+                try:
+                    match = dats.lookup(**hash_file(path))
+                    candidate.verdict = match.status
+                    candidate.game = match.game
+                    # A DAT match is a stronger statement than either guess above,
+                    # and it names the actual game rather than the file.
+                    if match.status == VERIFIED and match.game:
+                        candidate.reason = f"verified in a DAT as {match.game}"
+                except OSError as exc:
+                    log.warning("could not hash %s: %s", path, exc)
+                    if len(result.warnings) < max_warnings:
+                        result.warnings.append(f"Could not hash {path.name}: {exc.strerror or exc}")
+            result.candidates.append(candidate)
         if len(result.candidates) >= limit:
             break
-        if not path.is_file():
-            continue
-        suffix = path.suffix.lower()
-        if suffix in _IGNORE_SUFFIXES:
-            result.skipped += 1
-            continue
-
-        # The parent directory wins when it names a platform: it is a
-        # deliberate statement by whoever laid the library out, and an
-        # extension shared by five systems is not.
-        parent = by_slug.get(path.parent.name.lower())
-        options = by_extension.get(suffix) or []
-        if parent is not None and (not options or parent in options):
-            platform, reason = parent, f"in a folder named {path.parent.name!r}"
-        elif len(options) == 1:
-            platform, reason = options[0], f"{suffix} is unique to it"
-        elif options:
-            platform = options[0]
-            reason = (f"{suffix} is used by "
-                      f"{', '.join(p.slug for p in options)} -- confirm before "
-                      "importing")
-        else:
-            result.skipped += 1
-            continue
-
-        candidate = Candidate(
-            path=str(path), filename=path.name,
-            size=path.stat().st_size,
-            platform=platform.slug, reason=reason,
-        )
-        if dats is not None:
-            from .dat import hash_file
-
-            try:
-                match = dats.lookup(**hash_file(path))
-                candidate.verdict = match.status
-                candidate.game = match.game
-                # A DAT match is a stronger statement than either guess above,
-                # and it names the actual game rather than the file.
-                if match.status == VERIFIED and match.game:
-                    candidate.reason = f"verified in a DAT as {match.game}"
-            except OSError as exc:
-                log.warning("could not hash %s: %s", path, exc)
-        result.candidates.append(candidate)
 
     return result

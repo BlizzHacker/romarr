@@ -4797,10 +4797,15 @@ class ROMarr:
         return entry
 
     def block_id(self, entry_id: str, *, title: str = "", indexer: str = "",
-                 size: int = 0, reason: str = "") -> dict:
+                 size: int = 0, reason: str = "", game: str = "",
+                 platform: str = "", download_client: str = "",
+                 download_id: str = "", manual: bool = False) -> dict:
         """Block one release identity, for callers holding a queue row."""
-        entry = self.blocklist.add_entry(entry_id, title=title, indexer=indexer,
-                                         size=size, reason=reason)
+        entry = self.blocklist.add_entry(
+            entry_id, title=title, indexer=indexer, size=size, reason=reason,
+            game=game, platform=platform, download_client=download_client,
+            download_id=download_id, manual=manual,
+        )
         self.store.put_item("blocklist", entry)
         return entry
 
@@ -4903,7 +4908,10 @@ class ROMarr:
             reason = row.detail or f"download {row.state}"
             self.block_id(row.release_id, title=row.release,
                           indexer=row.indexer, size=row.size,
-                          reason=reason)
+                          reason=reason, game=row.game, platform=row.platform,
+                          download_client=row.download_client,
+                          download_id=row.download_id,
+                          manual=bool(getattr(row, "manual", False)))
             row.blocklisted = True
             blocklisted += 1
             self.store.record(Event(kind="ignored", game=row.game,
@@ -5092,9 +5100,122 @@ class ROMarr:
                 stamped = max(stamped, left)
         return (now - stamped).total_seconds() / 60.0
 
-    def unblock(self, entry_id: str) -> bool:
+    def _find_client_download_for_block(self, entry: dict) -> tuple[str, str, bool]:
+        """Locate an active or completed download matching an unblocked entry.
+
+        Returns ``(client_id, download_id, is_completed)`` or ``("", "", False)``.
+        """
+        entry_id = str(entry.get("id") or "").strip().lower()
+        btih = entry_id[5:] if entry_id.startswith("btih:") else ""
+        wanted_id = str(entry.get("download_id") or "").strip().lower()
+        wanted_title = str(entry.get("title") or "").strip().casefold()
+        preferred_client = str(entry.get("download_client") or "").strip()
+
+        def _matches(row: dict) -> bool:
+            rid = str(row.get("id") or row.get("hash") or "").strip().lower()
+            rname = str(row.get("name") or "").strip().casefold()
+            if wanted_id and rid and rid == wanted_id:
+                return True
+            if btih and rid and rid == btih:
+                return True
+            if wanted_title and rname and rname == wanted_title:
+                return True
+            return False
+
+        # Prefer completed downloads first so an already-finished transfer can
+        # be re-queued and imported immediately.
+        for client in self.clients:
+            cid = str(getattr(client, "client_id", "") or getattr(client, "name", "") or "")
+            if preferred_client and cid and cid != preferred_client:
+                continue
+            try:
+                completed_fn = getattr(client, "completed", None)
+                if callable(completed_fn):
+                    for item in completed_fn() or []:
+                        if isinstance(item, dict) and _matches(item):
+                            rid = str(item.get("id") or item.get("hash") or wanted_id or btih).lower()
+                            return cid or preferred_client, rid, True
+            except Exception as exc:  # noqa: BLE001 - best-effort recovery lookup
+                log.debug("unblock completed lookup failed on %s: %s", cid, exc)
+            try:
+                active_fn = getattr(client, "torrents", None)
+                if callable(active_fn):
+                    for item in active_fn() or []:
+                        if isinstance(item, dict) and _matches(item):
+                            rid = str(item.get("id") or item.get("hash") or wanted_id or btih).lower()
+                            return cid or preferred_client, rid, False
+            except Exception as exc:  # noqa: BLE001 - best-effort recovery lookup
+                log.debug("unblock active lookup failed on %s: %s", cid, exc)
+        return "", "", False
+
+    def unblock_and_recover(self, entry_id: str) -> dict:
+        """Lift a blocklist entry and recover any live/completed download (#369)."""
+        entry = self.blocklist.get(entry_id) or self.store.get_item("blocklist", entry_id)
         self.blocklist.remove(entry_id)
-        return self.store.delete_item("blocklist", entry_id)
+        removed = self.store.delete_item("blocklist", entry_id)
+        if not removed:
+            return {"deleted": False, "requeued": False, "wanted": False, "message": "Entry not found"}
+
+        requeued = False
+        returned_wanted = False
+        imported = 0
+        if isinstance(entry, dict):
+            title = str(entry.get("title") or "").strip()
+            game = str(entry.get("game") or title).strip()
+            platform = str(entry.get("platform") or "").strip()
+            client_id, dl_id, is_completed = self._find_client_download_for_block(entry)
+            if client_id and dl_id:
+                with self.store._lock:
+                    already = any(
+                        (q.download_id and q.download_id.lower() == dl_id)
+                        or (q.release_id and q.release_id == str(entry_id)
+                            and q.state in ("queued", "grabbed", "import-review"))
+                        for q in self.queue
+                    )
+                if not already:
+                    self.store.enqueue(QueueItem(
+                        game=game or title,
+                        platform=platform,
+                        release=title or game,
+                        seeders=0,
+                        state="grabbed",
+                        detail="re-queued after unblock",
+                        indexer=str(entry.get("indexer") or ""),
+                        size=int(entry.get("size") or 0),
+                        release_id=str(entry_id),
+                        download_client=client_id,
+                        download_id=dl_id,
+                        manual=bool(entry.get("manual", False)),
+                    ))
+                requeued = True
+                if is_completed:
+                    try:
+                        done = self.import_finished()
+                        imported = len(done) if isinstance(done, list) else 0
+                    except Exception as exc:  # noqa: BLE001 - row is already re-queued
+                        log.warning("import after unblock failed for %r: %s", title, exc)
+            elif game and platform:
+                self.store.want(game, platform)
+                returned_wanted = True
+
+        if imported:
+            msg = f"Unblocked and imported ({imported} file(s))."
+        elif requeued:
+            msg = "Unblocked and re-queued in Activity for import."
+        elif returned_wanted:
+            msg = "Unblocked and returned to Wanted."
+        else:
+            msg = "Removed from blocklist."
+        return {
+            "deleted": True,
+            "requeued": requeued,
+            "imported": imported,
+            "wanted": returned_wanted,
+            "message": msg,
+        }
+
+    def unblock(self, entry_id: str) -> bool:
+        return bool(self.unblock_and_recover(entry_id).get("deleted"))
 
     def notify(self, message) -> list[dict]:
         """Fan out, and never let a failure here matter.
@@ -5124,18 +5245,32 @@ class ROMarr:
 
     def scan(self, directory: str) -> dict:
         """Manual import: what is already on disk that ROMarr could adopt."""
-        from .sniff import disagrees_with
-
         from .sniff import identify_file, looks_hollow
 
-        result = scan_directory(directory, PLATFORMS, self.dats)
+        try:
+            result = scan_directory(directory, PLATFORMS, self.dats)
+        except Exception as exc:  # noqa: BLE001 - never fail silently with 500
+            log.warning("manual import scan failed for %r: %s", directory, exc, exc_info=True)
+            return {
+                "candidates": [],
+                "skipped": 0,
+                "warnings": [],
+                "error": f"Manual import scan failed for {directory or '(empty path)'}: {exc.__class__.__name__}: {exc}",
+            }
         rows = []
+        warnings = list(getattr(result, "warnings", []) or [])
         for candidate in result.candidates:
             row = vars(candidate).copy()
             # One small read per candidate, and it settles two different
             # problems: a file whose name lies, and a file whose extension is
             # honest but shared.
-            sniffed = identify_file(row.get("path", ""))
+            try:
+                sniffed = identify_file(row.get("path", ""))
+            except OSError as exc:
+                log.warning("manual import header sniff failed for %s: %s", row.get("path", ""), exc)
+                if len(warnings) < 20:
+                    warnings.append(f"Could not inspect header for {row.get('filename', '')}: {exc.strerror or exc}")
+                sniffed = None
             guessed = row.get("platform", "")
             if sniffed is not None and sniffed.platform == guessed:
                 # The guess was right, but on a shared extension it was still
@@ -5165,13 +5300,17 @@ class ROMarr:
             # A file can be the right size, the right name and completely
             # empty. Nothing else in the pipeline notices, because every check
             # upstream is about identity rather than content.
-            hollow = looks_hollow(row.get("path", ""))
+            try:
+                hollow = looks_hollow(row.get("path", ""))
+            except OSError:
+                hollow = ""
             if hollow:
                 row["hollow"] = hollow
             rows.append(row)
         return {
             "candidates": rows,
             "skipped": result.skipped,
+            "warnings": warnings,
             "error": result.error,
         }
 
@@ -13800,8 +13939,8 @@ def make_handler(service: ROMarr):
                 from urllib.parse import unquote
 
                 entry_id = unquote(route.path[len("/api/v1/blocklist/"):])
-                removed = service.unblock(entry_id)
-                return self._json(200 if removed else 404, {"deleted": removed})
+                outcome = service.unblock_and_recover(entry_id)
+                return self._json(200 if outcome.get("deleted") else 404, outcome)
             if route.path.startswith("/api/v1/library/"):
                 item_id = route.path[len("/api/v1/library/"):]
                 with service._metadata_lock:
