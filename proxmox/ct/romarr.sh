@@ -272,6 +272,7 @@ Wants=network-online.target
 Type=simple
 WorkingDirectory=/opt/romarr
 EnvironmentFile=/opt/romarr/.env
+Environment=ROMARR_INSTALL_METHOD=lxc
 ExecStart=/opt/romarr/.venv/bin/python -m romarr
 Restart=on-failure
 RestartSec=10

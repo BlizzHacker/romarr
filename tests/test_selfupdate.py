@@ -301,6 +301,7 @@ def test_apply_update_defers_on_a_busy_queue(tmp_path, monkeypatch):
     svc.queue = [QueueItem("g", "snes", "r", 0, "grabbed", "")]
     out = svc.apply_update()
     assert out["ok"] is False and out.get("deferred") is True
+    assert "try again when downloads and imports finish" in out["error"]
 
 
 def test_apply_update_on_docker_returns_guidance(tmp_path, monkeypatch):

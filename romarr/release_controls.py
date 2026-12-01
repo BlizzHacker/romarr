@@ -93,7 +93,7 @@ def releases(channel="stable"):
     return sorted(result, key=lambda row: version_key(row["tag"]), reverse=True)
 
 
-def check_channel(service, channel, running):
+def check_channel(service, channel, running, *, request_id=""):
     """Check preview release tags; applying them remains an explicit action."""
     from .build_info import get_build_info
     try:
@@ -112,7 +112,9 @@ def check_channel(service, channel, running):
     latest = rows[0]["tag"].lstrip("v")
     newer = version_key(latest) > current
     state = "available" if newer else "current"
-    service._record_update_check(state, "newer_release" if newer else "current_release", checked_channel=channel, latest=latest)
+    service._record_update_check(
+        state, "newer_release" if newer else "current_release",
+        checked_channel=channel, latest=latest, request_id=request_id)
     return {"ok": True, "state": state, "latest": latest, "update_available": newer,
             "message": (latest + " is available. Preview releases require manual application." if newer else "Up to date for " + channel)}
 

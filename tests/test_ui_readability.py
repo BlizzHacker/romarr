@@ -71,7 +71,10 @@ def test_simple_advanced_ui_mode_and_progressive_disclosure():
         "Advanced: Hydra Launcher community JSON sources",
         "Advanced library actions",
         "Advanced maintenance: Library audit &amp; Fix existing filenames",
-        "Advanced: Release channels &amp; pull request previews",
     ):
         assert summary in html, summary
 
+    assert (
+        '<details class="card adv update-advanced">'
+        '<summary>Advanced: Release channels &amp; PR previews</summary>'
+    ) in html
