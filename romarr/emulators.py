@@ -177,7 +177,7 @@ class EmulatorHub:
                                       -int(row.get("stars") or 0), row["name"].lower()))
         wanted = query.strip().casefold()
         selected_host = host_platform.strip().casefold()
-        if selected_host and selected_host not in ("android", "windows", "linux", "macos"):
+        if selected_host and selected_host not in ("android", "windows", "linux", "macos", "ios", "web"):
             raise ValueError("Unknown emulator host platform")
         for record in records:
             row = dict(record)

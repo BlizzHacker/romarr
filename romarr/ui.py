@@ -7931,7 +7931,7 @@ RENDER.emulators=async()=>{
     Experimental projects and forks can have limited compatibility. A catalog entry is not a gameplay test.</p>
     <div class="row"><select id="emu-mode" aria-label="Catalog"><option value="projects">Emulators and tools</option>
     <option value="cores">RetroArch cores</option><option value="resources">Sources and references</option></select>
-    <select id="emu-host" aria-label="Emulator device"><option value="">All devices</option><option value="android">Android</option><option value="linux">Linux</option><option value="windows">Windows</option><option value="macos">macOS</option></select>
+    <select id="emu-host" aria-label="Emulator device"><option value="">All devices</option><option value="windows">Windows</option><option value="linux">Linux</option><option value="macos">macOS</option><option value="android">Android</option><option value="ios">iOS</option><option value="web">Web / Browser</option></select>
     <input id="emu-search" type="search" placeholder="Search name, system, license or source" aria-label="Search emulators">
     <button class="btn" id="emu-find">Search</button></div>
     <p><a href="https://emulation.gametechwiki.com/index.php/Main_Page" target="_blank" rel="noopener">Emulation General Wiki</a>
@@ -7971,7 +7971,7 @@ RENDER.emulators=async()=>{
         <a class="btn ghost" href="${esc(item.source)}" target="_blank" rel="noopener">Core details</a></div>
         <pre data-assets="${esc(item.id)}" role="status"></pre></div>`:`<div class="card">
         <h3>${esc(item.name)}</h3><p>${esc(item.systems)}</p><p class="help">${esc(item.description||'')}</p>
-        <p class="help">${esc(item.license||'See upstream terms')} · ${esc(item.provider||'website')}${item.fork?' · fork':''}</p>
+        <p class="help">${esc(item.license||'See upstream terms')} · ${esc(item.provider||'website')}${item.fork?' · fork':''}${(item.host_platforms&&item.host_platforms.length)?' · '+esc(item.host_platforms.join(', ')):''}</p>
         <p class="help">${item.installed.length?'Installed '+esc(item.installed.join(', ')):'Open the setup guide or check a host release.'}</p>
         <div class="row"><button class="btn" data-autoinstall="${esc(item.id)}">Auto-Install</button>
         <a class="btn ghost" href="${esc(item.website)}" target="_blank" rel="noopener">Source / downloads</a>
