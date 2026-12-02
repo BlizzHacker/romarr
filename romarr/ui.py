@@ -7891,6 +7891,7 @@ RENDER.emulators=async()=>{
       <button class="btn" data-emu-tab="hub">Emulators</button>
       <button class="btn ghost" data-emu-tab="systems">Systems &amp; Presets</button>
       <button class="btn ghost" data-emu-tab="storefronts">PC Storefronts</button>
+      <button class="btn ghost" data-emu-tab="runners">Server Runners (Wine &amp; Proxmox VM)</button>
     </div>
     <div id="emu-panel-systems" style="display:none;">
       <div class="card"><h3>Systems &amp; Out-of-the-Box Presets</h3>
@@ -7922,6 +7923,34 @@ RENDER.emulators=async()=>{
         <div id="sf-auth-box" style="margin-top:8px;"></div>
         <div id="sf-games-list" class="pgrid" style="margin-top:10px;"></div>
         <pre id="sf-status" role="status" style="margin-top:8px;"></pre></div>
+    </div>
+    <div id="emu-panel-runners" style="display:none;">
+      <div class="card"><h3>Linux Wine / Proton Runner</h3>
+        <p>Create isolated Wine/Proton/umu-launcher prefixes with out-of-the-box DXVK, VKD3D, and launcher recipes for Windows games on Linux servers.</p>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <input id="wine-prefix-name" placeholder="Prefix name (e.g. battlenet-main)">
+          <select id="wine-recipe" aria-label="Wine recipe">
+            <option value="generic">Standard Windows Game (DXVK + VKD3D)</option>
+            <option value="gog">GOG Windows Games</option>
+            <option value="epic">Epic Games Store</option>
+            <option value="battlenet">Battle.net Desktop Agent</option>
+            <option value="ea">EA App</option>
+          </select>
+          <button class="btn" id="wine-create-btn">Create Prefix</button>
+          <button class="btn ghost" id="wine-refresh-btn">Check Host Wine Status</button>
+        </div>
+        <pre id="wine-status-out" role="status" style="margin-top:8px;"></pre></div>
+      <div class="card"><h3>Proxmox VE Windows Gaming VM Controller</h3>
+        <p>Connect to your Proxmox VE host to list, start, stop, or clone a Windows Gaming VM template on demand.</p>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <input id="pve-host" placeholder="Proxmox host (e.g. 192.168.0.5)">
+          <input id="pve-node" placeholder="Node (e.g. slimmer)">
+          <input id="pve-token-id" placeholder="Token ID (user@pam!romarr)">
+          <input id="pve-token-secret" type="password" placeholder="Token Secret">
+          <button class="btn" id="pve-list-btn">List VMs</button>
+        </div>
+        <div id="pve-vm-list" class="pgrid" style="margin-top:10px;"></div>
+        <pre id="pve-status-out" role="status" style="margin-top:8px;"></pre></div>
     </div>
     <div id="emu-panel-hub">
     <div class="card"><h3>Emulator Hub</h3>
@@ -8219,10 +8248,51 @@ RENDER.emulators=async()=>{
       if(current()){out.textContent=JSON.stringify(r,null,2);await loadSystemsAndStorefronts();}
     }catch(e){if(current())out.textContent=e.message;}
   };
+  const loadWineStatus=async()=>{
+    const out=$('#wine-status-out');if(!out)return;
+    try{const r=await j('/api/v1/backends/wine/status');if(current())out.textContent=JSON.stringify(r,null,2);}
+    catch(e){if(current())out.textContent=e.message;}
+  };
+  if($('#wine-refresh-btn'))$('#wine-refresh-btn').onclick=loadWineStatus;
+  if($('#wine-create-btn'))$('#wine-create-btn').onclick=async()=>{
+    const out=$('#wine-status-out');out.textContent='Provisioning Wine/Proton prefix…';
+    try{
+      const r=await j('/api/v1/backends/wine/prefix',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({name:$('#wine-prefix-name').value,recipe:$('#wine-recipe').value})});
+      if(current())out.textContent=JSON.stringify(r,null,2);
+    }catch(e){if(current())out.textContent='Wine prefix error: '+e.message;}
+  };
+  if($('#pve-list-btn'))$('#pve-list-btn').onclick=async()=>{
+    const out=$('#pve-status-out'), listBox=$('#pve-vm-list');
+    const creds=()=>({host:$('#pve-host').value,node:$('#pve-node').value,token_id:$('#pve-token-id').value,token_secret:$('#pve-token-secret').value});
+    out.textContent='Querying Proxmox VE VMs…';
+    try{
+      const r=await j('/api/v1/backends/proxmox/vm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...creds(),action:'list'})});
+      if(!current())return;
+      out.textContent='Found '+(r.vms||[]).length+' VMs on '+$('#pve-node').value;
+      if(listBox){
+        listBox.innerHTML=(r.vms||[]).map(v=>`<div class="card"><strong>${esc(v.name)} (VM ${esc(v.vmid)})</strong>
+          <p class="help">${esc(v.status)}${v.template?' · template':''} · ${esc(v.cpus||0)} vCPU</p>
+          <div class="row">
+            <button class="btn" data-pve-op="start" data-vmid="${esc(v.vmid)}">Start VM</button>
+            <button class="btn ghost" data-pve-op="stop" data-vmid="${esc(v.vmid)}">Shutdown</button>
+          </div></div>`).join('')||'<p class="help">No QEMU VMs found on this node.</p>';
+        listBox.querySelectorAll('[data-pve-op]').forEach(b=>b.onclick=async()=>{
+          out.textContent='Sending '+b.dataset.pveOp+' to VM '+b.dataset.vmid+'…';
+          try{
+            const res=await j('/api/v1/backends/proxmox/vm',{method:'POST',headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({...creds(),action:b.dataset.pveOp,vmid:Number(b.dataset.vmid)})});
+            if(current())out.textContent=JSON.stringify(res,null,2);
+          }catch(err){if(current())out.textContent=err.message;}
+        });
+      }
+    }catch(e){if(current())out.textContent='Proxmox error: '+e.message;}
+  };
   document.querySelectorAll('[data-emu-tab]').forEach(btn=>btn.onclick=()=>{
     const tab=btn.dataset.emuTab;
     document.querySelectorAll('[data-emu-tab]').forEach(b=>b.className=b===btn?'btn':'btn ghost');
-    ['hub','systems','storefronts'].forEach(k=>{const p=$('#emu-panel-'+k);if(p)p.style.display=k===tab?'':'none';});
+    ['hub','systems','storefronts','runners'].forEach(k=>{const p=$('#emu-panel-'+k);if(p)p.style.display=k===tab?'':'none';});
+    if(tab==='runners')loadWineStatus();
   });
   await Promise.all([load(),loadSystemsAndStorefronts()]);
 };

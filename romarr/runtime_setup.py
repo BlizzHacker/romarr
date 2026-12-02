@@ -114,13 +114,18 @@ class RuntimeSetupManager:
 
     def find_emulator_binary(self, slug: str) -> Path | None:
         """Locate an installed portable emulator binary, auto-found binary, or PATH."""
+        safe_slug = emulators._component(str(slug))
         dirs = presets.get_directories(self.data_dir)
-        saved_bin = (dirs.get("discovered_emulators") or {}).get(slug)
+        saved_bin = (dirs.get("discovered_emulators") or {}).get(safe_slug)
         if saved_bin and Path(saved_bin).is_file():
             return Path(saved_bin)
 
-        hints = BINARY_HINTS.get(slug, (f"{slug}.exe", slug))
-        emu_root = Path(dirs["emulators_dir"]) / slug
+        hints = BINARY_HINTS.get(safe_slug, (f"{safe_slug}.exe", safe_slug))
+        emus_base = os.path.realpath(str(self.tools_dir / "emulators"))
+        emu_root_str = os.path.normpath(os.path.join(emus_base, safe_slug))
+        if not emu_root_str.startswith(emus_base + os.sep):
+            raise ValueError("Invalid emulator directory")
+        emu_root = Path(emu_root_str)
         if emu_root.is_dir():
             installs = sorted(
                 (p.parent for p in emu_root.glob("*/romarr-install.json")),
@@ -443,7 +448,12 @@ class RuntimeSetupManager:
         if parts.scheme != "https" or not parts.hostname:
             raise ValueError("Release asset must use HTTPS")
 
-        parent = Path(presets.get_directories(self.data_dir)["emulators_dir"]) / safe_slug
+        emus_base = os.path.realpath(str(self.tools_dir / "emulators"))
+        os.makedirs(emus_base, exist_ok=True)
+        parent_str = os.path.normpath(os.path.join(emus_base, safe_slug))
+        if not parent_str.startswith(emus_base + os.sep):
+            raise ValueError("Emulator install path escapes emulators directory")
+        parent = Path(parent_str)
         parent.mkdir(parents=True, exist_ok=True)
         stage = Path(tempfile.mkdtemp(prefix=".install-", dir=parent))
         try:
@@ -511,25 +521,27 @@ class RuntimeSetupManager:
                 shutil.rmtree(stage, ignore_errors=True)
 
     def _install_emulator_latest(self, slug: str, scanner: Callable[[Path], None] | None = None) -> dict[str, Any]:
-        existing = self.find_emulator_binary(slug)
+        # Resolve slug against the immutable catalog so downstream paths never use raw user input.
+        canonical_slug = str(self.emulator_hub.entry(str(slug).strip().lower())["id"])
+        existing = self.find_emulator_binary(canonical_slug)
         if existing:
             return {"ok": True, "already_installed": True, "binary": str(existing)}
         release: dict[str, Any] = {}
         try:
-            release = self.emulator_hub.release(slug)
+            release = self.emulator_hub.release(canonical_slug)
             installable = [a for a in release.get("assets", []) if a.get("installable")]
             if installable:
                 chosen = installable[0]
-                result = self.emulator_hub.install(slug, chosen["name"], chosen["sha256"], scanner=scanner)
+                result = self.emulator_hub.install(canonical_slug, chosen["name"], chosen["sha256"], scanner=scanner)
                 return {**result, "asset": chosen["name"], "method": "portable_release"}
             universal = self._pick_universal_asset(release)
             if universal:
-                return self._install_universal_forge_asset(slug, release, universal, scanner=scanner)
+                return self._install_universal_forge_asset(canonical_slug, release, universal, scanner=scanner)
         except Exception:
             pass
 
-        if IS_WINDOWS and slug in WINGET_PACKAGES and shutil.which("winget"):
-            pkg_id = WINGET_PACKAGES[slug]
+        if IS_WINDOWS and canonical_slug in WINGET_PACKAGES and shutil.which("winget"):
+            pkg_id = WINGET_PACKAGES[canonical_slug]
             proc = subprocess.run(
                 [
                     "winget", "install", "--id", pkg_id, "--exact",
@@ -540,16 +552,16 @@ class RuntimeSetupManager:
                 timeout=300,
                 shell=False,
             )
-            if proc.returncode == 0 or self.find_emulator_binary(slug):
+            if proc.returncode == 0 or self.find_emulator_binary(canonical_slug):
                 return {
                     "ok": True,
                     "method": "winget",
                     "package_id": pkg_id,
-                    "binary": str(self.find_emulator_binary(slug) or ""),
+                    "binary": str(self.find_emulator_binary(canonical_slug) or ""),
                 }
 
-        if not IS_WINDOWS and not IS_MACOS and slug in FLATPAK_PACKAGES and shutil.which("flatpak"):
-            app_id = FLATPAK_PACKAGES[slug]
+        if not IS_WINDOWS and not IS_MACOS and canonical_slug in FLATPAK_PACKAGES and shutil.which("flatpak"):
+            app_id = FLATPAK_PACKAGES[canonical_slug]
             proc = subprocess.run(
                 ["flatpak", "install", "-y", "flathub", app_id],
                 capture_output=True,
@@ -557,12 +569,12 @@ class RuntimeSetupManager:
                 timeout=300,
                 shell=False,
             )
-            if proc.returncode == 0 or self.find_emulator_binary(slug):
+            if proc.returncode == 0 or self.find_emulator_binary(canonical_slug):
                 return {
                     "ok": True,
                     "method": "flatpak",
                     "app_id": app_id,
-                    "binary": str(self.find_emulator_binary(slug) or ""),
+                    "binary": str(self.find_emulator_binary(canonical_slug) or ""),
                 }
 
         return {

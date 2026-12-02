@@ -133,6 +133,7 @@ def test_runtime_setup_find_portable_emulator_binary(tmp_path):
 
 def test_setup_system_retroarch_mode_installs_core_and_applies_preset(tmp_path):
     fake_emu_hub = MagicMock()
+    fake_emu_hub.entry.return_value = {"id": "retroarch"}
     fake_emu_hub.release.return_value = {
         "id": "retroarch",
         "assets": [{"name": "RetroArch-win64.zip", "sha256": "a" * 64, "installable": True}],

@@ -439,6 +439,18 @@ def get_directories(data_dir: Path) -> dict[str, Any]:
     return defaults
 
 
+def _safe_user_dir(raw: str, data_dir: Path) -> str:
+    """Validate a user-supplied directory path stays within ROMarr data or user home."""
+    cleaned = str(raw or "").strip()
+    if not cleaned or "\x00" in cleaned or ".." in Path(cleaned).parts:
+        raise ValueError("Invalid directory path")
+    resolved = os.path.normpath(os.path.realpath(os.path.expanduser(cleaned)))
+    allowed = [os.path.realpath(str(data_dir)), os.path.realpath(str(Path.home()))]
+    if not any(resolved == base or resolved.startswith(base + os.sep) for base in allowed):
+        raise ValueError("Directory must reside inside ROMarr data or user home folder")
+    return resolved
+
+
 def save_directories(data_dir: Path, updates: dict[str, Any]) -> dict[str, Any]:
     """Persist user-configured BIOS, saves, emulators, and scan directories."""
     current = get_directories(data_dir)
@@ -446,9 +458,9 @@ def save_directories(data_dir: Path, updates: dict[str, Any]) -> dict[str, Any]:
     for key in ("bios_dir", "saves_dir", "emulators_dir"):
         val = str(updates.get(key) or "").strip()
         if val:
-            merged[key] = str(Path(val).expanduser().resolve())
+            merged[key] = _safe_user_dir(val, data_dir)
     if isinstance(updates.get("scan_folders"), list):
-        merged["scan_folders"] = [str(Path(str(p)).expanduser().resolve()) for p in updates["scan_folders"] if str(p).strip()]
+        merged["scan_folders"] = [_safe_user_dir(str(p), data_dir) for p in updates["scan_folders"] if str(p).strip()]
     if isinstance(updates.get("discovered_emulators"), dict):
         merged["discovered_emulators"] = {**current.get("discovered_emulators", {}), **updates["discovered_emulators"]}
     presets_root = (Path(data_dir) / "tools" / "presets").resolve()
