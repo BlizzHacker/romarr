@@ -76,6 +76,7 @@ BINARY_HINTS: dict[str, tuple[str, ...]] = {
     "flycast": ("flycast.exe", "flycast", "flycast.AppImage"),
     "xemu": ("xemu.exe", "xemu", "xemu.AppImage"),
     "xenia": ("xenia.exe", "xenia_canary.exe"),
+    "darner": ("victory.exe", "darner.exe", "darner"),
     "vita3k": ("Vita3K.exe", "Vita3K"),
     "dosbox-x": ("dosbox-x.exe", "dosbox-x"),
     "dosbox-staging": ("dosbox.exe", "dosbox-staging", "dosbox"),

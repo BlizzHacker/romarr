@@ -47,6 +47,7 @@ CATALOG = [
     ("flycast", "Flycast", "flyinghead/flycast", "https://github.com/flyinghead/flycast", "Dreamcast and Naomi", "https://github.com/flyinghead/flycast/wiki"),
     ("xemu", "xemu", "xemu-project/xemu", "https://xemu.app/", "Xbox", "https://xemu.app/docs/required-files/"),
     ("xenia", "Xenia", "xenia-project/release-builds-windows", "https://xenia.jp/download/", "Xbox 360", "https://github.com/xenia-project/xenia/wiki/Quickstart"),
+    ("darner", "Darner", "", "https://codeberg.org/TrustNo1-Coder/Darner", "Xbox Series X|S · experimental", "https://codeberg.org/TrustNo1-Coder/Darner"),
     ("scummvm", "ScummVM", "scummvm/scummvm", "https://www.scummvm.org/downloads/", "Adventure game engines", "https://docs.scummvm.org/"),
     ("dosbox-x", "DOSBox-X", "joncampbell123/dosbox-x", "https://dosbox-x.com/", "DOS and Windows 3.x/9x", "https://dosbox-x.com/wiki/"),
     ("dosbox-staging", "DOSBox Staging", "dosbox-staging/dosbox-staging", "https://www.dosbox-staging.org/", "DOS", "https://www.dosbox-staging.org/getting-started/introduction/"),

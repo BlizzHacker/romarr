@@ -293,6 +293,16 @@ SYSTEM_PROFILES: dict[str, dict[str, Any]] = {
         "required_bios": (),
         "optional_bios": (),
     },
+    "xboxseries": {
+        "platform": "xboxseries",
+        "system_name": "Microsoft Xbox Series X|S",
+        "preferred_mode": "standalone",
+        "libretro_core": "",
+        "standalone_emulator": "darner",
+        "extensions": (".xvc", ".iso"),
+        "required_bios": (),
+        "optional_bios": (),
+    },
     "arcade": {
         "platform": "arcade",
         "system_name": "Arcade (FBNeo / MAME)",
