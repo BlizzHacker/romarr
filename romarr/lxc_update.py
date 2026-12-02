@@ -63,7 +63,7 @@ def find_target(channel):
             raise ValueError("No official release was found for that channel.")
         if not release_controls.VERSION.fullmatch(tag) or not tag.startswith("v"):
             raise ValueError("GitHub returned an invalid release tag.")
-        ref = "tags/" + tag
+        ref = "refs/tags/" + tag
     metadata = release_controls._get("/commits/" + ref)
     target = Target(channel, tag, str(metadata.get("sha", "")) if isinstance(metadata, dict) else "")
     if not _valid(target):
@@ -281,6 +281,12 @@ def _activate(txn, source, pid, health):
     except BaseException:
         # Do not overwrite code under a service that could not be stopped.
         _run("systemctl", "stop", SERVICE, timeout=60)
+        snapshot = backup / data.name
+        if snapshot.is_file() and (
+                data.is_symlink() or not data.is_file() or data.read_bytes() != snapshot.read_bytes()):
+            print("Automatic rollback stopped because ROMarr state changed. Both state copies were retained.",
+                  file=sys.stderr)
+            raise RuntimeError("ROMarr state changed during candidate startup. Manual recovery required.")
         for name in reversed(installed):
             (ROOT / name).rename(txn / ("failed-" + name))
         for name in reversed(moved):

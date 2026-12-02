@@ -7,8 +7,8 @@ from romarr import lxc_update, release_controls
 
 
 @pytest.mark.parametrize("channel,tag,ref", [
-    ("beta", "v1.21.0-beta.1", "/commits/tags/v1.21.0-beta.1"),
-    ("stable", "v1.22.0", "/commits/tags/v1.22.0"),
+    ("beta", "v1.21.0-beta.1", "/commits/refs/tags/v1.21.0-beta.1"),
+    ("stable", "v1.22.0", "/commits/refs/tags/v1.22.0"),
     ("nightly", "", "/commits/main"),
 ])
 def test_lxc_target_resolves_exact_stage_and_commit(monkeypatch, channel, tag, ref):
@@ -47,8 +47,8 @@ def test_lxc_worker_rejects_moved_official_ref_before_staging(tmp_path, monkeypa
     assert calls[1][-2:] == (lxc_update.REMOTE, "refs/heads/main")
 
 
-@pytest.mark.parametrize("fail_new_health", [False, True])
-def test_lxc_activation_keeps_old_environment_and_recovers(tmp_path, monkeypatch, fail_new_health):
+@pytest.mark.parametrize("outcome", ["healthy", "rollback", "state-changed"])
+def test_lxc_activation_keeps_old_environment_and_recovers(tmp_path, monkeypatch, outcome):
     root = tmp_path / "installed"
     root.mkdir()
     txn = root / "txn"
@@ -71,12 +71,22 @@ def test_lxc_activation_keeps_old_environment_and_recovers(tmp_path, monkeypatch
     def health(_):
         nonlocal checks
         checks += 1
-        if fail_new_health and checks == 1:
-            (root / "romarr.json").write_text('{"queue": [], "changed": true}')
+        if outcome != "healthy" and checks == 1:
+            if outcome == "state-changed":
+                (root / "romarr.json").write_text('{"queue": [], "changed": true}')
             raise RuntimeError("new build unhealthy")
 
     monkeypatch.setattr(lxc_update, "_health", health)
-    if fail_new_health:
+    if outcome == "state-changed":
+        with pytest.raises(RuntimeError, match="Manual recovery required"):
+            lxc_update._activate(txn, source, 123, "http://127.0.0.1:6868/api/health")
+        assert (root / "romarr.json").read_text() == '{"queue": [], "changed": true}'
+        assert (txn / "previous" / "romarr.json").read_text() == '{"queue": []}'
+        assert (txn / "previous" / "romarr" / "identity").read_text() == "old"
+        assert (root / lxc_update.RECOVERY).is_file()
+        assert [args[1] for args in actions] == ["stop", "start", "stop"]
+        return
+    if outcome == "rollback":
         with pytest.raises(RuntimeError, match="unhealthy"):
             lxc_update._activate(txn, source, 123, "http://127.0.0.1:6868/api/health")
         assert (root / "romarr" / "identity").read_text() == "old"

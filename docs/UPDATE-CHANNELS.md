@@ -67,9 +67,11 @@ click **Check now**. The result shows the published tag and exact commit, or
 the official main commit for Nightly. To change what is installed, click
 **Install checked build** and confirm. A different channel can have a lower
 version number. The installer retains the previous application and Python
-environment in a private backup and checks the restarted service. An
-interrupted swap leaves a recovery marker that blocks further updates until
-the operator inspects the worker journal and backup.
+environment in a private backup and checks the restarted service. If the new
+build fails and has changed application state, the updater stops the service
+and keeps both copies of the state for operator recovery. An interrupted swap
+or a state change that needs recovery leaves a marker that blocks further
+updates until the operator inspects the worker journal and backup.
 
 This action is manual. The installed version and the normal periodic check
 continue to report the running build. The section is available on the standard

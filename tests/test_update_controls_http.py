@@ -257,25 +257,38 @@ def test_update_check_transports_busy_as_successful_http(endpoint, monkeypatch):
     assert result.status_code == 200 and result.json()["busy"] is True
 
 def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endpoint, monkeypatch):
-    """The check is informational, and only one confirmed matching receipt may launch."""
-    from romarr import lxc_update
+    """A lower Stable build can replace Nightly after exactly one confirmation."""
+    from romarr import app as app_module, lxc_update
 
-    target = lxc_update.Target("beta", "v1.21.0-beta.1", "a" * 40)
+    target = lxc_update.Target("stable", "v1.21.0", "a" * 40)
     started = []
     monkeypatch.setattr(lxc_update, "supported", lambda _: True)
     monkeypatch.setattr(lxc_update, "reserved", lambda: False)
-    monkeypatch.setattr(lxc_update, "find_target", lambda _: target)
+    monkeypatch.setattr(app_module, "VERSION", "1.22.0")
+    monkeypatch.setattr(ROMarr, "_installed_update_channel", lambda self: "nightly")
+    monkeypatch.setattr(release_controls, "releases", lambda _: [
+        {"stage": "stable", "tag": "v1.21.0"},
+    ])
+
+    def commit(path):
+        assert path == "/commits/refs/tags/v1.21.0"
+        return {"sha": target.revision}
+
+    monkeypatch.setattr(release_controls, "_get", commit)
     monkeypatch.setattr(lxc_update, "launch", started.append)
     base = endpoint + "/api/v1/update/lxc/"
     headers = {"X-Api-Key": "test-update-owner"}
-    assert requests.post(base + "check", json={"channel": "beta"}, timeout=5).status_code == 401
-    actual = requests.post(base + "check", headers=headers, json={"channel": "beta"}, timeout=5)
+    assert requests.post(base + "check", json={"channel": "stable"}, timeout=5).status_code == 401
+    actual = requests.post(base + "check", headers=headers, json={"channel": "stable"}, timeout=5)
     assert actual.status_code == 200
     result = actual.json()
-    assert result["revision"] == target.revision and not started
+    assert result["tag"] == "v1.21.0" and result["revision"] == target.revision and not started
+    installed = requests.get(base.removesuffix("/lxc/"), headers=headers, timeout=5).json()
+    assert installed["running_version"] == "1.22.0"
+    assert installed["check_status"]["channel"] == "nightly"
     confirmation = {**result, "confirm": True}
     for wrong in ({"confirm": False}, {"revision": "b" * 40}, {"tag": "v1.22.0"},
-                  {"receipt": "0" * 32}, {"channel": "stable"}):
+                  {"receipt": "0" * 32}, {"channel": "beta"}):
         rejected = requests.post(base + "apply", headers=headers,
                                  json={**confirmation, **wrong}, timeout=5)
         assert rejected.status_code == 409
