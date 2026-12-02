@@ -7876,7 +7876,7 @@ RENDER.connections=async()=>{
 RENDER.emulators=async()=>{
   const version=pageVersion;
   const current=()=>version===pageVersion && activePage==='emulators';
-  let offset=0, query='', mode='projects', hostPlatform='', request=0, inspection=0;
+  let offset=0, query='', mode='projects', hostPlatform='', systemFamily='', request=0, inspection=0;
   $('#page').innerHTML=`<div class="card" style="border:1px solid #3b82f6;"><h3>Cartridge &amp; Plug-and-Play Setup</h3>
     <p>Turnkey integration between ROMarr and Cartridge. Auto-install the Cartridge Player, launch it directly, or configure all emulators with one click.</p>
     <div class="row">
@@ -7887,6 +7887,72 @@ RENDER.emulators=async()=>{
       <a class="btn ghost" href="https://apps.microsoft.com/detail/9MXC51W17LH4" target="_blank" rel="noopener">Cartridge for Xbox</a>
     </div>
     <pre id="cartridge-status-result" role="status" style="margin-top:8px;"></pre></div>
+    <div class="row" id="emu-tabs" style="margin:8px 0 12px 0;gap:6px;flex-wrap:wrap;">
+      <button class="btn" data-emu-tab="hub">Emulators</button>
+      <button class="btn ghost" data-emu-tab="systems">Systems &amp; Presets</button>
+      <button class="btn ghost" data-emu-tab="storefronts">PC Storefronts</button>
+      <button class="btn ghost" data-emu-tab="runners">Server Runners (Wine &amp; Proxmox VM)</button>
+    </div>
+    <div id="emu-panel-systems" style="display:none;">
+      <div class="card"><h3>Systems &amp; Out-of-the-Box Presets</h3>
+        <p>Choose your preferred emulator per system, configure or auto-find your BIOS/saves/emulator folders, and apply ready-to-play configs.</p>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <input id="dir-bios" placeholder="BIOS / Firmware folder" aria-label="BIOS directory" style="min-width:220px;">
+          <input id="dir-saves" placeholder="Saves folder" aria-label="Saves directory" style="min-width:200px;">
+          <input id="dir-emus" placeholder="Emulators folder" aria-label="Emulators directory" style="min-width:200px;">
+          <button class="btn ghost" id="dir-save">Save Folders</button>
+          <button class="btn" id="dir-autofind">Auto-Find Emulators &amp; BIOS</button>
+        </div>
+        <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px;">
+          <select id="sys-quality" aria-label="Preset quality">
+            <option value="recommended">Recommended Preset</option>
+            <option value="performance">Performance Preset</option>
+            <option value="high_res">High-Res (4K) Preset</option>
+            <option value="handheld">Handheld / Crisp Pixels</option>
+          </select>
+          <input id="sys-filter" type="search" placeholder="Filter 33 systems (e.g. ps2, switch, xbox)" aria-label="Filter systems">
+          <button class="btn ghost" id="sys-refresh">Refresh</button>
+        </div>
+        <div id="sys-readiness-list" class="pgrid" style="margin-top:10px;"></div>
+        <pre id="sys-sf-status" role="status" style="margin-top:8px;"></pre></div>
+    </div>
+    <div id="emu-panel-storefronts" style="display:none;">
+      <div class="card"><h3>PC Storefronts (GOG · Epic · Steam · Battle.net · EA · Ubisoft · Amazon)</h3>
+        <p>Connect your PC game launchers to browse, install, and launch your owned PC games directly from ROMarr.</p>
+        <div id="sf-list" class="pgrid" style="margin-top:8px;"></div>
+        <div id="sf-auth-box" style="margin-top:8px;"></div>
+        <div id="sf-games-list" class="pgrid" style="margin-top:10px;"></div>
+        <pre id="sf-status" role="status" style="margin-top:8px;"></pre></div>
+    </div>
+    <div id="emu-panel-runners" style="display:none;">
+      <div class="card"><h3>Linux Wine / Proton Runner</h3>
+        <p>Create isolated Wine/Proton/umu-launcher prefixes with out-of-the-box DXVK, VKD3D, and launcher recipes for Windows games on Linux servers.</p>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <input id="wine-prefix-name" placeholder="Prefix name (e.g. battlenet-main)">
+          <select id="wine-recipe" aria-label="Wine recipe">
+            <option value="generic">Standard Windows Game (DXVK + VKD3D)</option>
+            <option value="gog">GOG Windows Games</option>
+            <option value="epic">Epic Games Store</option>
+            <option value="battlenet">Battle.net Desktop Agent</option>
+            <option value="ea">EA App</option>
+          </select>
+          <button class="btn" id="wine-create-btn">Create Prefix</button>
+          <button class="btn ghost" id="wine-refresh-btn">Check Host Wine Status</button>
+        </div>
+        <pre id="wine-status-out" role="status" style="margin-top:8px;"></pre></div>
+      <div class="card"><h3>Proxmox VE Windows Gaming VM Controller</h3>
+        <p>Connect to your Proxmox VE host to list, start, stop, or clone a Windows Gaming VM template on demand.</p>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <input id="pve-host" placeholder="Proxmox host (e.g. 192.168.0.5)">
+          <input id="pve-node" placeholder="Node (e.g. slimmer)">
+          <input id="pve-token-id" placeholder="Token ID (user@pam!romarr)">
+          <input id="pve-token-secret" type="password" placeholder="Token Secret">
+          <button class="btn" id="pve-list-btn">List VMs</button>
+        </div>
+        <div id="pve-vm-list" class="pgrid" style="margin-top:10px;"></div>
+        <pre id="pve-status-out" role="status" style="margin-top:8px;"></pre></div>
+    </div>
+    <div id="emu-panel-hub">
     <div class="card"><h3>Emulator Hub</h3>
     <p>Find an emulator, check its setup guide, then add your games. Install buttons install on the
     <b>ROMarr host</b>. Use the upstream downloads on a different gaming device.</p>
@@ -7894,7 +7960,8 @@ RENDER.emulators=async()=>{
     Experimental projects and forks can have limited compatibility. A catalog entry is not a gameplay test.</p>
     <div class="row"><select id="emu-mode" aria-label="Catalog"><option value="projects">Emulators and tools</option>
     <option value="cores">RetroArch cores</option><option value="resources">Sources and references</option></select>
-    <select id="emu-host" aria-label="Emulator device"><option value="">All devices</option><option value="android">Android</option><option value="linux">Linux</option><option value="windows">Windows</option><option value="macos">macOS</option></select>
+    <select id="emu-family" aria-label="System family"><option value="">All system families (2,090)</option><option value="Nintendo">Nintendo (957)</option><option value="Classic Computers">Classic Computers (310)</option><option value="Tools & Compatibility">Tools &amp; Compatibility (198)</option><option value="PlayStation">PlayStation (166)</option><option value="Multi-System & Frontends">Multi-System &amp; Frontends (136)</option><option value="Sega">Sega (114)</option><option value="Atari">Atari (72)</option><option value="Arcade & Neo Geo">Arcade &amp; Neo Geo (50)</option><option value="Mobile & Handheld">Mobile &amp; Handheld (48)</option><option value="Xbox">Xbox (39)</option></select>
+    <select id="emu-host" aria-label="Emulator device"><option value="">All devices &amp; builds</option><option value="windows">Windows (321)</option><option value="linux">Linux (276)</option><option value="macos">macOS (199)</option><option value="web">Web / Browser (135)</option><option value="android">Android (133)</option><option value="ios">iOS (44)</option><option value="source">Source / Build from Repo (979)</option><option value="external">External / Classic Sites (490)</option></select>
     <input id="emu-search" type="search" placeholder="Search name, system, license or source" aria-label="Search emulators">
     <button class="btn" id="emu-find">Search</button></div>
     <p><a href="https://emulation.gametechwiki.com/index.php/Main_Page" target="_blank" rel="noopener">Emulation General Wiki</a>
@@ -7904,6 +7971,7 @@ RENDER.emulators=async()=>{
     <button class="btn ghost" id="emu-next">Next</button><button class="btn ghost" id="core-config">Prepare RetroArch folders</button></div>
     <pre id="core-config-result" role="status"></pre></div>
     <div id="emu-cards" class="pgrid"></div>
+    </div>
     <div class="card"><h3>Inspect a file with your security lab</h3>
       <p class="help">Enter a file path visible to ROMarr and MWM. Arkana copies the selected
       file to your configured analysis lab. Follow its job in MWM.</p>
@@ -7915,7 +7983,7 @@ RENDER.emulators=async()=>{
     const serial=++request;
     $('#emu-count').textContent='Loading catalog…';
     try{
-      const d=await j('/api/v1/emulators'+(mode==='cores'?'/cores':mode==='resources'?'/resources':'')+'?q='+encodeURIComponent(query)+'&host_platform='+encodeURIComponent(hostPlatform)+'&offset='+offset);
+      const d=await j('/api/v1/emulators'+(mode==='cores'?'/cores':mode==='resources'?'/resources':'')+'?q='+encodeURIComponent(query)+'&host_platform='+encodeURIComponent(hostPlatform)+'&system_family='+encodeURIComponent(systemFamily)+'&offset='+offset);
       if(!current()||serial!==request)return;
       if(d.error)throw new Error(d.error);
       $('#emu-count').textContent=d.total+' matches · '+d.available+' catalog entries · showing '+(d.total?offset+1:0)+'–'+Math.min(offset+d.items.length,d.total)+' · snapshot '+d.verified_date;
@@ -7932,14 +8000,27 @@ RENDER.emulators=async()=>{
         <button class="btn ghost" data-ready="${esc(item.id)}">Check firmware</button>
         <a class="btn ghost" href="${esc(item.source)}" target="_blank" rel="noopener">Core details</a></div>
         <pre data-assets="${esc(item.id)}" role="status"></pre></div>`:`<div class="card">
-        <h3>${esc(item.name)}</h3><p>${esc(item.systems)}</p><p class="help">${esc(item.description||'')}</p>
-        <p class="help">${esc(item.license||'See upstream terms')} · ${esc(item.provider||'website')}${item.fork?' · fork':''}</p>
+        <h3>${esc(item.name)}</h3><p>${item.system_family?('<b>'+esc(item.system_family)+'</b> · '):''}${esc(item.systems)}</p><p class="help">${esc(item.description||'')}</p>
+        <p class="help">${esc(item.license||'See upstream terms')} · ${esc(item.provider||'website')}${item.fork?' · fork':''}${(item.host_platforms&&item.host_platforms.length)?' · '+esc(item.host_platforms.join(', ')):''}</p>
         <p class="help">${item.installed.length?'Installed '+esc(item.installed.join(', ')):'Open the setup guide or check a host release.'}</p>
-        <div class="row"><a class="btn ghost" href="${esc(item.website)}" target="_blank" rel="noopener">Source / downloads</a>
+        <div class="row"><button class="btn" data-autoinstall="${esc(item.id)}">Auto-Install</button>
+        <a class="btn ghost" href="${esc(item.website)}" target="_blank" rel="noopener">Source / downloads</a>
         <a class="btn ghost" href="${esc(item.guide)}" target="_blank" rel="noopener">Setup guide</a>
-        ${item.managed_releases?`<button class="btn" data-release="${esc(item.id)}">Check release</button><button class="btn ghost" data-forks="${esc(item.id)}">Browse forks</button>`:''}</div>
+        ${item.managed_releases?`<button class="btn ghost" data-release="${esc(item.id)}">Check release</button><button class="btn ghost" data-forks="${esc(item.id)}">Browse forks</button>`:''}</div>
         ${item.flatpak?'<p><a href="'+esc(item.flatpak)+'" target="_blank" rel="noopener">Flatpak for Linux / SteamOS</a></p>':''}
         <div data-assets="${esc(item.id)}" role="status"></div><div data-fork-list="${esc(item.id)}"></div></div>`).join('');
+      document.querySelectorAll('[data-autoinstall]').forEach(button=>button.onclick=async()=>{
+        button.disabled=true;
+        const id=button.dataset.autoinstall, output=document.querySelector('[data-assets="'+id+'"]');
+        output.textContent='Auto-installing '+id+' for this host…';
+        try{
+          const res=await j('/api/v1/emulators/auto-install',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
+          if(!current()||serial!==request)return;
+          if(res.error)throw new Error(res.error);
+          output.textContent=res.ok?('Installed via '+(res.method||'portable')+(res.binary?' → '+res.binary:res.path?' → '+res.path:'')):(res.note||'Manual download needed.');
+        }catch(error){if(current()&&serial===request)output.textContent=error.message;}
+        finally{if(current())button.disabled=false;}
+      });
       document.querySelectorAll('[data-release]').forEach(button=>button.onclick=async()=>{
         button.disabled=true;
         const id=button.dataset.release, output=document.querySelector('[data-assets="'+id+'"]');
@@ -8000,8 +8081,9 @@ RENDER.emulators=async()=>{
   const search=()=>{query=$('#emu-search').value;offset=0;load();};
   $('#emu-find').onclick=search;
   $('#emu-search').onkeydown=e=>{if(e.key==='Enter')search();};
-  $('#emu-mode').onchange=()=>{mode=$('#emu-mode').value;$('#emu-host').disabled=mode!=='projects';search();};
+  $('#emu-mode').onchange=()=>{mode=$('#emu-mode').value;$('#emu-host').disabled=mode!=='projects';if($('#emu-family'))$('#emu-family').disabled=mode!=='projects';search();};
   $('#emu-host').onchange=()=>{hostPlatform=$('#emu-host').value;search();};
+  if($('#emu-family'))$('#emu-family').onchange=()=>{systemFamily=$('#emu-family').value;search();};
   $('#emu-prev').onclick=()=>{offset=Math.max(0,offset-60);load();};
   $('#emu-next').onclick=()=>{offset+=60;load();};
   $('#core-config').onclick=async()=>{
@@ -8039,7 +8121,180 @@ RENDER.emulators=async()=>{
     }catch(error){if(current()&&inspectVersion===inspection)output.textContent=error.message;}
     finally{if(current())button.disabled=false;}
   });
-  await load();
+  let cachedSystems=[];
+  const renderSystemCards=()=>{
+    const sysBox=$('#sys-readiness-list'), out=$('#sys-sf-status');
+    if(!sysBox)return;
+    const f=(($('#sys-filter')&&$('#sys-filter').value)||'').trim().toLowerCase();
+    const list=cachedSystems.filter(s=>!f||(s.system_name+' '+s.platform+' '+(s.selected_emulator||'')).toLowerCase().includes(f));
+    sysBox.innerHTML=list.map(s=>{
+      const opts=(s.available_emulators||[]).map(e=>`<option value="${esc(e.id)}"${e.id===s.selected_emulator?' selected':''}>${esc(e.label)}</option>`).join('');
+      const biosNote=(s.bios&&s.bios.missing&&s.bios.missing.length)?(' · Missing BIOS: '+s.bios.missing.join(', ')):'';
+      return `<div class="card"><strong>${esc(s.system_name)}</strong>
+        <p class="help">${esc(s.status)}${esc(biosNote)}</p>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <select data-emu-pick="${esc(s.platform)}" aria-label="Emulator for ${esc(s.system_name)}">${opts}</select>
+          <button class="btn" data-setup-sys="${esc(s.platform)}">Setup &amp; Configure</button>
+        </div></div>`;
+    }).join('');
+    sysBox.querySelectorAll('[data-setup-sys]').forEach(btn=>btn.onclick=async()=>{
+      btn.disabled=true;
+      const plat=btn.dataset.setupSys;
+      const pick=sysBox.querySelector('[data-emu-pick="'+plat+'"]');
+      const emu=pick?pick.value:'';
+      out.textContent='Installing & configuring '+plat+(emu?' ('+emu+')':'')+'…';
+      try{
+        const res=await j('/api/v1/systems/setup',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({platform:plat,emulator:emu,quality:$('#sys-quality').value})});
+        if(current()){out.textContent=JSON.stringify(res,null,2);await loadSystemsAndStorefronts();}
+      }catch(e){if(current())out.textContent='Setup error: '+e.message;}
+      finally{if(current())btn.disabled=false;}
+    });
+  };
+  const loadSystemsAndStorefronts=async()=>{
+    const sysBox=$('#sys-readiness-list'), sfBox=$('#sf-list'), out=$('#sys-sf-status');
+    if(!sysBox||!sfBox)return;
+    try{
+      const [sysData,sfData]=await Promise.all([j('/api/v1/systems/readiness'),j('/api/v1/storefronts')]);
+      if(!current())return;
+      cachedSystems=sysData.systems||[];
+      if(sysData.directories){
+        if($('#dir-bios'))$('#dir-bios').value=sysData.directories.bios_dir||'';
+        if($('#dir-saves'))$('#dir-saves').value=sysData.directories.saves_dir||'';
+        if($('#dir-emus'))$('#dir-emus').value=sysData.directories.emulators_dir||'';
+      }
+      renderSystemCards();
+      sfBox.innerHTML=(sfData.storefronts||[]).map(s=>`<div class="card"><strong>${esc(s.name)}</strong>
+        <p class="help">${s.authenticated?('Connected'+(s.account?' ('+esc(s.account)+')':'')):'Not connected'} · ${s.local_installed_count||0} local</p>
+        <div class="row"><button class="btn ghost" data-sf-auth="${esc(s.store)}">Connect</button>
+        <button class="btn ghost" data-sf-games="${esc(s.store)}">Games</button></div></div>`).join('');
+      sfBox.querySelectorAll('[data-sf-auth]').forEach(btn=>btn.onclick=async()=>{
+        const store=btn.dataset.sfAuth, box=$('#sf-auth-box');
+        try{
+          const info=await j('/api/v1/storefronts/auth-url?store='+encodeURIComponent(store));
+          if(!current())return;
+          if(box){
+            const isSteam=store==='steam';
+            box.innerHTML=`<div class="card"><strong>Connect ${esc(store.toUpperCase())}</strong>
+              <p class="help">${esc(info.instructions||'')}</p>
+              <div class="row" style="flex-wrap:wrap;gap:6px;">
+                ${info.url?`<a class="btn ghost" href="${esc(info.url)}" target="_blank" rel="noopener">Open Login Page ↗</a>`:''}
+                ${isSteam?'<input id="sf-steam-id" placeholder="17-digit SteamID64"><input id="sf-api-key" placeholder="Steam Web API Key">'
+                  :'<input id="sf-code-in" placeholder="Paste authorizationCode or redirect URL" style="min-width:280px;">'}
+                <button class="btn" id="sf-auth-submit">Save &amp; Connect</button>
+              </div></div>`;
+            $('#sf-auth-submit').onclick=async()=>{
+              out.textContent='Connecting '+store+'…';
+              const payload=isSteam?{store,steam_id:$('#sf-steam-id').value,api_key:$('#sf-api-key').value}
+                :{store,code:$('#sf-code-in').value,url:$('#sf-code-in').value};
+              try{
+                const res=await j('/api/v1/storefronts/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+                if(current()){out.textContent=JSON.stringify(res,null,2);box.innerHTML='';await loadSystemsAndStorefronts();}
+              }catch(err){if(current())out.textContent='Auth error: '+err.message;}
+            };
+          }
+        }catch(e){if(current())out.textContent=e.message;}
+      });
+      sfBox.querySelectorAll('[data-sf-games]').forEach(btn=>btn.onclick=async()=>{
+        const gBox=$('#sf-games-list');
+        if(gBox)gBox.innerHTML='<p class="help">Loading '+esc(btn.dataset.sfGames)+' library…</p>';
+        try{
+          const g=await j('/api/v1/storefronts/games?store='+encodeURIComponent(btn.dataset.sfGames));
+          if(!current())return;
+          const rows=g.games||[];
+          out.textContent=btn.dataset.sfGames.toUpperCase()+': '+rows.length+' games ('+(g.installed||0)+' installed)';
+          if(gBox){
+            gBox.innerHTML=rows.slice(0,24).map(item=>`<div class="card"><strong>${esc(item.title)}</strong>
+              <p class="help">${esc(item.store)} · ${item.installed?'Installed':'Cloud library'}</p>
+              <div class="row">
+                <button class="btn" data-sf-play="${esc(item.store)}" data-app-id="${esc(item.app_id)}">Play</button>
+                <button class="btn ghost" data-sf-inst="${esc(item.store)}" data-app-id="${esc(item.app_id)}">Install</button>
+              </div></div>`).join('')||'<p class="help">No games found yet.</p>';
+            gBox.querySelectorAll('[data-sf-play]').forEach(pb=>pb.onclick=async()=>{
+              out.textContent='Launching '+pb.dataset.appId+'…';
+              try{
+                const r=await j('/api/v1/storefronts/launch',{method:'POST',headers:{'Content-Type':'application/json'},
+                  body:JSON.stringify({store:pb.dataset.sfPlay,app_id:pb.dataset.appId})});
+                if(current())out.textContent=JSON.stringify(r,null,2);
+              }catch(e){if(current())out.textContent='Launch error: '+e.message;}
+            });
+            gBox.querySelectorAll('[data-sf-inst]').forEach(ib=>ib.onclick=async()=>{
+              out.textContent='Installing '+ib.dataset.appId+'…';
+              try{
+                const r=await j('/api/v1/storefronts/install',{method:'POST',headers:{'Content-Type':'application/json'},
+                  body:JSON.stringify({store:ib.dataset.sfInst,app_id:ib.dataset.appId})});
+                if(current())out.textContent=JSON.stringify(r,null,2);
+              }catch(e){if(current())out.textContent='Install error: '+e.message;}
+            });
+          }
+        }catch(e){if(current())out.textContent=e.message;}
+      });
+    }catch(e){if(current()&&out)out.textContent='Could not load systems/storefronts: '+e.message;}
+  };
+  if($('#sys-filter'))$('#sys-filter').oninput=renderSystemCards;
+  if($('#sys-refresh'))$('#sys-refresh').onclick=loadSystemsAndStorefronts;
+  if($('#dir-save'))$('#dir-save').onclick=async()=>{
+    const out=$('#sys-sf-status');
+    try{
+      const r=await j('/api/v1/systems/directories',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({bios_dir:$('#dir-bios').value,saves_dir:$('#dir-saves').value,emulators_dir:$('#dir-emus').value})});
+      if(current()){out.textContent='Saved folders.\n'+JSON.stringify(r.directories,null,2);await loadSystemsAndStorefronts();}
+    }catch(e){if(current())out.textContent=e.message;}
+  };
+  if($('#dir-autofind'))$('#dir-autofind').onclick=async()=>{
+    const out=$('#sys-sf-status');out.textContent='Scanning folders for emulators and BIOS files…';
+    try{
+      const r=await j('/api/v1/systems/autofind',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+      if(current()){out.textContent=JSON.stringify(r,null,2);await loadSystemsAndStorefronts();}
+    }catch(e){if(current())out.textContent=e.message;}
+  };
+  const loadWineStatus=async()=>{
+    const out=$('#wine-status-out');if(!out)return;
+    try{const r=await j('/api/v1/backends/wine/status');if(current())out.textContent=JSON.stringify(r,null,2);}
+    catch(e){if(current())out.textContent=e.message;}
+  };
+  if($('#wine-refresh-btn'))$('#wine-refresh-btn').onclick=loadWineStatus;
+  if($('#wine-create-btn'))$('#wine-create-btn').onclick=async()=>{
+    const out=$('#wine-status-out');out.textContent='Provisioning Wine/Proton prefix…';
+    try{
+      const r=await j('/api/v1/backends/wine/prefix',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({name:$('#wine-prefix-name').value,recipe:$('#wine-recipe').value})});
+      if(current())out.textContent=JSON.stringify(r,null,2);
+    }catch(e){if(current())out.textContent='Wine prefix error: '+e.message;}
+  };
+  if($('#pve-list-btn'))$('#pve-list-btn').onclick=async()=>{
+    const out=$('#pve-status-out'), listBox=$('#pve-vm-list');
+    const creds=()=>({host:$('#pve-host').value,node:$('#pve-node').value,token_id:$('#pve-token-id').value,token_secret:$('#pve-token-secret').value});
+    out.textContent='Querying Proxmox VE VMs…';
+    try{
+      const r=await j('/api/v1/backends/proxmox/vm',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...creds(),action:'list'})});
+      if(!current())return;
+      out.textContent='Found '+(r.vms||[]).length+' VMs on '+$('#pve-node').value;
+      if(listBox){
+        listBox.innerHTML=(r.vms||[]).map(v=>`<div class="card"><strong>${esc(v.name)} (VM ${esc(v.vmid)})</strong>
+          <p class="help">${esc(v.status)}${v.template?' · template':''} · ${esc(v.cpus||0)} vCPU</p>
+          <div class="row">
+            <button class="btn" data-pve-op="start" data-vmid="${esc(v.vmid)}">Start VM</button>
+            <button class="btn ghost" data-pve-op="stop" data-vmid="${esc(v.vmid)}">Shutdown</button>
+          </div></div>`).join('')||'<p class="help">No QEMU VMs found on this node.</p>';
+        listBox.querySelectorAll('[data-pve-op]').forEach(b=>b.onclick=async()=>{
+          out.textContent='Sending '+b.dataset.pveOp+' to VM '+b.dataset.vmid+'…';
+          try{
+            const res=await j('/api/v1/backends/proxmox/vm',{method:'POST',headers:{'Content-Type':'application/json'},
+              body:JSON.stringify({...creds(),action:b.dataset.pveOp,vmid:Number(b.dataset.vmid)})});
+            if(current())out.textContent=JSON.stringify(res,null,2);
+          }catch(err){if(current())out.textContent=err.message;}
+        });
+      }
+    }catch(e){if(current())out.textContent='Proxmox error: '+e.message;}
+  };
+  document.querySelectorAll('[data-emu-tab]').forEach(btn=>btn.onclick=()=>{
+    const tab=btn.dataset.emuTab;
+    document.querySelectorAll('[data-emu-tab]').forEach(b=>b.className=b===btn?'btn':'btn ghost');
+    ['hub','systems','storefronts','runners'].forEach(k=>{const p=$('#emu-panel-'+k);if(p)p.style.display=k===tab?'':'none';});
+    if(tab==='runners')loadWineStatus();
+  });
+  await Promise.all([load(),loadSystemsAndStorefronts()]);
 };
 
 // --- Metadata --------------------------------------------------------------
