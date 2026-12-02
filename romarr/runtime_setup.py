@@ -1,13 +1,17 @@
 """Turnkey system setup, binary discovery, readiness checks, and safe local game launching."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 from . import emulators, libretro, presets
 
@@ -358,6 +362,154 @@ class RuntimeSetupManager:
             "directories": saved,
         }
 
+    def _pick_universal_asset(self, release: dict[str, Any]) -> dict[str, Any] | None:
+        """Select the best host-compatible portable archive/binary across GitHub, GitLab, and Forgejo."""
+        assets = release.get("assets") or []
+        if not assets:
+            return None
+        sys_name = platform.system().lower()
+        machine = platform.machine().lower()
+        is_arm64 = machine in ("arm64", "aarch64")
+        win_only = release.get("host_platforms") == ["windows"] or "windows" in str(release.get("repo") or "").lower()
+
+        bad_re = re.compile(
+            r"(?:^|[^a-z0-9])(source|sources|src|symbols?|debug|pdbs?|dbg|dsyms?|zsync|"
+            r"installer|setup|android|ios|tvos|libretro|vfs-dump|test\.log|armhf|arm32|win32|x86(?![-_.]?64))(?:$|[^a-z0-9])"
+        )
+        os_re = {
+            "windows": re.compile(r"(?:^|[^a-z0-9])(windows|win64|win[-_.]?(?:x64|amd64|arm64))(?:$|[^a-z0-9])"),
+            "linux": re.compile(r"(?:^|[^a-z0-9])(linux|ubuntu|appimage)(?:$|[^a-z0-9])"),
+            "darwin": re.compile(r"(?:^|[^a-z0-9])(macos|mac|osx|darwin|universal2?)(?:$|[^a-z0-9])"),
+        }.get(sys_name)
+
+        allowed_exts = (".zip", ".7z", ".tar.gz", ".tar.xz", ".appimage", ".exe") if sys_name == "windows" else (".zip", ".7z", ".tar.gz", ".tar.xz", ".appimage")
+
+        candidates: list[tuple[int, dict[str, Any]]] = []
+        for asset in assets:
+            name = str(asset.get("name") or "")
+            url = str(asset.get("url") or "")
+            low = name.lower()
+            if not name or not url.startswith("https://"):
+                continue
+            if not any(low.endswith(ext) for ext in allowed_exts):
+                continue
+            if bad_re.search(low):
+                continue
+            named_arm = bool(re.search(r"(?:^|[^a-z0-9])(arm64|aarch64)(?:$|[^a-z0-9])", low))
+            if named_arm != is_arm64 and "universal" not in low:
+                continue
+            os_match = bool(os_re and os_re.search(low))
+            if not os_match:
+                if not (sys_name == "windows" and win_only and (low.endswith(".zip") or low.endswith(".7z") or low.endswith(".exe"))):
+                    continue
+            # Prefer archives (.zip/.tar.*/.7z/.appimage) over raw .exe.
+            score = 10 if low.endswith(".zip") else 9 if low.endswith((".tar.gz", ".tar.xz")) else 8 if low.endswith(".7z") else 7 if low.endswith(".appimage") else 5
+            if os_match:
+                score += 5
+            candidates.append((score, asset))
+
+        if not candidates:
+            return None
+        candidates.sort(key=lambda pair: pair[0], reverse=True)
+        return candidates[0][1]
+
+    def _extract_7z(self, archive: Path, dest: Path) -> None:
+        """Extract a .7z archive using 7z or Windows/Linux bsdtar, then verify no symlinks or escapes."""
+        sevenz = shutil.which("7z") or shutil.which("7za")
+        tar_bin = shutil.which("tar")
+        if sevenz:
+            cmd = [sevenz, "x", "-y", f"-o{dest}", str(archive)]
+        elif tar_bin:
+            cmd = [tar_bin, "-xf", str(archive), "-C", str(dest)]
+        else:
+            raise RuntimeError("Neither 7z nor tar is available to extract .7z archives")
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180, shell=False)
+        if proc.returncode != 0:
+            raise RuntimeError(f"Failed to extract {archive.name}: {(proc.stderr or proc.stdout).strip()[:200]}")
+        root_real = os.path.realpath(str(dest))
+        for item in dest.rglob("*"):
+            if item.is_symlink() or not os.path.realpath(str(item)).startswith(root_real + os.sep):
+                raise ValueError("Unsafe link or path escape inside .7z archive")
+
+    def _install_universal_forge_asset(
+        self, slug: str, release: dict[str, Any], asset: dict[str, Any], scanner: Callable[[Path], None] | None = None
+    ) -> dict[str, Any]:
+        """Download, hash-record, extract (.zip/.7z/.tar.*/.AppImage/.exe), and atomically publish an emulator."""
+        safe_slug = emulators._component(str(release.get("id") or slug))
+        safe_tag = emulators._component(str(release.get("tag") or "latest"))
+        safe_name = emulators._component(str(asset["name"]))
+        url = str(asset["url"])
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.hostname:
+            raise ValueError("Release asset must use HTTPS")
+
+        parent = Path(presets.get_directories(self.data_dir)["emulators_dir"]) / safe_slug
+        parent.mkdir(parents=True, exist_ok=True)
+        stage = Path(tempfile.mkdtemp(prefix=".install-", dir=parent))
+        try:
+            archive = stage / safe_name
+            sha = hashlib.sha256()
+            downloaded = 0
+            with self.emulator_hub.http.get(url, timeout=(15, 180), stream=True) as resp:
+                resp.raise_for_status()
+                with archive.open("xb") as handle:
+                    for chunk in resp.iter_content(1024 * 1024):
+                        if not chunk:
+                            continue
+                        downloaded += len(chunk)
+                        if downloaded > emulators.MAX_PACKAGE:
+                            raise ValueError("Package exceeds the 1 GiB download limit")
+                        sha.update(chunk)
+                        handle.write(chunk)
+            digest = sha.hexdigest()
+            expected = str(asset.get("sha256") or "").strip().lower()
+            if expected and digest != expected:
+                raise ValueError("Release package SHA-256 mismatch")
+            if scanner:
+                scanner(archive)
+
+            destination = parent / f"{safe_tag}-{digest[:12]}"
+            if destination.exists():
+                return {"ok": True, "path": str(destination / "app"), "already_installed": True, "asset": safe_name, "method": "universal_release"}
+
+            app = stage / "app"
+            app.mkdir()
+            low = safe_name.lower()
+            if low.endswith((".appimage", ".exe")):
+                shutil.move(str(archive), app / safe_name)
+                if not IS_WINDOWS:
+                    (app / safe_name).chmod(0o755)
+            elif low.endswith(".7z"):
+                self._extract_7z(archive, app)
+                archive.unlink()
+            else:
+                emulators._extract(archive, app)
+                archive.unlink()
+
+            if scanner:
+                scanner(app)
+            record = {
+                "project": safe_slug,
+                "tag": safe_tag,
+                "asset": safe_name,
+                "sha256": digest,
+                "source": release.get("website", url),
+            }
+            (stage / "romarr-install.json").write_text(json.dumps(record, indent=2), encoding="utf-8")
+            os.replace(stage, destination)
+            return {
+                "ok": True,
+                "path": str(destination / "app"),
+                "tag": safe_tag,
+                "asset": safe_name,
+                "sha256": digest,
+                "method": "universal_release",
+                "binary": str(self.find_emulator_binary(safe_slug) or ""),
+            }
+        finally:
+            if stage.exists():
+                shutil.rmtree(stage, ignore_errors=True)
+
     def _install_emulator_latest(self, slug: str, scanner: Callable[[Path], None] | None = None) -> dict[str, Any]:
         existing = self.find_emulator_binary(slug)
         if existing:
@@ -370,6 +522,9 @@ class RuntimeSetupManager:
                 chosen = installable[0]
                 result = self.emulator_hub.install(slug, chosen["name"], chosen["sha256"], scanner=scanner)
                 return {**result, "asset": chosen["name"], "method": "portable_release"}
+            universal = self._pick_universal_asset(release)
+            if universal:
+                return self._install_universal_forge_asset(slug, release, universal, scanner=scanner)
         except Exception:
             pass
 

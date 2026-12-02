@@ -7887,31 +7887,43 @@ RENDER.emulators=async()=>{
       <a class="btn ghost" href="https://apps.microsoft.com/detail/9MXC51W17LH4" target="_blank" rel="noopener">Cartridge for Xbox</a>
     </div>
     <pre id="cartridge-status-result" role="status" style="margin-top:8px;"></pre></div>
-    <div class="card"><h3>One-Click Systems &amp; PC Storefronts</h3>
-      <p>Choose your preferred emulator per system, configure or auto-find your BIOS/saves/emulator folders, or connect GOG, Epic Games, Steam, Battle.net, EA, Ubisoft &amp; Amazon.</p>
-      <div class="row" style="flex-wrap:wrap;gap:6px;">
-        <input id="dir-bios" placeholder="BIOS / Firmware folder" aria-label="BIOS directory" style="min-width:220px;">
-        <input id="dir-saves" placeholder="Saves folder" aria-label="Saves directory" style="min-width:200px;">
-        <input id="dir-emus" placeholder="Emulators folder" aria-label="Emulators directory" style="min-width:200px;">
-        <button class="btn ghost" id="dir-save">Save Folders</button>
-        <button class="btn" id="dir-autofind">Auto-Find Emulators &amp; BIOS</button>
-      </div>
-      <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px;">
-        <select id="sys-quality" aria-label="Preset quality">
-          <option value="recommended">Recommended Preset</option>
-          <option value="performance">Performance Preset</option>
-          <option value="high_res">High-Res (4K) Preset</option>
-          <option value="handheld">Handheld / Crisp Pixels</option>
-        </select>
-        <input id="sys-filter" type="search" placeholder="Filter 32+ systems (e.g. ps2, switch, gba)" aria-label="Filter systems">
-        <button class="btn ghost" id="sys-refresh">Refresh</button>
-      </div>
-      <div id="sys-readiness-list" class="pgrid" style="margin-top:10px;"></div>
-      <h4 style="margin-top:14px;">PC Storefronts (GOG · Epic · Steam · Battle.net · EA · Ubisoft · Amazon)</h4>
-      <div id="sf-list" class="pgrid" style="margin-top:8px;"></div>
-      <div id="sf-auth-box" style="margin-top:8px;"></div>
-      <div id="sf-games-list" class="pgrid" style="margin-top:10px;"></div>
-      <pre id="sys-sf-status" role="status" style="margin-top:8px;"></pre></div>
+    <div class="row" id="emu-tabs" style="margin:8px 0 12px 0;gap:6px;flex-wrap:wrap;">
+      <button class="btn" data-emu-tab="hub">Emulators</button>
+      <button class="btn ghost" data-emu-tab="systems">Systems &amp; Presets</button>
+      <button class="btn ghost" data-emu-tab="storefronts">PC Storefronts</button>
+    </div>
+    <div id="emu-panel-systems" style="display:none;">
+      <div class="card"><h3>Systems &amp; Out-of-the-Box Presets</h3>
+        <p>Choose your preferred emulator per system, configure or auto-find your BIOS/saves/emulator folders, and apply ready-to-play configs.</p>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <input id="dir-bios" placeholder="BIOS / Firmware folder" aria-label="BIOS directory" style="min-width:220px;">
+          <input id="dir-saves" placeholder="Saves folder" aria-label="Saves directory" style="min-width:200px;">
+          <input id="dir-emus" placeholder="Emulators folder" aria-label="Emulators directory" style="min-width:200px;">
+          <button class="btn ghost" id="dir-save">Save Folders</button>
+          <button class="btn" id="dir-autofind">Auto-Find Emulators &amp; BIOS</button>
+        </div>
+        <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px;">
+          <select id="sys-quality" aria-label="Preset quality">
+            <option value="recommended">Recommended Preset</option>
+            <option value="performance">Performance Preset</option>
+            <option value="high_res">High-Res (4K) Preset</option>
+            <option value="handheld">Handheld / Crisp Pixels</option>
+          </select>
+          <input id="sys-filter" type="search" placeholder="Filter 33 systems (e.g. ps2, switch, xbox)" aria-label="Filter systems">
+          <button class="btn ghost" id="sys-refresh">Refresh</button>
+        </div>
+        <div id="sys-readiness-list" class="pgrid" style="margin-top:10px;"></div>
+        <pre id="sys-sf-status" role="status" style="margin-top:8px;"></pre></div>
+    </div>
+    <div id="emu-panel-storefronts" style="display:none;">
+      <div class="card"><h3>PC Storefronts (GOG · Epic · Steam · Battle.net · EA · Ubisoft · Amazon)</h3>
+        <p>Connect your PC game launchers to browse, install, and launch your owned PC games directly from ROMarr.</p>
+        <div id="sf-list" class="pgrid" style="margin-top:8px;"></div>
+        <div id="sf-auth-box" style="margin-top:8px;"></div>
+        <div id="sf-games-list" class="pgrid" style="margin-top:10px;"></div>
+        <pre id="sf-status" role="status" style="margin-top:8px;"></pre></div>
+    </div>
+    <div id="emu-panel-hub">
     <div class="card"><h3>Emulator Hub</h3>
     <p>Find an emulator, check its setup guide, then add your games. Install buttons install on the
     <b>ROMarr host</b>. Use the upstream downloads on a different gaming device.</p>
@@ -7929,6 +7941,7 @@ RENDER.emulators=async()=>{
     <button class="btn ghost" id="emu-next">Next</button><button class="btn ghost" id="core-config">Prepare RetroArch folders</button></div>
     <pre id="core-config-result" role="status"></pre></div>
     <div id="emu-cards" class="pgrid"></div>
+    </div>
     <div class="card"><h3>Inspect a file with your security lab</h3>
       <p class="help">Enter a file path visible to ROMarr and MWM. Arkana copies the selected
       file to your configured analysis lab. Follow its job in MWM.</p>
@@ -7960,11 +7973,24 @@ RENDER.emulators=async()=>{
         <h3>${esc(item.name)}</h3><p>${esc(item.systems)}</p><p class="help">${esc(item.description||'')}</p>
         <p class="help">${esc(item.license||'See upstream terms')} · ${esc(item.provider||'website')}${item.fork?' · fork':''}</p>
         <p class="help">${item.installed.length?'Installed '+esc(item.installed.join(', ')):'Open the setup guide or check a host release.'}</p>
-        <div class="row"><a class="btn ghost" href="${esc(item.website)}" target="_blank" rel="noopener">Source / downloads</a>
+        <div class="row"><button class="btn" data-autoinstall="${esc(item.id)}">Auto-Install</button>
+        <a class="btn ghost" href="${esc(item.website)}" target="_blank" rel="noopener">Source / downloads</a>
         <a class="btn ghost" href="${esc(item.guide)}" target="_blank" rel="noopener">Setup guide</a>
-        ${item.managed_releases?`<button class="btn" data-release="${esc(item.id)}">Check release</button><button class="btn ghost" data-forks="${esc(item.id)}">Browse forks</button>`:''}</div>
+        ${item.managed_releases?`<button class="btn ghost" data-release="${esc(item.id)}">Check release</button><button class="btn ghost" data-forks="${esc(item.id)}">Browse forks</button>`:''}</div>
         ${item.flatpak?'<p><a href="'+esc(item.flatpak)+'" target="_blank" rel="noopener">Flatpak for Linux / SteamOS</a></p>':''}
         <div data-assets="${esc(item.id)}" role="status"></div><div data-fork-list="${esc(item.id)}"></div></div>`).join('');
+      document.querySelectorAll('[data-autoinstall]').forEach(button=>button.onclick=async()=>{
+        button.disabled=true;
+        const id=button.dataset.autoinstall, output=document.querySelector('[data-assets="'+id+'"]');
+        output.textContent='Auto-installing '+id+' for this host…';
+        try{
+          const res=await j('/api/v1/emulators/auto-install',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
+          if(!current()||serial!==request)return;
+          if(res.error)throw new Error(res.error);
+          output.textContent=res.ok?('Installed via '+(res.method||'portable')+(res.binary?' → '+res.binary:res.path?' → '+res.path:'')):(res.note||'Manual download needed.');
+        }catch(error){if(current()&&serial===request)output.textContent=error.message;}
+        finally{if(current())button.disabled=false;}
+      });
       document.querySelectorAll('[data-release]').forEach(button=>button.onclick=async()=>{
         button.disabled=true;
         const id=button.dataset.release, output=document.querySelector('[data-assets="'+id+'"]');
@@ -8191,6 +8217,11 @@ RENDER.emulators=async()=>{
       if(current()){out.textContent=JSON.stringify(r,null,2);await loadSystemsAndStorefronts();}
     }catch(e){if(current())out.textContent=e.message;}
   };
+  document.querySelectorAll('[data-emu-tab]').forEach(btn=>btn.onclick=()=>{
+    const tab=btn.dataset.emuTab;
+    document.querySelectorAll('[data-emu-tab]').forEach(b=>b.className=b===btn?'btn':'btn ghost');
+    ['hub','systems','storefronts'].forEach(k=>{const p=$('#emu-panel-'+k);if(p)p.style.display=k===tab?'':'none';});
+  });
   await Promise.all([load(),loadSystemsAndStorefronts()]);
 };
 

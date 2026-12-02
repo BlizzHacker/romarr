@@ -14011,6 +14011,18 @@ def make_handler(service: ROMarr):
                     log.warning("Core installation failed: %s", type(err).__name__)
                     return self._json(400, {"error": str(err) if isinstance(err, (ValueError, scanners.ScanUnavailable))
                                            else "Could not install this core"})
+            if route.path == "/api/v1/emulators/auto-install":
+                try:
+                    from . import runtime_setup as _rs
+                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    slug = str(body.get("id") or "").strip().lower()
+                    if not slug:
+                        raise ValueError("Emulator id is required")
+                    result = mgr._install_emulator_latest(slug, scanner=service.scan_installation)
+                    return self._json(200, result)
+                except (ValueError, OSError, RuntimeError, requests.RequestException, scanners.ScanUnavailable) as err:
+                    log.warning("Emulator auto-install failed: %s", type(err).__name__)
+                    return self._json(400, {"error": str(err) if isinstance(err, (ValueError, RuntimeError, scanners.ScanUnavailable)) else "Emulator auto-install failed"})
             if route.path == "/api/v1/emulators/install":
                 try:
                     emulator_hub = EmulatorHub(service.store.path.parent)
