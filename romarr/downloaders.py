@@ -2431,6 +2431,7 @@ class DebridClient:
             response.raise_for_status()
             return response.json()
         except (requests.RequestException, ValueError) as err:
+            self._last_api_error = True
             log.warning("%s GET %s failed: %s", self.name, path,
                         err.__class__.__name__)
             return None
@@ -2450,6 +2451,7 @@ class DebridClient:
                 return {}
             return response.json()
         except (requests.RequestException, ValueError) as err:
+            self._last_api_error = True
             log.warning("%s POST %s failed: %s", self.name, path,
                         err.__class__.__name__)
             return None
@@ -2802,6 +2804,7 @@ class DebridClient:
                 return list(cached.values())
         out = []
         seen_paths = set()
+        self._last_api_error = False
         prev_deadline = self._get_probe_deadline()
         if timeout is not None:
             self._set_probe_deadline(time.monotonic() + max(0.0, float(timeout)))
@@ -2830,10 +2833,12 @@ class DebridClient:
                     seen_paths.add(str(target))
                 if self._probe_timed_out():
                     break
-            if not fetch:
-                for content_path, row in self._cached_completed_rows().items():
-                    if content_path not in seen_paths:
-                        out.append(row)
+            # Always reconcile valid locally cached completions even when
+            # fetch=True and cloud discovery returned no jobs or failed (#380).
+            for content_path, row in self._cached_completed_rows().items():
+                if content_path not in seen_paths:
+                    out.append(row)
+                    seen_paths.add(content_path)
         finally:
             self._set_probe_deadline(prev_deadline)
         return out
@@ -2849,9 +2854,19 @@ class DebridClient:
         collided = False
         seen_names: set[str] = set()
         resolved_names: dict[str, str] = {}
+        recorded = self._recorded_links_for(target)
         for link in links:
+            link_key = self._link_key(link)
             filename, url = self._resolve(link)
             if not url:
+                known_name = recorded.get(link_key, "")
+                if known_name:
+                    known_dest = target / known_name
+                    norm_known = os.path.normcase(known_name)
+                    if known_dest.is_file() and norm_known not in seen_names:
+                        seen_names.add(norm_known)
+                        resolved_names[link_key] = known_dest.name
+                        continue
                 ok = False
                 continue
             safe_name = os.path.basename(str(filename or "").replace("\\", "/")).strip() or "download.bin"
@@ -2954,6 +2969,7 @@ class RealDebrid(DebridClient):
 
     def add(self, magnet_or_url: str, *, save_path: str | None = None,
             name: str = "") -> bool:
+        self.last_job_id = ""
         if not self.configured:
             return False
         if self._is_hoster_link(magnet_or_url):
@@ -2972,11 +2988,14 @@ class RealDebrid(DebridClient):
         # Without file selection the torrent sits in "waiting_files" forever.
         self._post(f"/torrents/selectFiles/{torrent_id}", {"files": "all"})
         self._remember(str(torrent_id))
+        self.last_job_id = str(torrent_id)
         return True
 
-    def _finished(self) -> list[tuple[str, list]]:
+    def _finished(self) -> list[_DebridJob | tuple[str, list, str]]:
         """List completed Real-Debrid torrents from our ledger."""
-        out = [(name, links, "") for name, links in self._hoster_jobs()]
+        out: list[_DebridJob | tuple[str, list, str]] = [
+            (name, links, "") for name, links in self._hoster_jobs()
+        ]
         for entry in self._ours():
             if self._probe_timed_out():
                 break
@@ -2986,8 +3005,12 @@ class RealDebrid(DebridClient):
             info = self._get(f"/torrents/info/{torrent_id}")
             if not info or info.get("status") != "downloaded":
                 continue
-            out.append((info.get("filename") or torrent_id,
-                        info.get("links") or [], info.get("hash") or ""))
+            out.append(_DebridJob(
+                name=info.get("filename") or torrent_id,
+                links=info.get("links") or [],
+                info_hash=info.get("hash") or "",
+                job_id=str(torrent_id),
+            ))
         return out
 
     def _resolve(self, link) -> tuple[str, str]:
