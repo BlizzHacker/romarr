@@ -387,16 +387,24 @@ class RuntimeSetupManager:
     ) -> dict[str, Any]:
         """Build an injection-safe argv list to launch a ROM with its configured emulator."""
         raw = str(rom_path or "").strip()
-        if not raw or "\x00" in raw:
+        if not raw or "\x00" in raw or ".." in Path(raw).parts:
             raise ValueError("Invalid ROM path")
         norm_rom = os.path.normpath(os.path.realpath(os.path.expanduser(raw)))
         if allowed_roots:
             allowed_norm = [os.path.realpath(str(r)) for r in allowed_roots]
             if not any(norm_rom.startswith(base + os.sep) for base in allowed_norm):
                 raise ValueError("ROM path is outside configured ROMarr directories")
-        rom = Path(norm_rom)
-        if not rom.is_file() or rom.is_symlink():
-            raise FileNotFoundError(f"ROM file not found: {rom}")
+        parent_dir = Path(os.path.dirname(norm_rom))
+        rom_name = os.path.basename(norm_rom)
+        if not parent_dir.is_dir():
+            raise FileNotFoundError(f"ROM file not found: {norm_rom}")
+        matched = next(
+            (p for p in parent_dir.iterdir() if p.name == rom_name and p.is_file() and not p.is_symlink()),
+            None,
+        )
+        if matched is None:
+            raise FileNotFoundError(f"ROM file not found: {norm_rom}")
+        rom = matched
 
         profile = presets.resolve_system(platform_slug)
         canon = profile["platform"]
