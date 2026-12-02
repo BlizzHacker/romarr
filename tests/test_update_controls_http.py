@@ -328,3 +328,93 @@ def test_friend_transfer_admission_during_lxc_update(monkeypatch, tmp_path, rese
 
     assert result["ok"] == (reservation is False)
     assert len(transfers) == int(reservation is False)
+
+
+@pytest.mark.parametrize("reservations, queued", [
+    ([True], 0),
+    ([None], 0),
+    ([False, True], 1),
+    ([False, False], 2),
+])
+def test_bulk_friend_sync_reports_lxc_update(monkeypatch, tmp_path, reservations, queued):
+    from types import SimpleNamespace
+
+    from romarr import lxc_update
+
+    peer = SimpleNamespace(peer_id="peer", kind="romarr", name="peer")
+    transfers = []
+    shelf = {
+        "ok": True, "access": "fetch", "friend": peer.name,
+        "items": [{"title": name, "platform": "snes"} for name in ("One", "Two")],
+    }
+    service = SimpleNamespace(
+        store=SimpleNamespace(path=tmp_path / "romarr.json"),
+        _lock=threading.Lock(),
+        _p2p_state=lambda: (transfers, set()),
+        _friend=lambda _: (peer, ""),
+        _ensure_p2p_worker=lambda: None,
+        _friend_shelves={},
+        _library_cache=([], None, None),
+        friend_shelf=lambda *args, **kwargs: shelf,
+    )
+    service.friend_fetch = ROMarr.friend_fetch.__get__(service)
+    reservations = iter(reservations)
+    monkeypatch.setattr(lxc_update, "supported", lambda _: True)
+    monkeypatch.setattr(lxc_update, "reserved", lambda: next(reservations))
+
+    preview = ROMarr.friend_sync_platform(service, "peer", "snes")
+    result = ROMarr.friend_sync_platform(service, "peer", "snes", dry_run=False)
+
+    assert preview["ok"] and preview["missing_count"] == 2
+    assert result["ok"] == (queued == 2)
+    assert result["queued"] == len(transfers) == queued
+    assert result["missing_count"] == 2
+    if queued < 2:
+        assert result["reason"] == "lxc_update_pending"
+        assert "Refresh update status" in result["error"]
+        assert ("Queued 1" in result["error"]) == (queued == 1)
+
+
+@pytest.mark.parametrize("admitted", [False, True])
+def test_friend_worker_checks_lxc_import_slot(monkeypatch, tmp_path, admitted):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from romarr import lxc_update
+
+    path = tmp_path / "romarr.json"
+    job = {"id": "job", "state": "queued", "friend": "friend"}
+    calls = []
+    in_slot = False
+
+    @contextmanager
+    def slot(store_path):
+        nonlocal in_slot
+        assert store_path == path
+        in_slot = True
+        try:
+            yield admitted
+        finally:
+            in_slot = False
+
+    def transfer(item):
+        assert in_slot and item is job
+        calls.append(item["id"])
+        item["state"] = "done"
+
+    service = SimpleNamespace(
+        store=SimpleNamespace(path=path),
+        _lock=threading.Lock(),
+        _p2p_state=lambda: ([job], set()),
+        _p2p_worker=object(),
+        _run_one_p2p_transfer=transfer,
+    )
+    monkeypatch.setattr(lxc_update, "manual_import_slot", slot)
+
+    ROMarr._p2p_worker_loop(service)
+
+    assert service._p2p_worker is None
+    assert calls == (["job"] if admitted else [])
+    assert job["state"] == ("done" if admitted else "failed")
+    if not admitted:
+        assert "switching builds" in job["error"]

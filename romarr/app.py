@@ -8673,7 +8673,11 @@ class ROMarr:
         }
         with self._lock:
             if lxc_update.supported(self.store.path) and lxc_update.reserved() is not False:
-                return {"ok": False, "error": "An LXC update is in progress or its status is unclear. Refresh update status before starting a transfer."}
+                return {
+                    "ok": False,
+                    "reason": "lxc_update_pending",
+                    "error": "An LXC update is in progress or its status is unclear. Refresh update status before starting a transfer.",
+                }
             transfers.append(job)
             if len(transfers) > 200:
                 terminal = ("done", "failed", "cancelled")
@@ -8749,6 +8753,11 @@ class ROMarr:
             res = self.friend_fetch(peer_id, item["title"], item["platform"])
             if res.get("ok"):
                 queued += 1
+            elif res.get("reason") == "lxc_update_pending":
+                error = res["error"]
+                if queued:
+                    error = f"Queued {queued} before the update blocked the rest. {error}"
+                return {**res, "error": error, "queued": queued, "missing_count": len(missing)}
         return {
             "ok": True,
             "friend": shelf.get("friend") or "",

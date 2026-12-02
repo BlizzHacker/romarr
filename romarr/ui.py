@@ -4402,7 +4402,7 @@ async function friendShelf(peerId, opts){
       body:JSON.stringify({peer_id:peerId,platform:plat,dry_run:false})}).catch(()=>({error:'Sync failed'}));
     syncPull.disabled=false; syncPull.textContent='Pull Missing from '+(r.friend||'Friend');
     toast(res.ok?(res.detail||'Queued'):(res.error||'Could not start sync'));
-    if(res.ok) refreshPeerTransfers();
+    if(res.ok||res.queued>0) refreshPeerTransfers();
   };
 
   document.querySelectorAll('[data-ffetch]').forEach(b=>b.onclick=async()=>{
