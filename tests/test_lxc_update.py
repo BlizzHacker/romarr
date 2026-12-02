@@ -137,6 +137,7 @@ def test_lxc_changed_queue_prevents_live_file_swap(tmp_path, monkeypatch):
     ("unexpected", None),
 ])
 def test_lxc_worker_reservation_handles_an_unloaded_unit(tmp_path, monkeypatch, unit, expected):
+    pytest.importorskip("fcntl", reason="LXC worker reservation uses POSIX file locks")
     monkeypatch.setattr(lxc_update, "ROOT", tmp_path)
     monkeypatch.setattr(lxc_update, "_run", lambda *a: unit)
     assert lxc_update.reserved() is expected

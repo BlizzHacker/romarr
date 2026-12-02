@@ -42,7 +42,9 @@ def test_authenticated_catalogue_and_invalid_apply_are_bounded(endpoint, monkeyp
     assert response.status_code == 400
 
 
-def test_all_channel_choices_persist_through_real_settings_api(endpoint):
+def test_all_channel_choices_persist_through_real_settings_api(endpoint, monkeypatch):
+    """Exercise saved channels on a build without a managed channel."""
+    monkeypatch.setattr(ROMarr, "_installed_update_channel", lambda self: None)
     headers = {"X-Api-Key": "test-update-owner"}
     for channel in ("stable", "rc", "beta", "alpha", "nightly"):
         response = requests.put(endpoint + "/api/v1/config", headers=headers,
@@ -103,8 +105,9 @@ def test_update_check_command_accepts_only_a_well_formed_correlation_id(endpoint
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_update_summary_reads_preferences_saved_by_general(endpoint, enabled):
+def test_update_summary_reads_preferences_saved_by_general(endpoint, enabled, monkeypatch):
     """The existing settings route feeds the Update summary without a second store."""
+    monkeypatch.setattr(ROMarr, "_installed_update_channel", lambda self: None)
     headers = {"X-Api-Key": "test-update-owner"}
     settings = {
         "update_check": enabled,
