@@ -173,12 +173,16 @@ class EmulatorHub:
         items = []
         records = self.inventory.records()
         featured = {entry[0]: index for index, entry in enumerate(CATALOG)}
-        records.sort(key=lambda row: (featured.get(row["id"], len(featured) if row.get("featured") else len(featured) + 1),
-                                      -int(row.get("stars") or 0), row["name"].lower()))
-        wanted = query.strip().casefold()
         selected_host = host_platform.strip().casefold()
         if selected_host and selected_host not in ("android", "windows", "linux", "macos", "ios", "web"):
             raise ValueError("Unknown emulator host platform")
+        records.sort(key=lambda row: (
+            0 if (selected_host == "android" and row.get("android_verified_date")) else 1,
+            featured.get(row["id"], len(featured) if row.get("featured") else len(featured) + 1),
+            -int(row.get("stars") or 0),
+            row["name"].lower(),
+        ))
+        wanted = query.strip().casefold()
         for record in records:
             row = dict(record)
             if selected_host and selected_host not in row.get("host_platforms", []):

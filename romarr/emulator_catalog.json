@@ -27,7 +27,12 @@
       "license_source": "https://github.com/JetSetIlly/Gopher2600/blob/master/LICENSE",
       "archived": false,
       "stars": 312,
-      "description": "Gopher2600 is an emulator for the Atari 2600 games console"
+      "description": "Gopher2600 is an emulator for the Atari 2600 games console",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-39a0a787c579b8b6",
@@ -55,7 +60,10 @@
       "license_source": "",
       "archived": false,
       "stars": 0,
-      "description": ""
+      "description": "",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-4fa7b7b88d63591f",
@@ -139,7 +147,12 @@
       "license_source": "",
       "archived": false,
       "stars": 0,
-      "description": ""
+      "description": "",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-8370db0156d7ba56",
@@ -231,7 +244,12 @@
       "license_source": "",
       "archived": false,
       "stars": 0,
-      "description": ""
+      "description": "",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-8545133abc3fa3ee",
@@ -422,7 +440,11 @@
       "license_source": "https://github.com/scurest/duckstation-3D-Screenshot/blob/feature/3d-screenshot/LICENSE",
       "archived": false,
       "stars": 172,
-      "description": "3D screenshots in DuckStation"
+      "description": "3D screenshots in DuckStation",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-7f66e350b880b6e4",
@@ -670,7 +692,12 @@
       "license_source": "https://github.com/allkern/psxe/blob/master/LICENSE",
       "archived": false,
       "stars": 189,
-      "description": "Multi-platform Sony PlayStation emulator written in C"
+      "description": "Multi-platform Sony PlayStation emulator written in C",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-8635facca79524f2",
@@ -790,7 +817,12 @@
       "license_source": "https://github.com/kaezrr/starpsx/blob/main/LICENSE",
       "archived": false,
       "stars": 330,
-      "description": "A cross-platform Sony PlayStation 1 emulator written in Rust."
+      "description": "A cross-platform Sony PlayStation 1 emulator written in Rust.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-e602a78c03e52c00",
@@ -1086,7 +1118,10 @@
       "license_source": "https://github.com/AlexAltea/nucleus/blob/master/LICENSE",
       "archived": true,
       "stars": 242,
-      "description": "High-performance retargetable emulator"
+      "description": "High-performance retargetable emulator",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-6f9f6dd6981bad05",
@@ -1142,7 +1177,11 @@
       "license_source": "https://github.com/themitosan/fpPS4-Temmie-s-Launcher/blob/main/LICENSE",
       "archived": false,
       "stars": 183,
-      "description": "This is a a simple GUI / launcher created for fpPS4 project."
+      "description": "This is a a simple GUI / launcher created for fpPS4 project.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-89c5b97272eeba82",
@@ -1242,7 +1281,12 @@
       "license_source": "https://github.com/obhq/obliteration/blob/main/LICENSE",
       "archived": false,
       "stars": 826,
-      "description": "Experimental free and open-source PlayStation 4 kernel"
+      "description": "Experimental free and open-source PlayStation 4 kernel",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-0b176e2036d1dabd",
@@ -1314,7 +1358,10 @@
       "license_source": "https://github.com/Force67/prosperity/blob/master/LICENSE",
       "archived": false,
       "stars": 412,
-      "description": "LLE emulator for ps4 & ps5 consoles"
+      "description": "LLE emulator for ps4 & ps5 consoles",
+      "host_platforms": [
+        "linux"
+      ]
     },
     {
       "id": "catalog-d56d8cfcc119c00d",
@@ -1460,7 +1507,11 @@
       "license_source": "https://github.com/AzaharPlus/shadPS4Plus/blob/ShadPs4Plus/LICENSE",
       "archived": false,
       "stars": 1115,
-      "description": "Standalone PKG extractor based on code that used to be in ShadPS4"
+      "description": "Standalone PKG extractor based on code that used to be in ShadPS4",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-9e326f00140f0bfc",
@@ -1488,7 +1539,11 @@
       "license_source": "https://github.com/daniel5151/ANESE/blob/master/LICENSE",
       "archived": false,
       "stars": 404,
-      "description": "Another NES Emulator - written for fun & learning - first implementation of wideNES"
+      "description": "Another NES Emulator - written for fun & learning - first implementation of wideNES",
+      "host_platforms": [
+        "windows",
+        "macos"
+      ]
     },
     {
       "id": "catalog-dabc4099b4fdecec",
@@ -1516,7 +1571,10 @@
       "license_source": "https://github.com/iaddis/metalnes/blob/main/LICENSE",
       "archived": false,
       "stars": 1955,
-      "description": "Transistor level NES simulation "
+      "description": "Transistor level NES simulation ",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-9057ebe6dd95ecdc",
@@ -1681,7 +1739,10 @@
       "license_source": "https://github.com/Comba92/nen-emulator/blob/master/LICENSE",
       "archived": false,
       "stars": 41,
-      "description": "NES emulator, written in Rust. High mappers compatibility, and FDS support."
+      "description": "NES emulator, written in Rust. High mappers compatibility, and FDS support.",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-08639ab5c383c103",
@@ -1709,7 +1770,12 @@
       "license_source": "https://github.com/BotRandomness/NET-NES/blob/master/LICENSE",
       "archived": false,
       "stars": 326,
-      "description": "NET-NES, a NES emulator, written in C#."
+      "description": "NET-NES, a NES emulator, written in C#.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-65a9f3f4c7b2cdaf",
@@ -1765,7 +1831,12 @@
       "license_source": "",
       "archived": false,
       "stars": 0,
-      "description": ""
+      "description": "",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-01dfcd08644dce95",
@@ -1957,7 +2028,12 @@
       "license_source": "https://github.com/amhndu/SimpleNES/blob/master/LICENSE",
       "archived": false,
       "stars": 5114,
-      "description": "An NES emulator in C++"
+      "description": "An NES emulator in C++",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-8bf8c04b9f965ed8",
@@ -2041,7 +2117,10 @@
       "license_source": "https://github.com/bsnes-emu/bsnes/blob/master/LICENSE",
       "archived": false,
       "stars": 2017,
-      "description": "bsnes is a Super Nintendo (SNES) emulator focused on performance, features, and ease of use."
+      "description": "bsnes is a Super Nintendo (SNES) emulator focused on performance, features, and ease of use.",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-0ad26a9aaea3a0e4",
@@ -2125,7 +2204,12 @@
       "license_source": "https://github.com/DerKoun/bsnes-hd/blob/master/LICENSE",
       "archived": false,
       "stars": 711,
-      "description": "bsnes fork that adds HD video features"
+      "description": "bsnes fork that adds HD video features",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "android"
+      ]
     },
     {
       "id": "catalog-3f0c06e18b2024cb",
@@ -2460,7 +2544,11 @@
       "license_source": "https://github.com/dh4/cen64-qt/blob/master/LICENSE",
       "archived": false,
       "stars": 39,
-      "description": "A customizable frontend for CEN64"
+      "description": "A customizable frontend for CEN64",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-be6f1f63d8fc4864",
@@ -2667,7 +2755,11 @@
       "license_source": "https://github.com/GhostlyDark/EMG/blob/master/LICENSE",
       "archived": false,
       "stars": 25,
-      "description": "Electron mupen64plus GUI"
+      "description": "Electron mupen64plus GUI",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-0f12f498bb63da6c",
@@ -2695,7 +2787,13 @@
       "license_source": "https://github.com/gopher64/gopher64/blob/main/LICENSE",
       "archived": false,
       "stars": 1355,
-      "description": "Highly compatible N64 emulator"
+      "description": "Highly compatible N64 emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android"
+      ]
     },
     {
       "id": "catalog-f4f55b2708685471",
@@ -2869,7 +2967,12 @@
       "license_source": "https://github.com/MarioPartyNetplay/Mupen-MPN/blob/master/LICENSE",
       "archived": false,
       "stars": 7,
-      "description": "Rosalie's Mupen GUI"
+      "description": "Rosalie's Mupen GUI",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-9af7e13c8c530279",
@@ -2897,7 +3000,11 @@
       "license_source": "https://github.com/dh4/mupen64plus-qt/blob/master/LICENSE",
       "archived": false,
       "stars": 105,
-      "description": "A customizable launcher for Mupen64Plus"
+      "description": "A customizable launcher for Mupen64Plus",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-692e7d1aeca1df25",
@@ -2953,7 +3060,12 @@
       "license_source": "https://github.com/MarioPartyNetplay/Project64-MPN/blob/master/LICENSE",
       "archived": false,
       "stars": 11,
-      "description": null
+      "description": null,
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-82c8db836f1c6327",
@@ -3037,7 +3149,11 @@
       "license_source": "https://github.com/Hydr8gon/rokuyon/blob/main/LICENSE",
       "archived": false,
       "stars": 104,
-      "description": "An experimental N64 emulator"
+      "description": "An experimental N64 emulator",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-30e7ebf153b27c98",
@@ -3065,7 +3181,11 @@
       "license_source": "https://github.com/Rosalie241/RMG/blob/master/LICENSE",
       "archived": false,
       "stars": 1149,
-      "description": "Rosalie's Mupen GUI"
+      "description": "Rosalie's Mupen GUI",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-ac928b88fc95db80",
@@ -3291,7 +3411,11 @@
       "license_source": "https://github.com/decaf-emu/decaf-emu/blob/master/LICENSE",
       "archived": false,
       "stars": 1281,
-      "description": "Researching Wii U emulation."
+      "description": "Researching Wii U emulation.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-d1c6de4b57bb939a",
@@ -3375,7 +3499,12 @@
       "license_source": "https://github.com/burhanr13/Tanuki3DS/blob/master/LICENSE",
       "archived": false,
       "stars": 343,
-      "description": "3DS Emulator"
+      "description": "3DS Emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-4c8180342a4f919e",
@@ -3462,7 +3591,11 @@
       "license_source": "https://github.com/reswitched/Mephisto/blob/master/LICENSE",
       "archived": false,
       "stars": 136,
-      "description": "Successor to CageTheUnicorn, now with performance exceeding that of maple syrup."
+      "description": "Successor to CageTheUnicorn, now with performance exceeding that of maple syrup.",
+      "host_platforms": [
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-b59c8976bee6e33f",
@@ -3750,7 +3883,11 @@
       "license_source": "https://github.com/jsgroth/jgenesis/blob/master/LICENSE",
       "archived": false,
       "stars": 410,
-      "description": "Sega Genesis / Sega CD / SNES / Master System / Game Gear emulator"
+      "description": "Sega Genesis / Sega CD / SNES / Master System / Game Gear emulator",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-1224b1ff02447df3",
@@ -3814,7 +3951,10 @@
       "license_source": "https://github.com/FCare/Kronos/blob/extui-align/LICENSE",
       "archived": false,
       "stars": 310,
-      "description": "Kronos is a Sega Saturn emulator."
+      "description": "Kronos is a Sega Saturn emulator.",
+      "host_platforms": [
+        "linux"
+      ]
     },
     {
       "id": "catalog-396f1482882b2f82",
@@ -3870,7 +4010,11 @@
       "license_source": "https://github.com/Senryoku/Deecy/blob/main/LICENSE",
       "archived": false,
       "stars": 241,
-      "description": "Dreamcast emulator written in Zig"
+      "description": "Dreamcast emulator written in Zig",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-56881ba47e799d35",
@@ -3926,7 +4070,11 @@
       "license_source": "https://github.com/blueminder/flycast-dojo/blob/dojo/LICENSE",
       "archived": false,
       "stars": 249,
-      "description": "A fork of Flycast, a multiplatform Sega Dreamcast, Naomi and Atomiswave emulator. Intended for netplay and quality of life improvements for training & online tournament play"
+      "description": "A fork of Flycast, a multiplatform Sega Dreamcast, Naomi and Atomiswave emulator. Intended for netplay and quality of life improvements for training & online tournament play",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "flycast",
@@ -4070,7 +4218,10 @@
       "license_source": "https://github.com/skmp/reicast-emulator/blob/alpha/LICENSE",
       "archived": true,
       "stars": 1134,
-      "description": "Reicast was a multiplatform Sega Dreamcast emulator"
+      "description": "Reicast was a multiplatform Sega Dreamcast emulator",
+      "host_platforms": [
+        "android"
+      ]
     },
     {
       "id": "catalog-452417dd053fd6e0",
@@ -4126,7 +4277,11 @@
       "license_source": "https://github.com/RikkiGibson/DreamPotato/blob/main/LICENSE",
       "archived": false,
       "stars": 82,
-      "description": "An emulator for the Dreamcast VMU"
+      "description": "An emulator for the Dreamcast VMU",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-335691c847d628b0",
@@ -4251,7 +4406,11 @@
       "license_source": "https://github.com/xenia-canary/xenia-canary-releases/blob/master/LICENSE",
       "archived": false,
       "stars": 287,
-      "description": null
+      "description": null,
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-000dbd8c00933e0c",
@@ -4500,7 +4659,10 @@
       "license_source": "https://github.com/jeremiah-sypult/BlissEmu/blob/master/LICENSE",
       "archived": false,
       "stars": 15,
-      "description": "Bliss Intellivision Emulator, originally developed by Kyle Davis"
+      "description": "Bliss Intellivision Emulator, originally developed by Kyle Davis",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-04a5137dbddde14b",
@@ -4528,7 +4690,12 @@
       "license_source": "https://github.com/jenergy/jzIntvImGui/blob/main/LICENSE",
       "archived": false,
       "stars": 32,
-      "description": "A cross-platform GUI for jzIntv"
+      "description": "A cross-platform GUI for jzIntv",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "android"
+      ]
     },
     {
       "id": "catalog-3760aa1748df5034",
@@ -4640,7 +4807,12 @@
       "license_source": "https://github.com/sp1187/veesem/blob/master/LICENSE",
       "archived": true,
       "stars": 39,
-      "description": "Experimental V.Smile emulator. Project currently on hiatus due to lack of means for hardware testing."
+      "description": "Experimental V.Smile emulator. Project currently on hiatus due to lack of means for hardware testing.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-ed2d5c4d50a75b95",
@@ -4696,7 +4868,10 @@
       "license_source": "https://github.com/alexanderdickson/Chip-8-Emulator/blob/master/LICENSE",
       "archived": false,
       "stars": 125,
-      "description": "A Chip-8 Emulator"
+      "description": "A Chip-8 Emulator",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-b489fc8823dbc3e8",
@@ -4783,7 +4958,10 @@
       "license_source": "https://github.com/danirod/chip8/blob/devel/LICENSE",
       "archived": false,
       "stars": 56,
-      "description": "A multiplatform CHIP-8 emulator done in SDL 2. Implements all the opcodes for CHIP and SCHIP specifications."
+      "description": "A multiplatform CHIP-8 emulator done in SDL 2. Implements all the opcodes for CHIP and SCHIP specifications.",
+      "host_platforms": [
+        "linux"
+      ]
     },
     {
       "id": "catalog-8afbf5a4e6e5c6dd",
@@ -4979,7 +5157,11 @@
       "license_source": "https://github.com/AlfonsoJLuna/chip8swemu/blob/main/LICENSE",
       "archived": false,
       "stars": 49,
-      "description": "Multiplatform CHIP-8 and Super-CHIP emulator "
+      "description": "Multiplatform CHIP-8 and Super-CHIP emulator ",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-7e267738f2cd22f3",
@@ -5063,7 +5245,12 @@
       "license_source": "https://github.com/ArkoSammy12/jemu/blob/master/LICENSE",
       "archived": false,
       "stars": 25,
-      "description": "Multi-system emulator written in Java"
+      "description": "Multi-system emulator written in Java",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-84e8a794e97c123e",
@@ -5183,7 +5370,11 @@
       "license_source": "https://github.com/ChillyGB/ChillyGB/blob/main/LICENSE",
       "archived": false,
       "stars": 23,
-      "description": "ChillyGB is a Game Boy (DMG) and Game Boy Color (CGB) emulator written in C"
+      "description": "ChillyGB is a Game Boy (DMG) and Game Boy Color (CGB) emulator written in C",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-78493c728539d2ff",
@@ -5211,7 +5402,12 @@
       "license_source": "https://github.com/BotRandomness/CODE-DMG/blob/master/LICENSE",
       "archived": false,
       "stars": 265,
-      "description": "CODE-DMG, a Gameboy emulator, written in C#."
+      "description": "CODE-DMG, a Gameboy emulator, written in C#.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-3b1da660fd41c9c3",
@@ -5239,7 +5435,12 @@
       "license_source": "https://github.com/trekawek/coffee-gb/blob/master/LICENSE",
       "archived": false,
       "stars": 1173,
-      "description": "Accurate Gameboy Color emulator."
+      "description": "Accurate Gameboy Color emulator.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-e422041915cd7aac",
@@ -5267,7 +5468,12 @@
       "license_source": "https://github.com/Thorium/fame-boy-color/blob/main/LICENSE",
       "archived": false,
       "stars": 3,
-      "description": "A fork of fame-boy, Game Boy emulator written in F#, supporting GBC and link-cable"
+      "description": "A fork of fame-boy, Game Boy emulator written in F#, supporting GBC and link-cable",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-e2e91b495c3c1a37",
@@ -5326,7 +5532,13 @@
       "license_source": "https://github.com/Rodrigodd/gameroy/blob/master/LICENSE",
       "archived": false,
       "stars": 315,
-      "description": "A Game Boy emulator, disassembler and debugger, written in Rust"
+      "description": "A Game Boy emulator, disassembler and debugger, written in Rust",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "android",
+        "web"
+      ]
     },
     {
       "id": "catalog-678aefefe1bbc7b6",
@@ -5395,7 +5607,11 @@
       "license_source": "https://github.com/aabalke/guac/blob/master/LICENSE",
       "archived": false,
       "stars": 234,
-      "description": "NDS, GBA, GBC, DMG Emulator written in golang"
+      "description": "NDS, GBA, GBC, DMG Emulator written in golang",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-1414e42df636e86e",
@@ -5486,7 +5702,12 @@
       "license_source": "https://github.com/deltabeard/Peanut-GB/blob/master/LICENSE",
       "archived": false,
       "stars": 545,
-      "description": "A very fast and portable Game Boy (DMG) emulator single header library written in C99."
+      "description": "A very fast and portable Game Boy (DMG) emulator single header library written in C99.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-46ff6a8fd9ac8d19",
@@ -5626,7 +5847,11 @@
       "license_source": "https://github.com/Callum5042/RetroGBm/blob/master/LICENSE",
       "archived": false,
       "stars": 20,
-      "description": "A gameboy colour emulator"
+      "description": "A gameboy colour emulator",
+      "host_platforms": [
+        "windows",
+        "android"
+      ]
     },
     {
       "id": "catalog-5e3c64930db26e39",
@@ -5662,7 +5887,12 @@
       "license_source": "https://github.com/LIJI32/SameBoy/blob/master/LICENSE",
       "archived": false,
       "stars": 2244,
-      "description": "Game Boy and Game Boy Color emulator written in C"
+      "description": "Game Boy and Game Boy Color emulator written in C",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "ios"
+      ]
     },
     {
       "id": "catalog-1302bf42f6f1b7f5",
@@ -5754,7 +5984,12 @@
       "license_source": "https://github.com/jsmolka/eggvance/blob/master/LICENSE",
       "archived": false,
       "stars": 69,
-      "description": "A Game Boy Advance emulator."
+      "description": "A Game Boy Advance emulator.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-d61a1598d56a2590",
@@ -5782,7 +6017,11 @@
       "license_source": "https://github.com/AntonioND/giibiiadvance/blob/master/LICENSE",
       "archived": false,
       "stars": 210,
-      "description": "A GB, GBC and GBA emulator with GB Camera support."
+      "description": "A GB, GBC and GBA emulator with GB Camera support.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-61397e9ea55fb0db",
@@ -5838,7 +6077,13 @@
       "license_source": "https://github.com/CasualPokePlayer/GSE/blob/master/LICENSE",
       "archived": false,
       "stars": 43,
-      "description": "Successor to the Gambatte-Speedrun emulator"
+      "description": "Successor to the Gambatte-Speedrun emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android"
+      ]
     },
     {
       "id": "catalog-b6e7d8041a331ad6",
@@ -5866,7 +6111,12 @@
       "license_source": "https://github.com/nba-emu/NanoBoyAdvance/blob/master/LICENSE",
       "archived": true,
       "stars": 1311,
-      "description": "A cycle-accurate Nintendo Game Boy Advance emulator."
+      "description": "A cycle-accurate Nintendo Game Boy Advance emulator.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-cdf5d525f8706c32",
@@ -5894,7 +6144,15 @@
       "license_source": "https://github.com/skylersaleh/SkyEmu/blob/dev/LICENSE",
       "archived": false,
       "stars": 1320,
-      "description": "Game Boy Advance, Game Boy, Game Boy Color, and DS Emulator"
+      "description": "Game Boy Advance, Game Boy, Game Boy Color, and DS Emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android",
+        "ios",
+        "web"
+      ]
     },
     {
       "id": "catalog-8c741c69b82eccf6",
@@ -5922,7 +6180,10 @@
       "license_source": "https://github.com/visualboyadvance-m/visualboyadvance-m/blob/master/LICENSE",
       "archived": false,
       "stars": 3948,
-      "description": "The continuing development of the legendary VBA gameboy advance emulator."
+      "description": "The continuing development of the legendary VBA gameboy advance emulator.",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-14d3a2ee7cf23426",
@@ -6006,7 +6267,10 @@
       "license_source": "https://github.com/braindx/vbjin-ovr/blob/master/LICENSE",
       "archived": false,
       "stars": 107,
-      "description": "VBjin-OVR - A Virtual Boy Emulator for the Oculus Rift"
+      "description": "VBjin-OVR - A Virtual Boy Emulator for the Oculus Rift",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-a0d055904b6897d6",
@@ -6034,7 +6298,11 @@
       "license_source": "https://github.com/CidVonHighwind/VirtualBoyGo/blob/master/LICENSE",
       "archived": false,
       "stars": 106,
-      "description": "VirtualBoy emulator for the oculus go"
+      "description": "VirtualBoy emulator for the oculus go",
+      "host_platforms": [
+        "windows",
+        "android"
+      ]
     },
     {
       "id": "catalog-31679f5daecad6cb",
@@ -6090,7 +6358,11 @@
       "license_source": "https://github.com/PSI-Rockin/CorgiDS/blob/master/LICENSE",
       "archived": false,
       "stars": 54,
-      "description": "A dog-themed DS emulator"
+      "description": "A dog-themed DS emulator",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-26f533878db2182f",
@@ -6342,7 +6614,10 @@
       "license_source": "https://github.com/LeviChen1126/melonDS-launcher/blob/main/LICENSE",
       "archived": false,
       "stars": 48,
-      "description": "GUI launcher for the melonDS emulator."
+      "description": "GUI launcher for the melonDS emulator.",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-2afc00d733df905a",
@@ -6447,7 +6722,13 @@
       "license_source": "https://github.com/Hydr8gon/NooDS/blob/master/LICENSE",
       "archived": false,
       "stars": 1166,
-      "description": "A (hopefully!) speedy DS emulator"
+      "description": "A (hopefully!) speedy DS emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "android",
+        "ios"
+      ]
     },
     {
       "id": "catalog-d75951d933018c64",
@@ -6578,7 +6859,13 @@
       "license_source": "https://github.com/Borked3DS/Borked3DS/blob/master/LICENSE",
       "archived": false,
       "stars": 277,
-      "description": "An experimental Nintendo 3DS Emulator based off of Citra."
+      "description": "An experimental Nintendo 3DS Emulator based off of Citra.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android"
+      ]
     },
     {
       "id": "catalog-cd25dc83e3c77b64",
@@ -6606,7 +6893,12 @@
       "license_source": "https://github.com/AzaharPlus/CitraPlus/blob/citraplus/LICENSE",
       "archived": false,
       "stars": 9,
-      "description": "A fork of Citra_PabloMK7 that restore support for CTGP-7"
+      "description": "A fork of Citra_PabloMK7 that restore support for CTGP-7",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "android"
+      ]
     },
     {
       "id": "catalog-cbc279dc30575f26",
@@ -6634,7 +6926,10 @@
       "license_source": "https://github.com/weihuoya/citra/blob/master/LICENSE",
       "archived": false,
       "stars": 2776,
-      "description": "A Nintendo 3DS Emulator"
+      "description": "A Nintendo 3DS Emulator",
+      "host_platforms": [
+        "android"
+      ]
     },
     {
       "id": "catalog-042b83a1d0f28872",
@@ -6754,7 +7049,13 @@
       "license_source": "https://github.com/wheremyfoodat/Panda3DS/blob/master/LICENSE",
       "archived": false,
       "stars": 1414,
-      "description": "HLE 3DS emulator"
+      "description": "HLE 3DS emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android"
+      ]
     },
     {
       "id": "catalog-7fb1ad80a0c43b41",
@@ -6782,7 +7083,10 @@
       "license_source": "https://github.com/laoo/Felix/blob/master/LICENSE",
       "archived": false,
       "stars": 54,
-      "description": "Atari Lynx emulator"
+      "description": "Atari Lynx emulator",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-585a5bbfaacda7ae",
@@ -6966,7 +7270,10 @@
       "license_source": "https://github.com/xdanieldzd/StoicGoose/blob/main/LICENSE",
       "archived": false,
       "stars": 48,
-      "description": "Bandai WonderSwan and WonderSwan Color emulator written in C#"
+      "description": "Bandai WonderSwan and WonderSwan Color emulator written in C#",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-614d0ff86261c0e2",
@@ -7210,7 +7517,14 @@
       "license_source": "https://github.com/EKA2L1/EKA2L1/blob/master/LICENSE",
       "archived": false,
       "stars": 2075,
-      "description": "A Symbian OS/N-Gage emulator"
+      "description": "A Symbian OS/N-Gage emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android",
+        "ios"
+      ]
     },
     {
       "id": "catalog-c727440112800fe3",
@@ -7350,7 +7664,12 @@
       "license_source": "https://github.com/TASEmulators/freej2me-plus/blob/devel/LICENSE",
       "archived": false,
       "stars": 223,
-      "description": "A free J2ME emulator with libretro, awt and sdl2 frontends."
+      "description": "A free J2ME emulator with libretro, awt and sdl2 frontends.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-e2bb649ac5c1a24c",
@@ -7471,7 +7790,12 @@
       "license_source": "https://github.com/cloudpilot-emu/cloudpilot-emu/blob/master/LICENSE",
       "archived": false,
       "stars": 322,
-      "description": "A PalmOS emulator for the web"
+      "description": "A PalmOS emulator for the web",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-8e1534d9d21880a4",
@@ -7657,7 +7981,10 @@
       "license_source": "https://github.com/dreamlayers/em-dosbox/blob/em-dosbox-svn-sdl2/LICENSE",
       "archived": false,
       "stars": 1292,
-      "description": "An Emscripten port of DOSBox"
+      "description": "An Emscripten port of DOSBox",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-256a4cfe8b1cda56",
@@ -7685,7 +8012,12 @@
       "license_source": "https://github.com/86Box/86Box/blob/master/LICENSE",
       "archived": false,
       "stars": 4994,
-      "description": "Emulator of x86-based machines."
+      "description": "Emulator of x86-based machines.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-4f3f480985381c27",
@@ -7713,7 +8045,11 @@
       "license_source": "https://github.com/bochs-emu/Bochs/blob/master/LICENSE",
       "archived": false,
       "stars": 1395,
-      "description": "Bochs - Cross Platform x86 Emulator Project"
+      "description": "Bochs - Cross Platform x86 Emulator Project",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-8f0e66ae1fa5d3f3",
@@ -7884,7 +8220,10 @@
       "license_source": "https://github.com/dbalsom/martypc/blob/main/LICENSE",
       "archived": false,
       "stars": 957,
-      "description": "A cycle-accurate IBM PC/XT/Jr/Tandy emulator"
+      "description": "A cycle-accurate IBM PC/XT/Jr/Tandy emulator",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-de5a60cc317a50b9",
@@ -7971,7 +8310,11 @@
       "license_source": "https://github.com/sarah-walker-pcem/pcem/blob/dev/LICENSE",
       "archived": false,
       "stars": 1951,
-      "description": "PCem"
+      "description": "PCem",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-126484e9e943ccfb",
@@ -8090,7 +8433,10 @@
       "license_source": "https://github.com/dingusdev/dingusppc/blob/master/LICENSE",
       "archived": false,
       "stars": 415,
-      "description": "An experimental emulator"
+      "description": "An experimental emulator",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-ba3332a1c5e4e484",
@@ -8118,7 +8464,12 @@
       "license_source": "https://github.com/arcanebyte/lisaem/blob/master/LICENSE",
       "archived": false,
       "stars": 31,
-      "description": "The first fully functional Lisa Emulator™"
+      "description": "The first fully functional Lisa Emulator™",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-9163f4c1bdf44872",
@@ -8233,7 +8584,10 @@
       "license_source": "https://github.com/pdewacht/oberon-risc-emu/blob/master/LICENSE",
       "archived": false,
       "stars": 305,
-      "description": "Emulator for the Oberon RISC machine"
+      "description": "Emulator for the Oberon RISC machine",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-f6f320904b8e4b01",
@@ -8289,7 +8643,10 @@
       "license_source": "https://github.com/petschau/WinFellow/blob/master/LICENSE",
       "archived": false,
       "stars": 97,
-      "description": "WinFellow"
+      "description": "WinFellow",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-5179c40b0ca83622",
@@ -8325,7 +8682,11 @@
       "license_source": "https://github.com/atari800/atari800/blob/master/LICENSE",
       "archived": false,
       "stars": 433,
-      "description": "Atari 8-bit computer and 5200 console emulator"
+      "description": "Atari 8-bit computer and 5200 console emulator",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-455947e873f5fbaa",
@@ -8353,7 +8714,12 @@
       "license_source": "https://github.com/pedgarcia/fujisan/blob/main/LICENSE",
       "archived": false,
       "stars": 65,
-      "description": "Cross-platform Atari 8-bit Emulator based on Atari800"
+      "description": "Cross-platform Atari 8-bit Emulator based on Atari800",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-f891540d823eca83",
@@ -8440,7 +8806,11 @@
       "license_source": "https://github.com/samstyle/Xpeccy/blob/master/LICENSE",
       "archived": false,
       "stars": 94,
-      "description": "Multiplatform emulator of retro computers"
+      "description": "Multiplatform emulator of retro computers",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-6bc4983657d5443a",
@@ -8476,7 +8846,12 @@
       "license_source": "https://github.com/raydac/zxpoly/blob/master/LICENSE",
       "archived": false,
       "stars": 110,
-      "description": "a multi-CPU ZX-Spectrum 128 concept platform"
+      "description": "a multi-CPU ZX-Spectrum 128 concept platform",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-4a4d37d21a914074",
@@ -8532,7 +8907,12 @@
       "license_source": "https://github.com/openMSX/openMSX/blob/master/LICENSE",
       "archived": false,
       "stars": 570,
-      "description": "the MSX emulator that aims for perfection"
+      "description": "the MSX emulator that aims for perfection",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-6bb9f93d7433a0cb",
@@ -8620,7 +9000,12 @@
       "license_source": "https://github.com/CE-Programming/CEmu/blob/master/LICENSE",
       "archived": false,
       "stars": 1335,
-      "description": "Third-party TI-84 Plus CE / TI-83 Premium CE emulator, focused on developer features"
+      "description": "Third-party TI-84 Plus CE / TI-83 Premium CE emulator, focused on developer features",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-0f7b9e7f8977cdf4",
@@ -8648,7 +9033,10 @@
       "license_source": "https://github.com/sputt/wabbitemu/blob/master/LICENSE",
       "archived": false,
       "stars": 336,
-      "description": "Wabbitemu is a Z80 TI Calculator emulator"
+      "description": "Wabbitemu is a Z80 TI Calculator emulator",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-095b9bcde17301b1",
@@ -8676,7 +9064,13 @@
       "license_source": "https://github.com/nspire-emus/firebird/blob/master/LICENSE",
       "archived": false,
       "stars": 857,
-      "description": "Multi-platform emulator of TI Nspire calculators"
+      "description": "Multi-platform emulator of TI Nspire calculators",
+      "host_platforms": [
+        "windows",
+        "macos",
+        "android",
+        "ios"
+      ]
     },
     {
       "id": "catalog-45562cf5c7b504f3",
@@ -8822,7 +9216,11 @@
       "license_source": "https://github.com/lightspark/lightspark/blob/master/LICENSE",
       "archived": false,
       "stars": 1912,
-      "description": "An open source flash player implementation"
+      "description": "An open source flash player implementation",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-99e0f3f481079e82",
@@ -8850,7 +9248,13 @@
       "license_source": "https://github.com/ruffle-rs/ruffle/blob/master/LICENSE",
       "archived": false,
       "stars": 18854,
-      "description": "A Flash Player emulator written in Rust"
+      "description": "A Flash Player emulator written in Rust",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "web"
+      ]
     },
     {
       "id": "catalog-94679e02a1c721eb",
@@ -8962,7 +9366,11 @@
       "license_source": "https://github.com/Galladite27/ONScripter-EN/blob/master/LICENSE",
       "archived": false,
       "stars": 124,
-      "description": "Continuation of ONScripter-EN with updated dependencies and more features and bugfixes. Also see onscripter-insani (https://github.com/insani-org/onscripter-insani), our sister project."
+      "description": "Continuation of ONScripter-EN with updated dependencies and more features and bugfixes. Also see onscripter-insani (https://github.com/insani-org/onscripter-insani), our sister project.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-d1811802baf5275a",
@@ -8990,7 +9398,10 @@
       "license_source": "https://github.com/jh10001/ONScripter-Jh/blob/master/LICENSE",
       "archived": false,
       "stars": 59,
-      "description": null
+      "description": null,
+      "host_platforms": [
+        "android"
+      ]
     },
     {
       "id": "catalog-1337081b118ff94e",
@@ -9018,7 +9429,14 @@
       "license_source": "https://github.com/YuriSizuku/OnscripterYuri/blob/master/LICENSE",
       "archived": false,
       "stars": 862,
-      "description": "An enhancement ONScripter project porting to many platforms, especially web. "
+      "description": "An enhancement ONScripter project porting to many platforms, especially web. ",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android",
+        "web"
+      ]
     },
     {
       "id": "catalog-8f1f07b3866b5901",
@@ -9110,7 +9528,11 @@
       "license_source": "https://github.com/finalburnneo/FBNeo/blob/master/LICENSE",
       "archived": false,
       "stars": 1568,
-      "description": "FinalBurn Neo - We are Team FBNeo."
+      "description": "FinalBurn Neo - We are Team FBNeo.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-d3e6798f57703ad6",
@@ -9166,7 +9588,14 @@
       "license_source": "https://github.com/vpinball/pinmame/blob/master/LICENSE",
       "archived": false,
       "stars": 322,
-      "description": "PinMAME - Pinball Multiple Arcade Machine Emulator"
+      "description": "PinMAME - Pinball Multiple Arcade Machine Emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android",
+        "ios"
+      ]
     },
     {
       "id": "catalog-4b0509dac8a60c6c",
@@ -9194,7 +9623,14 @@
       "license_source": "https://github.com/vpinball/vpinball/blob/master/LICENSE",
       "archived": false,
       "stars": 1065,
-      "description": "Visual Pinball - An open source pinball table editor and simulator."
+      "description": "Visual Pinball - An open source pinball table editor and simulator.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android",
+        "ios"
+      ]
     },
     {
       "id": "catalog-4306125251fd643a",
@@ -9222,7 +9658,12 @@
       "license_source": "",
       "archived": false,
       "stars": 0,
-      "description": ""
+      "description": "",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-2d115dd5072a4de5",
@@ -9278,7 +9719,11 @@
       "license_source": "https://github.com/Hexagon/hemulator/blob/main/LICENSE",
       "archived": false,
       "stars": 7,
-      "description": null
+      "description": null,
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-3ee90cdf8905b2f3",
@@ -9395,7 +9840,14 @@
       "license_source": "https://github.com/yughias/Obentou/blob/main/LICENSE",
       "archived": false,
       "stars": 42,
-      "description": "Multi System Emulator written in C"
+      "description": "Multi System Emulator written in C",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android",
+        "web"
+      ]
     },
     {
       "id": "catalog-042011166f9393eb",
@@ -9451,7 +9903,11 @@
       "license_source": "https://github.com/RetroAchievements/RALibretro/blob/develop/LICENSE",
       "archived": false,
       "stars": 274,
-      "description": "RALibretro is a multi-emulator used to develop RetroAchievements."
+      "description": "RALibretro is a multi-emulator used to develop RetroAchievements.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-75b3031e9c8b2259",
@@ -9479,7 +9935,10 @@
       "license_source": "https://github.com/TomHarte/CLK/blob/main/LICENSE",
       "archived": false,
       "stars": 1153,
-      "description": "A latency-hating emulator of: the Acorn Electron, BBC Micro and Archimedes, Amstrad CPC, Apple II/II+/IIe and early Macintosh, Atari 2600 and ST, ColecoVision, Enterprise 64/128, Commodore Vic-20 and Amiga, MSX 1/2, Oric 1/Atmos, early PC compatibles, Sega Master System, Sinclair ZX80/81 and ZX Spectrum, Tandy CoCo and Thomson MO5/6."
+      "description": "A latency-hating emulator of: the Acorn Electron, BBC Micro and Archimedes, Amstrad CPC, Apple II/II+/IIe and early Macintosh, Atari 2600 and ST, ColecoVision, Enterprise 64/128, Commodore Vic-20 and Amiga, MSX 1/2, Oric 1/Atmos, early PC compatibles, Sega Master System, Sinclair ZX80/81 and ZX Spectrum, Tandy CoCo and Thomson MO5/6.",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-aec4807b9adc4016",
@@ -9507,7 +9966,13 @@
       "license_source": "https://github.com/pixel-clover/sandopolis/blob/main/LICENSE",
       "archived": false,
       "stars": 36,
-      "description": "A portable multi-system Sega emulator for Genesis, Sega CD, Master System, Game Gear, and SG-1000 🎮"
+      "description": "A portable multi-system Sega emulator for Genesis, Sega CD, Master System, Game Gear, and SG-1000 🎮",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "web"
+      ]
     },
     {
       "id": "catalog-7e0866fabd2afe95",
@@ -9596,7 +10061,13 @@
       "license_source": "https://github.com/chernandezba/zesarux/blob/main/LICENSE",
       "archived": false,
       "stars": 440,
-      "description": "ZEsarUX - ZX Second-Emulator And Released for UniX"
+      "description": "ZEsarUX - ZX Second-Emulator And Released for UniX",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "ios"
+      ]
     },
     {
       "id": "catalog-96e8602e5aff9722",
@@ -9747,7 +10218,12 @@
       "license_source": "https://github.com/libretro/ludo/blob/master/LICENSE",
       "archived": false,
       "stars": 708,
-      "description": "A libretro frontend written in golang"
+      "description": "A libretro frontend written in golang",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-96525fe72be02534",
@@ -9775,7 +10251,12 @@
       "license_source": "https://github.com/oomek/attractplus/blob/master/LICENSE",
       "archived": false,
       "stars": 100,
-      "description": "Attract-Mode Plus"
+      "description": "Attract-Mode Plus",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-eeeec89c75285a73",
@@ -9803,7 +10284,10 @@
       "license_source": "https://github.com/momenbasel/ConsoleMini/blob/main/LICENSE",
       "archived": false,
       "stars": 83,
-      "description": "Turn a Mac mini into a living-room retro/PS console - beautiful big-picture launcher (Electron + React)"
+      "description": "Turn a Mac mini into a living-room retro/PS console - beautiful big-picture launcher (Electron + React)",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-69f97509d656dccb",
@@ -9831,7 +10315,11 @@
       "license_source": "https://github.com/bmsuseluda/emuze/blob/main/LICENSE",
       "archived": false,
       "stars": 98,
-      "description": "Launch your Retro Games fast and simple"
+      "description": "Launch your Retro Games fast and simple",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-bd19c6df807eef9d",
@@ -9952,7 +10440,10 @@
       "license_source": "https://github.com/firelight-emulator/firelight/blob/main/LICENSE",
       "archived": false,
       "stars": 77,
-      "description": "A libretro-based emulation frontend that aims to be the easiest way to play your retro games, discover awesome mods for those games, and just have a dang good time."
+      "description": "A libretro-based emulation frontend that aims to be the easiest way to play your retro games, discover awesome mods for those games, and just have a dang good time.",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-3b5a9cc15564b462",
@@ -9980,7 +10471,10 @@
       "license_source": "https://github.com/fedex81/helios/blob/master/LICENSE",
       "archived": false,
       "stars": 68,
-      "description": "A Java-based Sega Mega Drive/Genesis emulator. And other systems too."
+      "description": "A Java-based Sega Mega Drive/Genesis emulator. And other systems too.",
+      "host_platforms": [
+        "ios"
+      ]
     },
     {
       "id": "catalog-0a714573d158a712",
@@ -10155,7 +10649,13 @@
       "license_source": "https://github.com/misobadev/neostation-frontend/blob/main/LICENSE",
       "archived": false,
       "stars": 280,
-      "description": "The Multiplatform Emulation Frontend."
+      "description": "The Multiplatform Emulation Frontend.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android"
+      ]
     },
     {
       "id": "catalog-4d59bbaac85e8fea",
@@ -10214,7 +10714,10 @@
       "license_source": "https://github.com/kauanbgs/openretro/blob/main/LICENSE",
       "archived": false,
       "stars": 11,
-      "description": null
+      "description": null,
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-ba071b4f6778475e",
@@ -10242,7 +10745,10 @@
       "license_source": "https://github.com/PRO100BYTE/ProjectArcade/blob/main/LICENSE",
       "archived": false,
       "stars": 43,
-      "description": "ProjectArcade - многофункциональная оболочка для запуска ретро игр"
+      "description": "ProjectArcade - многофункциональная оболочка для запуска ретро игр",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-48b0a97477c9bbcc",
@@ -10270,7 +10776,12 @@
       "license_source": "https://github.com/RareDevs/Rare/blob/main/LICENSE",
       "archived": false,
       "stars": 942,
-      "description": "Rare is an open source alternative for Epic Games Launcher, using Legendary."
+      "description": "Rare is an open source alternative for Epic Games Launcher, using Legendary.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-70dfe8e639bba5cb",
@@ -10326,7 +10837,11 @@
       "license_source": "https://github.com/Kluis6/reemu/blob/main/LICENSE",
       "archived": false,
       "stars": 4,
-      "description": "ReEmu é um frontend moderno para organizar, descobrir e jogar seus jogos clássicos em uma interface feita para quem gosta de jogar — não de ficar configurando."
+      "description": "ReEmu é um frontend moderno para organizar, descobrir e jogar seus jogos clássicos em uma interface feita para quem gosta de jogar — não de ficar configurando.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-0c6c8a962b287919",
@@ -10354,7 +10869,11 @@
       "license_source": "https://github.com/JMBeresford/retrom/blob/main/LICENSE",
       "archived": false,
       "stars": 2107,
-      "description": "A centralized game library/collection management service with a focus on emulation"
+      "description": "A centralized game library/collection management service with a focus on emulation",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-945442d733be1f2f",
@@ -10410,7 +10929,12 @@
       "license_source": "https://github.com/purelogiccode/SimpleLauncher/blob/master/LICENSE",
       "archived": false,
       "stars": 271,
-      "description": "Simple Launcher is an open-source emulator frontend. Designed for both casual gamers and power users, it provides a seamless interface to organize, browse, and launch your retro gaming collection with deep integration for modern emulators and RetroAchievements."
+      "description": "Simple Launcher is an open-source emulator frontend. Designed for both casual gamers and power users, it provides a seamless interface to organize, browse, and launch your retro gaming collection with deep integration for modern emulators and RetroAchievements.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-5faf02e70a073c0e",
@@ -10438,7 +10962,13 @@
       "license_source": "https://github.com/Gr3gorywolf/Yamata-launcher/blob/master/LICENSE",
       "archived": false,
       "stars": 123,
-      "description": "Yamata Launcher is a multi-platform game launcher designed to unify game catalogs, downloads, and libraries from multiple ecosystems into a single, extensible application."
+      "description": "Yamata Launcher is a multi-platform game launcher designed to unify game catalogs, downloads, and libraries from multiple ecosystems into a single, extensible application.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android"
+      ]
     },
     {
       "id": "catalog-aa654288745ed734",
@@ -10466,7 +10996,10 @@
       "license_source": "https://github.com/TapiocaFox/Daijishou/blob/main/LICENSE",
       "archived": false,
       "stars": 1976,
-      "description": "Daijishō is a retro launcher that manages your retro games libraries. This repo is for assets and served as a main page."
+      "description": "Daijishō is a retro launcher that manages your retro games libraries. This repo is for assets and served as a main page.",
+      "host_platforms": [
+        "android"
+      ]
     },
     {
       "id": "catalog-2d893a94fd6dea3e",
@@ -10556,7 +11089,12 @@
       "license_source": "https://github.com/emmercm/igir/blob/main/LICENSE",
       "archived": false,
       "stars": 967,
-      "description": "🕹 A zero-setup ROM collection manager that sorts, filters, extracts or archives, patches, and reports on collections of any size on any OS."
+      "description": "🕹 A zero-setup ROM collection manager that sorts, filters, extracts or archives, patches, and reports on collections of any size on any OS.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-1966fde48de1c2ae",
@@ -10584,7 +11122,12 @@
       "license_source": "https://github.com/alucryd/oxyromon/blob/master/LICENSE",
       "archived": false,
       "stars": 205,
-      "description": "Rusty ROM OrgaNizer"
+      "description": "Rusty ROM OrgaNizer",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-c9cfd2f68cdb6e84",
@@ -10612,7 +11155,12 @@
       "license_source": "https://github.com/optyfr-org/JRomManager/blob/master/LICENSE",
       "archived": false,
       "stars": 7,
-      "description": "Java Rom Manager"
+      "description": "Java Rom Manager",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-c48ad45361d5e982",
@@ -10668,7 +11216,12 @@
       "license_source": "https://github.com/cosmo0/arcade-manager/blob/master/LICENSE",
       "archived": false,
       "stars": 254,
-      "description": "Arcade management tool to handle your MAME/FBA romsets"
+      "description": "Arcade management tool to handle your MAME/FBA romsets",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-9e7fd1126bd0e119",
@@ -10696,7 +11249,12 @@
       "license_source": "https://github.com/SteamGridDB/steam-rom-manager/blob/master/LICENSE",
       "archived": false,
       "stars": 2610,
-      "description": "The bulk game importer and artwork manager for Steam! "
+      "description": "The bulk game importer and artwork manager for Steam! ",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-9d2c379e8cbce9b8",
@@ -10780,7 +11338,12 @@
       "license_source": "https://github.com/stella-emu/stella/blob/master/LICENSE",
       "archived": false,
       "stars": 774,
-      "description": "A multi-platform Atari 2600 Emulator"
+      "description": "A multi-platform Atari 2600 Emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-d8d599eca8c282dd",
@@ -11043,7 +11606,11 @@
       "license_source": "https://github.com/TASEmulators/desmume/blob/master/LICENSE",
       "archived": false,
       "stars": 3686,
-      "description": "DeSmuME is a Nintendo DS emulator"
+      "description": "DeSmuME is a Nintendo DS emulator",
+      "host_platforms": [
+        "windows",
+        "macos"
+      ]
     },
     {
       "id": "melonds",
@@ -11192,7 +11759,11 @@
       "license_source": "https://github.com/snes9xgit/snes9x/blob/master/LICENSE",
       "archived": false,
       "stars": 3396,
-      "description": "Snes9x - Portable Super Nintendo Entertainment System (TM) emulator"
+      "description": "Snes9x - Portable Super Nintendo Entertainment System (TM) emulator",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-50590fcd3b526c74",
@@ -19391,7 +19962,10 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "linux"
+      ]
     },
     {
       "id": "catalog-4d16ec6f5edca8b9",
@@ -19568,7 +20142,10 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-2f44604f339ab87c",
@@ -19841,7 +20418,10 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-6c80d46dd16a5ad7",
@@ -20188,7 +20768,12 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-f294c2a1b419f7a0",
@@ -21382,7 +21967,10 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "ios"
+      ]
     },
     {
       "id": "catalog-fb1e15aa365feae0",
@@ -21813,7 +22401,11 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-9b3a111d32df6214",
@@ -21873,7 +22465,10 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "linux"
+      ]
     },
     {
       "id": "catalog-74e554ac2ba878c4",
@@ -22178,7 +22773,10 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-34095030560c3c01",
@@ -22684,7 +23282,10 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-d01be2dafca2fcda",
@@ -23508,7 +24109,11 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows",
+        "web"
+      ]
     },
     {
       "id": "catalog-ead8cd50a3e43edc",
@@ -23642,7 +24247,13 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "web"
+      ]
     },
     {
       "id": "catalog-46aa1cbb7adfec3f",
@@ -23681,7 +24292,12 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-9a0fc05dcf191dc1",
@@ -25378,7 +25994,12 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-eaa7b8a25006c7c6",
@@ -25398,7 +26019,10 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-943ea06e37245c2c",
@@ -25571,7 +26195,10 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-fcd2ad000b3babbc",
@@ -25801,7 +26428,10 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-8bc447223ee3dd9b",
@@ -25919,7 +26549,12 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-1e752b5ac63175b3",
@@ -25939,7 +26574,12 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-5cc48d36238adac6",
@@ -25959,7 +26599,10 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-904a3d8acad0b709",
@@ -25998,7 +26641,12 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-e6feaa21a9450b31",
@@ -26056,7 +26704,12 @@
         }
       ],
       "free_use": "Catalog marks a free or noncommercial version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-4553e2573ba659f9",
@@ -26173,7 +26826,11 @@
       "license_verified": true,
       "description": "Frontier GREEN HAT BOY ADVENTURE specialized Lichii fork, i'm the goat",
       "fork_of": "zortos293/Lichii",
-      "stars": 3807
+      "stars": 3807,
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-1faec20b1fd3344c",
@@ -26196,7 +26853,12 @@
       "license_verified": true,
       "description": "VERY experimental Nintendo Switch 2 emulator",
       "fork_of": "",
-      "stars": 434
+      "stars": 434,
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-b84294be2e65ffdc",
@@ -26398,7 +27060,11 @@
       "license_verified": false,
       "description": "Xbox 360 Emulator Research Project ",
       "fork_of": "xenia-project/xenia",
-      "stars": 2764
+      "stars": 2764,
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-a3539b48783e5e19",
@@ -26522,7 +27188,11 @@
       "license_verified": true,
       "description": "ARMSX2 - The Playstation 2 Emulator for ARM64 Platforms",
       "fork_of": "PCSX2/pcsx2",
-      "stars": 2476
+      "stars": 2476,
+      "host_platforms": [
+        "linux",
+        "android"
+      ]
     },
     {
       "id": "catalog-5d234cee2a119e0f",
@@ -26670,7 +27340,10 @@
       "license_verified": false,
       "description": "Better performance, Frame Generation FSR 3 and LSFG. DynamicFPS. 30FPS LOCK. Only tested on Mario Kart World",
       "fork_of": "",
-      "stars": 109
+      "stars": 109,
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-bd592d9511506d41",
@@ -30108,7 +30781,14 @@
       "sources": [],
       "free_use": "Catalog lists a free version",
       "api_base": "https://api.github.com",
-      "featured": true
+      "featured": true,
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android",
+        "ios"
+      ]
     },
     {
       "id": "xemu",
@@ -30361,7 +31041,11 @@
       "fork": false,
       "sources": [],
       "free_use": "Catalog lists a free version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows",
+        "macos"
+      ]
     },
     {
       "id": "catalog-7aba87d4924ad85a",
@@ -30375,7 +31059,10 @@
       "fork": false,
       "sources": [],
       "free_use": "Catalog lists a free version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-a3b100834c1199cf",
@@ -30389,7 +31076,13 @@
       "fork": false,
       "sources": [],
       "free_use": "Catalog lists a free version",
-      "api_base": "https://api.github.com"
+      "api_base": "https://api.github.com",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android"
+      ]
     },
     {
       "id": "catalog-240ac8760e286fa8",
@@ -31051,7 +31744,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 288,
-      "description": "Native C++ NES emulator with Python/Gymnasium APIs, vector execution, and cross-platform packaging."
+      "description": "Native C++ NES emulator with Python/Gymnasium APIs, vector execution, and cross-platform packaging.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-a69f58e70687b75c",
@@ -31102,7 +31800,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 226,
-      "description": "A cycle-accurate, cross-platform NES emulator written in C++"
+      "description": "A cycle-accurate, cross-platform NES emulator written in C++",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-fb9313c47f635632",
@@ -31126,7 +31827,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 206,
-      "description": "NES Emulator written in Rust"
+      "description": "NES Emulator written in Rust",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-d6300b40216c4add",
@@ -31471,7 +32175,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 54,
-      "description": "A NES(FC) emulator component for Vue 3."
+      "description": "A NES(FC) emulator component for Vue 3.",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-b03c8993cb40fc03",
@@ -31714,7 +32421,15 @@
       "license_verified": true,
       "archived": false,
       "stars": 25,
-      "description": "A NES emulator written in Flutter."
+      "description": "A NES emulator written in Flutter.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android",
+        "ios",
+        "web"
+      ]
     },
     {
       "id": "catalog-8a4897e1026661e2",
@@ -31762,7 +32477,13 @@
       "license_verified": false,
       "archived": false,
       "stars": 72,
-      "description": "Performance-optimized fork of Snes9x v1.63 (upstream commit 7a8878f1): bit-exact against upstream, dual-core PPU rendering, +61% mean frame-time gain."
+      "description": "Performance-optimized fork of Snes9x v1.63 (upstream commit 7a8878f1): bit-exact against upstream, dual-core PPU rendering, +61% mean frame-time gain.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android"
+      ]
     },
     {
       "id": "catalog-aad17b1b48e767c7",
@@ -31834,7 +32555,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 4558,
-      "description": "A curated list of Game Boy development resources such as tools, docs, emulators, related projects and open-source ROMs."
+      "description": "A curated list of Game Boy development resources such as tools, docs, emulators, related projects and open-source ROMs.",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-0074eb9712cbec15",
@@ -31858,7 +32582,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 2639,
-      "description": "Multi-platform Nintendo Game Boy Color emulator written in Go"
+      "description": "Multi-platform Nintendo Game Boy Color emulator written in Go",
+      "host_platforms": [
+        "windows",
+        "macos"
+      ]
     },
     {
       "id": "catalog-2064ed97d45c7276",
@@ -31909,7 +32637,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 967,
-      "description": "A Game Boy research project and emulator written in Rust"
+      "description": "A Game Boy research project and emulator written in Rust",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-4109b693a858a621",
@@ -31933,7 +32664,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 682,
-      "description": "A GB & GBA emulator that is written in Rust 🦀!"
+      "description": "A GB & GBA emulator that is written in Rust 🦀!",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "web"
+      ]
     },
     {
       "id": "catalog-d2b99f992415f94b",
@@ -32008,7 +32744,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 417,
-      "description": "A high performance Game Boy® emulator for the Playdate™"
+      "description": "A high performance Game Boy® emulator for the Playdate™",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-0f8cc84aa088cc43",
@@ -32032,7 +32773,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 384,
-      "description": "Emulate GBA games for free, right in your browser."
+      "description": "Emulate GBA games for free, right in your browser.",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-f8bd936eaeed64ea",
@@ -32056,7 +32800,11 @@
       "license_verified": false,
       "archived": false,
       "stars": 380,
-      "description": "The music composition suite for the Nintendo Game Boy"
+      "description": "The music composition suite for the Nintendo Game Boy",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-0d2865ebb67ecee9",
@@ -32152,7 +32900,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 310,
-      "description": "A simple GameBoy emulator written in C++"
+      "description": "A simple GameBoy emulator written in C++",
+      "host_platforms": [
+        "linux"
+      ]
     },
     {
       "id": "catalog-0e39ac54aaedeb13",
@@ -32200,7 +32951,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 264,
-      "description": "A Game Boy emulator written in Ruby"
+      "description": "A Game Boy emulator written in Ruby",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-2b2741050ab54850",
@@ -32344,7 +33098,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 162,
-      "description": "Gameboy Emulator in Rust"
+      "description": "Gameboy Emulator in Rust",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-dadc5156ede73aad",
@@ -32416,7 +33174,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 109,
-      "description": "Gameboy Emulator written in Rust"
+      "description": "Gameboy Emulator written in Rust",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-4d764dd64a896621",
@@ -32611,7 +33374,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 71,
-      "description": "Gameboy Emulator Library"
+      "description": "Gameboy Emulator Library",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-431afd787331f9b3",
@@ -32683,7 +33450,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 60,
-      "description": "Cross-platform, accurate Gameboy/Color Emulator made in C++"
+      "description": "Cross-platform, accurate Gameboy/Color Emulator made in C++",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-20026354d12013c9",
@@ -32755,7 +33527,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 51,
-      "description": "Self-hosted app to play Gameboy games in your browser 🕹️"
+      "description": "Self-hosted app to play Gameboy games in your browser 🕹️",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-2b252d686afb80b9",
@@ -32881,7 +33656,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 40,
-      "description": "Tiny cross-platform Game Boy emulator that correctly plays mainstream games"
+      "description": "Tiny cross-platform Game Boy emulator that correctly plays mainstream games",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-94936bb02fa1face",
@@ -33077,7 +33855,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 33,
-      "description": "Cross-platform desktop app for transferring Game Boy®  ROMs to CrankBoy"
+      "description": "Cross-platform desktop app for transferring Game Boy®  ROMs to CrankBoy",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-5de9e5f3d8600d1c",
@@ -33149,7 +33932,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 31,
-      "description": "Game Boy (DMG-01) emulator written in C++17, featuring an interactive ImGui/SFML debugger."
+      "description": "Game Boy (DMG-01) emulator written in C++17, featuring an interactive ImGui/SFML debugger.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-14c8b4f9bb61e5be",
@@ -33197,7 +33984,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 30,
-      "description": "A Nintendo Game Boy and Game Boy Color emulator in Haskell λ 🎮"
+      "description": "A Nintendo Game Boy and Game Boy Color emulator in Haskell λ 🎮",
+      "host_platforms": [
+        "linux",
+        "macos",
+        "web"
+      ]
     },
     {
       "id": "catalog-389f0ac829dbf608",
@@ -33341,7 +34133,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 32,
-      "description": "A PICO-8 Explorer & Emulator for multiple platforms for real hardware"
+      "description": "A PICO-8 Explorer & Emulator for multiple platforms for real hardware",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-f80b173b8819ab84",
@@ -33389,7 +34184,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 20,
-      "description": "a powerful GAME BOY ADVANCE emulator online  ,仿原生的网页版GBA模拟器"
+      "description": "a powerful GAME BOY ADVANCE emulator online  ,仿原生的网页版GBA模拟器",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-8c8a5922b8234bcf",
@@ -33413,7 +34211,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 20,
-      "description": "retroarch emulator in web"
+      "description": "retroarch emulator in web",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-228cd7237bab0dbc",
@@ -33605,7 +34406,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 52,
-      "description": "Tomodachi Life 2026 PC: Ultimate Mii Sharing & Switch Modding Hub"
+      "description": "Tomodachi Life 2026 PC: Ultimate Mii Sharing & Switch Modding Hub",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-3d31c6362baf6f9b",
@@ -33912,7 +34716,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 145,
-      "description": "Download manager for game update pkgs for the PlayStation 3, PlayStation 4, and PlayStation Vita and firmware for the PS3, PS4, PS5, and Vita"
+      "description": "Download manager for game update pkgs for the PlayStation 3, PlayStation 4, and PlayStation Vita and firmware for the PS3, PS4, PS5, and Vita",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-7637c2d75089d3cf",
@@ -34008,7 +34817,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 173,
-      "description": "NVIDIA DLSS Super Resolution and AMD FSR 3.1 / FSR 4 for Bloodborne on shadPS4"
+      "description": "NVIDIA DLSS Super Resolution and AMD FSR 3.1 / FSR 4 for Bloodborne on shadPS4",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-3122ebf8a0ef8387",
@@ -34110,7 +34923,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 79,
-      "description": "Accurate, full-featured, cross-platform library aiming to emulate every aspect of the Sega Dreamcast's Visual Memory Unit (VMU)."
+      "description": "Accurate, full-featured, cross-platform library aiming to emulate every aspect of the Sega Dreamcast's Visual Memory Unit (VMU).",
+      "host_platforms": [
+        "windows",
+        "macos"
+      ]
     },
     {
       "id": "catalog-819d4a1cce8ef7ff",
@@ -34158,7 +34975,13 @@
       "license_verified": true,
       "archived": false,
       "stars": 35,
-      "description": "Hollycast. The Community Built Dreamcast Emulator."
+      "description": "Hollycast. The Community Built Dreamcast Emulator.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android"
+      ]
     },
     {
       "id": "catalog-464ea380bf663cd9",
@@ -34230,7 +35053,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 998,
-      "description": "Optimized multi-platform Amiga emulator"
+      "description": "Optimized multi-platform Amiga emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-b41b94f96ac5a616",
@@ -34278,7 +35106,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 26,
-      "description": "Ultimate 64 Elite II / C64 Ultimate target environment: unmodified firmware, UCI, turbo modes up to 64 MHz, REU, Ultimate Audio, TRX64 as C64. Firmware validation and Made for Ultimate software development; includes an MCP server."
+      "description": "Ultimate 64 Elite II / C64 Ultimate target environment: unmodified firmware, UCI, turbo modes up to 64 MHz, REU, Ultimate Audio, TRX64 as C64. Firmware validation and Made for Ultimate software development; includes an MCP server.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-8b530637479e019a",
@@ -34326,7 +35158,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 24,
-      "description": "Simple Console 6502/C64 Emulator written in C++ for Portability (ported from simple-emu-c64)   ***AND see branches for embedded, LCD versions"
+      "description": "Simple Console 6502/C64 Emulator written in C++ for Portability (ported from simple-emu-c64)   ***AND see branches for embedded, LCD versions",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-34b932cb3d2e6014",
@@ -34350,7 +35185,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 21,
-      "description": "A Commodore 64 emulator obsessed with getting the hardware right. One PAL C64 emulated in depth: cycle-accurate 6510 and VIC-II, physically characterised 6581R4AR SID, CIA, cartridges and REU, plus a cycle-driven Commodore 1541 with fastloaders and copy-protected disks. Native ma"
+      "description": "A Commodore 64 emulator obsessed with getting the hardware right. One PAL C64 emulated in depth: cycle-accurate 6510 and VIC-II, physically characterised 6581R4AR SID, CIA, cartridges and REU, plus a cycle-driven Commodore 1541 with fastloaders and copy-protected disks. Native ma",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-57181d13b91fbc50",
@@ -34374,7 +35212,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 18,
-      "description": "MCP server and workbench for LLM-driven C64 reverse engineering: persistent typed 6502 analysis graph with impact queries, semantic disassembly annotation, byte-exact rebuild verification. Uses the TRX64 daemon as runtime."
+      "description": "MCP server and workbench for LLM-driven C64 reverse engineering: persistent typed 6502 analysis graph with impact queries, semantic disassembly annotation, byte-exact rebuild verification. Uses the TRX64 daemon as runtime.",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-86a47377a78b6db7",
@@ -34645,7 +35486,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 221,
-      "description": "ZX Spectrum emulator written in Rust"
+      "description": "ZX Spectrum emulator written in Rust",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-ab861906ca824184",
@@ -34693,7 +35538,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 110,
-      "description": "Cross-platform ZX Spectrum emulator written in C#"
+      "description": "Cross-platform ZX Spectrum emulator written in C#",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-30d9b9fe0af65f50",
@@ -34717,7 +35565,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 47,
-      "description": "R.A.Z.E. A ZX Spectrum Emulator"
+      "description": "R.A.Z.E. A ZX Spectrum Emulator",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-de23495b1a7ee23a",
@@ -34741,7 +35592,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 41,
-      "description": "ZX Spectrum emulator"
+      "description": "ZX Spectrum emulator",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-57282ced260c7d28",
@@ -34789,7 +35644,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 23,
-      "description": "Instant ZX-SPECTRUM - best emulators, software collection, ZXBOX VM build"
+      "description": "Instant ZX-SPECTRUM - best emulators, software collection, ZXBOX VM build",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-477816e2aa6525e2",
@@ -34813,7 +35671,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 23,
-      "description": "ZX Spectrum emulator in Python and C++"
+      "description": "ZX Spectrum emulator in Python and C++",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-4a697364c6b0ec84",
@@ -34891,7 +35753,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 18,
-      "description": "Building a Z80 emulator in C# as a .NET Standard Class Library. Includes a sample implementation in the form of a ZX Spectrum 48K emulator."
+      "description": "Building a Z80 emulator in C# as a .NET Standard Class Library. Includes a sample implementation in the form of a ZX Spectrum 48K emulator.",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-fbdcb6839aa56b7b",
@@ -35263,7 +36128,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 878,
-      "description": "A Chip8 IDE"
+      "description": "A Chip8 IDE",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-f2702abe537a42dc",
@@ -35311,7 +36179,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 336,
-      "description": "An introduction to Chip-8 emulation using Rust"
+      "description": "An introduction to Chip-8 emulation using Rust",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-4e37a7884d830156",
@@ -35383,7 +36254,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 91,
-      "description": "A CHIP-8 variant emulation and development environment"
+      "description": "A CHIP-8 variant emulation and development environment",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-83e2cc7707a094ad",
@@ -35520,7 +36396,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 134,
-      "description": "Twenty classic consoles and arcade boards in one launcher for jailbroken PS4 (GoldHEN): HD, cheats, RetroAchievements"
+      "description": "Twenty classic consoles and arcade boards in one launcher for jailbroken PS4 (GoldHEN): HD, cheats, RetroAchievements",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-8adefcdff7b78f22",
@@ -35571,7 +36450,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 130,
-      "description": "A RomM server client for jailbroken PS5s. Download games from your server, full bi-directional save sync support, and extensible emulator profiles to quickly support new emulators as they release on the console."
+      "description": "A RomM server client for jailbroken PS5s. Download games from your server, full bi-directional save sync support, and extensible emulator profiles to quickly support new emulators as they release on the console.",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-9f9ce2b5df9f330a",
@@ -35706,7 +36588,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 52,
-      "description": "suite of tools and mcp server for quickly making retro console roms and romhacks"
+      "description": "suite of tools and mcp server for quickly making retro console roms and romhacks",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-176020d2d43e5bd3",
@@ -35865,7 +36750,12 @@
       "license_verified": false,
       "archived": false,
       "stars": 34,
-      "description": "Let AI agents play, observe, and debug games in emulators through MCP."
+      "description": "Let AI agents play, observe, and debug games in emulators through MCP.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-d155acbc11b61737",
@@ -35913,7 +36803,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 28,
-      "description": "A RomM server client for the Steam Deck. Download games from your server, full bi-directional save sync support, and extensible emulator profiles to easily configure your Deck, all through a beautiful UI."
+      "description": "A RomM server client for the Steam Deck. Download games from your server, full bi-directional save sync support, and extensible emulator profiles to easily configure your Deck, all through a beautiful UI.",
+      "host_platforms": [
+        "linux"
+      ]
     },
     {
       "id": "catalog-ab3194c6a08d7bdc",
@@ -35964,7 +36857,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 2199,
-      "description": "Steam Deck Guide. Learn all about the Tools, Accessories, Games, Emulators, and Gaming Tips that will make your Steam Deck an awesome Gaming Handheld or a Portable Computer Workstation."
+      "description": "Steam Deck Guide. Learn all about the Tools, Accessories, Games, Emulators, and Gaming Tips that will make your Steam Deck an awesome Gaming Handheld or a Portable Computer Workstation.",
+      "host_platforms": [
+        "linux"
+      ]
     },
     {
       "id": "catalog-d03aa7e2190e2e7b",
@@ -35988,7 +36884,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 2131,
-      "description": "GameHub Lite is a community-maintained modified version of GameHub for education purposes"
+      "description": "GameHub Lite is a community-maintained modified version of GameHub for education purposes",
+      "host_platforms": [
+        "android"
+      ]
     },
     {
       "id": "catalog-4c15fa5c1aaa1c5e",
@@ -36090,7 +36989,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 1352,
-      "description": "The purpose of Emupedia is to serve as a nonprofit meta-resource, hub and community for those interested mainly in video game preservation which aims to digitally collect, archive and preserve games and software to make them available online accessible by a user-friendly UI that "
+      "description": "The purpose of Emupedia is to serve as a nonprofit meta-resource, hub and community for those interested mainly in video game preservation which aims to digitally collect, archive and preserve games and software to make them available online accessible by a user-friendly UI that ",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-2d16807caf984f0b",
@@ -36162,7 +37064,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 726,
-      "description": "SwitchEmuModDownloader - A Cross-Platform One-Click Games Mod Downloader for Switch emulators. Formerly YuzuModDownloader."
+      "description": "SwitchEmuModDownloader - A Cross-Platform One-Click Games Mod Downloader for Switch emulators. Formerly YuzuModDownloader.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-89483952bde894af",
@@ -36186,7 +37092,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 356,
-      "description": "An Open-Source port of the 1999 Game \"Star Wars Episode 1: Racer\""
+      "description": "An Open-Source port of the 1999 Game \"Star Wars Episode 1: Racer\"",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-b4a7f439d42cc505",
@@ -36314,7 +37224,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 269,
-      "description": "Free, open-source, peer-to-peer game save sync — Steam Cloud for every game you own. No accounts, no telemetry"
+      "description": "Free, open-source, peer-to-peer game save sync — Steam Cloud for every game you own. No accounts, no telemetry",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-1e1fe0b40c5de1d3",
@@ -36515,7 +37430,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 197,
-      "description": "Decomp Buddy: set up fan-made PC ports and decomps of your games from your own game files. Free, GPL-3.0. Downloads: https://decompbuddy.com"
+      "description": "Decomp Buddy: set up fan-made PC ports and decomps of your games from your own game files. Free, GPL-3.0. Downloads: https://decompbuddy.com",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-eb9c1c8798b379f6",
@@ -36566,7 +37486,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 173,
-      "description": "Unofficial native PC port of inFAMOUS First Light (PS4). Bring your own game dump - no game files included."
+      "description": "Unofficial native PC port of inFAMOUS First Light (PS4). Bring your own game dump - no game files included.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-40d5130397d83c27",
@@ -36590,7 +37514,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 150,
-      "description": "Game save sync tool for PC games and emulated games"
+      "description": "Game save sync tool for PC games and emulated games",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-799555c541da5b2d",
@@ -36666,7 +37594,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 81,
-      "description": "A Cross-Platform Retro gaming frontend designed for handheld and controllers. Focused on building a simple user experience and intuitive UI."
+      "description": "A Cross-Platform Retro gaming frontend designed for handheld and controllers. Focused on building a simple user experience and intuitive UI.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-45459fee57c8172d",
@@ -36762,7 +37694,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 70,
-      "description": "Libretro-based emulator frontend running NES, SNES, GB, GBC, GBA, N64, Mega Drive, Master System, Game Gear, Dreamcast, PSP, PS1, Neo Geo, Neo Geo Pocket, FBNeo, MAME, PC Engine, MSX, Atari 2600, Atari 7800, Atari Lynx and WonderSwan on the Cardputer Zero"
+      "description": "Libretro-based emulator frontend running NES, SNES, GB, GBC, GBA, N64, Mega Drive, Master System, Game Gear, Dreamcast, PSP, PS1, Neo Geo, Neo Geo Pocket, FBNeo, MAME, PC Engine, MSX, Atari 2600, Atari 7800, Atari Lynx and WonderSwan on the Cardputer Zero",
+      "host_platforms": [
+        "linux"
+      ]
     },
     {
       "id": "catalog-6f9a45f01dd57469",
@@ -36834,7 +37769,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 56,
-      "description": "Cycle-accurate YM2149 PSG emulator with real-time audio playback and visualization. Includes a Bevy plugin for easy integration into game engines and creative projects. Supports SNDH, GIST, Arkos-Tracker 2/3 & YM2-YM6 and AY formats with drag-and-drop file loading."
+      "description": "Cycle-accurate YM2149 PSG emulator with real-time audio playback and visualization. Includes a Bevy plugin for easy integration into game engines and creative projects. Supports SNDH, GIST, Arkos-Tracker 2/3 & YM2-YM6 and AY formats with drag-and-drop file loading.",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-14379f467e2d2df4",
@@ -36912,7 +37850,12 @@
       "license_verified": false,
       "archived": false,
       "stars": 51,
-      "description": "Vircon32 is a 32-bit game console. This is the general repository for software like emulators and dev tools, that is related to Vircon32 but not running on console itself."
+      "description": "Vircon32 is a 32-bit game console. This is the general repository for software like emulators and dev tools, that is related to Vircon32 but not running on console itself.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-984bb3d9e8a20d17",
@@ -37059,7 +38002,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 40,
-      "description": "DMG/CGB/AGB emulator, rewrite in Rust"
+      "description": "DMG/CGB/AGB emulator, rewrite in Rust",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-8a0e59dd692358f0",
@@ -37494,7 +38440,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 311,
-      "description": "A multiplatform NES emulator written in Kotlin"
+      "description": "A multiplatform NES emulator written in Kotlin",
+      "host_platforms": [
+        "android"
+      ]
     },
     {
       "id": "catalog-5fba1b7bbf834a31",
@@ -37542,7 +38491,13 @@
       "license_verified": true,
       "archived": false,
       "stars": 280,
-      "description": "A cross-platform NES emulator written in Rust using wgpu"
+      "description": "A cross-platform NES emulator written in Rust using wgpu",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "web"
+      ]
     },
     {
       "id": "catalog-4cfa6ff18150f1f5",
@@ -37689,7 +38644,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 149,
-      "description": "A NES emulator web component"
+      "description": "A NES emulator web component",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-c6d587f1e94f1661",
@@ -37908,7 +38866,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 87,
-      "description": "A small cycle accurate NTSC NES emulator written in C"
+      "description": "A small cycle accurate NTSC NES emulator written in C",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-6125bcf537b4869c",
@@ -38004,7 +38966,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 77,
-      "description": "🕹️ A NES Emulator frontend with Net Play!"
+      "description": "🕹️ A NES Emulator frontend with Net Play!",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-494d8f4fe75b36ee",
@@ -38028,7 +38993,14 @@
       "license_verified": true,
       "archived": false,
       "stars": 77,
-      "description": "Cross-platform NES Emulator built with Dart and Flutter"
+      "description": "Cross-platform NES Emulator built with Dart and Flutter",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android",
+        "web"
+      ]
     },
     {
       "id": "catalog-227279aaac87eadb",
@@ -38100,7 +39072,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 76,
-      "description": "FaithJS is a NES emulator which runs on your chrome."
+      "description": "FaithJS is a NES emulator which runs on your chrome.",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-137a4345142dc761",
@@ -39201,7 +40176,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 36,
-      "description": "A cross-platform NES emulator implemented based on .NET10 and AvaloniaUI."
+      "description": "A cross-platform NES emulator implemented based on .NET10 and AvaloniaUI.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-698ed4b168efc0cd",
@@ -39588,7 +40567,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 28,
-      "description": "A not-so-simple NES emulator."
+      "description": "A not-so-simple NES emulator.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-f57a59e080dd9f12",
@@ -39684,7 +40668,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 26,
-      "description": "An NES emulator for Pi. Play classic Nintendo games while your agent works. ROMs not included"
+      "description": "An NES emulator for Pi. Play classic Nintendo games while your agent works. ROMs not included",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-c8d810793749b5e1",
@@ -39810,7 +40797,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 24,
-      "description": "Web NES Emulator 🕹️"
+      "description": "Web NES Emulator 🕹️",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-9a3f4a1824974d5c",
@@ -39906,7 +40896,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 24,
-      "description": "A \"noice\" NES emulator"
+      "description": "A \"noice\" NES emulator",
+      "host_platforms": [
+        "linux"
+      ]
     },
     {
       "id": "catalog-f481ac4fdb557ef8",
@@ -40026,7 +41019,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 22,
-      "description": "A cross-platform desktop NES emulator powered by OpenGL in Node.js."
+      "description": "A cross-platform desktop NES emulator powered by OpenGL in Node.js.",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-c340da5edfc45fe8",
@@ -40074,7 +41070,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 21,
-      "description": "A decent multiplateform NES emulator written in Rust"
+      "description": "A decent multiplateform NES emulator written in Rust",
+      "host_platforms": [
+        "android",
+        "web"
+      ]
     },
     {
       "id": "catalog-95af8d9cb073c507",
@@ -40242,7 +41242,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 19,
-      "description": "NES/FC emulator for mobile.小霸王机，红白机模拟器移动网页端"
+      "description": "NES/FC emulator for mobile.小霸王机，红白机模拟器移动网页端",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-a55878d014642797",
@@ -40266,7 +41269,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 19,
-      "description": "NES emulator & NSF Player written in Go."
+      "description": "NES emulator & NSF Player written in Go.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-e4812fff6fed6ce3",
@@ -40509,7 +41517,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 49,
-      "description": "A work in progress SNES emulator written in go"
+      "description": "A work in progress SNES emulator written in go",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-fcd7b88e4371c039",
@@ -40947,7 +41960,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 128,
-      "description": "Working Game Boy emulator for chromecast"
+      "description": "Working Game Boy emulator for chromecast",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-23dc8d8a7ed06ab8",
@@ -41700,7 +42716,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 247,
-      "description": "A Gameboy Emulator in Rust"
+      "description": "A Gameboy Emulator in Rust",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-4f4c92e2f6e91e69",
@@ -41799,7 +42818,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 112,
-      "description": "C# GameBoy Emulator"
+      "description": "C# GameBoy Emulator",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-3479ac4bfcee3ec6",
@@ -42189,7 +43211,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 46,
-      "description": "A port of the Peanut-GB Gameboy emulator for Playdate."
+      "description": "A port of the Peanut-GB Gameboy emulator for Playdate.",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-eff471375df5f8de",
@@ -42242,7 +43267,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 45,
-      "description": "Gameboy emulator written in Zig"
+      "description": "Gameboy emulator written in Zig",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-7029b780997598e7",
@@ -42266,7 +43295,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 42,
-      "description": "JS GameBoy Emulator"
+      "description": "JS GameBoy Emulator",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-6d5b1adb004ad6ac",
@@ -42290,7 +43322,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 39,
-      "description": "A gameboy emulator for LLM's"
+      "description": "A gameboy emulator for LLM's",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-a8f0e072bbef4527",
@@ -42314,7 +43349,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 37,
-      "description": "Pure nodeJS gameboy emulator with hooks for scripting and streaming output."
+      "description": "Pure nodeJS gameboy emulator with hooks for scripting and streaming output.",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-c8e53a64a7b51ad4",
@@ -42338,7 +43376,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 35,
-      "description": "GameBoy emulator written in C++."
+      "description": "GameBoy emulator written in C++.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-aa72cb626f138512",
@@ -42557,7 +43599,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 28,
-      "description": "A gameboy emulator that runs inside of Figma!"
+      "description": "A gameboy emulator that runs inside of Figma!",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-14b008adb68dd3a5",
@@ -42677,7 +43722,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 100,
-      "description": "Browser based Nintendo Switch GBA Emulator"
+      "description": "Browser based Nintendo Switch GBA Emulator",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-b498ac8dcd788a0a",
@@ -42725,7 +43773,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 83,
-      "description": "🕹 GBA emulator on your React project - easy and powerful to use!"
+      "description": "🕹 GBA emulator on your React project - easy and powerful to use!",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-db0ddc88d477c903",
@@ -42797,7 +43848,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 41,
-      "description": "A Free GBa Emulator Online"
+      "description": "A Free GBa Emulator Online",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-328939606bb6c2a2",
@@ -42845,7 +43899,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 28,
-      "description": "Can frontier AI coding agents 24 hours write a complete GBA emulator from scratch in 24 hours?"
+      "description": "Can frontier AI coding agents 24 hours write a complete GBA emulator from scratch in 24 hours?",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-6005d7b2b365219f",
@@ -42992,7 +44049,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 19,
-      "description": "GBA emulator works on browser"
+      "description": "GBA emulator works on browser",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-3c69fa1d73c99427",
@@ -43112,7 +44172,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 16,
-      "description": "Deno GBA Emulator."
+      "description": "Deno GBA Emulator.",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-04c506f72371c4d0",
@@ -43160,7 +44223,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 675,
-      "description": "RustBoyAdvance-NG is a Nintendo™ Game Boy Advance emulator and debugger, written in the rust programming language."
+      "description": "RustBoyAdvance-NG is a Nintendo™ Game Boy Advance emulator and debugger, written in the rust programming language.",
+      "host_platforms": [
+        "android"
+      ]
     },
     {
       "id": "catalog-5209f829194a1520",
@@ -43286,7 +44352,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 34,
-      "description": "Game Boy Advance emulator built as a full recompiler, targeting speed and accuracy"
+      "description": "Game Boy Advance emulator built as a full recompiler, targeting speed and accuracy",
+      "host_platforms": [
+        "linux",
+        "android"
+      ]
     },
     {
       "id": "catalog-b358d14610a6bfc0",
@@ -43334,7 +44404,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 27,
-      "description": "Game Boy Advance Emulator"
+      "description": "Game Boy Advance Emulator",
+      "host_platforms": [
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-3ec7faa6d60ab8cf",
@@ -43481,7 +44555,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 16,
-      "description": "Game Boy Advance emulator with audio support written in Rust 🦀🎮"
+      "description": "Game Boy Advance emulator with audio support written in Rust 🦀🎮",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-9b478d4c09526d88",
@@ -43553,7 +44630,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 681,
-      "description": "A web based N64 Emulator"
+      "description": "A web based N64 Emulator",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-2b7240182738cbba",
@@ -43871,7 +44951,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 82,
-      "description": "Nintendo 64 emulator for PlayStation 3 (homebrew), built around the Cell: PPE recompiler, RSP and audio HLE on SPEs, RSX rendering"
+      "description": "Nintendo 64 emulator for PlayStation 3 (homebrew), built around the Cell: PPE recompiler, RSP and audio HLE on SPEs, RSX rendering",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-b0988d567c8ae58c",
@@ -44093,7 +45176,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 10,
-      "description": "A Nintendo 64 emulator for jailbroken PS4 consoles (GoldHEN), the PS4 version of Harissa64"
+      "description": "A Nintendo 64 emulator for jailbroken PS4 consoles (GoldHEN), the PS4 version of Harissa64",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-96c5312d637aaa7d",
@@ -44276,7 +45362,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 28,
-      "description": "Nintendo DS Emulator 🎮"
+      "description": "Nintendo DS Emulator 🎮",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-8c5267c1e56ce5d6",
@@ -44327,7 +45416,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 27,
-      "description": "Nintendo DS emulator for PlayStation 3 (homebrew), built around the Cell: ARM9 recompiler on the PPE, 2D, 3D, geometry and sound on SPEs. Experimental preview."
+      "description": "Nintendo DS emulator for PlayStation 3 (homebrew), built around the Cell: ARM9 recompiler on the PPE, 2D, 3D, geometry and sound on SPEs. Experimental preview.",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-388a6993684ed414",
@@ -44351,7 +45443,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 22,
-      "description": "Nintendo DS Emulator"
+      "description": "Nintendo DS Emulator",
+      "host_platforms": [
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-3a613b195856d10b",
@@ -44495,7 +45591,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 994,
-      "description": "Port of the leading 3DS emulator, Citra — designed for playing 3DS homebrew and personal game backups in 3D on the go with your Quest."
+      "description": "Port of the leading 3DS emulator, Citra — designed for playing 3DS homebrew and personal game backups in 3D on the go with your Quest.",
+      "host_platforms": [
+        "android"
+      ]
     },
     {
       "id": "catalog-0d0008bc357afec5",
@@ -44519,7 +45618,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 673,
-      "description": "A low-level 3DS emulator"
+      "description": "A low-level 3DS emulator",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-6e7eb5bc1fcc156a",
@@ -44742,7 +45845,12 @@
       "license_verified": false,
       "archived": false,
       "stars": 275,
-      "description": "GameCube emulator"
+      "description": "GameCube emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-7db1efdb0c3f8092",
@@ -44985,7 +46093,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 215,
-      "description": "Switch emulator written in rust and ported with LLMs initally from yuzu/eden"
+      "description": "Switch emulator written in rust and ported with LLMs initally from yuzu/eden",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-23e80ecc1019fe85",
@@ -45033,7 +46146,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 148,
-      "description": "Zelda: Tears of the Kingdom Mod Manager is an open-source application, designed to assist players of Zelda: Tears of the Kingdom on the Yuzu emulator in managing mods for the game."
+      "description": "Zelda: Tears of the Kingdom Mod Manager is an open-source application, designed to assist players of Zelda: Tears of the Kingdom on the Yuzu emulator in managing mods for the game.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-fd9ed623f0199121",
@@ -45084,7 +46202,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 56,
-      "description": "Experimental port of the Eden Switch emulator to a jailbroken PS4 Pro (closed experiment, open for anyone to continue). Not affiliated with Eden; built with AI. No keys, firmware or games."
+      "description": "Experimental port of the Eden Switch emulator to a jailbroken PS4 Pro (closed experiment, open for anyone to continue). Not affiliated with Eden; built with AI. No keys, firmware or games.",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-2ac2324949a93610",
@@ -45108,7 +46229,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 56,
-      "description": "A cross-platform command-line Switch emulator mod downloader."
+      "description": "A cross-platform command-line Switch emulator mod downloader.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-ed07efb9460025ab",
@@ -45132,7 +46258,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 51,
-      "description": "Super Smash Bros Melee & Ultimate Slippi Launcher Guide 2026: Best Nintendo Switch Emulator Setup"
+      "description": "Super Smash Bros Melee & Ultimate Slippi Launcher Guide 2026: Best Nintendo Switch Emulator Setup",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-27bb15e322adf1c3",
@@ -45204,7 +46333,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 28,
-      "description": "A cross-platform graphical Switch emulator cheat downloader."
+      "description": "A cross-platform graphical Switch emulator cheat downloader.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-6e00ea7f33523bdd",
@@ -45252,7 +46386,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 19,
-      "description": "Nintendo Switch emulator written in C#, originally created by @gdkchan."
+      "description": "Nintendo Switch emulator written in C#, originally created by @gdkchan.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-86bd0f7187710008",
@@ -45552,7 +46690,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 30,
-      "description": "A fork of TJWei's PlayStation emulator to use for your own purposes."
+      "description": "A fork of TJWei's PlayStation emulator to use for your own purposes.",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-4178281f936da78a",
@@ -45672,7 +46813,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 16,
-      "description": "Browser-based Playstation Emulator"
+      "description": "Browser-based Playstation Emulator",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-c170c0995dd0c62b",
@@ -45744,7 +46888,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 337,
-      "description": "New PS1 Emulator from the Founders of ARMSX2"
+      "description": "New PS1 Emulator from the Founders of ARMSX2",
+      "host_platforms": [
+        "android"
+      ]
     },
     {
       "id": "catalog-e51d8f5fa64e66ed",
@@ -45792,7 +46939,13 @@
       "license_verified": true,
       "archived": false,
       "stars": 128,
-      "description": "Lightweight PS1 emulator in C# for retro gaming."
+      "description": "Lightweight PS1 emulator in C# for retro gaming.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android"
+      ]
     },
     {
       "id": "catalog-2417b322c478bf2b",
@@ -46428,7 +47581,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 87,
-      "description": "M33 (March33): PPSSPP PSP emulator for jailbroken PS4 homebrew, by ShiroKlein"
+      "description": "M33 (March33): PPSSPP PSP emulator for jailbroken PS4 homebrew, by ShiroKlein",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-c7c2331040c50f41",
@@ -46452,7 +47608,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 38,
-      "description": "by @dots_tb - signs psx mcr files for use with the vita's psp emulator"
+      "description": "by @dots_tb - signs psx mcr files for use with the vita's psp emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-e746aad428c32c29",
@@ -46744,7 +47905,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 45,
-      "description": "xemu (original Xbox emulator) ported to jailbroken PS4: Vulkan on RADV/GNM, PS4 frontend. Paused: boots Halo 2 to its title screen at ~1 fps."
+      "description": "xemu (original Xbox emulator) ported to jailbroken PS4: Vulkan on RADV/GNM, PS4 frontend. Paused: boots Halo 2 to its title screen at ~1 fps.",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-52b59f0561ec9084",
@@ -46888,7 +48052,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 95,
-      "description": "Resonance: a Dreamcast emulator for jailbroken PS4, based on Flycast"
+      "description": "Resonance: a Dreamcast emulator for jailbroken PS4, based on Flycast",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-a39a48773856b323",
@@ -46912,7 +48079,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 54,
-      "description": "Dreamcast emulator for the Playstation 3"
+      "description": "Dreamcast emulator for the Playstation 3",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-eb5bf06ca805df52",
@@ -47104,7 +48274,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 1138,
-      "description": "Sega Saturn emulator"
+      "description": "Sega Saturn emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-884e873c735d0f11",
@@ -47152,7 +48327,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 52,
-      "description": "A Sega Saturn Emulator"
+      "description": "A Sega Saturn Emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-59d7692cccd6d417",
@@ -47200,7 +48380,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 16,
-      "description": "An accuracy-first SEGA Saturn emulator in Rust."
+      "description": "An accuracy-first SEGA Saturn emulator in Rust.",
+      "host_platforms": [
+        "linux"
+      ]
     },
     {
       "id": "catalog-52e0f353d7b56f79",
@@ -47224,7 +48407,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 140,
-      "description": "Reference standalone frontend for ClownMDEmu, a Sega Mega Drive/Sega Genesis emulator."
+      "description": "Reference standalone frontend for ClownMDEmu, a Sega Mega Drive/Sega Genesis emulator.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-bf8379be8bf00737",
@@ -47248,7 +48435,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 139,
-      "description": "Sega Mega Drive/Sega Genesis emulator that emphasises portability."
+      "description": "Sega Mega Drive/Sega Genesis emulator that emphasises portability.",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-77e4c303b95e7b6f",
@@ -47320,7 +48510,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 33,
-      "description": "A simple Sega Genesis emulator"
+      "description": "A simple Sega Genesis emulator",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-9f6fc8462039a9c7",
@@ -47710,7 +48903,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 22,
-      "description": "A Sega Master System emulator with a strange name"
+      "description": "A Sega Master System emulator with a strange name",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-582b94a26ad868bb",
@@ -48284,7 +49480,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 28,
-      "description": "Commodore 64 emulator toolkit with batteries included but swappable. Baremetal emulation on RPI3."
+      "description": "Commodore 64 emulator toolkit with batteries included but swappable. Baremetal emulation on RPI3.",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-ec836027a7b4dcc4",
@@ -48434,7 +49634,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 64,
-      "description": "Java C64 Emulator (and disassembler)"
+      "description": "Java C64 Emulator (and disassembler)",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-a86e57864a183526",
@@ -48653,7 +49858,12 @@
       "license_verified": false,
       "archived": false,
       "stars": 24,
-      "description": "Amiga and C64 emulator"
+      "description": "Amiga and C64 emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-ecbc1df84bb1eccc",
@@ -48776,7 +49986,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 147,
-      "description": "An Amiga emulator written in Rust"
+      "description": "An Amiga emulator written in Rust",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-f6eab25dc4067737",
@@ -48800,7 +50015,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 97,
-      "description": "A frontend for the FS-UAE Amiga emulator with support for the OpenRetro online game database."
+      "description": "A frontend for the FS-UAE Amiga emulator with support for the OpenRetro online game database.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-7573d63ab5db8276",
@@ -48930,7 +50150,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 37,
-      "description": "Optimized Amiga emulator for various platforms. This is the Lite version, less features, less accuracy, better suited for RPI3-level devices"
+      "description": "Optimized Amiga emulator for various platforms. This is the Lite version, less features, less accuracy, better suited for RPI3-level devices",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-46e97d52f98295b1",
@@ -48978,7 +50201,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 26,
-      "description": "An Amiga emulator able to run Workbench and many games and demos"
+      "description": "An Amiga emulator able to run Workbench and many games and demos",
+      "host_platforms": [
+        "linux"
+      ]
     },
     {
       "id": "catalog-7eef6b72be7f8750",
@@ -49026,7 +50252,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 11,
-      "description": "Amiga emulator instrumentation using Frida"
+      "description": "Amiga emulator instrumentation using Frida",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-a9019cda284f0151",
@@ -49098,7 +50327,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 170,
-      "description": "a ZX Spectrum emulator for the browser"
+      "description": "a ZX Spectrum emulator for the browser",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-2b90fb46fa7ce2f1",
@@ -49146,7 +50378,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 86,
-      "description": "Portable ZX-Spectrum emulator supports Z80 128K (Pentagon) AY/YM, Beeper, Beta Disk, Tape, Kempston Joystick/Mouse, Snapshots, Replays."
+      "description": "Portable ZX-Spectrum emulator supports Z80 128K (Pentagon) AY/YM, Beeper, Beta Disk, Tape, Kempston Joystick/Mouse, Snapshots, Replays.",
+      "host_platforms": [
+        "android"
+      ]
     },
     {
       "id": "catalog-00cba6f1c43c2735",
@@ -49199,7 +50434,12 @@
       "license_verified": false,
       "archived": false,
       "stars": 80,
-      "description": "ZX Spectrum emulator written in Go"
+      "description": "ZX Spectrum emulator written in Go",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-a9427cc48d090526",
@@ -49247,7 +50487,13 @@
       "license_verified": true,
       "archived": false,
       "stars": 60,
-      "description": "Converter of .TAP files (a ZX-Spectrum emulator data format) into .WAV sound files"
+      "description": "Converter of .TAP files (a ZX-Spectrum emulator data format) into .WAV sound files",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "web"
+      ]
     },
     {
       "id": "catalog-35f93d91972bae24",
@@ -49319,7 +50565,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 48,
-      "description": "ZX Spectrum Emulator Based on ZxKit with a custom UI made with QML"
+      "description": "ZX Spectrum Emulator Based on ZxKit with a custom UI made with QML",
+      "host_platforms": [
+        "android"
+      ]
     },
     {
       "id": "catalog-c7f2562ddc9561de",
@@ -49391,7 +50640,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 38,
-      "description": "A Z80/ZX Spectrum Emulator"
+      "description": "A Z80/ZX Spectrum Emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-a5f1b15f60c84ff6",
@@ -49667,7 +50921,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 486,
-      "description": "WebMSX - Online MSX Emulator"
+      "description": "WebMSX - Online MSX Emulator",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-9830d59ca5af5084",
@@ -49898,7 +51155,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 32,
-      "description": "A simple Apple II emulator written for the Tandy Color Computer 3"
+      "description": "A simple Apple II emulator written for the Tandy Color Computer 3",
+      "host_platforms": [
+        "macos"
+      ]
     },
     {
       "id": "catalog-e715c71cddec3bca",
@@ -50102,7 +51362,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 12,
-      "description": "A BBC Micro emulator with separate backend and front-end."
+      "description": "A BBC Micro emulator with separate backend and front-end.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-a8588579cae77a0a",
@@ -50324,7 +51589,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 13,
-      "description": "NeoGeo (Neo Geo) emulator for Nintendo 3DS: converts MAME romsets to installable CIAs, full speed on Old 3DS"
+      "description": "NeoGeo (Neo Geo) emulator for Nintendo 3DS: converts MAME romsets to installable CIAs, full speed on Old 3DS",
+      "host_platforms": [
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-d3867728890bbc50",
@@ -50396,7 +51665,12 @@
       "license_verified": false,
       "archived": false,
       "stars": 93,
-      "description": "Model-3-Vulkan, Standalone Vulkan Rewrite,（formerly Supermodel-VK) a fork of Supermodel, the open-source Sega Model 3 arcade emulator."
+      "description": "Model-3-Vulkan, Standalone Vulkan Rewrite,（formerly Supermodel-VK) a fork of Supermodel, the open-source Sega Model 3 arcade emulator.",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-8dfb1ea29d3ade43",
@@ -50420,7 +51694,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 76,
-      "description": "Odin: Sega Hikaru arcade emulator (LLE). Hard fork of Valkyrie"
+      "description": "Odin: Sega Hikaru arcade emulator (LLE). Hard fork of Valkyrie",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-8330ccccb1136b06",
@@ -50468,7 +51747,11 @@
       "license_verified": false,
       "archived": false,
       "stars": 17,
-      "description": "Space Invaders arcade emulator"
+      "description": "Space Invaders arcade emulator",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-163f109e1140553e",
@@ -50543,7 +51826,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 135,
-      "description": "Emulator of the IBM PC running DOS written in Rust"
+      "description": "Emulator of the IBM PC running DOS written in Rust",
+      "host_platforms": [
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-88cfe6b6dc15655a",
@@ -50567,7 +51854,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 85,
-      "description": "DOSee is a DOSBox based, MS-DOS emulator for the web."
+      "description": "DOSee is a DOSBox based, MS-DOS emulator for the web.",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-0f15a870dd2996ea",
@@ -50894,7 +52184,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 220,
-      "description": "An integral x86 PC emulator with built-in debugger"
+      "description": "An integral x86 PC emulator with built-in debugger",
+      "host_platforms": [
+        "windows",
+        "macos"
+      ]
     },
     {
       "id": "catalog-05294c2b342c624d",
@@ -50966,7 +52260,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 105,
-      "description": "An x86 PC emulator written in C, currently targeting Pentium compatibility."
+      "description": "An x86 PC emulator written in C, currently targeting Pentium compatibility.",
+      "host_platforms": [
+        "windows"
+      ]
     },
     {
       "id": "catalog-75870108767c18ff",
@@ -50990,7 +52287,11 @@
       "license_verified": true,
       "archived": false,
       "stars": 88,
-      "description": "PS5 PC Emulator"
+      "description": "PS5 PC Emulator",
+      "host_platforms": [
+        "windows",
+        "linux"
+      ]
     },
     {
       "id": "catalog-f4f082c1d1f4a270",
@@ -51172,7 +52473,12 @@
       "license_verified": true,
       "archived": false,
       "stars": 659,
-      "description": "Classic Macintosh emulator"
+      "description": "Classic Macintosh emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos"
+      ]
     },
     {
       "id": "catalog-ac9143eb6a709e1f",
@@ -51370,7 +52676,10 @@
       "license_verified": true,
       "archived": false,
       "stars": 56,
-      "description": "Multiplatform Rust Virtual Boy emulator designed for Apple Vision Pro"
+      "description": "Multiplatform Rust Virtual Boy emulator designed for Apple Vision Pro",
+      "host_platforms": [
+        "ios"
+      ]
     },
     {
       "id": "catalog-65e569a9067b6dfa",
@@ -51646,7 +52955,13 @@
       "license_verified": true,
       "archived": false,
       "stars": 6,
-      "description": "Libretro implementation of holani, an Atari Lynx emulator"
+      "description": "Libretro implementation of holani, an Atari Lynx emulator",
+      "host_platforms": [
+        "windows",
+        "linux",
+        "macos",
+        "android"
+      ]
     },
     {
       "id": "catalog-d2ce01ab9b367a1f",
@@ -51964,7 +53279,10 @@
       "license_verified": false,
       "archived": false,
       "stars": 55,
-      "description": "📺 Chip-8 emulator for web."
+      "description": "📺 Chip-8 emulator for web.",
+      "host_platforms": [
+        "web"
+      ]
     },
     {
       "id": "catalog-894345d25d0a8d23",
