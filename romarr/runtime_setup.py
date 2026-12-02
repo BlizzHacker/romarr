@@ -383,10 +383,17 @@ class RuntimeSetupManager:
         *,
         prefer_standalone: bool | None = None,
         fullscreen: bool | None = None,
+        allowed_roots: list[Path] | None = None,
     ) -> dict[str, Any]:
         """Build an injection-safe argv list to launch a ROM with its configured emulator."""
-        rom = Path(rom_path).expanduser().resolve()
-        if not rom.is_file():
+        raw = str(rom_path or "").strip()
+        if not raw or "\x00" in raw:
+            raise ValueError("Invalid ROM path")
+        rom = Path(raw).expanduser().resolve()
+        if allowed_roots:
+            if not any(rom.is_relative_to(Path(r).resolve()) for r in allowed_roots):
+                raise ValueError("ROM path is outside configured ROMarr directories")
+        if not rom.is_file() or rom.is_symlink():
             raise FileNotFoundError(f"ROM file not found: {rom}")
 
         profile = presets.resolve_system(platform_slug)
@@ -474,6 +481,7 @@ class RuntimeSetupManager:
         prefer_standalone: bool | None = None,
         fullscreen: bool | None = None,
         dry_run: bool = False,
+        allowed_roots: list[Path] | None = None,
     ) -> dict[str, Any]:
         """Launch a ROM file locally using its preconfigured emulator."""
         info = self.build_launch_command(
@@ -481,6 +489,7 @@ class RuntimeSetupManager:
             rom_path,
             prefer_standalone=prefer_standalone,
             fullscreen=fullscreen,
+            allowed_roots=allowed_roots,
         )
         if dry_run:
             return {"ok": True, "launched": False, "dry_run": True, **info}

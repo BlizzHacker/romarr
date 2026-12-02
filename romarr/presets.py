@@ -671,17 +671,28 @@ def apply_preset(
     effective_bios.mkdir(parents=True, exist_ok=True)
     effective_saves.mkdir(parents=True, exist_ok=True)
 
+    valid_emulators = {
+        "retroarch",
+        *(str(p["standalone_emulator"]) for p in SYSTEM_PROFILES.values() if p.get("standalone_emulator")),
+    }
     if emulator_override:
-        chosen = str(emulator_override).strip().lower()
+        candidate = str(emulator_override).strip().lower()
+        if candidate not in valid_emulators:
+            raise ValueError(f"Unsupported emulator override: {emulator_override}")
+        chosen = next(e for e in valid_emulators if e == candidate)
     elif profile["preferred_mode"] == "retroarch" and profile.get("libretro_core"):
         chosen = "retroarch"
     else:
         chosen = str(profile.get("standalone_emulator") or "retroarch")
 
+    presets_root = (tools_root / "presets").resolve()
+    presets_root.mkdir(parents=True, exist_ok=True)
     if chosen == "retroarch":
         written = _generate_retroarch_files(tools_root, effective_bios, effective_saves, q, fullscreen)
     else:
-        preset_dir = tools_root / "presets" / chosen
+        preset_dir = (presets_root / chosen).resolve()
+        if not preset_dir.is_relative_to(presets_root):
+            raise ValueError("Emulator preset path escapes presets directory")
         written = _generate_standalone_files(chosen, preset_dir, effective_bios, effective_saves, q, fullscreen)
 
     bios = check_bios_readiness(profile, effective_bios)
@@ -696,7 +707,9 @@ def apply_preset(
         "bios_directory": bios["directory"],
         "saves_directory": str(effective_saves.resolve()),
     }
-    receipt_path = tools_root / "presets" / f"system-{profile['platform']}.json"
+    receipt_path = (presets_root / f"system-{profile['platform']}.json").resolve()
+    if not receipt_path.is_relative_to(presets_root):
+        raise ValueError("Preset receipt path escapes presets directory")
     _write_atomic(receipt_path, json.dumps(receipt, indent=2) + "\n")
 
     return {

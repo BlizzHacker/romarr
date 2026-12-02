@@ -20,6 +20,7 @@ IS_WINDOWS = platform.system().lower() == "windows"
 APP_ID_RE = re.compile(r"^[A-Za-z0-9._:/-]{1,128}$")
 
 GOG_CLIENT_ID = "46899977096215655"
+GOG_CLIENT_SECRET = "9d85c43b1482497dbbce61f6e4aa173a433796eeae2ca8c5f6129f2dc4de46d9"
 GOG_AUTH_URL = (
     "https://auth.gog.com/auth?client_id=46899977096215655"
     "&redirect_uri=https%3A%2F%2Fembed.gog.com%2Fon_login_success%3Forigin%3Dclient"
@@ -126,25 +127,34 @@ class EpicProvider(StorefrontProvider):
             ),
         }
 
+    def _legendary_env(self) -> dict[str, str]:
+        cfg = self.data_dir / "storefronts" / "legendary"
+        cfg.mkdir(parents=True, exist_ok=True)
+        return {**os.environ, "LEGENDARY_CONFIG_PATH": str(cfg)}
+
     def authenticate(self, credentials: dict[str, Any]) -> dict[str, Any]:
         code = str(credentials.get("code") or credentials.get("authorizationCode") or "").strip()
         if not code:
             raise ValueError("Epic authorizationCode is required")
         cli_info = ensure_cli("legendary", self.data_dir)
         cli = cli_info["binary"]
+        env = self._legendary_env()
         proc = subprocess.run(
             [cli, "auth", "--code", code],
             capture_output=True,
             text=True,
             timeout=60,
+            env=env,
             shell=False,
         )
-        if proc.returncode != 0:
-            raise ValueError(f"Epic authentication failed: {(proc.stderr or proc.stdout).strip()[:300]}")
+        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        user_file = Path(env["LEGENDARY_CONFIG_PATH"]) / "user.json"
+        if proc.returncode != 0 or ("error" in combined.lower() and not user_file.is_file()):
+            raise ValueError(f"Epic authentication failed: {combined.strip()[:300]}")
         account = ""
-        for line in (proc.stdout + "\n" + proc.stderr).splitlines():
+        for line in combined.splitlines():
             if "logged in as" in line.lower():
-                account = line.split("as", 1)[-1].strip().strip(".")
+                account = line.split("as", 1)[-1].strip().strip('." ')
                 break
         self.vault.set(self.store_id, {"authenticated": True, "account": account or "Epic User"})
         return {"ok": True, "store": self.store_id, "authenticated": True, "account": account or "Epic User"}
@@ -154,7 +164,10 @@ class EpicProvider(StorefrontProvider):
         cli = find_cli("legendary", self.data_dir)
         cred = self.vault.get(self.store_id)
         if cli and cred and cred.get("authenticated"):
-            proc = subprocess.run([str(cli), "list", "--json"], capture_output=True, text=True, timeout=60, shell=False)
+            proc = subprocess.run(
+                [str(cli), "list", "--json"],
+                capture_output=True, text=True, timeout=60, env=self._legendary_env(), shell=False,
+            )
             if proc.returncode == 0 and proc.stdout.strip():
                 try:
                     rows = json.loads(proc.stdout)
@@ -282,18 +295,23 @@ class GogProvider(StorefrontProvider):
             raw = raw.split("code=", 1)[1].split("&", 1)[0].strip()
         if not raw:
             raise ValueError("GOG authorization code (or redirect URL) is required")
-        cli_info = ensure_cli("gogdl", self.data_dir)
-        cli = cli_info["binary"]
-        auth_file = self._auth_config_path()
-        proc = subprocess.run(
-            [cli, "--auth-config-path", str(auth_file), "auth", "--code", raw],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            shell=False,
+        http = self.http or requests.Session()
+        resp = http.get(
+            "https://auth.gog.com/token",
+            params={
+                "client_id": GOG_CLIENT_ID,
+                "client_secret": GOG_CLIENT_SECRET,
+                "grant_type": "authorization_code",
+                "code": raw,
+                "redirect_uri": "https://embed.gog.com/on_login_success?origin=client",
+            },
+            timeout=15,
         )
-        if proc.returncode != 0:
-            raise ValueError(f"GOG authentication failed: {(proc.stderr or proc.stdout).strip()[:300]}")
+        if not resp.ok:
+            raise ValueError(f"GOG authentication failed: {resp.text[:300]}")
+        token_payload = resp.json()
+        auth_file = self._auth_config_path()
+        auth_file.write_text(json.dumps({GOG_CLIENT_ID: token_payload}, indent=2), encoding="utf-8")
         self.vault.set(self.store_id, {"authenticated": True, "auth_file": str(auth_file), "account": "GOG Account"})
         return {"ok": True, "store": self.store_id, "authenticated": True, "account": "GOG Account"}
 

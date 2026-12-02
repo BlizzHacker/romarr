@@ -14084,6 +14084,7 @@ def make_handler(service: ROMarr):
                         prefer_standalone=bool(prefer) if prefer is not None else None,
                         fullscreen=bool(fs) if fs is not None else None,
                         dry_run=bool(body.get("dry_run", False)),
+                        allowed_roots=[service.store.path.parent],
                     )
                     return self._json(200, result)
                 except (ValueError, FileNotFoundError, RuntimeError, OSError) as err:

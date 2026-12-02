@@ -108,7 +108,11 @@ class WineProtonRunner:
             raise ValueError(f"Unknown Wine recipe: {recipe}")
         rec = WINE_RECIPES[rec_key]
 
-        prefix_dir = (self.prefixes_dir / clean).resolve()
+        base_prefixes = self.prefixes_dir.resolve()
+        base_prefixes.mkdir(parents=True, exist_ok=True)
+        prefix_dir = (base_prefixes / clean).resolve()
+        if not prefix_dir.is_relative_to(base_prefixes):
+            raise ValueError("Wine prefix path escapes prefixes directory")
         prefix_dir.mkdir(parents=True, exist_ok=True)
 
         env = {
@@ -163,16 +167,33 @@ class WineProtonRunner:
     ) -> dict[str, Any]:
         """Launch a Windows executable inside a managed Wine/Proton prefix."""
         clean = self._validate_prefix_name(prefix_name)
-        prefix_dir = (self.prefixes_dir / clean).resolve()
-        exe = Path(exe_path)
-        if not dry_run and not exe.is_file():
-            raise FileNotFoundError(f"Windows executable not found: {exe}")
+        base_prefixes = self.prefixes_dir.resolve()
+        prefix_dir = (base_prefixes / clean).resolve()
+        if not prefix_dir.is_relative_to(base_prefixes):
+            raise ValueError("Wine prefix path escapes prefixes directory")
+
+        raw_exe = str(exe_path or "").strip()
+        if not raw_exe or "\x00" in raw_exe or ".." in Path(raw_exe).parts:
+            raise ValueError("Invalid Windows executable path")
+        exe = Path(raw_exe).resolve()
+        if not dry_run:
+            if not exe.is_relative_to(self.data_dir.resolve()):
+                raise ValueError("Windows executable must reside under ROMarr data directory")
+            if not exe.is_file() or exe.is_symlink():
+                raise FileNotFoundError(f"Windows executable not found: {exe}")
+
+        safe_args: list[str] = []
+        for a in args or []:
+            token = str(a)
+            if "\x00" in token or "\n" in token or "\r" in token:
+                raise ValueError("Invalid launch argument")
+            safe_args.append(token)
 
         umu = shutil.which("umu-run") if use_umu else None
         wine = shutil.which("wine64") or shutil.which("wine")
         runner = umu or wine or ("umu-run" if use_umu else "wine64")
 
-        cmd = [runner, str(exe), *(args or [])]
+        cmd = [runner, str(exe), *safe_args]
         env = {**os.environ, "WINEPREFIX": str(prefix_dir), "WINEDEBUG": "-all"}
         if dry_run:
             return {"ok": True, "launched": False, "dry_run": True, "prefix": str(prefix_dir), "command": cmd}

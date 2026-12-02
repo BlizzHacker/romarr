@@ -25,12 +25,14 @@ def test_storefront_overview_lists_all_major_stores(tmp_path):
     assert {"gog", "epic", "steam", "battlenet", "ea", "ubisoft", "amazon"}.issubset(ids)
 
 
+from urllib.parse import urlsplit
+
 def test_storefront_auth_urls(tmp_path):
     mgr = StorefrontManager(tmp_path)
-    assert "auth.gog.com" in mgr.auth_url("gog")["url"]
-    assert "legendary.gl" in mgr.auth_url("epic")["url"]
-    assert "steamcommunity.com" in mgr.auth_url("steam")["url"]
-    assert "battle.net" in mgr.auth_url("battlenet")["url"]
+    assert urlsplit(mgr.auth_url("gog")["url"]).hostname == "auth.gog.com"
+    assert urlsplit(mgr.auth_url("epic")["url"]).hostname == "legendary.gl"
+    assert urlsplit(mgr.auth_url("steam")["url"]).hostname == "steamcommunity.com"
+    assert urlsplit(mgr.auth_url("battlenet")["url"]).hostname == "download.battle.net"
 
 
 def test_storefront_unknown_raises(tmp_path):
