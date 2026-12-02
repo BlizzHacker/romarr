@@ -45,7 +45,8 @@ let commandResponseStatus=200;
 // Mock only the Update page's known endpoints without using Node's network fetch.
 const fetch=async(url,options)=>{
   if(!['/api/v1/update','/api/v1/command','/api/v1/config','/api/v1/update/pr',
-    '/api/v1/update/pr/apply','/api/v1/update/pr/restore','/api/v1/update/prs'].includes(url)
+    '/api/v1/update/pr/apply','/api/v1/update/pr/restore','/api/v1/update/prs',
+    '/api/v1/update/lxc/check','/api/v1/update/lxc/apply'].includes(url)
       &&!url.startsWith('/api/v1/update/releases?channel=')){
     throw Error('Unexpected fetch: '+url);
   }
@@ -3065,3 +3066,43 @@ return {initiallyHidden,writes,hidden:!$('#up-preview-dismiss'),
               preview={"number": 11, "head": "a" * 40, "backup_id": "backup-a"}))
     assert result == {"initiallyHidden": True, "writes": 1, "hidden": True,
                       "checkEnabled": True, "saveEnabled": True, "checkFocused": True}
+
+def test_lxc_channel_switch_checks_separately_and_sends_exact_confirmed_target():
+    """The shipped controls send an install only after confirming the checked build."""
+    result = _update_actions("""
+const calls=[];
+const revision='a'.repeat(40);
+let allowLxcInstall=false;
+globalThis.confirm=()=>Boolean(allowLxcInstall);
+const j=async(url,options)=>{
+  if(url.endsWith('/lxc/check')){
+    calls.push(JSON.parse(options.body));
+    return {ok:true,receipt:'b'.repeat(32),channel:'beta',tag:'v1.9.0-beta.1',
+      label:'v1.9.0-beta.1',revision};
+  }
+  if(url.endsWith('/lxc/apply')){
+    calls.push(JSON.parse(options.body));
+    return {ok:true,message:'Installing'};
+  }
+  return data;
+};
+""", """
+$('#up-lxc-channel').value='beta';
+await click('#up-lxc-check');
+const offered=$('#up-lxc-apply').hidden===false;
+await click('#up-lxc-apply');
+const cancelled=calls.length===1;
+allowLxcInstall=true;
+await click('#up-lxc-apply');
+return {offered,cancelled,calls,running:$('#up-version-comparison').innerHTML};
+""", _payload(
+        lxc_channel_switch=True, worker_reserved=False,
+        install={"kind": "none", "method": "lxc", "can_apply": False},
+        settings={"update_channel": "stable", "update_channel_managed": True},
+    ))
+    assert result["offered"] and result["cancelled"]
+    assert result["calls"] == [{"channel": "beta"}, {
+        "receipt": "b" * 32, "channel": "beta", "tag": "v1.9.0-beta.1",
+        "revision": "a" * 40, "confirm": True,
+    }]
+    assert "1.8.1" in result["running"]

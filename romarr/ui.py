@@ -9863,6 +9863,9 @@ RENDER.update=async()=>{
   let settingsMarkup='';
   const renderSummary=data=>{
     const settings=data.settings||{}, install=data.install||{}, check=data.check_status||{};
+    const lxcSection=$('#up-lxc-section'), lxcResult=$('#up-lxc-result');
+    if(lxcSection)lxcSection.hidden=!data.lxc_channel_switch;
+    if(lxcResult)lxcResult.textContent=data.lxc_update_result||'';
     const channel=settings.update_channel||check.channel||'stable';
     const nightly=channel==='nightly', hasPlugins=Object.keys(data.plugins||{}).length>0;
     const stale=(check.channel&&check.channel!==channel)
@@ -9970,6 +9973,15 @@ RENDER.update=async()=>{
     +'</div></div><p class="help update-install">Check now only checks for updates.</p>'
     +'<div id="up-version-comparison"></div></section><div id="up-settings-card"></div>';
   $('#page').innerHTML=shell
+    +(d.lxc_channel_switch?'<section class="card" id="up-lxc-section" aria-labelledby="up-lxc-heading">'
+      +'<h3 id="up-lxc-heading">Switch LXC channel</h3><div class="row">'
+      +'<label for="up-lxc-channel">Channel to install</label><select id="up-lxc-channel">'
+      +channels.map(([value,label])=>'<option value="'+value+'"'
+        +(value===d.settings?.update_channel?' selected':'')+'>'+label+'</option>').join('')
+      +'</select><button class="btn ghost" id="up-lxc-check">Check now</button>'
+      +'<button class="btn" id="up-lxc-apply" hidden>Install checked build</button></div>'
+      +'<div id="up-lxc-message" role="status" aria-live="polite"></div>'
+      +'<div id="up-lxc-result" role="status" aria-live="polite"></div></section>':'')
     +'<details class="card adv update-advanced"><summary>Advanced: Release channels &amp; PR previews</summary>'
     +(channelManaged()
       ?'<div class="update-advanced-section"><h3>Release channels</h3><p class="help">Update checks follow the installed build: <strong>'
@@ -10559,6 +10571,64 @@ RENDER.update=async()=>{
       }
     }
   };
+  if(d.lxc_channel_switch){
+    const channel=$('#up-lxc-channel'), check=$('#up-lxc-check'), apply=$('#up-lxc-apply');
+    const message=(text,bad)=>say(text,bad,'#up-lxc-message');
+    let offer=null;
+    const lxcRequest=(path,body)=>updateRequest('/api/v1/update/lxc/'+path,
+      {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const reset=()=>{offer=null;apply.hidden=true;};
+    channel.onchange=()=>{reset();message('');};
+    check.onclick=async()=>{
+      if(!currentUpdate()||!d.lxc_channel_switch||operationBlocked(true))return;
+      const selected=channel.value;
+      reset();
+      manualCheckPending=true;
+      check.disabled=channel.disabled=true;
+      bindCheck();
+      message('Checking '+updateChannelName(selected)+'…');
+      try{
+        const result=await lxcRequest('check',{channel:selected});
+        if(!currentUpdate()||channel.value!==selected)return;
+        if(!result.ok||result.channel!==selected||!validSha(result.revision)
+            ||!validPreviewGuard(result.receipt))throw Error(result.error||'Could not verify the checked build.');
+        offer=result;
+        message(result.tag?result.tag+' · '+result.revision:result.label);
+        apply.hidden=false;
+      }catch(error){if(currentUpdate())message(error.message,true);}
+      finally{
+        manualCheckPending=false;
+        if(currentUpdate()){check.disabled=channel.disabled=false;bindCheck();}
+      }
+    };
+    apply.onclick=async()=>{
+      const target=offer;
+      if(!currentUpdate()||!d.lxc_channel_switch||!target||applyBlocked())return;
+      if(!globalThis.confirm('Install '+target.label+'? ROMarr will restart.'))return;
+      applyPending=true;
+      reset();
+      check.disabled=channel.disabled=true;
+      bindCheck();
+      try{
+        const result=await lxcRequest('apply',{receipt:target.receipt,channel:target.channel,
+          tag:target.tag,revision:target.revision,confirm:true});
+        if(!currentUpdate())return;
+        if(!result.ok)throw Error(result.error||'Could not start the LXC installer.');
+        message(result.message);
+        statusRetryRequired=true;
+        void poll();
+      }catch(error){
+        if(currentUpdate()){
+          statusRetryRequired=true;
+          message(error.message+' Refresh status before checking again.',true);
+          void poll();
+        }
+      }finally{
+        applyPending=false;
+        if(currentUpdate()){check.disabled=channel.disabled=false;bindCheck();}
+      }
+    };
+  }
   const channelSelect=$('#up-channel'), releaseButton=$('#up-releases'), releaseList=$('#up-release-list');
   let releaseRequest=0;
   const releaseSay=(message,bad)=>say(message,bad,'#up-release-message');

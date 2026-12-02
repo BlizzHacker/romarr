@@ -876,6 +876,7 @@ class ROMarr:
         self._lock = threading.Lock()
         # A manual check and the daily sweep must never overlap or auto-apply twice.
         self._update_check_lock = threading.Lock()
+        self._lxc_update_offer = None
         # Preview validation can do network I/O before the detached worker claims ownership.
         self._preview_request_lock = threading.Lock()
         self._last_preview_request_id = ""
@@ -9862,12 +9863,62 @@ class ROMarr:
                         self._last_preview_request_id = request_id
                     self._preview_request_lock.release()
 
+    def check_lxc_channel(self, channel):
+        """Check a channel without changing installed identity or saved preferences."""
+        from . import lxc_update
+
+        if not lxc_update.supported(self.store.path):
+            raise ValueError("This installation does not support LXC channel switching.")
+        if not isinstance(channel, str):
+            raise ValueError("Choose a supported release channel.")
+        if not self._update_check_lock.acquire(blocking=False):
+            raise ValueError("An update check is already in progress.")
+        try:
+            with self._lock:
+                self._lxc_update_offer = None
+            if lxc_update.reserved() is not False:
+                raise ValueError("An LXC update is running or its status cannot be verified.")
+            target = lxc_update.find_target(channel)
+            receipt = uuid.uuid4().hex
+            with self._lock:
+                self._lxc_update_offer = (receipt, target, time.monotonic() + 300)
+            return {"ok": True, "receipt": receipt, "channel": channel,
+                    "tag": target.tag, "revision": target.revision, "label": target.label}
+        finally:
+            self._update_check_lock.release()
+
+    def apply_lxc_channel(self, body):
+        """Consume a fresh matching receipt only after explicit confirmation."""
+        from . import lxc_update, selfupdate
+
+        if not lxc_update.supported(self.store.path):
+            raise ValueError("This installation does not support LXC channel switching.")
+        with self._lock, hub.plugin_update_guard() as plugins_idle:
+            if (not plugins_idle or self._preview_request_lock.locked()
+                    or self._update_check_lock.locked()):
+                raise ValueError("Another update action is in progress.")
+            offer = self._lxc_update_offer
+            if not offer or offer[2] <= time.monotonic() or body.get("receipt") != offer[0]:
+                raise ValueError("Check the channel again before installing.")
+            target = offer[1]
+            if (body.get("confirm") is not True or body.get("channel") != target.channel
+                    or body.get("revision") != target.revision or body.get("tag") != target.tag):
+                raise ValueError("Confirm the exact build returned by the channel check.")
+            if selfupdate.queue_busy(self.queue):
+                raise ValueError("Wait for active downloads and imports to finish.")
+            if lxc_update.reserved() is not False:
+                raise ValueError("An LXC update is running or its status cannot be verified.")
+            self._lxc_update_offer = None
+            lxc_update.launch(target)
+            return {"ok": True, "message": "Installing " + target.label + ". ROMarr will restart."}
+
     def update_plugins(self) -> dict:
         """Admit plugin writes only when no ROMarr worker can restart the service."""
-        from . import selfupdate
+        from . import lxc_update, selfupdate
 
-        return hub.update_plugins(
-            updater_reserved=lambda: selfupdate.worker_reserved(selfupdate.detect()))
+        return hub.update_plugins(updater_reserved=lambda: (
+            lxc_update.reserved() if lxc_update.supported(self.store.path)
+            else selfupdate.worker_reserved(selfupdate.detect())))
 
     def apply_update(self, *, expected_channel: str = "",
                      expected_release: str = "", displayed_target: dict | None = None) -> dict:
@@ -9969,9 +10020,10 @@ class ROMarr:
 
     def update_status(self) -> dict:
         """Expose the current verdict separately from cached release and errors."""
-        from . import selfupdate, update_safety
+        from . import lxc_update, selfupdate, update_safety
 
         env = selfupdate.detect()
+        lxc_switch = self.auth.enabled and lxc_update.supported(self.store.path)
         worker_available = env.can_apply and update_safety.worker_tools_available()
         check = self._update_check_view()
         configured = bool(self.store.settings.get("auto_update", False))
@@ -10006,7 +10058,9 @@ class ROMarr:
             "preview_request_pending": preview_pending,
             "last_preview_request_id": last_preview_request_id,
             "preview_request_guard": preview_request_guard,
-            "worker_reserved": selfupdate.worker_reserved(env),
+            "worker_reserved": lxc_update.reserved() if lxc_switch else selfupdate.worker_reserved(env),
+            "lxc_channel_switch": lxc_switch,
+            "lxc_update_result": lxc_update.last_result() if lxc_switch else "",
             "channels": list(release_controls.CHANNELS),
             "build": get_build_info(VERSION),
             "latest_version": check["latest_version"],
@@ -12942,6 +12996,8 @@ def make_handler(service: ROMarr):
             route = urlparse(self.path)
             query = parse_qs(route.query)
             length = int(self.headers.get("Content-Length") or 0)
+            if route.path.startswith("/api/v1/update/lxc/") and not 0 < length <= 4096:
+                return self._json(413, {"error": "Invalid LXC update request size"})
             if route.path.startswith("/api/v1/soundtracks/") and (length < 0 or length > 65536):
                 return self._json(413, {"error": "Soundtrack request exceeds size limit"})
             if route.path in ("/api/v1/chat", "/api/v1/chat/confirm", "/api/v1/chat/config",
@@ -13049,6 +13105,20 @@ def make_handler(service: ROMarr):
                     str(body.get("id") or ""), body["candidate"], str(body.get("format") or ""),
                     force=body.get("force") is True))
 
+            if route.path in ("/api/v1/update/lxc/check", "/api/v1/update/lxc/apply"):
+                cookies = parse_cookies(self.headers.get("Cookie", ""))
+                if not service.auth.enabled or not service.auth.authorised(self.headers, {}, cookies):
+                    return self._json(403, {"error": "Explicit ROMarr authentication is required."})
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "Expected an object"})
+                try:
+                    result = (service.check_lxc_channel(body.get("channel"))
+                              if route.path.endswith("/check") else service.apply_lxc_channel(body))
+                except ValueError as exc:
+                    return self._json(409, {"ok": False, "error": str(exc)})
+                except (OSError, subprocess.SubprocessError):
+                    return self._json(409, {"ok": False, "error": "Could not verify LXC worker status. Inspect the worker journal."})
+                return self._json(200, result)
             if route.path in ("/api/v1/update/pr", "/api/v1/update/pr/apply", "/api/v1/update/pr/restore"):
                 try:
                     if not isinstance(body, dict):

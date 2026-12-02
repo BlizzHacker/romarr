@@ -60,6 +60,24 @@ worker. The [Nightly worker regressions](../tests/test_update_safety.py)
 check the early refusal and verify that a supported worker preserves an existing
 `FETCH_HEAD`. Docker and packaged applications follow the update methods above.
 
+### Switching channels on a standard Proxmox LXC
+
+In **System → Update**, select a channel under **Switch LXC channel**, then
+click **Check now**. The result shows the published tag and exact commit, or
+the official main commit for Nightly. To change what is installed, click
+**Install checked build** and confirm. A different channel can have a lower
+version number. The installer retains the previous application and Python
+environment in a private backup and checks the restarted service. An
+interrupted swap leaves a recovery marker that blocks further updates until
+the operator inspects the worker journal and backup.
+
+This action is manual. The installed version and the normal periodic check
+continue to report the running build. The section is available on the standard
+authenticated LXC systemd installation with state under the standard install
+directory. Older builds that predate the switcher require the console updater
+to change builds again. OS package upgrades and changes to the ROMarr service configuration
+remain outside this operation.
+
 ## Inspecting a pull request
 
 The Update page can list open PRs from `BlizzHacker/romarr`. Inspection records

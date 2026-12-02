@@ -1,0 +1,334 @@
+"""Confirm and install an exact official build on a standard Proxmox LXC."""
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+from typing import NamedTuple
+from urllib.request import ProxyHandler, build_opener
+
+from . import release_controls, selfupdate, update_safety
+
+ROOT = Path("/opt/romarr")
+SERVICE = "romarr.service"
+UNIT = "romarr-lxc-update.service"
+REMOTE = "https://github.com/BlizzHacker/romarr.git"
+STATE = ".romarr-lxc-updates"
+LOCK = ".romarr-lxc-update.lock"
+RECOVERY = ".romarr-lxc-recovery"
+RESULT = ".romarr-lxc-last-result"
+
+
+class Target(NamedTuple):
+    """The user-facing channel, published tag (if any), and exact source commit."""
+    channel: str
+    tag: str
+    revision: str
+
+    @property
+    def ref(self):
+        return "refs/heads/main" if self.channel == "nightly" else "refs/tags/" + self.tag
+
+    @property
+    def label(self):
+        return self.tag or "Nightly " + self.revision
+
+
+def _valid(target):
+    if target.channel not in release_controls.CHANNELS:
+        return False
+    if not release_controls.SHA.fullmatch(target.revision):
+        return False
+    if target.channel == "nightly":
+        return not target.tag
+    return (target.tag.startswith("v")
+            and release_controls.stage(target.tag) == target.channel)
+
+
+def find_target(channel):
+    """Resolve an official release of exactly the requested stage or main's tip."""
+    if channel not in release_controls.CHANNELS:
+        raise ValueError("Choose a supported release channel.")
+    if channel == "nightly":
+        tag, ref = "", "main"
+    else:
+        rows = release_controls.releases(channel)
+        tag = next((row["tag"] for row in rows if row["stage"] == channel), "")
+        if not tag:
+            raise ValueError("No official release was found for that channel.")
+        if not release_controls.VERSION.fullmatch(tag) or not tag.startswith("v"):
+            raise ValueError("GitHub returned an invalid release tag.")
+        ref = "tags/" + tag
+    metadata = release_controls._get("/commits/" + ref)
+    target = Target(channel, tag, str(metadata.get("sha", "")) if isinstance(metadata, dict) else "")
+    if not _valid(target):
+        raise ValueError("Could not verify the exact official build.")
+    return target
+
+
+def _run(*args, cwd=ROOT, timeout=30):
+    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8",
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+           "GIT_TERMINAL_PROMPT": "0", "PIP_CONFIG_FILE": "/dev/null",
+           "PIP_DISABLE_PIP_VERSION_CHECK": "1"}
+    return subprocess.run(args, cwd=cwd, env=env, check=True, text=True,
+                          capture_output=True, timeout=timeout).stdout.strip()
+
+
+def supported(store_path):
+    """Identify the installer layout and its fixed systemd worker prerequisites."""
+    return (sys.platform.startswith("linux") and os.geteuid() == 0
+            and os.environ.get("ROMARR_INSTALL_METHOD") == "lxc"
+            and Path(__file__).resolve().parent.parent == ROOT
+            and Path(store_path).resolve() == ROOT / "romarr.json"
+            and not (ROOT / "romarr.json").is_symlink()
+            and all(shutil.which(tool) for tool in ("git", "systemctl", "systemd-run",
+                                                     "systemd-detect-virt")))
+
+
+def reserved():
+    """Read the fixed worker unit and fail closed if its status is unavailable."""
+    try:
+        if os.path.lexists(ROOT / RECOVERY):
+            return True
+        import fcntl
+
+        try:
+            fd = os.open(ROOT / LOCK, os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDONLY)
+        except FileNotFoundError:
+            pass
+        else:
+            with os.fdopen(fd) as handle:
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    return True
+        row = _run("systemctl", "list-units", "--all", "--plain", "--no-legend", UNIT)
+        if not row:
+            return False
+        fields = row.split()
+        if len(fields) >= 4 and fields[0] == UNIT and "\n" not in row:
+            if fields[2] in ("inactive", "failed"):
+                return False
+            if fields[2] in ("active", "activating", "deactivating", "reloading"):
+                return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def last_result():
+    """Expose only a fixed status from the local worker."""
+    try:
+        with os.fdopen(os.open(ROOT / RESULT, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
+            return {
+                "applied": "The checked LXC build started successfully.",
+                "pending": "An LXC update was requested. Check worker status before retrying.",
+                "failed": "The LXC update stopped. Inspect the worker journal.",
+            }.get(handle.read(20), "")
+    except OSError:
+        return ""
+
+
+def _result(state):
+    from tempfile import NamedTemporaryFile
+
+    with NamedTemporaryFile(mode="w", dir=ROOT, delete=False, encoding="ascii") as handle:
+        handle.write(state)
+        path = Path(handle.name)
+    path.replace(ROOT / RESULT)
+
+
+def launch(target):
+    """Start a detached, restricted worker with a fixed command and exact argv."""
+    if not _valid(target):
+        raise ValueError("Invalid checked LXC build.")
+    if _run("systemd-detect-virt", "--container") != "lxc":
+        raise ValueError("The process is not running in the expected LXC.")
+    if _run("systemctl", "show", SERVICE, "--property=MainPID", "--value") != str(os.getpid()):
+        raise ValueError("The running process does not own the ROMarr service.")
+    from urllib.parse import urlsplit
+
+    health = update_safety._health_url()
+    if urlsplit(health).hostname not in ("127.0.0.1", "::1", "localhost"):
+        raise ValueError("LXC updates require a loopback ROMarr health endpoint.")
+    _result("pending")
+    # The package is stopped and restarted by systemd, never by the web process.
+    try:
+        _run("systemd-run", "--collect", "--unit=" + UNIT, "--property=Type=exec",
+             "--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes",
+             "--property=ProtectSystem=strict", "--property=ProtectHome=yes",
+             "--property=ReadWritePaths=" + str(ROOT), "--property=RuntimeMaxSec=25min",
+             "--working-directory=" + str(ROOT), str(ROOT / ".venv/bin/python"),
+             "-m", "romarr.lxc_update", target.channel, target.tag, target.revision,
+             str(os.getpid()), health)
+    except subprocess.CalledProcessError:
+        _result("failed")
+        raise
+
+
+def _same_unit(pid):
+    return _run("systemctl", "show", SERVICE, "--property=MainPID", "--value") == str(pid)
+
+
+def _health(url):
+    """Require the service PID and two fresh local health replies."""
+    opener = build_opener(ProxyHandler({}))
+    previous = None
+    for _ in range(20):
+        try:
+            pid = _run("systemctl", "show", SERVICE, "--property=MainPID", "--value")
+            if pid.isdecimal() and int(pid) > 0:
+                with opener.open(url, timeout=2) as response:
+                    ok = (response.status == 200 and response.geturl() == url
+                          and json.loads(response.read(1024)) == {"ok": True})
+                if ok and pid == previous:
+                    return
+                previous = pid if ok else None
+            else:
+                previous = None
+        except (OSError, ValueError, subprocess.SubprocessError):
+            previous = None
+        time.sleep(2)
+    raise RuntimeError("ROMarr health did not stabilize.")
+
+
+def _prepare(txn, target):
+    """Fetch the official ref, verify the receipt revision, and stage code and dependencies."""
+    source = txn / "source"
+    _run("git", "init", str(source))
+    _run("git", "fetch", "--no-tags", "--depth=1", REMOTE, target.ref,
+         cwd=source, timeout=120)
+    if _run("git", "rev-parse", "--verify", "FETCH_HEAD^{commit}", cwd=source) != target.revision:
+        raise ValueError("The official ref moved since the check. Check again.")
+    selected = ("romarr", "requirements.txt", "Dockerfile")
+    tree = _run("git", "ls-tree", "-r", target.revision, "--", *selected, cwd=source)
+    if not tree or any(not line.startswith(("100644 blob ", "100755 blob "))
+                       for line in tree.splitlines()):
+        raise ValueError("The selected build contains unsupported file types.")
+    _run("git", "checkout", target.revision, "--", *selected, cwd=source)
+    package = source / "romarr"
+    if not (package / "auth.py").is_file():
+        raise ValueError("The selected build does not include ROMarr authentication.")
+    version = target.tag.removeprefix("v") or "0.0.0+unknown"
+    (package / "_version.py").write_text(f"__version__ = {json.dumps(version)}\n", encoding="ascii")
+    (package / "_build_info.py").write_text(
+        f"romarr_build_kind = {'release' if target.tag else 'development'!r}\n"
+        f"romarr_source_ref = {target.ref!r}\n"
+        f"romarr_source_repository = {release_controls.REPO!r}\n"
+        f"romarr_source_revision = {target.revision!r}\n", encoding="ascii")
+    venv = txn / "venv"
+    _run(sys.executable, "-m", "venv", str(venv), timeout=90)
+    pip = [str(venv / "bin/python"), "-m", "pip", "--isolated", "install",
+           "-r", str(source / "requirements.txt")]
+    if sys.version_info >= (3, 12):
+        match = re.search(r'rom-hub @ (https://github\.com/BlizzHacker/rom-hub/archive/[0-9a-f]{40}\.tar\.gz)',
+                          (source / "Dockerfile").read_text(encoding="utf-8"))
+        if not match:
+            raise ValueError("The selected build has no supported ROM Hub pin.")
+        pip.append("rom-hub @ " + match[1])
+    _run(*pip, timeout=720)
+    _run(str(venv / "bin/python"), "-c", "import romarr.app", cwd=source, timeout=60)
+    return source
+
+
+def _check_queue(data):
+    if data.is_symlink():
+        raise ValueError("The ROMarr state path is unsafe.")
+    state = json.loads(data.read_bytes())
+    queue = state.get("queue") if isinstance(state, dict) else None
+    if not isinstance(queue, list) or any(
+            not isinstance(row, dict) or row.get("state") in selfupdate.BUSY_STATES
+            for row in queue):
+        raise RuntimeError("Downloads or imports are active, or queue state is unavailable.")
+
+
+def _activate(txn, source, pid, health):
+    """Swap only managed app files and restore the old files and data on failure."""
+    if not _same_unit(pid):
+        raise RuntimeError("ROMarr changed while this build was being staged.")
+    data = ROOT / "romarr.json"
+    _check_queue(data)
+    backup = txn / "previous"
+    backup.mkdir(mode=0o700)
+    moved = []
+    installed = []
+    recovery = ROOT / RECOVERY
+    with recovery.open("x", encoding="utf-8") as claim:
+        claim.write(str(txn) + "\n")
+        claim.flush()
+        os.fsync(claim.fileno())
+    _run("systemctl", "stop", SERVICE, timeout=60)
+    try:
+        _check_queue(data)
+        shutil.copy2(data, backup / data.name)
+        for name in ("romarr", "requirements.txt", "Dockerfile", ".venv"):
+            old = ROOT / name
+            old.rename(backup / name)
+            moved.append(name)
+            if name == ".venv":
+                old.symlink_to(txn / "venv", target_is_directory=True)
+            else:
+                (source / name).rename(old)
+            installed.append(name)
+        _run("systemctl", "start", SERVICE, timeout=60)
+        _health(health)
+    except BaseException:
+        # Do not overwrite code under a service that could not be stopped.
+        _run("systemctl", "stop", SERVICE, timeout=60)
+        for name in reversed(installed):
+            (ROOT / name).rename(txn / ("failed-" + name))
+        for name in reversed(moved):
+            (backup / name).rename(ROOT / name)
+        if (backup / data.name).is_file():
+            (backup / data.name).replace(data)
+        _run("systemctl", "start", SERVICE, timeout=60)
+        _health(health)
+        recovery.unlink()
+        raise
+    recovery.unlink()
+
+
+def run_worker(target, pid, health):
+    """Install exactly the checked build under the shared LXC updater lock."""
+    import fcntl
+    import tempfile
+    from urllib.parse import urlsplit
+
+    endpoint = urlsplit(health)
+    if (not _valid(target) or os.geteuid() != 0
+            or _run("systemd-detect-virt", "--container") != "lxc"
+            or endpoint.hostname not in ("127.0.0.1", "::1", "localhost")):
+        raise ValueError("Invalid LXC worker identity, target, or health endpoint.")
+    with os.fdopen(os.open(ROOT / LOCK, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), "r+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.path.lexists(ROOT / RECOVERY):
+            raise RuntimeError("An interrupted LXC update needs recovery.")
+        base = ROOT / STATE
+        base.mkdir(mode=0o700, exist_ok=True)
+        if base.is_symlink() or base.stat().st_uid != 0 or base.stat().st_mode & 0o077:
+            raise ValueError("The LXC update staging directory is unsafe.")
+        txn = Path(tempfile.mkdtemp(dir=base))
+        try:
+            source = _prepare(txn, target)
+        except BaseException:
+            shutil.rmtree(txn)
+            raise
+        _activate(txn, source, pid, health)
+        _result("applied")
+        print(f"ROMarr is healthy on {target.label}. Previous build retained in {txn / 'previous'}.")
+
+
+if __name__ == "__main__":
+    try:
+        channel, tag, revision, pid, health = sys.argv[1:]
+        run_worker(Target(channel, tag, revision), int(pid), health)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        _result("failed")
+        print(f"LXC update stopped ({type(exc).__name__}). Inspect the systemd worker journal.", file=sys.stderr)
+        raise SystemExit(1)

@@ -33,6 +33,12 @@ version_at() {
 [[ $EUID -eq 0 ]] || die "Run as root."
 [[ -d "$ROOT" ]] || die "No ROMarr installation at ${ROOT}."
 
+[[ ! -L "$ROOT/.romarr-lxc-update.lock" ]] || die "The update lock path is unsafe."
+exec 9>>"$ROOT/.romarr-lxc-update.lock"
+flock -n 9 || die "Another ROMarr update is running."
+[[ ! -e "$ROOT/.romarr-lxc-recovery" && ! -L "$ROOT/.romarr-lxc-recovery" ]] \
+  || die "An interrupted ROMarr update needs recovery."
+
 BEFORE=$(version_at "$ROOT")
 info "Currently installed: ${BEFORE:-unknown}"
 
