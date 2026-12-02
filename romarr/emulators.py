@@ -168,14 +168,15 @@ class EmulatorHub:
             return _entry(slug)
 
     def catalog(self, query: str = "", offset: int = 0, limit: int = 60,
-                host_platform: str = "") -> dict:
+                host_platform: str = "", system_family: str = "") -> dict:
         """Return the curated roster without making external network calls."""
         items = []
         records = self.inventory.records()
         featured = {entry[0]: index for index, entry in enumerate(CATALOG)}
         selected_host = host_platform.strip().casefold()
-        if selected_host and selected_host not in ("android", "windows", "linux", "macos", "ios", "web"):
+        if selected_host and selected_host not in ("android", "windows", "linux", "macos", "ios", "web", "source", "external"):
             raise ValueError("Unknown emulator host platform")
+        selected_family = system_family.strip().casefold()
         records.sort(key=lambda row: (
             0 if (selected_host == "android" and row.get("android_verified_date")) else 1,
             featured.get(row["id"], len(featured) if row.get("featured") else len(featured) + 1),
@@ -187,8 +188,10 @@ class EmulatorHub:
             row = dict(record)
             if selected_host and selected_host not in row.get("host_platforms", []):
                 continue
+            if selected_family and str(row.get("system_family") or "").casefold() != selected_family:
+                continue
             if wanted and wanted not in " ".join(str(row.get(k) or "") for k in
-                                                 ("name", "systems", "description", "repo", "license", "provider",
+                                                 ("name", "systems", "system_family", "description", "repo", "license", "provider",
                                                   "android_package")).casefold():
                 continue
             saved = sorted((self.root / row["id"]).glob("*/romarr-install.json"))
@@ -207,6 +210,8 @@ class EmulatorHub:
                 "install_dir": str(self.root), "items": items[offset:offset + limit],
                 "total": len(items), "available": len(records), "offset": offset, "limit": limit,
                 "host_platform": selected_host,
+                "system_family": system_family.strip(),
+                "system_families": sorted({str(row.get("system_family") or "") for row in records if row.get("system_family")}),
                 "host_platforms": sorted({host for row in records for host in row.get("host_platforms", [])}),
                 "coverage": bundled()["coverage"], "verified_date": bundled()["verified_date"]}
 

@@ -12012,7 +12012,8 @@ def make_handler(service: ROMarr):
                     result = EmulatorHub(service.store.path.parent).catalog(
                         (query.get("q") or [""])[0], int((query.get("offset") or ["0"])[0]),
                         int((query.get("limit") or ["60"])[0]),
-                        host_platform=(query.get("host_platform") or [""])[0])
+                        host_platform=(query.get("host_platform") or [""])[0],
+                        system_family=(query.get("system_family") or [""])[0])
                     return self._json(200, result)
                 except (ValueError, OSError):
                     return self._json(400, {"error": "Could not load this catalog page"})

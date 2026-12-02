@@ -7876,7 +7876,7 @@ RENDER.connections=async()=>{
 RENDER.emulators=async()=>{
   const version=pageVersion;
   const current=()=>version===pageVersion && activePage==='emulators';
-  let offset=0, query='', mode='projects', hostPlatform='', request=0, inspection=0;
+  let offset=0, query='', mode='projects', hostPlatform='', systemFamily='', request=0, inspection=0;
   $('#page').innerHTML=`<div class="card" style="border:1px solid #3b82f6;"><h3>Cartridge &amp; Plug-and-Play Setup</h3>
     <p>Turnkey integration between ROMarr and Cartridge. Auto-install the Cartridge Player, launch it directly, or configure all emulators with one click.</p>
     <div class="row">
@@ -7931,7 +7931,8 @@ RENDER.emulators=async()=>{
     Experimental projects and forks can have limited compatibility. A catalog entry is not a gameplay test.</p>
     <div class="row"><select id="emu-mode" aria-label="Catalog"><option value="projects">Emulators and tools</option>
     <option value="cores">RetroArch cores</option><option value="resources">Sources and references</option></select>
-    <select id="emu-host" aria-label="Emulator device"><option value="">All devices</option><option value="windows">Windows</option><option value="linux">Linux</option><option value="macos">macOS</option><option value="android">Android</option><option value="ios">iOS</option><option value="web">Web / Browser</option></select>
+    <select id="emu-family" aria-label="System family"><option value="">All system families (2,090)</option><option value="Nintendo">Nintendo (957)</option><option value="Classic Computers">Classic Computers (310)</option><option value="Tools & Compatibility">Tools &amp; Compatibility (198)</option><option value="PlayStation">PlayStation (166)</option><option value="Multi-System & Frontends">Multi-System &amp; Frontends (136)</option><option value="Sega">Sega (114)</option><option value="Atari">Atari (72)</option><option value="Arcade & Neo Geo">Arcade &amp; Neo Geo (50)</option><option value="Mobile & Handheld">Mobile &amp; Handheld (48)</option><option value="Xbox">Xbox (39)</option></select>
+    <select id="emu-host" aria-label="Emulator device"><option value="">All devices &amp; builds</option><option value="windows">Windows (321)</option><option value="linux">Linux (276)</option><option value="macos">macOS (199)</option><option value="web">Web / Browser (135)</option><option value="android">Android (133)</option><option value="ios">iOS (44)</option><option value="source">Source / Build from Repo (979)</option><option value="external">External / Classic Sites (490)</option></select>
     <input id="emu-search" type="search" placeholder="Search name, system, license or source" aria-label="Search emulators">
     <button class="btn" id="emu-find">Search</button></div>
     <p><a href="https://emulation.gametechwiki.com/index.php/Main_Page" target="_blank" rel="noopener">Emulation General Wiki</a>
@@ -7953,7 +7954,7 @@ RENDER.emulators=async()=>{
     const serial=++request;
     $('#emu-count').textContent='Loading catalog…';
     try{
-      const d=await j('/api/v1/emulators'+(mode==='cores'?'/cores':mode==='resources'?'/resources':'')+'?q='+encodeURIComponent(query)+'&host_platform='+encodeURIComponent(hostPlatform)+'&offset='+offset);
+      const d=await j('/api/v1/emulators'+(mode==='cores'?'/cores':mode==='resources'?'/resources':'')+'?q='+encodeURIComponent(query)+'&host_platform='+encodeURIComponent(hostPlatform)+'&system_family='+encodeURIComponent(systemFamily)+'&offset='+offset);
       if(!current()||serial!==request)return;
       if(d.error)throw new Error(d.error);
       $('#emu-count').textContent=d.total+' matches · '+d.available+' catalog entries · showing '+(d.total?offset+1:0)+'–'+Math.min(offset+d.items.length,d.total)+' · snapshot '+d.verified_date;
@@ -7970,7 +7971,7 @@ RENDER.emulators=async()=>{
         <button class="btn ghost" data-ready="${esc(item.id)}">Check firmware</button>
         <a class="btn ghost" href="${esc(item.source)}" target="_blank" rel="noopener">Core details</a></div>
         <pre data-assets="${esc(item.id)}" role="status"></pre></div>`:`<div class="card">
-        <h3>${esc(item.name)}</h3><p>${esc(item.systems)}</p><p class="help">${esc(item.description||'')}</p>
+        <h3>${esc(item.name)}</h3><p>${item.system_family?('<b>'+esc(item.system_family)+'</b> · '):''}${esc(item.systems)}</p><p class="help">${esc(item.description||'')}</p>
         <p class="help">${esc(item.license||'See upstream terms')} · ${esc(item.provider||'website')}${item.fork?' · fork':''}${(item.host_platforms&&item.host_platforms.length)?' · '+esc(item.host_platforms.join(', ')):''}</p>
         <p class="help">${item.installed.length?'Installed '+esc(item.installed.join(', ')):'Open the setup guide or check a host release.'}</p>
         <div class="row"><button class="btn" data-autoinstall="${esc(item.id)}">Auto-Install</button>
@@ -8051,8 +8052,9 @@ RENDER.emulators=async()=>{
   const search=()=>{query=$('#emu-search').value;offset=0;load();};
   $('#emu-find').onclick=search;
   $('#emu-search').onkeydown=e=>{if(e.key==='Enter')search();};
-  $('#emu-mode').onchange=()=>{mode=$('#emu-mode').value;$('#emu-host').disabled=mode!=='projects';search();};
+  $('#emu-mode').onchange=()=>{mode=$('#emu-mode').value;$('#emu-host').disabled=mode!=='projects';if($('#emu-family'))$('#emu-family').disabled=mode!=='projects';search();};
   $('#emu-host').onchange=()=>{hostPlatform=$('#emu-host').value;search();};
+  if($('#emu-family'))$('#emu-family').onchange=()=>{systemFamily=$('#emu-family').value;search();};
   $('#emu-prev').onclick=()=>{offset=Math.max(0,offset-60);load();};
   $('#emu-next').onclick=()=>{offset+=60;load();};
   $('#core-config').onclick=async()=>{
