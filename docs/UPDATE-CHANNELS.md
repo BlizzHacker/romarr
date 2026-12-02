@@ -1,18 +1,23 @@
 # Update channels and owner-approved PR previews
 
 ROMarr distinguishes published releases, Nightly revisions and manually
-selected pull requests. Choosing a channel does not publish a release, install
-an update or make this installation writable.
+selected pull requests. Update checks follow the installed build when ROMarr
+can identify its channel.
 
 ## Release stages
 
-Use Settings → General or the Update page to select a channel. Recognized
-release tags use `vMAJOR.MINOR.PATCH` with an optional numeric stage suffix:
+For an identified build, **Settings → General** and **System → Update**
+show the channel that matches the installed build. Use **Browse releases**
+to inspect other release channels. To switch channels, install the desired
+image, package, or verified source revision using your installation method.
+For builds without a managed channel, you can still set a check preference.
+
+Recognized release tags use `vMAJOR.MINOR.PATCH` with an optional numeric stage suffix:
 `-alpha.N`, `-beta.N` or `-rc.N`. For example,
 `v1.10.0-alpha.1` → `v1.10.0-beta.1` → `v1.10.0-rc.1` → `v1.10.0`.
 Unsupported spellings and draft releases are excluded.
 
-| Selected channel | Eligible published stages | Automatic application |
+| Update channel | Eligible published stages | Automatic application |
 | --- | --- | --- |
 | Stable | Stable | Existing explicit auto-update preference, for verified eligible source installs only |
 | RC | RC and Stable | Manual only |
@@ -21,8 +26,8 @@ Unsupported spellings and draft releases are excluded.
 | Nightly | Verified official `main` revision ancestry | Informational checks; no automatic application or update notification |
 
 Versions are ordered numerically, then by stage and numeric prerelease number.
-Selecting a less stable channel allows more stable releases as well; selecting
-Stable never offers Alpha, Beta or RC tags. Preview catalogs inspect at most
+Prerelease channels also include more stable releases. Stable offers only
+stable tags. Preview catalogs inspect at most
 three pages of sixty official GitHub releases, including prereleases. This is
 a bounded catalog, not a claim to have enumerated every historical release.
 The existing Stable check uses GitHub's latest stable-release endpoint.
@@ -54,6 +59,31 @@ the checkout's `FETCH_HEAD`. If Git is too old, ROMarr stops before starting the
 worker. The [Nightly worker regressions](../tests/test_update_safety.py)
 check the early refusal and verify that a supported worker preserves an existing
 `FETCH_HEAD`. Docker and packaged applications follow the update methods above.
+
+### Switching channels on a standard Proxmox LXC
+
+In **System → Update**, select a channel under **Switch LXC channel**, then
+click **Check now**. The result shows the published tag and exact commit, or
+the official main commit for Nightly. To change what is installed, click
+**Install checked build** and confirm. A different channel can have a lower
+version number. Finish manual imports and friend transfers before installing.
+ROMarr holds new transfers while the worker prepares the build and pauses
+manual imports during the switch.
+
+The updater saves the current application, Python environment, and
+`romarr.json`. If the new build fails and changed `romarr.json`, the worker
+stops the service and keeps both copies of that file for recovery.
+An interrupted switch can leave `/opt/romarr/.romarr-lxc-recovery`. That
+marker names the transaction directory and blocks another update. Check
+the `romarr-lxc-update.service` journal and the transaction directory to
+see what happened. The marker stays in place while you inspect it.
+
+This action is manual. The installed version and the normal periodic check
+continue to report the running build. The section is available on the standard
+authenticated LXC systemd installation with state under the standard install
+directory. Older builds that predate the switcher require the console updater
+to change builds again. OS package upgrades and changes to the ROMarr service configuration
+remain outside this operation.
 
 ## Inspecting a pull request
 

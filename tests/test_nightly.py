@@ -1,6 +1,8 @@
 """Read-only official Nightly revision comparison tests, with no live GitHub calls."""
 from __future__ import annotations
 
+from pathlib import PureWindowsPath
+from threading import get_ident
 from types import SimpleNamespace
 
 import pytest
@@ -195,7 +197,16 @@ def test_manual_nightly_status_uses_verified_revision_and_never_applies(
         service, monkeypatch):
     """Report a new Nightly in the existing API without launching updates."""
     get, calls = _response_get(Reply({"sha": LATEST}), _comparison())
-    monkeypatch.setattr(requests, "get", get)
+    owner_thread = get_ident()
+
+    def request(url, **kwargs):
+        # Other services may still have a scheduler running in the suite.
+        # Only the synchronous manual check owns this response sequence.
+        if get_ident() != owner_thread:
+            return Reply({})
+        return get(url, **kwargs)
+
+    monkeypatch.setattr(requests, "get", request)
     invoked = []
     monkeypatch.setattr(service, "apply_update", lambda **k: invoked.append(k))
     monkeypatch.setattr(service, "notify", lambda *a: invoked.append(a))
@@ -223,15 +234,28 @@ def test_scheduled_nightly_check_never_applies_or_notifies(service, monkeypatch)
     assert not invoked
 
 
-def test_changed_channel_invalidates_in_flight_nightly(service, monkeypatch):
-    """Do not persist availability if settings change during the HTTP check."""
+def test_saved_channel_does_not_change_in_flight_nightly(service, monkeypatch):
+    """A stale stored preference cannot change a managed Nightly check."""
     def change(url, **kwargs):
-        """Switch channel after the verified GitHub request begins."""
         service.store.settings["update_channel"] = "stable"
         return Reply({"sha": RUNNING})
+
     monkeypatch.setattr(requests, "get", change)
-    outcome = service.run_command("UpdateCheck")
-    assert outcome["state"] == "unknown"
+    assert service.run_command("UpdateCheck")["state"] == "current"
+    assert service.update_status()["check_status"]["last_success_channel"] == "nightly"
+
+
+def test_changed_installed_channel_invalidates_in_flight_nightly(service, monkeypatch):
+    """An actual change of installed channel still invalidates the receipt."""
+    def change(url, **kwargs):
+        monkeypatch.setattr("romarr.app.get_build_info", lambda _: {
+            "type": "release", "source_ref": "refs/tags/v1.20.0",
+        })
+        return Reply({"sha": RUNNING})
+
+    monkeypatch.setattr(requests, "get", change)
+    assert service.run_command("UpdateCheck")["state"] == "unknown"
+    assert service.update_status()["check_status"]["channel"] == "stable"
     assert service.update_status()["update_available"] is False
 
 
@@ -262,3 +286,28 @@ def test_service_captures_git_revision_at_construction(tmp_path, monkeypatch):
     svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "service.json")})
     assert svc._nightly_git_start_revision == RUNNING
     assert observed == [env]
+
+
+def test_git_root_matches_windows_with_git_forward_slashes(monkeypatch):
+    """Git for Windows reports forward slashes for a native Windows path."""
+    root = PureWindowsPath(r"C:\romarr")
+    monkeypatch.setattr(nightly, "Path", PureWindowsPath)
+    monkeypatch.setattr(nightly, "_local_git", lambda *_: "C:/romarr")
+    assert nightly._is_checkout_root(root)
+
+
+@pytest.mark.parametrize(("remote", "status", "tags", "result"), [
+    ("https://github.com/BlizzHacker/romarr.git", "", "v1.20.0", "v1.20.0"),
+    ("https://github.com/BlizzHacker/romarr.git", "", "v1.21.0-rc.1", "v1.21.0-rc.1"),
+    ("https://github.com/BlizzHacker/romarr.git", "", "v1.20.0\nv1.21.0", ""),
+    ("https://github.com/BlizzHacker/romarr.git", " M romarr/app.py", "v1.20.0", ""),
+    ("https://github.com/BlizzHacker/romarr.git", None, "v1.20.0", ""),
+    ("https://github.com/other/romarr.git", "", "v1.20.0", ""),
+])
+def test_git_release_identity_requires_one_exact_tag(
+        tmp_path, monkeypatch, remote, status, tags, result):
+    """Use release tags only on the clean official tree with a unique tag."""
+    (tmp_path / ".git").mkdir()
+    responses = {"rev-parse": str(tmp_path), "remote": remote, "status": status, "tag": tags}
+    monkeypatch.setattr(nightly, "_local_git", lambda root, command, *args: responses[command])
+    assert nightly.git_checkout_release_tag(tmp_path) == result

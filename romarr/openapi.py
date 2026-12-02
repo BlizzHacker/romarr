@@ -38,6 +38,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/soundtracks/targets": ("GET", "Configured RomM libraries and explicit soundtrack game selectors."),
     "/api/v1/update/prs": ("GET", "List official open ROMarr pull requests for optional owner-reviewed previews."),
     "/api/v1/update/releases": ("GET", "Published release catalogue filtered by stable, RC, beta or alpha eligibility."),
+    "/api/v1/update/lxc/check": ("POST", "Check an official LXC channel and return a short-lived exact-build receipt."),
+    "/api/v1/update/lxc/apply": ("POST", "Confirm the exact checked LXC build and start installation in the background."),
     "/api/v1/update/pr": ("POST", "Inspect an official PR author, exact head/base and completed check results without applying code."),
     "/api/v1/update/pr/apply": ("POST", "Explicitly approve a pinned fast-forward PR on an idle clean source installation after a private configuration backup."),
     "/api/v1/update/pr/restore": ("POST", "Restore the recorded prior code only if the preview source and worktree remain unchanged; preserve configuration backups."),

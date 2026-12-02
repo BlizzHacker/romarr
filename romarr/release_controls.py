@@ -37,6 +37,16 @@ def stage(value):
     return (match.group(4) or "stable") if match else None
 
 
+def installed_release_version(value):
+    """Normalize packaged prerelease versions to the release tag spelling."""
+    value = str(value or "")
+    for compact, full in (("a", "alpha"), ("b", "beta"), ("rc", "rc")):
+        match = re.fullmatch(r"(\d+\.\d+\.\d+)" + compact + r"(\d+)", value)
+        if match:
+            return f"{match[1]}-{full}.{match[2]}"
+    return value
+
+
 def _read(path):
     """Read bounded official metadata without forwarding credentials to redirects."""
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "ROMarr-updates"}
@@ -102,9 +112,9 @@ def check_channel(service, channel, running, *, request_id=""):
         service._record_update_check("error", "release_catalogue_unavailable", checked_channel=channel,
                                      error=str(exc))
         return {"ok": False, "state": "error", "message": str(exc)}
-    if str(service.store.settings.get("update_channel") or "stable").lower() != channel:
+    if service._effective_update_channel(service.store.settings) != channel:
         return {"ok": False, "state": "unknown", "message": "Channel changed during the check; check again"}
-    current = version_key(running)
+    current = version_key(installed_release_version(running))
     if not rows or current is None or get_build_info(running)["type"] == "development":
         service._record_update_check("unknown", "no_comparable_release", checked_channel=channel)
         return {"ok": True, "state": "unknown", "update_available": False,

@@ -4403,7 +4403,7 @@ async function friendShelf(peerId, opts){
       body:JSON.stringify({peer_id:peerId,platform:plat,dry_run:false})}).catch(()=>({error:'Sync failed'}));
     syncPull.disabled=false; syncPull.textContent='Pull Missing from '+(r.friend||'Friend');
     toast(res.ok?(res.detail||'Queued'):(res.error||'Could not start sync'));
-    if(res.ok) refreshPeerTransfers();
+    if(res.ok||res.queued>0) refreshPeerTransfers();
   };
 
   document.querySelectorAll('[data-ffetch]').forEach(b=>b.onclick=async()=>{
@@ -5308,6 +5308,8 @@ RENDER.ecosystem=async()=>{
 
 
 /* Present only verified backend identity and check state, never infer a release. */
+const updateChannelName=channel=>({stable:'Stable',rc:'Release candidate',beta:'Beta',
+  alpha:'Alpha',nightly:'Nightly'})[channel]||channel;
 const updateVerdict=check=>{
   const state=check&&typeof check.state==='string'?check.state:'unknown';
   const nightly=check&&check.channel==='nightly';
@@ -7279,12 +7281,15 @@ RENDER.general=async()=>{
        SETTINGS.update_check)
   +chk('auto_update','Apply updates automatically (git installs only; waits until nothing is downloading, then restarts ROMarr)',
        SETTINGS.auto_update)
-  +sel('update_channel','Update channel',
+  +(SETTINGS.update_channel_managed
+    ?'<div class="field"><label>Update channel</label><p>'
+      +esc(updateChannelName(SETTINGS.update_channel))+'</p><p class="help">Follows the installed build.</p></div>'
+    :sel('update_channel','Update channel',
      [['stable','Stable — published releases'], ['rc','RC — release candidates'],
       ['beta','Beta — testing builds'], ['alpha','Alpha — early previews'],
       ['nightly','Nightly — latest commit on main']],
      SETTINGS.update_channel||'stable',
-     'Stable follows published releases. RC, Beta and Alpha include more stable releases too and require manual application. Nightly follows main by exact revision. PR previews are separate, explicit choices under System → Updates.')
+     'Stable follows published releases. RC, Beta and Alpha include more stable releases too and require manual application. Nightly follows main by exact revision. PR previews are separate, explicit choices under System → Updates.'))
   +chk('auto_update_plugins','Update ROM Hub plugins daily from their sources',
        SETTINGS.auto_update_plugins)
   +`<h3 style="margin-top:18px">Security</h3>
@@ -9787,6 +9792,7 @@ RENDER.update=async()=>{
     &&data.preview_request_pending===false&&data.worker_reserved===false
     &&data.check_status?.in_progress!==true;
   const inst=d.install||{};
+  const channelManaged=()=>d.settings?.update_channel_managed===true;
   const channels=[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']];
   const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/i.test(value);
   const timeLabel=value=>{
@@ -9859,6 +9865,9 @@ RENDER.update=async()=>{
   let settingsMarkup='';
   const renderSummary=data=>{
     const settings=data.settings||{}, install=data.install||{}, check=data.check_status||{};
+    const lxcSection=$('#up-lxc-section'), lxcResult=$('#up-lxc-result');
+    if(lxcSection)lxcSection.hidden=!data.lxc_channel_switch;
+    if(lxcResult)lxcResult.textContent=data.lxc_update_result||'';
     const channel=settings.update_channel||check.channel||'stable';
     const nightly=channel==='nightly', hasPlugins=Object.keys(data.plugins||{}).length>0;
     const stale=(check.channel&&check.channel!==channel)
@@ -9966,9 +9975,21 @@ RENDER.update=async()=>{
     +'</div></div><p class="help update-install">Check now only checks for updates.</p>'
     +'<div id="up-version-comparison"></div></section><div id="up-settings-card"></div>';
   $('#page').innerHTML=shell
+    +(d.lxc_channel_switch?'<section class="card" id="up-lxc-section" aria-labelledby="up-lxc-heading">'
+      +'<h3 id="up-lxc-heading">Switch LXC channel</h3><div class="row">'
+      +'<label for="up-lxc-channel">Channel to install</label><select id="up-lxc-channel">'
+      +channels.map(([value,label])=>'<option value="'+value+'"'
+        +(value===d.settings?.update_channel?' selected':'')+'>'+label+'</option>').join('')
+      +'</select><button class="btn ghost" id="up-lxc-check">Check now</button>'
+      +'<button class="btn" id="up-lxc-apply" hidden>Install checked build</button></div>'
+      +'<div id="up-lxc-message" role="status" aria-live="polite"></div>'
+      +'<div id="up-lxc-result" role="status" aria-live="polite"></div></section>':'')
     +'<details class="card adv update-advanced"><summary>Advanced: Release channels &amp; PR previews</summary>'
-    +'<div class="update-advanced-section"><h3>Choose a release channel</h3><p class="help">Stable is the best choice for most people. Pick RC for a release that’s almost ready, Beta to try changes early, or Alpha for the earliest previews. Nightly follows the latest code on main. Prerelease channels also include stable releases. You install prerelease and Nightly updates manually.</p>'
-    +'<div class="row" style="flex-wrap:wrap"><label for="up-channel">Channel</label><select id="up-channel">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save">Save and check</button><button class="btn ghost" id="up-releases">Browse releases</button></div><div id="up-release-list" class="help"></div><div id="up-release-message" role="status" aria-live="polite"></div></div>'
+    +(channelManaged()
+      ?'<div class="update-advanced-section"><h3>Release channels</h3><p class="help">Update checks follow the installed build: <strong>'
+        +esc(updateChannelName(d.settings.update_channel))+'</strong>. Browse releases from other channels below.</p>'
+      :'<div class="update-advanced-section"><h3>Choose a release channel</h3><p class="help">Stable is the best choice for most people. Pick RC for a release that’s almost ready, Beta to try changes early, or Alpha for the earliest previews. Nightly follows the latest code on main. Prerelease channels also include stable releases. You install prerelease and Nightly updates manually.</p>')
+    +'<div class="row" style="flex-wrap:wrap"><label for="up-channel">'+(channelManaged()?'Browse channel':'Channel')+'</label><select id="up-channel">'+[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']].map(([value,label])=>'<option value="'+value+'"'+(value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join('')+'</select><button class="btn ghost" id="up-channel-save"'+(channelManaged()?' hidden disabled':'')+'>Save and check</button><button class="btn ghost" id="up-releases">Browse releases</button></div><div id="up-release-list" class="help"></div><div id="up-release-message" role="status" aria-live="polite"></div></div>'
     +'<div class="update-advanced-section"><h3>Try a pull request</h3><p class="help">Try a change before it’s released. Review the changes and test results before running it. ROMarr can apply some pull requests directly to a Git checkout. For Docker, packaged apps, or a checkout ROMarr can’t update, use a separate preview build.</p>'
     +'<div class="row" style="flex-wrap:wrap"><button class="btn ghost" id="up-pr-list">Find open PRs</button><select id="up-pr-choices" aria-label="Open pull requests" style="max-width:100%"><option value="">Choose a PR</option></select><label for="up-pr-number">PR number</label><input id="up-pr-number" type="number" min="1" max="999999" style="max-width:130px"><button class="btn ghost" id="up-pr-inspect">Inspect PR</button></div><div id="up-pr-catalogue-message" role="status" aria-live="polite"></div><div id="up-pr-result" style="overflow-wrap:anywhere"></div><div id="up-pr-inspection-message" role="status" aria-live="polite"></div>'
     +'<div id="up-active-preview"></div><div id="up-advanced-message" role="status" aria-live="polite"></div></div></details>'
@@ -10278,7 +10299,7 @@ RENDER.update=async()=>{
     }
   };
   function syncAdvancedActions(){
-    $('#up-channel-save').disabled=operationBlocked();
+    $('#up-channel-save').disabled=channelManaged()||operationBlocked();
     const restore=$('#up-pr-restore'), preview=$('#up-pr-apply');
     const previewBlocked=applyBlocked()||!validPreviewGuard(d.preview_request_guard);
     if(restore){
@@ -10363,8 +10384,10 @@ RENDER.update=async()=>{
         const updated=Array.isArray(result.updated)?result.updated.length:0;
         const failed=result.ok===false;
         const message=failed?(result.error||result.message||'Plugin update failed.'):result.message||'Plugin update complete.';
-        say(names.length?'Updated '+updated+'. Failed: '+names.join(', ')+'.':message,
-          names.length>0||failed,'#up-plugin-msg');
+        const unverified=Array.isArray(result.unverified)?result.unverified.length:0;
+        const summary=names.length?'Updated '+updated+'. Failed: '+names.join(', ')+'.'
+          +(unverified?' Could not verify revision changes for '+unverified+' plugin(s).':''):message;
+        say(summary,names.length>0||failed||unverified>0,'#up-plugin-msg');
       }catch(error){
         if(currentUpdate()){
           pluginStatusUnverified=true;
@@ -10418,7 +10441,7 @@ RENDER.update=async()=>{
   scheduleInvalidatedCheck();
   const advancedSay=(text,bad)=>say(text,bad,'#up-advanced-message');
   $('#up-channel-save').onclick=async e=>{
-    if(!currentUpdate()||operationBlocked())return;
+    if(!currentUpdate()||channelManaged()||operationBlocked())return;
     channelSavePending=true;
     e.target.disabled=true;
     const select=$('#up-channel'),channel=select.value;
@@ -10550,6 +10573,68 @@ RENDER.update=async()=>{
       }
     }
   };
+  if(d.lxc_channel_switch){
+    const channel=$('#up-lxc-channel'), check=$('#up-lxc-check'), apply=$('#up-lxc-apply');
+    const message=(text,bad)=>say(text,bad,'#up-lxc-message');
+    let offer=null;
+    const lxcRequest=(path,body)=>updateRequest('/api/v1/update/lxc/'+path,
+      {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const reset=()=>{offer=null;apply.hidden=true;};
+    channel.onchange=()=>{reset();message('');};
+    check.onclick=async()=>{
+      if(!currentUpdate()||!d.lxc_channel_switch||operationBlocked(true))return;
+      const selected=channel.value;
+      reset();
+      manualCheckPending=true;
+      check.disabled=channel.disabled=true;
+      bindCheck();
+      message('Checking '+updateChannelName(selected)+'…');
+      try{
+        const result=await lxcRequest('check',{channel:selected});
+        if(!currentUpdate()||channel.value!==selected)return;
+        if(!result.ok||result.channel!==selected||!validSha(result.revision)
+            ||!validPreviewGuard(result.receipt))throw Error(result.error||'Could not verify the checked build.');
+        offer=result;
+        message(result.tag?result.tag+' · '+result.revision:result.label);
+        apply.hidden=false;
+      }catch(error){if(currentUpdate())message(error.message,true);}
+      finally{
+        manualCheckPending=false;
+        if(currentUpdate()){check.disabled=channel.disabled=false;bindCheck();}
+      }
+    };
+    apply.onclick=async()=>{
+      const target=offer;
+      if(!currentUpdate()||!d.lxc_channel_switch||!target||applyBlocked())return;
+      if(!globalThis.confirm('Install '+target.label+'? ROMarr will restart.'))return;
+      applyPending=true;
+      reset();
+      check.disabled=channel.disabled=true;
+      bindCheck();
+      try{
+        const result=await lxcRequest('apply',{receipt:target.receipt,channel:target.channel,
+          tag:target.tag,revision:target.revision,confirm:true});
+        if(!currentUpdate())return;
+        if(!result.ok)throw Error(result.error||'Could not start the LXC installer.');
+        message(result.message);
+        statusRetryRequired=true;
+        void poll();
+      }catch(error){
+        if(currentUpdate()){
+          statusRetryRequired=true;
+          message(error.message+' Refresh status before checking again.',true);
+          void poll();
+        }
+      }finally{
+        applyPending=false;
+        if(currentUpdate()){
+          check.disabled=channel.disabled=false;
+          if(statusRetryRequired)renderSummary(d);
+          bindCheck();
+        }
+      }
+    };
+  }
   const channelSelect=$('#up-channel'), releaseButton=$('#up-releases'), releaseList=$('#up-release-list');
   let releaseRequest=0;
   const releaseSay=(message,bad)=>say(message,bad,'#up-release-message');
@@ -10571,7 +10656,8 @@ RENDER.update=async()=>{
     releaseList.replaceChildren();
     if(channel==='nightly'){
       const saved=d.settings?.update_channel||d.check_status?.channel;
-      releaseSay('Nightly follows commits on main. '+(saved==='nightly'?'Use Check now.':'Select Save and check to switch to Nightly.'));
+      releaseSay('Nightly follows commits on main. '+(saved==='nightly'?'Use Check now.'
+        :channelManaged()?'Install a Nightly build to follow it.':'Select Save and check to switch to Nightly.'));
       return;
     }
     releaseButton.disabled=true;
