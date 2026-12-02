@@ -53,6 +53,20 @@ def test_all_channel_choices_persist_through_real_settings_api(endpoint):
         assert current.json()["settings"]["update_channel"] == channel
 
 
+def test_installed_channel_cannot_be_overridden_via_general_settings(endpoint, monkeypatch):
+    """Keep other preferences editable while the installed channel is authoritative."""
+    monkeypatch.setattr(ROMarr, "_installed_update_channel", lambda self: "stable")
+    headers = {"X-Api-Key": "test-update-owner"}
+    saved = requests.put(endpoint + "/api/v1/config", headers=headers, timeout=5,
+                         json={"update_channel": "nightly", "update_check": False})
+    assert saved.status_code == 200
+    assert saved.json()["update_channel"] == "stable"
+    assert saved.json()["update_channel_managed"]
+    assert saved.json()["update_check"] is False
+    updated = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert updated["settings"]["update_channel"] == updated["check_status"]["channel"] == "stable"
+
+
 def test_apply_command_passes_the_displayed_target_to_the_service(endpoint, monkeypatch):
     """The browser's optional expectation reaches the actual ApplyUpdate route."""
     captured = []

@@ -13,7 +13,8 @@ The chain, most authoritative first:
      release tag by the Dockerfile (absent in a plain source checkout);
   3. ``ROMARR_VERSION`` in the environment -- source runs, and images built
      from a tree that carries no tag;
-  4. ``UNKNOWN_VERSION``, which is deliberately not a plausible version
+  4. the exact release tag on a clean checkout of the official source;
+  5. ``UNKNOWN_VERSION``, which is deliberately not a plausible version
      number. A build that cannot say what it is should look like one, rather
      than advertising somebody else's release.
 
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import os
 import re
+from pathlib import Path
 
 # Not a real release and never will be: PEP 440 local segment, sorts below
 # everything, and reads as "unknown" to a human on a settings page.
@@ -66,9 +68,16 @@ def _from_env() -> str:
     return _clean(os.environ.get("ROMARR_VERSION"))
 
 
+def _from_git() -> str:
+    """Return an exact release tag from the source tree when available."""
+    from .nightly import git_checkout_release_tag
+
+    return _clean(git_checkout_release_tag(Path(__file__).resolve().parent.parent))
+
+
 def derive_version() -> str:
     """First source that knows a version wins; unknown if none does."""
-    for source in (_from_metadata, _from_file, _from_env):
+    for source in (_from_metadata, _from_file, _from_env, _from_git):
         found = source()
         if found and found != UNKNOWN_VERSION:
             return found

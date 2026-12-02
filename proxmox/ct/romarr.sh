@@ -176,6 +176,18 @@ pct exec "$CTID" -- bash -c "
   mkdir -p /opt/romarr
   answer=\$(curl -fsSL https://api.github.com/repos/${REPO}/releases/latest 2>/dev/null || true)
   url=\$(echo \"\$answer\" | grep -o '\"tarball_url\": *\"[^\"]*\"' | head -1 | cut -d'\"' -f4 || true)
+  tag=\$(echo \"\$answer\" | grep -o '\"tag_name\": *\"[^\"]*\"' | head -1 | cut -d'\"' -f4 || true)
+  revision=
+  main_archive() {
+    tag=
+    revision=\$(timeout 15s git ls-remote https://github.com/${REPO}.git refs/heads/main 2>/dev/null | cut -f1 || true)
+    if [[ \$revision =~ ^[0-9a-f]{40}$ ]]; then
+      url=https://github.com/${REPO}/archive/\$revision.tar.gz
+    else
+      revision=
+      url=https://github.com/${REPO}/archive/refs/heads/main.tar.gz
+    fi
+  }
   if [ -z \"\$url\" ]; then
     # Say which of the two it was. The release API is unauthenticated here and
     # GitHub rate-limits it at 60/hour per IP, so a host that has been busy
@@ -186,7 +198,7 @@ pct exec "$CTID" -- bash -c "
     else
       echo 'no published release; using main'
     fi
-    url=https://github.com/${REPO}/archive/refs/heads/main.tar.gz
+    main_archive
   fi
   curl -fsSL \"\$url\" -o /tmp/romarr.tar.gz
   tar -xzf /tmp/romarr.tar.gz -C /opt/romarr --strip-components=1
@@ -202,12 +214,20 @@ pct exec "$CTID" -- bash -c "
   if [ ! -f /opt/romarr/romarr/auth.py ]; then
     echo 'release predates authentication; using main instead'
     rm -rf /opt/romarr/romarr
-    curl -fsSL https://github.com/${REPO}/archive/refs/heads/main.tar.gz \
+    main_archive
+    curl -fsSL \"\$url\" \
       -o /tmp/romarr.tar.gz
     tar -xzf /tmp/romarr.tar.gz -C /opt/romarr --strip-components=1
     rm -f /tmp/romarr.tar.gz
   fi
   test -f /opt/romarr/romarr/auth.py
+  if [[ \$tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+    printf '__version__ = \"%s\"\n' \"\${tag#v}\" > /opt/romarr/romarr/_version.py
+  elif [[ -n \$revision && '${REPO}' == 'BlizzHacker/romarr' ]]; then
+    printf '%s\n' 'romarr_build_kind = \"development\"' 'romarr_source_ref = \"refs/heads/main\"' \
+      'romarr_source_repository = \"BlizzHacker/romarr\"' \"romarr_source_revision = '\$revision'\" \
+      > /opt/romarr/romarr/_build_info.py
+  fi
 " || die "Could not download an authenticated build of $APP from ${REPO}."
 msg "Fetched $APP"
 

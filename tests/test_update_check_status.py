@@ -184,6 +184,128 @@ def test_nightly_channel_requires_separate_revision_check(tmp_path, monkeypatch)
     assert st["settings"]["auto_update_effective"] is False
 
 
+@pytest.mark.parametrize("install", ["docker", "none", "git"])
+def test_tagged_release_checks_stable_with_old_nightly_setting(tmp_path, monkeypatch, install):
+    """A release replaces the stale channel and invalidates the old check receipt."""
+    svc = _svc(tmp_path)
+    monkeypatch.setattr("romarr.app.VERSION", "1.20.0")
+    monkeypatch.setattr("romarr.app.get_build_info", lambda version: {
+        "type": "release", "source_repository": "BlizzHacker/romarr",
+        "source_ref": "refs/tags/v1.20.0", "source_revision": "a" * 40,
+    })
+    monkeypatch.setattr(selfupdate, "detect", lambda: selfupdate.Environment(kind=install))
+    svc.store.settings["update_channel"] = "nightly"
+    svc._record_update_check("current", "nightly_revision_equal", checked_channel="nightly",
+                             checked_revision="b" * 40, latest_revision="b" * 40)
+    before = svc.update_status()
+    assert before["settings"]["update_channel"] == "stable"
+    assert before["settings"]["update_channel_managed"]
+    assert before["check_status"]["reason"] == "build_or_channel_changed"
+    calls = []
+    monkeypatch.setattr(requests, "get", lambda url, **kw: calls.append(url) or Release())
+    assert svc.run_command("UpdateCheck")["state"] == "current"
+    assert svc.update_status()["check_status"]["last_success_channel"] == "stable"
+    assert calls == ["https://api.github.com/repos/BlizzHacker/romarr/releases/latest"]
+
+
+@pytest.mark.parametrize(("version", "channel"), [
+    ("1.20.0", "stable"), ("1.20.0a1", "alpha"), ("1.20.0b2", "beta"), ("1.20.0rc3", "rc"),
+])
+def test_bundle_release_channel_from_version(tmp_path, monkeypatch, version, channel):
+    """Use native package version metadata even without generated source provenance."""
+    monkeypatch.setattr("romarr.app.VERSION", version)
+    monkeypatch.setattr("romarr.app.INSTALLED_VERSION", version)
+    monkeypatch.setattr("romarr.app.get_build_info", lambda _: {"type": "unknown"})
+    monkeypatch.setattr(selfupdate, "detect", lambda: selfupdate.Environment(kind="none"))
+    svc = _svc(tmp_path)
+    svc.store.settings["update_channel"] = "nightly"
+    assert svc.safe_settings()["update_channel"] == channel
+    from romarr import release_controls
+
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: Release())
+    seen = []
+    monkeypatch.setattr(release_controls, "releases",
+                        lambda requested: seen.append(requested) or [{"tag": "v1.21.0"}])
+    assert svc.run_command("UpdateCheck")["state"] == ("current" if channel == "stable" else "available")
+    assert seen == ([] if channel == "stable" else [channel])
+    assert svc.update_status()["check_status"]["last_success_channel"] == channel
+
+
+def test_official_main_build_checks_nightly_with_old_stable_setting(tmp_path, monkeypatch):
+    """A Nightly follows official main even when the previous build used Stable."""
+    from romarr import nightly
+
+    revision = "a" * 40
+    svc = _svc(tmp_path)
+    monkeypatch.setattr("romarr.app.get_build_info", lambda _: {
+        "type": "development", "source_repository": nightly.OFFICIAL_REPOSITORY,
+        "source_ref": nightly.MAIN_REF, "source_revision": revision,
+    })
+    monkeypatch.setattr(selfupdate, "detect", lambda: selfupdate.Environment(kind="docker"))
+    svc.store.settings["update_channel"] = "stable"
+
+    def compare(running, *_):
+        assert running == revision
+        return {"state": "current", "reason": "nightly_revision_equal", "latest_revision": revision}
+
+    monkeypatch.setattr(nightly, "compare_main_revision", compare)
+    assert svc.run_command("UpdateCheck")["state"] == "current"
+    assert svc.update_status()["check_status"]["last_success_channel"] == "nightly"
+
+
+def test_unversioned_official_main_checkout_uses_startup_revision(tmp_path, monkeypatch):
+    """A clean official Git source install keeps following the verified startup revision."""
+    from romarr import nightly
+
+    env = selfupdate.Environment(kind="git", repo=str(tmp_path), branch="main", commit="aaaaaaa")
+    monkeypatch.setattr(selfupdate, "detect", lambda: env)
+    monkeypatch.setattr(nightly, "git_checkout_revision", lambda _: "a" * 40)
+    monkeypatch.setattr("romarr.app.get_build_info", lambda _: {"type": "unknown"})
+    monkeypatch.setattr("romarr.app.INSTALLED_VERSION", "0.0.0+unknown")
+    svc = _svc(tmp_path)
+    settings = svc.update_status()["settings"]
+    assert settings["update_channel_managed"]
+    assert settings["update_channel"] == "nightly"
+
+
+@pytest.mark.parametrize("before,after,install_ok,outcome", [
+    ("a" * 40, "a" * 40, True, "unchanged"),
+    ("a" * 40, "b" * 40, True, "updated"),
+    ("", "b" * 40, True, "unverified"),
+    ("a" * 40, "", True, "unverified"),
+    ("a" * 40, "a" * 40, False, "failed"),
+])
+def test_plugin_update_reports_verified_revision_changes(
+        tmp_path, monkeypatch, before, after, install_ok, outcome):
+    """Report only changed registry commits as updates, independently of CLI success."""
+    import json
+    from romarr import hub
+
+    svc = _svc(tmp_path)
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    monkeypatch.setattr(selfupdate, "detect", lambda: selfupdate.Environment(kind="docker"))
+    state = tmp_path / "state.json"
+
+    def write_state(commit):
+        state.write_text(json.dumps({"example": {
+            "source": "example", "ref": "stable", "commit": commit,
+        }}), encoding="utf-8")
+
+    def run_install(*args):
+        assert args == ("plugin", "install", "example", "--ref", "stable")
+        if install_ok:
+            write_state(after)
+        return {"ok": install_ok, "err": "fetch failed" if not install_ok else ""}
+
+    write_state(before)
+    monkeypatch.setattr(hub, "_run_cli", run_install)
+    result = svc.run_command("PluginUpdate")
+    assert result["ok"] is install_ok
+    for key in ("updated", "unchanged", "unverified", "failed"):
+        assert ("example" in result[key]) == (key == outcome)
+    assert (result["message"] == "No plugin updates found.") == (outcome == "unchanged")
+
+
 def test_docker_configured_auto_apply_is_not_effective(tmp_path, monkeypatch):
     """Expose a saved preference without claiming Docker can self-update."""
     svc = _svc(tmp_path)

@@ -175,7 +175,7 @@ def _asked(parts) -> set:
 # Derived, never typed here. A number that has to be retyped on every release is
 # how v1.7.0 shipped calling itself 1.6.0 while the Update page offered an
 # upgrade to the build already running. See version.py.
-VERSION = derive_version()
+VERSION = INSTALLED_VERSION = derive_version()
 
 
 def _comparable_version(value: object) -> bool:
@@ -890,6 +890,8 @@ class ROMarr:
         self._nightly_git_start_revision = (
             nightly.git_checkout_revision(startup_install)
             if startup_install.kind == "git" else "")
+        self._installed_release_channel = release_controls.stage(
+            release_controls.installed_release_version(INSTALLED_VERSION))
         self._collection_lock = threading.RLock()
         # One set pass at a time. The scheduler and the page's "Run next"
         # button both step batches; without this two passes could take the
@@ -2215,6 +2217,10 @@ class ROMarr:
         call site means a new secret field is covered the moment it is declared.
         """
         out = dict(self.store.settings)
+        installed_channel = self._installed_update_channel()
+        if installed_channel:
+            out["update_channel"] = installed_channel
+        out["update_channel_managed"] = bool(installed_channel)
         # An MDM client's form shows the plugin's settings once they are the
         # ones in force, so what is edited is what runs.
         from . import mdm_plugin
@@ -9574,6 +9580,23 @@ class ROMarr:
                 settings["_update_last_success_version"] = latest
             self.store.save()
 
+    def _installed_update_channel(self) -> str | None:
+        """Route checks from the running build, including versioned native packages."""
+        from . import nightly
+
+        build = get_build_info(VERSION)
+        if build.get("type") == "release":
+            return release_controls.stage(str(build.get("source_ref", "")).removeprefix("refs/tags/"))
+        if build.get("type") == "development":
+            return "nightly" if nightly.running_main_revision(build) else None
+        if self._installed_release_channel:
+            return self._installed_release_channel
+        return "nightly" if self._nightly_git_start_revision else None
+
+    def _effective_update_channel(self, settings: dict) -> str:
+        """Use a saved channel only when the build has no managed release channel."""
+        return self._installed_update_channel() or str(settings.get("update_channel") or "stable").lower()
+
     def _update_check_view(self) -> dict:
         """Snapshot the check verdict; invalidate it after a build/channel change."""
         with self._lock:
@@ -9583,7 +9606,8 @@ class ROMarr:
 
     def _update_check_from_settings(self, settings: dict, *, in_progress: bool) -> dict:
         """Read a settings snapshot, or live settings while the caller holds _lock."""
-        channel = str(settings.get("update_channel") or "stable").lower()
+        installed_channel = self._installed_update_channel()
+        channel = installed_channel or str(settings.get("update_channel") or "stable").lower()
         state = str(settings.get("_update_state") or "never_checked")
         reason = str(settings.get("_update_reason") or "not_checked")
         running_revision = ""
@@ -9603,7 +9627,8 @@ class ROMarr:
                 or settings.get("_update_checked_revision") != running_revision):
             state, reason = "unknown", "nightly_build_changed"
         elif state in ("available", "current") and channel != "nightly" and not (
-                release_controls.version_key(VERSION) if channel in ("alpha", "beta", "rc") else _comparable_version(VERSION)):
+                release_controls.version_key(release_controls.installed_release_version(VERSION))
+                if channel in ("alpha", "beta", "rc") else _comparable_version(VERSION)):
             state, reason = "unknown", "running_version_unknown"
         elif state in ("available", "current") and channel != "nightly" and (
                 get_build_info(VERSION).get("type") == "development"):
@@ -9613,6 +9638,7 @@ class ROMarr:
             "state": state,
             "reason": reason,
             "channel": channel,
+            "channel_managed": bool(installed_channel),
             "last_attempt_at": settings.get("_update_last_attempt") or "",
             "last_success_at": settings.get("_update_last_success") or "",
             "last_success_id": success_id,
@@ -9648,29 +9674,26 @@ class ROMarr:
                     "message": "an update check is already in progress"}
         try:
             with self._lock:
-                channel = str(self.store.settings.get("update_channel")
-                              or "stable").lower()
+                channel = self._effective_update_channel(self.store.settings)
             if channel == "nightly":
                 from . import nightly, selfupdate
+                build = get_build_info(VERSION)
                 running = nightly.running_main_revision(
-                    get_build_info(VERSION), selfupdate.detect(),
+                    build, selfupdate.detect(),
                     startup_git_revision=self._nightly_git_start_revision)
                 if not running:
-                    self._record_update_check(
-                        "unknown", "nightly_build_unverified",
-                        checked_channel=channel)
-                    return {"ok": True, "state": "unknown",
-                            "reason": "nightly_build_unverified",
+                    self._record_update_check("unknown", "nightly_build_unverified",
+                                              checked_channel=channel)
+                    return {"ok": True, "state": "unknown", "reason": "nightly_build_unverified",
                             "indeterminate": True, "update_available": False,
-                            "message": "cannot verify this build as official main; no release or Nightly check was applied"}
+                            "message": "Cannot verify this build as official main. No update comparison was performed."}
                 headers = {"Accept": "application/vnd.github+json"}
                 token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
                 if token:
                     headers["Authorization"] = f"Bearer {token}"
                 verdict = nightly.compare_main_revision(running, _requests.get, headers)
                 with self._lock:
-                    active = str(self.store.settings.get("update_channel")
-                                 or "stable").lower()
+                    active = self._effective_update_channel(self.store.settings)
                 if (active != channel or running != nightly.running_main_revision(
                         get_build_info(VERSION), selfupdate.detect(),
                         startup_git_revision=self._nightly_git_start_revision)):
@@ -9748,8 +9771,7 @@ class ROMarr:
                               "github.com answered without a valid release tag")
 
             with self._lock:
-                active_channel = str(self.store.settings.get("update_channel")
-                                     or "stable").lower()
+                active_channel = self._effective_update_channel(self.store.settings)
             if active_channel != channel:
                 self._record_update_check("unknown", "channel_changed_during_check",
                                           latest=latest, checked_channel=channel)
@@ -9782,8 +9804,7 @@ class ROMarr:
                     # Disabled scheduled checks must not send notifications
                     # or consume the one-per-version notification marker.
                     should_notify = (
-                        str(self.store.settings.get("update_channel")
-                            or "stable").lower() == channel
+                        self._effective_update_channel(self.store.settings) == channel
                         and self.store.settings.get("update_check", True)
                         and self.store.settings.get("_update_notified") != latest)
                     if should_notify:
@@ -9863,8 +9884,7 @@ class ROMarr:
                 return {"ok": False, "busy": True, "error": "A plugin update is still running"}
             if self._preview_request_lock.locked():
                 return {"ok": False, "busy": True, "error": "A preview request is still running"}
-            channel = str(self.store.settings.get("update_channel")
-                          or "stable").lower()
+            channel = self._effective_update_channel(self.store.settings)
             revision = ""
             check_id = None
             if channel not in release_controls.CHANNELS:
@@ -10003,6 +10023,7 @@ class ROMarr:
                 "auto_update_effective": effective,
                 "auto_update_reason": capability_reason,
                 "update_channel": check["channel"],
+                "update_channel_managed": check["channel_managed"],
                 "auto_update_plugins": bool(
                     self.store.settings.get("auto_update_plugins", False)),
             },
@@ -14433,6 +14454,8 @@ def make_handler(service: ROMarr):
                 try:
                     with service._lock:
                         body = service.restore_masked_items(dict(body))
+                        if "update_channel" in body and service._installed_update_channel():
+                            body.pop("update_channel")
                         updated = service.store.update_settings(body)
                         if "flaresolverr_url" in body:
                             hub.configure_flaresolverr(str(updated.get("flaresolverr_url") or ""))

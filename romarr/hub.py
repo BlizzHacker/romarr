@@ -618,13 +618,14 @@ def _update_plugins() -> dict:
     does not); a plugin installed from a catalog slug updates when its
     catalog does. Uses the Hub's own install path, so staging, state.json
     and the manifest check are the Hub's -- nothing here reaches around them.
-    Returns per-plugin results; one plugin failing never stops the rest.
+    Reports changed commits separately from successful reinstalls. One
+    plugin failing never stops the rest.
     """
     sources = plugin_sources()
     if not sources:
         return {"ok": True, "updated": [], "failed": {},
                 "message": "no installed plugins"}
-    updated, failed = [], {}
+    updated, unchanged, unverified, failed = [], [], [], {}
     for slug, info in sorted(sources.items()):
         if not info["source"]:
             failed[slug] = "no recorded source -- installed by hand?"
@@ -633,13 +634,29 @@ def _update_plugins() -> dict:
         if info["ref"]:
             args += ["--ref", info["ref"]]
         result = _run_cli(*args)
-        if result["ok"]:
-            updated.append(slug)
-        else:
+        if not result["ok"]:
             failed[slug] = (result["err"] or result["out"] or
                             "install failed")[:200]
-    return {"ok": not failed, "updated": updated, "failed": failed,
-            "message": f"updated {len(updated)}, failed {len(failed)}"}
+            continue
+        installed = plugin_sources().get(slug, {})
+        before = info["commit"].lower()
+        after = installed.get("commit", "").lower()
+        if not all(re.fullmatch(r"[0-9a-f]{40}", revision) for revision in (before, after)):
+            unverified.append(slug)
+        elif before == after:
+            unchanged.append(slug)
+        else:
+            updated.append(slug)
+    if updated or failed:
+        message = f"Updated {len(updated)}, failed {len(failed)}."
+    elif not unverified:
+        message = "No plugin updates found."
+    else:
+        message = "Plugin refresh completed."
+    if unverified:
+        message += f" Could not verify revision changes for {len(unverified)} plugin(s)."
+    return {"ok": not failed, "updated": updated, "unchanged": unchanged,
+            "unverified": unverified, "failed": failed, "message": message}
 
 
 # ------------------------------------------------------------- search/fetch --

@@ -458,6 +458,17 @@ def test_nightly_missing_metadata_does_not_make_release_current():
     assert "<strong>1.8.1</strong>" not in html
 
 
+def test_installed_channel_is_shown_and_other_releases_can_be_browsed():
+    """Keep browsing available without making it a way to change the installed channel."""
+    html = _update(_payload(
+        running_version="1.20.0",
+        settings={"update_channel": "stable", "update_channel_managed": True},
+    ))["html"]
+    assert "Update checks follow the installed build: <strong>Stable</strong>" in html
+    assert 'id="up-channel-save" hidden disabled' in html
+    assert 'id="up-releases"' in html
+
+
 @pytest.mark.parametrize("build_type", ["release", "development"])
 def test_update_page_matching_nightly_revision_keeps_installed_identity(build_type):
     """Equal verified revisions show current and retain release build identity."""
@@ -681,6 +692,20 @@ await launching;
 return {details:$('#up-pr-result').innerHTML};
 """, _payload(lost=lost, install={"kind": "git", "can_apply": True}))
     assert "#23 Review 23" in result["details"]
+
+
+def test_plugin_command_displays_no_updates_found():
+    """Display a verified no-change refresh as a successful result."""
+    result = _update_actions("""
+const document={activeElement:null};
+const j=async url=>url==='/api/v1/command'
+  ?{ok:true,updated:[],unchanged:['example'],message:'No plugin updates found.'}:data;
+""", """
+await click('#up-plugins');
+return {message:$('#up-plugin-msg').innerHTML};
+""", _payload(plugins={"example": {"source": "test"}}))
+    assert "No plugin updates found." in result["message"]
+    assert "update-action-error" not in result["message"]
 
 
 def test_plugin_command_displays_explicit_failure_message():
