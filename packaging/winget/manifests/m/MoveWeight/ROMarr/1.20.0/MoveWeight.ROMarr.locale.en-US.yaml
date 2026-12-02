@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.19.0
+PackageVersion: 1.20.0
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -33,7 +33,7 @@ ReleaseNotes: |-
   - Warnings flag save files, hacks matched to the wrong game, and duplicates across libraries.
   - Docker images are signed with cosign and carry build provenance. Releases include an SBOM.
   - One tag now drives the whole release: Google Play, the Microsoft Store, winget and the Homebrew tap publish from CI after one approval.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.19.0
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.20.0
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
