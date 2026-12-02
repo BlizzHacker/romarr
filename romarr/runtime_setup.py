@@ -108,9 +108,14 @@ class RuntimeSetupManager:
         self.core_hub = core_hub or libretro.CoreHub(self.data_dir)
 
     def find_emulator_binary(self, slug: str) -> Path | None:
-        """Locate an installed portable emulator binary or fall back to PATH."""
+        """Locate an installed portable emulator binary, auto-found binary, or PATH."""
+        dirs = presets.get_directories(self.data_dir)
+        saved_bin = (dirs.get("discovered_emulators") or {}).get(slug)
+        if saved_bin and Path(saved_bin).is_file():
+            return Path(saved_bin)
+
         hints = BINARY_HINTS.get(slug, (f"{slug}.exe", slug))
-        emu_root = self.tools_dir / "emulators" / slug
+        emu_root = Path(dirs["emulators_dir"]) / slug
         if emu_root.is_dir():
             installs = sorted(
                 (p.parent for p in emu_root.glob("*/romarr-install.json")),
@@ -192,7 +197,8 @@ class RuntimeSetupManager:
         profile = presets.resolve_system(platform_slug)
         canon = profile["platform"]
         receipt = self._read_system_receipt(canon)
-        bios_dir = self.tools_dir / "retroarch" / "system"
+        dirs = presets.get_directories(self.data_dir)
+        bios_dir = Path(dirs["bios_dir"])
         bios = presets.check_bios_readiness(profile, bios_dir)
 
         ra_bin = self.find_emulator_binary("retroarch")
@@ -224,6 +230,10 @@ class RuntimeSetupManager:
             "platform": canon,
             "system_name": profile["system_name"],
             "preferred_mode": preferred_mode,
+            "selected_emulator": receipt.get("emulator", "") if receipt else (
+                "retroarch" if preferred_mode == "retroarch" else standalone_slug
+            ),
+            "available_emulators": presets.available_emulators_for(profile),
             "status": status,
             "ready": status == "ready",
             "next_action": next_action,
@@ -252,8 +262,99 @@ class RuntimeSetupManager:
             "host": f"{platform.system()} {platform.machine()}",
             "total": len(rows),
             "ready": ready_count,
+            "directories": presets.get_directories(self.data_dir),
             "quality_presets": presets.QUALITY_PRESETS,
             "systems": rows,
+        }
+
+    def auto_find(self, extra_folders: list[str] | None = None) -> dict[str, Any]:
+        """Scan configured and common OS folders to auto-discover emulators and BIOS files."""
+        dirs = presets.get_directories(self.data_dir)
+        roots: list[Path] = []
+        raw_candidates = [
+            dirs["emulators_dir"],
+            dirs["bios_dir"],
+            *(dirs.get("scan_folders") or []),
+            *(extra_folders or []),
+        ]
+        if IS_WINDOWS:
+            home = Path.home()
+            raw_candidates.extend([
+                r"C:\Emulators", r"D:\Emulators", r"C:\RetroArch-Win64",
+                str(home / "Games"), str(home / "Emulators"),
+                str(home / "AppData" / "Roaming" / "RetroArch" / "system"),
+                str(home / "Documents" / "Dolphin Emulator"),
+                str(home / "Documents" / "PCSX2" / "bios"),
+                str(home / "Documents" / "DuckStation" / "bios"),
+            ])
+        else:
+            home = Path.home()
+            raw_candidates.extend([
+                "/opt/romarr/tools", "/mnt", "/media",
+                str(home / ".config" / "retroarch" / "system"),
+                str(home / "Emulation" / "bios"),
+                str(home / "ROMs" / "bios"),
+            ])
+
+        seen_roots: set[str] = set()
+        for raw in raw_candidates:
+            if not raw:
+                continue
+            p = Path(raw).expanduser()
+            if p.is_dir():
+                key = str(p.resolve()).casefold()
+                if key not in seen_roots:
+                    seen_roots.add(key)
+                    roots.append(p.resolve())
+
+        # Build reverse lookup maps for emulator executables and known BIOS filenames.
+        exe_lookup: dict[str, str] = {}
+        for slug, hints in BINARY_HINTS.items():
+            for h in hints:
+                exe_lookup[h.casefold()] = slug
+
+        bios_names: set[str] = set()
+        for prof in presets.SYSTEM_PROFILES.values():
+            for b in (*prof.get("required_bios", ()), *prof.get("optional_bios", ())):
+                bios_names.add(b.casefold())
+
+        found_emulators: dict[str, str] = {}
+        found_bios: dict[str, str] = {}
+        bios_folders: set[str] = set()
+
+        for root in roots:
+            # Bounded depth walk (max 4 levels) so scanning large trees stays fast.
+            base_depth = len(root.parts)
+            for dirpath, dirnames, filenames in os.walk(root):
+                cur = Path(dirpath)
+                if len(cur.parts) - base_depth >= 4:
+                    dirnames[:] = []
+                for fname in filenames:
+                    low = fname.casefold()
+                    if low in exe_lookup and exe_lookup[low] not in found_emulators:
+                        found_emulators[exe_lookup[low]] = str(cur / fname)
+                    if low in bios_names and fname not in found_bios:
+                        found_bios[fname] = str(cur / fname)
+                        bios_folders.add(str(cur))
+
+        # Also include any binaries already found via PATH / winget / flatpak.
+        for slug in BINARY_HINTS:
+            if slug not in found_emulators:
+                b = self.find_emulator_binary(slug)
+                if b:
+                    found_emulators[slug] = str(b)
+
+        updates: dict[str, Any] = {"discovered_emulators": found_emulators}
+        if bios_folders and not any(Path(dirs["bios_dir"]).glob("*")):
+            updates["bios_dir"] = sorted(bios_folders)[0]
+        saved = presets.save_directories(self.data_dir, updates)
+        return {
+            "ok": True,
+            "scanned_folders": [str(r) for r in roots],
+            "emulators_found": found_emulators,
+            "bios_found": found_bios,
+            "bios_folders": sorted(bios_folders),
+            "directories": saved,
         }
 
     def _install_emulator_latest(self, slug: str, scanner: Callable[[Path], None] | None = None) -> dict[str, Any]:
@@ -321,6 +422,7 @@ class RuntimeSetupManager:
         *,
         quality: str = "recommended",
         prefer_standalone: bool | None = None,
+        emulator_override: str | None = None,
         install_binary: bool = True,
         install_core: bool = True,
         fullscreen: bool = False,
@@ -328,23 +430,29 @@ class RuntimeSetupManager:
     ) -> dict[str, Any]:
         """One-click install and preconfigure an emulator/core for the requested system."""
         profile = presets.resolve_system(platform_slug)
-        use_standalone = (
-            prefer_standalone
-            if prefer_standalone is not None
-            else (profile["preferred_mode"] == "standalone" or not profile.get("libretro_core"))
-        )
+        chosen_override = str(emulator_override or "").strip().lower() or None
+        if chosen_override == "retroarch":
+            use_standalone = False
+        elif chosen_override:
+            use_standalone = True
+        else:
+            use_standalone = (
+                prefer_standalone
+                if prefer_standalone is not None
+                else (profile["preferred_mode"] == "standalone" or not profile.get("libretro_core"))
+            )
 
         steps: list[dict[str, Any]] = []
-        emulator_override: str | None = None
+        effective_emulator: str | None = None
 
-        if use_standalone and profile.get("standalone_emulator"):
-            emu_slug = profile["standalone_emulator"]
-            emulator_override = emu_slug
-            if install_binary:
+        if use_standalone:
+            emu_slug = chosen_override or profile.get("standalone_emulator") or ""
+            effective_emulator = emu_slug
+            if install_binary and emu_slug:
                 install_res = self._install_emulator_latest(emu_slug, scanner=scanner)
                 steps.append({"step": f"install:{emu_slug}", **install_res})
         else:
-            emulator_override = "retroarch"
+            effective_emulator = "retroarch"
             if install_binary:
                 ra_res = self._install_emulator_latest("retroarch", scanner=scanner)
                 steps.append({"step": "install:retroarch", **ra_res})
@@ -360,7 +468,7 @@ class RuntimeSetupManager:
             self.data_dir,
             profile["platform"],
             quality=quality,
-            emulator_override=emulator_override,
+            emulator_override=effective_emulator,
             fullscreen=fullscreen,
         )
         steps.append({"step": "apply_preset", "ok": True, "config_files": preset_res["config_files"]})
@@ -370,7 +478,7 @@ class RuntimeSetupManager:
             "ok": True,
             "platform": profile["platform"],
             "system_name": profile["system_name"],
-            "emulator": emulator_override,
+            "emulator": effective_emulator,
             "steps": steps,
             "preset": preset_res,
             "readiness": readiness,

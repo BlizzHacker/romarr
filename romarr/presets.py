@@ -408,6 +408,73 @@ PLATFORM_ALIASES: dict[str, str] = {
 }
 
 
+def get_directories(data_dir: Path) -> dict[str, Any]:
+    """Return configured or default directories for BIOS, saves, emulators, and ROMs."""
+    tools_root = Path(data_dir) / "tools"
+    defaults = {
+        "bios_dir": str((tools_root / "retroarch" / "system").resolve()),
+        "saves_dir": str((tools_root / "saves").resolve()),
+        "emulators_dir": str((tools_root / "emulators").resolve()),
+        "scan_folders": [],
+        "discovered_emulators": {},
+    }
+    cfg_path = tools_root / "presets" / "directories.json"
+    if cfg_path.is_file():
+        try:
+            saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(saved, dict):
+                return {**defaults, **{k: v for k, v in saved.items() if v is not None}}
+        except (OSError, ValueError):
+            pass
+    return defaults
+
+
+def save_directories(data_dir: Path, updates: dict[str, Any]) -> dict[str, Any]:
+    """Persist user-configured BIOS, saves, emulators, and scan directories."""
+    current = get_directories(data_dir)
+    merged = dict(current)
+    for key in ("bios_dir", "saves_dir", "emulators_dir"):
+        val = str(updates.get(key) or "").strip()
+        if val:
+            merged[key] = str(Path(val).expanduser().resolve())
+    if isinstance(updates.get("scan_folders"), list):
+        merged["scan_folders"] = [str(Path(str(p)).expanduser().resolve()) for p in updates["scan_folders"] if str(p).strip()]
+    if isinstance(updates.get("discovered_emulators"), dict):
+        merged["discovered_emulators"] = {**current.get("discovered_emulators", {}), **updates["discovered_emulators"]}
+    presets_root = (Path(data_dir) / "tools" / "presets").resolve()
+    presets_root.mkdir(parents=True, exist_ok=True)
+    _write_atomic(presets_root / "directories.json", json.dumps(merged, indent=2) + "\n")
+    return merged
+
+
+def available_emulators_for(profile: dict[str, Any]) -> list[dict[str, str]]:
+    """Return selectable emulator options for a system profile."""
+    opts: list[dict[str, str]] = []
+    if profile.get("libretro_core"):
+        opts.append({"id": "retroarch", "label": f"RetroArch ({profile['libretro_core'].removesuffix('_libretro')})"})
+    if profile.get("standalone_emulator"):
+        emu = str(profile["standalone_emulator"])
+        opts.append({"id": emu, "label": f"{emu} (standalone)"})
+    extras: dict[str, list[tuple[str, str]]] = {
+        "nes": [("fceux", "FCEUX (standalone)"), ("ares", "ares (standalone)")],
+        "snes": [("bsnes", "bsnes (standalone)"), ("mesen", "Mesen (standalone)")],
+        "n64": [("simple64", "simple64 (standalone)"), ("ares", "ares (standalone)")],
+        "gba": [("vbam", "VBA-M (standalone)"), ("skyemu", "SkyEmu (standalone)")],
+        "nds": [("desmume", "DeSmuME (standalone)")],
+        "switch": [("eden", "Eden (standalone)"), ("citron", "Citron (standalone)")],
+        "ps2": [("play", "Play! (standalone)")],
+        "xbox360": [("xenia-canary", "Xenia Canary (standalone)")],
+        "saturn": [("kronos", "Kronos (standalone)")],
+        "dos": [("dosbox-staging", "DOSBox Staging (standalone)")],
+    }
+    seen = {o["id"] for o in opts}
+    for eid, label in extras.get(profile["platform"], []):
+        if eid not in seen:
+            opts.append({"id": eid, "label": label})
+            seen.add(eid)
+    return opts
+
+
 def resolve_system(platform_slug: str) -> dict[str, Any]:
     """Resolve a platform name or alias to its canonical immutable system profile."""
     raw = str(platform_slug or "").strip().lower().replace("_", "-")
@@ -665,15 +732,17 @@ def apply_preset(
         raise ValueError(f"Unknown quality preset: {quality}")
     q = QUALITY_PRESETS[q_key]
 
+    dirs = get_directories(data_dir)
     tools_root = Path(data_dir) / "tools"
-    effective_bios = Path(bios_dir) if bios_dir else (tools_root / "retroarch" / "system")
-    effective_saves = Path(saves_dir) if saves_dir else (tools_root / "saves")
+    effective_bios = Path(bios_dir) if bios_dir else Path(dirs["bios_dir"])
+    effective_saves = Path(saves_dir) if saves_dir else Path(dirs["saves_dir"])
     effective_bios.mkdir(parents=True, exist_ok=True)
     effective_saves.mkdir(parents=True, exist_ok=True)
 
     valid_emulators = {
         "retroarch",
         *(str(p["standalone_emulator"]) for p in SYSTEM_PROFILES.values() if p.get("standalone_emulator")),
+        "fceux", "bsnes", "simple64", "vbam", "skyemu", "desmume", "eden", "citron", "play", "xenia-canary", "kronos", "dosbox-staging",
     }
     if emulator_override:
         candidate = str(emulator_override).strip().lower()

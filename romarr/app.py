@@ -14050,6 +14050,7 @@ def make_handler(service: ROMarr):
                         str(body.get("platform") or ""),
                         quality=str(body.get("quality") or "recommended"),
                         prefer_standalone=bool(prefer) if prefer is not None else None,
+                        emulator_override=(str(body.get("emulator") or "").strip() or None),
                         install_binary=body.get("install_binary", True) is not False,
                         install_core=body.get("install_core", True) is not False,
                         fullscreen=bool(body.get("fullscreen", False)),
@@ -14059,6 +14060,20 @@ def make_handler(service: ROMarr):
                 except (ValueError, OSError, requests.RequestException, scanners.ScanUnavailable) as err:
                     log.warning("System setup failed: %s", type(err).__name__)
                     return self._json(400, {"error": str(err) if isinstance(err, (ValueError, scanners.ScanUnavailable)) else "System setup failed"})
+            if route.path == "/api/v1/systems/directories":
+                try:
+                    from . import presets as _presets
+                    return self._json(200, {"ok": True, "directories": _presets.save_directories(service.store.path.parent, dict(body))})
+                except (ValueError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/systems/autofind":
+                try:
+                    from . import runtime_setup as _rs
+                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    extra = body.get("folders") if isinstance(body.get("folders"), list) else []
+                    return self._json(200, mgr.auto_find(extra_folders=[str(x) for x in extra]))
+                except (ValueError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
             if route.path == "/api/v1/systems/preset":
                 try:
                     from . import presets as _presets

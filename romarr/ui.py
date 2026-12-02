@@ -7888,19 +7888,28 @@ RENDER.emulators=async()=>{
     </div>
     <pre id="cartridge-status-result" role="status" style="margin-top:8px;"></pre></div>
     <div class="card"><h3>One-Click Systems &amp; PC Storefronts</h3>
-      <p>Install &amp; preconfigure any console emulator with out-of-the-box presets, or connect GOG, Epic Games, Steam, Battle.net, EA, Ubisoft &amp; Amazon to install and launch PC games.</p>
-      <div class="row">
+      <p>Choose your preferred emulator per system, configure or auto-find your BIOS/saves/emulator folders, or connect GOG, Epic Games, Steam, Battle.net, EA, Ubisoft &amp; Amazon.</p>
+      <div class="row" style="flex-wrap:wrap;gap:6px;">
+        <input id="dir-bios" placeholder="BIOS / Firmware folder" aria-label="BIOS directory" style="min-width:220px;">
+        <input id="dir-saves" placeholder="Saves folder" aria-label="Saves directory" style="min-width:200px;">
+        <input id="dir-emus" placeholder="Emulators folder" aria-label="Emulators directory" style="min-width:200px;">
+        <button class="btn ghost" id="dir-save">Save Folders</button>
+        <button class="btn" id="dir-autofind">Auto-Find Emulators &amp; BIOS</button>
+      </div>
+      <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:6px;">
         <select id="sys-quality" aria-label="Preset quality">
           <option value="recommended">Recommended Preset</option>
           <option value="performance">Performance Preset</option>
           <option value="high_res">High-Res (4K) Preset</option>
           <option value="handheld">Handheld / Crisp Pixels</option>
         </select>
-        <button class="btn ghost" id="sys-refresh">Refresh Systems &amp; Storefronts</button>
+        <input id="sys-filter" type="search" placeholder="Filter 32+ systems (e.g. ps2, switch, gba)" aria-label="Filter systems">
+        <button class="btn ghost" id="sys-refresh">Refresh</button>
       </div>
       <div id="sys-readiness-list" class="pgrid" style="margin-top:10px;"></div>
       <h4 style="margin-top:14px;">PC Storefronts (GOG · Epic · Steam · Battle.net · EA · Ubisoft · Amazon)</h4>
       <div id="sf-list" class="pgrid" style="margin-top:8px;"></div>
+      <div id="sf-auth-box" style="margin-top:8px;"></div>
       <div id="sf-games-list" class="pgrid" style="margin-top:10px;"></div>
       <pre id="sys-sf-status" role="status" style="margin-top:8px;"></pre></div>
     <div class="card"><h3>Emulator Hub</h3>
@@ -8055,32 +8064,78 @@ RENDER.emulators=async()=>{
     }catch(error){if(current()&&inspectVersion===inspection)output.textContent=error.message;}
     finally{if(current())button.disabled=false;}
   });
+  let cachedSystems=[];
+  const renderSystemCards=()=>{
+    const sysBox=$('#sys-readiness-list'), out=$('#sys-sf-status');
+    if(!sysBox)return;
+    const f=(($('#sys-filter')&&$('#sys-filter').value)||'').trim().toLowerCase();
+    const list=cachedSystems.filter(s=>!f||(s.system_name+' '+s.platform+' '+(s.selected_emulator||'')).toLowerCase().includes(f));
+    sysBox.innerHTML=list.map(s=>{
+      const opts=(s.available_emulators||[]).map(e=>`<option value="${esc(e.id)}"${e.id===s.selected_emulator?' selected':''}>${esc(e.label)}</option>`).join('');
+      const biosNote=(s.bios&&s.bios.missing&&s.bios.missing.length)?(' · Missing BIOS: '+s.bios.missing.join(', ')):'';
+      return `<div class="card"><strong>${esc(s.system_name)}</strong>
+        <p class="help">${esc(s.status)}${esc(biosNote)}</p>
+        <div class="row" style="flex-wrap:wrap;gap:6px;">
+          <select data-emu-pick="${esc(s.platform)}" aria-label="Emulator for ${esc(s.system_name)}">${opts}</select>
+          <button class="btn" data-setup-sys="${esc(s.platform)}">Setup &amp; Configure</button>
+        </div></div>`;
+    }).join('');
+    sysBox.querySelectorAll('[data-setup-sys]').forEach(btn=>btn.onclick=async()=>{
+      btn.disabled=true;
+      const plat=btn.dataset.setupSys;
+      const pick=sysBox.querySelector('[data-emu-pick="'+plat+'"]');
+      const emu=pick?pick.value:'';
+      out.textContent='Installing & configuring '+plat+(emu?' ('+emu+')':'')+'…';
+      try{
+        const res=await j('/api/v1/systems/setup',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({platform:plat,emulator:emu,quality:$('#sys-quality').value})});
+        if(current()){out.textContent=JSON.stringify(res,null,2);await loadSystemsAndStorefronts();}
+      }catch(e){if(current())out.textContent='Setup error: '+e.message;}
+      finally{if(current())btn.disabled=false;}
+    });
+  };
   const loadSystemsAndStorefronts=async()=>{
     const sysBox=$('#sys-readiness-list'), sfBox=$('#sf-list'), out=$('#sys-sf-status');
     if(!sysBox||!sfBox)return;
     try{
       const [sysData,sfData]=await Promise.all([j('/api/v1/systems/readiness'),j('/api/v1/storefronts')]);
       if(!current())return;
-      sysBox.innerHTML=(sysData.systems||[]).slice(0,16).map(s=>`<div class="card"><strong>${esc(s.system_name)}</strong>
-        <p class="help">${esc(s.status)} · ${esc(s.next_action)}</p>
-        <button class="btn" data-setup-sys="${esc(s.platform)}">1-Click Setup</button></div>`).join('');
-      sysBox.querySelectorAll('[data-setup-sys]').forEach(btn=>btn.onclick=async()=>{
-        btn.disabled=true;out.textContent='Installing and configuring '+btn.dataset.setupSys+'…';
-        try{
-          const res=await j('/api/v1/systems/setup',{method:'POST',headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({platform:btn.dataset.setupSys,quality:$('#sys-quality').value})});
-          if(current()){out.textContent=JSON.stringify(res,null,2);await loadSystemsAndStorefronts();}
-        }catch(e){if(current())out.textContent='Setup error: '+e.message;}
-        finally{if(current())btn.disabled=false;}
-      });
+      cachedSystems=sysData.systems||[];
+      if(sysData.directories){
+        if($('#dir-bios'))$('#dir-bios').value=sysData.directories.bios_dir||'';
+        if($('#dir-saves'))$('#dir-saves').value=sysData.directories.saves_dir||'';
+        if($('#dir-emus'))$('#dir-emus').value=sysData.directories.emulators_dir||'';
+      }
+      renderSystemCards();
       sfBox.innerHTML=(sfData.storefronts||[]).map(s=>`<div class="card"><strong>${esc(s.name)}</strong>
-        <p class="help">${s.authenticated?'Connected':'Not connected'} · ${s.local_installed_count||0} local</p>
+        <p class="help">${s.authenticated?('Connected'+(s.account?' ('+esc(s.account)+')':'')):'Not connected'} · ${s.local_installed_count||0} local</p>
         <div class="row"><button class="btn ghost" data-sf-auth="${esc(s.store)}">Connect</button>
         <button class="btn ghost" data-sf-games="${esc(s.store)}">Games</button></div></div>`).join('');
       sfBox.querySelectorAll('[data-sf-auth]').forEach(btn=>btn.onclick=async()=>{
+        const store=btn.dataset.sfAuth, box=$('#sf-auth-box');
         try{
-          const info=await j('/api/v1/storefronts/auth-url?store='+encodeURIComponent(btn.dataset.sfAuth));
-          if(current())out.textContent=(info.url?('Login URL: '+info.url+'\n\n'):'')+(info.instructions||'');
+          const info=await j('/api/v1/storefronts/auth-url?store='+encodeURIComponent(store));
+          if(!current())return;
+          if(box){
+            const isSteam=store==='steam';
+            box.innerHTML=`<div class="card"><strong>Connect ${esc(store.toUpperCase())}</strong>
+              <p class="help">${esc(info.instructions||'')}</p>
+              <div class="row" style="flex-wrap:wrap;gap:6px;">
+                ${info.url?`<a class="btn ghost" href="${esc(info.url)}" target="_blank" rel="noopener">Open Login Page ↗</a>`:''}
+                ${isSteam?'<input id="sf-steam-id" placeholder="17-digit SteamID64"><input id="sf-api-key" placeholder="Steam Web API Key">'
+                  :'<input id="sf-code-in" placeholder="Paste authorizationCode or redirect URL" style="min-width:280px;">'}
+                <button class="btn" id="sf-auth-submit">Save &amp; Connect</button>
+              </div></div>`;
+            $('#sf-auth-submit').onclick=async()=>{
+              out.textContent='Connecting '+store+'…';
+              const payload=isSteam?{store,steam_id:$('#sf-steam-id').value,api_key:$('#sf-api-key').value}
+                :{store,code:$('#sf-code-in').value,url:$('#sf-code-in').value};
+              try{
+                const res=await j('/api/v1/storefronts/auth',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+                if(current()){out.textContent=JSON.stringify(res,null,2);box.innerHTML='';await loadSystemsAndStorefronts();}
+              }catch(err){if(current())out.textContent='Auth error: '+err.message;}
+            };
+          }
         }catch(e){if(current())out.textContent=e.message;}
       });
       sfBox.querySelectorAll('[data-sf-games]').forEach(btn=>btn.onclick=async()=>{
@@ -8119,7 +8174,23 @@ RENDER.emulators=async()=>{
       });
     }catch(e){if(current()&&out)out.textContent='Could not load systems/storefronts: '+e.message;}
   };
+  if($('#sys-filter'))$('#sys-filter').oninput=renderSystemCards;
   if($('#sys-refresh'))$('#sys-refresh').onclick=loadSystemsAndStorefronts;
+  if($('#dir-save'))$('#dir-save').onclick=async()=>{
+    const out=$('#sys-sf-status');
+    try{
+      const r=await j('/api/v1/systems/directories',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({bios_dir:$('#dir-bios').value,saves_dir:$('#dir-saves').value,emulators_dir:$('#dir-emus').value})});
+      if(current()){out.textContent='Saved folders.\n'+JSON.stringify(r.directories,null,2);await loadSystemsAndStorefronts();}
+    }catch(e){if(current())out.textContent=e.message;}
+  };
+  if($('#dir-autofind'))$('#dir-autofind').onclick=async()=>{
+    const out=$('#sys-sf-status');out.textContent='Scanning folders for emulators and BIOS files…';
+    try{
+      const r=await j('/api/v1/systems/autofind',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+      if(current()){out.textContent=JSON.stringify(r,null,2);await loadSystemsAndStorefronts();}
+    }catch(e){if(current())out.textContent=e.message;}
+  };
   await Promise.all([load(),loadSystemsAndStorefronts()]);
 };
 
