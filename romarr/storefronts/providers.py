@@ -309,7 +309,8 @@ class GogProvider(StorefrontProvider):
         )
         if not resp.ok:
             raise ValueError(f"GOG authentication failed: {resp.text[:300]}")
-        token_payload = resp.json()
+        token_payload = dict(resp.json())
+        token_payload.setdefault("loginTime", __import__("time").time())
         auth_file = self._auth_config_path()
         auth_file.write_text(json.dumps({GOG_CLIENT_ID: token_payload}, indent=2), encoding="utf-8")
         self.vault.set(self.store_id, {"authenticated": True, "auth_file": str(auth_file), "account": "GOG Account"})
