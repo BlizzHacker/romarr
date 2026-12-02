@@ -24,7 +24,7 @@ die() { echo -e " ${RD}✘ $1${CL}" >&2; exit 1; }
 
 version_at() {
   if [[ -f "$1/romarr/_version.py" ]]; then
-    sed -n 's/^__version__ = "\([0-9][0-9A-Za-z.-]*\)"$/\1/p' "$1/romarr/_version.py"
+    sed -n 's/^__version__ = "\([0-9][0-9A-Za-z.+-]*\)"$/\1/p' "$1/romarr/_version.py"
   else
     sed -n 's/^VERSION = "\(.*\)"/\1/p' "$1/romarr/app.py" 2>/dev/null | head -1
   fi
