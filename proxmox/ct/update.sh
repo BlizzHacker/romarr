@@ -55,6 +55,15 @@ done
 [[ -d "${ROOT}/romarr" ]] && cp -a "${ROOT}/romarr" "${BACKUP}/"
 msg "Backed up state and the running build to ${BACKUP}"
 
+# Installs made before ROM Hub was part of the LXC have no git, and ROM Hub
+# installs plugins from git. Add it once, while ROMarr is still running, so an
+# apt failure leaves the old install up and untouched.
+if ! command -v git >/dev/null 2>&1; then
+  { DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get update -qq \
+      && DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get install -y -qq git >/dev/null; } \
+    || die "Could not install git. The running ROMarr build was left in place."
+fi
+
 info "Fetching latest"
 answer=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null || true)
 # `|| true` because `pipefail` is on and no releases means grep exits 1, which
@@ -117,15 +126,6 @@ if [[ -n "$BEFORE" && "$BEFORE" == "$AFTER" ]]; then
   info "Already on ${BEFORE} (from ${SOURCE}); reinstalling it anyway"
 else
   info "Updating ${BEFORE:-unknown} -> ${AFTER:-unknown} (from ${SOURCE})"
-fi
-
-# Installs made before ROM Hub was part of the LXC have no git, and ROM Hub
-# installs plugins from git. Add it once, while ROMarr is still running, so an
-# apt failure leaves the old install up and untouched.
-if ! command -v git >/dev/null 2>&1; then
-  { DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get update -qq \
-      && DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get install -y -qq git >/dev/null; } \
-    || { rm -rf "$STAGE"; die "Could not install git. Nothing was changed."; }
 fi
 
 # ROM Hub has no releases; install the commit the new build's Dockerfile pins.

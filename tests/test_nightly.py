@@ -1,6 +1,7 @@
 """Read-only official Nightly revision comparison tests, with no live GitHub calls."""
 from __future__ import annotations
 
+from pathlib import PureWindowsPath
 from threading import get_ident
 from types import SimpleNamespace
 
@@ -285,6 +286,14 @@ def test_service_captures_git_revision_at_construction(tmp_path, monkeypatch):
     svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "service.json")})
     assert svc._nightly_git_start_revision == RUNNING
     assert observed == [env]
+
+
+def test_git_root_matches_windows_with_git_forward_slashes(monkeypatch):
+    """Git for Windows reports forward slashes for a native Windows path."""
+    root = PureWindowsPath(r"C:\romarr")
+    monkeypatch.setattr(nightly, "Path", PureWindowsPath)
+    monkeypatch.setattr(nightly, "_local_git", lambda *_: "C:/romarr")
+    assert nightly._is_checkout_root(root)
 
 
 @pytest.mark.parametrize(("remote", "status", "tags", "result"), [

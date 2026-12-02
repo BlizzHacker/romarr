@@ -1,18 +1,23 @@
 # Update channels and owner-approved PR previews
 
 ROMarr distinguishes published releases, Nightly revisions and manually
-selected pull requests. Choosing a channel does not publish a release, install
-an update or make this installation writable.
+selected pull requests. Update checks follow the installed build when ROMarr
+can identify its channel.
 
 ## Release stages
 
-Use Settings → General or the Update page to select a channel. Recognized
-release tags use `vMAJOR.MINOR.PATCH` with an optional numeric stage suffix:
+For an identified build, **Settings → General** and **System → Update**
+show the channel that matches the installed build. Use **Browse releases**
+to inspect other release channels. To switch channels, install the desired
+image, package, or verified source revision using your installation method.
+For builds without a managed channel, you can still set a check preference.
+
+Recognized release tags use `vMAJOR.MINOR.PATCH` with an optional numeric stage suffix:
 `-alpha.N`, `-beta.N` or `-rc.N`. For example,
 `v1.10.0-alpha.1` → `v1.10.0-beta.1` → `v1.10.0-rc.1` → `v1.10.0`.
 Unsupported spellings and draft releases are excluded.
 
-| Selected channel | Eligible published stages | Automatic application |
+| Update channel | Eligible published stages | Automatic application |
 | --- | --- | --- |
 | Stable | Stable | Existing explicit auto-update preference, for verified eligible source installs only |
 | RC | RC and Stable | Manual only |
@@ -21,8 +26,8 @@ Unsupported spellings and draft releases are excluded.
 | Nightly | Verified official `main` revision ancestry | Informational checks; no automatic application or update notification |
 
 Versions are ordered numerically, then by stage and numeric prerelease number.
-Selecting a less stable channel allows more stable releases as well; selecting
-Stable never offers Alpha, Beta or RC tags. Preview catalogs inspect at most
+Prerelease channels also include more stable releases. Stable offers only
+stable tags. Preview catalogs inspect at most
 three pages of sixty official GitHub releases, including prereleases. This is
 a bounded catalog, not a claim to have enumerated every historical release.
 The existing Stable check uses GitHub's latest stable-release endpoint.
