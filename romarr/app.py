@@ -2178,7 +2178,11 @@ class ROMarr:
                     clients.append(client)
             self.clients = clients
 
-            # The first enabled Prowlarr entry drives search.
+            # The first enabled Prowlarr entry drives search. Deleting or
+            # disabling it clears the active Prowlarr client so its proxied
+            # indexers are no longer returned (#378).
+            active_prowlarr = None
+            active_prowlarr_url = ""
             for cfg in self.store.list_items("indexers"):
                 if cfg.get("type") == "prowlarr" and cfg.get("enable", True):
                     try:
@@ -2186,11 +2190,17 @@ class ROMarr:
                     except ValueError:
                         log.warning("Skipping stored Prowlarr entry with invalid timeout")
                         continue
-                    self.prowlarr = Prowlarr(ProwlarrConfig(
+                    active_prowlarr = Prowlarr(ProwlarrConfig(
                         base_url=cfg.get("url", ""), api_key=cfg.get("api_key", ""),
                         timeout=timeout))
-                    self.store.settings["_prowlarr_url"] = cfg.get("url", "")
+                    active_prowlarr_url = cfg.get("url", "")
                     break
+            if active_prowlarr is not None:
+                self.prowlarr = active_prowlarr
+                self.store.settings["_prowlarr_url"] = active_prowlarr_url
+            else:
+                self.prowlarr = Prowlarr(ProwlarrConfig(base_url="", api_key=""))
+                self.store.settings["_prowlarr_url"] = ""
 
             # Directly-configured Torznab and Newznab indexers. These were
             # storable, editable and testable but never searched, so an operator
@@ -5005,8 +5015,10 @@ class ROMarr:
 
             if probe_identity is None:
                 continue
-            # Do not hold the queue lock during network calls. Retire each
-            # inactive row before polling the next client or queue row.
+            # Do not hold the queue lock during network calls. Retire only on
+            # affirmative confirmation of inactivity (False). Both True (alive
+            # or complete) and None (client unreachable / API error) protect the
+            # download from false stall retirement and blocklisting (#381).
             if self._is_download_active_or_complete(row):
                 continue
             with self._lock:
@@ -5097,14 +5109,13 @@ class ROMarr:
     _WAITING_TORRENT_STATES = frozenset({"queuedDL", "pausedDL", "stoppedDL"})
 
     def _is_download_active_or_complete(self, row: QueueItem) -> bool:
-        """Return True if a download client reports `row` is completed or actively transferring (#108).
+        """Return True if a download client reports `row` is completed or actively
+        transferring (#108), or if client status is unknown/errored (#381).
 
-        `row.at` is the grab timestamp, not the last-activity timestamp. A large
-        release that takes longer than `stalled_timeout_minutes` to finish at a
-        healthy speed -- or a completed download waiting for import -- must not
-        be retired as stalled.
+        Only affirmative inactivity (`_download_liveness(row) is False`) permits
+        retiring and blocklisting a grabbed download.
         """
-        return self._download_liveness(row) is True
+        return self._download_liveness(row) is not False
 
     def _download_liveness(self, row: QueueItem) -> bool | None:
         """True if a client says `row` is alive, False if clients answered and it is not,
@@ -5128,6 +5139,8 @@ class ROMarr:
                     for item in finished:
                         if match_queue_item([row], item, client_id=client_id, client_protocol=client_protocol) is not None:
                             return True
+                    if getattr(client, "_last_api_error", False):
+                        errored = True
             except Exception:
                 errored = True
             try:
@@ -11128,7 +11141,7 @@ class ROMarr:
                 from .import_intent import (package_destinations, preview_import, queue_identity,
                                             reviewed_roles, reviewed_selection)
                 from .romm_bundle import decorate_preview, route_selection
-                from .library import MissingArchiveTool
+                from .library import MissingArchiveTool, UnsupportedNestedArchive
                 import zipfile
                 import subprocess
                 try:
@@ -11146,10 +11159,13 @@ class ROMarr:
                                                kind=target_cfg.get("type", ""), layout=self.library_layout(target_cfg),
                                                platform_folders=target_folders, translation=is_translation(name))
                 except (OSError, ValueError, RuntimeError, MissingArchiveTool,
+                        UnsupportedNestedArchive,
                         zipfile.BadZipFile, subprocess.SubprocessError) as exc:
-                    # A bad archive belongs to this row, not to every completed
-                    # job behind it. Preserve sources and make the failure visible.
+                    # A bad archive or unsupported nesting belongs to this row,
+                    # not to every completed job behind it. Never attribute an
+                    # importer capability limitation as a release fault (#382).
                     queue_item.state = "import-failed"
+                    queue_item.release_fault = False
                     queue_item.detail = f"could not preview import: {exc}"
                     self.store.record(Event(kind="failed", game=queue_item.game,
                                             platform=platform.slug, detail=queue_item.detail))
@@ -11193,22 +11209,35 @@ class ROMarr:
                     results.append(held)
                     continue
 
-            outcomes = import_rom(
-                path, platform, self.library_root(target_cfg),
-                dats=self.dats,
-                rename=bool(self.store.settings.get("rename_on_import", True)),
-                prefer_hardlinks=bool(self.store.settings.get("prefer_hardlinks", False)),
-                switch_extras=bool(self.store.settings.get("switch_attach_extras", True)),
-                package_folders=self._package_folders(target_cfg),
-                game_title=getattr(queue_item, "game", "") or "",
-                package_roles=package_roles,
-                layout=self.library_layout(target_cfg),
-                translation=is_translation(name),
-                platform_folders=target_folders,
-                member_paths=members,
-                **self._import_hash_options(),
-                **({"selected_primaries": selected_primaries} if selected_primaries is not None else {}),
-                **({"bundle_routes": bundle_routes} if bundle_routes is not None else {}))
+            from .library import UnsupportedNestedArchive
+            try:
+                outcomes = import_rom(
+                    path, platform, self.library_root(target_cfg),
+                    dats=self.dats,
+                    rename=bool(self.store.settings.get("rename_on_import", True)),
+                    prefer_hardlinks=bool(self.store.settings.get("prefer_hardlinks", False)),
+                    switch_extras=bool(self.store.settings.get("switch_attach_extras", True)),
+                    package_folders=self._package_folders(target_cfg),
+                    game_title=getattr(queue_item, "game", "") or "",
+                    package_roles=package_roles,
+                    layout=self.library_layout(target_cfg),
+                    translation=is_translation(name),
+                    platform_folders=target_folders,
+                    member_paths=members,
+                    **self._import_hash_options(),
+                    **({"selected_primaries": selected_primaries} if selected_primaries is not None else {}),
+                    **({"bundle_routes": bundle_routes} if bundle_routes is not None else {}))
+            except UnsupportedNestedArchive as exc:
+                game_title = (queue_item.game if queue_item and getattr(queue_item, "game", "") else name)
+                detail = f"unsupported nested archive: {exc}"
+                self.store.record(Event(kind="failed", game=game_title,
+                                        platform=platform.slug, detail=detail))
+                results.append({"name": name, "ok": False, "reason": detail, "library": label})
+                if queue_item is not None:
+                    queue_item.state = "import-failed"
+                    queue_item.release_fault = False
+                    queue_item.detail = detail
+                continue
             game_title = (queue_item.game if queue_item and getattr(queue_item, "game", "") else name)
             if not outcomes:
                 self.store.record(Event(kind="failed", game=game_title,

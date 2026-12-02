@@ -1064,6 +1064,152 @@ class MissingArchiveTool(Exception):
     """The download is in a format no installed tool can open."""
 
 
+class UnsupportedNestedArchive(Exception):
+    """An archive contains nested archive layers that cannot be safely unpacked (#382)."""
+
+
+_MIXED_NESTED_SUFFIXES = (".zip", ".7z", ".rar")
+_MAX_MIXED_NESTED_ARCHIVES = 32
+_MAX_MIXED_NESTED_BYTES = 32 * 1024 * 1024 * 1024  # 32 GiB safety ceiling
+
+
+def _is_nested_archive_member(name: str) -> bool:
+    low = str(name or "").replace("\\", "/").lower()
+    return not low.endswith("/") and low.endswith(_MIXED_NESTED_SUFFIXES)
+
+
+def _open_flat_archive(archive_path: Path) -> _Source:
+    """Open a single extracted inner archive without further recursion."""
+    suffix = archive_path.suffix.lower()
+    if suffix in _STDLIB_ARCHIVES:
+        check_zip_central_directory(archive_path, max_members=MAX_OUTER_ZIP_MEMBERS)
+        return _ZipSource(archive_path)
+    if suffix == ".rar":
+        tool = rar_tool()
+        if tool is None:
+            raise UnsupportedNestedArchive(
+                f"Nested RAR archive {archive_path.name} cannot be read because no RAR tool (7z/unar) is installed"
+            )
+        return _RarToolSource(archive_path, tool)
+    if is_archive_name(archive_path.name):
+        tool = bsdtar_path()
+        if tool is None:
+            raise UnsupportedNestedArchive(
+                f"Nested {suffix} archive {archive_path.name} cannot be read because bsdtar is not installed"
+            )
+        return _BsdtarSource(archive_path, tool)
+    raise UnsupportedNestedArchive(f"Unsupported nested archive format: {archive_path.name}")
+
+
+class _MixedNestedArchiveSource(_Source):
+    """Read mixed nested archives (e.g., RAR containing 7z/ZIP + standalone updates) safely (#382).
+
+    Preserves the original outer archive, bounds recursion to 2 layers, enforces
+    safe paths and temporary staging limits, and always cleans up staged files on close().
+    """
+
+    def __init__(self, outer: _Source, *, staging_budget: StagingBudget | None = None):
+        self.outer = outer
+        self.staging_budget = staging_budget
+        self._tmpdir: Path | None = None
+        self._inner_sources: dict[str, _Source] = {}
+        # Maps virtual member name -> (source_kind, outer_or_inner_key, inner_member_name)
+        self._index: dict[str, tuple[str, str, str]] = {}
+        self._indexed = False
+
+    def _build_index(self) -> None:
+        if self._indexed:
+            return
+        self._indexed = True
+        outer_names = self.outer.names()
+        nested_count = 0
+        staged_bytes = 0
+        try:
+            for member in outer_names:
+                norm = member.replace("\\", "/").lstrip("/")
+                if not norm or norm.endswith("/") or ".." in PurePosixPath(norm).parts:
+                    continue
+                if not _is_nested_archive_member(norm):
+                    self._index[norm] = ("outer", "", member)
+                    continue
+                nested_count += 1
+                if nested_count > _MAX_MIXED_NESTED_ARCHIVES:
+                    raise UnsupportedNestedArchive(
+                        f"Archive contains more than {_MAX_MIXED_NESTED_ARCHIVES} nested archives"
+                    )
+                if self._tmpdir is None:
+                    self._tmpdir = Path(tempfile.mkdtemp(prefix="romarr-mixed-"))
+                safe_name = f"{nested_count:03d}-{Path(norm).name}"
+                staged_path = (self._tmpdir / safe_name).resolve()
+                if not staged_path.is_relative_to(self._tmpdir.resolve()):
+                    raise UnsupportedNestedArchive(f"Unsafe nested archive path: {member}")
+                self.outer.copy(member, staged_path)
+                if staged_path.is_symlink() or not staged_path.is_file():
+                    raise UnsupportedNestedArchive(f"Nested archive is not a regular file: {member}")
+                size = staged_path.stat().st_size
+                staged_bytes += size
+                if staged_bytes > _MAX_MIXED_NESTED_BYTES:
+                    raise UnsupportedNestedArchive("Nested archives exceed temporary staging safety limit")
+                if self.staging_budget is not None:
+                    self.staging_budget.reserve(size)
+                inner_src = _open_flat_archive(staged_path)
+                self._inner_sources[norm] = inner_src
+                prefix = str(PurePosixPath(norm).with_suffix(""))
+                for inner_member in inner_src.names():
+                    inorm = inner_member.replace("\\", "/").lstrip("/")
+                    if not inorm or inorm.endswith("/") or ".." in PurePosixPath(inorm).parts:
+                        continue
+                    if _is_nested_archive_member(inorm):
+                        raise UnsupportedNestedArchive(
+                            f"Unsupported nested archive depth > 2: {norm} -> {inorm}"
+                        )
+                    virtual = f"{prefix}/{inorm}"
+                    self._index[virtual] = ("inner", norm, inner_member)
+        except Exception:
+            self.close()
+            raise
+
+    def names(self) -> list[str]:
+        self._build_index()
+        return list(self._index.keys())
+
+    def read(self, name: str) -> bytes | None:
+        self._build_index()
+        entry = self._index.get(name)
+        if entry is None:
+            return None
+        kind, key, real_name = entry
+        if kind == "outer":
+            return self.outer.read(real_name)
+        return self._inner_sources[key].read(real_name)
+
+    def copy(self, name: str, destination: Path) -> None:
+        self._build_index()
+        entry = self._index.get(name)
+        if entry is None:
+            raise KeyError(f"Member not found in mixed archive: {name}")
+        kind, key, real_name = entry
+        if kind == "outer":
+            self.outer.copy(real_name, destination)
+        else:
+            self._inner_sources[key].copy(real_name, destination)
+
+    def close(self) -> None:
+        for src in list(self._inner_sources.values()):
+            try:
+                src.close()
+            except Exception:
+                pass
+        self._inner_sources.clear()
+        try:
+            self.outer.close()
+        except Exception:
+            pass
+        if self._tmpdir is not None and self._tmpdir.exists():
+            shutil.rmtree(self._tmpdir, ignore_errors=True)
+            self._tmpdir = None
+
+
 def _rar_source(first: Path, volumes: list[Path]) -> _Source:
     """A source for a RAR archive or split set, given its volumes in order.
 
@@ -1154,19 +1300,25 @@ def _source_for(download: Path, platform: Platform | None = None, *,
         with zipfile.ZipFile(download) as archive:
             # Flat ZIPs retain their existing reader, including streaming
             # verification. Only ZIPs containing another ZIP need an index.
-            nested = any(info.filename.lower().endswith(".zip")
-                         for info in archive.infolist() if not info.is_dir())
+            non_dirs = [info.filename.lower() for info in archive.infolist() if not info.is_dir()]
+            nested_zip = any(name.endswith(".zip") for name in non_dirs)
+            nested_mixed = any(name.endswith((".7z", ".rar")) for name in non_dirs)
         # A nested ZIP may be a required Windows installer payload. Keep it
         # intact, rather than silently converting its contents into unrelated
         # files. Cartridge and disc platforms still inspect nested ZIP layers.
-        return (_NestedZipSource(download, staging_budget=staging_budget)
-                if nested and (platform is None or platform.media != "digital")
-                else _ZipSource(download))
+        if (platform is None or platform.media != "digital"):
+            if nested_mixed:
+                return _MixedNestedArchiveSource(_ZipSource(download), staging_budget=staging_budget)
+            if nested_zip:
+                return _NestedZipSource(download, staging_budget=staging_budget)
+        return _ZipSource(download)
     key = _rar_volume_key(download) if download.is_file() else None
     if key and key[0][0] == "num" and key[1] == 1 and _rar_signature(download):
-        return _rar_source(download, [download])
+        src = _rar_source(download, [download])
+        return _maybe_wrap_mixed_nested(src, platform, staging_budget=staging_budget)
     if download.is_file() and suffix == ".rar" and rar_tool() is not None:
-        return _RarToolSource(download, rar_tool())
+        src = _RarToolSource(download, rar_tool())
+        return _maybe_wrap_mixed_nested(src, platform, staging_budget=staging_budget)
     if download.is_file() and is_archive_name(download.name):
         tool = bsdtar_path()
         if tool is None:
@@ -1175,8 +1327,24 @@ def _source_for(download: Path, platform: Platform | None = None, *,
                 "installed, so its contents cannot be read. Install "
                 "libarchive-tools (Debian/Alpine) or use the official ROMarr "
                 "image, which ships it.")
-        return _BsdtarSource(download, tool)
+        src = _BsdtarSource(download, tool)
+        return _maybe_wrap_mixed_nested(src, platform, staging_budget=staging_budget)
     return _PathSource(download, member_paths)
+
+
+def _maybe_wrap_mixed_nested(
+    source: _Source, platform: Platform | None, *, staging_budget: StagingBudget | None = None
+) -> _Source:
+    """Wrap an archive source in _MixedNestedArchiveSource when it contains nested archives (#382)."""
+    if platform is not None and platform.media == "digital":
+        return source
+    try:
+        names = source.names()
+    except Exception:
+        return source
+    if any(_is_nested_archive_member(name) for name in names):
+        return _MixedNestedArchiveSource(source, staging_budget=staging_budget)
+    return source
 
 
 def open_archive(first: Path, volumes: list[Path] | None = None) -> _Source:
