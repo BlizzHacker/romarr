@@ -7901,6 +7901,7 @@ RENDER.emulators=async()=>{
       <div id="sys-readiness-list" class="pgrid" style="margin-top:10px;"></div>
       <h4 style="margin-top:14px;">PC Storefronts (GOG · Epic · Steam · Battle.net · EA · Ubisoft · Amazon)</h4>
       <div id="sf-list" class="pgrid" style="margin-top:8px;"></div>
+      <div id="sf-games-list" class="pgrid" style="margin-top:10px;"></div>
       <pre id="sys-sf-status" role="status" style="margin-top:8px;"></pre></div>
     <div class="card"><h3>Emulator Hub</h3>
     <p>Find an emulator, check its setup guide, then add your games. Install buttons install on the
@@ -8083,9 +8084,37 @@ RENDER.emulators=async()=>{
         }catch(e){if(current())out.textContent=e.message;}
       });
       sfBox.querySelectorAll('[data-sf-games]').forEach(btn=>btn.onclick=async()=>{
+        const gBox=$('#sf-games-list');
+        if(gBox)gBox.innerHTML='<p class="help">Loading '+esc(btn.dataset.sfGames)+' library…</p>';
         try{
           const g=await j('/api/v1/storefronts/games?store='+encodeURIComponent(btn.dataset.sfGames));
-          if(current())out.textContent=JSON.stringify(g,null,2);
+          if(!current())return;
+          const rows=g.games||[];
+          out.textContent=btn.dataset.sfGames.toUpperCase()+': '+rows.length+' games ('+(g.installed||0)+' installed)';
+          if(gBox){
+            gBox.innerHTML=rows.slice(0,24).map(item=>`<div class="card"><strong>${esc(item.title)}</strong>
+              <p class="help">${esc(item.store)} · ${item.installed?'Installed':'Cloud library'}</p>
+              <div class="row">
+                <button class="btn" data-sf-play="${esc(item.store)}" data-app-id="${esc(item.app_id)}">Play</button>
+                <button class="btn ghost" data-sf-inst="${esc(item.store)}" data-app-id="${esc(item.app_id)}">Install</button>
+              </div></div>`).join('')||'<p class="help">No games found yet.</p>';
+            gBox.querySelectorAll('[data-sf-play]').forEach(pb=>pb.onclick=async()=>{
+              out.textContent='Launching '+pb.dataset.appId+'…';
+              try{
+                const r=await j('/api/v1/storefronts/launch',{method:'POST',headers:{'Content-Type':'application/json'},
+                  body:JSON.stringify({store:pb.dataset.sfPlay,app_id:pb.dataset.appId})});
+                if(current())out.textContent=JSON.stringify(r,null,2);
+              }catch(e){if(current())out.textContent='Launch error: '+e.message;}
+            });
+            gBox.querySelectorAll('[data-sf-inst]').forEach(ib=>ib.onclick=async()=>{
+              out.textContent='Installing '+ib.dataset.appId+'…';
+              try{
+                const r=await j('/api/v1/storefronts/install',{method:'POST',headers:{'Content-Type':'application/json'},
+                  body:JSON.stringify({store:ib.dataset.sfInst,app_id:ib.dataset.appId})});
+                if(current())out.textContent=JSON.stringify(r,null,2);
+              }catch(e){if(current())out.textContent='Install error: '+e.message;}
+            });
+          }
         }catch(e){if(current())out.textContent=e.message;}
       });
     }catch(e){if(current()&&out)out.textContent='Could not load systems/storefronts: '+e.message;}
