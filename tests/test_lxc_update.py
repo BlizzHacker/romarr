@@ -1,5 +1,6 @@
 """Pinned channel selection, admission, and LXC recovery regressions."""
 from pathlib import Path
+import subprocess
 
 import pytest
 
@@ -41,13 +42,14 @@ def test_lxc_worker_rejects_moved_official_ref_before_staging(tmp_path, monkeypa
         return "b" * 40
 
     monkeypatch.setattr(lxc_update, "_run", git)
-    with pytest.raises(ValueError, match="ref moved"):
+    with pytest.raises(lxc_update.WorkerError, match="ref moved"):
         lxc_update._prepare(tmp_path, lxc_update.Target("nightly", "", "a" * 40))
     assert [call[1] for call in calls] == ["init", "fetch", "rev-parse"]
     assert calls[1][-2:] == (lxc_update.REMOTE, "refs/heads/main")
 
 
-@pytest.mark.parametrize("outcome", ["healthy", "rollback", "state-changed"])
+@pytest.mark.parametrize("outcome", ["healthy", "rollback", "state-changed",
+                                    "stop-timeout", "stop-recovery-failed"])
 def test_lxc_activation_keeps_old_environment_and_recovers(tmp_path, monkeypatch, outcome):
     root = tmp_path / "installed"
     root.mkdir()
@@ -65,18 +67,33 @@ def test_lxc_activation_keeps_old_environment_and_recovers(tmp_path, monkeypatch
     monkeypatch.setattr(lxc_update, "ROOT", root)
     monkeypatch.setattr(lxc_update, "_same_unit", lambda _: True)
     actions = []
-    monkeypatch.setattr(lxc_update, "_run", lambda *a, **kw: actions.append(a))
+    def run(*args, **kwargs):
+        actions.append(args)
+        if len(actions) == 1 and outcome.startswith("stop-"):
+            raise subprocess.TimeoutExpired(args, 60)
+
+    monkeypatch.setattr(lxc_update, "_run", run)
     checks = 0
 
     def health(_):
         nonlocal checks
         checks += 1
-        if outcome != "healthy" and checks == 1:
+        if outcome in ("rollback", "state-changed", "stop-recovery-failed") and checks == 1:
             if outcome == "state-changed":
                 (root / "romarr.json").write_text('{"queue": [], "changed": true}')
             raise RuntimeError("new build unhealthy")
 
     monkeypatch.setattr(lxc_update, "_health", health)
+    if outcome.startswith("stop-"):
+        match = "original build is running" if outcome == "stop-timeout" else "unhealthy"
+        with pytest.raises(RuntimeError, match=match):
+            lxc_update._activate(txn, source, 123, "http://127.0.0.1:6868/api/health")
+        assert actions == [("systemctl", "stop", lxc_update.SERVICE),
+                           ("systemctl", "start", "--job-mode=replace", lxc_update.SERVICE)]
+        assert (root / "romarr" / "identity").read_text() == "old"
+        assert (source / "romarr" / "identity").read_text() == "new"
+        assert (root / lxc_update.RECOVERY).exists() == (outcome == "stop-recovery-failed")
+        return
     if outcome == "state-changed":
         with pytest.raises(RuntimeError, match="Manual recovery required"):
             lxc_update._activate(txn, source, 123, "http://127.0.0.1:6868/api/health")
@@ -180,8 +197,9 @@ def test_manual_import_holds_slot_and_exclusive_update_refuses_new_imports(tmp_p
     assert len(observed) == 1
 
 
-def test_lxc_worker_leaves_service_running_during_manual_import(tmp_path, monkeypatch):
-    """An unqueued import must prevent the worker from reaching activation."""
+@pytest.mark.parametrize("manual_import", [True, False])
+def test_lxc_worker_cleans_only_confirmed_pre_swap_refusals(tmp_path, monkeypatch, manual_import):
+    """Release staging space when active work keeps the service running."""
     pytest.importorskip("fcntl")
     monkeypatch.setattr(lxc_update, "ROOT", tmp_path)
     monkeypatch.setattr(lxc_update.os, "geteuid", lambda: 0)
@@ -198,13 +216,40 @@ def test_lxc_worker_leaves_service_running_during_manual_import(tmp_path, monkey
 
     monkeypatch.setattr(Path, "stat", stat)
     monkeypatch.setattr(lxc_update, "_run", lambda *_args: "lxc")
-    monkeypatch.setattr(lxc_update, "_activate", lambda *_args: pytest.fail("must not stop ROMarr"))
     monkeypatch.setattr(lxc_update, "_prepare", lambda txn, _target: txn)
     stable = lxc_update.Target("stable", "v1.21.0", "a" * 40)
 
-    with lxc_update._import_slot(exclusive=False) as admitted:
-        assert admitted
-        with pytest.raises(RuntimeError, match="Manual imports are active"):
+    if manual_import:
+        monkeypatch.setattr(lxc_update, "_activate", lambda *_args: pytest.fail("must not stop ROMarr"))
+        with lxc_update._import_slot(exclusive=False) as admitted:
+            assert admitted
+            with pytest.raises(RuntimeError, match="Manual imports are active"):
+                lxc_update.run_worker(stable, 123, "http://127.0.0.1:6868/api/health")
+    else:
+        monkeypatch.setattr(lxc_update, "_same_unit", lambda _: True)
+        (tmp_path / "romarr.json").write_text('{"queue":[{"state":"importing"}]}')
+        with pytest.raises(RuntimeError, match="Downloads or imports are active"):
             lxc_update.run_worker(stable, 123, "http://127.0.0.1:6868/api/health")
     assert not list((tmp_path / lxc_update.STATE).iterdir())
     assert not (tmp_path / lxc_update.RECOVERY).exists()
+
+
+def test_health_requires_the_same_pid_on_both_sides_of_each_probe(monkeypatch):
+    """A reply received during a restart does not count toward service stability."""
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    health = "http://127.0.0.1:6868/api/health"
+    pids = iter(["101", "101", "101", "202", "202", "202", "202", "202"])
+    probes = []
+
+    @contextmanager
+    def response(url, timeout):
+        probes.append(url)
+        yield SimpleNamespace(status=200, geturl=lambda: url, read=lambda _: b'{"ok": true}')
+
+    monkeypatch.setattr(lxc_update, "_run", lambda *args: next(pids))
+    monkeypatch.setattr(lxc_update, "build_opener", lambda _: SimpleNamespace(open=response))
+    monkeypatch.setattr(lxc_update.time, "sleep", lambda _: None)
+    lxc_update._health(health)
+    assert probes == [health] * 4

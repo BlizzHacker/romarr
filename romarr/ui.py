@@ -10625,7 +10625,11 @@ RENDER.update=async()=>{
         }
       }finally{
         applyPending=false;
-        if(currentUpdate()){check.disabled=channel.disabled=false;bindCheck();}
+        if(currentUpdate()){
+          check.disabled=channel.disabled=false;
+          if(statusRetryRequired)renderSummary(d);
+          bindCheck();
+        }
       }
     };
   }

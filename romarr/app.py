@@ -8622,6 +8622,7 @@ class ROMarr:
                      sha1: str = "", rom_id: str = "") -> dict:
         """Enqueue a direct P2P download of one game from a friend's server."""
         import secrets
+        from . import lxc_update
         peer, why = self._friend(peer_id)
         if peer is None:
             return {"ok": False, "error": why}
@@ -8671,6 +8672,8 @@ class ROMarr:
             "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         }
         with self._lock:
+            if lxc_update.supported(self.store.path) and lxc_update.reserved() is not False:
+                return {"ok": False, "error": "An LXC update is in progress or its status is unclear. Refresh update status before starting a transfer."}
             transfers.append(job)
             if len(transfers) > 200:
                 terminal = ("done", "failed", "cancelled")
@@ -8765,6 +8768,8 @@ class ROMarr:
             worker.start()
 
     def _p2p_worker_loop(self) -> None:
+        from . import lxc_update
+
         transfers, cancel_set = self._p2p_state()
         while True:
             job = None
@@ -8781,7 +8786,13 @@ class ROMarr:
                 if job is None:
                     self._p2p_worker = None
                     return
-            self._run_one_p2p_transfer(job)
+            with lxc_update.manual_import_slot(self.store.path) as admitted:
+                if admitted:
+                    self._run_one_p2p_transfer(job)
+                else:
+                    with self._lock:
+                        job["state"] = "failed"
+                        job["error"] = "An LXC update is switching builds. Try again when ROMarr is back."
 
     def _run_one_p2p_transfer(self, job: dict) -> None:
         import requests as _rq
@@ -9905,6 +9916,7 @@ class ROMarr:
 
         if not lxc_update.supported(self.store.path):
             raise ValueError("This installation does not support LXC channel switching.")
+        transfers, _ = self._p2p_state()
         with self._lock, hub.plugin_update_guard() as plugins_idle:
             if (not plugins_idle or self._preview_request_lock.locked()
                     or self._update_check_lock.locked()):
@@ -9916,7 +9928,9 @@ class ROMarr:
             if (body.get("confirm") is not True or body.get("channel") != target.channel
                     or body.get("revision") != target.revision or body.get("tag") != target.tag):
                 raise ValueError("Confirm the exact build returned by the channel check.")
-            if selfupdate.queue_busy(self.queue):
+            if selfupdate.queue_busy(self.queue) or any(
+                    transfer["state"] in ("queued", "downloading", "importing")
+                    for transfer in transfers):
                 raise ValueError("Wait for active downloads and imports to finish.")
             if lxc_update.reserved() is not False:
                 raise ValueError("An LXC update is running or its status cannot be verified.")

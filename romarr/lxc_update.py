@@ -26,6 +26,14 @@ RECOVERY = ".romarr-lxc-recovery"
 RESULT = ".romarr-lxc-last-result"
 
 
+class WorkerError(RuntimeError):
+    """A fixed diagnostic that can be shown in the worker journal."""
+
+
+class ActivationRefused(WorkerError):
+    """Activation stopped before modifying the installed build."""
+
+
 class Target(NamedTuple):
     """The user-facing channel, published tag (if any), and exact source commit."""
     channel: str
@@ -224,6 +232,7 @@ def _health(url):
                 with opener.open(url, timeout=2) as response:
                     ok = (response.status == 200 and response.geturl() == url
                           and json.loads(response.read(1024)) == {"ok": True})
+                ok = ok and _same_unit(pid)
                 if ok and pid == previous:
                     return
                 previous = pid if ok else None
@@ -232,7 +241,7 @@ def _health(url):
         except (OSError, ValueError, subprocess.SubprocessError):
             previous = None
         time.sleep(2)
-    raise RuntimeError("ROMarr health did not stabilize.")
+    raise WorkerError("ROMarr health did not stabilize.")
 
 
 def _prepare(txn, target):
@@ -242,16 +251,16 @@ def _prepare(txn, target):
     _run("git", "fetch", "--no-tags", "--depth=1", REMOTE, target.ref,
          cwd=source, timeout=120)
     if _run("git", "rev-parse", "--verify", "FETCH_HEAD^{commit}", cwd=source) != target.revision:
-        raise ValueError("The official ref moved since the check. Check again.")
+        raise WorkerError("The official ref moved since the check. Check again.")
     selected = ("romarr", "requirements.txt", "Dockerfile")
     tree = _run("git", "ls-tree", "-r", target.revision, "--", *selected, cwd=source)
     if not tree or any(not line.startswith(("100644 blob ", "100755 blob "))
                        for line in tree.splitlines()):
-        raise ValueError("The selected build contains unsupported file types.")
+        raise WorkerError("The selected build contains unsupported file types.")
     _run("git", "checkout", target.revision, "--", *selected, cwd=source)
     package = source / "romarr"
     if not (package / "auth.py").is_file():
-        raise ValueError("The selected build does not include ROMarr authentication.")
+        raise WorkerError("The selected build does not include ROMarr authentication.")
     version = target.tag.removeprefix("v") or "0.0.0+unknown"
     (package / "_version.py").write_text(f"__version__ = {json.dumps(version)}\n", encoding="ascii")
     (package / "_build_info.py").write_text(
@@ -267,7 +276,7 @@ def _prepare(txn, target):
         match = re.search(r'rom-hub @ (https://github\.com/BlizzHacker/rom-hub/archive/[0-9a-f]{40}\.tar\.gz)',
                           (source / "Dockerfile").read_text(encoding="utf-8"))
         if not match:
-            raise ValueError("The selected build has no supported ROM Hub pin.")
+            raise WorkerError("The selected build has no supported ROM Hub pin.")
         pip.append("rom-hub @ " + match[1])
     _run(*pip, timeout=720)
     _run(str(venv / "bin/python"), "-c", "import romarr.app", cwd=source, timeout=60)
@@ -276,21 +285,29 @@ def _prepare(txn, target):
 
 def _check_queue(data):
     if data.is_symlink():
-        raise ValueError("The ROMarr state path is unsafe.")
-    state = json.loads(data.read_bytes())
+        raise WorkerError("The ROMarr state path is unsafe.")
+    try:
+        state = json.loads(data.read_bytes())
+    except (OSError, ValueError) as exc:
+        raise WorkerError("Could not read romarr.json before switching builds.") from exc
     queue = state.get("queue") if isinstance(state, dict) else None
     if not isinstance(queue, list) or any(
             not isinstance(row, dict) or row.get("state") in selfupdate.BUSY_STATES
             for row in queue):
-        raise RuntimeError("Downloads or imports are active, or queue state is unavailable.")
+        raise WorkerError("Downloads or imports are active, or queue state is unavailable.")
 
 
 def _activate(txn, source, pid, health):
     """Swap only managed app files and restore the old files and data on failure."""
-    if not _same_unit(pid):
-        raise RuntimeError("ROMarr changed while this build was being staged.")
     data = ROOT / "romarr.json"
-    _check_queue(data)
+    try:
+        if not _same_unit(pid):
+            raise WorkerError("ROMarr changed while this build was being staged.")
+        _check_queue(data)
+    except WorkerError as exc:
+        raise ActivationRefused(str(exc)) from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ActivationRefused("Could not verify the running ROMarr service.") from exc
     backup = txn / "previous"
     backup.mkdir(mode=0o700)
     moved = []
@@ -300,7 +317,15 @@ def _activate(txn, source, pid, health):
         claim.write(str(txn) + "\n")
         claim.flush()
         os.fsync(claim.fileno())
-    _run("systemctl", "stop", SERVICE, timeout=60)
+    try:
+        _run("systemctl", "stop", SERVICE, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        # A timed-out client can leave a stop job pending in systemd.
+        print("The initial stop failed. Restoring the original service.", file=sys.stderr)
+        _run("systemctl", "start", "--job-mode=replace", SERVICE, timeout=60)
+        _health(health)
+        recovery.unlink()
+        raise ActivationRefused("Could not stop ROMarr. The original build is running.") from exc
     try:
         _check_queue(data)
         shutil.copy2(data, backup / data.name)
@@ -323,7 +348,7 @@ def _activate(txn, source, pid, health):
                 data.is_symlink() or not data.is_file() or data.read_bytes() != snapshot.read_bytes()):
             print("Automatic rollback stopped because ROMarr state changed. Both state copies were retained.",
                   file=sys.stderr)
-            raise RuntimeError("ROMarr state changed during candidate startup. Manual recovery required.")
+            raise WorkerError("romarr.json changed during startup. Manual recovery required.")
         for name in reversed(installed):
             (ROOT / name).rename(txn / ("failed-" + name))
         for name in reversed(moved):
@@ -347,27 +372,31 @@ def run_worker(target, pid, health):
     if (not _valid(target) or os.geteuid() != 0
             or _run("systemd-detect-virt", "--container") != "lxc"
             or endpoint.hostname not in ("127.0.0.1", "::1", "localhost")):
-        raise ValueError("Invalid LXC worker identity, target, or health endpoint.")
+        raise WorkerError("Invalid LXC worker identity, target, or health endpoint.")
     with os.fdopen(os.open(ROOT / LOCK, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), "r+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if os.path.lexists(ROOT / RECOVERY):
-            raise RuntimeError("An interrupted LXC update needs recovery.")
+            raise WorkerError("An interrupted LXC update needs recovery.")
         base = ROOT / STATE
         base.mkdir(mode=0o700, exist_ok=True)
         if base.is_symlink() or base.stat().st_uid != 0 or base.stat().st_mode & 0o077:
-            raise ValueError("The LXC update staging directory is unsafe.")
+            raise WorkerError("The LXC update staging directory is unsafe.")
         txn = Path(tempfile.mkdtemp(dir=base))
+        print("Preparing the checked build.", flush=True)
         try:
             source = _prepare(txn, target)
         except BaseException:
             shutil.rmtree(txn)
             raise
-        with _import_slot(exclusive=True) as admitted:
-            if not admitted:
-                shutil.rmtree(txn)
-                print("Wait for manual imports to finish before trying another update.", file=sys.stderr)
-                raise RuntimeError("Manual imports are active or their status is unavailable.")
-            _activate(txn, source, pid, health)
+        print("Switching the installed build.", flush=True)
+        try:
+            with _import_slot(exclusive=True) as admitted:
+                if not admitted:
+                    raise ActivationRefused("Manual imports are active or their status is unavailable. Try again when they finish.")
+                _activate(txn, source, pid, health)
+        except ActivationRefused:
+            shutil.rmtree(txn)
+            raise
         _result("applied")
         print(f"ROMarr is healthy on {target.label}. Previous build retained in {txn / 'previous'}.")
 
@@ -378,5 +407,13 @@ if __name__ == "__main__":
         run_worker(Target(channel, tag, revision), int(pid), health)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         _result("failed")
-        print(f"LXC update stopped ({type(exc).__name__}). Inspect the systemd worker journal.", file=sys.stderr)
+        if isinstance(exc, WorkerError):
+            reason = str(exc)
+        elif isinstance(exc, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+            executable = Path(exc.cmd[0]).name
+            result = f"exit status {exc.returncode}" if isinstance(exc, subprocess.CalledProcessError) else "timed out"
+            reason = f"{executable} ({result})."
+        else:
+            reason = type(exc).__name__
+        print(f"LXC update stopped: {reason}", file=sys.stderr)
         raise SystemExit(1)

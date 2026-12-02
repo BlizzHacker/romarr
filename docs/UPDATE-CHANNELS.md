@@ -66,13 +66,17 @@ In **System → Update**, select a channel under **Switch LXC channel**, then
 click **Check now**. The result shows the published tag and exact commit, or
 the official main commit for Nightly. To change what is installed, click
 **Install checked build** and confirm. A different channel can have a lower
-version number. Finish active manual imports before installing. New manual
-imports are held off while the worker switches builds. The installer retains
-the previous application and Python environment in a private backup and checks the restarted service. If the new
-build fails and has changed application state, the updater stops the service
-and keeps both copies of the state for operator recovery. An interrupted swap
-or a state change that needs recovery leaves a marker that blocks further
-updates until the operator inspects the worker journal and backup.
+version number. Finish manual imports and friend transfers before installing.
+ROMarr holds new transfers while the worker prepares the build and pauses
+manual imports during the switch.
+
+The updater saves the current application, Python environment, and
+`romarr.json`. If the new build fails and changed `romarr.json`, the worker
+stops the service and keeps both copies of that file for recovery.
+An interrupted switch can leave `/opt/romarr/.romarr-lxc-recovery`. That
+marker names the transaction directory and blocks another update. Check
+the `romarr-lxc-update.service` journal and the transaction directory to
+see what happened. The marker stays in place while you inspect it.
 
 This action is manual. The installed version and the normal periodic check
 continue to report the running build. The section is available on the standard

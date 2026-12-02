@@ -287,6 +287,14 @@ def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endp
     assert installed["running_version"] == "1.22.0"
     assert installed["check_status"]["channel"] == "nightly"
     confirmation = {**result, "confirm": True}
+    transfers = []
+    monkeypatch.setattr(ROMarr, "_p2p_state", lambda _: (transfers, set()))
+    for state in ("queued", "downloading", "importing"):
+        transfers[:] = [{"state": state}]
+        busy = requests.post(base + "apply", headers=headers, json=confirmation, timeout=5)
+        assert busy.status_code == 409 and "active downloads" in busy.json()["error"]
+        assert not started
+    transfers[:] = [{"state": "done"}]
     for wrong in ({"confirm": False}, {"revision": "b" * 40}, {"tag": "v1.22.0"},
                   {"receipt": "0" * 32}, {"channel": "beta"}):
         rejected = requests.post(base + "apply", headers=headers,
@@ -297,3 +305,26 @@ def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endp
     assert started == [target]
     assert requests.post(base + "apply", headers=headers, json=confirmation, timeout=5).status_code == 409
     assert started == [target]
+
+
+@pytest.mark.parametrize("reservation", [True, None, False])
+def test_friend_transfer_admission_during_lxc_update(monkeypatch, tmp_path, reservation):
+    """Reserve the LXC service before another friend transfer enters the queue."""
+    from types import SimpleNamespace
+
+    from romarr import lxc_update
+
+    transfers = []
+    peer = SimpleNamespace(peer_id="peer", kind="romarr", name="peer")
+    service = SimpleNamespace(store=SimpleNamespace(path=tmp_path / "romarr.json"),
+                              _lock=threading.Lock(),
+                              _p2p_state=lambda: (transfers, set()),
+                              _friend=lambda _: (peer, ""),
+                              _ensure_p2p_worker=lambda: None)
+    monkeypatch.setattr(lxc_update, "supported", lambda _: True)
+    monkeypatch.setattr(lxc_update, "reserved", lambda: reservation)
+
+    result = ROMarr.friend_fetch(service, "peer", "Example", "snes")
+
+    assert result["ok"] == (reservation is False)
+    assert len(transfers) == int(reservation is False)

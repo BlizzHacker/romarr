@@ -3106,3 +3106,34 @@ return {offered,cancelled,calls,running:$('#up-version-comparison').innerHTML};
         "revision": "a" * 40, "confirm": True,
     }]
     assert "1.8.1" in result["running"]
+
+
+def test_lxc_apply_with_unverified_status_renders_refresh_control():
+    """A lost apply response leaves a way to recover current worker status."""
+    result = _update_actions("""
+const revision='a'.repeat(40);
+globalThis.confirm=()=>Boolean(revision);
+let lost=false,lxcChecks=0;
+const j=async(url,options)=>{
+  if(url.endsWith('/lxc/check')){
+    lxcChecks++;
+    return {ok:true,receipt:'b'.repeat(32),channel:'beta',tag:'v1.9.0-beta.1',
+      label:'v1.9.0-beta.1',revision};
+  }
+  if(url.endsWith('/lxc/apply'))lost=true;
+  if(lost)throw Error('Could not reach ROMarr.');
+  return data;
+};
+""", """
+$('#up-lxc-channel').value='beta';
+await click('#up-lxc-check');
+await click('#up-lxc-apply');
+await click('#up-lxc-check');
+return {summary:$('#up-update-actions').innerHTML,lxcChecks};
+""", _payload(
+        lxc_channel_switch=True, worker_reserved=False,
+        install={"kind": "none", "method": "lxc", "can_apply": False},
+        settings={"update_channel": "stable", "update_channel_managed": True},
+    ))
+    assert "Refresh status" in result["summary"]
+    assert result["lxcChecks"] == 1
