@@ -151,3 +151,60 @@ def test_lxc_worker_reports_launch_rejection_but_preserves_ambiguous_state(
         lxc_update.launch(target)
     assert (tmp_path / lxc_update.RESULT).read_text() == (
         "failed" if definitive_failure else "pending")
+
+
+def test_manual_import_holds_slot_and_exclusive_update_refuses_new_imports(tmp_path, monkeypatch):
+    """Keep unqueued manual adoption and the LXC service stop mutually exclusive."""
+    from types import SimpleNamespace
+
+    from romarr.app import ROMarr
+
+    pytest.importorskip("fcntl")
+    monkeypatch.setattr(lxc_update, "ROOT", tmp_path)
+    monkeypatch.setattr(lxc_update, "_standard_layout", lambda _: True)
+    observed = []
+
+    def adopt(*args, **kwargs):
+        with lxc_update._import_slot(exclusive=True) as admitted:
+            assert not admitted
+        observed.append((args, kwargs))
+        return {"ok": True}
+
+    service = SimpleNamespace(store=SimpleNamespace(path=tmp_path / "romarr.json"), _adopt=adopt)
+    assert ROMarr.adopt(service, "file", "nes", force=True) == {"ok": True}
+    assert len(observed) == 1 and observed[0][1]["force"]
+    with lxc_update._import_slot(exclusive=True) as admitted:
+        assert admitted
+        result = ROMarr.adopt(service, "file", "nes")
+        assert not result["ok"] and "LXC update" in result["reason"]
+    assert len(observed) == 1
+
+
+def test_lxc_worker_leaves_service_running_during_manual_import(tmp_path, monkeypatch):
+    """An unqueued import must prevent the worker from reaching activation."""
+    pytest.importorskip("fcntl")
+    monkeypatch.setattr(lxc_update, "ROOT", tmp_path)
+    monkeypatch.setattr(lxc_update.os, "geteuid", lambda: 0)
+    staging = tmp_path / lxc_update.STATE
+    original_stat = Path.stat
+
+    def stat(path, *args, **kwargs):
+        actual = original_stat(path, *args, **kwargs)
+        if path != staging:
+            return actual
+        fields = list(actual)
+        fields[4] = 0
+        return lxc_update.os.stat_result(fields)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(lxc_update, "_run", lambda *_args: "lxc")
+    monkeypatch.setattr(lxc_update, "_activate", lambda *_args: pytest.fail("must not stop ROMarr"))
+    monkeypatch.setattr(lxc_update, "_prepare", lambda txn, _target: txn)
+    stable = lxc_update.Target("stable", "v1.21.0", "a" * 40)
+
+    with lxc_update._import_slot(exclusive=False) as admitted:
+        assert admitted
+        with pytest.raises(RuntimeError, match="Manual imports are active"):
+            lxc_update.run_worker(stable, 123, "http://127.0.0.1:6868/api/health")
+    assert not list((tmp_path / lxc_update.STATE).iterdir())
+    assert not (tmp_path / lxc_update.RECOVERY).exists()

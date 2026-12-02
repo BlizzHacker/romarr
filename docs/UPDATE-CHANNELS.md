@@ -66,8 +66,9 @@ In **System → Update**, select a channel under **Switch LXC channel**, then
 click **Check now**. The result shows the published tag and exact commit, or
 the official main commit for Nightly. To change what is installed, click
 **Install checked build** and confirm. A different channel can have a lower
-version number. The installer retains the previous application and Python
-environment in a private backup and checks the restarted service. If the new
+version number. Finish active manual imports before installing. New manual
+imports are held off while the worker switches builds. The installer retains
+the previous application and Python environment in a private backup and checks the restarted service. If the new
 build fails and has changed application state, the updater stops the service
 and keeps both copies of the state for operator recovery. An interrupted swap
 or a state change that needs recovery leaves a marker that blocks further

@@ -1,6 +1,7 @@
 """Confirm and install an exact official build on a standard Proxmox LXC."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 import re
@@ -20,6 +21,7 @@ UNIT = "romarr-lxc-update.service"
 REMOTE = "https://github.com/BlizzHacker/romarr.git"
 STATE = ".romarr-lxc-updates"
 LOCK = ".romarr-lxc-update.lock"
+IMPORT_LOCK = ".romarr-lxc-import.lock"
 RECOVERY = ".romarr-lxc-recovery"
 RESULT = ".romarr-lxc-last-result"
 
@@ -80,15 +82,50 @@ def _run(*args, cwd=ROOT, timeout=30):
                           capture_output=True, timeout=timeout).stdout.strip()
 
 
-def supported(store_path):
-    """Identify the installer layout and its fixed systemd worker prerequisites."""
+def _standard_layout(store_path):
+    """Identify the root-owned systemd install and its state path."""
     return (sys.platform.startswith("linux") and os.geteuid() == 0
             and os.environ.get("ROMARR_INSTALL_METHOD") == "lxc"
             and Path(__file__).resolve().parent.parent == ROOT
             and Path(store_path).resolve() == ROOT / "romarr.json"
-            and not (ROOT / "romarr.json").is_symlink()
+            and not (ROOT / "romarr.json").is_symlink())
+
+
+def supported(store_path):
+    """Identify the installer layout and its fixed systemd worker prerequisites."""
+    return (_standard_layout(store_path)
             and all(shutil.which(tool) for tool in ("git", "systemctl", "systemd-run",
                                                      "systemd-detect-virt")))
+
+
+@contextmanager
+def _import_slot(*, exclusive):
+    """Share active adopt slots or claim exclusive access before stopping ROMarr."""
+    import fcntl
+
+    try:
+        fd = os.open(ROOT / IMPORT_LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    except OSError:
+        yield False
+        return
+    with os.fdopen(fd) as slot:
+        mode = fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH
+        try:
+            fcntl.flock(slot, mode | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+        else:
+            yield True
+
+
+@contextmanager
+def manual_import_slot(store_path):
+    """Prevent manual adoption from overlapping a standard LXC service stop."""
+    if not _standard_layout(store_path):
+        yield True
+        return
+    with _import_slot(exclusive=False) as admitted:
+        yield admitted
 
 
 def reserved():
@@ -325,7 +362,12 @@ def run_worker(target, pid, health):
         except BaseException:
             shutil.rmtree(txn)
             raise
-        _activate(txn, source, pid, health)
+        with _import_slot(exclusive=True) as admitted:
+            if not admitted:
+                shutil.rmtree(txn)
+                print("Wait for manual imports to finish before trying another update.", file=sys.stderr)
+                raise RuntimeError("Manual imports are active or their status is unavailable.")
+            _activate(txn, source, pid, health)
         _result("applied")
         print(f"ROMarr is healthy on {target.label}. Previous build retained in {txn / 'previous'}.")
 

@@ -36,6 +36,9 @@ version_at() {
 [[ ! -L "$ROOT/.romarr-lxc-update.lock" ]] || die "The update lock path is unsafe."
 exec 9>>"$ROOT/.romarr-lxc-update.lock"
 flock -n 9 || die "Another ROMarr update is running."
+[[ ! -L "$ROOT/.romarr-lxc-import.lock" ]] || die "The manual import lock path is unsafe."
+exec 8>>"$ROOT/.romarr-lxc-import.lock"
+flock -n 8 || die "Wait for manual imports to finish before updating."
 [[ ! -e "$ROOT/.romarr-lxc-recovery" && ! -L "$ROOT/.romarr-lxc-recovery" ]] \
   || die "An interrupted ROMarr update needs recovery."
 

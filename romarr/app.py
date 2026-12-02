@@ -5501,6 +5501,18 @@ class ROMarr:
     def adopt(self, path: str, platform_slug: str = "", *,
               force: bool = False, require_verified: bool = False,
               friend_request: tuple[str, str, str] | None = None) -> dict:
+        """Admit a manual import only while the standard LXC service can keep running."""
+        from . import lxc_update
+
+        with lxc_update.manual_import_slot(self.store.path) as admitted:
+            if not admitted:
+                return {"ok": False, "reason": "An LXC update is stopping ROMarr. Try again later."}
+            return self._adopt(path, platform_slug, force=force, require_verified=require_verified,
+                               friend_request=friend_request)
+
+    def _adopt(self, path: str, platform_slug: str = "", *,
+               force: bool = False, require_verified: bool = False,
+               friend_request: tuple[str, str, str] | None = None) -> dict:
         """Import one file the operator picked out of a manual-import scan.
 
         Separate from `import_finished` because the two have different
