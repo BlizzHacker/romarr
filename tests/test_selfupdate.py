@@ -256,18 +256,25 @@ def test_plugin_sources_survives_a_missing_state(tmp_path, monkeypatch):
 
 
 def test_update_plugins_isolates_a_single_failure(tmp_path, monkeypatch):
+    import json
     from romarr import hub
+
     home = tmp_path / "hub"
     home.mkdir()
-    (home / "state.json").write_text(
-        '{"good": {"source": "https://x/good", "commit": "1"}, '
-        '"bad": {"source": "https://x/bad", "commit": "2"}}')
+    state_path = home / "state.json"
+    state = {
+        "good": {"source": "https://x/good", "commit": "a" * 40},
+        "bad": {"source": "https://x/bad", "commit": "b" * 40},
+    }
+    state_path.write_text(json.dumps(state), encoding="utf-8")
     monkeypatch.setattr(hub, "HOME", home)
 
     def fake_cli(*args):
-        slug = args[2] if len(args) > 2 else ""
-        if "bad" in str(args):
+        if args[2] == "https://x/bad":
             return {"ok": False, "out": "", "err": "clone failed", "code": 1}
+        assert args == ("plugin", "install", "https://x/good")
+        state["good"]["commit"] = "c" * 40
+        state_path.write_text(json.dumps(state), encoding="utf-8")
         return {"ok": True, "out": "installed", "err": "", "code": 0}
 
     monkeypatch.setattr(hub, "_run_cli", fake_cli)

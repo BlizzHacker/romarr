@@ -43,6 +43,28 @@ def _local_git(repo: Path, *args: str) -> str | None:
         return None
 
 
+def _is_checkout_root(root: Path) -> bool:
+    """Compare paths using native separators, including Git for Windows output."""
+    top = _local_git(root, "rev-parse", "--show-toplevel")
+    return bool(top) and Path(top) == root
+
+
+def git_checkout_release_tag(root: Path) -> str:
+    """Identify a release only at the exact clean HEAD of the official source."""
+    if not (root / ".git").exists():
+        return ""
+    if (not _is_checkout_root(root)
+            or _local_git(root, "remote", "get-url", "origin") not in _OFFICIAL_REMOTES
+            or _local_git(root, "status", "--porcelain", "--untracked-files=all") != ""):
+        return ""
+    tags = _local_git(root, "tag", "--points-at", "HEAD")
+    if not tags:
+        return ""
+    release = re.compile(r"v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-(?:alpha|beta|rc)\.(?:0|[1-9]\d*))?\Z")
+    matches = [tag for tag in tags.splitlines() if release.fullmatch(tag)]
+    return matches[0] if len(matches) == 1 else ""
+
+
 def git_checkout_revision(env) -> str:
     """Read and validate the exact clean official Git HEAD; failures are not clean."""
     if (env is None or env.kind != "git" or env.branch != "main"
@@ -52,7 +74,7 @@ def git_checkout_revision(env) -> str:
         root = Path(env.repo).resolve(strict=True)
     except (OSError, RuntimeError):
         return ""
-    if (_local_git(root, "rev-parse", "--show-toplevel") != str(root)
+    if (not _is_checkout_root(root)
             or _local_git(root, "symbolic-ref", "--quiet", "--short", "HEAD") != "main"
             or _local_git(root, "remote", "get-url", "origin") not in _OFFICIAL_REMOTES):
         return ""

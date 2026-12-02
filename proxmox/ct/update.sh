@@ -23,11 +23,24 @@ info() { echo -e " ${YW}➜${CL} $1"; }
 die() { echo -e " ${RD}✘ $1${CL}" >&2; exit 1; }
 
 version_at() {
-  sed -n 's/^VERSION = "\(.*\)"/\1/p' "$1/romarr/app.py" 2>/dev/null | head -1
+  if [[ -f "$1/romarr/_version.py" ]]; then
+    sed -n 's/^__version__ = "\([0-9][0-9A-Za-z.+-]*\)"$/\1/p' "$1/romarr/_version.py"
+  else
+    sed -n 's/^VERSION = "\(.*\)"/\1/p' "$1/romarr/app.py" 2>/dev/null | head -1
+  fi
 }
 
 [[ $EUID -eq 0 ]] || die "Run as root."
 [[ -d "$ROOT" ]] || die "No ROMarr installation at ${ROOT}."
+
+[[ ! -L "$ROOT/.romarr-lxc-update.lock" ]] || die "The update lock path is unsafe."
+exec 9>>"$ROOT/.romarr-lxc-update.lock"
+flock -n 9 || die "Another ROMarr update is running."
+[[ ! -L "$ROOT/.romarr-lxc-import.lock" ]] || die "The manual import lock path is unsafe."
+exec 8>>"$ROOT/.romarr-lxc-import.lock"
+flock -n 8 || die "Wait for manual imports to finish before updating."
+[[ ! -e "$ROOT/.romarr-lxc-recovery" && ! -L "$ROOT/.romarr-lxc-recovery" ]] \
+  || die "An interrupted ROMarr update needs recovery."
 
 BEFORE=$(version_at "$ROOT")
 info "Currently installed: ${BEFORE:-unknown}"
@@ -51,12 +64,23 @@ done
 [[ -d "${ROOT}/romarr" ]] && cp -a "${ROOT}/romarr" "${BACKUP}/"
 msg "Backed up state and the running build to ${BACKUP}"
 
+# Installs made before ROM Hub was part of the LXC have no git, and ROM Hub
+# installs plugins from git. Add it once, while ROMarr is still running, so an
+# apt failure leaves the old install up and untouched.
+if ! command -v git >/dev/null 2>&1; then
+  { DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get update -qq \
+      && DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get install -y -qq git >/dev/null; } \
+    || die "Could not install git. The running ROMarr build was left in place."
+fi
+
 info "Fetching latest"
 answer=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null || true)
 # `|| true` because `pipefail` is on and no releases means grep exits 1, which
 # would take the whole script with it -- silently, right after "Fetching latest".
 url=$(echo "$answer" | grep -o '"tarball_url": *"[^"]*"' | head -1 | cut -d'"' -f4 || true)
+tag=$(printf '%s' "$answer" | grep -o '"tag_name": *"[^"]*"' | head -1 | cut -d'"' -f4 || true)
 SOURCE="latest release"
+revision=""
 if [[ -z "$url" ]]; then
   # The release API is unauthenticated and rate-limited at 60/hour per IP, so a
   # throttled answer looks exactly like 'no releases exist'. Saying which it was
@@ -67,7 +91,14 @@ if [[ -z "$url" ]]; then
     info "no published release; using main"
   fi
   SOURCE="main"
-  url="https://github.com/${REPO}/archive/refs/heads/main.tar.gz"
+  tag=""
+  revision=$(timeout 15s git ls-remote "https://github.com/${REPO}.git" refs/heads/main 2>/dev/null | cut -f1 || true)
+  if [[ "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+    url="https://github.com/${REPO}/archive/$revision.tar.gz"
+  else
+    revision=""
+    url="https://github.com/${REPO}/archive/refs/heads/main.tar.gz"
+  fi
 fi
 curl -fsSL "$url" -o /tmp/romarr-update.tar.gz \
   || die "Download failed from ${REPO}."
@@ -92,20 +123,18 @@ if [[ ! -f "${STAGE}/romarr/auth.py" ]]; then
    anyone who reaches the port. Nothing was changed."
 fi
 
+if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-(alpha|beta|rc)\.[0-9]+)?$ ]]; then
+  printf '__version__ = "%s"\n' "${tag#v}" > "$STAGE/romarr/_version.py"
+elif [[ -n "$revision" && "$REPO" == "BlizzHacker/romarr" ]]; then
+  printf '%s\n' 'romarr_build_kind = "development"' 'romarr_source_ref = "refs/heads/main"' \
+    'romarr_source_repository = "BlizzHacker/romarr"' "romarr_source_revision = \"$revision\"" \
+    > "$STAGE/romarr/_build_info.py"
+fi
 AFTER=$(version_at "$STAGE")
 if [[ -n "$BEFORE" && "$BEFORE" == "$AFTER" ]]; then
   info "Already on ${BEFORE} (from ${SOURCE}); reinstalling it anyway"
 else
   info "Updating ${BEFORE:-unknown} -> ${AFTER:-unknown} (from ${SOURCE})"
-fi
-
-# Installs made before ROM Hub was part of the LXC have no git, and ROM Hub
-# installs plugins from git. Add it once, while ROMarr is still running, so an
-# apt failure leaves the old install up and untouched.
-if ! command -v git >/dev/null 2>&1; then
-  { DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get update -qq \
-      && DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 apt-get install -y -qq git >/dev/null; } \
-    || { rm -rf "$STAGE"; die "Could not install git. Nothing was changed."; }
 fi
 
 # ROM Hub has no releases; install the commit the new build's Dockerfile pins.

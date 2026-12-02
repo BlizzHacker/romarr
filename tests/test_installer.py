@@ -200,6 +200,23 @@ def test_the_update_says_what_it_changed():
         "update.sh does not report the version it moved you from and to")
 
 
+@pytest.mark.parametrize("version", ["1.21.0", "1.21.0-beta.1", "0.0.0+unknown"])
+def test_update_reports_version_from_installed_metadata(tmp_path, version):
+    """Read the version file written by both release and Nightly LXC installs."""
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("bash not available")
+    package = tmp_path / "romarr"
+    package.mkdir()
+    (package / "_version.py").write_text(f'__version__ = "{version}"\n', encoding="utf-8")
+    source = UPDATE.read_text(encoding="utf-8")
+    version_at = source[source.index("version_at() {"):].split("\n}\n", 1)[0] + "\n}"
+    result = subprocess.run([bash, "-c", version_at + '\nversion_at "$1"',
+                             "version_at", str(tmp_path)],
+                            check=True, capture_output=True, text=True)
+    assert result.stdout.strip() == version
+
+
 def test_the_update_can_go_backwards():
     """An update that can only go forwards is a gamble, not an update."""
     body = UPDATE.read_text(encoding="utf-8")

@@ -42,7 +42,9 @@ def test_authenticated_catalogue_and_invalid_apply_are_bounded(endpoint, monkeyp
     assert response.status_code == 400
 
 
-def test_all_channel_choices_persist_through_real_settings_api(endpoint):
+def test_all_channel_choices_persist_through_real_settings_api(endpoint, monkeypatch):
+    """Exercise saved channels on a build without a managed channel."""
+    monkeypatch.setattr(ROMarr, "_installed_update_channel", lambda self: None)
     headers = {"X-Api-Key": "test-update-owner"}
     for channel in ("stable", "rc", "beta", "alpha", "nightly"):
         response = requests.put(endpoint + "/api/v1/config", headers=headers,
@@ -51,6 +53,20 @@ def test_all_channel_choices_persist_through_real_settings_api(endpoint):
         current = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5)
         assert current.status_code == 200
         assert current.json()["settings"]["update_channel"] == channel
+
+
+def test_installed_channel_cannot_be_overridden_via_general_settings(endpoint, monkeypatch):
+    """Keep other preferences editable while the installed channel is authoritative."""
+    monkeypatch.setattr(ROMarr, "_installed_update_channel", lambda self: "stable")
+    headers = {"X-Api-Key": "test-update-owner"}
+    saved = requests.put(endpoint + "/api/v1/config", headers=headers, timeout=5,
+                         json={"update_channel": "nightly", "update_check": False})
+    assert saved.status_code == 200
+    assert saved.json()["update_channel"] == "stable"
+    assert saved.json()["update_channel_managed"]
+    assert saved.json()["update_check"] is False
+    updated = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert updated["settings"]["update_channel"] == updated["check_status"]["channel"] == "stable"
 
 
 def test_apply_command_passes_the_displayed_target_to_the_service(endpoint, monkeypatch):
@@ -89,8 +105,9 @@ def test_update_check_command_accepts_only_a_well_formed_correlation_id(endpoint
 
 
 @pytest.mark.parametrize("enabled", [True, False])
-def test_update_summary_reads_preferences_saved_by_general(endpoint, enabled):
+def test_update_summary_reads_preferences_saved_by_general(endpoint, enabled, monkeypatch):
     """The existing settings route feeds the Update summary without a second store."""
+    monkeypatch.setattr(ROMarr, "_installed_update_channel", lambda self: None)
     headers = {"X-Api-Key": "test-update-owner"}
     settings = {
         "update_check": enabled,
@@ -241,3 +258,166 @@ def test_update_check_transports_busy_as_successful_http(endpoint, monkeypatch):
                            json={"name": "UpdateCheck", "request_id": "a" * 32},
                            timeout=5)
     assert result.status_code == 200 and result.json()["busy"] is True
+
+def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endpoint, monkeypatch):
+    """A lower Stable build can replace Nightly after exactly one confirmation."""
+    from romarr import app as app_module, lxc_update
+
+    target = lxc_update.Target("stable", "v1.21.0", "a" * 40)
+    started = []
+    monkeypatch.setattr(lxc_update, "supported", lambda _: True)
+    monkeypatch.setattr(lxc_update, "reserved", lambda: False)
+    monkeypatch.setattr(app_module, "VERSION", "1.22.0")
+    monkeypatch.setattr(ROMarr, "_installed_update_channel", lambda self: "nightly")
+    monkeypatch.setattr(release_controls, "releases", lambda _: [
+        {"stage": "stable", "tag": "v1.21.0"},
+    ])
+
+    def commit(path):
+        assert path == "/commits/refs/tags/v1.21.0"
+        return {"sha": target.revision}
+
+    monkeypatch.setattr(release_controls, "_get", commit)
+    monkeypatch.setattr(lxc_update, "launch", started.append)
+    base = endpoint + "/api/v1/update/lxc/"
+    headers = {"X-Api-Key": "test-update-owner"}
+    assert requests.post(base + "check", json={"channel": "stable"}, timeout=5).status_code == 401
+    actual = requests.post(base + "check", headers=headers, json={"channel": "stable"}, timeout=5)
+    assert actual.status_code == 200
+    result = actual.json()
+    assert result["tag"] == "v1.21.0" and result["revision"] == target.revision and not started
+    installed = requests.get(base.removesuffix("/lxc/"), headers=headers, timeout=5).json()
+    assert installed["running_version"] == "1.22.0"
+    assert installed["check_status"]["channel"] == "nightly"
+    confirmation = {**result, "confirm": True}
+    transfers = []
+    monkeypatch.setattr(ROMarr, "_p2p_state", lambda _: (transfers, set()))
+    for state in ("queued", "downloading", "importing"):
+        transfers[:] = [{"state": state}]
+        busy = requests.post(base + "apply", headers=headers, json=confirmation, timeout=5)
+        assert busy.status_code == 409 and "active downloads" in busy.json()["error"]
+        assert not started
+    transfers[:] = [{"state": "done"}]
+    for wrong in ({"confirm": False}, {"revision": "b" * 40}, {"tag": "v1.22.0"},
+                  {"receipt": "0" * 32}, {"channel": "beta"}):
+        rejected = requests.post(base + "apply", headers=headers,
+                                 json={**confirmation, **wrong}, timeout=5)
+        assert rejected.status_code == 409
+        assert not started
+    assert requests.post(base + "apply", headers=headers, json=confirmation, timeout=5).status_code == 200
+    assert started == [target]
+    assert requests.post(base + "apply", headers=headers, json=confirmation, timeout=5).status_code == 409
+    assert started == [target]
+
+
+@pytest.mark.parametrize("reservation", [True, None, False])
+def test_friend_transfer_admission_during_lxc_update(monkeypatch, tmp_path, reservation):
+    """Reserve the LXC service before another friend transfer enters the queue."""
+    from types import SimpleNamespace
+
+    from romarr import lxc_update
+
+    transfers = []
+    peer = SimpleNamespace(peer_id="peer", kind="romarr", name="peer")
+    service = SimpleNamespace(store=SimpleNamespace(path=tmp_path / "romarr.json"),
+                              _lock=threading.Lock(),
+                              _p2p_state=lambda: (transfers, set()),
+                              _friend=lambda _: (peer, ""),
+                              _ensure_p2p_worker=lambda: None)
+    monkeypatch.setattr(lxc_update, "supported", lambda _: True)
+    monkeypatch.setattr(lxc_update, "reserved", lambda: reservation)
+
+    result = ROMarr.friend_fetch(service, "peer", "Example", "snes")
+
+    assert result["ok"] == (reservation is False)
+    assert len(transfers) == int(reservation is False)
+
+
+@pytest.mark.parametrize("reservations, queued", [
+    ([True], 0),
+    ([None], 0),
+    ([False, True], 1),
+    ([False, False], 2),
+])
+def test_bulk_friend_sync_reports_lxc_update(monkeypatch, tmp_path, reservations, queued):
+    from types import SimpleNamespace
+
+    from romarr import lxc_update
+
+    peer = SimpleNamespace(peer_id="peer", kind="romarr", name="peer")
+    transfers = []
+    shelf = {
+        "ok": True, "access": "fetch", "friend": peer.name,
+        "items": [{"title": name, "platform": "snes"} for name in ("One", "Two")],
+    }
+    service = SimpleNamespace(
+        store=SimpleNamespace(path=tmp_path / "romarr.json"),
+        _lock=threading.Lock(),
+        _p2p_state=lambda: (transfers, set()),
+        _friend=lambda _: (peer, ""),
+        _ensure_p2p_worker=lambda: None,
+        _friend_shelves={},
+        _library_cache=([], None, None),
+        friend_shelf=lambda *args, **kwargs: shelf,
+    )
+    service.friend_fetch = ROMarr.friend_fetch.__get__(service)
+    reservations = iter(reservations)
+    monkeypatch.setattr(lxc_update, "supported", lambda _: True)
+    monkeypatch.setattr(lxc_update, "reserved", lambda: next(reservations))
+
+    preview = ROMarr.friend_sync_platform(service, "peer", "snes")
+    result = ROMarr.friend_sync_platform(service, "peer", "snes", dry_run=False)
+
+    assert preview["ok"] and preview["missing_count"] == 2
+    assert result["ok"] == (queued == 2)
+    assert result["queued"] == len(transfers) == queued
+    assert result["missing_count"] == 2
+    if queued < 2:
+        assert result["reason"] == "lxc_update_pending"
+        assert "Refresh update status" in result["error"]
+        assert ("Queued 1" in result["error"]) == (queued == 1)
+
+
+@pytest.mark.parametrize("admitted", [False, True])
+def test_friend_worker_checks_lxc_import_slot(monkeypatch, tmp_path, admitted):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from romarr import lxc_update
+
+    path = tmp_path / "romarr.json"
+    job = {"id": "job", "state": "queued", "friend": "friend"}
+    calls = []
+    in_slot = False
+
+    @contextmanager
+    def slot(store_path):
+        nonlocal in_slot
+        assert store_path == path
+        in_slot = True
+        try:
+            yield admitted
+        finally:
+            in_slot = False
+
+    def transfer(item):
+        assert in_slot and item is job
+        calls.append(item["id"])
+        item["state"] = "done"
+
+    service = SimpleNamespace(
+        store=SimpleNamespace(path=path),
+        _lock=threading.Lock(),
+        _p2p_state=lambda: ([job], set()),
+        _p2p_worker=object(),
+        _run_one_p2p_transfer=transfer,
+    )
+    monkeypatch.setattr(lxc_update, "manual_import_slot", slot)
+
+    ROMarr._p2p_worker_loop(service)
+
+    assert service._p2p_worker is None
+    assert calls == (["job"] if admitted else [])
+    assert job["state"] == ("done" if admitted else "failed")
+    if not admitted:
+        assert "switching builds" in job["error"]
