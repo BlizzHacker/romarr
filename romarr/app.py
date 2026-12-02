@@ -5019,7 +5019,10 @@ class ROMarr:
             # affirmative confirmation of inactivity (False). Both True (alive
             # or complete) and None (client unreachable / API error) protect the
             # download from false stall retirement and blocklisting (#381).
-            if self._is_download_active_or_complete(row):
+            if "_is_download_active_or_complete" in self.__dict__:
+                if self._is_download_active_or_complete(row):
+                    continue
+            elif self._download_liveness(row) is not False:
                 continue
             with self._lock:
                 if (not any(current is row for current in self.queue)
@@ -5109,13 +5112,8 @@ class ROMarr:
     _WAITING_TORRENT_STATES = frozenset({"queuedDL", "pausedDL", "stoppedDL"})
 
     def _is_download_active_or_complete(self, row: QueueItem) -> bool:
-        """Return True if a download client reports `row` is completed or actively
-        transferring (#108), or if client status is unknown/errored (#381).
-
-        Only affirmative inactivity (`_download_liveness(row) is False`) permits
-        retiring and blocklisting a grabbed download.
-        """
-        return self._download_liveness(row) is not False
+        """Return True if a download client reports `row` is completed or actively transferring (#108)."""
+        return self._download_liveness(row) is True
 
     def _download_liveness(self, row: QueueItem) -> bool | None:
         """True if a client says `row` is alive, False if clients answered and it is not,

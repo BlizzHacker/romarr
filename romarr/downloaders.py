@@ -2857,16 +2857,16 @@ class DebridClient:
         recorded = self._recorded_links_for(target)
         for link in links:
             link_key = self._link_key(link)
-            known_name = recorded.get(link_key, "")
-            if known_name:
-                known_dest = target / known_name
-                norm_known = os.path.normcase(known_name)
-                if known_dest.is_file() and norm_known not in seen_names:
-                    seen_names.add(norm_known)
-                    resolved_names[link_key] = known_dest.name
-                    continue
             filename, url = self._resolve(link)
             if not url:
+                known_name = recorded.get(link_key, "")
+                if known_name:
+                    known_dest = target / known_name
+                    norm_known = os.path.normcase(known_name)
+                    if known_dest.is_file() and norm_known not in seen_names:
+                        seen_names.add(norm_known)
+                        resolved_names[link_key] = known_dest.name
+                        continue
                 ok = False
                 continue
             safe_name = os.path.basename(str(filename or "").replace("\\", "/")).strip() or "download.bin"
@@ -2991,10 +2991,10 @@ class RealDebrid(DebridClient):
         self.last_job_id = str(torrent_id)
         return True
 
-    def _finished(self) -> list[_DebridJob | tuple[str, list]]:
+    def _finished(self) -> list[_DebridJob | tuple[str, list, str]]:
         """List completed Real-Debrid torrents from our ledger."""
-        out: list[_DebridJob | tuple[str, list]] = [
-            _DebridJob(name=name, links=links) for name, links in self._hoster_jobs()
+        out: list[_DebridJob | tuple[str, list, str]] = [
+            (name, links, "") for name, links in self._hoster_jobs()
         ]
         for entry in self._ours():
             if self._probe_timed_out():
