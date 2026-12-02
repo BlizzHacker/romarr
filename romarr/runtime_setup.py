@@ -1,0 +1,489 @@
+"""Turnkey system setup, binary discovery, readiness checks, and safe local game launching."""
+from __future__ import annotations
+
+import json
+import os
+import platform
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any, Callable
+
+from . import emulators, libretro, presets
+
+IS_WINDOWS = platform.system().lower() == "windows"
+IS_MACOS = platform.system().lower() == "darwin"
+
+# Verified Windows winget package IDs for emulators that do not publish portable GitHub zips.
+WINGET_PACKAGES: dict[str, str] = {
+    "retroarch": "Libretro.RetroArch",
+    "dolphin": "DolphinEmulator.Dolphin",
+    "pcsx2": "PCSX2.PCSX2",
+    "mgba": "mGBA.mGBA",
+    "ppsspp": "PPSSPPTeam.PPSSPP",
+    "scummvm": "ScummVM.ScummVM",
+    "dosbox-x": "joncampbell123.DOSBox-X",
+    "dosbox-staging": "DOSBoxStaging.DOSBoxStaging",
+    "cemu": "Cemu.Cemu",
+    "rpcs3": "RPCS3.RPCS3",
+    "mame": "MAMEDev.MAME",
+    "melonds": "melonDS.melonDS",
+}
+
+# Verified Flathub application IDs for Linux fallback.
+FLATPAK_PACKAGES: dict[str, str] = {
+    "retroarch": "org.libretro.RetroArch",
+    "pcsx2": "net.pcsx2.PCSX2",
+    "dolphin": "org.DolphinEmu.dolphin-emu",
+    "duckstation": "org.duckstation.DuckStation",
+    "ppsspp": "org.ppsspp.PPSSPP",
+    "mgba": "io.mgba.mGBA",
+    "melonds": "net.kuribo64.melonDS",
+    "rpcs3": "net.rpcs3.RPCS3",
+    "scummvm": "org.scummvm.ScummVM",
+    "flycast": "org.flycast.Flycast",
+    "cemu": "info.cemu.Cemu",
+    "xemu": "app.xemu.xemu",
+    "dosbox-x": "com.dosbox_x.DOSBox-X",
+}
+
+# Standard Windows install folders checked after ROMarr's portable tools directory.
+WINDOWS_INSTALL_HINTS: dict[str, tuple[str, ...]] = {
+    "retroarch": (
+        r"C:\RetroArch-Win64\retroarch.exe",
+        r"C:\Program Files\RetroArch\retroarch.exe",
+    ),
+    "dolphin": (r"C:\Program Files\Dolphin\Dolphin.exe",),
+    "pcsx2": (r"C:\Program Files\PCSX2\pcsx2-qt.exe",),
+    "mgba": (r"C:\Program Files\mGBA\mGBA.exe",),
+    "ppsspp": (r"C:\Program Files\PPSSPP\PPSSPPWindows64.exe",),
+    "scummvm": (r"C:\Program Files\ScummVM\scummvm.exe",),
+    "dosbox-x": (r"C:\DOSBox-X\dosbox-x.exe",),
+}
+
+# Preferred executable name hints per emulator slug for portable installs and PATH lookup.
+BINARY_HINTS: dict[str, tuple[str, ...]] = {
+    "retroarch": ("retroarch.exe", "retroarch", "RetroArch.AppImage"),
+    "dolphin": ("Dolphin.exe", "dolphin-emu", "Dolphin.AppImage"),
+    "pcsx2": ("pcsx2-qt.exe", "pcsx2.exe", "pcsx2-qt", "PCSX2.AppImage"),
+    "duckstation": ("duckstation-qt-x64-ReleaseLTCG.exe", "duckstation-qt.exe", "duckstation.exe", "duckstation-qt", "DuckStation.AppImage"),
+    "rpcs3": ("rpcs3.exe", "rpcs3", "rpcs3.AppImage"),
+    "ppsspp": ("PPSSPPWindows64.exe", "PPSSPPWindows.exe", "PPSSPPQt", "PPSSPPSDL"),
+    "mgba": ("mGBA.exe", "mgba-qt.exe", "mgba-qt", "mGBA.AppImage"),
+    "melonds": ("melonDS.exe", "melonDS", "melonDS.AppImage"),
+    "azahar": ("azahar.exe", "azahar-qt.exe", "azahar", "azahar.AppImage"),
+    "cemu": ("Cemu.exe", "Cemu", "Cemu.AppImage"),
+    "flycast": ("flycast.exe", "flycast", "flycast.AppImage"),
+    "xemu": ("xemu.exe", "xemu", "xemu.AppImage"),
+    "xenia": ("xenia.exe", "xenia_canary.exe"),
+    "vita3k": ("Vita3K.exe", "Vita3K"),
+    "dosbox-x": ("dosbox-x.exe", "dosbox-x"),
+    "dosbox-staging": ("dosbox.exe", "dosbox-staging", "dosbox"),
+    "scummvm": ("scummvm.exe", "scummvm"),
+    "mame": ("mame.exe", "mame"),
+    "mesen": ("Mesen.exe", "Mesen"),
+    "snes9x": ("snes9x-x64.exe", "snes9x.exe", "snes9x-gtk", "snes9x"),
+    "rmg": ("RMG.exe", "RMG"),
+    "sameboy": ("sameboy.exe", "sameboy"),
+    "ares": ("ares.exe", "ares"),
+    "stella": ("Stella.exe", "stella"),
+    "ymir": ("ymir-sdl3.exe", "ymir.exe", "ymir"),
+    "ryubing": ("Ryujinx.exe", "Ryujinx"),
+}
+
+
+class RuntimeSetupManager:
+    """Coordinate emulator installation, libretro cores, presets, readiness, and local launch."""
+
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        emulator_hub: emulators.EmulatorHub | None = None,
+        core_hub: libretro.CoreHub | None = None,
+    ):
+        self.data_dir = Path(data_dir)
+        self.tools_dir = self.data_dir / "tools"
+        self.emulator_hub = emulator_hub or emulators.EmulatorHub(self.data_dir)
+        self.core_hub = core_hub or libretro.CoreHub(self.data_dir)
+
+    def find_emulator_binary(self, slug: str) -> Path | None:
+        """Locate an installed portable emulator binary or fall back to PATH."""
+        hints = BINARY_HINTS.get(slug, (f"{slug}.exe", slug))
+        emu_root = self.tools_dir / "emulators" / slug
+        if emu_root.is_dir():
+            installs = sorted(
+                (p.parent for p in emu_root.glob("*/romarr-install.json")),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for install_dir in installs:
+                app_dir = install_dir / "app"
+                if not app_dir.is_dir():
+                    continue
+                found = self._match_binary_in_dir(app_dir, hints)
+                if found:
+                    return found
+
+        for candidate in hints:
+            which = shutil.which(candidate)
+            if which:
+                return Path(which)
+
+        if IS_WINDOWS:
+            for raw in WINDOWS_INSTALL_HINTS.get(slug, ()):
+                p = Path(raw)
+                if p.is_file():
+                    return p
+            local_app = os.environ.get("LOCALAPPDATA", "")
+            if local_app:
+                for base in (Path(local_app) / "Programs", Path(local_app) / "Microsoft" / "WinGet" / "Packages"):
+                    if base.is_dir():
+                        for h in hints:
+                            for match in base.glob(f"**/{h}"):
+                                if match.is_file():
+                                    return match
+        else:
+            flatpak_id = FLATPAK_PACKAGES.get(slug)
+            if flatpak_id:
+                for base in (Path("/var/lib/flatpak/exports/bin"), Path.home() / ".local/share/flatpak/exports/bin"):
+                    fp = base / flatpak_id
+                    if fp.is_file():
+                        return fp
+        return None
+
+    @staticmethod
+    def _match_binary_in_dir(app_dir: Path, hints: tuple[str, ...]) -> Path | None:
+        hint_set = {h.casefold() for h in hints}
+        files = [p for p in app_dir.rglob("*") if p.is_file()]
+        for p in files:
+            if p.name.casefold() in hint_set:
+                return p
+        for p in files:
+            low = p.name.casefold()
+            if IS_WINDOWS and low.endswith(".exe") and "unins" not in low and "crash" not in low:
+                return p
+            if not IS_WINDOWS and (low.endswith(".appimage") or os.access(p, os.X_OK)):
+                return p
+        return None
+
+    def find_core_binary(self, core_id: str) -> Path | None:
+        """Locate an installed libretro core shared library."""
+        if not core_id:
+            return None
+        cores_dir = self.tools_dir / "retroarch" / "cores"
+        for suffix in (".dll", ".so", ".dylib"):
+            candidate = cores_dir / f"{core_id}{suffix}"
+            if candidate.is_file():
+                return candidate
+        return None
+
+    def _read_system_receipt(self, platform_slug: str) -> dict[str, Any] | None:
+        receipt = self.tools_dir / "presets" / f"system-{platform_slug}.json"
+        if not receipt.is_file():
+            return None
+        try:
+            return json.loads(receipt.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+
+    def system_readiness(self, platform_slug: str) -> dict[str, Any]:
+        """Compute full play-readiness report for a single system."""
+        profile = presets.resolve_system(platform_slug)
+        canon = profile["platform"]
+        receipt = self._read_system_receipt(canon)
+        bios_dir = self.tools_dir / "retroarch" / "system"
+        bios = presets.check_bios_readiness(profile, bios_dir)
+
+        ra_bin = self.find_emulator_binary("retroarch")
+        core_id = profile.get("libretro_core", "")
+        core_bin = self.find_core_binary(core_id)
+        standalone_slug = profile.get("standalone_emulator", "")
+        standalone_bin = self.find_emulator_binary(standalone_slug) if standalone_slug else None
+
+        preferred_mode = profile["preferred_mode"]
+        retroarch_ready = bool(ra_bin and core_bin)
+        standalone_ready = bool(standalone_bin)
+        emulator_ready = retroarch_ready if preferred_mode == "retroarch" else standalone_ready
+        if not emulator_ready:
+            emulator_ready = retroarch_ready or standalone_ready
+
+        preset_applied = bool(receipt and all(Path(p).is_file() for p in receipt.get("config_files", [])))
+
+        if emulator_ready and preset_applied and bios["ready"]:
+            status = "ready"
+            next_action = "Ready to play"
+        elif emulator_ready and preset_applied and not bios["ready"]:
+            status = "missing_bios"
+            next_action = f"Place {', '.join(bios['missing'])} into {bios['directory']}"
+        else:
+            status = "needs_setup"
+            next_action = "Click 1-Click Setup to install & preconfigure this system"
+
+        return {
+            "platform": canon,
+            "system_name": profile["system_name"],
+            "preferred_mode": preferred_mode,
+            "status": status,
+            "ready": status == "ready",
+            "next_action": next_action,
+            "preset_applied": preset_applied,
+            "quality": receipt.get("quality", "recommended") if receipt else "recommended",
+            "retroarch": {
+                "binary": str(ra_bin) if ra_bin else "",
+                "core_id": core_id,
+                "core_path": str(core_bin) if core_bin else "",
+                "ready": retroarch_ready,
+            },
+            "standalone": {
+                "emulator": standalone_slug,
+                "binary": str(standalone_bin) if standalone_bin else "",
+                "ready": standalone_ready,
+            },
+            "bios": bios,
+            "config_files": receipt.get("config_files", []) if receipt else [],
+        }
+
+    def list_systems(self) -> dict[str, Any]:
+        """Return readiness summary for all supported gaming systems."""
+        rows = [self.system_readiness(slug) for slug in presets.SYSTEM_PROFILES]
+        ready_count = sum(1 for r in rows if r["ready"])
+        return {
+            "host": f"{platform.system()} {platform.machine()}",
+            "total": len(rows),
+            "ready": ready_count,
+            "quality_presets": presets.QUALITY_PRESETS,
+            "systems": rows,
+        }
+
+    def _install_emulator_latest(self, slug: str, scanner: Callable[[Path], None] | None = None) -> dict[str, Any]:
+        existing = self.find_emulator_binary(slug)
+        if existing:
+            return {"ok": True, "already_installed": True, "binary": str(existing)}
+        release: dict[str, Any] = {}
+        try:
+            release = self.emulator_hub.release(slug)
+            installable = [a for a in release.get("assets", []) if a.get("installable")]
+            if installable:
+                chosen = installable[0]
+                result = self.emulator_hub.install(slug, chosen["name"], chosen["sha256"], scanner=scanner)
+                return {**result, "asset": chosen["name"], "method": "portable_release"}
+        except Exception:
+            pass
+
+        if IS_WINDOWS and slug in WINGET_PACKAGES and shutil.which("winget"):
+            pkg_id = WINGET_PACKAGES[slug]
+            proc = subprocess.run(
+                [
+                    "winget", "install", "--id", pkg_id, "--exact",
+                    "--silent", "--accept-package-agreements", "--accept-source-agreements",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=300,
+                shell=False,
+            )
+            if proc.returncode == 0 or self.find_emulator_binary(slug):
+                return {
+                    "ok": True,
+                    "method": "winget",
+                    "package_id": pkg_id,
+                    "binary": str(self.find_emulator_binary(slug) or ""),
+                }
+
+        if not IS_WINDOWS and not IS_MACOS and slug in FLATPAK_PACKAGES and shutil.which("flatpak"):
+            app_id = FLATPAK_PACKAGES[slug]
+            proc = subprocess.run(
+                ["flatpak", "install", "-y", "flathub", app_id],
+                capture_output=True,
+                text=True,
+                timeout=300,
+                shell=False,
+            )
+            if proc.returncode == 0 or self.find_emulator_binary(slug):
+                return {
+                    "ok": True,
+                    "method": "flatpak",
+                    "app_id": app_id,
+                    "binary": str(self.find_emulator_binary(slug) or ""),
+                }
+
+        return {
+            "ok": False,
+            "manual_setup": True,
+            "note": release.get("note") or "No automatic portable build for this host; download manually.",
+            "website": release.get("website", ""),
+        }
+
+    def setup_system(
+        self,
+        platform_slug: str,
+        *,
+        quality: str = "recommended",
+        prefer_standalone: bool | None = None,
+        install_binary: bool = True,
+        install_core: bool = True,
+        fullscreen: bool = False,
+        scanner: Callable[[Path], None] | None = None,
+    ) -> dict[str, Any]:
+        """One-click install and preconfigure an emulator/core for the requested system."""
+        profile = presets.resolve_system(platform_slug)
+        use_standalone = (
+            prefer_standalone
+            if prefer_standalone is not None
+            else (profile["preferred_mode"] == "standalone" or not profile.get("libretro_core"))
+        )
+
+        steps: list[dict[str, Any]] = []
+        emulator_override: str | None = None
+
+        if use_standalone and profile.get("standalone_emulator"):
+            emu_slug = profile["standalone_emulator"]
+            emulator_override = emu_slug
+            if install_binary:
+                install_res = self._install_emulator_latest(emu_slug, scanner=scanner)
+                steps.append({"step": f"install:{emu_slug}", **install_res})
+        else:
+            emulator_override = "retroarch"
+            if install_binary:
+                ra_res = self._install_emulator_latest("retroarch", scanner=scanner)
+                steps.append({"step": "install:retroarch", **ra_res})
+            if install_core and profile.get("libretro_core"):
+                core_id = profile["libretro_core"]
+                if not self.find_core_binary(core_id):
+                    core_res = self.core_hub.install(core_id, scanner=scanner)
+                    steps.append({"step": f"core:{core_id}", **core_res})
+                else:
+                    steps.append({"step": f"core:{core_id}", "ok": True, "already_installed": True})
+
+        preset_res = presets.apply_preset(
+            self.data_dir,
+            profile["platform"],
+            quality=quality,
+            emulator_override=emulator_override,
+            fullscreen=fullscreen,
+        )
+        steps.append({"step": "apply_preset", "ok": True, "config_files": preset_res["config_files"]})
+
+        readiness = self.system_readiness(profile["platform"])
+        return {
+            "ok": True,
+            "platform": profile["platform"],
+            "system_name": profile["system_name"],
+            "emulator": emulator_override,
+            "steps": steps,
+            "preset": preset_res,
+            "readiness": readiness,
+        }
+
+    def build_launch_command(
+        self,
+        platform_slug: str,
+        rom_path: Path | str,
+        *,
+        prefer_standalone: bool | None = None,
+        fullscreen: bool | None = None,
+    ) -> dict[str, Any]:
+        """Build an injection-safe argv list to launch a ROM with its configured emulator."""
+        rom = Path(rom_path).expanduser().resolve()
+        if not rom.is_file():
+            raise FileNotFoundError(f"ROM file not found: {rom}")
+
+        profile = presets.resolve_system(platform_slug)
+        canon = profile["platform"]
+        receipt = self._read_system_receipt(canon) or {}
+        use_standalone = (
+            prefer_standalone
+            if prefer_standalone is not None
+            else (
+                receipt.get("emulator", "") not in ("", "retroarch")
+                if receipt
+                else profile["preferred_mode"] == "standalone"
+            )
+        )
+        want_fullscreen = bool(fullscreen) if fullscreen is not None else bool(receipt.get("fullscreen", False))
+
+        if not use_standalone:
+            ra_bin = self.find_emulator_binary("retroarch")
+            core_bin = self.find_core_binary(profile.get("libretro_core", ""))
+            if ra_bin and core_bin:
+                cfg = self.tools_dir / "retroarch" / "romarr-retroarch.cfg"
+                cmd = [str(ra_bin)]
+                if cfg.is_file():
+                    cmd.extend(["--appendconfig", str(cfg)])
+                if want_fullscreen:
+                    cmd.append("--fullscreen")
+                cmd.extend(["-L", str(core_bin), str(rom)])
+                return {
+                    "emulator": "retroarch",
+                    "core": profile.get("libretro_core", ""),
+                    "config_path": str(cfg) if cfg.is_file() else "",
+                    "cwd": str(ra_bin.parent),
+                    "command": cmd,
+                }
+            if prefer_standalone is False:
+                raise RuntimeError(
+                    f"RetroArch or core '{profile.get('libretro_core')}' is not installed for {canon}. Run 1-Click Setup first."
+                )
+
+        emu_slug = profile.get("standalone_emulator", "")
+        emu_bin = self.find_emulator_binary(emu_slug) if emu_slug else None
+        if not emu_bin:
+            raise RuntimeError(f"No emulator installed for {canon}. Run 1-Click Setup first.")
+
+        preset_dir = self.tools_dir / "presets" / emu_slug
+        cmd = [str(emu_bin)]
+        if emu_slug == "dolphin":
+            if (preset_dir / "User").is_dir():
+                cmd.extend(["-u", str(preset_dir / "User")])
+            cmd.extend(["-b", "-e", str(rom)])
+        elif emu_slug == "pcsx2":
+            if want_fullscreen:
+                cmd.append("-fullscreen")
+            cmd.extend(["-batch", "--", str(rom)])
+        elif emu_slug == "duckstation":
+            if want_fullscreen:
+                cmd.append("-fullscreen")
+            cmd.extend(["-batch", "--", str(rom)])
+        elif emu_slug in ("dosbox-x", "dosbox-staging"):
+            conf = preset_dir / "romarr-dosbox.conf"
+            if conf.is_file():
+                cmd.extend(["-conf", str(conf)])
+            cmd.append(str(rom))
+        elif emu_slug == "scummvm":
+            conf = preset_dir / "romarr-scummvm.ini"
+            if conf.is_file():
+                cmd.extend(["--config", str(conf)])
+            cmd.append(str(rom))
+        else:
+            cmd.append(str(rom))
+
+        return {
+            "emulator": emu_slug,
+            "core": "",
+            "config_path": str(preset_dir) if preset_dir.is_dir() else "",
+            "cwd": str(emu_bin.parent),
+            "command": cmd,
+        }
+
+    def launch_game(
+        self,
+        platform_slug: str,
+        rom_path: Path | str,
+        *,
+        prefer_standalone: bool | None = None,
+        fullscreen: bool | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Launch a ROM file locally using its preconfigured emulator."""
+        info = self.build_launch_command(
+            platform_slug,
+            rom_path,
+            prefer_standalone=prefer_standalone,
+            fullscreen=fullscreen,
+        )
+        if dry_run:
+            return {"ok": True, "launched": False, "dry_run": True, **info}
+
+        proc = subprocess.Popen(info["command"], cwd=info["cwd"], shell=False)
+        return {"ok": True, "launched": True, "dry_run": False, "pid": proc.pid, **info}

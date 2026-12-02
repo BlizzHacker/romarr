@@ -7887,6 +7887,21 @@ RENDER.emulators=async()=>{
       <a class="btn ghost" href="https://apps.microsoft.com/detail/9MXC51W17LH4" target="_blank" rel="noopener">Cartridge for Xbox</a>
     </div>
     <pre id="cartridge-status-result" role="status" style="margin-top:8px;"></pre></div>
+    <div class="card"><h3>One-Click Systems &amp; PC Storefronts</h3>
+      <p>Install &amp; preconfigure any console emulator with out-of-the-box presets, or connect GOG, Epic Games, Steam, Battle.net, EA, Ubisoft &amp; Amazon to install and launch PC games.</p>
+      <div class="row">
+        <select id="sys-quality" aria-label="Preset quality">
+          <option value="recommended">Recommended Preset</option>
+          <option value="performance">Performance Preset</option>
+          <option value="high_res">High-Res (4K) Preset</option>
+          <option value="handheld">Handheld / Crisp Pixels</option>
+        </select>
+        <button class="btn ghost" id="sys-refresh">Refresh Systems &amp; Storefronts</button>
+      </div>
+      <div id="sys-readiness-list" class="pgrid" style="margin-top:10px;"></div>
+      <h4 style="margin-top:14px;">PC Storefronts (GOG · Epic · Steam · Battle.net · EA · Ubisoft · Amazon)</h4>
+      <div id="sf-list" class="pgrid" style="margin-top:8px;"></div>
+      <pre id="sys-sf-status" role="status" style="margin-top:8px;"></pre></div>
     <div class="card"><h3>Emulator Hub</h3>
     <p>Find an emulator, check its setup guide, then add your games. Install buttons install on the
     <b>ROMarr host</b>. Use the upstream downloads on a different gaming device.</p>
@@ -8039,7 +8054,44 @@ RENDER.emulators=async()=>{
     }catch(error){if(current()&&inspectVersion===inspection)output.textContent=error.message;}
     finally{if(current())button.disabled=false;}
   });
-  await load();
+  const loadSystemsAndStorefronts=async()=>{
+    const sysBox=$('#sys-readiness-list'), sfBox=$('#sf-list'), out=$('#sys-sf-status');
+    if(!sysBox||!sfBox)return;
+    try{
+      const [sysData,sfData]=await Promise.all([j('/api/v1/systems/readiness'),j('/api/v1/storefronts')]);
+      if(!current())return;
+      sysBox.innerHTML=(sysData.systems||[]).slice(0,16).map(s=>`<div class="card"><strong>${esc(s.system_name)}</strong>
+        <p class="help">${esc(s.status)} · ${esc(s.next_action)}</p>
+        <button class="btn" data-setup-sys="${esc(s.platform)}">1-Click Setup</button></div>`).join('');
+      sysBox.querySelectorAll('[data-setup-sys]').forEach(btn=>btn.onclick=async()=>{
+        btn.disabled=true;out.textContent='Installing and configuring '+btn.dataset.setupSys+'…';
+        try{
+          const res=await j('/api/v1/systems/setup',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({platform:btn.dataset.setupSys,quality:$('#sys-quality').value})});
+          if(current()){out.textContent=JSON.stringify(res,null,2);await loadSystemsAndStorefronts();}
+        }catch(e){if(current())out.textContent='Setup error: '+e.message;}
+        finally{if(current())btn.disabled=false;}
+      });
+      sfBox.innerHTML=(sfData.storefronts||[]).map(s=>`<div class="card"><strong>${esc(s.name)}</strong>
+        <p class="help">${s.authenticated?'Connected':'Not connected'} · ${s.local_installed_count||0} local</p>
+        <div class="row"><button class="btn ghost" data-sf-auth="${esc(s.store)}">Connect</button>
+        <button class="btn ghost" data-sf-games="${esc(s.store)}">Games</button></div></div>`).join('');
+      sfBox.querySelectorAll('[data-sf-auth]').forEach(btn=>btn.onclick=async()=>{
+        try{
+          const info=await j('/api/v1/storefronts/auth-url?store='+encodeURIComponent(btn.dataset.sfAuth));
+          if(current())out.textContent=(info.url?('Login URL: '+info.url+'\n\n'):'')+(info.instructions||'');
+        }catch(e){if(current())out.textContent=e.message;}
+      });
+      sfBox.querySelectorAll('[data-sf-games]').forEach(btn=>btn.onclick=async()=>{
+        try{
+          const g=await j('/api/v1/storefronts/games?store='+encodeURIComponent(btn.dataset.sfGames));
+          if(current())out.textContent=JSON.stringify(g,null,2);
+        }catch(e){if(current())out.textContent=e.message;}
+      });
+    }catch(e){if(current()&&out)out.textContent='Could not load systems/storefronts: '+e.message;}
+  };
+  if($('#sys-refresh'))$('#sys-refresh').onclick=loadSystemsAndStorefronts;
+  await Promise.all([load(),loadSystemsAndStorefronts()]);
 };
 
 // --- Metadata --------------------------------------------------------------
