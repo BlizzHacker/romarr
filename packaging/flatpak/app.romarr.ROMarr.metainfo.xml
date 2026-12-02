@@ -87,6 +87,18 @@
   </keywords>
 
   <releases>
+    <release version="1.20.0" date="2026-12-01">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.20.0</url>
+      <description>
+        <ul>
+          <li>Format planning and verified round-trip ROM conversion with safe cleanup and playlist updates.</li>
+          <li>Game version identity, explained recovery for offline/removed libraries, and improved mobile layout.</li>
+          <li>Redesigned System Update page with clearer channel controls and status reporting.</li>
+          <li>Health page, health report API, and redacted support bundle export.</li>
+          <li>Clear Manual Import scan errors and Blocklist Unblock recovery into Activity or Wanted.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.19.0" date="2026-11-30">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.19.0</url>
       <description>
