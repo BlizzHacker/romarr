@@ -12088,7 +12088,8 @@ def make_handler(service: ROMarr):
                     result = EmulatorHub(service.store.path.parent).catalog(
                         (query.get("q") or [""])[0], int((query.get("offset") or ["0"])[0]),
                         int((query.get("limit") or ["60"])[0]),
-                        host_platform=(query.get("host_platform") or [""])[0])
+                        host_platform=(query.get("host_platform") or [""])[0],
+                        system_family=(query.get("system_family") or [""])[0])
                     return self._json(200, result)
                 except (ValueError, OSError):
                     return self._json(400, {"error": "Could not load this catalog page"})
@@ -12124,6 +12125,50 @@ def make_handler(service: ROMarr):
                     return self._json(200, result)
                 except (ValueError, requests.RequestException):
                     return self._json(400, {"error": "Could not check this upstream release. Use its downloads page."})
+            if route.path == "/api/v1/systems/readiness":
+                try:
+                    from . import runtime_setup as _rs
+                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    plat = (query.get("platform") or [""])[0].strip()
+                    result = mgr.system_readiness(plat) if plat else mgr.list_systems()
+                    return self._json(200, result)
+                except ValueError as err:
+                    return self._json(400, {"error": str(err)})
+                except OSError:
+                    return self._json(500, {"error": "Could not inspect system readiness"})
+            if route.path == "/api/v1/storefronts":
+                try:
+                    from .storefronts import StorefrontManager
+                    return self._json(200, StorefrontManager(service.store.path.parent).overview())
+                except Exception as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/storefronts/games":
+                try:
+                    from .storefronts import StorefrontManager
+                    store_id = (query.get("store") or [""])[0].strip() or None
+                    return self._json(200, StorefrontManager(service.store.path.parent).list_games(store_id))
+                except ValueError as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/storefronts/auth-url":
+                try:
+                    from .storefronts import StorefrontManager
+                    store_id = (query.get("store") or [""])[0].strip()
+                    return self._json(200, StorefrontManager(service.store.path.parent).auth_url(store_id))
+                except ValueError as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/agent/capabilities":
+                try:
+                    from .local_agent import LocalAgent
+                    return self._json(200, LocalAgent(service.store.path.parent).capabilities())
+                except Exception as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/backends/wine/status":
+                try:
+                    from .backends import WineProtonRunner
+                    runner = WineProtonRunner(service.store.path.parent)
+                    return self._json(200, {**runner.status(), "prefixes": runner.list_prefixes()})
+                except Exception as err:
+                    return self._json(400, {"error": str(err)})
             if route.path == "/api/v1/cartridge/status":
                 try:
                     return self._json(200, CartridgeHub(service.store.path.parent).status())
@@ -14043,6 +14088,18 @@ def make_handler(service: ROMarr):
                     log.warning("Core installation failed: %s", type(err).__name__)
                     return self._json(400, {"error": str(err) if isinstance(err, (ValueError, scanners.ScanUnavailable))
                                            else "Could not install this core"})
+            if route.path == "/api/v1/emulators/auto-install":
+                try:
+                    from . import runtime_setup as _rs
+                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    slug = str(body.get("id") or "").strip().lower()
+                    if not slug:
+                        raise ValueError("Emulator id is required")
+                    result = mgr._install_emulator_latest(slug, scanner=service.scan_installation)
+                    return self._json(200, result)
+                except (ValueError, OSError, RuntimeError, requests.RequestException, scanners.ScanUnavailable) as err:
+                    log.warning("Emulator auto-install failed: %s", type(err).__name__)
+                    return self._json(400, {"error": str(err) if isinstance(err, (ValueError, RuntimeError, scanners.ScanUnavailable)) else "Emulator auto-install failed"})
             if route.path == "/api/v1/emulators/install":
                 try:
                     emulator_hub = EmulatorHub(service.store.path.parent)
@@ -14072,6 +14129,177 @@ def make_handler(service: ROMarr):
                     result = cartridge_hub.launch(port=port_val, game_id=str(body.get("game_id") or "") or None)
                     return self._json(200, result)
                 except Exception as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/systems/setup":
+                try:
+                    from . import runtime_setup as _rs
+                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    prefer = body.get("prefer_standalone")
+                    result = mgr.setup_system(
+                        str(body.get("platform") or ""),
+                        quality=str(body.get("quality") or "recommended"),
+                        prefer_standalone=bool(prefer) if prefer is not None else None,
+                        emulator_override=(str(body.get("emulator") or "").strip() or None),
+                        install_binary=body.get("install_binary", True) is not False,
+                        install_core=body.get("install_core", True) is not False,
+                        fullscreen=bool(body.get("fullscreen", False)),
+                        scanner=service.scan_installation,
+                    )
+                    return self._json(200, result)
+                except (ValueError, OSError, requests.RequestException, scanners.ScanUnavailable) as err:
+                    log.warning("System setup failed: %s", type(err).__name__)
+                    return self._json(400, {"error": str(err) if isinstance(err, (ValueError, scanners.ScanUnavailable)) else "System setup failed"})
+            if route.path == "/api/v1/systems/directories":
+                try:
+                    from . import presets as _presets
+                    return self._json(200, {"ok": True, "directories": _presets.save_directories(service.store.path.parent, dict(body))})
+                except (ValueError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/systems/autofind":
+                try:
+                    from . import runtime_setup as _rs
+                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    extra = body.get("folders") if isinstance(body.get("folders"), list) else []
+                    return self._json(200, mgr.auto_find(extra_folders=[str(x) for x in extra]))
+                except (ValueError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/systems/preset":
+                try:
+                    from . import presets as _presets
+                    result = _presets.apply_preset(
+                        service.store.path.parent,
+                        str(body.get("platform") or ""),
+                        quality=str(body.get("quality") or "recommended"),
+                        emulator_override=(str(body.get("emulator") or "").strip() or None),
+                        fullscreen=bool(body.get("fullscreen", False)),
+                    )
+                    return self._json(200, result)
+                except (ValueError, OSError) as err:
+                    return self._json(400, {"error": str(err) if isinstance(err, ValueError) else "Could not apply preset"})
+            if route.path == "/api/v1/systems/launch":
+                try:
+                    from . import runtime_setup as _rs
+                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    prefer = body.get("prefer_standalone")
+                    fs = body.get("fullscreen")
+                    result = mgr.launch_game(
+                        str(body.get("platform") or ""),
+                        str(body.get("rom_path") or ""),
+                        prefer_standalone=bool(prefer) if prefer is not None else None,
+                        fullscreen=bool(fs) if fs is not None else None,
+                        dry_run=bool(body.get("dry_run", False)),
+                        allowed_roots=[service.store.path.parent],
+                    )
+                    return self._json(200, result)
+                except (ValueError, FileNotFoundError, RuntimeError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/storefronts/auth":
+                try:
+                    from .storefronts import StorefrontManager
+                    mgr = StorefrontManager(service.store.path.parent)
+                    result = mgr.authenticate(str(body.get("store") or ""), dict(body))
+                    return self._json(200, result)
+                except (ValueError, RuntimeError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/storefronts/logout":
+                try:
+                    from .storefronts import StorefrontManager
+                    mgr = StorefrontManager(service.store.path.parent)
+                    return self._json(200, mgr.logout(str(body.get("store") or "")))
+                except ValueError as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/storefronts/install":
+                try:
+                    from .storefronts import StorefrontManager
+                    mgr = StorefrontManager(service.store.path.parent)
+                    result = mgr.install_game(
+                        str(body.get("store") or ""),
+                        str(body.get("app_id") or ""),
+                        install_dir=body.get("install_dir"),
+                        dry_run=bool(body.get("dry_run", False)),
+                    )
+                    return self._json(200, result)
+                except (ValueError, RuntimeError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/storefronts/launch":
+                try:
+                    from .storefronts import StorefrontManager
+                    mgr = StorefrontManager(service.store.path.parent)
+                    result = mgr.launch_game(
+                        str(body.get("store") or ""),
+                        str(body.get("app_id") or ""),
+                        wine_prefix=body.get("wine_prefix"),
+                        dry_run=bool(body.get("dry_run", False)),
+                    )
+                    return self._json(200, result)
+                except (ValueError, RuntimeError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/agent/execute":
+                try:
+                    from .local_agent import LocalAgent
+                    agent = LocalAgent(service.store.path.parent)
+                    result = agent.execute_action(str(body.get("action") or ""), body.get("payload") or {})
+                    return self._json(200, result)
+                except (ValueError, FileNotFoundError, RuntimeError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/backends/wine/prefix":
+                try:
+                    from .backends import WineProtonRunner
+                    runner = WineProtonRunner(service.store.path.parent)
+                    result = runner.create_prefix(
+                        str(body.get("name") or ""),
+                        recipe=str(body.get("recipe") or "generic"),
+                        proton_path=str(body.get("proton_path") or ""),
+                        dry_run=bool(body.get("dry_run", False)),
+                    )
+                    return self._json(200, result)
+                except (ValueError, RuntimeError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/backends/wine/launch":
+                try:
+                    from .backends import WineProtonRunner
+                    runner = WineProtonRunner(service.store.path.parent)
+                    result = runner.launch_windows_exe(
+                        str(body.get("prefix") or ""),
+                        str(body.get("exe_path") or ""),
+                        args=list(body.get("args") or []),
+                        use_umu=body.get("use_umu", True) is not False,
+                        dry_run=bool(body.get("dry_run", False)),
+                    )
+                    return self._json(200, result)
+                except (ValueError, FileNotFoundError, RuntimeError, OSError) as err:
+                    return self._json(400, {"error": str(err)})
+            if route.path == "/api/v1/backends/proxmox/vm":
+                try:
+                    from .backends import ProxmoxVMController
+                    ctrl = ProxmoxVMController(
+                        str(body.get("host") or ""),
+                        str(body.get("token_id") or ""),
+                        str(body.get("token_secret") or ""),
+                        port=int(body.get("port") or 8006),
+                        verify_ssl=bool(body.get("verify_ssl", False)),
+                    )
+                    op = str(body.get("action") or "list").strip().lower()
+                    node = str(body.get("node") or "").strip()
+                    if op == "nodes":
+                        result = {"ok": True, "nodes": ctrl.list_nodes()}
+                    elif op == "list":
+                        result = {"ok": True, "vms": ctrl.list_vms(node)}
+                    elif op == "status":
+                        result = {"ok": True, "vm": ctrl.vm_status(node, int(body["vmid"]))}
+                    elif op == "start":
+                        result = ctrl.start_vm(node, int(body["vmid"]))
+                    elif op == "stop":
+                        result = ctrl.stop_vm(node, int(body["vmid"]), graceful=body.get("graceful", True) is not False)
+                    elif op == "clone":
+                        result = ctrl.clone_gaming_vm(
+                            node, int(body["template_vmid"]), int(body["new_vmid"]), str(body.get("name") or ""),
+                            full=bool(body.get("full", False)),
+                        )
+                    else:
+                        raise ValueError(f"Unsupported Proxmox action: {op}")
+                    return self._json(200, result)
+                except (ValueError, KeyError, requests.RequestException) as err:
                     return self._json(400, {"error": str(err)})
             if route.path == "/api/v1/emulators/plug-and-play":
                 try:
