@@ -389,10 +389,12 @@ class RuntimeSetupManager:
         raw = str(rom_path or "").strip()
         if not raw or "\x00" in raw:
             raise ValueError("Invalid ROM path")
-        rom = Path(raw).expanduser().resolve()
+        norm_rom = os.path.normpath(os.path.realpath(os.path.expanduser(raw)))
         if allowed_roots:
-            if not any(rom.is_relative_to(Path(r).resolve()) for r in allowed_roots):
+            allowed_norm = [os.path.realpath(str(r)) for r in allowed_roots]
+            if not any(norm_rom.startswith(base + os.sep) for base in allowed_norm):
                 raise ValueError("ROM path is outside configured ROMarr directories")
+        rom = Path(norm_rom)
         if not rom.is_file() or rom.is_symlink():
             raise FileNotFoundError(f"ROM file not found: {rom}")
 

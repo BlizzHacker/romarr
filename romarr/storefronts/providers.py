@@ -325,16 +325,33 @@ class GogProvider(StorefrontProvider):
                 token = (auth_data.get(GOG_CLIENT_ID) or auth_data).get("access_token", "")
                 if token:
                     http = self.http or requests.Session()
-                    resp = http.get(
-                        "https://embed.gog.com/user/data/games",
-                        headers={"Authorization": f"Bearer {token}"},
-                        timeout=15,
-                    )
-                    if resp.ok:
-                        for gid in resp.json().get("owned", []):
-                            aid = str(gid)
-                            if aid not in games:
-                                games[aid] = StoreGame(store="gog", app_id=aid, title=f"GOG Game #{aid}", installed=False)
+                    hdrs = {"Authorization": f"Bearer {token}"}
+                    page = 1
+                    total_pages = 1
+                    while page <= total_pages and page <= 20:
+                        resp = http.get(
+                            "https://embed.gog.com/account/getFilteredProducts",
+                            params={"mediaType": 1, "page": page},
+                            headers=hdrs,
+                            timeout=15,
+                        )
+                        if not resp.ok:
+                            break
+                        payload = resp.json()
+                        total_pages = int(payload.get("totalPages") or 1)
+                        for prod in payload.get("products", []):
+                            aid = str(prod.get("id") or "")
+                            title = str(prod.get("title") or f"GOG Game #{aid}")
+                            if aid and aid not in games:
+                                games[aid] = StoreGame(store="gog", app_id=aid, title=title, installed=False)
+                        page += 1
+                    if not games:
+                        resp = http.get("https://embed.gog.com/user/data/games", headers=hdrs, timeout=15)
+                        if resp.ok:
+                            for gid in resp.json().get("owned", []):
+                                aid = str(gid)
+                                if aid not in games:
+                                    games[aid] = StoreGame(store="gog", app_id=aid, title=f"GOG Game #{aid}", installed=False)
             except Exception:
                 pass
         return sorted(games.values(), key=lambda g: (not g.installed, g.title.lower()))

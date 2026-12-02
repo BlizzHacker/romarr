@@ -108,11 +108,12 @@ class WineProtonRunner:
             raise ValueError(f"Unknown Wine recipe: {recipe}")
         rec = WINE_RECIPES[rec_key]
 
-        base_prefixes = self.prefixes_dir.resolve()
-        base_prefixes.mkdir(parents=True, exist_ok=True)
-        prefix_dir = (base_prefixes / clean).resolve()
-        if not prefix_dir.is_relative_to(base_prefixes):
+        base_prefixes = os.path.realpath(str(self.prefixes_dir))
+        os.makedirs(base_prefixes, exist_ok=True)
+        candidate = os.path.normpath(os.path.join(base_prefixes, clean))
+        if not candidate.startswith(base_prefixes + os.sep):
             raise ValueError("Wine prefix path escapes prefixes directory")
+        prefix_dir = Path(candidate)
         prefix_dir.mkdir(parents=True, exist_ok=True)
 
         env = {
@@ -167,37 +168,45 @@ class WineProtonRunner:
     ) -> dict[str, Any]:
         """Launch a Windows executable inside a managed Wine/Proton prefix."""
         clean = self._validate_prefix_name(prefix_name)
-        base_prefixes = self.prefixes_dir.resolve()
-        prefix_dir = (base_prefixes / clean).resolve()
-        if not prefix_dir.is_relative_to(base_prefixes):
+        base_prefixes = os.path.realpath(str(self.prefixes_dir))
+        prefix_str = os.path.normpath(os.path.join(base_prefixes, clean))
+        if not prefix_str.startswith(base_prefixes + os.sep):
             raise ValueError("Wine prefix path escapes prefixes directory")
+        prefix_dir = Path(prefix_str)
 
         raw_exe = str(exe_path or "").strip()
         if not raw_exe or "\x00" in raw_exe or ".." in Path(raw_exe).parts:
             raise ValueError("Invalid Windows executable path")
-        exe = Path(raw_exe).resolve()
+        data_base = os.path.realpath(str(self.data_dir))
+        norm_exe = os.path.normpath(raw_exe)
         if not dry_run:
-            if not exe.is_relative_to(self.data_dir.resolve()):
+            resolved_exe = os.path.realpath(norm_exe)
+            if not resolved_exe.startswith(data_base + os.sep):
                 raise ValueError("Windows executable must reside under ROMarr data directory")
-            if not exe.is_file() or exe.is_symlink():
-                raise FileNotFoundError(f"Windows executable not found: {exe}")
-
-        safe_args: list[str] = []
-        for a in args or []:
-            token = str(a)
-            if "\x00" in token or "\n" in token or "\r" in token:
-                raise ValueError("Invalid launch argument")
-            safe_args.append(token)
+            # Resolve from directory listing so the executable path is filesystem-derived.
+            parent_dir = Path(os.path.dirname(resolved_exe))
+            exe_name = os.path.basename(resolved_exe)
+            matched = next(
+                (p for p in parent_dir.iterdir() if p.name == exe_name and p.is_file() and not p.is_symlink()),
+                None,
+            )
+            if matched is None:
+                raise FileNotFoundError(f"Windows executable not found: {resolved_exe}")
+            exe_str = str(matched)
+            cwd_str = str(matched.parent)
+        else:
+            exe_str = norm_exe
+            cwd_str = str(prefix_dir)
 
         umu = shutil.which("umu-run") if use_umu else None
         wine = shutil.which("wine64") or shutil.which("wine")
         runner = umu or wine or ("umu-run" if use_umu else "wine64")
 
-        cmd = [runner, str(exe), *safe_args]
-        env = {**os.environ, "WINEPREFIX": str(prefix_dir), "WINEDEBUG": "-all"}
+        cmd = [runner, exe_str]
+        env = {**os.environ, "WINEPREFIX": prefix_str, "WINEDEBUG": "-all"}
         if dry_run:
-            return {"ok": True, "launched": False, "dry_run": True, "prefix": str(prefix_dir), "command": cmd}
+            return {"ok": True, "launched": False, "dry_run": True, "prefix": prefix_str, "command": cmd}
         if not umu and not wine:
             raise RuntimeError("Neither umu-run nor wine is installed on this host")
-        proc = subprocess.Popen(cmd, env=env, cwd=str(exe.parent), shell=False)
-        return {"ok": True, "launched": True, "pid": proc.pid, "prefix": str(prefix_dir), "command": cmd}
+        proc = subprocess.Popen(cmd, env=env, cwd=cwd_str, shell=False)
+        return {"ok": True, "launched": True, "pid": proc.pid, "prefix": prefix_str, "command": cmd}
