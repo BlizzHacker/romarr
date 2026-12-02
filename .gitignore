@@ -16,6 +16,7 @@ romarr.json.*
 *.sqlite
 *.sqlite-*
 backends/
+!romarr/backends/
 .rom-hub/
 .env.*
 broken-downloads-*.json
