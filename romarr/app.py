@@ -667,11 +667,10 @@ class ROMarr:
                                 if isinstance(client, Transmission) else client.torrents())
                     polled_at = time.time()
                     rows = [row for row in torrents if row.get("category") == self.SOUNDTRACK_CATEGORY]
-                    client_maps = self._path_mappings_for(client)
                     for scope, store in mine:
                         try:
                             store.process_watches(rows, lambda k, scope=scope: self._soundtrack_target(scope + ":" + k),
-                                lambda path, m=client_maps: str(map_remote_path(path, m)), client_id=client_id,
+                                lambda path, c=client: str(map_remote_path(path, self._path_mappings_for(c, path))), client_id=client_id,
                                 polled_at=polled_at)
                         except Exception as exc:
                             log.warning("Soundtrack watch failed: %s", type(exc).__name__)
@@ -1858,7 +1857,9 @@ class ROMarr:
         for cfg in self.store.list_items("libraries"):
             if not cfg.get("enable", True):
                 continue
-            backend = build_library_from_config(cfg, platform_folders=self.platform_folders(cfg))
+            merged_folders = self.platform_folders(cfg)
+            build_cfg = dict(cfg, platform_folders=merged_folders) if merged_folders else cfg
+            backend = build_library_from_config(build_cfg)
             if backend is not None:
                 built.append((cfg, backend))
         self.game_libraries = built
@@ -1874,7 +1875,8 @@ class ROMarr:
         # its replacement: RomM game ids are only unique per server.
         identity = tuple((str(cfg.get("romarr_id") or cfg.get("id") or cfg.get("name") or ""),
                           str(cfg.get("type") or ""), str(cfg.get("url") or ""), str(cfg.get("path") or ""),
-                          str(cfg.get("name") or ""))
+                          str(cfg.get("name") or ""),
+                          tuple(sorted(self.platform_folders(cfg).items())))
                          for cfg, _backend in built)
         if getattr(self, "_library_identity", identity) != identity:
             # Refresh passes already reading the old server check this before publishing.
@@ -2137,21 +2139,28 @@ class ROMarr:
                 if (identity := active_torrent_queue_hash(item, getattr(client, "romarr_id", ""))))
         return client
 
-    def _path_mappings_for(self, client=None) -> list[dict]:
+    def _path_mappings_for(self, client=None, path: str = "") -> list[dict]:
         """Return remote->local path mappings for `client`, client override first.
 
         When multiple clients (e.g. qBittorrent and SABnzbd in separate
         containers) both report `/downloads`, per-client Remote Path / Local Path
         overrides let each client map to its own mount point inside ROMarr.
+        When `path` matches the client's own mapping, only that mapping is
+        returned so a longer global prefix cannot hijack another client's files.
         """
         mappings: list[dict] = []
         if client is not None:
             per_client = getattr(client, "romarr_path_mapping", None)
             if isinstance(per_client, dict):
-                remote = str(per_client.get("remote") or "").strip()
-                local = str(per_client.get("local") or "").strip()
+                remote = str(per_client.get("remote") or "").strip().rstrip("/\\")
+                local = str(per_client.get("local") or "").strip().rstrip("/\\")
                 if remote and local:
-                    mappings.append({"remote": remote, "local": local})
+                    entry = {"remote": remote, "local": local}
+                    if path:
+                        text = str(path)
+                        if text == remote or text.startswith(remote + "/") or text.startswith(remote + "\\"):
+                            return [entry]
+                    mappings.append(entry)
         global_maps = self.store.settings.get("remote_path_mappings") or []
         if isinstance(global_maps, list):
             mappings.extend(global_maps)
@@ -3831,9 +3840,9 @@ class ROMarr:
             return {"error": "download is not complete or cannot be found"}
         if torrent.get("_romarr_selection_error"):
             return {"error": torrent["_romarr_selection_error"]}
-        client_maps = self._path_mappings_for(source_client)
-        path = map_remote_path(torrent.get("content_path") or torrent.get("save_path", ""),
-                               client_maps)
+        raw_queue_path = str(torrent.get("content_path") or torrent.get("save_path", ""))
+        client_maps = self._path_mappings_for(source_client, raw_queue_path)
+        path = map_remote_path(raw_queue_path, client_maps)
         try:
             members = None
             if (getattr(item, "file_selection_required", False) or getattr(item, "selected_file", None)
@@ -6463,9 +6472,10 @@ class ROMarr:
                    and q.download_id in jobs
                    for q in self.queue):
                 return {"error": "this torrent belongs to an active download request"}
+            raw_source_root = str(torrent.get("save_path") or torrent.get("content_path") or "")
             source_root = map_remote_path(
-                torrent.get("save_path") or torrent.get("content_path") or "",
-                self._path_mappings_for(client))
+                raw_source_root,
+                self._path_mappings_for(client, raw_source_root))
             if not source_root or not Path(source_root).is_dir():
                 return {"error": "torrent source path is not mounted here"}
             stage_root = self.library / ".romarr-collection-spool"
@@ -11091,8 +11101,8 @@ class ROMarr:
             # pending queue row so already-imported or foreign downloads do not
             # trigger path mapping logs on every sweep (#110).
             source_client = torrent.get("_romarr_client")
-            client_maps = self._path_mappings_for(source_client)
             raw_download_path = str(torrent.get("content_path") or torrent.get("save_path") or "")
+            client_maps = self._path_mappings_for(source_client, raw_download_path)
             path = map_remote_path(raw_download_path, client_maps)
             members = None
             if (queue_item is not None and (

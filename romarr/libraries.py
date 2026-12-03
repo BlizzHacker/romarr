@@ -1360,9 +1360,14 @@ def build_library_from_config(cfg: dict, *, platform_folders: dict[str, str] | N
     key = cfg.get("api_key", "")
     user = cfg.get("username", "")
     pw = cfg.get("password", "")
-    folders = dict(platform_folders or {})
-    if isinstance(cfg.get("platform_folders"), dict):
-        folders.update(cfg["platform_folders"])
+    folders: dict[str, str] = {}
+    for source in (platform_folders, cfg.get("platform_folders")):
+        if isinstance(source, dict):
+            for slug, folder in source.items():
+                clean_slug = str(slug or "").strip().lower()
+                clean_folder = str(folder or "").strip()
+                if clean_slug and clean_folder:
+                    folders[clean_slug] = clean_folder
 
     if kind == "gaseous":
         return GaseousLibrary(GaseousConfig(base_url=url, api_key=key,

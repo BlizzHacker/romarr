@@ -6988,12 +6988,22 @@ RENDER.clients=async()=>{
   if(quickBtn) quickBtn.onclick=async()=>{
     quickBtn.disabled=true; quickBtn.textContent='Enabling…';
     const base=(SETTINGS&&SETTINGS.library_path)||'/downloads';
-    const saveOne=(type,name)=>j('/api/v1/downloadclient',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({type,name,enable:true,save_path:base})}).catch(e=>({error:e.message||'Request failed'}));
-    const r1=await saveOne('direct','Direct HTTP');
-    const r2=await saveOne('hub','ROM Hub');
-    const isDup=r=>r&&r.error&&/already set up/i.test(String(r.error));
-    const okNames=[!r1.error?'Direct HTTP':null,!r2.error?'ROM Hub':null].filter(Boolean);
+    const cfgAll=await j('/api/v1/config').catch(()=>({}));
+    const existingList=Array.isArray(cfgAll.download_clients)?cfgAll.download_clients:[];
+    const ensureOne=async(type,name)=>{
+      const found=existingList.find(x=>x&&String(x.type||'').toLowerCase()===type);
+      if(found){
+        if(found.enable!==false) return {already:true};
+        return j('/api/v1/downloadclient',{method:'POST',headers:{'content-type':'application/json'},
+          body:JSON.stringify({...found,enable:true})}).catch(e=>({error:e.message||'Request failed'}));
+      }
+      return j('/api/v1/downloadclient',{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({type,name,enable:true,save_path:base})}).catch(e=>({error:e.message||'Request failed'}));
+    };
+    const r1=await ensureOne('direct','Direct HTTP');
+    const r2=await ensureOne('hub','ROM Hub');
+    const isDup=r=>r&&(r.already||(r.error&&/already set up/i.test(String(r.error))));
+    const okNames=[!r1.error&&!isDup(r1)?'Direct HTTP':null,!r2.error&&!isDup(r2)?'ROM Hub':null].filter(Boolean);
     const already=[isDup(r1)?'Direct HTTP':null,isDup(r2)?'ROM Hub':null].filter(Boolean);
     const errs=[r1.error&&!isDup(r1)?('Direct HTTP: '+r1.error):null,r2.error&&!isDup(r2)?('ROM Hub: '+r2.error):null].filter(Boolean);
     if(okNames.length&&!errs.length) toast('Enabled '+okNames.join(' & ')+(already.length?' ('+already.join(' & ')+' already enabled)':''));
@@ -8851,12 +8861,22 @@ RENDER.setup=async()=>{
   bind('setup-oneclick-hub',async()=>{
     const btn=$('#setup-oneclick-hub'); if(btn)btn.disabled=true;
     const base=state.library_path||'/downloads';
-    const saveOne=(type,name)=>j('/api/v1/downloadclient',{method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({type,name,enable:true,save_path:base})}).catch(e=>({error:e.message||'Request failed'}));
-    const r1=await saveOne('direct','Direct HTTP');
-    const r2=await saveOne('hub','ROM Hub');
-    const isDup=r=>r&&r.error&&/already set up/i.test(String(r.error));
-    const okNames=[!r1.error?'Direct HTTP':null,!r2.error?'ROM Hub':null].filter(Boolean);
+    const cfgAll=await j('/api/v1/config').catch(()=>({}));
+    const existingList=Array.isArray(cfgAll.download_clients)?cfgAll.download_clients:[];
+    const ensureOne=async(type,name)=>{
+      const found=existingList.find(x=>x&&String(x.type||'').toLowerCase()===type);
+      if(found){
+        if(found.enable!==false) return {already:true};
+        return j('/api/v1/downloadclient',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({...found,enable:true})}).catch(e=>({error:e.message||'Request failed'}));
+      }
+      return j('/api/v1/downloadclient',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({type,name,enable:true,save_path:base})}).catch(e=>({error:e.message||'Request failed'}));
+    };
+    const r1=await ensureOne('direct','Direct HTTP');
+    const r2=await ensureOne('hub','ROM Hub');
+    const isDup=r=>r&&(r.already||(r.error&&/already set up/i.test(String(r.error))));
+    const okNames=[!r1.error&&!isDup(r1)?'Direct HTTP':null,!r2.error&&!isDup(r2)?'ROM Hub':null].filter(Boolean);
     const already=[isDup(r1)?'Direct HTTP':null,isDup(r2)?'ROM Hub':null].filter(Boolean);
     const errs=[r1.error&&!isDup(r1)?('Direct HTTP: '+r1.error):null,r2.error&&!isDup(r2)?('ROM Hub: '+r2.error):null].filter(Boolean);
     if(okNames.length&&!errs.length) toast('Enabled '+okNames.join(' & ')+(already.length?' ('+already.join(' & ')+' already enabled)':''));
