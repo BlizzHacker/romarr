@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.21.1
+PackageVersion: 1.21.2
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,12 +29,11 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Folder library platform overrides (#387): Folder libraries now honor global and per-library platform_folders overrides (e.g. Nintendo NES -> nes), invalidate library cache immediately when updated in Settings, and preserve unknown custom folder names so game detail pages open cleanly without duplicate imports.
-  - Direct HTTP singleton guard (#386): Prevent duplicate Direct HTTP download clients when clicking 1-Click Enable; existing disabled Direct HTTP / ROM Hub clients are cleanly re-enabled instead of failing.
-  - Per-client download path mappings & clearer import diagnostics (#388): External download clients (qBittorrent, SABnzbd, NZBGet, Transmission, Deluge, rTorrent, Aria2, etc.) now support per-client Remote Path and Local Path overrides (taking priority over global Remote Path Mappings) for multi-client container setups where two clients report the same path (e.g. /downloads). Missing download paths now record a clear, non-blocklisting diagnostic in Queue & History.
-  - LXC channel detection & switching (#377): Detect the installed release channel and support switching channels directly on Proxmox LXC installs.
-  - Bug fixes & security (#383): Resolved issues #378–#382 and updated fast-xml-parser (>= 5.12.1) for Dependabot #3 / Scorecard #86.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.21.1
+  - Upload NZB bytes to SABnzbd via mode=addfile (#391): SABnzbd.add() now fetches the NZB in ROMarr (32 MiB limit, verified <nzb, never logging the keyed Prowlarr/indexer URL) and uploads it directly with mode=addfile, falling back to mode=addurl only when ROMarr cannot fetch a valid NZB. Fixes Usenet grabs hanging on Prowlarr redirects when SABnzbd runs in a separate container or VPN without access to Prowlarr or the upstream indexer.
+  - Container & dependency security updates:
+  - Upgraded Alpine base packages (busybox, ssl_client >= 1.37.0-r32, libssl3, libcrypto3 >= 3.5.10-r0) and Debian browser image packages (libzstd1).
+  - Upgraded Python dependencies (urllib3>=2.8.0, setuptools>=78.1.1, msgpack>=1.2.3) resolving all 13 open Trivy code-scanning alerts.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.21.2
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
