@@ -3,6 +3,7 @@
 # verify=False CVE-2024-35195, extract_zipped_paths CVE-2026-25645), and a source
 # scan resolves a bare range to its lowest version.
 requests>=2.34.2
+urllib3>=2.8.0
 
 # Lets ROM Hub confine plugin subprocesses with a seccomp filter. Without it
 # the Hub refuses to run plugins at all unless ROMarr opts out of confinement
