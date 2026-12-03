@@ -667,10 +667,11 @@ class ROMarr:
                                 if isinstance(client, Transmission) else client.torrents())
                     polled_at = time.time()
                     rows = [row for row in torrents if row.get("category") == self.SOUNDTRACK_CATEGORY]
+                    client_maps = self._path_mappings_for(client)
                     for scope, store in mine:
                         try:
                             store.process_watches(rows, lambda k, scope=scope: self._soundtrack_target(scope + ":" + k),
-                                lambda path: str(map_remote_path(path, maps)), client_id=client_id,
+                                lambda path, m=client_maps: str(map_remote_path(path, m)), client_id=client_id,
                                 polled_at=polled_at)
                         except Exception as exc:
                             log.warning("Soundtrack watch failed: %s", type(exc).__name__)
@@ -1857,7 +1858,7 @@ class ROMarr:
         for cfg in self.store.list_items("libraries"):
             if not cfg.get("enable", True):
                 continue
-            backend = build_library_from_config(cfg)
+            backend = build_library_from_config(cfg, platform_folders=self.platform_folders(cfg))
             if backend is not None:
                 built.append((cfg, backend))
         self.game_libraries = built
@@ -2136,6 +2137,26 @@ class ROMarr:
                 if (identity := active_torrent_queue_hash(item, getattr(client, "romarr_id", ""))))
         return client
 
+    def _path_mappings_for(self, client=None) -> list[dict]:
+        """Return remote->local path mappings for `client`, client override first.
+
+        When multiple clients (e.g. qBittorrent and SABnzbd in separate
+        containers) both report `/downloads`, per-client Remote Path / Local Path
+        overrides let each client map to its own mount point inside ROMarr.
+        """
+        mappings: list[dict] = []
+        if client is not None:
+            per_client = getattr(client, "romarr_path_mapping", None)
+            if isinstance(per_client, dict):
+                remote = str(per_client.get("remote") or "").strip()
+                local = str(per_client.get("local") or "").strip()
+                if remote and local:
+                    mappings.append({"remote": remote, "local": local})
+        global_maps = self.store.settings.get("remote_path_mappings") or []
+        if isinstance(global_maps, list):
+            mappings.extend(global_maps)
+        return mappings
+
     def reload_clients(self) -> None:
         """Rebuild the live clients from stored configuration.
 
@@ -2160,6 +2181,10 @@ class ROMarr:
                 if client is not None:
                     client.romarr_id = str(cfg.get("id") or "")
                     client.romarr_name = str(cfg.get("name") or "")
+                    remote_path = str(cfg.get("remote_path") or "").strip()
+                    local_path = str(cfg.get("local_path") or "").strip()
+                    if remote_path and local_path:
+                        client.romarr_path_mapping = {"remote": remote_path, "local": local_path}
                     previous = previous_transmission.get((type(client), client.romarr_id))
                     if previous is not None and client.romarr_id:
                         try:
@@ -2173,8 +2198,7 @@ class ROMarr:
                     # here, where both are in scope, instead of being duplicated
                     # into every configuration that might need it.
                     if hasattr(client, "path_mappings"):
-                        client.path_mappings = (
-                            self.store.settings.get("remote_path_mappings") or [])
+                        client.path_mappings = self._path_mappings_for(client)
                     clients.append(client)
             self.clients = clients
 
@@ -3807,17 +3831,17 @@ class ROMarr:
             return {"error": "download is not complete or cannot be found"}
         if torrent.get("_romarr_selection_error"):
             return {"error": torrent["_romarr_selection_error"]}
+        client_maps = self._path_mappings_for(source_client)
         path = map_remote_path(torrent.get("content_path") or torrent.get("save_path", ""),
-                               self.store.settings.get("remote_path_mappings"))
+                               client_maps)
         try:
             members = None
             if (getattr(item, "file_selection_required", False) or getattr(item, "selected_file", None)
                     or "minerva" in item.indexer.lower()):
                 from .selective_import import selected_import_path
-                path = selected_import_path(item, torrent, source_client,
-                                            self.store.settings.get("remote_path_mappings"))
+                path = selected_import_path(item, torrent, source_client, client_maps)
             else:
-                members = mapped_download_members(path, torrent, self.store.settings.get("remote_path_mappings"))
+                members = mapped_download_members(path, torrent, client_maps)
             def build_preview(roles=None, selected=None):
                 """The import preview, with package destinations from reviewed roles."""
                 return preview_import(path, platform, self.library_root(target[0]),
@@ -4484,8 +4508,11 @@ class ROMarr:
         slug = str(getattr(game, "platform_slug", "") or "")
         if slug:
             return slug
-        plat = resolve(str(getattr(game, "platform", "") or ""))
-        return plat.slug if plat is not None else ""
+        raw = str(getattr(game, "platform", "") or "").strip()
+        if not raw:
+            return ""
+        plat = resolve(raw)
+        return plat.slug if plat is not None else raw
 
     def _owned_keys(self) -> set:
         library, _, _ = self._library_cache
@@ -6438,7 +6465,7 @@ class ROMarr:
                 return {"error": "this torrent belongs to an active download request"}
             source_root = map_remote_path(
                 torrent.get("save_path") or torrent.get("content_path") or "",
-                self.store.settings.get("remote_path_mappings"))
+                self._path_mappings_for(client))
             if not source_root or not Path(source_root).is_dir():
                 return {"error": "torrent source path is not mounted here"}
             stage_root = self.library / ".romarr-collection-spool"
@@ -11063,10 +11090,10 @@ class ROMarr:
             # The client reports the path IT sees. Mapped only after matching a
             # pending queue row so already-imported or foreign downloads do not
             # trigger path mapping logs on every sweep (#110).
-            path = map_remote_path(
-                torrent.get("content_path") or torrent.get("save_path", ""),
-                self.store.settings.get("remote_path_mappings"),
-            )
+            source_client = torrent.get("_romarr_client")
+            client_maps = self._path_mappings_for(source_client)
+            raw_download_path = str(torrent.get("content_path") or torrent.get("save_path") or "")
+            path = map_remote_path(raw_download_path, client_maps)
             members = None
             if (queue_item is not None and (
                     queue_item.file_selection_required
@@ -11074,8 +11101,7 @@ class ROMarr:
                     or "minerva" in queue_item.indexer.lower())):
                 try:
                     path = selected_import_path(
-                        queue_item, torrent, torrent.get("_romarr_client"),
-                        self.store.settings.get("remote_path_mappings"))
+                        queue_item, torrent, source_client, client_maps)
                 except (TypeError, ValueError, OSError, requests.RequestException) as err:
                     detail = f"selected collection file needs review: {err}"
                     queue_item.state = "import-failed"
@@ -11086,7 +11112,7 @@ class ROMarr:
                     continue
             else:
                 try:
-                    members = mapped_download_members(path, torrent, self.store.settings.get("remote_path_mappings"))
+                    members = mapped_download_members(path, torrent, client_maps)
                 except (TypeError, ValueError, OSError, RuntimeError) as err:
                     detail = f"could not inspect download members: {err}"
                     if queue_item is not None:
@@ -11237,6 +11263,34 @@ class ROMarr:
                     queue_item.detail = detail
                 continue
             game_title = (queue_item.game if queue_item and getattr(queue_item, "game", "") else name)
+            if not path.exists() and (not outcomes or not any(o.ok for o in outcomes)):
+                client_label = (
+                    getattr(source_client, "romarr_name", "")
+                    or getattr(source_client, "display_name", "")
+                    or getattr(source_client, "name", "")
+                    or "download client"
+                )
+                raw_hint = (
+                    f" (reported by {client_label} as {raw_download_path})"
+                    if raw_download_path and str(path) != raw_download_path
+                    else f" (reported by {client_label})"
+                )
+                detail = (
+                    f"Download path not found by ROMarr: {path}{raw_hint}. "
+                    "Mount this client's download folder into ROMarr and set "
+                    "Remote Path / Local Path on that download client (or in "
+                    "Settings → Media Management → Remote path mappings)."
+                )
+                log.warning("import skipped for %s: %s", name, detail)
+                self.store.record(Event(kind="failed", game=game_title,
+                                        platform=platform.slug, detail=detail))
+                results.append({"name": name, "ok": False,
+                                "reason": detail, "library": label})
+                if queue_item is not None:
+                    queue_item.state = "import-failed"
+                    queue_item.release_fault = False
+                    queue_item.detail = detail
+                continue
             if not outcomes:
                 self.store.record(Event(kind="failed", game=game_title,
                                         platform=platform.slug,
@@ -14090,12 +14144,13 @@ def make_handler(service: ROMarr):
                 with service._metadata_lock:
                     existing = service.store.get_item(key, body.get("id")) if body.get("id") else None
                     if (not is_indexer
-                            and str(body.get("type") or "").lower() == "hub"
-                            and str((existing or {}).get("type") or "").lower() != "hub"
-                            and any(str(row.get("type") or "").lower() == "hub"
+                            and str(body.get("type") or "").lower() in ("hub", "direct")
+                            and str((existing or {}).get("type") or "").lower() != str(body.get("type") or "").lower()
+                            and any(str(row.get("type") or "").lower() == str(body.get("type") or "").lower()
                                     for row in service.store.list_items(key))):
+                        label = "ROM Hub" if str(body.get("type") or "").lower() == "hub" else "Direct HTTP"
                         return self._json(409, {
-                            "error": "ROM Hub is already set up. Edit its existing download client."
+                            "error": f"{label} is already set up. Edit its existing download client."
                         })
                     # Each family merges against its OWN type specs: the
                     # downloaders merge looks secrets up in CLIENT_TYPES, which
@@ -14604,6 +14659,10 @@ def make_handler(service: ROMarr):
                     # A stored path nothing re-reads is a setting that lies;
                     # reload_dats both stores and applies it.
                     service.reload_dats(str(body.get("dat_path") or ""))
+                if "platform_folders" in body:
+                    # Folder libraries resolve platform slugs from folder names
+                    # using platform_folders overrides (#387).
+                    service.reload_libraries()
                 service.reload_policy()
                 updated = service.safe_settings()
                 # A library path is only really changed once the running

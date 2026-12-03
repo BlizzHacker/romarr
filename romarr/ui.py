@@ -6435,10 +6435,14 @@ RENDER.media=()=>settingsPage('Media Management',
   +`<div class="field"><label>Remote path mappings</label>
      <textarea data-k="remote_path_mappings" data-mappings="1" rows="3"
        style="width:100%;resize:vertical;font:12px/1.5 ui-monospace,Menlo,monospace"
-       placeholder="/downloads = /mnt/downloads">${esc(mapLines(SETTINGS.remote_path_mappings))}</textarea>
+       placeholder="/data/torrents = /downloads/torrents&#10;/data/usenet = /downloads/usenet">${esc(mapLines(SETTINGS.remote_path_mappings))}</textarea>
      <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
        One per line: what the download client says = what ROMarr sees.
-       Longest matching prefix wins.</div></div>`
+       Longest matching prefix wins. Using multiple clients that report the same
+       container path (e.g. both qBittorrent and SABnzbd reporting <code>/downloads</code>)?
+       Mount each into ROMarr (e.g. <code>/downloads/qbt</code> and <code>/downloads/sab</code>)
+       and set <b>Remote Path</b> &amp; <b>Local Path</b> on each client in
+       <a href="#clients">Download Clients</a>.</div></div>`
   +`<div class="field"><label>Platform folder overrides</label>
      <textarea data-k="platform_folders" data-foldermap="1" rows="3"
        style="width:100%;resize:vertical;font:12px/1.5 ui-monospace,Menlo,monospace"
@@ -6988,9 +6992,12 @@ RENDER.clients=async()=>{
       body:JSON.stringify({type,name,enable:true,save_path:base})}).catch(e=>({error:e.message||'Request failed'}));
     const r1=await saveOne('direct','Direct HTTP');
     const r2=await saveOne('hub','ROM Hub');
+    const isDup=r=>r&&r.error&&/already set up/i.test(String(r.error));
     const okNames=[!r1.error?'Direct HTTP':null,!r2.error?'ROM Hub':null].filter(Boolean);
-    const errs=[r1.error?('Direct HTTP: '+r1.error):null,r2.error?('ROM Hub: '+r2.error):null].filter(Boolean);
-    if(okNames.length&&!errs.length) toast('Enabled '+okNames.join(' & '));
+    const already=[isDup(r1)?'Direct HTTP':null,isDup(r2)?'ROM Hub':null].filter(Boolean);
+    const errs=[r1.error&&!isDup(r1)?('Direct HTTP: '+r1.error):null,r2.error&&!isDup(r2)?('ROM Hub: '+r2.error):null].filter(Boolean);
+    if(okNames.length&&!errs.length) toast('Enabled '+okNames.join(' & ')+(already.length?' ('+already.join(' & ')+' already enabled)':''));
+    else if(already.length&&!errs.length) toast(already.join(' & ')+' already enabled');
     else if(okNames.length) toast('Enabled '+okNames.join(', ')+'; failed: '+errs.join('; '));
     else toast('Could not enable built-in clients: '+errs.join('; '));
     if(isCurrentClients()) RENDER.clients();
@@ -8848,9 +8855,12 @@ RENDER.setup=async()=>{
       body:JSON.stringify({type,name,enable:true,save_path:base})}).catch(e=>({error:e.message||'Request failed'}));
     const r1=await saveOne('direct','Direct HTTP');
     const r2=await saveOne('hub','ROM Hub');
+    const isDup=r=>r&&r.error&&/already set up/i.test(String(r.error));
     const okNames=[!r1.error?'Direct HTTP':null,!r2.error?'ROM Hub':null].filter(Boolean);
-    const errs=[r1.error?('Direct HTTP: '+r1.error):null,r2.error?('ROM Hub: '+r2.error):null].filter(Boolean);
-    if(okNames.length&&!errs.length) toast('Enabled '+okNames.join(' & '));
+    const already=[isDup(r1)?'Direct HTTP':null,isDup(r2)?'ROM Hub':null].filter(Boolean);
+    const errs=[r1.error&&!isDup(r1)?('Direct HTTP: '+r1.error):null,r2.error&&!isDup(r2)?('ROM Hub: '+r2.error):null].filter(Boolean);
+    if(okNames.length&&!errs.length) toast('Enabled '+okNames.join(' & ')+(already.length?' ('+already.join(' & ')+' already enabled)':''));
+    else if(already.length&&!errs.length) toast(already.join(' & ')+' already enabled');
     else if(okNames.length) toast('Enabled '+okNames.join(', ')+'; failed: '+errs.join('; '));
     else toast('Could not enable built-in clients: '+errs.join('; '));
     if(btn)btn.disabled=false;
