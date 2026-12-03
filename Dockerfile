@@ -62,7 +62,8 @@ ARG TARGETARCH
 # rclone is the cloud storage engine (romarr/cloud_rclone.py): Google Drive,
 # OneDrive, Dropbox, MEGA, S3 and the rest. fuse3 lets it mount a cloud folder
 # as a library root when the container is given /dev/fuse.
-RUN apk add --no-cache su-exec tzdata libarchive-tools libseccomp git rclone fuse3 setpriv nodejs
+RUN apk upgrade --no-cache \
+ && apk add --no-cache su-exec tzdata libarchive-tools libseccomp git rclone fuse3 setpriv nodejs
 COPY --from=builder /opt/romarr/igir /opt/romarr/igir
 RUN ln -s /opt/romarr/igir/node_modules/.bin/igir /usr/local/bin/igir \
  && version="$(node -p 'require("/opt/romarr/igir/node_modules/igir/package.json").version')" \
@@ -132,6 +133,15 @@ RUN set -eu; \
     7zz i | grep -q Rar5
 
 COPY --from=builder /install /usr/local
+
+# Keep base-image setuptools and transitive msgpack above published CVEs
+# (CVE-2025-47273, CVE-2026-114613, GHSA-6v7p-g79w-8964).
+RUN if python -c "import setuptools" 2>/dev/null; then \
+      pip install --no-cache-dir --upgrade "setuptools>=78.1.1"; \
+    fi \
+ && if python -c "import msgpack" 2>/dev/null; then \
+      pip install --no-cache-dir --upgrade "msgpack>=1.2.3"; \
+    fi
 
 # pyseccomp asks ctypes.util.find_library("seccomp") before opening the C
 # library. On Alpine that helper relies on linker/compiler discovery tools

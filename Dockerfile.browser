@@ -26,6 +26,7 @@ ARG PLAYWRIGHT_VERSION=1.62.0
 # has no package that joins split RAR sets (its 7zip is built without RAR),
 # so the standard image explains how to add one instead.
 RUN apt-get update \
+ && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends \
         gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar \
  && ln -s "$(command -v gosu)" /usr/local/bin/su-exec \
@@ -55,6 +56,12 @@ RUN pip install --no-cache-dir -r /tmp/requirements.txt \
  && if [ "$TARGETARCH" != "arm" ]; then \
       pip install --no-cache-dir \
         "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/2936ffa8861b7768d7888670587ba6e15c8c3929.tar.gz"; \
+    fi \
+ && if python -c "import setuptools" 2>/dev/null; then \
+      pip install --no-cache-dir --upgrade "setuptools>=78.1.1"; \
+    fi \
+ && if python -c "import msgpack" 2>/dev/null; then \
+      pip install --no-cache-dir --upgrade "msgpack>=1.2.3"; \
     fi
 
 ARG ROMARR_WITH_DISCORD=0
