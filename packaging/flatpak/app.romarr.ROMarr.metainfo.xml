@@ -87,6 +87,17 @@
   </keywords>
 
   <releases>
+    <release version="1.21.2" date="2026-12-03">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.2</url>
+      <description>
+        <ul>
+          <li>Upload NZB bytes to SABnzbd via mode=addfile (#391): SABnzbd.add() now fetches the NZB in ROMarr (32 MiB limit, verified &lt;nzb, never logging the keyed Prowlarr/indexer URL) and uploads it directly with mode=addfile, falling back to mode=addurl only when ROMarr cannot fetch a valid NZB. Fixes Usenet grabs hanging on Prowlarr redirects when SABnzbd runs in a separate container or VPN without access to Prowlarr or the upstream indexer.</li>
+          <li>Container &amp; dependency security updates:</li>
+          <li>Upgraded Alpine base packages (busybox, ssl_client &gt;= 1.37.0-r32, libssl3, libcrypto3 &gt;= 3.5.10-r0) and Debian browser image packages (libzstd1).</li>
+          <li>Upgraded Python dependencies (urllib3&gt;=2.8.0, setuptools&gt;=78.1.1, msgpack&gt;=1.2.3) resolving all 13 open Trivy code-scanning alerts.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.21.1" date="2026-12-03">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.1</url>
       <description>
