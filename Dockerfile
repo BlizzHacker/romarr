@@ -134,14 +134,20 @@ RUN set -eu; \
 
 COPY --from=builder /install /usr/local
 
-# Keep base-image setuptools and transitive msgpack above published CVEs
-# (CVE-2025-47273, CVE-2026-114613, GHSA-6v7p-g79w-8964).
-RUN if python -c "import setuptools" 2>/dev/null; then \
-      pip install --no-cache-dir --upgrade "setuptools>=78.1.1"; \
-    fi \
- && if python -c "import msgpack" 2>/dev/null; then \
-      pip install --no-cache-dir --upgrade "msgpack>=1.2.3"; \
-    fi
+# Remove base-image pip/ensurepip/setuptools/wheel from the runtime stage:
+# builder already installed every runtime wheel into /usr/local, and pip's
+# vendored urllib3/msgpack + ensurepip's bundled setuptools carry CVEs
+# (CVE-2025-47273, CVE-2026-97687, CVE-2026-97689, CVE-2026-114613,
+# GHSA-6v7p-g79w-8964) while adding unnecessary attack surface.
+RUN rm -rf /usr/local/lib/python*/ensurepip \
+           /usr/local/lib/python*/site-packages/pip \
+           /usr/local/lib/python*/site-packages/pip-*.dist-info \
+           /usr/local/lib/python*/site-packages/setuptools \
+           /usr/local/lib/python*/site-packages/setuptools-*.dist-info \
+           /usr/local/lib/python*/site-packages/pkg_resources \
+           /usr/local/lib/python*/site-packages/wheel \
+           /usr/local/lib/python*/site-packages/wheel-*.dist-info \
+           /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.*
 
 # pyseccomp asks ctypes.util.find_library("seccomp") before opening the C
 # library. On Alpine that helper relies on linker/compiler discovery tools
