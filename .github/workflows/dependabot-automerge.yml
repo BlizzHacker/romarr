@@ -1,0 +1,66 @@
+name: dependabot-automerge
+
+# Turns on GitHub auto-merge for the Dependabot pull requests that are safe to
+# take without a human read:
+#
+#   - any security update that is not a semver-major bump, and
+#   - any semver-patch version update.
+#
+# Auto-merge only merges once every required status check on main has passed,
+# so this never lands a change that broke the build. Minor and major version
+# updates, and anything not opened by Dependabot, are left for review.
+#
+# `pull_request` (not `pull_request_target`): a Dependabot run gets a token
+# whose permissions are raised only by the `permissions:` block below, and no
+# code from the pull request is checked out or executed here.
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  automerge:
+    name: enable auto-merge for safe Dependabot updates
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.repository == 'BlizzHacker/romarr'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Read the update's metadata
+        id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Decide
+        id: decide
+        env:
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          GHSA: ${{ steps.meta.outputs.ghsa-id }}
+          DEPS: ${{ steps.meta.outputs.dependency-names }}
+        run: |
+          safe=false
+          if [ -n "$GHSA" ] && [ "$UPDATE_TYPE" != "version-update:semver-major" ]; then
+            safe=true; why="security update ($GHSA, $UPDATE_TYPE)"
+          elif [ "$UPDATE_TYPE" = "version-update:semver-patch" ]; then
+            safe=true; why="patch update"
+          else
+            why="$UPDATE_TYPE needs a human review"
+          fi
+          echo "safe=$safe" >> "$GITHUB_OUTPUT"
+          echo "### Dependabot: $DEPS" >> "$GITHUB_STEP_SUMMARY"
+          echo "Auto-merge: **$safe** ($why)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Approve and enable auto-merge
+        if: steps.decide.outputs.safe == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          gh pr review --approve "$PR_URL" --body "Auto-approved: safe Dependabot update. It merges once every required check passes." || true
+          gh pr merge --auto --squash "$PR_URL"

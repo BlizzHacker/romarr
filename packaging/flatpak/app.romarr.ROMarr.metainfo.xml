@@ -87,6 +87,18 @@
   </keywords>
 
   <releases>
+    <release version="1.21.0" date="2026-12-02">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.0</url>
+      <description>
+        <ul>
+          <li>Universal 1-Click Emulator Auto-Install &amp; Presets: 33 system profiles with per-system emulator selector dropdowns, 4 quality presets (\Recommended\, \Performance\, \High-Res (4K)\, \Handheld\), editable BIOS/Saves/Emulators directories, Auto-Find Emulators &amp; BIOS folder scanner, and universal \.zip\/\.7z\/\.tar\/Forgejo/winget/Flatpak auto-install directly on every emulator card.</li>
+          <li>100% Organized Emulator Hub (2,090 / 2,090): Organized across 10 canonical system families (Nintendo, Classic Computers, Tools &amp; Compatibility, PlayStation, Multi-System &amp; Frontends, Sega, Atari, Arcade &amp; Neo Geo, Mobile &amp; Handheld, Xbox) with GitHub GraphQL-verified device &amp; build filters, plus Darner (Xbox Series X|S, Codeberg).</li>
+          <li>Unified PC Storefront Engine: Pluggable auth, library sync, install, and launch for GOG (\gogdl\), Epic Games (\legendary\), Steam, Battle.net, EA, Ubisoft, and Amazon Games with inline UI sign-in and clickable \Play\ / \Install\ game cards.</li>
+          <li>Local Execution Agent &amp; Server Runners: Local Windows/desktop execution agent + server-side Linux Wine / Proton (\umu-launcher\ + DXVK/VKD3D recipes) and Proxmox VE Windows Gaming VM controller UI tab.</li>
+          <li>Clean Tabbed Emulators UI: Separated into \Emulators\, \Systems &amp; Presets\, \PC Storefronts\, and \Server Runners (Wine &amp; Proxmox VM)\.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.20.0" date="2026-12-01">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.20.0</url>
       <description>

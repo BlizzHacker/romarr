@@ -1,7 +1,7 @@
 images:
   image:
     repository: ghcr.io/blizzhacker/romarr
-    tag: "1.20.0@sha256:00d9c7ef14ebd5a39a51a358ed091fd02b6a8683aa7182e0a7c0ac3eafa16e6b"
+    tag: "1.21.0@sha256:3627a5babce50f4c774ac0b1c57e2f2018c37472eafea21a5951c555c027af0f"
   container_utils_image:
     repository: ghcr.io/truenas/containers/container-utils
     tag: "1.1.2@sha256:6ddfdc314af9d18cfacb836ad266ef0ed91fecaa3686b20be72e464972860c08"
