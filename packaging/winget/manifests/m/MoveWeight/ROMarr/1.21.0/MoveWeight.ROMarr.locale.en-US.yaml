@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.20.0
+PackageVersion: 1.21.0
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,11 +29,12 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - A game that matches several library entries now opens. The page shows every version, recommends one and says why, and lets you pick the default.
-  - Warnings flag save files, hacks matched to the wrong game, and duplicates across libraries.
-  - Docker images are signed with cosign and carry build provenance. Releases include an SBOM.
-  - One tag now drives the whole release: Google Play, the Microsoft Store, winget and the Homebrew tap publish from CI after one approval.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.20.0
+  - Universal 1-Click Emulator Auto-Install & Presets: 33 system profiles with per-system emulator selector dropdowns, 4 quality presets (\Recommended\, \Performance\, \High-Res (4K)\, \Handheld\), editable BIOS/Saves/Emulators directories, Auto-Find Emulators & BIOS folder scanner, and universal \.zip\/\.7z\/\.tar\/Forgejo/winget/Flatpak auto-install directly on every emulator card.
+  - 100% Organized Emulator Hub (2,090 / 2,090): Organized across 10 canonical system families (Nintendo, Classic Computers, Tools & Compatibility, PlayStation, Multi-System & Frontends, Sega, Atari, Arcade & Neo Geo, Mobile & Handheld, Xbox) with GitHub GraphQL-verified device & build filters, plus Darner (Xbox Series X|S, Codeberg).
+  - Unified PC Storefront Engine: Pluggable auth, library sync, install, and launch for GOG (\gogdl\), Epic Games (\legendary\), Steam, Battle.net, EA, Ubisoft, and Amazon Games with inline UI sign-in and clickable \Play\ / \Install\ game cards.
+  - Local Execution Agent & Server Runners: Local Windows/desktop execution agent + server-side Linux Wine / Proton (\umu-launcher\ + DXVK/VKD3D recipes) and Proxmox VE Windows Gaming VM controller UI tab.
+  - Clean Tabbed Emulators UI: Separated into \Emulators\, \Systems & Presets\, \PC Storefronts\, and \Server Runners (Wine & Proxmox VM)\.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.21.0
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
