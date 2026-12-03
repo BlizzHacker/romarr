@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.21.0
+PackageVersion: 1.21.1
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,12 +29,12 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Universal 1-Click Emulator Auto-Install & Presets: 33 system profiles with per-system emulator selector dropdowns, 4 quality presets (\Recommended\, \Performance\, \High-Res (4K)\, \Handheld\), editable BIOS/Saves/Emulators directories, Auto-Find Emulators & BIOS folder scanner, and universal \.zip\/\.7z\/\.tar\/Forgejo/winget/Flatpak auto-install directly on every emulator card.
-  - 100% Organized Emulator Hub (2,090 / 2,090): Organized across 10 canonical system families (Nintendo, Classic Computers, Tools & Compatibility, PlayStation, Multi-System & Frontends, Sega, Atari, Arcade & Neo Geo, Mobile & Handheld, Xbox) with GitHub GraphQL-verified device & build filters, plus Darner (Xbox Series X|S, Codeberg).
-  - Unified PC Storefront Engine: Pluggable auth, library sync, install, and launch for GOG (\gogdl\), Epic Games (\legendary\), Steam, Battle.net, EA, Ubisoft, and Amazon Games with inline UI sign-in and clickable \Play\ / \Install\ game cards.
-  - Local Execution Agent & Server Runners: Local Windows/desktop execution agent + server-side Linux Wine / Proton (\umu-launcher\ + DXVK/VKD3D recipes) and Proxmox VE Windows Gaming VM controller UI tab.
-  - Clean Tabbed Emulators UI: Separated into \Emulators\, \Systems & Presets\, \PC Storefronts\, and \Server Runners (Wine & Proxmox VM)\.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.21.0
+  - Folder library platform overrides (#387): Folder libraries now honor global and per-library platform_folders overrides (e.g. Nintendo NES -> nes), invalidate library cache immediately when updated in Settings, and preserve unknown custom folder names so game detail pages open cleanly without duplicate imports.
+  - Direct HTTP singleton guard (#386): Prevent duplicate Direct HTTP download clients when clicking 1-Click Enable; existing disabled Direct HTTP / ROM Hub clients are cleanly re-enabled instead of failing.
+  - Per-client download path mappings & clearer import diagnostics (#388): External download clients (qBittorrent, SABnzbd, NZBGet, Transmission, Deluge, rTorrent, Aria2, etc.) now support per-client Remote Path and Local Path overrides (taking priority over global Remote Path Mappings) for multi-client container setups where two clients report the same path (e.g. /downloads). Missing download paths now record a clear, non-blocklisting diagnostic in Queue & History.
+  - LXC channel detection & switching (#377): Detect the installed release channel and support switching channels directly on Proxmox LXC installs.
+  - Bug fixes & security (#383): Resolved issues #378–#382 and updated fast-xml-parser (>= 5.12.1) for Dependabot #3 / Scorecard #86.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.21.1
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
