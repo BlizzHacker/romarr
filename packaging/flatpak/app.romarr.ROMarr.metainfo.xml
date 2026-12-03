@@ -87,6 +87,18 @@
   </keywords>
 
   <releases>
+    <release version="1.21.1" date="2026-12-03">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.1</url>
+      <description>
+        <ul>
+          <li>Folder library platform overrides (#387): Folder libraries now honor global and per-library platform_folders overrides (e.g. Nintendo NES -&gt; nes), invalidate library cache immediately when updated in Settings, and preserve unknown custom folder names so game detail pages open cleanly without duplicate imports.</li>
+          <li>Direct HTTP singleton guard (#386): Prevent duplicate Direct HTTP download clients when clicking 1-Click Enable; existing disabled Direct HTTP / ROM Hub clients are cleanly re-enabled instead of failing.</li>
+          <li>Per-client download path mappings &amp; clearer import diagnostics (#388): External download clients (qBittorrent, SABnzbd, NZBGet, Transmission, Deluge, rTorrent, Aria2, etc.) now support per-client Remote Path and Local Path overrides (taking priority over global Remote Path Mappings) for multi-client container setups where two clients report the same path (e.g. /downloads). Missing download paths now record a clear, non-blocklisting diagnostic in Queue &amp; History.</li>
+          <li>LXC channel detection &amp; switching (#377): Detect the installed release channel and support switching channels directly on Proxmox LXC installs.</li>
+          <li>Bug fixes &amp; security (#383): Resolved issues #378–#382 and updated fast-xml-parser (&gt;= 5.12.1) for Dependabot #3 / Scorecard #86.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.21.0" date="2026-12-02">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.0</url>
       <description>
