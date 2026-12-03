@@ -1,32 +1,89 @@
 name: OpenRabbit PR review
 
 on:
-  pull_request_target:
+  pull_request:
+    branches: [main]
     types: [opened, reopened, ready_for_review, synchronize]
+  workflow_dispatch:
+    inputs:
+      pull_number:
+        description: Fork pull request number
+        required: true
+        type: number
+      head_sha:
+        description: Exact current pull request head SHA
+        required: true
+        type: string
+      provider_recovered:
+        description: Confirm provider recovery for a hold with no reset time
+        default: false
+        type: boolean
 
-permissions:
-  contents: read
-  pull-requests: write
-
-concurrency:
-  group: openrabbit-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+permissions: {}
 
 jobs:
   review:
     if: >-
       github.repository == 'TenchiMisaki/romarr' &&
-      github.event.pull_request.base.repo.full_name == github.repository &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      !github.event.pull_request.draft
+      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+       (github.event_name == 'pull_request' &&
+        github.event.pull_request.base.repo.full_name == github.repository &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        !github.event.pull_request.draft))
+    # One OpenRouter account is shared across all eligible pull requests.
+    concurrency:
+      group: openrabbit-openrouter
+      queue: max
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      OPENRABBIT_PR: ${{ github.event.pull_request.number || inputs.pull_number }}
+      OPENRABBIT_HEAD: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
+      OPENRABBIT_PROVIDER_RECOVERED: ${{ github.event_name == 'workflow_dispatch' && inputs.provider_recovered }}
     steps:
-      - name: Review with OpenRabbit
-        uses: aryanbrite/openrabbit@main
+      - name: Check out the fork's trusted workflow helper
+        uses: actions/checkout@v6
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          llm_api_key: ${{ secrets.OPENROUTER_API_KEY }}
-          llm_provider: openrouter
-          llm_model: openrouter/free
-          review_mode: summary
+          ref: refs/heads/main
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: Check the PR and OpenRouter hold
+        id: gate
+        run: node .github/openrabbit/review.mjs check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: Check out OpenRabbit
+        if: steps.gate.outputs.eligible == 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: aryanbrite/openrabbit
+          ref: main
+          path: .openrabbit-source
+          persist-credentials: false
+
+      - name: Build OpenRabbit
+        if: steps.gate.outputs.eligible == 'true'
+        working-directory: .openrabbit-source
+        run: |
+          git rev-parse HEAD
+          npm ci --ignore-scripts
+          npm run build
+
+      - name: Review with OpenRabbit
+        if: steps.gate.outputs.eligible == 'true'
+        working-directory: .openrabbit-source
+        run: node ../.github/openrabbit/review.mjs review
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
