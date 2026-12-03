@@ -29,7 +29,7 @@ import time
 from collections import deque
 from itertools import islice
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
 from .platforms import CARTRIDGE, resolve as resolve_platform
@@ -699,6 +699,7 @@ def build_library(kind: str, env: dict[str, str]):
 @dataclass(frozen=True)
 class FolderConfig:
     root: str
+    platform_folders: dict[str, str] = field(default_factory=dict)
 
 
 class FolderScanError(OSError):
@@ -746,6 +747,26 @@ class FolderLibrary:
 
     def __init__(self, config: FolderConfig):
         self._config = config
+        reverse: dict[str, str] = {}
+        for slug, folder in (config.platform_folders or {}).items():
+            clean_slug = str(slug or "").strip().lower()
+            clean_folder = str(folder or "").strip().replace("\\", "/").strip("/")
+            if clean_slug and clean_folder:
+                reverse[clean_folder.casefold()] = clean_slug
+                # Also match the leaf segment when the override includes a leading 'roms/'.
+                if clean_folder.lower().startswith("roms/"):
+                    reverse[clean_folder[5:].casefold()] = clean_slug
+        self._folder_to_slug = reverse
+
+    def _resolve_folder_platform(self, folder: str) -> str:
+        """Map a folder name to its canonical platform slug using platform_folders overrides (#387)."""
+        clean = str(folder or "").strip()
+        if not clean:
+            return ""
+        mapped = self._folder_to_slug.get(clean.casefold())
+        if mapped:
+            return mapped
+        return clean
 
     @property
     def configured(self) -> bool:
@@ -873,7 +894,7 @@ class FolderLibrary:
         if len(direct) < 2 or any(f.suffix.lower() in self.LAUNCH_FILES for f in files):
             return False
         cartridges = self.CARTRIDGE_ROMS
-        platform = resolve_platform(folder.parent.name)
+        platform = resolve_platform(self._resolve_folder_platform(folder.parent.name))
         if platform is not None and platform.media == CARTRIDGE:
             cartridges = cartridges | self.CARTRIDGE_ARCHIVES | set(platform.extensions)
         if not all(f.suffix.lower() in cartridges for f in direct):
@@ -974,8 +995,9 @@ class FolderLibrary:
         depth = len(self._root.parts)
         exts = self._extensions()
         for game, launch in self._walk(self.MAX_SCAN if limit is None else limit):
+            raw_plat = self._platform_of(launch.parts[depth:])
             yield Game(id=str(launch), name=self._title_of(game, launch, exts),
-                       platform=self._platform_of(launch.parts[depth:]),
+                       platform=self._resolve_folder_platform(raw_plat),
                        extension=launch.suffix.lower(),
                        file_name=launch.name, local_path=str(launch))
 
@@ -1323,7 +1345,7 @@ def merge_library_secrets(new: dict, old: dict | None) -> dict:
     return new
 
 
-def build_library_from_config(cfg: dict):
+def build_library_from_config(cfg: dict, *, platform_folders: dict[str, str] | None = None):
     """Construct one backend from a stored library entry.
 
     Returns None for an unknown kind rather than raising: one bad row in the
@@ -1338,6 +1360,14 @@ def build_library_from_config(cfg: dict):
     key = cfg.get("api_key", "")
     user = cfg.get("username", "")
     pw = cfg.get("password", "")
+    folders: dict[str, str] = {}
+    for source in (platform_folders, cfg.get("platform_folders")):
+        if isinstance(source, dict):
+            for slug, folder in source.items():
+                clean_slug = str(slug or "").strip().lower()
+                clean_folder = str(folder or "").strip()
+                if clean_slug and clean_folder:
+                    folders[clean_slug] = clean_folder
 
     if kind == "gaseous":
         return GaseousLibrary(GaseousConfig(base_url=url, api_key=key,
@@ -1345,11 +1375,11 @@ def build_library_from_config(cfg: dict):
     if kind == "retrom":
         return RetromLibrary(RetromConfig(base_url=url, api_key=key))
     if kind == "folder":
-        return FolderLibrary(FolderConfig(root=cfg.get("path", "")))
+        return FolderLibrary(FolderConfig(root=cfg.get("path", ""), platform_folders=folders))
     if kind == "retrobat":
-        return RetroBatLibrary(FolderConfig(root=cfg.get("path", "")))
+        return RetroBatLibrary(FolderConfig(root=cfg.get("path", ""), platform_folders=folders))
     if kind == "gameyfin":
-        return GameyfinLibrary(FolderConfig(root=cfg.get("path", "")))
+        return GameyfinLibrary(FolderConfig(root=cfg.get("path", ""), platform_folders=folders))
     if kind == "romm":
         return Romm(RommConfig(base_url=url, username=user, password=pw,
                                api_token=key))
