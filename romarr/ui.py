@@ -498,7 +498,7 @@ details.adv{margin-top:10px}details.adv>summary{cursor:pointer;color:var(--dim);
 .hy-out .ln.bad{color:var(--bad)}.hy-out .ln.warn{color:var(--warn)}
 .toast{position:fixed;right:22px;bottom:22px;background:var(--surface);
   border:1px solid var(--line);border-left:3px solid var(--accent);
-  border-radius:var(--r-md);padding:13px 17px;max-width:380px;z-index:50;
+  border-radius:var(--r-md);padding:13px 17px;max-width:380px;z-index:98;
   font-size:13px;color:var(--fg);box-shadow:var(--shadow-2);
   animation:toastin .22s cubic-bezier(.2,.8,.3,1)}
 @keyframes toastin{from{opacity:0;transform:translateY(10px)}}
@@ -1016,6 +1016,7 @@ def _theme_control_html() -> str:
         '<label class="bg-range"><span>Blur</span><input id="bg-blur" type="range" min="0" max="20" value="0"></label>'
         '</div>'
         '<button id="notes-restore" type="button" hidden>Show hidden notices</button>'
+        '<button id="chat-fab-restore" type="button" hidden>Show AI Chat button</button>'
         '</div></details>'
         '<a id="github-star-link" class="nav rail-community" href="https://github.com/BlizzHacker/romarr" '
         'target="_blank" rel="noopener noreferrer" aria-describedby="github-star-goal">'
@@ -11087,9 +11088,9 @@ input[type=search],input[type=url],input[type=email],select,textarea{
 #railfoot{max-height:34vh;max-height:34dvh;overflow-y:auto}
 #page p.help.clamp{display:-webkit-box;-webkit-line-clamp:2;line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 #page .help-more{border:0;background:none;padding:0;margin:-6px 0 12px;color:var(--accent-text);font-size:12.5px;cursor:pointer}
-#notes-restore{display:block;margin:10px 0 0;padding:0;border:0;background:none;
+#notes-restore,#chat-fab-restore{display:block;margin:10px 0 0;padding:0;border:0;background:none;
   color:var(--accent-text);font-size:12.5px;cursor:pointer;text-align:left}
-#notes-restore[hidden]{display:none}
+#notes-restore[hidden],#chat-fab-restore[hidden]{display:none}
 /* ---- progressive disclosure & Simple / Advanced UI mode -------------------- */
 details.adv{margin:14px 0;padding:10px 14px;background:var(--surface-2);
   border:1px solid var(--line-soft);border-radius:var(--r-md)}
@@ -11161,11 +11162,23 @@ details.adv[open]>summary::before{content:'▾'}
 .bg-range span{width:48px}
 .bg-range input{flex:1;min-height:20px;padding:0;accent-color:var(--accent)}
 /* ---- global floating AI chat dock ------------------------------------------ */
-#chat-dock-fab{position:fixed;right:22px;bottom:22px;z-index:95;
-  display:inline-flex;align-items:center;gap:8px;padding:11px 16px;border-radius:999px;
-  background:var(--accent);color:var(--accent-ink);border:0;font-weight:650;font-size:13.5px;
-  box-shadow:0 10px 30px rgba(0,0,0,.38);cursor:pointer;transition:transform var(--t),filter var(--t)}
-#chat-dock-fab:hover{transform:translateY(-2px);filter:brightness(1.07)}
+#chat-dock-fab-wrap{position:fixed;right:22px;bottom:78px;z-index:95;
+  display:inline-flex;align-items:center;border-radius:999px;
+  background:var(--accent);color:var(--accent-ink);
+  box-shadow:0 10px 30px rgba(0,0,0,.38);transition:transform var(--t),filter var(--t);
+  touch-action:none;user-select:none}
+#chat-dock-fab-wrap[hidden]{display:none}
+#chat-dock-fab-wrap:hover{transform:translateY(-2px);filter:brightness(1.06)}
+#chat-dock-fab-wrap.dragging{transform:none;transition:none;cursor:grabbing;opacity:.92}
+#chat-dock-fab{display:inline-flex;align-items:center;gap:7px;padding:10px 12px 10px 15px;
+  border-radius:999px 0 0 999px;background:transparent;color:inherit;border:0;
+  font-weight:650;font-size:13.5px;cursor:grab}
+#chat-dock-fab-wrap.dragging #chat-dock-fab{cursor:grabbing}
+#chat-dock-fab-hide{display:inline-flex;align-items:center;justify-content:center;
+  padding:10px 12px 10px 8px;border:0;border-left:1px solid color-mix(in srgb,var(--accent-ink) 20%,transparent);
+  border-radius:0 999px 999px 0;background:transparent;color:inherit;font-size:15px;
+  line-height:1;font-weight:700;cursor:pointer;opacity:.75}
+#chat-dock-fab-hide:hover{opacity:1;background:color-mix(in srgb,var(--accent-ink) 12%,transparent)}
 #chat-dock{position:fixed;right:22px;bottom:22px;z-index:96;width:min(410px,calc(100vw - 24px));
   height:min(580px,calc(100dvh - 44px));display:flex;flex-direction:column;
   background:color-mix(in srgb,var(--surface) 95%,transparent);
@@ -11186,7 +11199,7 @@ details.adv[open]>summary::before{content:'▾'}
 .cd-msg.bot.md p{margin:0 0 6px}
 .cd-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
 @media(max-width:700px){
-  #chat-dock-fab{right:14px;bottom:max(14px,env(safe-area-inset-bottom))}
+  #chat-dock-fab-wrap{right:14px;bottom:max(76px,calc(env(safe-area-inset-bottom) + 64px))}
   #chat-dock{right:12px;bottom:max(12px,env(safe-area-inset-bottom))}
 }
 """
@@ -11233,6 +11246,10 @@ JS += r"""
       {label:'Setup Guide & Live Proof',hint:'Verify library, downloads & sources',run:()=>go('setup')},
       {label:'ROM Hub Plugins',hint:'Install zero-key sources (Repacks, Archive.org, Myrient…)',run:()=>go('hub')},
       {label:'Library & Devices',hint:'Play in RomM or sync handhelds',run:()=>go('portal')},
+      {label:'Show / Open AI Chat',hint:'Restore or open the floating AI Assistant',run:()=>{
+        try{localStorage.removeItem('romarr.chatFabHidden');}catch{}
+        window.dispatchEvent(new CustomEvent('romarr:chat-fab-open'));
+      }},
       {label:'Download Queue',hint:'Check active downloads & imports',run:()=>go('queue')},
       {label:'Download Clients',hint:'1-click Direct HTTP, ROM Hub, qBittorrent, Usenet',run:()=>go('clients')},
       {label:'Indexers & Hydra Sources',hint:'Manage Prowlarr, Torznab, Newznab & Hydra',run:()=>go('indexers')},
@@ -11374,20 +11391,101 @@ JS += r"""
     };
     bindBg();
 
-    // Global hovering, minimizable AI chat dock across every page
+    // Global hovering, movable, hideable & returnable AI chat dock across every page
+    const fabWrap=document.getElementById('chat-dock-fab-wrap');
     const fab=document.getElementById('chat-dock-fab');
+    const fabHide=document.getElementById('chat-dock-fab-hide');
+    const fabRestore=document.getElementById('chat-fab-restore');
     const dock=document.getElementById('chat-dock');
-    if(fab&&dock){
+    if(fabWrap&&fab&&dock){
+      const HIDE_KEY='romarr.chatFabHidden';
+      const POS_KEY='romarr.chatFabPos';
       const body=document.getElementById('cd-body');
       const input=document.getElementById('cd-input');
       const sendBtn=document.getElementById('cd-send');
-      let loaded=false, loading=false, busy=false;
+      let loaded=false, loading=false, busy=false, suppressClick=false;
+      const isHidden=()=>{try{return localStorage.getItem(HIDE_KEY)==='1';}catch{return false;}};
+      const readPos=()=>{try{const p=JSON.parse(localStorage.getItem(POS_KEY)||'null');return p&&typeof p.left==='number'&&typeof p.top==='number'?p:null;}catch{return null;}};
+      const savePos=p=>{try{if(p)localStorage.setItem(POS_KEY,JSON.stringify(p));else localStorage.removeItem(POS_KEY);}catch{}};
+      const clampPos=(left,top)=>{
+        const r=fabWrap.getBoundingClientRect();
+        const w=r.width||130, h=r.height||42;
+        const maxL=Math.max(8,window.innerWidth-w-8);
+        const maxT=Math.max(8,window.innerHeight-h-8);
+        return {left:Math.round(Math.min(Math.max(8,left),maxL)),top:Math.round(Math.min(Math.max(8,top),maxT))};
+      };
+      const applyPos=(p)=>{
+        if(!p){fabWrap.style.left='';fabWrap.style.top='';fabWrap.style.right='';fabWrap.style.bottom='';return;}
+        const c=clampPos(p.left,p.top);
+        fabWrap.style.left=c.left+'px';
+        fabWrap.style.top=c.top+'px';
+        fabWrap.style.right='auto';
+        fabWrap.style.bottom='auto';
+      };
       const syncDockVisibility=()=>{
         const onAssistant=(location.hash||'').slice(1)==='assistant';
-        if(onAssistant){fab.hidden=true;dock.hidden=true;}
-        else if(dock.hidden){fab.hidden=false;}
+        const hidden=isHidden();
+        if(fabRestore) fabRestore.hidden=!hidden;
+        if(onAssistant){fabWrap.hidden=true;dock.hidden=true;}
+        else if(dock.hidden){fabWrap.hidden=hidden;if(!hidden){const p=readPos();if(p)applyPos(p);}}
       };
       window.addEventListener('hashchange',syncDockVisibility);
+      window.addEventListener('resize',()=>{const p=readPos();if(p&&!fabWrap.hidden)applyPos(p);});
+      window.addEventListener('romarr:chat-fab-open',()=>{
+        syncDockVisibility();
+        if((location.hash||'').slice(1)!=='assistant'){
+          fabWrap.hidden=true;dock.hidden=false;dock.classList.remove('min');loadDock();input.focus();
+        }
+      });
+      // Drag-to-move with 6px threshold so normal clicks still open chat cleanly
+      let drag=null;
+      fabWrap.addEventListener('pointerdown',e=>{
+        if(e.button!==0||(fabHide&&fabHide.contains(e.target))) return;
+        const r=fabWrap.getBoundingClientRect();
+        drag={id:e.pointerId,sx:e.clientX,sy:e.clientY,ox:r.left,oy:r.top,moved:false};
+        try{fabWrap.setPointerCapture(e.pointerId);}catch{}
+      });
+      fabWrap.addEventListener('pointermove',e=>{
+        if(!drag||e.pointerId!==drag.id) return;
+        const dx=e.clientX-drag.sx, dy=e.clientY-drag.sy;
+        if(!drag.moved&&Math.hypot(dx,dy)<6) return;
+        drag.moved=true;
+        fabWrap.classList.add('dragging');
+        applyPos({left:drag.ox+dx,top:drag.oy+dy});
+      });
+      const endDrag=e=>{
+        if(!drag||e.pointerId!==drag.id) return;
+        const wasMoved=drag.moved;
+        drag=null;
+        fabWrap.classList.remove('dragging');
+        try{fabWrap.releasePointerCapture(e.pointerId);}catch{}
+        if(wasMoved){
+          const r=fabWrap.getBoundingClientRect();
+          savePos(clampPos(r.left,r.top));
+          suppressClick=true;
+          setTimeout(()=>{suppressClick=false;},0);
+        }
+      };
+      fabWrap.addEventListener('pointerup',endDrag);
+      fabWrap.addEventListener('pointercancel',endDrag);
+      if(fabHide){
+        fabHide.onclick=e=>{
+          e.stopPropagation();
+          try{localStorage.setItem(HIDE_KEY,'1');}catch{}
+          fabWrap.hidden=true;
+          if(fabRestore) fabRestore.hidden=false;
+          if(typeof toast==='function') toast('AI Chat button hidden — restore anytime in Appearance or Quick Launch (⌘K)');
+        };
+      }
+      if(fabRestore){
+        fabRestore.onclick=()=>{
+          try{localStorage.removeItem(HIDE_KEY);}catch{}
+          savePos(null);
+          applyPos(null);
+          syncDockVisibility();
+          if(typeof toast==='function') toast('AI Chat button restored');
+        };
+      }
       const addMsg=(html,cls)=>{
         const div=document.createElement('div');
         div.className='cd-msg '+cls;
@@ -11421,7 +11519,7 @@ JS += r"""
             +'<div style="margin-top:8px"><button type="button" class="mini accent" id="cd-setup-go">Configure AI Provider →</button></div>','bot md');
         body.querySelectorAll('[data-cdq]').forEach(b=>b.onclick=()=>{input.value=b.dataset.cdq;submitDock();});
         const sg=document.getElementById('cd-setup-go');
-        if(sg) sg.onclick=()=>{dock.hidden=true;fab.hidden=false;go('assistant');};
+        if(sg) sg.onclick=()=>{dock.hidden=true;syncDockVisibility();go('assistant');};
       };
       const loadDock=async()=>{
         if(loaded||loading) return;
@@ -11474,9 +11572,9 @@ JS += r"""
         addMsg(esc(text),'user');
         streamChat('/api/v1/chat',{message:text});
       };
-      fab.onclick=()=>{fab.hidden=true;dock.hidden=false;dock.classList.remove('min');loadDock();input.focus();};
+      fab.onclick=()=>{if(suppressClick)return;fabWrap.hidden=true;dock.hidden=false;dock.classList.remove('min');loadDock();input.focus();};
       document.getElementById('cd-min').onclick=()=>dock.classList.toggle('min');
-      document.getElementById('cd-close').onclick=()=>{dock.hidden=true;fab.hidden=false;};
+      document.getElementById('cd-close').onclick=()=>{dock.hidden=true;syncDockVisibility();};
       document.getElementById('cd-full').onclick=()=>{dock.hidden=true;go('assistant');};
       sendBtn.onclick=submitDock;
       input.onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();submitDock();}};
@@ -11575,7 +11673,7 @@ def page() -> str:
     aria-controls="rail" aria-expanded="false">☰</button><h1>Games</h1><button id="cmd-trigger" class="btn ghost" type="button" title="Quick jump or search any game">Quick Launch <kbd>⌘K</kbd></button><button id="ui-mode-toggle" class="btn ghost" type="button" aria-pressed="false" title="Toggle Simple / Advanced view">Simple view</button><button id="install-app" class="btn ghost" type="button" hidden>Install app</button><input id="search" aria-label="Filter current page" placeholder="Filter…" autocomplete="off"></div>
   <div class="page" id="page"{update_method}></div>
 </div>
-<button id="chat-dock-fab" type="button" aria-label="Open AI Assistant" title="Open ROMarr AI Assistant">✦ AI Chat</button>
+<div id="chat-dock-fab-wrap"><button id="chat-dock-fab" type="button" aria-label="Open AI Assistant" title="Open ROMarr AI Assistant (drag to move)">✦ AI Chat</button><button id="chat-dock-fab-hide" type="button" aria-label="Hide AI Chat button" title="Hide AI Chat button (restore in Appearance or Quick Launch)">×</button></div>
 <aside id="chat-dock" aria-label="AI Assistant" hidden>
   <div class="cd-head">
     <b>✦ ROMarr AI</b>
