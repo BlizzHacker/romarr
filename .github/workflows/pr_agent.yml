@@ -45,20 +45,36 @@ jobs:
       OPENRABBIT_HEAD: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
       OPENRABBIT_PROVIDER_RECOVERED: ${{ github.event_name == 'workflow_dispatch' && inputs.provider_recovered }}
     steps:
+      - name: Check the OpenRouter credential
+        id: credential
+        run: |
+          if [[ -n "$OPENROUTER_API_KEY" ]]; then
+            printf 'available=true\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'OpenRabbit skipped because OPENROUTER_API_KEY is unavailable.\n' | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+
       - name: Check out the fork's trusted workflow helper
+        if: steps.credential.outputs.available == 'true'
         uses: actions/checkout@v6
         with:
           ref: refs/heads/main
+          path: romarr
           persist-credentials: false
 
       - name: Set up Node
+        if: steps.credential.outputs.available == 'true'
         uses: actions/setup-node@v5
         with:
           node-version: '24'
           package-manager-cache: false
 
       - name: Check the PR and OpenRouter hold
+        if: steps.credential.outputs.available == 'true'
         id: gate
+        working-directory: romarr
         run: node .github/openrabbit/review.mjs check
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -82,8 +98,8 @@ jobs:
 
       - name: Review with OpenRabbit
         if: steps.gate.outputs.eligible == 'true'
-        working-directory: .openrabbit-source
-        run: node ../.github/openrabbit/review.mjs review
+        working-directory: romarr
+        run: node .github/openrabbit/review.mjs review
         env:
           GITHUB_TOKEN: ${{ github.token }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}

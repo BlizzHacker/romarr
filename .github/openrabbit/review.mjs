@@ -20,7 +20,7 @@ function resetTime(value) {
 }
 
 export function rateLimit(response, payload, now = Date.now()) {
-  const error = payload?.error;
+  const error = payload?.error ?? payload?.choices?.[0]?.error;
   const metadata = error?.metadata;
   if (response.status !== 429 && error?.code !== 429 &&
       error?.type !== 'rate_limit_exceeded' && error?.code !== 'rate_limit_exceeded' &&
@@ -213,7 +213,9 @@ async function main() {
     env: process.env,
     fetch: globalThis.fetch,
     review: async context => {
-      const { runReview } = await import(pathToFileURL(resolve('dist/reviewer.js')));
+      const { runReview } = await import(
+        new URL('../../../.openrabbit-source/dist/reviewer.js', import.meta.url)
+      );
       await runReview(context);
     },
   });

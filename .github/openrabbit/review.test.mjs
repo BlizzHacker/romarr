@@ -27,6 +27,7 @@ test('honor the later deadline and require confirmation if no reset is provided'
   });
   assert.equal(rateLimit(response, {}, now), `until:${now + 120_000}`);
   assert.equal(rateLimit(new Response(), { error: { type: 'rate_limit_exceeded' } }, now), 'unknown');
+  assert.equal(rateLimit(new Response(), { choices: [{ error: { code: 429 } }] }, now), 'unknown');
   assert.equal(rateLimit(new Response(null, { status: 403 }), {}, now), null);
   assert.match(holdReason('unknown', false, now), /must be confirmed/);
   assert.equal(holdReason('unknown', true, now), null);
