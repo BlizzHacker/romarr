@@ -39,7 +39,8 @@ jobs:
       pull-requests: write
       statuses: write
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Large PR reviews make several OpenRouter requests sequentially.
+    timeout-minutes: 25
     env:
       OPENRABBIT_PR: ${{ github.event.pull_request.number || inputs.pull_number }}
       OPENRABBIT_HEAD: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
