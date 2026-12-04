@@ -28,6 +28,7 @@ the page that explains failures must not be the thing that fails.
 from __future__ import annotations
 
 import copy
+import errno
 import logging
 import os
 import re
@@ -37,6 +38,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from . import health_fixes as fixes
 from .support_bundle import scrub_text
@@ -100,7 +102,7 @@ def _retest(kind: str, ident: str) -> dict:
     return action(f"retest-{kind}:{ident}", "Test the connection again")
 
 
-# --- probes (the only part that touches the network) ------------------------
+# --- probes (services and potentially remote storage) ------------------------
 
 def _indexer_probes(service) -> dict:
     """Result of testing Prowlarr and every enabled direct indexer."""
@@ -152,7 +154,7 @@ _inflight_lock = threading.Lock()
 
 
 def run_probes(service, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
-    """Run the network probes side by side under one deadline.
+    """Run service and storage probes side by side under one deadline.
 
     Daemon threads rather than a pool: a probe stuck on a dead socket must not
     be able to hold the process open at shutdown. A probe that is still
@@ -165,6 +167,8 @@ def run_probes(service, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
         "indexers": lambda: _indexer_probes(service),
         "ggrequestz": service.ggrequestz,
         "queue": lambda: _stalled_probe(service),
+        "disk": lambda: _disk_findings(service),
+        "storage": lambda: _storage_findings(service),
     }
     results: dict = {}
 
@@ -184,7 +188,7 @@ def run_probes(service, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
             thread = threading.Thread(target=runner, args=(name, fn), daemon=True,
                                       name=f"health-{name}")
             registry[name] = thread
-        thread.start()
+            thread.start()
         started.append(thread)
     end = time.monotonic() + deadline
     for thread in started:
@@ -565,8 +569,26 @@ def _free_bytes(path: Path) -> tuple[int, int] | None:
     return usage.free, usage.total
 
 
-def _writable(path: Path) -> bool:
-    return os.access(path, os.R_OK | os.W_OK | os.X_OK)
+def _read_probe(path: Path) -> OSError | None:
+    """Check that the current process can enumerate a directory."""
+    try:
+        with os.scandir(path) as entries:
+            next(entries, None)
+    except OSError as exc:
+        return exc
+    return None
+
+
+def _write_probe(path: Path) -> OSError | None:
+    """Check create, write and cleanup using the running process's identity."""
+    try:
+        # Exclusive, randomly named and automatically deleted on close. OS
+        # access bits and NFS ACCESS responses can disagree with real writes.
+        with NamedTemporaryFile(prefix=".romarr-health-", dir=path) as probe:
+            probe.write(b"\0")
+    except OSError as exc:
+        return exc
+    return None
 
 
 def _watched_paths(service) -> dict[str, Path]:
@@ -586,7 +608,8 @@ def _watched_paths(service) -> dict[str, Path]:
     return paths
 
 
-def _check_disk_and_permissions(service, _probes) -> list[dict]:
+def _disk_findings(service) -> list[dict]:
+    """Check filesystem capacity independently of the write operations."""
     out, seen = [], set()
     threshold = LOW_DISK_WARNING_BYTES
     for label, path in _watched_paths(service).items():
@@ -609,16 +632,60 @@ def _check_disk_and_permissions(service, _probes) -> list[dict]:
                         f"where {label} lives. When it runs out, downloads and "
                         "imports fail partway and can leave half-written files.",
                         "Free some space or move the folder to a larger drive."))
-        if path.exists() and not _writable(path):
+    return out
+
+
+def _storage_findings(service) -> list[dict]:
+    """Check directory reads and writes for the configured folders."""
+    out = []
+    checked: dict[Path, tuple[OSError | None, OSError | None]] = {}
+    for label, path in _watched_paths(service).items():
+        slug = re.sub(r"\W+", "-", label).strip("-")
+        if path not in checked:
+            read_error = _read_probe(path)
+            write_error = _write_probe(path)
+            checked[path] = (read_error, write_error)
+        read_error, error = checked[path]
+        if isinstance(read_error, PermissionError):
+            out.append(finding(
+                f"permission:read:{slug}", "permissions", "error",
+                f"ROMarr cannot list files in {label}",
+                f"The operating system refused to enumerate {label}. ROMarr needs to list files when scanning folders.",
+                "Give the ROMarr account read and traverse access to the directory and its parents.",
+                detail=str(path)))
+        elif read_error is not None and not isinstance(read_error, FileNotFoundError) and error is None:
+            out.append(finding(
+                f"storage:read-check:{slug}", "disk", "warning",
+                f"ROMarr could not verify directory reads in {label}",
+                "The directory could not be opened for listing.",
+                "Check that the path is a folder and that its mount is available.",
+                detail=str(path)))
+        if error is None or isinstance(error, FileNotFoundError):
+            continue
+        detail = str(path)
+        if error.strerror:
+            detail += f" ({error.strerror})"
+        if isinstance(error, PermissionError) or error.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
             out.append(finding(
                 f"permission:{slug}", "permissions", "error",
                 f"ROMarr cannot write to {label}",
-                f"The account ROMarr runs as does not have read and write access to "
-                f"{label}, so imports and downloads there will fail.",
-                "Give that account read/write access (for Docker, check the user "
-                "and the volume mount; for a share, check its permissions).",
-                detail=str(path)))
+                f"The operating system refused to create, write, or remove a test file in {label}.",
+                "Give the ROMarr account write access and check that the volume or share is mounted read/write.",
+                detail=detail))
+        else:
+            out.append(finding(
+                f"storage:write-check:{slug}", "disk", "warning",
+                f"ROMarr could not verify writes to {label}",
+                f"The test file operation in {label} failed.",
+                "Check that the path is a folder, inspect the available space and verify the mount is healthy.",
+                detail=detail))
     return out
+
+
+def _check_disk_and_permissions(_service, probes) -> list[dict]:
+    """Render the bounded storage check alongside the other health findings."""
+    return (_probe_problem(probes, "disk", "Free disk space") + (_value(probes, "disk") or [])
+            + _probe_problem(probes, "storage", "Storage folders") + (_value(probes, "storage") or []))
 
 
 _URL = re.compile(r"^https?://[^\s/]+", re.I)
