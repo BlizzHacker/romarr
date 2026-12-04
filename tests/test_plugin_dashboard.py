@@ -149,6 +149,33 @@ def test_try_search_asks_only_this_plugin(env, monkeypatch):
     assert seen == {"query": "Second Reality", "platform": "dos", "only": "demozoo"}
 
 
+def test_browser_only_plugin_guide_points_to_try_it(env):
+    env.plugin.slug = "theromdepot"
+    env.plugin.manifest.capabilities = {"search": "x", "stream": "y"}
+    guides = {g["capability"]: " ".join(g["steps"]) for g in pd.detail("theromdepot")["guide"]}
+    assert "Try it" in guides["search"] and "Wanted" not in guides["search"]
+    assert "Open in browser" in guides["stream"] and "same browser" in guides["stream"]
+
+
+def test_try_it_preserves_browser_handoff_for_marked_rows_only(env, monkeypatch):
+    browser_url = "https://theromdepot.com/api/download/Homebrew/Demo%20Game.zip"
+    rows = [
+        {"title": "Browser game", "platform": "snes", "size_bytes": 123, "url": browser_url,
+         "extra": {"downloadable": "browser", "login_required": "true"}},
+        {"title": "Direct download", "url": "https://example.org/other.zip", "extra": {"downloadable": "true"}},
+        {"title": "Missing metadata", "extra": None},
+    ]
+    monkeypatch.setattr(hub, "search", lambda *args, **kwargs: (rows, ""))
+    result = pd.run("demozoo", "search", query="demo")
+    assert result["ok"]
+    assert result["rows"][0] == {
+        "title": "Browser game", "platform": "snes", "size_bytes": 123,
+        "url": browser_url, "browser_assisted": True,
+    }
+    assert "browser_assisted" not in result["rows"][1]
+    assert "browser_assisted" not in result["rows"][2]
+
+
 def test_try_enrich_needs_a_numeric_id_and_runs_the_hub(env, monkeypatch):
     calls = []
     monkeypatch.setattr(hub, "_run_cli", lambda *a, **k: calls.append(a) or {"ok": True, "out": "rom 7: updated name", "err": ""})

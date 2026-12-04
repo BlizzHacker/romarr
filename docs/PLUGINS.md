@@ -48,6 +48,14 @@ For headless installations, set `ROM_HUB_ARCHIVE_ORG_EMAIL_FILE` and `ROM_HUB_AR
 
 Credentials are stored by ROM Hub, not in ROMarr's settings or plugin configuration. Plugins run with the ROMarr service account's filesystem access, so only install plugins you trust. On headless Linux, the default store keeps its encryption key beside the encrypted file; use an externally supplied `ROM_HUB_SECRET_KEY` or an OS keyring if filesystem readers are in your threat model. Do not put passwords in the Nix store.
 
+### Browser-assisted sources
+
+For The ROM Depot, open **Hub → Plugins**, open **The ROM Depot**, and search
+under **Try it**. Choose **Open in browser** on a result using the same browser
+where you signed in to the source. Your browser handles the download. These
+results are available from the plugin dashboard and are excluded from
+Interactive Search and automatic grabs.
+
 ### Network access for a self-hosted source
 
 If a plugin declares `network_from_env`, set `ROM_HUB_NETWORK_<SLUG>` on the

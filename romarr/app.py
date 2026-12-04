@@ -13063,6 +13063,9 @@ def make_handler(service: ROMarr):
                                         "cartridge": _cartridge_install_status(service.store.path.parent),
                                         "flaresolverr_configured": bool(hub.flaresolverr_url()),
                                         "searchable_plugins": searchable,
+                                        "browser_search_plugins": [
+                                            slug for slug in searchable
+                                            if slug in hub.BROWSER_ONLY_SEARCH_PLUGINS],
                                         "minerva_search_ready": minerva_ready,
                                         "acquisition": ("ready" if lane_ready
                                                         else "selective" if minerva_ready
