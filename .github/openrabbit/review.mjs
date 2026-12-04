@@ -136,6 +136,10 @@ export async function run({ mode, env, fetch, review }) {
         reply.writeHead(409).end();
         return;
       }
+      // OpenRouter can send headers while the model is still generating the body.
+      const started = performance.now();
+      // Leave time to reply before OpenRabbit's 300-second Undici header timeout.
+      const signal = AbortSignal.timeout(285_000);
       const response = await fetch(`${openrouter}/chat/completions`, {
         method: 'POST',
         headers: {
@@ -145,8 +149,9 @@ export async function run({ mode, env, fetch, review }) {
         body: Readable.toWeb(request),
         duplex: 'half',
         redirect: 'error',
-        signal: AbortSignal.timeout(180_000),
+        signal,
       });
+      const headersMs = Math.round(performance.now() - started);
       const payload = await response.clone().json().catch(() => undefined);
       hold = rateLimit(response, payload);
       if (hold) {
@@ -156,9 +161,15 @@ export async function run({ mode, env, fetch, review }) {
         return;
       }
       const body = await response.text().catch(error => {
-        console.warn(`OpenRabbit could not read the OpenRouter response body (HTTP ${response.status}).`);
+        const elapsedMs = Math.round(performance.now() - started);
+        const reason = signal.aborted ? 'relay deadline expired'
+          : error?.cause?.code === 'UND_ERR_SOCKET' ? 'upstream socket closed'
+            : 'body read failed';
+        console.warn(`OpenRabbit body read failed (HTTP ${response.status}, ${reason}, headers ${headersMs}ms, total ${elapsedMs}ms).`);
         throw error;
       });
+      const elapsedMs = Math.round(performance.now() - started);
+      console.log(`OpenRabbit read the provider response (HTTP ${response.status}, headers ${headersMs}ms, total ${elapsedMs}ms).`);
       reply.writeHead(response.status, { 'content-type': 'application/json' }).end(body);
     } catch {
       reply.writeHead(502).end();

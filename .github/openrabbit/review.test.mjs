@@ -46,6 +46,23 @@ function fixture() {
     const { hostname, pathname } = new URL(request.url);
     if (hostname === 'openrouter.ai') {
       state.providerCalls += 1;
+      if (state.delayedBody) {
+        return new Response(new ReadableStream({
+          start(controller) {
+            const complete = () => {
+              request.signal.removeEventListener('abort', abort);
+              controller.enqueue(new TextEncoder().encode('{"choices":[]}'));
+              controller.close();
+            };
+            const abort = () => {
+              clearTimeout(timer);
+              controller.error(request.signal.reason);
+            };
+            const timer = setTimeout(complete, 120);
+            request.signal.addEventListener('abort', abort, { once: true });
+          },
+        }), { headers: { 'Content-Type': 'application/json' } });
+      }
       if (state.unreadableStatus) {
         return new Response(new ReadableStream({
           start(controller) {
@@ -145,4 +162,31 @@ test('an unreadable 429 response still records the provider hold from headers', 
   assert.equal(state.relayStatus, 429);
   assert.equal(state.providerCalls, 1);
   assert.deepEqual(state.published, []);
+});
+
+test('a slow provider body can finish after the old relay deadline', async t => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    if (ms === 180_000) return timeout(30);
+    if (ms === 285_000) return timeout(1000);
+    return timeout(ms);
+  });
+  const { state, invoke } = fixture();
+  state.delayedBody = true;
+  assert.match(await invoke(), /OpenRabbit reviewed/);
+  assert.equal(state.providerCalls, 1);
+  assert.equal(state.published.length, 1);
+  assert.equal(state.hold, null);
+});
+
+test('an expired provider deadline fails cleanly without a retry or hold', async t => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => timeout(ms === 285_000 ? 30 : ms));
+  const { state, invoke } = fixture();
+  state.delayedBody = true;
+  await assert.rejects(invoke(), /OpenRabbit review failed. No automatic retry/);
+  assert.equal(state.relayStatus, 502);
+  assert.equal(state.providerCalls, 1);
+  assert.deepEqual(state.published, []);
+  assert.equal(state.hold, null);
 });
