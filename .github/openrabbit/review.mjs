@@ -155,7 +155,11 @@ export async function run({ mode, env, fetch, review }) {
         reply.writeHead(429).end();
         return;
       }
-      reply.writeHead(response.status, { 'content-type': 'application/json' }).end(await response.text());
+      const body = await response.text().catch(error => {
+        console.warn(`OpenRabbit could not read the OpenRouter response body (HTTP ${response.status}).`);
+        throw error;
+      });
+      reply.writeHead(response.status, { 'content-type': 'application/json' }).end(body);
     } catch {
       reply.writeHead(502).end();
     }
