@@ -30,7 +30,7 @@ DISC_SUFFIXES = {".cue", ".gdi", ".m3u", ".ccd", ".sub", ".mds",
                  ".mdf", ".iso", ".chd", ".cso", ".pbp", ".pkg",
                  ".nsp", ".xci", ".nca", ".nsz", ".xcz", ".nup"}
 ROM_SUFFIXES = {
-    ".rom", ".bin", ".zip", ".nes", ".fds", ".sfc", ".smc", ".gb", ".gbc",
+    ".rom", ".bin", ".zip", ".7z", ".nes", ".fds", ".sfc", ".smc", ".gb", ".gbc",
     ".gba", ".nds", ".3ds", ".cia", ".n64", ".z64", ".v64", ".md",
     ".gen", ".sms", ".gg", ".pce", ".a26", ".a52", ".a78", ".j64",
     ".ws", ".wsc", ".ngp", ".ngc", ".vb", ".adf", ".dsk", ".tap",
@@ -208,8 +208,8 @@ def plan(library: Path, platform_slug: str, dat_index, *,
                 raise ValueError("scope must not pass through a symlink")
         if not scan_root.is_dir() or not scan_root.resolve().is_relative_to(root.resolve()):
             raise ValueError("scope folder is unavailable or outside the platform")
-    from .audit_archive import single_zip_rom_hashes
-    from .dat import hash_file, VERIFIED
+    from .audit_archive import single_external_rom_hashes, single_zip_rom_hashes
+    from .dat import VERIFIED, file_hash_variants, lookup_hash_variants
     from .platforms import resolve
 
     platform = resolve(platform_slug)
@@ -243,7 +243,8 @@ def plan(library: Path, platform_slug: str, dat_index, *,
     exact = _sha1_index(dat_index)
     for path in page:
         rel = path.relative_to(library).as_posix()
-        archive = path.suffix.lower() == ".zip"
+        suffix = path.suffix.lower()
+        archive = suffix in (".zip", ".7z")
         disc_or_romset = (path.suffix.lower() in DISC_SUFFIXES
                           or (archive and platform and
                               (platform.is_disc or platform.archive_is_the_rom)))
@@ -255,8 +256,12 @@ def plan(library: Path, platform_slug: str, dat_index, *,
                                 "sha1": "", "size": size})
                 continue
             fingerprint = list(_fingerprint(path))
-            hashes = (single_zip_rom_hashes(path, pad_nds=platform_slug == "nds")
-                      if archive else (hash_file(path),))
+            if suffix == ".zip":
+                hashes = single_zip_rom_hashes(path, pad_nds=platform_slug == "nds")
+            elif suffix == ".7z":
+                hashes = single_external_rom_hashes(path, platform, pad_nds=platform_slug == "nds")
+            else:
+                hashes = file_hash_variants(path)
         except (OSError, zipfile.BadZipFile, ValueError, RuntimeError,
                 NotImplementedError, EOFError, zlib.error) as err:
             entries.append({"file": rel, "target": "", "eligible": False,
@@ -267,11 +272,8 @@ def plan(library: Path, platform_slug: str, dat_index, *,
         reason = ""
         target_name = ""
         raw_checksum = ""
-        sha1 = hashes[0]["sha1"]
-        lookup = dat_index.lookup(**hashes[0])
-        if lookup.status != VERIFIED and len(hashes) > 1:
-            lookup = dat_index.lookup(**hashes[1])
-            sha1 = hashes[1]["sha1"]
+        lookup, matched_hashes = lookup_hash_variants(dat_index, hashes)
+        sha1 = matched_hashes["sha1"]
         if path.resolve() in protected:
             reason = "A CUE, GDI or M3U file refers to this file."
         elif lookup.status != VERIFIED or not lookup.rom:

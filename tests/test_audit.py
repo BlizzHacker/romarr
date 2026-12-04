@@ -436,3 +436,129 @@ def test_complete_disc_set_accepts_both_archive_separator_styles(tmp_path):
         cue = b'FILE "track.bin" BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\n'
         state = _run_zip_audit(tmp_path / str(index), [(prefix+"Game.cue", cue), (prefix+"track.bin", b"track")], [("Game.cue", cue), ("track.bin", b"track")], platform_slug="psx")
         assert state["verified"] == 1 and state["unknown"] == 0
+
+
+def test_nes_audit_accepts_headered_dat_for_raw_and_zip_files(tmp_path):
+    from zipfile import ZipFile
+
+    from romarr.dat import DatIndex, Game, Rom, hash_bytes
+
+    svc = _svc(tmp_path)
+    folder = tmp_path / "lib" / "nes"
+    folder.mkdir(parents=True)
+    data = b"NES\x1a\x01" + bytes(11) + bytes(16 * 1024)
+    title = "Test Cartridge (USA)"
+    member = title + ".nes"
+    dat = Dat("NES (Headered)", games={
+        title: Game(title, (Rom(member, **hash_bytes(data)),)),
+    })
+    svc.dats = DatIndex()
+    svc.dats.add(dat)
+    (folder / member).write_bytes(data)
+    with ZipFile(folder / "A cartridge.zip", "w") as archive:
+        archive.writestr(member, data)
+
+    svc.audit_library("nes")
+    result = _wait_done(svc)
+    assert result["scanned"] == result["verified"] == 2
+    indexed = svc.hashes.by_sha1(hash_bytes(data)["sha1"])
+    assert indexed.path == "nes/" + member and indexed.verified
+    assert svc.hashes.by_sha1(hash_bytes(data[16:])["sha1"]) is None
+
+
+def test_audit_and_plan_use_7z_contents_and_rename_keeps_the_archive(tmp_path):
+    import subprocess
+
+    import pytest
+
+    from romarr import library
+    from romarr.collections import PRESENT_VERIFIED
+    from romarr.dat import DatIndex, Game, Rom, hash_bytes
+
+    tool = library.bsdtar_path()
+    if not tool:
+        pytest.skip("libarchive bsdtar is required for the 7z round trip")
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"), "LIBRARY_KIND": "folder",
+                  "LIBRARY_PATH": str(tmp_path / "lib")})
+    folder = tmp_path / "lib" / "nes"
+    folder.mkdir(parents=True)
+    title = "Test Cartridge (USA)"
+    member = "Test Cartridge [1] " + "Long Title " * 12 + ".nes"
+    data = b"NES\x1a\x01" + bytes(11) + bytes(16 * 1024)
+    (tmp_path / member).write_bytes(data)
+    dat = Dat("NES (Headered)", games={
+        title: Game(title, (Rom(title + ".nes", **hash_bytes(data)),)),
+    })
+    svc.dats = DatIndex()
+    svc.dats.add(dat)
+    path = folder / "Renamed [1].7z"
+    subprocess.run([tool, "-cf", str(path), "--format", "7zip", member],
+                   cwd=tmp_path, check=True, capture_output=True, timeout=10)
+    original = path.read_bytes()
+    (folder / "Corrupt.7z").write_bytes(original[:10])
+
+    assert svc._present_titles("nes", dat) == {}
+    svc.audit_library("nes")
+    result = _wait_done(svc)
+    assert (result["scanned"], result["verified"], result["unknown"], result["archive_skipped"]) == (2, 1, 1, 1)
+    assert svc.collection_plan(dat.name, "nes")["titles"][0]["status"] == PRESENT_VERIFIED
+    alternate = "Another DAT title (USA)"
+    ambiguous = Dat("Duplicate SHA-1", games={
+        title: dat.games[title],
+        alternate: Game(alternate, (Rom(alternate + ".nes", **hash_bytes(data)),)),
+    })
+    assert svc._present_titles("nes", ambiguous) == {}
+    hashes = hash_bytes(data)
+    crc_title = "CRC-only title (USA)"
+    mixed_games = {
+        title: Game(title, (Rom(title + ".nes", sha1=hashes["sha1"]),)),
+        crc_title: Game(crc_title, (Rom(crc_title + ".nes", size=hashes["size"], crc=hashes["crc"]),)),
+    }
+    assert svc._present_titles("nes", Dat("Mixed hashes", games=mixed_games)) == {title: PRESENT_VERIFIED}
+    mixed_games[alternate] = Game(alternate, (Rom(alternate + ".nes", sha1=hashes["sha1"]),))
+    assert svc._present_titles("nes", Dat("Ambiguous SHA-1", games=mixed_games)) == {}
+    for keys in (("size", "crc"), ("size", "md5")):
+        alternative_dat = Dat("Legacy hash format", games={
+            title: Game(title, (Rom(title + ".nes", **{key: hashes[key] for key in keys}),)),
+        })
+        assert svc._present_titles("nes", alternative_dat) == {title: PRESENT_VERIFIED}
+    contradicted = Dat("Checksum mismatch", games={
+        title: Game(title, (Rom(title + ".nes", **{**hashes, "sha1": "0" * 40}),)),
+    })
+    assert svc._present_titles("nes", contradicted) == {}
+    assert set(folder.iterdir()) == {path, folder / "Corrupt.7z"}
+
+    svc.preview_library_renames("nes")
+    svc._library_rename_thread.join(10)
+    preview = svc._library_rename_state
+    assert preview["eligible"] == 1
+    renamed = svc.apply_library_renames("nes", ["nes/" + path.name])
+    assert renamed["ok"]
+    assert (folder / (title + ".7z")).read_bytes() == original
+
+    # An edited or replaced archive must not keep its old cached identity.
+    path.write_bytes(b"new contents")
+    (folder / (title + ".7z")).unlink()
+    assert svc._present_titles("nes", dat) == {}
+
+
+def test_7z_without_bsdtar_is_unknown_with_a_rename_explanation(tmp_path, monkeypatch):
+    from romarr import library
+    from romarr.dat import DatIndex, Game, Rom, hash_bytes
+
+    monkeypatch.setattr(library, "bsdtar_path", lambda: None)
+    svc = _svc(tmp_path)
+    folder = tmp_path / "lib" / "nes"
+    folder.mkdir(parents=True)
+    (folder / "Example.7z").write_bytes(b"placeholder")
+    dat = Dat("NES", games={"Test": Game("Test", (Rom("Test.nes", **hash_bytes(b"data")),))})
+    svc.dats = DatIndex()
+    svc.dats.add(dat)
+
+    svc.audit_library("nes")
+    result = _wait_done(svc)
+    assert result["unknown"] == result["archive_skipped"] == 1
+    svc.preview_library_renames("nes")
+    svc._library_rename_thread.join(10)
+    row, = svc._library_rename_state["entries"]
+    assert not row["eligible"] and "bsdtar" in row["reason"]
