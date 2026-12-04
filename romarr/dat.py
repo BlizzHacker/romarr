@@ -229,7 +229,7 @@ class _Digest:
                 "md5": self.md5.hexdigest(), "sha1": self.sha1.hexdigest()}
 
 
-def _stream_digest(stream, suffix: str, chunk: int) -> _Digest:
+def _stream_digests(stream, suffix: str, chunk: int) -> tuple[_Digest, _Digest]:
     """`hash_bytes` for a readable stream, without holding it in memory.
 
     For an archive member piped out of `bsdtar` the length is not known until
@@ -253,15 +253,14 @@ def _stream_digest(stream, suffix: str, chunk: int) -> _Digest:
             past_header.update(block[max(0, candidate - seen):])
         seen += len(block)
     start = header_size(suffix, seen)
-    if start and past_header is not None:
-        return past_header
-    return whole
+    normalized = past_header if start and past_header is not None else whole
+    return normalized, whole
 
 
 
 def hash_stream(stream, *, suffix: str = "", chunk: int = 1024 * 1024) -> dict:
     """Hash a readable stream with bounded memory and copier header handling."""
-    return _stream_digest(stream, suffix, chunk).result()
+    return _stream_digests(stream, suffix, chunk)[0].result()
 
 
 def nds_padded_size(suffix: str, size: int) -> int:
@@ -285,9 +284,12 @@ def zero_blocks(count: int):
 
 
 def cartridge_hashes(stream, suffix: str, *, pad_nds: bool = False) -> tuple[dict, ...]:
-    """Hash the dump and optionally its zero-padded DS identity in one read."""
-    digest = _stream_digest(stream, suffix, 1024 * 1024)
+    """Hash the ROM in one read, including NES and optional DS DAT variants."""
+    digest, whole = _stream_digests(stream, suffix, 1024 * 1024)
     exact = digest.result()
+    if suffix.lower() == ".nes" and digest is not whole:
+        # No-Intro publishes both Headered and Headerless NES DATs.
+        return exact, whole.result()
     padded = nds_padded_size(suffix, digest.size) if pad_nds else 0
     if not padded:
         return (exact,)

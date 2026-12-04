@@ -1,14 +1,18 @@
-"""Safe, bounded DAT verification for ZIPs already in a folder library."""
+"""Read-only, bounded DAT verification for archives already in a folder library."""
 from __future__ import annotations
 
 import stat
 import struct
+import subprocess
+import tarfile
+import threading
 import posixpath
 import zipfile
+from os import stat_result
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
-from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match, cartridge_hashes, hash_stream
+from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match, cartridge_hashes, hash_file, hash_stream
 from .selection import (_cue_and_gdi_names, _names_in_sheet, _playlist_names,
                        pick_all_rom_sets)
 
@@ -17,6 +21,10 @@ MAX_MEMBER_BYTES = 2 * 1024 * 1024 * 1024
 MAX_ARCHIVE_BYTES = 8 * 1024 * 1024 * 1024
 MAX_CENTRAL_BYTES = 4 * 1024 * 1024
 MAX_SHEET_BYTES = 1024 * 1024
+EXTERNAL_ARCHIVES = {".7z": (b"7z\xbc\xaf\x27\x1c",),
+                     ".rar": (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")}
+EXTERNAL_ARCHIVE_TIMEOUT = 120
+MAX_ARCHIVE_METADATA_BYTES = 16 * 1024
 
 
 def _bounded_directory(source):
@@ -101,6 +109,100 @@ def single_zip_rom_hashes(path: Path, *, pad_nds: bool = False) -> tuple[dict, .
                                     pad_nds=pad_nds)
 
 
+def archive_file_stamp(stat: stat_result) -> tuple[int, ...]:
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def file_hash_variants(path: Path) -> tuple[dict, ...]:
+    if path.suffix.lower() == ".nes":
+        with path.open("rb") as stream:
+            return cartridge_hashes(stream, path.suffix)
+    return (hash_file(path),)
+
+
+def lookup_hash_variants(dats, variants: tuple[dict, ...]) -> tuple[Match, dict]:
+    match = Match(UNKNOWN)
+    matched = variants[0]
+    for hashes in variants:
+        verdict = dats.lookup(**hashes)
+        if verdict.status == VERIFIED:
+            return verdict, hashes
+        if verdict.status == BAD_DUMP and match.status == UNKNOWN:
+            match, matched = verdict, hashes
+    return match, matched
+
+
+class _ArchiveEntry(tarfile.TarInfo):
+    @classmethod
+    def frombuf(cls, buf, encoding, errors):
+        entry = super().frombuf(buf, encoding, errors)
+        # Bound PAX metadata before tarfile reads it. PAX preserves long names.
+        if entry.type == tarfile.XHDTYPE and 0 < entry.size <= MAX_ARCHIVE_METADATA_BYTES:
+            return entry
+        if entry.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE):
+            raise ValueError("Archive contains a link or unsupported entry.")
+        return entry
+
+
+def single_external_rom_hashes(path: Path, platform, *, pad_nds: bool = False) -> tuple[dict, ...]:
+    """Hash one cartridge in a 7z or RAR without materializing its members."""
+    from .library import bsdtar_path
+
+    tool = bsdtar_path()
+    if not tool:
+        raise ValueError("Install libarchive bsdtar to read 7z and RAR archives.")
+    with path.open("rb") as source:
+        if not source.read(8).startswith(EXTERNAL_ARCHIVES[path.suffix.lower()]):
+            raise ValueError("File does not match its archive extension.")
+
+    # bsdtar reads the named archive and converts it to a typed stream.
+    # No member is selected by a shell pattern or written to the filesystem.
+    command = [tool, "-cf", "-", "--format", "pax", "@" + str(path.absolute())]
+    with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as proc:
+        deadline = threading.Timer(EXTERNAL_ARCHIVE_TIMEOUT, proc.kill)
+        deadline.daemon = True
+        deadline.start()
+        try:
+            with tarfile.open(fileobj=proc.stdout, mode="r|", tarinfo=_ArchiveEntry) as stream:
+                hashes = _read_single_rom(stream, platform, pad_nds)
+            if proc.wait(timeout=5) or not hashes:
+                raise ValueError("Could not read one complete ROM from the archive.")
+            return hashes
+        except (tarfile.TarError, subprocess.TimeoutExpired) as exc:
+            raise ValueError("Could not read the archive safely.") from exc
+        finally:
+            deadline.cancel()
+            if proc.poll() is None:
+                proc.kill()
+
+
+def _read_single_rom(stream: tarfile.TarFile, platform, pad_nds: bool) -> tuple[dict, ...]:
+    rom_suffixes = {"." + ext.lstrip(".").lower() for ext in platform.extensions}
+    seen = set()
+    total = 0
+    hashes = ()
+    for entry in stream:
+        name = entry.name
+        key = name.replace(chr(92), "/").casefold()
+        if len(seen) >= MAX_ARCHIVE_MEMBERS or key in seen or not _safe_member(name):
+            raise ValueError("Archive contains too many, duplicate or unsafe entries.")
+        seen.add(key)
+        total += entry.size
+        if not 0 <= entry.size <= MAX_MEMBER_BYTES or total > MAX_ARCHIVE_BYTES:
+            raise ValueError("Archive exceeds the library verification size limit.")
+        if entry.isdir():
+            continue
+        suffix = PurePosixPath(name).suffix.lower()
+        if suffix in _DOCUMENT_SUFFIXES:
+            continue
+        if hashes or suffix not in rom_suffixes or not entry.size:
+            raise ValueError("Archive must contain one ROM for the selected platform.")
+        with stream.extractfile(entry) as member:
+            hashes = cartridge_hashes(member, suffix, pad_nds=pad_nds)
+    return hashes
+
+
 def audit_zip(path: Path, platform, dats):
     """Return the DAT verdict; unsafe or incomplete archives are unknown.
 
@@ -166,8 +268,12 @@ def audit_zip(path: Path, platform, dats):
                     if info is None:
                         return Match(UNKNOWN, detail="incomplete archive set")
                     with archive.open(info) as stream:
-                        hashes = hash_stream(stream, suffix=Path(member).suffix)
-                    verdicts.append(dats.lookup(**hashes))
+                        suffix = Path(member).suffix
+                        if suffix.lower() == ".nes":
+                            verdict, _ = lookup_hash_variants(dats, cartridge_hashes(stream, suffix))
+                        else:
+                            verdict = dats.lookup(**hash_stream(stream, suffix=suffix))
+                    verdicts.append(verdict)
                 if verdicts and all(v.status == VERIFIED for v in verdicts):
                     outcomes.append(verdicts[0])
                 else:

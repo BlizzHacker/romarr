@@ -5474,7 +5474,8 @@ RENDER.stats=async()=>{
       <p class="help">Verify what is already on the shelf: every file hashed
         against your DATs — <b>bad dump</b> means right size, wrong bytes
         (bit rot or tampering) — and byte-identical duplicates found by
-        hash. One platform per run; it works in the background.</p>
+        hash. ZIPs and single-ROM 7z or RAR archives are read in place.
+        7z and RAR require libarchive bsdtar. One platform per run.</p>
       <div class="row">
         <select id="au-plat"><option value="" disabled selected hidden>Select a platform</option>${PLATFORMS.map(p=>
           `<option value="${esc(p.slug)}">${esc(p.name)}</option>`).join('')}</select>
@@ -5538,6 +5539,7 @@ RENDER.stats=async()=>{
       ${a.scanned||0} scanned · ${a.verified||0} verified ·
       <b style="color:${a.bad?'var(--bad)':'inherit'}">${a.bad||0} bad</b> ·
       ${a.unknown||0} unknown · ${allDupes.length} duplicate(s)</p>
+      ${a.archive_skipped?'<p class="help">'+esc(a.archive_skipped)+' 7z or RAR file(s) stayed unknown because ROMarr could not read one supported ROM. Check that bsdtar is available.</p>':''}
       ${(a.bad_files||[]).length?`<details><summary class="help"
         style="cursor:pointer;margin:0">Bad dumps</summary>
         <div style="color:var(--dim);font-size:12px">${a.bad_files.map(f=>
@@ -9506,7 +9508,7 @@ function collectionsPlanHtml(d,platform,passMinutes){
     +'<div style="font-size:22px;font-weight:600;color:'+colour+'">'+n+'</div>'
     +'<div class="help" style="margin:0">'+label+'</div></div>';
   const pill=t=>t.status==='verified'
-    ?'<span class="pill" style="background:var(--ok);color:#08210d" title="On disk and hash-verified against the DAT when it was imported">verified</span>'
+    ?'<span class="pill" style="background:var(--ok);color:#08210d" title="On disk and hash-verified against the DAT">verified</span>'
     :t.status==='bad'
       ?'<span class="pill" style="background:var(--bad);color:#2a0b0b" title="On disk, but a DAT marks this dump as bad. Replace it.">bad dump</span>'
       :t.status==='missing'

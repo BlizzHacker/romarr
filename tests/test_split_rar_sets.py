@@ -58,7 +58,7 @@ def stored_rar_volumes(name: str, data: bytes, volume_size: int,
         # A part's CRC covers its own data, except the last, which covers the file.
         crc = zlib.crc32(data if last else chunk)
         body = struct.pack("<IIBIIBBHI", len(chunk), len(data), 3, crc, 0x5A210000,
-                           29, 0x30, len(encoded), 0o100644 << 16) + encoded
+                           29, 0x30, len(encoded), 0o100644) + encoded
         volumes.append(b"Rar!\x1a\x07\x00" + _block(0x73, main_flags, struct.pack("<HI", 0, 0))
                        + _block(0x74, file_flags, body) + chunk
                        + _block(0x7B, 0 if last else 0x0001, b""))
@@ -300,3 +300,16 @@ def test_a_one_part_numbered_file_opens_directly_with_either_tool(tmp_path, tool
     result, = import_rom(lone, resolve("ps2"), tmp_path / "library")
     assert result.ok, result.reason
     assert result.destination.read_bytes() == DATA
+
+
+@pytest.mark.parametrize("make_volumes", [stored_rar_volumes, stored_rar5_volumes])
+def test_single_volume_cartridge_hashes_for_library_audit(tmp_path, make_volumes):
+    from romarr.audit_archive import single_external_rom_hashes
+    from romarr.dat import hash_bytes
+
+    if not library.bsdtar_path():
+        pytest.skip("libarchive bsdtar is required for library audit")
+    body = b"Test cartridge data" * 200
+    archive = tmp_path / "Renamed [1].rar"
+    archive.write_bytes(make_volumes("Cartridge [1].sfc", body, len(body))[0])
+    assert single_external_rom_hashes(archive, resolve("snes")) == (hash_bytes(body),)
