@@ -41,6 +41,7 @@ def service(tmp_path, monkeypatch):
     monkeypatch.setattr(health, "_tool_path", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(health, "_free_bytes", lambda path: (500 * health.GIB, 1000 * health.GIB))
     monkeypatch.setattr(health, "_write_probe", lambda path: None)
+    monkeypatch.setattr(health, "_read_probe", lambda path: None)
     monkeypatch.setattr(health_fixes, "update_lock_dir", lambda service, env=None: None)
     monkeypatch.setattr(svc, "download_clients", lambda: [])
     monkeypatch.setattr(svc, "libraries_status", lambda: [])
@@ -321,6 +322,16 @@ def test_real_probe_cleans_up_after_write_error(tmp_path, monkeypatch):
     monkeypatch.setattr(health, "NamedTemporaryFile", failing_file)
     assert health._write_probe(tmp_path).errno == errno.ENOSPC
     assert not list(tmp_path.iterdir())
+
+
+def test_directory_read_denied_is_not_reported_as_write_denied(service, monkeypatch, tmp_path):
+    """An account can be allowed to write and still be unable to list files."""
+    monkeypatch.setattr(health, "_watched_paths", lambda _: {"library 1": tmp_path})
+    monkeypatch.setattr(health, "_read_probe", lambda _: PermissionError(errno.EACCES, "Permission denied"))
+    monkeypatch.setattr(health, "_write_probe", lambda _: None)
+    report = health.build_report(service)
+    assert "permission:read:library-1" in ids(report)
+    assert "permission:library-1" not in ids(report)
 
 
 def test_duplicate_paths_are_probed_once_and_storage_errors_are_precise(service, monkeypatch, tmp_path):

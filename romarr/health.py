@@ -569,6 +569,16 @@ def _free_bytes(path: Path) -> tuple[int, int] | None:
     return usage.free, usage.total
 
 
+def _read_probe(path: Path) -> OSError | None:
+    """Check that the current process can enumerate a directory."""
+    try:
+        with os.scandir(path) as entries:
+            next(entries, None)
+    except OSError as exc:
+        return exc
+    return None
+
+
 def _write_probe(path: Path) -> OSError | None:
     """Check create, write and cleanup using the running process's identity."""
     try:
@@ -626,14 +636,30 @@ def _disk_findings(service) -> list[dict]:
 
 
 def _storage_findings(service) -> list[dict]:
-    """Check write operations for the configured folders."""
+    """Check directory reads and writes for the configured folders."""
     out = []
-    checked: dict[Path, OSError | None] = {}
+    checked: dict[Path, tuple[OSError | None, OSError | None]] = {}
     for label, path in _watched_paths(service).items():
         slug = re.sub(r"\W+", "-", label).strip("-")
         if path not in checked:
-            checked[path] = _write_probe(path)
-        error = checked[path]
+            read_error = _read_probe(path)
+            write_error = _write_probe(path)
+            checked[path] = (read_error, write_error)
+        read_error, error = checked[path]
+        if isinstance(read_error, PermissionError):
+            out.append(finding(
+                f"permission:read:{slug}", "permissions", "error",
+                f"ROMarr cannot list files in {label}",
+                f"The operating system refused to enumerate {label}. ROMarr needs to list files when scanning folders.",
+                "Give the ROMarr account read and traverse access to the directory and its parents.",
+                detail=str(path)))
+        elif read_error is not None and not isinstance(read_error, FileNotFoundError) and error is None:
+            out.append(finding(
+                f"storage:read-check:{slug}", "disk", "warning",
+                f"ROMarr could not verify directory reads in {label}",
+                "The directory could not be opened for listing.",
+                "Check that the path is a folder and that its mount is available.",
+                detail=str(path)))
         if error is None or isinstance(error, FileNotFoundError):
             continue
         detail = str(path)
