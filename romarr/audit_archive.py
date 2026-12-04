@@ -12,7 +12,7 @@ from os import stat_result
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 
-from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match, cartridge_hashes, hash_file, hash_stream
+from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match, cartridge_hashes, hash_stream, lookup_hash_variants
 from .selection import (_cue_and_gdi_names, _names_in_sheet, _playlist_names,
                        pick_all_rom_sets)
 
@@ -110,29 +110,13 @@ def single_zip_rom_hashes(path: Path, *, pad_nds: bool = False) -> tuple[dict, .
 
 
 def archive_file_stamp(stat: stat_result) -> tuple[int, ...]:
+    """Identify an unchanged physical library file on the same filesystem."""
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
-def file_hash_variants(path: Path) -> tuple[dict, ...]:
-    if path.suffix.lower() == ".nes":
-        with path.open("rb") as stream:
-            return cartridge_hashes(stream, path.suffix)
-    return (hash_file(path),)
-
-
-def lookup_hash_variants(dats, variants: tuple[dict, ...]) -> tuple[Match, dict]:
-    match = Match(UNKNOWN)
-    matched = variants[0]
-    for hashes in variants:
-        verdict = dats.lookup(**hashes)
-        if verdict.status == VERIFIED:
-            return verdict, hashes
-        if verdict.status == BAD_DUMP and match.status == UNKNOWN:
-            match, matched = verdict, hashes
-    return match, matched
-
-
 class _ArchiveEntry(tarfile.TarInfo):
+    """Bound metadata in the TAR stream produced by libarchive."""
+
     @classmethod
     def frombuf(cls, buf, encoding, errors):
         entry = super().frombuf(buf, encoding, errors)
@@ -178,6 +162,7 @@ def single_external_rom_hashes(path: Path, platform, *, pad_nds: bool = False) -
 
 
 def _read_single_rom(stream: tarfile.TarFile, platform, pad_nds: bool) -> tuple[dict, ...]:
+    """Read at most one cartridge; allow ordinary documentation alongside it."""
     rom_suffixes = {"." + ext.lstrip(".").lower() for ext in platform.extensions}
     seen = set()
     total = 0

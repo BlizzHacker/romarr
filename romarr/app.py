@@ -5732,9 +5732,9 @@ class ROMarr:
     def _present_titles(self, platform_slug: str = "", dat: Dat | None = None,
                         *, scan: dict | None = None) -> dict[str, str]:
         """Read the platform folders or the cached shelf, keyed by DAT title."""
-        from .audit_archive import archive_file_stamp, lookup_hash_variants, single_zip_fingerprint
+        from .audit_archive import archive_file_stamp, single_zip_fingerprint
         from .collections import PRESENT_UNKNOWN, PRESENT_VERIFIED, PRESENT_BAD
-        from .dat import VERIFIED, nds_padded_size, zero_blocks
+        from .dat import nds_padded_size, zero_blocks
         from zlib import crc32
 
         platform = resolve(platform_slug) if platform_slug else None
@@ -5743,6 +5743,7 @@ class ROMarr:
         dat_games = dat.games if dat is not None else ()
         names: dict[str, str | None] = {}
         fingerprints: dict[tuple[int, str], str | None] = {}
+        sha1_titles: dict[str, str | None] = {}
 
         def name_key(name: str) -> str:
             return unicodedata.normalize("NFC", name).casefold()
@@ -5753,6 +5754,10 @@ class ROMarr:
         if platform and not platform.archive_is_the_rom and dat is not None:
             for game in dat.games.values():
                 for rom in game.roms:
+                    if audited and rom.sha1:
+                        sha1 = rom.sha1.lower()
+                        sha1_titles[sha1] = (game.name if len(game.roms) == 1
+                                             and sha1 not in sha1_titles else None)
                     if rom.size > 0 and rom.crc:
                         key = (rom.size, rom.crc.lower())
                         # A shared fingerprint or one track of a larger set
@@ -5823,10 +5828,10 @@ class ROMarr:
                         except OSError:
                             unchanged = False
                         if unchanged:
-                            match, _ = lookup_hash_variants(dat, hashes)
-                            if (match.status == VERIFIED and match.game in dat_games
-                                    and len(dat_games[match.game].roms) == 1):
-                                present[match.game] = PRESENT_VERIFIED
+                            matches = {name for digest in hashes
+                                       if (name := sha1_titles.get(digest["sha1"]))}
+                            if len(matches) == 1:
+                                present[matches.pop()] = PRESENT_VERIFIED
                                 continue
                     # Also count folders named for disc sets and nested ROMs.
                     if (not note(entry.stem) and entry.suffix.lower() == ".zip"
@@ -9173,10 +9178,10 @@ class ROMarr:
         self._archive_audit_hashes.pop(platform.slug, None)
 
         def run():
-            from .audit_archive import (EXTERNAL_ARCHIVES, archive_file_stamp, audit_zip,
-                                        file_hash_variants, lookup_hash_variants,
-                                        single_external_rom_hashes)
-            from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match, hash_file
+            from .audit_archive import (EXTERNAL_ARCHIVES, archive_file_stamp,
+                                        audit_zip, single_external_rom_hashes)
+            from .dat import (BAD_DUMP, UNKNOWN, VERIFIED, Match, file_hash_variants,
+                              hash_file, lookup_hash_variants)
             from .quarantine import raw_sha1
             seen: dict[tuple[str, int], str] = {}
             verified_archives = {}

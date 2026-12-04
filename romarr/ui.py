@@ -5484,7 +5484,8 @@ RENDER.stats=async()=>{
       <div id="au-quarantine" style="margin-top:10px"></div></div>
     <div class="card"><h3>Fix existing filenames</h3>
       <p class="help">ROMarr suggests canonical names only for files it verifies
-        against an exact, single-file DAT entry. Review the old and new path,
+        against an exact, single-file DAT entry. ZIP and 7z archives keep their format.
+        Review the old and new path,
         select what you want, then confirm. Disc sets and ambiguous matches stay put.
         In flat layouts, files in a subfolder move to the platform folder; empty folders are left alone. Nested layouts are left untouched with an explanation.</p>
       <div class="row"><select id="rn-plat"><option value="" disabled selected hidden>Select a platform</option>${PLATFORMS.map(p=>

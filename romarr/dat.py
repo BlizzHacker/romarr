@@ -333,6 +333,28 @@ def hash_file(path, *, chunk: int = 1024 * 1024) -> dict:
 
 
 
+def file_hash_variants(path) -> tuple[dict, ...]:
+    """Hash a loose ROM for audit or rename, including both NES DAT variants."""
+    from pathlib import Path
+
+    path = Path(path)
+    if path.suffix.lower() == ".nes":
+        with path.open("rb") as stream:
+            return cartridge_hashes(stream, path.suffix)
+    return (hash_file(path),)
+
+
+def lookup_hash_variants(dats, variants: tuple[dict, ...]) -> tuple[Match, dict]:
+    """Prefer an exact match across hash variants, keeping its matching digest."""
+    match = Match(UNKNOWN)
+    matched = variants[0]
+    for hashes in variants:
+        verdict = dats.lookup(**hashes)
+        if verdict.status == VERIFIED:
+            return verdict, hashes
+        if verdict.status == BAD_DUMP and match.status == UNKNOWN:
+            match, matched = verdict, hashes
+    return match, matched
 
 #: Bracketed groups that identify a *different item* rather than a different
 #: version of the same one. A two-disc game needs both discs, so they must not

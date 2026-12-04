@@ -498,7 +498,13 @@ def test_audit_and_plan_use_7z_contents_and_rename_keeps_the_archive(tmp_path):
     svc.audit_library("nes")
     result = _wait_done(svc)
     assert (result["scanned"], result["verified"], result["unknown"], result["archive_skipped"]) == (2, 1, 1, 1)
-    assert svc._present_titles("nes", dat) == {title: PRESENT_VERIFIED}
+    assert svc.collection_plan(dat.name, "nes")["titles"][0]["status"] == PRESENT_VERIFIED
+    alternate = "Another DAT title (USA)"
+    ambiguous = Dat("Duplicate SHA-1", games={
+        title: dat.games[title],
+        alternate: Game(alternate, (Rom(alternate + ".nes", **hash_bytes(data)),)),
+    })
+    assert svc._present_titles("nes", ambiguous) == {}
     assert set(folder.iterdir()) == {path, folder / "Corrupt.7z"}
 
     svc.preview_library_renames("nes")

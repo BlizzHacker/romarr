@@ -208,9 +208,8 @@ def plan(library: Path, platform_slug: str, dat_index, *,
                 raise ValueError("scope must not pass through a symlink")
         if not scan_root.is_dir() or not scan_root.resolve().is_relative_to(root.resolve()):
             raise ValueError("scope folder is unavailable or outside the platform")
-    from .audit_archive import (file_hash_variants, lookup_hash_variants,
-                                single_external_rom_hashes, single_zip_rom_hashes)
-    from .dat import VERIFIED
+    from .audit_archive import single_external_rom_hashes, single_zip_rom_hashes
+    from .dat import VERIFIED, file_hash_variants, lookup_hash_variants
     from .platforms import resolve
 
     platform = resolve(platform_slug)
