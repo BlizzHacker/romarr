@@ -5744,6 +5744,8 @@ class ROMarr:
         names: dict[str, str | None] = {}
         fingerprints: dict[tuple[int, str], str | None] = {}
         sha1_titles: dict[str, str | None] = {}
+        md5_titles: dict[str, str | None] = {}
+        crc_only_titles: set[str] = set()
 
         def name_key(name: str) -> str:
             return unicodedata.normalize("NFC", name).casefold()
@@ -5754,17 +5756,23 @@ class ROMarr:
         if platform and not platform.archive_is_the_rom and dat is not None:
             for game in dat.games.values():
                 for rom in game.roms:
-                    if audited and rom.sha1:
-                        sha1 = rom.sha1.lower()
-                        sha1_titles[sha1] = (game.name if len(game.roms) == 1
-                                             and sha1 not in sha1_titles else None)
+                    single = len(game.roms) == 1
+                    if audited:
+                        if rom.sha1:
+                            sha1 = rom.sha1.lower()
+                            sha1_titles[sha1] = game.name if single and sha1 not in sha1_titles else None
+                        if rom.md5:
+                            md5 = rom.md5.lower()
+                            md5_titles[md5] = (game.name if single and not rom.sha1
+                                               and md5 not in md5_titles else None)
+                        if single and not rom.sha1 and not rom.md5:
+                            crc_only_titles.add(game.name)
                     if rom.size > 0 and rom.crc:
                         key = (rom.size, rom.crc.lower())
                         # A shared fingerprint or one track of a larger set
                         # cannot identify a complete DAT entry.
                         fingerprints[key] = (
-                            game.name if len(game.roms) == 1
-                            and key not in fingerprints else None)
+                            game.name if single and key not in fingerprints else None)
 
         fingerprint_sizes = {size for size, _ in fingerprints}
 
@@ -5828,8 +5836,13 @@ class ROMarr:
                         except OSError:
                             unchanged = False
                         if unchanged:
-                            matches = {name for digest in hashes
-                                       if (name := sha1_titles.get(digest["sha1"]))}
+                            matches = ({name for digest in hashes
+                                        if (name := sha1_titles.get(digest["sha1"]))}
+                                       or {name for digest in hashes
+                                           if (name := md5_titles.get(digest["md5"]))}
+                                       or {name for digest in hashes
+                                           if (name := fingerprints.get((digest["size"], digest["crc"])))
+                                           in crc_only_titles})
                             if len(matches) == 1:
                                 present[matches.pop()] = PRESENT_VERIFIED
                                 continue
@@ -9175,7 +9188,6 @@ class ROMarr:
                  "started": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         ROMarr._audit_state = state
         dats = self.dats
-        self._archive_audit_hashes.pop(platform.slug, None)
 
         def run():
             from .audit_archive import (EXTERNAL_ARCHIVES, archive_file_stamp,
@@ -9221,9 +9233,7 @@ class ROMarr:
                         except (OSError, ValueError):
                             verdict, skipped = Match(UNKNOWN), True
                     else:
-                        hashes = file_hash_variants(path)
-                        digest = hashes[0]
-                        verdict, _ = lookup_hash_variants(dats, hashes)
+                        verdict, digest = lookup_hash_variants(dats, file_hash_variants(path))
                     after = archive_file_stamp(path.stat())
                 except OSError:
                     continue

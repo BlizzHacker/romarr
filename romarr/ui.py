@@ -5540,7 +5540,7 @@ RENDER.stats=async()=>{
       ${a.scanned||0} scanned · ${a.verified||0} verified ·
       <b style="color:${a.bad?'var(--bad)':'inherit'}">${a.bad||0} bad</b> ·
       ${a.unknown||0} unknown · ${allDupes.length} duplicate(s)</p>
-      ${a.archive_skipped?'<p class="help">'+esc(a.archive_skipped)+' 7z or RAR file(s) stayed unknown because ROMarr could not read one supported ROM. Check that bsdtar is available.</p>':''}
+      ${a.archive_skipped?'<p class="help">'+esc(a.archive_skipped)+' 7z or RAR file(s) stayed unknown. Possible causes include multiple ROMs, unreadable archives, or missing bsdtar.</p>':''}
       ${(a.bad_files||[]).length?`<details><summary class="help"
         style="cursor:pointer;margin:0">Bad dumps</summary>
         <div style="color:var(--dim);font-size:12px">${a.bad_files.map(f=>

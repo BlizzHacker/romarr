@@ -461,6 +461,9 @@ def test_nes_audit_accepts_headered_dat_for_raw_and_zip_files(tmp_path):
     svc.audit_library("nes")
     result = _wait_done(svc)
     assert result["scanned"] == result["verified"] == 2
+    indexed = svc.hashes.by_sha1(hash_bytes(data)["sha1"])
+    assert indexed.path == "nes/" + member and indexed.verified
+    assert svc.hashes.by_sha1(hash_bytes(data[16:])["sha1"]) is None
 
 
 def test_audit_and_plan_use_7z_contents_and_rename_keeps_the_archive(tmp_path):
@@ -505,6 +508,16 @@ def test_audit_and_plan_use_7z_contents_and_rename_keeps_the_archive(tmp_path):
         alternate: Game(alternate, (Rom(alternate + ".nes", **hash_bytes(data)),)),
     })
     assert svc._present_titles("nes", ambiguous) == {}
+    hashes = hash_bytes(data)
+    for keys in (("size", "crc"), ("size", "md5")):
+        alternative_dat = Dat("Legacy hash format", games={
+            title: Game(title, (Rom(title + ".nes", **{key: hashes[key] for key in keys}),)),
+        })
+        assert svc._present_titles("nes", alternative_dat) == {title: PRESENT_VERIFIED}
+    contradicted = Dat("Checksum mismatch", games={
+        title: Game(title, (Rom(title + ".nes", **{**hashes, "sha1": "0" * 40}),)),
+    })
+    assert svc._present_titles("nes", contradicted) == {}
     assert set(folder.iterdir()) == {path, folder / "Corrupt.7z"}
 
     svc.preview_library_renames("nes")
