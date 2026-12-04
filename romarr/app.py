@@ -5776,6 +5776,24 @@ class ROMarr:
 
         fingerprint_sizes = {size for size, _ in fingerprints}
 
+
+        def audited_title(hashes: tuple[dict, ...]) -> str | None:
+            # Keep the DAT's strongest available identity. A known collision
+            # or multi-file entry at that level cannot fall back to a weaker hash.
+            for algorithm, titles in (("sha1", sha1_titles), ("md5", md5_titles)):
+                matches = {titles[digest[algorithm]] for digest in hashes
+                           if digest[algorithm] in titles}
+                if matches:
+                    return matches.pop() if len(matches) == 1 else None
+            matches = set()
+            for digest in hashes:
+                key = (digest["size"], digest["crc"])
+                if key in fingerprints:
+                    name = fingerprints[key]
+                    if name is None or name in crc_only_titles:
+                        matches.add(name)
+            return matches.pop() if len(matches) == 1 else None
+
         def match_zip(member: tuple[int, str, str]) -> str | None:
             size, crc, suffix = member
             key = (size, crc)
@@ -5835,17 +5853,9 @@ class ROMarr:
                             unchanged = not entry.is_symlink() and archive_file_stamp(entry.stat()) == stamp
                         except OSError:
                             unchanged = False
-                        if unchanged:
-                            matches = ({name for digest in hashes
-                                        if (name := sha1_titles.get(digest["sha1"]))}
-                                       or {name for digest in hashes
-                                           if (name := md5_titles.get(digest["md5"]))}
-                                       or {name for digest in hashes
-                                           if (name := fingerprints.get((digest["size"], digest["crc"])))
-                                           in crc_only_titles})
-                            if len(matches) == 1:
-                                present[matches.pop()] = PRESENT_VERIFIED
-                                continue
+                        if unchanged and (name := audited_title(hashes)):
+                            present[name] = PRESENT_VERIFIED
+                            continue
                     # Also count folders named for disc sets and nested ROMs.
                     if (not note(entry.stem) and entry.suffix.lower() == ".zip"
                             and fingerprints

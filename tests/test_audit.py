@@ -509,6 +509,14 @@ def test_audit_and_plan_use_7z_contents_and_rename_keeps_the_archive(tmp_path):
     })
     assert svc._present_titles("nes", ambiguous) == {}
     hashes = hash_bytes(data)
+    crc_title = "CRC-only title (USA)"
+    mixed_games = {
+        title: Game(title, (Rom(title + ".nes", sha1=hashes["sha1"]),)),
+        crc_title: Game(crc_title, (Rom(crc_title + ".nes", size=hashes["size"], crc=hashes["crc"]),)),
+    }
+    assert svc._present_titles("nes", Dat("Mixed hashes", games=mixed_games)) == {title: PRESENT_VERIFIED}
+    mixed_games[alternate] = Game(alternate, (Rom(alternate + ".nes", sha1=hashes["sha1"]),))
+    assert svc._present_titles("nes", Dat("Ambiguous SHA-1", games=mixed_games)) == {}
     for keys in (("size", "crc"), ("size", "md5")):
         alternative_dat = Dat("Legacy hash format", games={
             title: Game(title, (Rom(title + ".nes", **{key: hashes[key] for key in keys}),)),
