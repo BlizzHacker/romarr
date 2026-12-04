@@ -802,7 +802,7 @@ class DatIndex:
                     candidates.append(Match(VERIFIED, name, rom, dat.name))
         return tuple(candidates)
 
-    def game_rom_count(self, match: Match) -> int | None:
+    def game_rom_count(self, match: Match, *, require_named: bool = True) -> int | None:
         """Count all declared ROMs for a uniquely identified, verified DAT game.
 
         A Match carries a display catalog name, not a stable catalog ID.
@@ -810,7 +810,7 @@ class DatIndex:
         Preserve first-match lookup compatibility for legacy import callers.
         """
         if (match.status != VERIFIED or match.rom is None
-                or not match.dat or not match.game):
+                or (require_named and not match.dat) or not match.game):
             return None
         # A repeated game label can hide members in either DAT parser. Do not
         # certify a request from the surviving record, regardless of hash hit.

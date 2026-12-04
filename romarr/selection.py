@@ -10,6 +10,7 @@ and RomM imports a readme.
 from __future__ import annotations
 
 import logging
+import posixpath
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -1808,12 +1809,19 @@ def _resolve_beside(primary: str, named, filenames: list[str]) -> tuple[str, ...
     """
     parent = _parent(primary)
     by_key = {}
+    by_path = {}
     for f in filenames:
+        by_path.setdefault(f.replace(chr(92), "/").casefold(), f)
         if _parent(f) == parent:
             by_key.setdefault(_basename(f).lower(), f)
     out: list[str] = []
     for name in named:
-        got = by_key.get(_basename(name.replace("\\", "/")).lower())
+        relative = name.replace(chr(92), "/")
+        key = posixpath.normpath(posixpath.join(parent, relative)).casefold()
+        got = by_path.get(key) if not relative.startswith("/") and not key.startswith("../") else None
+        # Some existing downloads have absolute paths or misplaced sheets.
+        # Keep the approximate same-folder behavior for their import preview.
+        got = got or by_key.get(_basename(relative).lower())
         if got and got != primary and got not in out:
             out.append(got)
     return tuple(out)

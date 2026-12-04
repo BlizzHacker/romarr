@@ -140,17 +140,27 @@ def _reads_rar(path: str) -> bool:
     return {"Rar2", "Rar3", "Rar5"} <= codecs
 
 
-def rar_tools() -> list[RarTool]:
-    """Every installed RAR reader, best first: 7-Zip with RAR support, then unar."""
-    tools = []
+def _seven_zip_candidates() -> list[str | None]:
+    """Look on PATH and in the standard Windows 7-Zip installation folders."""
     candidates = [shutil.which(name) for name in ("7zz", "7z")]
     if os.name == "nt":
         for env_var in ("ProgramFiles", "ProgramFiles(x86)"):
             base = os.environ.get(env_var)
             if base:
                 candidates.append(os.path.join(base, "7-Zip", "7z.exe"))
+    return candidates
+
+
+def seven_zip_path() -> str | None:
+    """Find 7-Zip for ZIP codecs, without requiring the optional RAR module."""
+    return next((path for path in _seven_zip_candidates() if path and os.path.isfile(path)), None)
+
+
+def rar_tools() -> list[RarTool]:
+    """Every installed RAR reader, best first: 7-Zip with RAR support, then unar."""
+    tools = []
     seen: set[str] = set()
-    for path in candidates:
+    for path in _seven_zip_candidates():
         if not path or not os.path.isfile(path):
             continue
         key = os.path.normcase(os.path.abspath(path))
