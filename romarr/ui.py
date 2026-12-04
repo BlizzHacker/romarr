@@ -1572,6 +1572,20 @@ const mdLite=text=>{
   return html;
 };
 
+function pluginBrowserLink(row){
+  if(row.browser_assisted!==true) return '';
+  const value=row.url;
+  if(typeof value==='string' && /^https?:\/\/[^/]/i.test(value) && !/[\u0000-\u0020\u007f\\]/.test(value)){
+    try{
+      const url=new URL(value);
+      if(url.hostname && !url.username && !url.password){
+        return '<div><a href="'+esc(url.href)+'" target="_blank" rel="noopener noreferrer">Open in browser</a></div>';
+      }
+    }catch{/* A malformed URL cannot be opened. */}
+  }
+  return '<div class="help">Browser link unavailable</div>';
+}
+
 // One installed plugin's own page: what it is, what it still needs, its
 // settings from its manifest, how to use it, a way to try it, and its README.
 const pluginDashboard=async(slug,onBack)=>{
@@ -1682,7 +1696,8 @@ const pluginDashboard=async(slug,onBack)=>{
     b.disabled=false;
     if(r.rows) out.innerHTML=(r.error?'<div class="panel-note panel-warn">'+esc(r.error)+'</div>':'')
       +(r.rows.length?'<table class="pd-table"><tr><th>Title</th><th>Platform</th><th>Size</th></tr>'
-        +r.rows.map(x=>'<tr><td>'+esc(x.title||'')+'</td><td>'+esc(x.platform||'')+'</td><td>'
+        +r.rows.map(x=>'<tr><td>'+esc(x.title||'')
+          +pluginBrowserLink(x)+'</td><td>'+esc(x.platform||'')+'</td><td>'
           +(x.size_bytes?esc((x.size_bytes/1048576).toFixed(1)+' MB'):'')+'</td></tr>').join('')+'</table>'
         :'<p class="help">No results from this plugin for that search.</p>');
     else out.innerHTML=(r.error?'<div class="panel-note panel-warn">'+esc(r.error)+'</div>':'')
@@ -1880,17 +1895,24 @@ RENDER.hub=async()=>{
         +'confinement.</b> '+esc(hs.sandbox_detail||'')+' A plugin you install '
         +'can reach any host and read any file ROMarr can.</div>');
     const acq=hs.acquisition||'';
+    const browserSources=hs.browser_search_plugins||[];
+    const interactiveSources=(hs.searchable_plugins||[]).filter(slug=>!browserSources.includes(slug));
+    const browserNote=hs.available!==false && browserSources.length
+      ?'<div class="panel-note"><b>Browser-assisted search.</b> Enabled sources: '+esc(browserSources.join(', '))
+        +'. Open the plugin below and use Try it. Sign in to the source in the same browser to continue.</div>'
+      :'';
     const acqNote=hs.available===false
       ?'<div class="panel-note panel-warn"><b>ROM Hub is not available in this install.</b> '
         +'<a href="https://github.com/BlizzHacker/romarr/blob/main/docs/PLUGINS.md" target="_blank" rel="noopener">See the installation guide</a>.</div>'
-      :acq==='ready'
+      :acq==='ready' && interactiveSources.length
         ?'<div class="panel-note" style="border-left:3px solid var(--ok)"><b>Ready for search.</b> Enabled sources: '
-          +esc((hs.searchable_plugins||[]).join(', '))+'. Choose Interactive Search to try one.</div>'
+          +esc(interactiveSources.join(', '))+'. Choose Interactive Search to try one.</div>'
         :acq==='selective'
           ?'<div class="panel-note"><b>MiNERVA is ready for search.</b> Exact files go to your torrent client. '
             +'Set up ROM Hub downloads to use sources that fetch files directly.</div>'
+        :browserSources.length && !interactiveSources.length ? ''
         :'<div class="panel-note"><b>Finish connecting a source.</b> '
-          +((hs.searchable_plugins||[]).length
+          +(interactiveSources.length
             ?'Your sources are enabled. Use Set up ROM Hub downloads above to choose where downloads are saved.'
             :'Install and enable a search source below, then use Set up ROM Hub downloads to choose a download folder.')
           +'</div>';
@@ -1972,7 +1994,7 @@ RENDER.hub=async()=>{
       +'Keep the ROMarr admin interface on a private network. You can also connect Yarr.It to Radarr, Sonarr, and other supported services.</p>'
       +'<a class="btn ghost" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#install-it-linux-or-macos" target="_blank" rel="noopener noreferrer">Install Yarr.It ↗</a>'
       +'<a class="btn ghost" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#publish-a-game-site-with-romarr" target="_blank" rel="noopener noreferrer">Connect ROMarr to Yarr.It ↗</a></div>'
-      +botCard+acqNote+'<div class="card"><h3>Plugins'
+      +botCard+acqNote+browserNote+'<div class="card"><h3>Plugins'
       +'<span class="help" style="margin-left:10px">'+items.length+' of '+(d.total||0)+'</span></h3>'
       +pluginSources(d)
       +(d.runtime===false?'<div class="panel-note" role="status">'+esc(d.notice||'This build cannot run ROM Hub plugins.')+'</div>':'')

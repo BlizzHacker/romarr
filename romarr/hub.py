@@ -740,6 +740,9 @@ def archive_org_auth_configure(email="", password="", clear=False) -> dict:
     return configure(HOME, email=email, password=password, clear=clear)
 
 
+#: Search sources that hand game downloads to the operator's browser.
+BROWSER_ONLY_SEARCH_PLUGINS = frozenset({"theromdepot"})
+
 #: Plugins whose search results are not game files: guides, video
 #: tutorials, manuals, mods, artwork, cheats, save tools, BIOS and emulator
 #: listings, and source repositories. Their rows are useful on their own
