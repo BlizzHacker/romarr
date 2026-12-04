@@ -78,3 +78,17 @@ def test_simple_advanced_ui_mode_and_progressive_disclosure():
         '<details class="card adv update-advanced">'
         '<summary>Advanced: Release channels &amp; PR previews</summary>'
     ) in html
+
+
+def test_ai_chat_fab_is_movable_hideable_returnable_and_clears_toasts():
+    html = ui.page()
+    assert 'id="chat-dock-fab-wrap"' in html
+    assert 'id="chat-dock-fab"' in html
+    assert 'id="chat-dock-fab-hide"' in html
+    assert 'id="chat-fab-restore"' in html
+    # Default FAB sits above the bottom-right toast zone, and toasts stack above it.
+    assert "#chat-dock-fab-wrap{position:fixed;right:22px;bottom:78px;z-index:95;" in ui.CSS
+    assert "z-index:98;" in ui.CSS
+    assert "romarr.chatFabHidden" in ui.JS
+    assert "romarr.chatFabPos" in ui.JS
+    assert "romarr:chat-fab-open" in ui.JS

@@ -26,6 +26,7 @@ ARG PLAYWRIGHT_VERSION=1.62.0
 # has no package that joins split RAR sets (its 7zip is built without RAR),
 # so the standard image explains how to add one instead.
 RUN apt-get update \
+ && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends \
         gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar libzstd1 \
  && ln -s "$(command -v gosu)" /usr/local/bin/su-exec \
@@ -65,7 +66,16 @@ ARG ROMARR_WITH_DISCORD=0
 COPY requirements-discord.txt /tmp/requirements-discord.txt
 RUN if [ "$ROMARR_WITH_DISCORD" = "1" ]; then \
       pip install --no-cache-dir -r /tmp/requirements-discord.txt; \
-    fi
+    fi \
+ && rm -rf /usr/local/lib/python*/ensurepip \
+           /usr/local/lib/python*/site-packages/pip \
+           /usr/local/lib/python*/site-packages/pip-*.dist-info \
+           /usr/local/lib/python*/site-packages/setuptools \
+           /usr/local/lib/python*/site-packages/setuptools-*.dist-info \
+           /usr/local/lib/python*/site-packages/pkg_resources \
+           /usr/local/lib/python*/site-packages/wheel \
+           /usr/local/lib/python*/site-packages/wheel-*.dist-info \
+           /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.*
 
 WORKDIR /app
 COPY romarr/ /app/romarr/

@@ -18,6 +18,10 @@ RUN apk add --no-cache npm
 COPY docker/igir/package.json docker/igir/package-lock.json /opt/romarr/igir/
 RUN npm ci --prefix /opt/romarr/igir --omit=dev --ignore-scripts --engine-strict --no-audit --no-fund
 
+# Keep the build-stage installer and its vendored HTTP and MessagePack libraries current.
+RUN printf '%s\n' 'pip==26.3 --hash=sha256:f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13' \
+ | python -m pip --isolated install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /dev/stdin
+
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --prefix=/install -r /tmp/requirements.txt
 
@@ -62,7 +66,8 @@ ARG TARGETARCH
 # rclone is the cloud storage engine (romarr/cloud_rclone.py): Google Drive,
 # OneDrive, Dropbox, MEGA, S3 and the rest. fuse3 lets it mount a cloud folder
 # as a library root when the container is given /dev/fuse.
-RUN apk add --no-cache su-exec tzdata libarchive-tools libseccomp git rclone fuse3 setpriv nodejs
+RUN apk upgrade --no-cache \
+ && apk add --no-cache su-exec tzdata libarchive-tools libseccomp git rclone fuse3 setpriv nodejs
 COPY --from=builder /opt/romarr/igir /opt/romarr/igir
 RUN ln -s /opt/romarr/igir/node_modules/.bin/igir /usr/local/bin/igir \
  && version="$(node -p 'require("/opt/romarr/igir/node_modules/igir/package.json").version')" \
@@ -133,9 +138,20 @@ RUN set -eu; \
 
 COPY --from=builder /install /usr/local
 
-# Keep the installer and its vendored HTTP and MessagePack libraries current.
-RUN printf '%s\n' 'pip==26.3 --hash=sha256:f3b60b20ffaadd4415ed7957212a38ac63fa4c5fa375bd0f4a797777940fad13' \
- | python -m pip --isolated install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /dev/stdin
+# Remove base-image pip/ensurepip/setuptools/wheel from the runtime stage:
+# builder already installed every runtime wheel into /usr/local, and pip's
+# vendored urllib3/msgpack + ensurepip's bundled setuptools carry CVEs
+# (CVE-2025-47273, CVE-2026-97687, CVE-2026-97689, CVE-2026-114613,
+# GHSA-6v7p-g79w-8964) while adding unnecessary attack surface.
+RUN rm -rf /usr/local/lib/python*/ensurepip \
+           /usr/local/lib/python*/site-packages/pip \
+           /usr/local/lib/python*/site-packages/pip-*.dist-info \
+           /usr/local/lib/python*/site-packages/setuptools \
+           /usr/local/lib/python*/site-packages/setuptools-*.dist-info \
+           /usr/local/lib/python*/site-packages/pkg_resources \
+           /usr/local/lib/python*/site-packages/wheel \
+           /usr/local/lib/python*/site-packages/wheel-*.dist-info \
+           /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.*
 
 # pyseccomp asks ctypes.util.find_library("seccomp") before opening the C
 # library. On Alpine that helper relies on linker/compiler discovery tools

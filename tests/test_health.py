@@ -9,6 +9,8 @@ and a fresh backup.
 from __future__ import annotations
 
 import dataclasses
+import errno
+from contextlib import contextmanager
 import json
 import os
 import threading
@@ -38,7 +40,8 @@ def service(tmp_path, monkeypatch):
     # environment so each test controls exactly the fault it is about.
     monkeypatch.setattr(health, "_tool_path", lambda name: "/usr/bin/" + name)
     monkeypatch.setattr(health, "_free_bytes", lambda path: (500 * health.GIB, 1000 * health.GIB))
-    monkeypatch.setattr(health, "_writable", lambda path: True)
+    monkeypatch.setattr(health, "_write_probe", lambda path: None)
+    monkeypatch.setattr(health, "_read_probe", lambda path: None)
     monkeypatch.setattr(health_fixes, "update_lock_dir", lambda service, env=None: None)
     monkeypatch.setattr(svc, "download_clients", lambda: [])
     monkeypatch.setattr(svc, "libraries_status", lambda: [])
@@ -287,11 +290,91 @@ def test_low_disk_space_warns_then_errors(service, monkeypatch):
 
 
 def test_an_unwritable_folder_is_a_permission_error(service, monkeypatch):
-    monkeypatch.setattr(health, "_writable", lambda p: False)
+    monkeypatch.setattr(health, "_write_probe", lambda p: PermissionError(errno.EACCES, "Permission denied"))
     report = health.build_report(service)
     finding = next(f for f in report["findings"] if f["category"] == "permissions")
     assert finding["severity"] == "error"
-    assert "read and write" in finding["explanation"]
+    assert "test file" in finding["explanation"]
+
+
+def test_real_probe_does_not_depend_on_access_flags(tmp_path, monkeypatch):
+    """A filesystem that denies ACCESS can still let this process write."""
+    monkeypatch.setattr(health.os, "access", lambda *args, **kwargs: False)
+    original = tmp_path / "original.txt"
+    original.write_text("unchanged")
+    assert health._write_probe(tmp_path) is None
+    assert list(tmp_path.iterdir()) == [original]
+    assert original.read_text() == "unchanged"
+
+
+def test_real_probe_cleans_up_after_write_error(tmp_path, monkeypatch):
+    """A failed write leaves no new entry and preserves the actual errno."""
+    original = health.NamedTemporaryFile
+
+    @contextmanager
+    def failing_file(**kwargs):
+        with original(**kwargs):
+            class Failing:
+                def write(self, _data):
+                    raise OSError(errno.ENOSPC, "No space left")
+            yield Failing()
+
+    monkeypatch.setattr(health, "NamedTemporaryFile", failing_file)
+    assert health._write_probe(tmp_path).errno == errno.ENOSPC
+    assert not list(tmp_path.iterdir())
+
+
+def test_directory_read_denied_is_not_reported_as_write_denied(service, monkeypatch, tmp_path):
+    """An account can be allowed to write and still be unable to list files."""
+    monkeypatch.setattr(health, "_watched_paths", lambda _: {"library 1": tmp_path})
+    monkeypatch.setattr(health, "_read_probe", lambda _: PermissionError(errno.EACCES, "Permission denied"))
+    monkeypatch.setattr(health, "_write_probe", lambda _: None)
+    report = health.build_report(service)
+    assert "permission:read:library-1" in ids(report)
+    assert "permission:library-1" not in ids(report)
+
+
+def test_duplicate_paths_are_probed_once_and_storage_errors_are_precise(service, monkeypatch, tmp_path):
+    """Multiple clients can share a path, and space errors are not permission errors."""
+    monkeypatch.setattr(health, "_watched_paths", lambda _: {"download folder 1": tmp_path,
+                                                         "download folder 2": tmp_path})
+    attempts = []
+
+    def full(path):
+        attempts.append(path)
+        return OSError(errno.ENOSPC, "No space left")
+
+    monkeypatch.setattr(health, "_write_probe", full)
+    report = health.build_report(service)
+    assert attempts == [tmp_path]
+    assert {"storage:write-check:download-folder-1", "storage:write-check:download-folder-2"} <= ids(report)
+    assert not any(f["category"] == "permissions" for f in report["findings"])
+
+
+def test_slow_storage_does_not_block_the_health_report(service, monkeypatch):
+    """An unresponsive share consumes one slot across report requests."""
+    started, release = threading.Event(), threading.Event()
+    calls = []
+
+    def slow(path):
+        calls.append(path)
+        started.set()
+        release.wait(5)
+        return None
+
+    monkeypatch.setattr(health, "_write_probe", slow)
+    monkeypatch.setattr(health, "_free_bytes", lambda _: (health.GIB, 100 * health.GIB))
+    try:
+        for _ in range(2):
+            report = health.build_report(service, deadline=.1)
+            assert "slow:storage" in ids(report)
+            assert any(f["id"].startswith("disk:") and f["severity"] == "error"
+                       for f in report["findings"])
+        assert started.is_set()
+        assert len(calls) == 1
+    finally:
+        release.set()
+        service._health_inflight["storage"].join(5)
 
 
 def test_invalid_configuration_is_reported(service):

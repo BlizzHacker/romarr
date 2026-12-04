@@ -85,6 +85,59 @@ class SabConfig:
     timeout: int = 30
 
 
+_MAX_NZB_UPLOAD_BYTES = 32 * 1024 * 1024
+
+
+def _fetch_nzb_for_upload(
+    session,
+    url: str,
+    *,
+    timeout: float,
+    client_name: str,
+    max_bytes: int = _MAX_NZB_UPLOAD_BYTES,
+) -> bytes | None:
+    """Fetch an NZB over HTTP(S) so the download client receives bytes instead of a URL.
+
+    SABnzbd and NZBGet frequently run in separate containers or behind a VPN
+    without a route to Prowlarr or the upstream Usenet indexer (which Prowlarr
+    redirects to). Fetching the NZB in ROMarr and uploading it directly means
+    only ROMarr needs access to Prowlarr and the indexer (#391). The URL
+    carries the indexer API key, so it is never logged.
+    """
+    if urlsplit(str(url or "")).scheme.lower() not in ("http", "https"):
+        return None
+    get_fn = getattr(session, "get", None)
+    if not callable(get_fn):
+        return None
+    try:
+        response = get_fn(url, timeout=timeout, stream=True)
+        response.raise_for_status()
+        chunks: list[bytes] = []
+        total = 0
+        iter_fn = getattr(response, "iter_content", None)
+        stream = (
+            iter_fn(chunk_size=64 * 1024)
+            if callable(iter_fn)
+            else [getattr(response, "content", b"")]
+        )
+        for chunk in stream:
+            if not isinstance(chunk, bytes) or not chunk:
+                continue
+            total += len(chunk)
+            if total > max_bytes:
+                log.warning("%s: nzb exceeds the size limit; handing over the url", client_name)
+                return None
+            chunks.append(chunk)
+    except (requests.RequestException, ValueError) as err:
+        log.warning("could not fetch the nzb for %s: %s", client_name, err.__class__.__name__)
+        return None
+    data = b"".join(chunks)
+    if b"<nzb" not in data[:4096].lower():
+        log.warning("%s: fetched document is not an nzb; handing over the url", client_name)
+        return None
+    return data
+
+
 class SABnzbd:
     """SABnzbd, via its api endpoint."""
 
@@ -135,11 +188,23 @@ class SABnzbd:
         out = self._call("version", _timeout=self.HEALTH_TIMEOUT)
         return bool(out and out.get("version"))
 
+    #: Upper bound for an NZB ROMarr fetches on SABnzbd's behalf.
+    MAX_NZB_BYTES = _MAX_NZB_UPLOAD_BYTES
+
     def add(self, url: str, *, name: str = "") -> bool:
-        """Hand SABnzbd an NZB URL to fetch and queue."""
+        """Fetch the NZB and upload it via mode=addfile, falling back to mode=addurl (#391)."""
         self._added.job_id = ""
         if not self.configured:
             return False
+        data = _fetch_nzb_for_upload(
+            self._session,
+            url,
+            timeout=self._config.timeout,
+            client_name="sabnzbd",
+            max_bytes=self.MAX_NZB_BYTES,
+        )
+        if data is not None:
+            return self.add_nzb(data, name=name)
         params = {"name": url, "cat": self._config.category}
         if name:
             params["nzbname"] = name
