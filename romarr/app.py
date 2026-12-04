@@ -1232,6 +1232,9 @@ class ROMarr:
         self._reconcile_hash_cache: OrderedDict[
             tuple[str, bool, int, int, int], tuple[dict, ...]] = OrderedDict()
         self._reconcile_cache_lock = threading.Lock()
+        # Only completed audit results can inform the planner. Recheck a
+        # file's stamp and match its ROM hashes against the selected DAT.
+        self._archive_audit_hashes: dict[str, dict[Path, tuple[tuple[int, ...], tuple[dict, ...]]]] = {}
 
         self.logring = LogRing()
         logging.getLogger().addHandler(self.logring.handler())
@@ -5729,16 +5732,20 @@ class ROMarr:
     def _present_titles(self, platform_slug: str = "", dat: Dat | None = None,
                         *, scan: dict | None = None) -> dict[str, str]:
         """Read the platform folders or the cached shelf, keyed by DAT title."""
-        from .audit_archive import single_zip_fingerprint
+        from .audit_archive import archive_file_stamp, single_zip_fingerprint
         from .collections import PRESENT_UNKNOWN, PRESENT_VERIFIED, PRESENT_BAD
         from .dat import nds_padded_size, zero_blocks
         from zlib import crc32
 
         platform = resolve(platform_slug) if platform_slug else None
         slug = platform.slug if platform else platform_slug
+        audited = self._archive_audit_hashes.get(slug, {})
         dat_games = dat.games if dat is not None else ()
         names: dict[str, str | None] = {}
         fingerprints: dict[tuple[int, str], str | None] = {}
+        sha1_titles: dict[str, str | None] = {}
+        md5_titles: dict[str, str | None] = {}
+        crc_only_titles: set[str] = set()
 
         def name_key(name: str) -> str:
             return unicodedata.normalize("NFC", name).casefold()
@@ -5749,15 +5756,43 @@ class ROMarr:
         if platform and not platform.archive_is_the_rom and dat is not None:
             for game in dat.games.values():
                 for rom in game.roms:
+                    single = len(game.roms) == 1
+                    if audited:
+                        if rom.sha1:
+                            sha1 = rom.sha1.lower()
+                            sha1_titles[sha1] = game.name if single and sha1 not in sha1_titles else None
+                        if rom.md5:
+                            md5 = rom.md5.lower()
+                            md5_titles[md5] = (game.name if single and not rom.sha1
+                                               and md5 not in md5_titles else None)
+                        if single and not rom.sha1 and not rom.md5:
+                            crc_only_titles.add(game.name)
                     if rom.size > 0 and rom.crc:
                         key = (rom.size, rom.crc.lower())
                         # A shared fingerprint or one track of a larger set
                         # cannot identify a complete DAT entry.
                         fingerprints[key] = (
-                            game.name if len(game.roms) == 1
-                            and key not in fingerprints else None)
+                            game.name if single and key not in fingerprints else None)
 
         fingerprint_sizes = {size for size, _ in fingerprints}
+
+
+        def audited_title(hashes: tuple[dict, ...]) -> str | None:
+            # Keep the DAT's strongest available identity. A known collision
+            # or multi-file entry at that level cannot fall back to a weaker hash.
+            for algorithm, titles in (("sha1", sha1_titles), ("md5", md5_titles)):
+                matches = {titles[digest[algorithm]] for digest in hashes
+                           if digest[algorithm] in titles}
+                if matches:
+                    return matches.pop() if len(matches) == 1 else None
+            matches = set()
+            for digest in hashes:
+                key = (digest["size"], digest["crc"])
+                if key in fingerprints:
+                    name = fingerprints[key]
+                    if name is None or name in crc_only_titles:
+                        matches.add(name)
+            return matches.pop() if len(matches) == 1 else None
 
         def match_zip(member: tuple[int, str, str]) -> str | None:
             size, crc, suffix = member
@@ -5791,7 +5826,8 @@ class ROMarr:
                 name = names.get(name_key(name))
             if not name:
                 return False
-            present[name] = verdicts.get(name_key(name), PRESENT_UNKNOWN)
+            if present.get(name) != PRESENT_VERIFIED:
+                present[name] = verdicts.get(name_key(name), PRESENT_UNKNOWN)
             return True
 
         folders = []
@@ -5810,6 +5846,16 @@ class ROMarr:
                     continue
                 row["files"] = len(entries)
                 for entry in entries:
+                    cached = audited.get(entry) if dat is not None else None
+                    if cached:
+                        stamp, hashes = cached
+                        try:
+                            unchanged = not entry.is_symlink() and archive_file_stamp(entry.stat()) == stamp
+                        except OSError:
+                            unchanged = False
+                        if unchanged and (name := audited_title(hashes)):
+                            present[name] = PRESENT_VERIFIED
+                            continue
                     # Also count folders named for disc sets and nested ROMs.
                     if (not note(entry.stem) and entry.suffix.lower() == ".zip"
                             and fingerprints
@@ -9148,14 +9194,19 @@ class ROMarr:
                             platform_folders=self.platform_folders())
         state = {"status": "running", "platform": platform.slug,
                  "scanned": 0, "verified": 0, "bad": 0, "unknown": 0,
-                 "bad_files": [], "duplicates": [],
+                 "bad_files": [], "duplicates": [], "archive_skipped": 0,
                  "started": datetime.now(timezone.utc).isoformat(timespec="seconds")}
         ROMarr._audit_state = state
+        dats = self.dats
 
         def run():
-            from .dat import BAD_DUMP, VERIFIED, hash_file
+            from .audit_archive import (EXTERNAL_ARCHIVES, archive_file_stamp,
+                                        audit_zip, single_external_rom_hashes)
+            from .dat import (BAD_DUMP, UNKNOWN, VERIFIED, Match, file_hash_variants,
+                              hash_file, lookup_hash_variants)
             from .quarantine import raw_sha1
             seen: dict[tuple[str, int], str] = {}
+            verified_archives = {}
             # Replace this platform's hashes rather than accumulating them,
             # so a re-audit after a cleanup does not leave netplay offering
             # dumps that are no longer on disk.
@@ -9173,24 +9224,34 @@ class ROMarr:
                 state.update(status="failed", error=str(err))
                 return
             for path in files:
+                suffix = path.suffix.lower()
+                external = suffix in EXTERNAL_ARCHIVES and not platform.archive_is_the_rom
+                archive_hashes = ()
+                skipped = False
                 try:
-                    before = path.stat()
-                    if path.suffix.lower() == ".zip" and not platform.archive_is_the_rom:
-                        from .audit_archive import audit_zip
-                        verdict = audit_zip(path, platform, self.dats)
-                        # Hash-index entries identify the physical file at this
-                        # path, which remains the ZIP container.
+                    before = archive_file_stamp(path.stat())
+                    if suffix == ".zip" and not platform.archive_is_the_rom:
+                        verdict = audit_zip(path, platform, dats)
                         digest = hash_file(path)
+                    elif external:
+                        digest = hash_file(path)
+                        try:
+                            if platform.is_disc:
+                                raise ValueError("Disc sets in 7z and RAR do not have a single cartridge.")
+                            archive_hashes = single_external_rom_hashes(path, platform)
+                            verdict, _ = lookup_hash_variants(dats, archive_hashes)
+                        except (OSError, ValueError):
+                            verdict, skipped = Match(UNKNOWN), True
                     else:
-                        digest = hash_file(path)
-                        verdict = self.dats.lookup(**digest)
-                    after = path.stat()
+                        verdict, digest = lookup_hash_variants(dats, file_hash_variants(path))
+                    after = archive_file_stamp(path.stat())
                 except OSError:
                     continue
-                if (before.st_size, before.st_mtime_ns, before.st_ino) != (
-                        after.st_size, after.st_mtime_ns, after.st_ino):
+                if before != after:
                     continue
                 state["scanned"] += 1
+                if skipped:
+                    state["archive_skipped"] += 1
                 if verdict.status == VERIFIED:
                     state["verified"] += 1
                 elif verdict.status == BAD_DUMP:
@@ -9208,14 +9269,15 @@ class ROMarr:
                 # DAT verification strips copier headers on some platforms.
                 # Quarantine candidates must match every physical byte instead.
                 try:
-                    raw_sha = raw_sha1(path)
+                    raw_sha = digest["sha1"] if suffix in (".zip", ".7z", ".rar") else raw_sha1(path)
                     final = path.stat()
                     raw_size = final.st_size
                 except OSError:
                     continue
-                if (after.st_size, after.st_mtime_ns, after.st_ino) != (
-                        final.st_size, final.st_mtime_ns, final.st_ino):
+                if after != archive_file_stamp(final):
                     continue
+                if archive_hashes and verdict.status == VERIFIED:
+                    verified_archives[path] = (after, archive_hashes)
                 if sha:
                     self.hashes.add(
                         sha, verdict.game or path.stem, platform.slug,
@@ -9230,6 +9292,7 @@ class ROMarr:
                 else:
                     seen[key] = path.relative_to(library_root).as_posix()
             self.hashes.save()
+            self._archive_audit_hashes[platform.slug] = verified_archives
             state["status"] = "done"
             state["indexed"] = len(self.hashes)
             state["finished"] = datetime.now(timezone.utc)\
