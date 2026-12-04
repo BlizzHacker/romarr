@@ -352,10 +352,13 @@ def test_slow_storage_does_not_block_the_health_report(service, monkeypatch):
         return None
 
     monkeypatch.setattr(health, "_write_probe", slow)
+    monkeypatch.setattr(health, "_free_bytes", lambda _: (health.GIB, 100 * health.GIB))
     try:
         for _ in range(2):
             report = health.build_report(service, deadline=.1)
             assert "slow:storage" in ids(report)
+            assert any(f["id"].startswith("disk:") and f["severity"] == "error"
+                       for f in report["findings"])
         assert started.is_set()
         assert len(calls) == 1
     finally:

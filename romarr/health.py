@@ -167,6 +167,7 @@ def run_probes(service, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
         "indexers": lambda: _indexer_probes(service),
         "ggrequestz": service.ggrequestz,
         "queue": lambda: _stalled_probe(service),
+        "disk": lambda: _disk_findings(service),
         "storage": lambda: _storage_findings(service),
     }
     results: dict = {}
@@ -597,10 +598,9 @@ def _watched_paths(service) -> dict[str, Path]:
     return paths
 
 
-def _storage_findings(service) -> list[dict]:
-    """Check capacity and write operations for the configured folders."""
+def _disk_findings(service) -> list[dict]:
+    """Check filesystem capacity independently of the write operations."""
     out, seen = [], set()
-    checked: dict[Path, OSError | None] = {}
     threshold = LOW_DISK_WARNING_BYTES
     for label, path in _watched_paths(service).items():
         slug = re.sub(r"\W+", "-", label).strip("-")
@@ -622,6 +622,15 @@ def _storage_findings(service) -> list[dict]:
                         f"where {label} lives. When it runs out, downloads and "
                         "imports fail partway and can leave half-written files.",
                         "Free some space or move the folder to a larger drive."))
+    return out
+
+
+def _storage_findings(service) -> list[dict]:
+    """Check write operations for the configured folders."""
+    out = []
+    checked: dict[Path, OSError | None] = {}
+    for label, path in _watched_paths(service).items():
+        slug = re.sub(r"\W+", "-", label).strip("-")
         if path not in checked:
             checked[path] = _write_probe(path)
         error = checked[path]
@@ -649,7 +658,8 @@ def _storage_findings(service) -> list[dict]:
 
 def _check_disk_and_permissions(_service, probes) -> list[dict]:
     """Render the bounded storage check alongside the other health findings."""
-    return _probe_problem(probes, "storage", "Storage folders") + (_value(probes, "storage") or [])
+    return (_probe_problem(probes, "disk", "Free disk space") + (_value(probes, "disk") or [])
+            + _probe_problem(probes, "storage", "Storage folders") + (_value(probes, "storage") or []))
 
 
 _URL = re.compile(r"^https?://[^\s/]+", re.I)
