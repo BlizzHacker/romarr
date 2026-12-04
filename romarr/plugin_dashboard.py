@@ -34,8 +34,8 @@ _GITHUB_HOSTS = ("api.github.com", "raw.githubusercontent.com", "github.com")
 #: because this is the paragraph an operator reads right after installing.
 CAPABILITY_GUIDE = {
     "search": ("Finds games", [
-        "Its results appear in ROMarr's search and are used for automatic grabs from Wanted.",
-        "Try a search below; results here come from this plugin only.",
+        "Try a search below to see results from this plugin.",
+        "Eligible downloads can appear in Interactive Search and be grabbed from Wanted.",
     ]),
     "importer": ("Downloads what it finds", [
         "Grabbing one of its results downloads through ROM Hub, then ROMarr imports it into your library.",
@@ -57,7 +57,8 @@ CAPABILITY_GUIDE = {
         "List what it offers below. Install one from the server with: rom-hub firmware install <plugin> <id>.",
     ]),
     "stream": ("Plays or opens items in the browser", [
-        "Its results can be opened in the browser from ROMarr's search results.",
+        "In Try it, select Open in browser when a result offers a browser handoff.",
+        "Sign in to the source in the same browser if the source requires it.",
     ]),
 }
 
@@ -138,6 +139,11 @@ def detail(slug: str) -> dict:
             field["value"] = config.get(key, spec.get("default"))
         fields.append(field)
     capabilities = sorted(getattr(manifest, "capabilities", None) or {})
+    guide = CAPABILITY_GUIDE
+    if slug in hub.BROWSER_ONLY_SEARCH_PLUGINS:
+        guide = {**guide, "search": ("Finds games for your browser", [
+            "Search the plugin's catalogue under Try it. Your browser handles downloads.",
+        ])}
     network = list(getattr(manifest, "network", None) or [])
     entry = _catalogue_entry(slug)
     needs = [f"Needs your {f['key'].replace('_', ' ').replace('api', 'API')}: add it under "
@@ -159,8 +165,8 @@ def detail(slug: str) -> dict:
         "platforms": entry.get("platforms") or [],
         "capabilities": capabilities,
         "network": network,
-        "guide": [{"capability": c, "title": CAPABILITY_GUIDE[c][0], "steps": CAPABILITY_GUIDE[c][1]}
-                  for c in capabilities if c in CAPABILITY_GUIDE],
+        "guide": [{"capability": c, "title": guide[c][0], "steps": guide[c][1]}
+                  for c in capabilities if c in guide],
         "fields": fields,
         "needs": needs,
         "uses_github": uses_github,
@@ -247,10 +253,14 @@ def run(slug: str, action: str, *, query: str = "", platform: str = "",
         if not query.strip():
             return {"ok": False, "error": "Type something to search for"}
         rows, error = hub.search(query.strip(), platform.strip() or None, TRY_LIMIT, only=slug)
-        return {"ok": not error, "error": error,
-                "rows": [{"title": r.get("title"), "platform": r.get("platform"),
-                          "size_bytes": r.get("size_bytes"), "url": r.get("url")}
-                         for r in rows[:TRY_LIMIT]]}
+        results = []
+        for row in rows[:TRY_LIMIT]:
+            result = {key: row.get(key) for key in ("title", "platform", "size_bytes", "url")}
+            extra = row.get("extra")
+            if isinstance(extra, dict) and extra.get("downloadable") == "browser":
+                result["browser_assisted"] = True
+            results.append(result)
+        return {"ok": not error, "error": error, "rows": results}
     if action == "enrich":
         if "metadata" not in caps:
             return {"ok": False, "error": f"{slug} does not add metadata"}
