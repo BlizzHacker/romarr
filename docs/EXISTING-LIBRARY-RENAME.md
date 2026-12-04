@@ -1,6 +1,6 @@
 # Rename verified files in an existing library
 
-ZIP and 7z archives containing one cartridge ROM can be renamed. ROMarr verifies the member's SHA-1 against the DAT and moves the original archive intact. A 7z archive requires libarchive `bsdtar` on the ROMarr host. Nintendo DS and DSi archives can match a full DAT dump through zero padding during verification. NES files can match Headered or Headerless DATs.
+ZIP, ZIP64, ZIPX and 7z archives containing one cartridge ROM can be renamed. ROMarr verifies the member's SHA-1 against the DAT and moves the original archive intact. A 7z archive requires libarchive `bsdtar` on the ROMarr host. Nintendo DS and DSi archives can match a full DAT dump through zero padding during verification. NES files can match Headered or Headerless DATs.
 
 This tool is for cleaning up files already in a configured library. It does not need Prowlarr, a download client or an indexer. It does need a loaded DAT that identifies the file by checksum.
 

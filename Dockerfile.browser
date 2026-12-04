@@ -21,14 +21,12 @@ ARG PLAYWRIGHT_VERSION=1.62.0
 
 # gosu is su-exec's Debian twin and takes the same "uid:gid cmd" arguments, so
 # the shared entrypoint runs unchanged under the su-exec name.
-# unar (LGPL, Debian main) joins RAR releases split into volumes, which bsdtar
-# cannot; romarr/library.py::rar_tool prefers it over bsdtar for .rar. Alpine
-# has no package that joins split RAR sets (its 7zip is built without RAR),
-# so the standard image explains how to add one instead.
+# unar joins split RAR releases during import. 7zip is used for ZIP
+# codecs such as Deflate64. ZIP/7z/RAR audit also uses libarchive bsdtar.
 RUN apt-get update \
  && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends \
-        gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar \
+        gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar 7zip \
  && ln -s "$(command -v gosu)" /usr/local/bin/su-exec \
  && rm -rf /var/lib/apt/lists/*
 

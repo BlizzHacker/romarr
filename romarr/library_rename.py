@@ -30,7 +30,7 @@ DISC_SUFFIXES = {".cue", ".gdi", ".m3u", ".ccd", ".sub", ".mds",
                  ".mdf", ".iso", ".chd", ".cso", ".pbp", ".pkg",
                  ".nsp", ".xci", ".nca", ".nsz", ".xcz", ".nup"}
 ROM_SUFFIXES = {
-    ".rom", ".bin", ".zip", ".7z", ".nes", ".fds", ".sfc", ".smc", ".gb", ".gbc",
+    ".rom", ".bin", ".zip", ".zipx", ".7z", ".nes", ".fds", ".sfc", ".smc", ".gb", ".gbc",
     ".gba", ".nds", ".3ds", ".cia", ".n64", ".z64", ".v64", ".md",
     ".gen", ".sms", ".gg", ".pce", ".a26", ".a52", ".a78", ".j64",
     ".ws", ".wsc", ".ngp", ".ngc", ".vb", ".adf", ".dsk", ".tap",
@@ -208,7 +208,7 @@ def plan(library: Path, platform_slug: str, dat_index, *,
                 raise ValueError("scope must not pass through a symlink")
         if not scan_root.is_dir() or not scan_root.resolve().is_relative_to(root.resolve()):
             raise ValueError("scope folder is unavailable or outside the platform")
-    from .audit_archive import single_external_rom_hashes, single_zip_rom_hashes
+    from .audit_archive import ZIP_ARCHIVES, single_external_rom_hashes, single_zip_rom_hashes
     from .dat import VERIFIED, file_hash_variants, lookup_hash_variants
     from .platforms import resolve
 
@@ -244,7 +244,7 @@ def plan(library: Path, platform_slug: str, dat_index, *,
     for path in page:
         rel = path.relative_to(library).as_posix()
         suffix = path.suffix.lower()
-        archive = suffix in (".zip", ".7z")
+        archive = suffix in ZIP_ARCHIVES or suffix == ".7z"
         disc_or_romset = (path.suffix.lower() in DISC_SUFFIXES
                           or (archive and platform and
                               (platform.is_disc or platform.archive_is_the_rom)))
@@ -256,7 +256,7 @@ def plan(library: Path, platform_slug: str, dat_index, *,
                                 "sha1": "", "size": size})
                 continue
             fingerprint = list(_fingerprint(path))
-            if suffix == ".zip":
+            if suffix in ZIP_ARCHIVES:
                 hashes = single_zip_rom_hashes(path, pad_nds=platform_slug == "nds")
             elif suffix == ".7z":
                 hashes = single_external_rom_hashes(path, platform, pad_nds=platform_slug == "nds")
