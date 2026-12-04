@@ -87,6 +87,17 @@
   </keywords>
 
   <releases>
+    <release version="1.21.3" date="2026-12-04">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.3</url>
+      <description>
+        <ul>
+          <li>Fix false Health warnings on writable NFS and other mounted library or download folders.</li>
+          <li>Use a temporary-file check that can distinguish permission refusals from other filesystem errors. Keep stalled storage checks within the Health report deadline.</li>
+          <li>Remove unused pip, ensurepip, setuptools, and wheel from the runtime container images.</li>
+          <li>Move, hide, or restore the AI Chat button without covering notifications.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.21.2" date="2026-12-03">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.2</url>
       <description>

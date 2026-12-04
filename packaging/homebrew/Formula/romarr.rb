@@ -3,8 +3,8 @@ class Romarr < Formula
 
   desc "*arr for games: request, find, verify and file games into your library"
   homepage "https://romarr.app"
-  url "https://github.com/BlizzHacker/romarr/archive/refs/tags/v1.21.2.tar.gz"
-  sha256 "54d5eda1f3bda49f5ddd84365b49860a524d9d9733a0f5e02dfe12eeb1363043"
+  url "https://github.com/BlizzHacker/romarr/archive/refs/tags/v1.21.3.tar.gz"
+  sha256 "2b6e2253bdc5b5eb2d02aff4070c26a953a8df87977782a0d495755dae901a83"
   license "MIT"
   head "https://github.com/BlizzHacker/romarr.git", branch: "main"
 

@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.21.2
+PackageVersion: 1.21.3
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,11 +29,11 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Upload NZB bytes to SABnzbd via mode=addfile (#391): SABnzbd.add() now fetches the NZB in ROMarr (32 MiB limit, verified <nzb, never logging the keyed Prowlarr/indexer URL) and uploads it directly with mode=addfile, falling back to mode=addurl only when ROMarr cannot fetch a valid NZB. Fixes Usenet grabs hanging on Prowlarr redirects when SABnzbd runs in a separate container or VPN without access to Prowlarr or the upstream indexer.
-  - Container & dependency security updates:
-  - Upgraded Alpine base packages (busybox, ssl_client >= 1.37.0-r32, libssl3, libcrypto3 >= 3.5.10-r0) and Debian browser image packages (libzstd1).
-  - Upgraded Python dependencies (urllib3>=2.8.0, setuptools>=78.1.1, msgpack>=1.2.3) resolving all 13 open Trivy code-scanning alerts.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.21.2
+  - Fix false Health warnings on writable NFS and other mounted library or download folders.
+  - Use a temporary-file check that can distinguish permission refusals from other filesystem errors. Keep stalled storage checks within the Health report deadline.
+  - Remove unused pip, ensurepip, setuptools, and wheel from the runtime container images.
+  - Move, hide, or restore the AI Chat button without covering notifications.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.21.3
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
