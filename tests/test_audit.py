@@ -697,3 +697,47 @@ def test_7z_dreamcast_gdi_requires_tracks_listed_in_the_dat(tmp_path):
                    cwd=tmp_path, check=True, capture_output=True, timeout=10)
     assert audit_external(path, resolve("dc"), _disc_dat(tracks))[0].status == "verified"
     assert audit_external(path, resolve("dc"), _disc_dat(tracks[:1]))[0].status == "unknown"
+
+
+def test_arcade_audit_matches_complete_chip_dat_and_rejects_partial_sets(tmp_path):
+    from zipfile import ZipFile
+
+    svc = _svc(tmp_path)
+    shelf = tmp_path / "lib" / "arcade"
+    shelf.mkdir(parents=True)
+    chips = [("fixture.u1", b"synthetic chip one"), ("fixture.u2", b"independent chip two")]
+    svc.dats = _disc_dat(chips)
+    for filename, members in (("Complete.zip", chips), ("Missing.zip", chips[:1])):
+        with ZipFile(shelf / filename, "w") as archive:
+            for name, body in members:
+                archive.writestr(name, body)
+    svc.audit_library("arcade")
+    state = _wait_done(svc)
+    assert (state["scanned"], state["verified"], state["unknown"]) == (2, 1, 1)
+    assert sorted(p.name for p in shelf.iterdir()) == ["Complete.zip", "Missing.zip"]
+
+
+
+def test_disc_audit_prefers_the_complete_revision_when_tracks_are_shared(tmp_path):
+    from zipfile import ZipFile
+
+    from romarr.audit_archive import audit_zip
+    from romarr.dat import DatIndex, Game, Rom, hash_bytes
+    from romarr.platforms import resolve
+
+    members, tracks = _disc_members()
+    shared, exact = (Rom(name, **hash_bytes(data)) for name, data in tracks)
+    different = Rom(exact.name, **hash_bytes(b"A different edition track"))
+    start = "A different revision"
+    match = "The complete test disc"
+    dats = DatIndex()
+    dats.add(Dat("Disc catalogue", games={
+        start: Game(start, (shared, different)),
+        match: Game(match, (shared, exact)),
+    }))
+    path = tmp_path / "Disc.zip"
+    with ZipFile(path, "w") as archive:
+        for name, data in members:
+            archive.writestr(name, data)
+    result = audit_zip(path, resolve("psx"), dats)
+    assert (result.status, result.game) == ("verified", match)

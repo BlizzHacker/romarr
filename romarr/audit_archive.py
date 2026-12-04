@@ -20,7 +20,7 @@ from .dat import (BAD_DUMP, UNKNOWN, VERIFIED, Match, cartridge_hashes,
 from .nested_zip import (MAX_EXPANDED_BYTES, MAX_FINAL_MEMBER_BYTES,
                          _bounded_alt_zipfile_reads, check_zip_central_directory)
 from .selection import (_cue_and_gdi_names, _names_in_sheet, _playlist_names,
-                        pick_all_rom_sets)
+                        RomSet, pick_all_rom_sets)
 
 # The duplicate/import verifier also uses these conservative cartridge limits.
 MAX_ARCHIVE_MEMBERS = 10_000
@@ -32,6 +32,7 @@ MAX_ARCHIVE_METADATA_BYTES = 16 * 1024
 MAX_SHEETS_BYTES = 16 * 1024 * 1024
 ZIP_ARCHIVES = frozenset({".zip", ".zipx"})
 EXTERNAL_ARCHIVES = frozenset({".7z", ".rar"})
+CHIP_ARCHIVES = frozenset({"arcade", "neogeoaes", "neogeomvs"})
 _RAR4 = b"Rar!\x1a\x07\x00"
 _RAR5 = b"Rar!\x1a\x07\x01\x00"
 _SEVEN_ZIP = b"7z\xbc\xaf\x27\x1c"
@@ -312,15 +313,15 @@ def _exact_reference(sheet: str, name: str) -> str:
     return normalized.casefold() if _safe_member(normalized) else ""
 
 
-def _complete_dat_members(dats, verified) -> bool:
-    """Require each matched member to belong to a complete declared DAT entry."""
-    covered = set()
+def _complete_dat_members(dats, verified) -> dict[str, Match]:
+    """Find complete DAT identities for each matched member."""
+    covered = {}
     groups = {}
     sizes = {}
     catalogs = Counter(dat.name for dat in dats.dats)
     for name, (verdict, variants) in verified.items():
         if dats.game_rom_count(verdict, require_named=False) == 1:
-            covered.add(name)
+            covered[name] = verdict
             continue
         # Tracks are often shared by revisions. Check every candidate game
         # rather than relying on the first match for each individual track.
@@ -334,26 +335,39 @@ def _complete_dat_members(dats, verified) -> bool:
                 if key not in sizes:
                     sizes[key] = dats.game_rom_count(candidate, require_named=False)
                 if sizes[key]:
-                    choices.setdefault(key, set()).add(candidate.rom)
-        for key, roms in choices.items():
-            if len(roms) > 1:
+                    choices.setdefault(key, {})[candidate.rom] = candidate
+        for key, candidates in choices.items():
+            if len(candidates) > 1:
                 basename = PurePosixPath(name.replace(chr(92), "/")).name.casefold()
-                roms = {rom for rom in roms if rom.name.casefold() == basename}
-            if len(roms) == 1:
-                groups.setdefault(key, {}).setdefault(roms.pop(), set()).add(name)
+                candidates = {rom: match for rom, match in candidates.items()
+                              if rom.name.replace(chr(92), "/").rsplit("/", 1)[-1].casefold() == basename}
+            if len(candidates) == 1:
+                rom, match = next(iter(candidates.items()))
+                groups.setdefault(key, {}).setdefault(rom, {})[name] = match
     for key, roms in groups.items():
         if len(roms) == sizes[key]:
-            covered.update(name for members in roms.values() for name in members)
-    return len(covered) == len(verified)
+            for members in roms.values():
+                for name, match in members.items():
+                    covered.setdefault(name, match)
+    return covered
 
 
 def _verify_archive(names, platform, dats, read_sheet, get_hashes) -> Match:
     """Verify every selected ROM set, including the tracks named by its sheets."""
-    sets = pick_all_rom_sets(list(names), platform, read=read_sheet)
+    chip_archive = platform.slug in CHIP_ARCHIVES
+    if chip_archive:
+        # The emulator needs the original archive. DATs generally list the
+        # individual chip dumps, whose filenames need not have ROM extensions.
+        chips = tuple(name for name in names
+                      if PurePosixPath(name).suffix.lower() not in _DOCUMENT_SUFFIXES)
+        sets = [RomSet(chips[0], chips)] if chips else []
+    else:
+        sets = pick_all_rom_sets(list(names), platform, read=read_sheet)
     if not sets:
         return Match(UNKNOWN)
     selected_names = {name for rom_set in sets for name in rom_set.members}
-    if any(PurePosixPath(rom_set.primary).suffix.lower() == ".m3u" for rom_set in sets):
+    if not chip_archive and any(PurePosixPath(rom_set.primary).suffix.lower() == ".m3u"
+                                for rom_set in sets):
         sets.extend(pick_all_rom_sets([name for name in names if name not in selected_names],
                                       platform, read=read_sheet))
     verdicts = {}
@@ -362,7 +376,7 @@ def _verify_archive(names, platform, dats, read_sheet, get_hashes) -> Match:
         selected = {n.replace(chr(92), "/").casefold() for n in rom_set.members}
         for name in rom_set.members:
             suffix = Path(name).suffix.lower()
-            parser = _SHEET_PARSERS.get(suffix)
+            parser = _SHEET_PARSERS.get(suffix) if not chip_archive else None
             if parser:
                 referenced = _names_in_sheet(name, read_sheet, parser)
                 targets = {_exact_reference(name, ref) for ref in referenced or ()}
@@ -370,7 +384,7 @@ def _verify_archive(names, platform, dats, read_sheet, get_hashes) -> Match:
                 if (not targets or not targets <= selected
                         or any(PurePosixPath(target).suffix in disallowed for target in targets)):
                     return Match(UNKNOWN, detail="incomplete archive set")
-            required = _REQUIRED_SIDECAR.get(suffix)
+            required = _REQUIRED_SIDECAR.get(suffix) if not chip_archive else None
             if required:
                 companion = PurePosixPath(name.replace(chr(92), "/")).with_suffix(required)
                 if str(companion).casefold() not in selected:
@@ -392,9 +406,12 @@ def _verify_archive(names, platform, dats, read_sheet, get_hashes) -> Match:
     bad = next((v for v in verdicts.values() if v.status == BAD_DUMP), None)
     if bad:
         return bad
-    if not verified or len(verified) != len(verdicts) or not _complete_dat_members(dats, verified):
+    if not verified or len(verified) != len(verdicts):
         return Match(UNKNOWN)
-    return next(iter(verdicts.values()))
+    completed = _complete_dat_members(dats, verified)
+    if len(completed) != len(verified):
+        return Match(UNKNOWN)
+    return completed[next(iter(verified))]
 
 
 def audit_external(path: Path, platform, dats) -> tuple[Match, tuple[dict, ...]]:
@@ -424,7 +441,8 @@ def audit_external(path: Path, platform, dats) -> tuple[Match, tuple[dict, ...]]
             has_extra |= suffix not in platform.extensions or not entry.size
     verdict = _verify_archive(hashes, platform, dats, sheets.get, hashes.get)
     single = (next(iter(hashes.values())) if len(hashes) == 1 and not has_extra
-              and not platform.is_disc and verdict.status == VERIFIED else ())
+              and not platform.is_disc and not platform.archive_is_the_rom
+              and verdict.status == VERIFIED else ())
     return verdict, single
 
 
