@@ -46,6 +46,13 @@ function fixture() {
     const { hostname, pathname } = new URL(request.url);
     if (hostname === 'openrouter.ai') {
       state.providerCalls += 1;
+      if (state.unreadableStatus) {
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.error(new Error('Fixture: provider body read failed'));
+          },
+        }), { status: state.unreadableStatus, headers: { 'Retry-After': '120' } });
+      }
       return state.wait ? Response.json({ error: { code: 429 } }, {
         status: 429, headers: { 'Retry-After': '120' },
       }) : Response.json({ choices: [] });
@@ -72,7 +79,10 @@ function fixture() {
     });
   }
   async function review({ llmApiUrl }) {
-    const response = await globalThis.fetch(`${llmApiUrl}/chat/completions`, { method: 'POST' });
+    const response = await globalThis.fetch(`${llmApiUrl}/chat/completions`, {
+      method: 'POST', signal: AbortSignal.timeout(1500),
+    });
+    state.relayStatus = response.status;
     if (!response.ok) throw new Error('Review provider returned an error.');
     await globalThis.fetch(reviewApiUrl, {
       method: 'POST', body: JSON.stringify({ commit_id: head, event: 'COMMENT', body: 'Review' }),
@@ -114,4 +124,25 @@ test('a stale dispatch exits without contacting OpenRouter', async () => {
   state.latest = 'a'.repeat(40);
   assert.match(await invoke(), /superseded/);
   assert.equal(state.providerCalls, 0);
+});
+
+test('an unreadable provider response returns a clean 502 without a retry or hold', async () => {
+  const { state, invoke } = fixture();
+  state.unreadableStatus = 200;
+  await assert.rejects(invoke(), /OpenRabbit review failed. No automatic retry/);
+  assert.equal(state.relayStatus, 502);
+  assert.equal(state.providerCalls, 1);
+  assert.equal(state.hold, null);
+  assert.deepEqual(state.published, []);
+});
+
+test('an unreadable 429 response still records the provider hold from headers', async () => {
+  const { state, invoke } = fixture();
+  state.unreadableStatus = 429;
+  assert.match(await invoke(), /hold recorded/);
+  assert.equal(state.hold.context, context);
+  assert.match(state.hold.description, /^until:\d{13}$/);
+  assert.equal(state.relayStatus, 429);
+  assert.equal(state.providerCalls, 1);
+  assert.deepEqual(state.published, []);
 });
