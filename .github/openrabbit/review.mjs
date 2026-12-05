@@ -11,6 +11,7 @@ const openrouter = 'https://openrouter.ai/api/v1';
 const holdContext = 'openrabbit/openrouter-hold';
 // PR #60 installed OpenRabbit. Its commit keeps the account-wide hold across pushes and PRs.
 const holdCommit = 'd4380ebbdd2e58d9b8682932da93dcc3b70afad7';
+const upstreamCooldownMs = 5 * 60_000;
 const reviewMarker = '<!-- romarr-openrabbit-review:v1 -->\n';
 
 function resetTime(value) {
@@ -38,7 +39,11 @@ export function rateLimit(response, payload, now = Date.now()) {
     resetTime(response.headers.get('x-ratelimit-reset')),
     resetTime(headers['x-ratelimit-reset']),
   );
-  return next > now && next < 1e14 ? `until:${next}` : 'unknown';
+  if (next > now && next < 1e14) return `until:${next}`;
+  if (metadata?.limit_source === 'upstream_provider_shared_pool') {
+    return `until:${now + upstreamCooldownMs}`;
+  }
+  return 'unknown';
 }
 
 export function holdReason(description, recovered, now = Date.now()) {
@@ -155,6 +160,13 @@ export async function run({ mode, env, fetch, review }) {
       const payload = await response.clone().json().catch(() => undefined);
       hold = rateLimit(response, payload);
       if (hold) {
+        const metadata = (payload?.error ?? payload?.choices?.[0]?.error)?.metadata;
+        const source = [
+          'openrouter_free_tier_daily',
+          'openrouter_free_tier_per_minute',
+          'upstream_provider_shared_pool',
+        ].includes(metadata?.limit_source) ? metadata.limit_source : 'unclassified';
+        console.warn(`OpenRouter rate limit (HTTP ${response.status}, source: ${source}).`);
         await saveHold(hold);
         persisted = true;
         reply.writeHead(429).end();
