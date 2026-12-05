@@ -69,6 +69,10 @@ def api(path):
             with urlopen(request, timeout=15) as response:
                 return json.load(response)
         except HTTPError as error:
+            if error.code in (403, 429) and error.headers.get("X-RateLimit-Remaining") == "0":
+                reset = error.headers.get("X-RateLimit-Reset", "")
+                if reset.isascii() and reset.isdecimal() and len(reset) <= 12:
+                    print(f"CI metadata rate limit resets at Unix time {reset}", file=sys.stderr)
             if not delay or error.code not in (500, 502, 503, 504):
                 raise
             retry_after = error.headers.get("Retry-After")

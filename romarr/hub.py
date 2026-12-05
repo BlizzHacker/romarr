@@ -838,6 +838,22 @@ def _search_platform(platform: str | None) -> str | None:
     }.get(slug, slug)
 
 
+def sync_plugin(plugin, on_progress):
+    """Run a declared sync with the same network and confinement policies as search."""
+    from rom_hub.broker.fetcher import HttpxFetcher
+    from rom_hub.cli import prepare_assets
+    from rom_hub.dispatcher import sync_plugin as dispatch_sync
+
+    timeout = 180
+    fetcher = _build_fetcher(HttpxFetcher, timeout=timeout)
+    try:
+        return dispatch_sync(plugin, fetcher, timeout=timeout, allow_unsandboxed=_unsandboxed(),
+                             secrets=_plugin_secrets(plugin), data_assets=prepare_assets(plugin, HOME),
+                             on_progress=on_progress)
+    finally:
+        fetcher.close()
+
+
 def search(query: str, platform: str | None = None, limit: int = 25,
            timeout: float = 90.0, only: str | tuple[str, ...] | None = None) -> tuple[list[dict], str]:
     """Search every enabled ROM Hub plugin, merged.

@@ -1,3 +1,4 @@
+import threading
 import time
 
 from romarr.scheduler import BACKOFF_HOURS, Job, Scheduler, next_search_due
@@ -133,3 +134,140 @@ def test_uptime_shorter_than_the_interval_does_not_block_the_first_run(monkeypat
     for interval in (60, 3600, 86400):
         job = s.add(f"J{interval}", "j", lambda i=interval: i, lambda: "ok")
         assert s._due(job), f"interval {interval} blocked on a 5s uptime"
+
+
+def test_busy_scheduled_job_retries_without_consuming_interval():
+    """A busy Update check should remain due on the next scheduler tick."""
+    from romarr.scheduler import RetryJobSoon
+
+    scheduler = Scheduler()
+
+    def busy():
+        raise RetryJobSoon("GitHub metadata busy")
+
+    job = scheduler.add("MetadataRetry", "Check for updates", lambda: 86400, busy)
+    scheduler._run(job)
+    assert job.last_result == "GitHub metadata busy"
+    assert scheduler._due(job)
+
+    job.run = lambda: "Up to date"
+    scheduler._run(job)
+    assert job.last_result == "Up to date"
+    assert not scheduler._due(job)
+
+
+def test_retry_delay_preserves_the_normal_interval_after_success(monkeypatch):
+    from romarr import scheduler as sched
+
+    now = 60.0
+    monkeypatch.setattr(sched.time, "monotonic", lambda: now)
+    scheduler = Scheduler()
+
+    def rate_limited():
+        raise sched.RetryJobSoon("GitHub rate limit reached.", delay=120)
+
+    job = scheduler.add("MetadataRetry", "Check for updates", lambda: 86400, rate_limited)
+    scheduler._run_scheduled(job)
+    assert job.last_result == "GitHub rate limit reached."
+
+    def busy():
+        raise sched.RetryJobSoon("GitHub metadata busy")
+
+    now = 70.0
+    job.run = busy
+    assert scheduler.run_now(job.name)["last_result"] == "GitHub metadata busy"
+    job.run = lambda: "Up to date"
+    now = 179.0
+    scheduler._run_scheduled(job)
+    assert job.last_result == "GitHub metadata busy"
+    now = 180.0
+    scheduler._run_scheduled(job)
+    assert job.last_result == "Up to date"
+    assert not scheduler._due(job)
+
+
+def test_scheduler_stops_early_retries_after_repeated_rate_limits(monkeypatch):
+    from romarr import scheduler as sched
+
+    now = 60.0
+    monkeypatch.setattr(sched.time, "monotonic", lambda: now)
+    scheduler = Scheduler()
+
+    def rate_limited():
+        raise sched.RetryJobSoon("GitHub rate limit reached.", delay=60)
+
+    job = scheduler.add("MetadataRetry", "Check for updates", lambda: 86400, rate_limited)
+    for _ in range(3):
+        scheduler._run_scheduled(job)
+        assert job.last_error == ""
+        now += 60
+        assert scheduler._due(job)
+
+    scheduler._run_scheduled(job)
+    assert job.last_error == "GitHub rate limit reached."
+    now += 900
+    assert not scheduler._due(job)
+
+
+def test_manual_run_waits_for_the_scheduled_job_to_finish():
+    from romarr.scheduler import RetryJobSoon
+
+    scheduler = Scheduler()
+    running, release, manual_entered, manual_completed, other_completed = (
+        threading.Event() for _ in range(5))
+
+    scheduled_timed_out = threading.Event()
+
+    class ObservedLock:
+        def __init__(self):
+            self.lock = threading.Lock()
+
+        def acquire(self, blocking=True):
+            if blocking and self.lock.locked():
+                manual_entered.set()
+            return self.lock.acquire(blocking)
+
+        def release(self):
+            self.lock.release()
+
+        def __enter__(self):
+            self.acquire()
+
+        def __exit__(self, *_args):
+            self.release()
+
+    def run():
+        if running.is_set():
+            manual_completed.set()
+            return "Up to date"
+        running.set()
+        if not release.wait(5):
+            scheduled_timed_out.set()
+        raise RetryJobSoon("GitHub metadata busy")
+
+    job = scheduler.add("MetadataRetry", "Check for updates", lambda: 86400, run)
+    job._run_lock = ObservedLock()
+    other = scheduler.add("Other", "Run another task", lambda: 86400, other_completed.set)
+
+    scheduled_thread = threading.Thread(target=scheduler._run_scheduled, args=(job,))
+    manual_thread = threading.Thread(target=scheduler.run_now, args=(job.name,))
+    other_thread = threading.Thread(target=scheduler.run_now, args=(other.name,))
+    scheduled_thread.start()
+    try:
+        assert running.wait(5)
+        manual_thread.start()
+        assert manual_entered.wait(5)
+        assert not manual_completed.is_set()
+        other_thread.start()
+        assert other_completed.wait(5)
+    finally:
+        release.set()
+        scheduled_thread.join(5)
+        if manual_thread.ident is not None:
+            manual_thread.join(5)
+        if other_thread.ident is not None:
+            other_thread.join(5)
+    assert not scheduled_thread.is_alive() and not manual_thread.is_alive()
+    assert not scheduled_timed_out.is_set()
+    assert job.last_result == "Up to date"
+    assert not scheduler._due(job)

@@ -218,13 +218,19 @@ def test_the_install_guide_exists_and_the_readme_sends_people_to_it():
         "the full install guide is unreachable from the README")
 
 
-def test_igir_package_browser_asset_and_advertised_version_agree():
-    """A dependency bump must update both Docker variants and the install UI."""
+def test_both_images_build_igir_from_the_same_lockfile():
+    """Both Docker builds use the same Igir version and dependency fixes."""
     import json
 
     from romarr.hub import IGIR_VERSION
 
-    package = json.loads((ROOT / "docker" / "igir" / "package.json").read_text())
-    assert package["dependencies"]["igir"] == IGIR_VERSION
-    browser = (ROOT / "Dockerfile.browser").read_text()
-    assert f"ARG IGIR_VERSION={IGIR_VERSION}\n" in browser
+    folder = ROOT / "docker" / "igir"
+    package = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+    locked = json.loads((folder / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    assert package["dependencies"]["igir"] == locked["node_modules/igir"]["version"] == IGIR_VERSION
+    resolved_spawn = {item["version"] for name, item in locked.items() if name.endswith("/cross-spawn")}
+    assert resolved_spawn == {package["overrides"]["cross-spawn"]}
+    for filename in ("Dockerfile", "Dockerfile.browser"):
+        dockerfile = (ROOT / filename).read_text(encoding="utf-8")
+        assert "COPY docker/igir/package.json docker/igir/package-lock.json /opt/romarr/igir/" in dockerfile
+        assert "npm ci --prefix /opt/romarr/igir --omit=dev" in dockerfile
