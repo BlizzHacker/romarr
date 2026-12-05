@@ -127,14 +127,14 @@ from .playability import (
     StreamSources, routes_for, routes_for_file)
 from .lists import (DEVICE_REPORT_MAX_BYTES, LIST_TYPES, OWNED_PROVIDERS,
                     device_report, owned_games, owned_provider)
-from . import release_controls
+from . import github_metadata, release_controls
 
 #: List-source fields that are credentials: masked on the way out, kept on
 #: edit when the form returns the placeholder.
 LIST_SECRETS = ("api_key", "openxbl_key", "npsso", "itchio_key",
                 "epic_code", "epic_refresh", "ea_token",
                 "battlenet_cookie", "battlenet_json", "humble_cookie")
-from .scheduler import Scheduler, next_search_due
+from .scheduler import RetryJobSoon, Scheduler, next_search_due
 from .selection import (Release, best_release, clean_group_name, infer_platform,
                         judge, score,
                         collection_content_kind, collection_content_refusal,
@@ -1324,7 +1324,7 @@ class ROMarr:
         self.scheduler.add(
             "UpdateCheck", "Check github.com for a newer ROMarr",
             lambda: 86400 if self.store.settings.get("update_check", True) else 0,
-            lambda: self.check_update()["message"])
+            self._scheduled_update_check)
         # Plugins update on the same daily clock, gated by their own setting:
         # each re-installs from the source its registry entry recorded, so
         # "latest from GitHub" is the Hub's own install path, not a git
@@ -9707,7 +9707,9 @@ class ROMarr:
             settings["_update_state"] = state
             settings["_update_reason"] = reason
             settings["_update_last_attempt"] = stamp
-            settings["_update_error"] = error
+            settings["_update_error"] = (
+                github_metadata.GitHubMetadataRateLimited.status_message
+                if reason == "rate_limited" else error)
             settings["_update_checked_version"] = VERSION
             settings["_update_checked_channel"] = checked_channel
             settings["_update_checked_revision"] = (
@@ -9779,6 +9781,10 @@ class ROMarr:
                 get_build_info(VERSION).get("type") == "development"):
             state, reason = "unknown", "development_build"
         success_id = settings.get("_update_last_success_id") or ""
+        last_error = ""
+        if state == "error":
+            last_error = (github_metadata.GitHubMetadataRateLimited.status_message
+                          if reason == "rate_limited" else settings.get("_update_error") or "")
         return {
             "state": state,
             "reason": reason,
@@ -9791,8 +9797,7 @@ class ROMarr:
             "apply_check_consumed": bool(success_id and success_id == settings.get("_update_consumed_check_id")),
             "last_success_channel": settings.get("_update_last_success_channel") or "",
             "last_success_version": settings.get("_update_last_success_version") or "",
-            "last_error": (settings.get("_update_error") or ""
-                           if state == "error" else ""),
+            "last_error": last_error,
             "latest_version": settings.get("_latest_version") or "",
             "running_revision": running_revision,
             "latest_revision": (
@@ -9802,6 +9807,16 @@ class ROMarr:
             "in_progress": in_progress,
         }
 
+    def _scheduled_update_check(self) -> str:
+        """Retry after contention or a GitHub cooldown before the next daily check."""
+        result = self.check_update()
+        if result.get("busy"):
+            raise RetryJobSoon(result["message"])
+        if result.get("retry_after"):
+            raise RetryJobSoon(github_metadata.GitHubMetadataRateLimited.status_message,
+                               delay=result["retry_after"])
+        return result["message"]
+
     def check_update(self, *, manual: bool = False, request_id: str = "") -> dict:
         """Check release tags or verified Nightly ancestry without stale writes.
 
@@ -9809,7 +9824,6 @@ class ROMarr:
         Only the existing stable scheduled path may notify or apply.
         The optional request ID correlates the reply to a browser action.
         """
-        import requests as _requests
 
         # A scheduled daily sweep must not be skipped because a manual check
         # already owns the request; wait for it and perform scheduled actions.
@@ -9836,7 +9850,7 @@ class ROMarr:
                 token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
                 if token:
                     headers["Authorization"] = f"Bearer {token}"
-                verdict = nightly.compare_main_revision(running, _requests.get, headers)
+                verdict = nightly.compare_main_revision(running, github_metadata.request_response, headers)
                 with self._lock:
                     active = self._effective_update_channel(self.store.settings)
                 if (active != channel or running != nightly.running_main_revision(
@@ -9858,11 +9872,14 @@ class ROMarr:
                 message = ("new Nightly available" if state == "available" else
                            "Nightly is up to date" if state == "current" else
                            verdict.get("error") or "could not verify Nightly update availability")
-                return {"ok": state != "error", "state": state, "reason": reason,
-                        "indeterminate": state not in ("available", "current"),
-                        "latest_revision": verdict.get("latest_revision", ""),
-                        "update_available": state == "available",
-                        "message": message}
+                result = {"ok": state != "error", "state": state, "reason": reason,
+                          "indeterminate": state not in ("available", "current"),
+                          "latest_revision": verdict.get("latest_revision", ""),
+                          "update_available": state == "available",
+                          "message": message}
+                if "retry_after" in verdict:
+                    result["retry_after"] = verdict["retry_after"]
+                return result
             if channel in ("alpha", "beta", "rc"):
                 return release_controls.check_channel(self, channel, VERSION, request_id=request_id)
             if channel != "stable":
@@ -9885,24 +9902,21 @@ class ROMarr:
             if token:
                 headers["Authorization"] = f"Bearer {token}"
             try:
-                response = _requests.get(self.RELEASES_URL, timeout=10,
+                response = github_metadata.request_response(self.RELEASES_URL, timeout=10,
                                          headers=headers)
-                if response.status_code in (403, 429):
-                    reset = response.headers.get("X-RateLimit-Reset") or ""
-                    if response.status_code == 429 or not token:
-                        message = ("github.com rate-limited this address "
-                                   "(unauthenticated API: 60 requests/hour "
-                                   "per IP, shared across your network). "
-                                   "Set GITHUB_TOKEN in the environment to "
-                                   "lift it to 5,000/hour" if not token else
-                                   "github.com rate-limited the update check")
-                        if reset:
-                            message += f"; limit resets at {reset}"
-                        return failed("rate_limited", message)
-                    return failed("request_denied",
-                                  "github.com denied the update check (HTTP 403)")
+                if response.status_code == 403:
+                    return failed("request_denied", "github.com denied the update check (HTTP 403)")
                 response.raise_for_status()
                 body = response.json()
+            except github_metadata.GitHubMetadataBusy:
+                raise
+            except github_metadata.GitHubMetadataRateLimited as err:
+                return {**failed("rate_limited", str(err)), "retry_after": err.retry_after}
+            except github_metadata.GitHubMetadataError as err:
+                if err.reason == "request_denied":
+                    return failed("request_denied", str(err))
+                return failed("request_failed",
+                              f"could not reach github.com: {err.__class__.__name__}")
             except Exception as err:
                 return failed("request_failed",
                               f"could not reach github.com: {err.__class__.__name__}")
@@ -9975,6 +9989,8 @@ class ROMarr:
                        else f"up to date ({VERSION})")
             return {"ok": True, "state": state, "latest": latest,
                     "update_available": newer, "message": message}
+        except github_metadata.GitHubMetadataBusy as err:
+            return {"ok": False, "busy": True, "update_available": False, "message": str(err)}
         finally:
             self._update_check_lock.release()
 

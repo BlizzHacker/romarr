@@ -36,6 +36,14 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+class RetryJobSoon(Exception):
+    """Defer a job without consuming its regular interval."""
+
+    def __init__(self, message: str, *, delay: float = 0):
+        super().__init__(message)
+        self.delay = delay
+
+
 @dataclass
 class Job:
     """One recurring task and what happened last time it ran."""
@@ -59,6 +67,9 @@ class Job:
     #: on a long-lived workstation the same code looked correct because
     #: monotonic was already large. That is why this only ever failed in CI.
     _last_started: float | None = field(default=None, repr=False)
+    _retry_at: float | None = field(default=None, repr=False)
+    _delayed_retries: int = field(default=0, repr=False)
+    _run_lock: object = field(default_factory=threading.Lock, repr=False, compare=False)
 
 
 class Scheduler:
@@ -68,6 +79,8 @@ class Scheduler:
     #: that a one-minute job runs roughly every minute; coarse enough to cost
     #: nothing.
     TICK = 15.0
+    #: Return to the normal interval if a cooldown keeps deferring the job.
+    MAX_DELAYED_RETRIES = 3
 
     def __init__(self):
         self._jobs: list[Job] = []
@@ -99,8 +112,16 @@ class Scheduler:
         # look hung.
         while not self._stop.wait(self.TICK):
             for job in self._jobs:
-                if self._due(job):
-                    self._run(job)
+                self._run_scheduled(job)
+
+    def _run_scheduled(self, job: Job) -> None:
+        if not job._run_lock.acquire(blocking=False):
+            return
+        try:
+            if self._due(job):
+                self._run(job)
+        finally:
+            job._run_lock.release()
 
     def _due(self, job: Job) -> bool:
         try:
@@ -109,6 +130,8 @@ class Scheduler:
             return False
         if seconds <= 0:
             return False
+        if job._retry_at is not None:
+            return time.monotonic() >= job._retry_at
         if job._last_started is None:
             # Never run. Due now, whatever the interval and however long this
             # host has been up.
@@ -116,11 +139,23 @@ class Scheduler:
         return (time.monotonic() - job._last_started) >= seconds
 
     def _run(self, job: Job) -> None:
+        previous_start = job._last_started
         job._last_started = time.monotonic()
         job.last_run = _now_iso()
         try:
             job.last_result = str(job.run() or "done")
             job.last_error = ""
+        except RetryJobSoon as exc:
+            if exc.delay <= 0 or job._delayed_retries < self.MAX_DELAYED_RETRIES:
+                job._last_started = previous_start
+                if exc.delay > 0:
+                    job._retry_at = time.monotonic() + exc.delay
+                    job._delayed_retries += 1
+                job.last_result = str(exc)
+                job.last_error = ""
+                return
+            job.last_error = str(exc)
+            job.last_result = ""
         except Exception as exc:
             # The job failed; the scheduler must not. Recorded where the
             # Tasks page can show it, because a job that fails silently on a
@@ -128,6 +163,8 @@ class Scheduler:
             job.last_error = f"{exc.__class__.__name__}: {exc}"
             job.last_result = ""
             log.warning("scheduled %s failed: %s", job.name, job.last_error)
+        job._retry_at = None
+        job._delayed_retries = 0
 
     # -- surface -------------------------------------------------------------
 
@@ -135,9 +172,9 @@ class Scheduler:
         """Run one job immediately, for the Tasks page's Run button."""
         for job in self._jobs:
             if job.name == name:
-                with self._lock:
+                with job._run_lock, self._lock:
                     self._run(job)
-                return self.describe(job)
+                    return self.describe(job)
         return None
 
     def describe(self, job: Job) -> dict:

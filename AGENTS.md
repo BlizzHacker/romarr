@@ -53,6 +53,7 @@ Several tests inspect the repository structure and fail immediately on drift:
   - Pair any scoring change with regression tests over a frozen set of real release titles asserting exact ranking (never hit live indexers in tests).
 - **Concurrency, timeouts, and shared state:**
   - Bound network fan-out (Prowlarr queries, queue client probes) with shared wall-clock deadlines and concurrency/in-flight caps so one stalled client or indexer does not stall callers.
+  - Use `romarr/github_metadata.py` for new GitHub REST metadata reads. It centralizes conditional requests, bounded concurrency, and GitHub cooldowns. Browse-only views may show saved results with a clear label. Revalidate metadata before update or PR apply decisions. Keep GitHub writes and artifact downloads on their dedicated paths. Follow [GitHub REST API best practices](https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api).
   - Protect multi-step state mutations (e.g. `QBittorrent._selection_lock`, `store` lock) and never leave unreadable state files silently overwritten on startup.
 - **Secrets & sanitization:** Never log, serialize into settings/backups unintentionally, or interpolate credentials, tokens, config objects, or keyed Prowlarr `downloadUrl` links (`sanitise_for_display`, `_password_hash`, `_api_key`, `_peers`).
 - **Archives & filesystem safety:** Validate resolved paths stay inside destinations before extracting any archive format; drop traversal entries rather than sanitizing them.

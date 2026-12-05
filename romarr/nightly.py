@@ -105,13 +105,16 @@ def running_main_revision(build: dict, env=None, *, startup_git_revision: str = 
 class NightlyCheckError(Exception):
     """A categorized API or response failure that carries no private credentials."""
 
-    def __init__(self, reason: str, message: str):
+    def __init__(self, reason: str, message: str, *, retry_after: int | None = None):
         super().__init__(message)
         self.reason = reason
+        self.retry_after = retry_after
 
 
 def _github_json(request_get, url: str, headers: dict) -> dict:
     """Fetch one bounded GitHub API response, retaining rate-limit distinctions."""
+    from .github_metadata import GitHubMetadataBusy, GitHubMetadataError, GitHubMetadataRateLimited
+
     try:
         response = request_get(url, timeout=10, headers=headers)
         code = getattr(response, "status_code", None)
@@ -123,8 +126,15 @@ def _github_json(request_get, url: str, headers: dict) -> dict:
                 "github.com limited or denied the Nightly revision check")
         response.raise_for_status()
         answer = response.json()
-    except NightlyCheckError:
+    except GitHubMetadataRateLimited as err:
+        raise NightlyCheckError("rate_limited", str(err), retry_after=err.retry_after) from err
+    except (GitHubMetadataBusy, NightlyCheckError):
         raise
+    except GitHubMetadataError as err:
+        if err.reason == "request_denied":
+            raise NightlyCheckError("request_denied", str(err)) from err
+        raise NightlyCheckError(
+            "request_failed", f"could not verify Nightly revision: {err.__class__.__name__}") from err
     except Exception as err:
         raise NightlyCheckError(
             "request_failed", f"could not verify Nightly revision: {err.__class__.__name__}") from err
@@ -149,8 +159,9 @@ def compare_main_revision(running: str, request_get, headers: dict) -> dict:
         if latest == running:
             return {"state": "current", "reason": "nightly_revision_equal",
                     "latest_revision": latest}
-        compared = _github_json(request_get, COMPARE_URL + running + "..." + latest,
-                                headers)
+        # GitHub returns ancestry on every page and changed files only on page one.
+        comparison_url = f"{COMPARE_URL}{running}...{latest}?per_page=1&page=2"
+        compared = _github_json(request_get, comparison_url, headers)
         base = compared.get("base_commit") or {}
         ancestor = compared.get("merge_base_commit") or {}
         ahead = compared.get("ahead_by")
@@ -170,5 +181,8 @@ def compare_main_revision(running: str, request_get, headers: dict) -> dict:
     except NightlyCheckError as err:
         state = "error" if err.reason in ("request_failed", "request_denied",
                                          "rate_limited") else "unknown"
-        return {"state": state, "reason": err.reason, "latest_revision": "",
-                "error": str(err)}
+        verdict = {"state": state, "reason": err.reason, "latest_revision": "",
+                   "error": str(err)}
+        if err.retry_after is not None:
+            verdict["retry_after"] = err.retry_after
+        return verdict
