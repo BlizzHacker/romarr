@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.21.4
+PackageVersion: 1.21.5
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,12 +29,13 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Verify multi-file ROM sets inside ZIP, ZIP64, ZIPX, 7z, and single-volume RAR4/RAR5 archives without unpacking them.
-  - Check CUE/BIN and GDI tracks, nested M3U playlists, and complete Arcade and Neo Geo chip sets against the DAT. Missing or incomplete sets stay unknown.
-  - Verify NES ROMs against either Headered or Headerless DATs. Use a completed audit to identify renamed single-ROM 7z and RAR archives in Plan a set.
-  - Preview safe renames for verified single-ROM ZIP, ZIP64, ZIPX, and 7z archives while preserving the original bytes.
-  - Open browser-assisted results from The ROM Depot and other plugins directly in Try it using your browser session.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.21.4
+  - Verify multi-file ROM sets in ZIP, ZIP64, ZIPX, 7z, and single-volume RAR4/RAR5 archives without unpacking them. Audit CUE/BIN and GDI tracks, M3U playlists, and complete Arcade and Neo Geo chip sets against the DAT.
+  - Filter collection plans by status, put missing ROMs first, and page through large sets. Use a completed audit to identify renamed single-ROM 7z and RAR archives in the planner.
+  - Follow source sync progress from a plugin's settings and see the result for each source. Enabled plugins that declare sync run when settings are saved or when you select Sync now.
+  - Keep healthy plugins visible when a plugin's files are missing. Repair damaged installations from the Plugins page.
+  - Reuse GitHub release metadata across update checks and respect rate limits and permission errors.
+  - Use Igir with cross-spawn 7.1.1 in both Docker editions.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.21.5
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
