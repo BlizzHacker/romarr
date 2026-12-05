@@ -218,9 +218,17 @@ def _inspect_registry(registry) -> tuple[dict, dict]:
     reg = registry.Registry(HOME)
     if not hasattr(reg, "state_path"):
         return {plugin.slug: plugin for plugin in reg.installed()}, {}
+    state = _read_plugin_state(HOME)
+    valid_slugs = {slug for slug in state if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug)}
+    if len(valid_slugs) == len(state) and all(isinstance(entry, dict) for entry in state.values()):
+        try:
+            return {plugin.slug: plugin for plugin in reg.installed()}, {}
+        except Exception:
+            # Inspect individual entries so the damaged one is reported below.
+            pass
     healthy, broken = {}, {}
-    for slug, entry in sorted(_read_plugin_state(HOME).items()):
-        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug):
+    for slug, entry in sorted(state.items()):
+        if slug not in valid_slugs:
             log.warning("ignored a plugin registry entry with an invalid slug")
             continue
         try:
