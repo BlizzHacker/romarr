@@ -91,6 +91,8 @@ def check_channel(service, channel, running, *, request_id=""):
     from .build_info import get_build_info
     try:
         rows = releases(channel)
+    except github_metadata.GitHubMetadataBusy:
+        raise
     except (ValueError, OSError, requests.RequestException) as exc:
         service._record_update_check("error", "release_catalogue_unavailable", checked_channel=channel,
                                      error=str(exc))

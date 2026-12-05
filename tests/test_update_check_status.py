@@ -7,7 +7,7 @@ from contextvars import ContextVar
 import pytest
 import requests
 
-from romarr import selfupdate
+from romarr import github_metadata, nightly, selfupdate
 from romarr.app import ROMarr
 from romarr.scheduler import Scheduler
 
@@ -318,6 +318,23 @@ def test_docker_configured_auto_apply_is_not_effective(tmp_path, monkeypatch):
     assert status["settings"]["auto_update"] is True
     assert status["settings"]["auto_update_effective"] is False
     assert status["settings"]["auto_update_reason"] == "install_cannot_self_update"
+
+
+@pytest.mark.parametrize("channel", ["stable", "nightly", "beta"])
+def test_metadata_contention_returns_busy_without_recording_failure(tmp_path, monkeypatch, channel):
+    svc = _svc(tmp_path)
+    monkeypatch.setattr(svc, "_effective_update_channel", lambda settings: channel)
+    monkeypatch.setattr(nightly, "running_main_revision", lambda *args, **kwargs: "a" * 40)
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: pytest.fail("Unexpected GitHub request"))
+    previous = svc.update_status()["check_status"]
+
+    with github_metadata._FETCH_SLOT:
+        result = svc.run_command("UpdateCheck")
+
+    assert result["ok"] is False
+    assert result["busy"] is True
+    assert result["update_available"] is False
+    assert svc.update_status()["check_status"] == previous
 
 
 def test_in_flight_manual_check_returns_busy_without_second_request(

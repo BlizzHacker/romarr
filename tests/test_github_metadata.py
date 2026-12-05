@@ -196,6 +196,35 @@ def test_slow_response_body_is_closed_at_deadline(monkeypatch, read):
     assert closed == [True]
 
 
+@pytest.mark.parametrize("read", [github_metadata.request_response, github_metadata.read_json])
+def test_response_body_cap_rejects_partial_payload_and_releases_slot(monkeypatch, read):
+    monkeypatch.setattr(github_metadata, "_MAX_METADATA_BYTES", 24)
+    body = _github_reply(200, headers={"ETag": '"oversized"'})
+    body._content = False
+    body._content_consumed = False
+    chunks = iter([b'{"name":"', b"too long for this test", b'"}'])
+    closed = []
+    body.raw = SimpleNamespace(
+        read1=lambda size, *, decode_content: next(chunks, b""),
+        close=lambda: closed.append(True),
+    )
+    outcomes = iter([body, _github_reply(200, {"ok": True})])
+    sent_headers = []
+
+    def get(url, **kwargs):
+        sent_headers.append(kwargs["headers"])
+        return next(outcomes)
+
+    monkeypatch.setattr(github_metadata.requests, "get", get)
+    with pytest.raises(github_metadata.GitHubMetadataError) as error:
+        read(MAIN, headers=AUTH)
+
+    assert error.value.reason == "response_too_large"
+    assert closed == [True]
+    assert github_metadata.read_json(MAIN, headers=AUTH) == {"ok": True}
+    assert all("If-None-Match" not in headers for headers in sent_headers)
+
+
 def test_android_metadata_uses_embedded_transport(monkeypatch):
     """Keep both readers functional without a standalone Android interpreter."""
     monkeypatch.setenv("ROMARR_ANDROID", "1")

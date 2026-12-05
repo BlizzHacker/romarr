@@ -9948,6 +9948,8 @@ class ROMarr:
                     return failed("request_denied", "github.com denied the update check (HTTP 403)")
                 response.raise_for_status()
                 body = response.json()
+            except github_metadata.GitHubMetadataBusy:
+                raise
             except github_metadata.GitHubMetadataRateLimited as err:
                 return {**failed("rate_limited", str(err)), "retry_after": err.retry_after}
             except Exception as err:
@@ -10022,6 +10024,8 @@ class ROMarr:
                        else f"up to date ({VERSION})")
             return {"ok": True, "state": state, "latest": latest,
                     "update_available": newer, "message": message}
+        except github_metadata.GitHubMetadataBusy as err:
+            return {"ok": False, "busy": True, "update_available": False, "message": str(err)}
         finally:
             self._update_check_lock.release()
 
