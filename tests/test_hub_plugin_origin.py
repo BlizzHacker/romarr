@@ -21,11 +21,10 @@ def fake_hub(monkeypatch, entries, installed, extra=()):
         for slug, source in entries])
     catalog_sources = SimpleNamespace(load_all=lambda home: merged)
     monkeypatch.setattr(hub, "_import", lambda: (catalog_sources, object()))
-    monkeypatch.setattr(hub, "_installed_slugs",
-                        lambda registry: {s: {"enabled": True} for s in installed})
-    monkeypatch.setattr(hub, "_uncatalogued", lambda registry, inst, seen: [
-        {"slug": s, "name": s, "installed": True, "enabled": True,
-         "origin": "local", "catalogue": ""} for s in extra])
+    monkeypatch.setattr(hub, "_inspect_registry", lambda registry: ({
+        slug: SimpleNamespace(slug=slug, enabled=True, manifest=SimpleNamespace(name=slug))
+        for slug in set(installed).union(extra)
+    }, {}))
     monkeypatch.delenv("ROMARR_ANDROID", raising=False)
 
 
@@ -78,3 +77,70 @@ def test_the_catalogue_is_cached_between_page_views(monkeypatch):
     hub.official_catalogue(fetch=fetch)
     hub.official_catalogue(fetch=fetch)
     assert calls == [hub.OFFICIAL_CATALOGUE_URL]
+
+
+def test_missing_plugin_keeps_catalogue_and_search_usable(tmp_path, monkeypatch, caplog):
+    import json
+    from rom_hub import registry
+
+    with monkeypatch.context() as fixture:
+        fake_hub(fixture, [("homebrew", None), ("arcade-punks", None)], installed=())
+        catalogue, _ = hub._import()
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    monkeypatch.setattr(hub, "_import", lambda: (catalogue, registry))
+    monkeypatch.delenv("ROMARR_ANDROID", raising=False)
+
+    reg = registry.Registry(tmp_path)
+    (tmp_path / "state.json").write_text(json.dumps({
+        "arcade-punks": {"source": "https://example.org/arcade-punks", "ref": "v1.0.0"},
+        "homebrew": {"enabled": True},
+        "local-archive": {"enabled": False},
+        "local-broken": {"enabled": True},
+    }), encoding="utf-8")
+
+    def write_plugin(slug):
+        path = reg.plugins_dir / slug
+        path.mkdir()
+        (path / "manifest.toml").write_text(f"""
+[plugin]
+slug = "{slug}"
+name = "Fixture"
+version = "1.0.0"
+rpp_version = "1"
+
+[capabilities]
+search = "fixture:Search"
+""", encoding="utf-8")
+
+    write_plugin("homebrew")
+    write_plugin("local-archive")
+    rows = {row["slug"]: row for row in hub.plugins()["items"]}
+    assert rows["homebrew"]["installed"] and rows["homebrew"]["enabled"]
+    assert rows["local-archive"]["installed"] and not rows["local-archive"]["enabled"]
+    assert rows["arcade-punks"]["broken"] and rows["arcade-punks"]["repair_available"]
+    assert rows["local-broken"]["origin"] == "local" and not rows["local-broken"]["repair_available"]
+    assert hub.searchable_plugins() == ["homebrew"]
+    assert "could not load registered plugin arcade-punks" in caplog.text
+
+    def repair(*args):
+        assert args == ("plugin", "install", "https://example.org/arcade-punks", "--ref", "v1.0.0")
+        write_plugin("arcade-punks")
+        return {"ok": True}
+
+    monkeypatch.setattr(hub, "_run_cli", repair)
+    assert hub.repair_plugin("arcade-punks") == {"ok": True}
+    repaired = {row["slug"]: row for row in hub.plugins()["items"]}["arcade-punks"]
+    assert repaired["installed"] and not repaired.get("broken")
+
+
+def test_bad_registry_is_reported(tmp_path, monkeypatch, caplog):
+    from rom_hub import registry
+
+    (tmp_path / "state.json").write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    catalogue = SimpleNamespace(load_all=lambda _home: SimpleNamespace(entries=[]))
+    monkeypatch.setattr(hub, "_import", lambda: (catalogue, registry))
+    monkeypatch.delenv("ROMARR_ANDROID", raising=False)
+
+    assert "could not read the installed plugin registry" in hub.plugins()["notice"]
+    assert "could not read the plugin registry" in caplog.text

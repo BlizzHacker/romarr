@@ -9,7 +9,9 @@ slug, repository and pinned release.
 
 Preinstalled, not forced: ROMarr installs a plugin once, the first time it
 starts with ROM Hub available, and records that it did. An operator who
-disables the plugin (ROM Hub has no uninstall) or deletes it keeps it that way.
+disables the plugin or removes its registry entry keeps that change. An
+enabled, registered plugin with a missing manifest can be restored from
+its managed bundled source or pinned release.
 """
 
 from __future__ import annotations
@@ -67,24 +69,31 @@ def _write_marker(home: Path, data: dict) -> None:
 
 def preinstall(slug: str, repo: str, ref: str, *, home: Path | None = None,
                env: Mapping[str, str] | None = None) -> str:
-    """Install plugin `slug` once, if ROM Hub is here and it never was.
+    """Install or repair a managed plugin without resetting its settings.
 
-    Returns what happened, for the log and for tests: `no-hub`, `offered`
-    (installed before; left as the operator has it), `present` (already
-    installed by hand), `installed`, or `failed: <reason>`. A failure is not
-    recorded, so the next start tries again.
+    The marker preserves an operator's disable or removal. A missing manifest
+    can be restored while the same managed source is still registered and enabled.
     """
     if not hub.available():
         return "no-hub"
     home = Path(home or hub.HOME)
-    with _lock:
+    with _lock, hub.plugin_update_guard() as acquired:
+        if not acquired:
+            return "deferred"
         marker = read_marker(home)
-        if slug in marker:
-            return "offered"
         try:
             _, registry = hub._import()
             reg = registry.Registry(home)
-            if any(p.slug == slug for p in reg.installed()):
+            entry = hub._read_plugin_state(home).get(slug)
+            source = entry.get("source") if isinstance(entry, dict) else None
+            managed_source = source == str(home / SOURCES_DIR / slug) or (
+                source == repo and entry.get("ref") == ref)
+            missing_manifest = not (home / "plugins" / slug / "manifest.toml").is_file()
+            repair = bool(managed_source and entry.get("enabled", True) and missing_manifest)
+            if slug in marker and not repair:
+                return "offered"
+            if entry is not None and not repair:
+                reg.get(slug)
                 outcome = "present"
             else:
                 bundled = bundled_dir(env) / slug
@@ -92,11 +101,11 @@ def preinstall(slug: str, repo: str, ref: str, *, home: Path | None = None,
                     _install_bundled(reg, bundled, home, slug)
                 else:
                     reg.install(repo, ref=ref)
-                outcome = "installed"
+                outcome = "repaired" if repair else "installed"
             marker[slug] = ref
             _write_marker(home, marker)
         except Exception as exc:  # the host is optional; never block startup
-            log.warning("could not preinstall the %s plugin: %s", slug, exc)
+            log.warning("could not preinstall the %s plugin: %s", slug, type(exc).__name__)
             return f"failed: {exc}"
     log.info("%s plugin: %s", slug, outcome)
     return outcome

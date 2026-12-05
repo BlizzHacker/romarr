@@ -1812,11 +1812,16 @@ RENDER.hub=async()=>{
       .catch(()=>({items:[],facets:{capabilities:[],platforms:[]},error:'ROM Hub unreachable'}));
   };
 
+  const repairAction=pl=>'<span class="help">Repair needed</span>'
+    +(pl.repair_available?'<button class="mini accent" data-act="repair" data-slug="'
+      +esc(pl.slug)+'">Repair</button>':'');
   const card=pl=>{
     const caps=(pl.capabilities||[]).map(c=>'<span class="pill">'+esc(c)+'</span>').join(' ');
     const net=(pl.network||[]).slice(0,2).join(', ');
     const action = pl.runnable===false
       ? '<span class="help" style="margin:0" title="Plugins run on a ROMarr server or desktop install.">Server or desktop only</span>'
+      : pl.broken
+      ? repairAction(pl)
       : pl.installed
       ? '<span class="'+(pl.enabled?'dot-ok':'dot-off')+'"></span>'
         +'<span class="help" style="margin:0">'+(pl.enabled?'Enabled':'Disabled')+'</span>'
@@ -1826,7 +1831,7 @@ RENDER.hub=async()=>{
       : '<button class="mini accent" data-act="install" data-slug="'+esc(pl.slug)+'">Install'
         +(pl.key_required?' · key needed':'')+'</button>';
     const ia=hs.archive_org_auth||{};
-    const authForm=(pl.slug==='archive-org'&&pl.installed)
+    const authForm=(pl.slug==='archive-org'&&pl.installed&&!pl.broken)
       ?'<div style="margin-top:12px"><b>Archive.org login</b>'
         +'<p class="help">'+(ia.external
           ?'Managed by external credentials (read-only here).'
@@ -1844,7 +1849,7 @@ RENDER.hub=async()=>{
           +'</div></form>')
         +'</div>' : '';
     const cm=hs.compressatorium||{};
-    const cmForm=(pl.slug==='compressatorium'&&pl.installed)
+    const cmForm=(pl.slug==='compressatorium'&&pl.installed&&!pl.broken)
       ?'<div style="margin-top:12px"><b>Compressatorium connection</b>'
         +'<p class="help">'+(cm.source==='env'
           ?'Set by COMPRESSATORIUM_URL ('+esc(cm.url||'')+'); the environment wins over these fields.'
@@ -1876,9 +1881,9 @@ RENDER.hub=async()=>{
       +(current===value?' selected':'')+'>'+esc(label)+'</option>';
     // A failed status request must not show an editable form full of
     // defaults: saving it would overwrite the shared configuration.
-    const mdForm=(pl.slug==='mdm'&&pl.installed&&!hs.mdm)
+    const mdForm=(pl.slug==='mdm'&&pl.installed&&!pl.broken&&!hs.mdm)
       ?'<div style="margin-top:12px"><p class="help">Mister Download Manager settings could not be loaded. Reload the page to change them.</p></div>'
-      :(pl.slug==='mdm'&&pl.installed)
+      :(pl.slug==='mdm'&&pl.installed&&!pl.broken)
       ?'<div style="margin-top:12px"><b>Mister Download Manager settings</b>'
         +'<p class="help">'+(md.configured
           ?'The Standalone Direct HTTP and BitTorrent (MDM) download clients use these settings ('
@@ -1907,7 +1912,7 @@ RENDER.hub=async()=>{
     const ap=hs.arcade_punks||{};
     const apRoutes=ap.routes||{};
     const apKinds=[['nzb','NZB'],['torrent','Torrent'],['mega','Mega'],['rapidgator','Rapidgator']];
-    const apForm=(pl.slug==='arcade-punks'&&pl.installed)
+    const apForm=(pl.slug==='arcade-punks'&&pl.installed&&!pl.broken)
       ?'<div style="margin-top:12px"><b>Download an Arcade Punks link</b>'
         +'<p class="help">Members: copy a link from the download area of a post and paste it here. '
         +apKinds.map(([k,label])=>label+' &rarr; '+(apRoutes[k]?esc(apRoutes[k]):'no client set up')).join(' &middot; ')
@@ -1927,7 +1932,7 @@ RENDER.hub=async()=>{
         +((ap.hints||{}).nzbget||[]).map(step=>'<li>'+esc(step)+'</li>').join('')
         +'<li>Newsgroup: '+esc(((ap.hints||{}).newsgroups||[]).join(', '))+'</li></ol></details>'
         +'<p class="help">'+esc(ap.credit||'')+'</p></div>' : '';
-    return '<div class="pcard'+(pl.installed?' installed':'')+'">'
+    return '<div class="pcard'+(pl.installed&&!pl.broken?' installed':'')+'">'
       +'<h4>'+esc(pl.name)+(pl.author?'<span class="by">by '+esc(pl.author)+'</span>':'')+'</h4>'
       +pluginOrigin(pl)
       +'<div class="desc">'+esc(pl.description||'No description supplied.')+'</div>'
@@ -1935,6 +1940,7 @@ RENDER.hub=async()=>{
       +(String(pl.repository||'').startsWith('https://')
         ?'<a href="'+esc(pl.repository)+'" target="_blank" rel="noopener">Instructions and source</a>':'')
       +(pl.key_required?'<div class="help">Requires an account or key. Check the instructions before installing.</div>':'')
+      +(pl.broken?'<div class="help">'+esc(pl.problem||'The plugin files could not be loaded.')+'</div>':'')
       +'<div class="foot">'+action
       +(net?'<span class="net">reaches '+esc(net)+'</span>':'')+'</div>'
       +authForm+cmForm+mdForm+apForm+'</div>';
@@ -2004,7 +2010,7 @@ RENDER.hub=async()=>{
         const isEn=found?found.enabled:(hs.searchable_plugins||[]).includes(slug);
         return '<div class="proof-pill'+(isInst&&isEn?' ok':'')+'" title="'+esc(hint)+'">'
           +'<span><b>'+esc(label)+'</b></span>'
-          +(isInst
+          +(found?.broken?repairAction(found):isInst
             ?'<span class="pill" style="background:var(--ok);color:#08210d">'+(isEn?'Ready':'Installed')+'</span>'
               +'<button type="button" class="mini" data-open="'+esc(slug)+'">Open</button>'
             :'<button type="button" class="mini accent" data-act="install" data-slug="'+esc(slug)+'">Install</button>')
@@ -2479,6 +2485,7 @@ RENDER.hub=async()=>{
           +(e&&e.message?e.message:'ROMarr did not answer.');
       }
       hs=await j('/api/v1/hub/status').catch(()=>hs);
+      if(action==='repair'&&!actionError) toast('Plugin repaired.');
       if(action==='install'&&!actionError){
         toast('Installed. Here is what it does and how to set it up.');
         return openDashboard(slug);

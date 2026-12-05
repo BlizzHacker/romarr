@@ -14131,10 +14131,15 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/hub/plugin":
                 slug = (body.get("slug") or "").strip()
                 action = (body.get("action") or "").strip()
-                if not slug or action not in ("install", "enable", "disable", "uninstall"):
+                if not slug or action not in ("install", "enable", "disable", "uninstall", "repair"):
                     return self._json(400, {"error": "slug and a valid action are required"})
                 if action == "install" and not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
                     return self._install_hub_source(slug)
+                if action == "repair":
+                    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug):
+                        return self._json(400, {"error": "a plugin slug is required"})
+                    result = hub.repair_plugin(slug)
+                    return self._json(200 if result["ok"] else 400, result)
                 fn = {"install": hub.install, "enable": hub.enable,
                       "disable": plugin_dashboard.disable, "uninstall": hub.uninstall}[action]
                 result = fn(slug)
