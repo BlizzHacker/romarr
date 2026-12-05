@@ -365,9 +365,12 @@ def _fetch_response(url, deadline, headers):
     return response
 
 
-def _check_response(url, deadline, response, credential):
-    """Record quota headers even if receiving the corresponding body failed."""
-    limited = _observe_rate_limit(response, credential)
+def _check_response(url, deadline, response, key):
+    """Apply response headers even if receiving the body failed."""
+    if _no_store(getattr(response, "headers", {}) or {}):
+        with _VALIDATOR_LOCK:
+            _validators.pop(key, None)
+    limited = _observe_rate_limit(response, key[0])
     if limited is not None:
         _github_failure(url, "rate_limited", response)
         raise limited
@@ -385,7 +388,7 @@ def _request_response(url, deadline, headers, key):
     cached = _conditional(key, headers)
     response = _fetch_response(url, deadline, headers)
     try:
-        _check_response(url, deadline, response, credential)
+        _check_response(url, deadline, response, key)
         if response.status_code in (200, 403):
             if isinstance(response, requests.Response) and response._content is False:
                 response._content = _read_body(url, response, deadline)
@@ -446,7 +449,7 @@ def _read_json(url, deadline, headers, key):
         raise GitHubMetadataRateLimited(paused)
     cached = _conditional(key, headers)
     with _fetch_response(url, deadline, headers) as response:
-        _check_response(url, deadline, response, credential)
+        _check_response(url, deadline, response, key)
         if response.status_code == 304 and cached is not None:
             _, payload, _ = _freshen_validator(key, cached, response)
             return deepcopy(payload)

@@ -95,6 +95,34 @@ def test_no_store_replaces_previous_validator(monkeypatch):
     assert conditional == [None, '"first"', None]
 
 
+@pytest.mark.parametrize("read", [github_metadata.request_response, github_metadata.read_json])
+@pytest.mark.parametrize("failure", ["invalid_json", "response_too_large"])
+def test_no_store_evicts_validator_when_response_body_fails(monkeypatch, read, failure):
+    cached = _github_reply(200, {"sha": "first"}, {"ETag": '"first"'})
+    failed = _github_reply(200, headers={"ETag": '"second"', "Cache-Control": "no-store"})
+    failed._content = b"{"
+    if failure == "response_too_large":
+        failed._metadata_error = failure
+    current = _github_reply(200, {"sha": "third"}, {"ETag": '"third"'})
+    outcomes = iter([cached, failed, current])
+    validators = []
+
+    def get(url, **kwargs):
+        validators.append(kwargs["headers"].get("If-None-Match"))
+        return next(outcomes)
+
+    monkeypatch.setattr(github_metadata.requests, "get", get)
+    assert github_metadata.read_json(MAIN) == {"sha": "first"}
+    if read is github_metadata.request_response and failure == "invalid_json":
+        with pytest.raises(ValueError):
+            read(MAIN).json()
+    else:
+        with pytest.raises(github_metadata.GitHubMetadataError):
+            read(MAIN)
+    assert github_metadata.read_json(MAIN) == {"sha": "third"}
+    assert validators == [None, '"first"', None]
+
+
 def test_revalidation_preserves_pagination_and_pins_api_version(monkeypatch):
     page = REPO + "/pulls?per_page=50&page=1"
     next_page = REPO + "/pulls?per_page=50&page=2"
