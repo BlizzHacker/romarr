@@ -127,7 +127,7 @@ from .playability import (
     StreamSources, routes_for, routes_for_file)
 from .lists import (DEVICE_REPORT_MAX_BYTES, LIST_TYPES, OWNED_PROVIDERS,
                     device_report, owned_games, owned_provider)
-from . import release_controls
+from . import github_metadata, release_controls
 
 #: List-source fields that are credentials: masked on the way out, kept on
 #: edit when the form returns the placeholder.
@@ -9867,7 +9867,6 @@ class ROMarr:
         Only the existing stable scheduled path may notify or apply.
         The optional request ID correlates the reply to a browser action.
         """
-        import requests as _requests
 
         # A scheduled daily sweep must not be skipped because a manual check
         # already owns the request; wait for it and perform scheduled actions.
@@ -9894,7 +9893,7 @@ class ROMarr:
                 token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
                 if token:
                     headers["Authorization"] = f"Bearer {token}"
-                verdict = nightly.compare_main_revision(running, _requests.get, headers)
+                verdict = nightly.compare_main_revision(running, github_metadata.request_response, headers)
                 with self._lock:
                     active = self._effective_update_channel(self.store.settings)
                 if (active != channel or running != nightly.running_main_revision(
@@ -9943,24 +9942,14 @@ class ROMarr:
             if token:
                 headers["Authorization"] = f"Bearer {token}"
             try:
-                response = _requests.get(self.RELEASES_URL, timeout=10,
+                response = github_metadata.request_response(self.RELEASES_URL, timeout=10,
                                          headers=headers)
-                if response.status_code in (403, 429):
-                    reset = response.headers.get("X-RateLimit-Reset") or ""
-                    if response.status_code == 429 or not token:
-                        message = ("github.com rate-limited this address "
-                                   "(unauthenticated API: 60 requests/hour "
-                                   "per IP, shared across your network). "
-                                   "Set GITHUB_TOKEN in the environment to "
-                                   "lift it to 5,000/hour" if not token else
-                                   "github.com rate-limited the update check")
-                        if reset:
-                            message += f"; limit resets at {reset}"
-                        return failed("rate_limited", message)
-                    return failed("request_denied",
-                                  "github.com denied the update check (HTTP 403)")
+                if response.status_code == 403:
+                    return failed("request_denied", "github.com denied the update check (HTTP 403)")
                 response.raise_for_status()
                 body = response.json()
+            except github_metadata.GitHubMetadataRateLimited as err:
+                return {**failed("rate_limited", str(err)), "retry_after": err.retry_after}
             except Exception as err:
                 return failed("request_failed",
                               f"could not reach github.com: {err.__class__.__name__}")

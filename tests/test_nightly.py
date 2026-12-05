@@ -42,7 +42,7 @@ def _response_get(*replies):
     """Supply and count a bounded sequence of fake GitHub responses."""
     seen = []
 
-    def get(url, *, timeout, headers):
+    def get(url, *, timeout, headers, allow_redirects=False):
         """Ensure every request is bounded, official and read-only."""
         assert url.startswith("https://api.github.com/repos/BlizzHacker/romarr/")
         assert timeout == 10
