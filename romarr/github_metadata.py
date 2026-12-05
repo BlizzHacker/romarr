@@ -2,7 +2,7 @@
 
 from collections import OrderedDict
 from concurrent.futures import Future
-from contextvars import copy_context
+from contextvars import ContextVar, copy_context
 from copy import deepcopy
 import hashlib
 import json
@@ -16,7 +16,7 @@ import subprocess
 import sys
 import threading
 import time
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import requests
 from urllib3.connection import HTTPSConnection
@@ -26,6 +26,7 @@ from urllib3.exceptions import HTTPError as Urllib3HTTPError
 API = "https://api.github.com"
 _API_VERSION = "2022-11-28"
 _MAX_METADATA_BYTES = 2 * 1024 * 1024
+_MAX_REDIRECTS = 3
 _WORKER_PATH = Path(__file__).resolve()
 _RESPONSE_HEADERS = ("Cache-Control", "Content-Type", "ETag", "Link", "Retry-After",
                      "X-RateLimit-Remaining", "X-RateLimit-Reset")
@@ -40,6 +41,7 @@ _token_pauses = {}
 _secondary_backoff = OrderedDict()
 _VALIDATOR_LOCK = threading.Lock()
 _validators = OrderedDict()
+_ANDROID_OBSERVATION = ContextVar("github_metadata_android_observation", default=None)
 _LOG = logging.getLogger(__name__)
 
 
@@ -55,10 +57,12 @@ class GitHubMetadataError(ValueError):
 class GitHubMetadataRateLimited(GitHubMetadataError):
     """A confirmed upstream rate limit with a retry time in seconds."""
 
+    status_message = "GitHub rate limit reached."
+
     def __init__(self, retry_after):
         self.retry_after = max(1, math.ceil(retry_after))
         super().__init__("rate_limited",
-                         f"GitHub rate limit reached. Try again in {self.retry_after} seconds.")
+                         f"{self.status_message} Try again in {self.retry_after} seconds.")
 
 
 class GitHubMetadataBusy(ValueError):
@@ -193,11 +197,15 @@ def _conditional(key, headers):
     return cached
 
 
-def _request_details(url, supplied_headers):
-    """Restrict destinations and keep representations and credentials separate."""
+def _validate_url(url):
     parsed = urlsplit(url)
     if parsed.scheme != "https" or parsed.netloc != "api.github.com" or not parsed.path or parsed.fragment:
         raise ValueError("Expected a GitHub API metadata URL")
+
+
+def _request_details(url, supplied_headers):
+    """Restrict destinations and keep representations and credentials separate."""
+    _validate_url(url)
     headers = requests.structures.CaseInsensitiveDict({
         "Accept": "application/vnd.github+json", "User-Agent": "ROMarr",
         "X-GitHub-Api-Version": _API_VERSION, "Accept-Encoding": "identity",
@@ -212,7 +220,7 @@ def _android_runtime():
     return sys.platform == "android" or os.environ.get("ROMARR_ANDROID") == "1"
 
 
-def _run_request(url, timeout, read):
+def _run_request(url, timeout, key, read):
     """Hold the request slot through transport cleanup and bound caller wait."""
     deadline = time.monotonic() + timeout
     if not _FETCH_SLOT.acquire(blocking=False):
@@ -229,7 +237,9 @@ def _run_request(url, timeout, read):
 
     # Embedded Android Python has no standalone interpreter to reap.
     result = Future()
+    observation = Future()
     context = copy_context()
+    context.run(_ANDROID_OBSERVATION.set, (key, observation))
 
     def run():
         try:
@@ -245,6 +255,12 @@ def _run_request(url, timeout, read):
     try:
         return result.result(timeout=max(0, deadline - time.monotonic()))
     except TimeoutError:
+        if observation.done():
+            response, limited = observation.result()
+            if limited is not None:
+                raise limited from None
+            if response.status_code == 403:
+                raise _github_failure(url, "request_denied", response) from None
         raise _github_failure(url, "deadline_exceeded") from None
 
 
@@ -285,8 +301,23 @@ class _MetadataSession(requests.Session):
 def _open_response(session, url, deadline, headers):
     # An explicit auth handler prevents netrc from replacing the selected credential.
     session.auth = lambda request: request
-    return session.get(url, timeout=_remaining(url, deadline), headers=headers,
-                       stream=True, allow_redirects=False)
+    target = url
+    for redirects in range(_MAX_REDIRECTS + 1):
+        response = session.get(target, timeout=_remaining(url, deadline), headers=headers,
+                               stream=True, allow_redirects=False)
+        if not response.is_redirect:
+            return response
+        response.close()
+        if redirects == _MAX_REDIRECTS:
+            raise _github_failure(url, "too_many_redirects", response)
+        try:
+            target = urljoin(target, response.headers["Location"])
+            _validate_url(target)
+        except ValueError:
+            raise _github_failure(url, "invalid_redirect", response) from None
+        # An ETag for the original URL might identify a different resource.
+        headers = headers.copy()
+        headers.pop("If-None-Match", None)
 
 
 def _resolve_before(host, port, deadline):
@@ -404,6 +435,16 @@ def _embedded_response(url, deadline, headers):
     with _MetadataSession() as session:
         session.mount("https://", _AndroidDeadlineAdapter(deadline))
         with _open_response(session, url, deadline, headers) as response:
+            observation = _ANDROID_OBSERVATION.get()
+            if observation is not None:
+                key, observed = observation
+                try:
+                    _check_response_headers(url, response, key)
+                except GitHubMetadataRateLimited as limited:
+                    observed.set_result((response, limited))
+                    raise
+                response._metadata_headers_checked = True
+                observed.set_result((response, None))
             if response.status_code in (200, 403):
                 try:
                     response._content = _read_body(url, response, deadline)
@@ -483,7 +524,7 @@ def _fetch_response(url, deadline, headers):
     return response
 
 
-def _check_response(url, deadline, response, key):
+def _check_response_headers(url, response, key):
     """Apply response headers even if receiving the body failed."""
     if _no_store(getattr(response, "headers", {}) or {}):
         with _VALIDATOR_LOCK:
@@ -492,6 +533,11 @@ def _check_response(url, deadline, response, key):
     if limited is not None:
         _github_failure(url, "rate_limited", response)
         raise limited
+
+
+def _check_response(url, deadline, response, key):
+    if not getattr(response, "_metadata_headers_checked", False):
+        _check_response_headers(url, response, key)
     failure = getattr(response, "_metadata_error", None)
     if response.status_code == 403 and (failure or time.monotonic() >= deadline):
         raise _github_failure(url, "request_denied", response)
@@ -557,7 +603,7 @@ def request_response(url, *, timeout=10, headers=None):
     """Get bounded GitHub metadata for callers that handle HTTP statuses."""
     headers, key = _request_details(url, headers)
     try:
-        return _run_request(url, timeout, lambda deadline: _request_response(url, deadline, headers, key))
+        return _run_request(url, timeout, key, lambda deadline: _request_response(url, deadline, headers, key))
     except (requests.RequestException, Urllib3HTTPError, OSError) as exc:
         reason = "deadline_exceeded" if isinstance(exc, TimeoutError) else type(exc).__name__
         raise _github_failure(url, reason) from None
@@ -596,7 +642,7 @@ def read_json(url, *, timeout=10, headers=None):
     """Read bounded JSON metadata, revalidating any saved response with GitHub."""
     headers, key = _request_details(url, headers)
     try:
-        return _run_request(url, timeout, lambda deadline: _read_json(url, deadline, headers, key))
+        return _run_request(url, timeout, key, lambda deadline: _read_json(url, deadline, headers, key))
     except (requests.RequestException, Urllib3HTTPError, OSError) as exc:
         reason = "deadline_exceeded" if isinstance(exc, TimeoutError) else type(exc).__name__
         raise _github_failure(url, reason) from None

@@ -105,9 +105,10 @@ def running_main_revision(build: dict, env=None, *, startup_git_revision: str = 
 class NightlyCheckError(Exception):
     """A categorized API or response failure that carries no private credentials."""
 
-    def __init__(self, reason: str, message: str):
+    def __init__(self, reason: str, message: str, *, retry_after: int | None = None):
         super().__init__(message)
         self.reason = reason
+        self.retry_after = retry_after
 
 
 def _github_json(request_get, url: str, headers: dict) -> dict:
@@ -126,7 +127,7 @@ def _github_json(request_get, url: str, headers: dict) -> dict:
         response.raise_for_status()
         answer = response.json()
     except GitHubMetadataRateLimited as err:
-        raise NightlyCheckError("rate_limited", str(err)) from err
+        raise NightlyCheckError("rate_limited", str(err), retry_after=err.retry_after) from err
     except (GitHubMetadataBusy, NightlyCheckError):
         raise
     except GitHubMetadataError as err:
@@ -180,5 +181,8 @@ def compare_main_revision(running: str, request_get, headers: dict) -> dict:
     except NightlyCheckError as err:
         state = "error" if err.reason in ("request_failed", "request_denied",
                                          "rate_limited") else "unknown"
-        return {"state": state, "reason": err.reason, "latest_revision": "",
-                "error": str(err)}
+        verdict = {"state": state, "reason": err.reason, "latest_revision": "",
+                   "error": str(err)}
+        if err.retry_after is not None:
+            verdict["retry_after"] = err.retry_after
+        return verdict

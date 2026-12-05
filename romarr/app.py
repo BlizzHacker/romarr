@@ -9707,7 +9707,9 @@ class ROMarr:
             settings["_update_state"] = state
             settings["_update_reason"] = reason
             settings["_update_last_attempt"] = stamp
-            settings["_update_error"] = error
+            settings["_update_error"] = (
+                github_metadata.GitHubMetadataRateLimited.status_message
+                if reason == "rate_limited" else error)
             settings["_update_checked_version"] = VERSION
             settings["_update_checked_channel"] = checked_channel
             settings["_update_checked_revision"] = (
@@ -9779,6 +9781,10 @@ class ROMarr:
                 get_build_info(VERSION).get("type") == "development"):
             state, reason = "unknown", "development_build"
         success_id = settings.get("_update_last_success_id") or ""
+        last_error = ""
+        if state == "error":
+            last_error = (github_metadata.GitHubMetadataRateLimited.status_message
+                          if reason == "rate_limited" else settings.get("_update_error") or "")
         return {
             "state": state,
             "reason": reason,
@@ -9791,8 +9797,7 @@ class ROMarr:
             "apply_check_consumed": bool(success_id and success_id == settings.get("_update_consumed_check_id")),
             "last_success_channel": settings.get("_update_last_success_channel") or "",
             "last_success_version": settings.get("_update_last_success_version") or "",
-            "last_error": (settings.get("_update_error") or ""
-                           if state == "error" else ""),
+            "last_error": last_error,
             "latest_version": settings.get("_latest_version") or "",
             "running_revision": running_revision,
             "latest_revision": (
@@ -9803,10 +9808,13 @@ class ROMarr:
         }
 
     def _scheduled_update_check(self) -> str:
-        """Retry contention without consuming the next daily check."""
+        """Retry after contention or a GitHub cooldown before the next daily check."""
         result = self.check_update()
         if result.get("busy"):
             raise RetryJobSoon(result["message"])
+        if result.get("retry_after"):
+            raise RetryJobSoon(github_metadata.GitHubMetadataRateLimited.status_message,
+                               delay=result["retry_after"])
         return result["message"]
 
     def check_update(self, *, manual: bool = False, request_id: str = "") -> dict:
@@ -9864,11 +9872,14 @@ class ROMarr:
                 message = ("new Nightly available" if state == "available" else
                            "Nightly is up to date" if state == "current" else
                            verdict.get("error") or "could not verify Nightly update availability")
-                return {"ok": state != "error", "state": state, "reason": reason,
-                        "indeterminate": state not in ("available", "current"),
-                        "latest_revision": verdict.get("latest_revision", ""),
-                        "update_available": state == "available",
-                        "message": message}
+                result = {"ok": state != "error", "state": state, "reason": reason,
+                          "indeterminate": state not in ("available", "current"),
+                          "latest_revision": verdict.get("latest_revision", ""),
+                          "update_available": state == "available",
+                          "message": message}
+                if "retry_after" in verdict:
+                    result["retry_after"] = verdict["retry_after"]
+                return result
             if channel in ("alpha", "beta", "rc"):
                 return release_controls.check_channel(self, channel, VERSION, request_id=request_id)
             if channel != "stable":

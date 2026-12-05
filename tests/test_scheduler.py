@@ -1,3 +1,4 @@
+import threading
 import time
 
 from romarr.scheduler import BACKOFF_HOURS, Job, Scheduler, next_search_due
@@ -151,5 +152,66 @@ def test_busy_scheduled_job_retries_without_consuming_interval():
 
     job.run = lambda: "Up to date"
     scheduler._run(job)
+    assert job.last_result == "Up to date"
+    assert not scheduler._due(job)
+
+
+def test_retry_delay_preserves_the_normal_interval_after_success(monkeypatch):
+    from romarr import scheduler as sched
+
+    now = 60.0
+    monkeypatch.setattr(sched.time, "monotonic", lambda: now)
+    scheduler = Scheduler()
+
+    def rate_limited():
+        raise sched.RetryJobSoon("GitHub rate limit reached.", delay=120)
+
+    job = scheduler.add("MetadataRetry", "Check for updates", lambda: 86400, rate_limited)
+    scheduler._run_scheduled(job)
+    assert job.last_result == "GitHub rate limit reached."
+    job.run = lambda: "Up to date"
+    now = 179.0
+    scheduler._run_scheduled(job)
+    assert job.last_result == "GitHub rate limit reached."
+    now = 180.0
+    scheduler._run_scheduled(job)
+    assert job.last_result == "Up to date"
+    assert not scheduler._due(job)
+
+
+def test_manual_run_waits_for_the_scheduled_job_to_finish():
+    from romarr.scheduler import RetryJobSoon
+
+    scheduler = Scheduler()
+    running, release, manual_entered, manual_completed = (threading.Event() for _ in range(4))
+
+    def run():
+        if running.is_set():
+            manual_completed.set()
+            return "Up to date"
+        running.set()
+        assert release.wait(5)
+        raise RetryJobSoon("GitHub metadata busy")
+
+    job = scheduler.add("MetadataRetry", "Check for updates", lambda: 86400, run)
+
+    def manual():
+        manual_entered.set()
+        scheduler.run_now(job.name)
+
+    scheduled_thread = threading.Thread(target=scheduler._run_scheduled, args=(job,))
+    manual_thread = threading.Thread(target=manual)
+    scheduled_thread.start()
+    try:
+        assert running.wait(5)
+        manual_thread.start()
+        assert manual_entered.wait(5)
+        assert not manual_completed.wait(0.15)
+    finally:
+        release.set()
+        scheduled_thread.join(5)
+        if manual_thread.ident is not None:
+            manual_thread.join(5)
+    assert not scheduled_thread.is_alive() and not manual_thread.is_alive()
     assert job.last_result == "Up to date"
     assert not scheduler._due(job)

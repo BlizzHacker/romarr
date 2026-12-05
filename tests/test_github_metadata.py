@@ -1,7 +1,8 @@
 """Regression coverage for authenticated revalidation and shared cooldowns."""
 
 import json
-from threading import Thread
+import sys
+from threading import Event, Thread
 import time
 from types import SimpleNamespace
 
@@ -22,6 +23,14 @@ def _github_reply(status, payload=None, headers=None):
     reply._content = json.dumps(payload).encode()
     reply._content_consumed = True
     return reply
+
+
+@pytest.fixture
+def standalone_transport(monkeypatch):
+    if sys.platform == "android" or not sys.executable:
+        pytest.skip("Requires a standalone Python interpreter")
+    monkeypatch.setattr(github_metadata, "_android_runtime", lambda: False)
+    monkeypatch.setattr(github_metadata, "_fetch_response", subprocess_fetch)
 
 
 def test_read_revalidates_etag_across_update_callers(monkeypatch):
@@ -273,7 +282,7 @@ def test_android_metadata_uses_embedded_transport(monkeypatch):
     assert requests == [MAIN, MAIN]
 
 
-def test_stalled_worker_is_reaped_before_next_transport(monkeypatch, tmp_path):
+def test_stalled_worker_is_reaped_before_next_transport(monkeypatch, tmp_path, standalone_transport):
     """Stop a waiting worker at the deadline and allow the next metadata request."""
     worker = tmp_path / "transport.py"
     started = tmp_path / "transport.ready"
@@ -290,7 +299,6 @@ def test_stalled_worker_is_reaped_before_next_transport(monkeypatch, tmp_path):
         encoding="utf-8",
     )
     monkeypatch.setattr(github_metadata, "_WORKER_PATH", worker)
-    monkeypatch.setattr(github_metadata, "_fetch_response", subprocess_fetch)
     errors = []
 
     def request():
@@ -370,7 +378,7 @@ def test_late_rate_limit_response_still_sets_cooldown(monkeypatch, read):
 
 
 @pytest.mark.parametrize("read", [github_metadata.request_response, github_metadata.read_json])
-def test_worker_timeout_preserves_no_store_headers(monkeypatch, tmp_path, read):
+def test_worker_timeout_preserves_no_store_headers(monkeypatch, tmp_path, read, standalone_transport):
     """Clear a validator even when the real worker pipe only returns headers."""
     worker = tmp_path / "transport.py"
     worker.write_text(
@@ -389,7 +397,6 @@ def test_worker_timeout_preserves_no_store_headers(monkeypatch, tmp_path, read):
     _, key = github_metadata._request_details(MAIN, None)
     github_metadata._remember_validator(key, cached, cached.json(), size=len(cached.content))
     monkeypatch.setattr(github_metadata, "_WORKER_PATH", worker)
-    monkeypatch.setattr(github_metadata, "_fetch_response", subprocess_fetch)
 
     with pytest.raises(github_metadata.GitHubMetadataError, match="Update check failed") as failure:
         read(MAIN, timeout=1)
@@ -408,6 +415,67 @@ def test_unreadable_plain_forbidden_response_keeps_denial(monkeypatch, read):
     with pytest.raises(github_metadata.GitHubMetadataError, match="denied") as failure:
         read(MAIN)
     assert failure.value.reason == "request_denied"
+
+
+@pytest.mark.parametrize("read", [github_metadata.request_response, github_metadata.read_json])
+def test_embedded_deadline_preserves_forbidden_headers(monkeypatch, read):
+    body_started, release_body = Event(), Event()
+
+    def read_body(*_args):
+        body_started.set()
+        assert release_body.wait(5)
+        return b"{}"
+
+    monkeypatch.setattr(github_metadata, "_android_runtime", lambda: True)
+    monkeypatch.setattr(github_metadata, "_fetch_response", subprocess_fetch)
+    monkeypatch.setattr(github_metadata._MetadataSession, "get", lambda *_a, **_kw: _github_reply(403))
+    monkeypatch.setattr(github_metadata, "_read_body", read_body)
+    try:
+        with pytest.raises(github_metadata.GitHubMetadataError) as error:
+            read(MAIN, timeout=0.5)
+        assert body_started.is_set()
+        assert error.value.reason == "request_denied"
+        with pytest.raises(github_metadata.GitHubMetadataBusy):
+            read(MAIN)
+    finally:
+        release_body.set()
+        assert github_metadata._FETCH_SLOT.acquire(timeout=5)
+        github_metadata._FETCH_SLOT.release()
+
+
+def test_metadata_follows_only_bounded_api_redirects(monkeypatch):
+    calls = []
+    canonical = github_metadata.API + "/repositories/123/commits/main"
+
+    def get(_session, url, **kwargs):
+        calls.append((url, kwargs["headers"]["Authorization"],
+                      kwargs["headers"].get("If-None-Match")))
+        if url == MAIN:
+            return _github_reply(301, headers={"Location": "/repositories/123/commits/main"})
+        return _github_reply(200, {"sha": "canonical"})
+
+    monkeypatch.setattr(github_metadata._MetadataSession, "get", get)
+    with github_metadata._MetadataSession() as session:
+        result = github_metadata._open_response(
+            session, MAIN, time.monotonic() + 5, {**AUTH, "If-None-Match": '"original"'})
+    assert result.json() == {"sha": "canonical"}
+    assert calls == [(MAIN, AUTH["Authorization"], '"original"'),
+                     (canonical, AUTH["Authorization"], None)]
+
+    for target, reason, count in (("https://example.invalid/new", "invalid_redirect", 1),
+                                  (MAIN, "too_many_redirects", github_metadata._MAX_REDIRECTS + 1)):
+        requests = []
+
+        def redirect(_session, url, **_kwargs):
+            requests.append(url)
+            return _github_reply(302, headers={"Location": target})
+
+        monkeypatch.setattr(github_metadata._MetadataSession, "get", redirect)
+        with github_metadata._MetadataSession() as session:
+            with pytest.raises(github_metadata.GitHubMetadataError) as error:
+                github_metadata._open_response(session, MAIN, time.monotonic() + 5, AUTH)
+        assert error.value.reason == reason
+        assert requests == [MAIN] * count
 
 
 def test_embedded_dns_timeout_does_not_hold_request_slot(monkeypatch):

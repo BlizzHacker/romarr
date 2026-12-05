@@ -9,7 +9,7 @@ import requests
 
 from romarr import github_metadata, nightly, selfupdate
 from romarr.app import ROMarr
-from romarr.scheduler import Scheduler
+from romarr.scheduler import RetryJobSoon, Scheduler
 
 
 @pytest.fixture(autouse=True)
@@ -335,6 +335,28 @@ def test_metadata_contention_returns_busy_without_recording_failure(tmp_path, mo
     assert result["busy"] is True
     assert result["update_available"] is False
     assert svc.update_status()["check_status"] == previous
+
+
+@pytest.mark.parametrize("channel", ["stable", "nightly", "beta"])
+def test_metadata_cooldown_defers_scheduled_update_and_keeps_saved_status_durable(
+        tmp_path, monkeypatch, channel):
+    svc = _svc(tmp_path)
+    monkeypatch.setattr(svc, "_installed_update_channel", lambda: channel)
+    monkeypatch.setattr(nightly, "running_main_revision", lambda *_a, **_kw: "a" * 40)
+    monkeypatch.setattr(github_metadata, "_pause_remaining", lambda _credential: 45)
+    monkeypatch.setattr(requests, "get", lambda *_a, **_kw: pytest.fail("Unexpected GitHub request"))
+
+    result = svc.check_update(manual=True)
+    assert result["reason"] == "rate_limited"
+    assert result["retry_after"] == 45
+    assert result["message"] == "GitHub rate limit reached. Try again in 45 seconds."
+    assert svc.store.settings["_update_error"] == "GitHub rate limit reached."
+    svc.store.settings["_update_error"] = result["message"]
+    assert svc.update_status()["check_status"]["last_error"] == "GitHub rate limit reached."
+
+    with pytest.raises(RetryJobSoon, match="GitHub rate limit reached") as deferred:
+        svc._scheduled_update_check()
+    assert deferred.value.delay == 45
 
 
 def test_in_flight_manual_check_returns_busy_without_second_request(
