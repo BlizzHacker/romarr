@@ -281,15 +281,13 @@ def test_grab_notifies_with_the_scorers_reasons(tmp_path, monkeypatch):
     assert told[0].reasons, "the grab message carries the scorer's reasoning"
 
 
-def test_update_check_explains_a_rate_limit_instead_of_blaming_the_network(tmp_path, monkeypatch):
-    """A homelab NAT shares one GitHub IP across every container; 60
-    unauthenticated calls/hour is exhausted casually, and 'could not reach
-    github.com' sent operators debugging a network that worked."""
+def test_update_check_reports_a_rate_limit_without_exposing_credentials(tmp_path, monkeypatch, caplog):
+    """Keep rate details in the log and return an actionable cooldown."""
     s = svc(tmp_path)
 
     class Limited:
         status_code = 403
-        headers = {"X-RateLimit-Reset": "1791912049"}
+        headers = {"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1791912049"}
 
         def raise_for_status(self):
             raise AssertionError("must not be reached on a 403")
@@ -301,8 +299,10 @@ def test_update_check_explains_a_rate_limit_instead_of_blaming_the_network(tmp_p
     monkeypatch.setattr(_requests, "get", lambda *a, **kw: Limited())
     out = s.check_update()
     assert out["ok"] is False
-    assert "rate-limited" in out["message"]
-    assert "GITHUB_TOKEN" in out["message"]
+    assert out["reason"] == "rate_limited"
+    assert out["retry_after"] > 0
+    assert out["message"] == f"GitHub rate limit reached. Try again in {out['retry_after']} seconds."
+    assert "status=403 reason=rate_limited" in caplog.text
 
 
 def test_update_check_sends_a_token_when_one_is_configured(tmp_path, monkeypatch):

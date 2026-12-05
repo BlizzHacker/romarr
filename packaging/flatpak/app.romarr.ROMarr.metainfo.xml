@@ -87,6 +87,18 @@
   </keywords>
 
   <releases>
+    <release version="1.21.4" date="2026-12-05">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.4</url>
+      <description>
+        <ul>
+          <li>Verify multi-file ROM sets inside ZIP, ZIP64, ZIPX, 7z, and single-volume RAR4/RAR5 archives without unpacking them.</li>
+          <li>Check CUE/BIN and GDI tracks, nested M3U playlists, and complete Arcade and Neo Geo chip sets against the DAT. Missing or incomplete sets stay unknown.</li>
+          <li>Verify NES ROMs against either Headered or Headerless DATs. Use a completed audit to identify renamed single-ROM 7z and RAR archives in Plan a set.</li>
+          <li>Preview safe renames for verified single-ROM ZIP, ZIP64, ZIPX, and 7z archives while preserving the original bytes.</li>
+          <li>Open browser-assisted results from The ROM Depot and other plugins directly in Try it using your browser session.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.21.3" date="2026-12-04">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.3</url>
       <description>

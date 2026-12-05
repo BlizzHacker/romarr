@@ -326,3 +326,21 @@ def test_a_failed_address_save_restores_the_previous_key(home, bundled, monkeypa
     monkeypatch.setattr(hub, "available", lambda: True)
     monkeypatch.setenv("ROM_HUB_SECRET_STORE", "file")
     assert cp.connection({}, home=home) == ("http://a:8080", "key-a", "plugin")
+
+
+def test_a_missing_registered_bundled_plugin_repairs_without_losing_settings(home, bundled):
+    import shutil
+
+    env = {"ROMARR_BUNDLED_PLUGINS": str(bundled)}
+    assert cp.preinstall(home=home, env=env) == "installed"
+    reg = _registry.Registry(home)
+    reg.set_config(cp.SLUG, {"sentinel": "saved"})
+    shutil.rmtree(reg.plugins_dir / cp.SLUG)
+
+    assert cp.preinstall(home=home, env=env) == "repaired"
+    assert reg.get(cp.SLUG).config == {"sentinel": "saved"}
+
+    reg.set_enabled(cp.SLUG, False)
+    shutil.rmtree(reg.plugins_dir / cp.SLUG)
+    assert cp.preinstall(home=home, env=env) == "offered"
+    assert not (reg.plugins_dir / cp.SLUG).exists()

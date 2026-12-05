@@ -212,3 +212,61 @@ def test_the_settings_api_keeps_the_github_token_write_only(tmp_path):
     assert "_github_token" not in safe and "ghp_secret123" not in str(safe)
     assert safe["github_token_set"] is True
     hub.configure_github_token("")
+
+
+def test_save_syncs_committed_settings_and_reports_progress(env, monkeypatch):
+    from collections import OrderedDict
+    from threading import Event, Thread
+
+    entered, finish = Event(), Event()
+    workers = []
+    monkeypatch.setattr(pd, "_sync_jobs", OrderedDict())
+    env.plugin.manifest.capabilities["sync"] = "test:Sync"
+
+    def worker(**kwargs):
+        thread = Thread(**kwargs)
+        workers.append(thread)
+        return thread
+
+    monkeypatch.setattr(pd.threading, "Thread", worker)
+
+    def sync(plugin, report):
+        assert plugin.config["max_requests"] == 25
+        report(1, 2, "Reading https://someone:password@example.org/private?key=abc")
+        entered.set()
+        assert finish.wait(5)
+        return {"ok": False, "sources": [
+            {"name": "One", "ok": True, "entries": 42},
+            {"name": "Two", "ok": False, "error": "Source answered HTTP 403",
+             "url": "https://example.org/private?key=abc"},
+        ]}
+
+    monkeypatch.setattr(hub, "sync_plugin", sync)
+    assert pd.sync_status("demozoo") == {"ok": True, "state": "idle"}
+    assert pd.save("demozoo", {"max_requests": 25}) == {"ok": True, "sync": True}
+    try:
+        assert entered.wait(5)
+        assert pd.sync_status("demozoo") == {"ok": True, "state": "running", "done": 1,
+                                            "total": 2, "message": "Reading https://example.org"}
+        assert not pd.start_sync("demozoo")["ok"]
+        assert not pd.disable("demozoo")["ok"]
+        env.plugin.enabled = False
+        assert not pd.save("demozoo", {"max_requests": 30})["ok"]
+        assert env.registry.saved["max_requests"] == 25
+    finally:
+        finish.set()
+        for thread in workers:
+            thread.join(5)
+    outcome = pd.sync_status("demozoo")
+    assert outcome["state"] == "done" and not outcome["result"]["ok"]
+    assert outcome["result"]["sources"][0]["entries"] == 42
+    assert outcome["result"]["sources"][1]["url"] == "https://example.org"
+    assert outcome["result"]["sources"][1]["error"] == "Source answered HTTP 403"
+
+
+def test_manual_sync_requires_an_enabled_capability(env):
+    assert not pd.start_sync("demozoo")["ok"]
+    env.plugin.manifest.capabilities["sync"] = "test:Sync"
+    env.plugin.enabled = False
+    assert not pd.start_sync("demozoo")["ok"]
+    assert not pd.start_sync("unknown-plugin")["ok"]

@@ -248,10 +248,12 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/cloud/hosts/delete": ("POST", "Remove a file-host account (`kind`)."),
     "/api/v1/mcp": ("GET", "MCP connection manifest (GET), or authenticated stateless JSON-RPC MCP transport (POST). GET text/event-stream returns 405; no standalone SSE stream is offered."),
     "/api/v1/hub/archive-org/auth": ("POST", "Save or clear host-managed Archive.org credentials; returns status without credentials."),
-    "/api/v1/hub/plugin": ("POST", "Install, enable, disable or uninstall a plugin."),
+    "/api/v1/hub/plugin": ("POST", "Install, repair, enable, disable or uninstall a plugin."),
+    "/api/v1/hub/plugin/sync": ("GET", "Read the progress and result of a plugin sync."),
     "/api/v1/hub/plugin/detail": ("GET", "One installed plugin's dashboard: what it does, its "
                                          "settings (secrets as set/not set), how to use it "
                                          "and its README."),
+    "/api/v1/hub/plugin/sync-start": ("POST", "Sync an enabled plugin using its saved settings."),
     "/api/v1/hub/plugin/config": ("POST", "Save an installed plugin's settings; secrets go "
                                           "to ROM Hub's secret store."),
     "/api/v1/hub/plugin/run": ("POST", "Use a plugin from its dashboard: search it alone, "

@@ -12,6 +12,12 @@
 # `playwright install --with-deps chromium` yourself if you want one in here.
 # Tag: ghcr.io/blizzhacker/romarr:browser  (and :<version>-browser)
 
+# Both editions build Igir from the same pinned npm dependency graph.
+FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS igir-builder
+
+COPY docker/igir/package.json docker/igir/package-lock.json /opt/romarr/igir/
+RUN npm ci --prefix /opt/romarr/igir --omit=dev --ignore-scripts --engine-strict --no-audit --no-fund
+
 FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 
 ARG TARGETARCH
@@ -26,34 +32,25 @@ ARG PLAYWRIGHT_VERSION=1.62.0
 RUN apt-get update \
  && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends \
-        gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar 7zip \
+        gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar 7zip libstdc++6 libatomic1 \
  && ln -s "$(command -v gosu)" /usr/local/bin/su-exec \
  && rm -rf /var/lib/apt/lists/*
 
-# The browser image uses the official standalone Linux build of Igir.
-ARG IGIR_VERSION=5.8.1
-RUN set -eu; \
-    case "$TARGETARCH" in \
-      amd64) arch=amd64;   sha=baa12c8d203af5d27edd3945ffb07c5cb8fffc41c2c9628d1b46896c9a4f0f3c ;; \
-      arm64) arch=arm64v8; sha=f9b598aaacacc46d34c7739915ad9bafbaa3bffbdc08232b67102929ce20c76d ;; \
-      *) echo "Igir has no standalone build for $TARGETARCH"; exit 0 ;; \
-    esac; \
-    url="https://github.com/emmercm/igir/releases/download/v$IGIR_VERSION/igir-$IGIR_VERSION-Linux-$arch.tar.gz"; \
-    python -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], "/tmp/igir.tar.gz")' "$url"; \
-    echo "$sha  /tmp/igir.tar.gz" | sha256sum -c -; \
-    tar -xzf /tmp/igir.tar.gz -C /usr/local/bin igir; \
-    rm /tmp/igir.tar.gz; \
-    mkdir -p /usr/share/licenses/igir; \
-    python -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], "/usr/share/licenses/igir/LICENSE")' "https://raw.githubusercontent.com/emmercm/igir/v$IGIR_VERSION/LICENSE"; \
-    echo '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986  /usr/share/licenses/igir/LICENSE' | sha256sum -c -; \
-    igir --help >/tmp/igir-help; grep -Fq "v$IGIR_VERSION" /tmp/igir-help; rm /tmp/igir-help
+# npm stays in the builder. This keeps Igir's runtime dependencies in the
+# image SBOM and applies the same security overrides as the default image.
+COPY --from=igir-builder /usr/local/bin/node /usr/local/bin/node
+COPY --from=igir-builder /usr/local/LICENSE /usr/share/licenses/node/LICENSE
+COPY --from=igir-builder /opt/romarr/igir /opt/romarr/igir
+RUN ln -s /opt/romarr/igir/node_modules/.bin/igir /usr/local/bin/igir \
+ && version="$(node -p 'require("/opt/romarr/igir/node_modules/igir/package.json").version')" \
+ && igir --help >/tmp/igir-help && grep -Fq "v$version" /tmp/igir-help && rm /tmp/igir-help
 
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt \
  && pip install --no-cache-dir "playwright==${PLAYWRIGHT_VERSION}" \
  && if [ "$TARGETARCH" != "arm" ]; then \
       pip install --no-cache-dir \
-        "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/2936ffa8861b7768d7888670587ba6e15c8c3929.tar.gz"; \
+        "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/4923837163ac0ec948701e6759cfc93781a89362.tar.gz"; \
     fi
 
 ARG ROMARR_WITH_DISCORD=0

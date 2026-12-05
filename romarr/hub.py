@@ -202,60 +202,71 @@ def available() -> bool:
         return False
 
 
-def _installed_slugs(registry) -> dict:
-    """slug -> {enabled, version, commit} for what's installed, best-effort."""
-    out = {}
+def _read_plugin_state(home: Path) -> dict:
+    """Read registry metadata independently of plugin manifests."""
     try:
-        reg = registry.Registry(HOME)
-        for p in reg.installed():
-            # InstalledPlugin: slug, path, manifest, enabled, config, commit.
-            # The installed version lives in the plugin's own manifest.
-            slug = getattr(p, "slug", None)
-            manifest = getattr(p, "manifest", {}) or {}
-            if slug:
-                out[slug] = {
-                    "enabled": bool(getattr(p, "enabled", True)),
-                    "version": manifest.get("version", "") if isinstance(manifest, dict) else "",
-                    "commit": (getattr(p, "commit", "") or "")[:8],
-                }
-    except Exception:
-        pass
-    return out
+        state = _json.loads((home / "state.json").read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    if not isinstance(state, dict):
+        raise ValueError("plugin registry must be an object")
+    return state
 
 
-def _uncatalogued(registry, installed: dict, seen: set) -> list[dict]:
-    """Installed plugins no loaded catalogue lists, described by their manifests.
-
-    A plugin ROMarr preinstalls, or one installed from a URL, can be newer
-    than the catalogue a pinned ROM Hub ships. Without this it is installed,
-    enabled and invisible: no card to configure or disable it from.
-    """
-    extra = []
-    try:
-        plugins = registry.Registry(HOME).installed()
-    except Exception:
-        return extra
-    for plugin in plugins:
-        slug = getattr(plugin, "slug", None)
-        if not slug or slug in seen or slug not in installed:
+def _inspect_registry(registry) -> tuple[dict, dict]:
+    """Keep usable plugins visible when a registered manifest cannot load."""
+    reg = registry.Registry(HOME)
+    if not hasattr(reg, "state_path"):
+        return {plugin.slug: plugin for plugin in reg.installed()}, {}
+    state = _read_plugin_state(HOME)
+    valid_slugs = {slug for slug in state if re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug)}
+    if len(valid_slugs) == len(state) and all(isinstance(entry, dict) for entry in state.values()):
+        try:
+            return {plugin.slug: plugin for plugin in reg.installed()}, {}
+        except Exception:
+            # Inspect individual entries so the damaged one is reported below.
+            pass
+    healthy, broken = {}, {}
+    for slug, entry in sorted(state.items()):
+        if slug not in valid_slugs:
+            log.warning("ignored a plugin registry entry with an invalid slug")
             continue
-        manifest = getattr(plugin, "manifest", None)
-        extra.append({
+        try:
+            if not isinstance(entry, dict):
+                raise ValueError("invalid plugin registry entry")
+            healthy[slug] = reg.get(slug)
+        except Exception as exc:
+            log.warning("could not load registered plugin %s: %s", slug, type(exc).__name__)
+            problem = "ROMarr could not load this plugin's manifest or registry entry."
+            try:
+                (reg.plugins_dir / slug / "manifest.toml").stat()
+            except FileNotFoundError:
+                problem = "The plugin folder or manifest is missing."
+            except OSError:
+                problem = "ROMarr could not access the plugin files."
+            broken[slug] = {
+                "broken": True,
+                "repair_available": isinstance(entry, dict) and bool(entry.get("source")),
+                "problem": problem,
+            }
+    return healthy, broken
+
+
+def _uncatalogued(registered: dict, seen: set) -> list[dict]:
+    """Show installed plugins absent from the catalogues."""
+    extra = []
+    for slug, plugin in registered.items():
+        if slug in seen:
+            continue
+        manifest = plugin.manifest
+        extra.append(_entry_item({
             "slug": slug,
             "name": getattr(manifest, "name", "") or slug,
-            "author": "",
             "version": getattr(manifest, "version", "") or "",
-            "repository": "",
             "capabilities": sorted(getattr(manifest, "capabilities", None) or {}),
             "network": list(getattr(manifest, "network", None) or []),
-            "description": "Installed; not listed in the plugin catalogue.",
-            "origin": "local",
-            "catalogue": "",
-            "key_required": False,
-            "platforms": [],
-            "installed": True,
-            "enabled": installed[slug]["enabled"],
-        })
+            "description": "Installed outside the plugin catalogue.",
+        }, origin="local", catalogue="", inst={"enabled": bool(plugin.enabled)}))
     return extra
 
 
@@ -360,7 +371,13 @@ def plugins() -> dict:
     except Exception as exc:
         return {"items": [], "error": f"could not read the plugin catalog: {exc}"}
 
-    installed = _installed_slugs(registry)
+    notice = ""
+    try:
+        healthy, broken = _inspect_registry(registry)
+    except (OSError, ValueError) as exc:
+        log.warning("could not read the plugin registry: %s", type(exc).__name__)
+        healthy, broken = {}, {}
+        notice = "ROMarr could not read the installed plugin registry. Check the server log."
     items = []
     for sourced in merged.entries:
         e = getattr(sourced, "entry", sourced)
@@ -370,13 +387,19 @@ def plugins() -> dict:
         items.append(_entry_item(
             d, origin="official" if official else "catalogue",
             catalogue=str(getattr(source, "name", "") or ""),
-            inst=installed.get(d.get("slug"))))
+            inst={"enabled": bool(healthy[d["slug"]].enabled)} if d.get("slug") in healthy else None))
     seen = {item["slug"] for item in items}
-    items.extend(_uncatalogued(registry, installed, seen))
-    items.sort(key=lambda x: (not x["installed"], x["slug"]))
+    items.extend(_uncatalogued(healthy, seen))
+    items.extend(_entry_item({"slug": slug}, origin="local", catalogue="", inst=None)
+                 for slug in broken if slug not in seen)
+    for item in items:
+        if item["slug"] in broken:
+            item.update(broken[item["slug"]], installed=True, enabled=False)
+    items.sort(key=lambda item: (not item.get("broken"), not item["installed"], item["slug"]))
     return {
         "items": items,
-        "installed_count": sum(1 for i in items if i["installed"]),
+        "installed_count": len(healthy),
+        "notice": notice,
         "total": len(items),
         "sources": _summary(items),
         "runtime": True,
@@ -559,10 +582,8 @@ def plugin_sources() -> dict:
     """
     out: dict[str, dict] = {}
     try:
-        state = _json.loads((HOME / "state.json").read_text(encoding="utf-8"))
-    except Exception:
-        return out
-    if not isinstance(state, dict):
+        state = _read_plugin_state(HOME)
+    except (OSError, ValueError):
         return out
     for slug, entry in state.items():
         if isinstance(entry, dict):
@@ -592,6 +613,32 @@ def plugin_update_guard():
     finally:
         if acquired:
             _plugin_update_lock.release()
+
+
+def repair_plugin(slug: str) -> dict:
+    """Reinstall a damaged plugin from its recorded source and ref."""
+    with plugin_update_guard() as acquired:
+        if not acquired:
+            return {"ok": False, "error": "Wait for the current plugin update to finish."}
+        try:
+            _, registry = _import()
+            _, broken = _inspect_registry(registry)
+            if not broken.get(slug, {}).get("repair_available"):
+                return {"ok": False, "error": "This plugin has no damaged installation with a recorded source."}
+            source = plugin_sources().get(slug)
+            if not source or not source["source"]:
+                return {"ok": False, "error": "This plugin has no recorded install source."}
+            arguments = ["plugin", "install", source["source"]]
+            if source["ref"]:
+                arguments.extend(("--ref", source["ref"]))
+            result = _run_cli(*arguments)
+            if not result["ok"]:
+                raise RuntimeError("plugin reinstall failed")
+            registry.Registry(HOME).get(slug)
+        except Exception as exc:
+            log.warning("could not repair plugin %s: %s", slug, type(exc).__name__)
+            return {"ok": False, "error": "Could not reinstall the plugin from its saved source."}
+    return {"ok": True}
 
 
 def update_plugins(*, updater_reserved=None) -> dict:
@@ -810,8 +857,8 @@ def searchable_plugins() -> list[str]:
     """Slugs of installed, enabled plugins that declare `search`."""
     try:
         _, registry = _import()
-        reg = registry.Registry(HOME)
-        return sorted(p.slug for p in reg.installed()
+        healthy, _ = _inspect_registry(registry)
+        return sorted(p.slug for p in healthy.values()
                       if getattr(p, "enabled", True)
                       and "search" in (getattr(p.manifest, "capabilities", ())
                                        or ()))
@@ -838,6 +885,22 @@ def _search_platform(platform: str | None) -> str | None:
     }.get(slug, slug)
 
 
+def sync_plugin(plugin, on_progress):
+    """Run a declared sync with the same network and confinement policies as search."""
+    from rom_hub.broker.fetcher import HttpxFetcher
+    from rom_hub.cli import prepare_assets
+    from rom_hub.dispatcher import sync_plugin as dispatch_sync
+
+    timeout = 180
+    fetcher = _build_fetcher(HttpxFetcher, timeout=timeout)
+    try:
+        return dispatch_sync(plugin, fetcher, timeout=timeout, allow_unsandboxed=_unsandboxed(),
+                             secrets=_plugin_secrets(plugin), data_assets=prepare_assets(plugin, HOME),
+                             on_progress=on_progress)
+    finally:
+        fetcher.close()
+
+
 def search(query: str, platform: str | None = None, limit: int = 25,
            timeout: float = 90.0, only: str | tuple[str, ...] | None = None) -> tuple[list[dict], str]:
     """Search every enabled ROM Hub plugin, merged.
@@ -857,7 +920,8 @@ def search(query: str, platform: str | None = None, limit: int = 25,
     except Exception as exc:
         return [], f"ROM Hub is not installed: {exc}"
     try:
-        plugins = [p for p in _registry.Registry(HOME).installed()
+        healthy, _ = _inspect_registry(_registry)
+        plugins = [p for p in healthy.values()
                    if getattr(p, "enabled", True)
                    and (only is None or (p.slug == only if isinstance(only, str) else p.slug in only))
                    and (only is not None or _plugin_supports_platform(p, platform))
