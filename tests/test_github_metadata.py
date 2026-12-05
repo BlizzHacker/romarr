@@ -285,9 +285,8 @@ def test_stalled_worker_is_reaped_before_next_transport(monkeypatch, tmp_path):
         "    pathlib.Path(__file__).with_suffix('.ready').touch()\n"
         "    time.sleep(60)\n"
         "else:\n"
-        "    print(json.dumps([200, 'utf-8', {}]))\n"
-        "    print('ok')\n"
-        "    print(json.dumps({'ok': True}))\n",
+        "    sys.stdout.buffer.write(json.dumps([200, 'utf-8', {}]).encode() + b'\\n')\n"
+        "    sys.stdout.buffer.write(b'ok\\n' + json.dumps({'ok': True}).encode())\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(github_metadata, "_WORKER_PATH", worker)
