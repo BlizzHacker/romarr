@@ -26,8 +26,13 @@ ARG PLAYWRIGHT_VERSION=1.62.0
 RUN apt-get update \
  && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends \
-        gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar 7zip libzstd1 \
+        gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar 7zip \
  && ln -s "$(command -v gosu)" /usr/local/bin/su-exec \
+ && rm -rf /var/lib/apt/lists/*
+
+# Fork-specific runtime dependency. Keep the upstream archive-tool list intact.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libzstd1 \
  && rm -rf /var/lib/apt/lists/*
 
 # The browser image uses the official standalone Linux build of Igir.
