@@ -1676,7 +1676,8 @@ const pluginDashboard=async(slug,onBack)=>{
     reopen();
   };
   const sync=$('#pd-sync');
-  let timer, failures=0;
+  const pollInterval=800;
+  let timer, retryDelay=pollInterval;
   const ownsSync=()=>current()&&sync?.isConnected&&$('#pd-sync')===sync;
   async function pollSync(){
     if(!ownsSync()) return;
@@ -1686,13 +1687,12 @@ const pluginDashboard=async(slug,onBack)=>{
     const message=$('#pd-sync-message'), progress=$('#pd-sync-progress'), results=$('#pd-sync-results');
     const submit=$('#pd-form button[type=submit]');
     if(!status?.ok){
-      failures+=1;
-      message.textContent=failures<=8?'Could not read sync progress. Retrying…'
-        :'Could not read sync progress. Reopen the plugin to check its status.';
-      if(failures<=8&&ownsSync()) timer=setTimeout(pollSync,Math.min(5000,800*2**(failures-1)));
+      message.textContent='Could not read sync progress. Retrying…';
+      if(ownsSync()) timer=setTimeout(pollSync,retryDelay);
+      retryDelay=Math.min(5000,retryDelay*2);
       return;
     }
-    failures=0;
+    retryDelay=pollInterval;
     const running=status.state==='running';
     sync.disabled=running;
     if(submit) submit.disabled=running;
@@ -1708,7 +1708,7 @@ const pluginDashboard=async(slug,onBack)=>{
       +rows.map(x=>'<tr><td>'+esc(x.name||x.url||'Source')+'</td><td>'+esc(String(x.entries??'—'))
         +'</td><td>'+esc(String(x.indexes??'—'))+'</td><td>'+esc(String(x.skipped??'—'))
         +'</td><td>'+esc(x.error||(x.ok?'Synced':'Failed'))+'</td></tr>').join('')+'</tbody></table>':'';
-    if(running&&ownsSync()) timer=setTimeout(pollSync,800);
+    if(running&&ownsSync()) timer=setTimeout(pollSync,pollInterval);
   }
   if(sync){
     sync.onclick=async()=>{
