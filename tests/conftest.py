@@ -5,6 +5,22 @@ from collections import OrderedDict
 import pytest
 
 
+@pytest.fixture(scope="session", autouse=True)
+def disable_background_github_update_checks():
+    """Keep disposable service schedulers from making unrelated GitHub reads."""
+    from romarr.scheduler import Scheduler
+
+    original_due = Scheduler._due
+
+    def due(scheduler, job):
+        # Explicit UpdateCheck and scheduler tests can still invoke the job.
+        return job.name != "UpdateCheck" and original_due(scheduler, job)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(Scheduler, "_due", due)
+        yield
+
+
 @pytest.fixture(autouse=True)
 def isolate_github_metadata_state(monkeypatch):
     """Prevent one fake GitHub response from changing another test."""
@@ -12,4 +28,5 @@ def isolate_github_metadata_state(monkeypatch):
 
     monkeypatch.setattr(github_metadata, "_rate_pause_until", 0.0)
     monkeypatch.setattr(github_metadata, "_token_pauses", {})
+    monkeypatch.setattr(github_metadata, "_secondary_backoff", OrderedDict())
     monkeypatch.setattr(github_metadata, "_validators", OrderedDict())

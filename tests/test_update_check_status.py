@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 import threading
+from contextvars import ContextVar
 
 import pytest
 import requests
@@ -515,7 +516,7 @@ def test_scheduled_check_waits_for_manual_check_and_applies_once(
     fetched, release, lock_attempted, finished = (
         threading.Event(), threading.Event(), threading.Event(), threading.Event())
     requests_seen, applied, errors, answers = [], [], [], []
-    observed_threads = set()
+    observe_request = ContextVar("observe_update_request", default=False)
 
     real_lock = svc._update_check_lock
 
@@ -540,7 +541,7 @@ def test_scheduled_check_waits_for_manual_check_and_applies_once(
 
     def controlled_get(*args, **kwargs):
         """Hold only the first (manual) GitHub request during overlap."""
-        if threading.current_thread() not in observed_threads:
+        if not observe_request.get():
             return Release()
         requests_seen.append(True)
         if len(requests_seen) == 1:
@@ -550,6 +551,7 @@ def test_scheduled_check_waits_for_manual_check_and_applies_once(
 
     def manual():
         """Run the first check without applying a release."""
+        observe_request.set(True)
         try:
             answers.append(svc.run_command("UpdateCheck"))
         except BaseException as err:
@@ -557,6 +559,7 @@ def test_scheduled_check_waits_for_manual_check_and_applies_once(
 
     def scheduled():
         """Start the daily sweep while manual checking owns its lock."""
+        observe_request.set(True)
         try:
             answers.append(svc.check_update())
         except BaseException as err:
@@ -571,7 +574,6 @@ def test_scheduled_check_waits_for_manual_check_and_applies_once(
                         or {"ok": True, "message": "started"})
     first = threading.Thread(target=manual)
     second = threading.Thread(target=scheduled)
-    observed_threads.update((first, second))
     first.start()
     try:
         assert fetched.wait(5)
