@@ -5476,8 +5476,8 @@ RENDER.stats=async()=>{
       <p class="help">Verify what is already on the shelf: every file hashed
         against your DATs — <b>bad dump</b> means right size, wrong bytes
         (bit rot or tampering) — and byte-identical duplicates found by
-        hash. ZIPs and single-ROM 7z or RAR archives are read in place.
-        7z and RAR require libarchive bsdtar. One platform per run.</p>
+        hash. ZIP, ZIPX, 7z and RAR are read in place, including disc tracks
+        and multi-file sets. 7z and RAR require libarchive bsdtar. One platform per run.</p>
       <div class="row">
         <select id="au-plat"><option value="" disabled selected hidden>Select a platform</option>${PLATFORMS.map(p=>
           `<option value="${esc(p.slug)}">${esc(p.name)}</option>`).join('')}</select>
@@ -5486,7 +5486,7 @@ RENDER.stats=async()=>{
       <div id="au-quarantine" style="margin-top:10px"></div></div>
     <div class="card"><h3>Fix existing filenames</h3>
       <p class="help">ROMarr suggests canonical names only for files it verifies
-        against an exact, single-file DAT entry. ZIP and 7z archives keep their format.
+        against an exact, single-file DAT entry. ZIP, ZIPX and 7z archives keep their format.
         Review the old and new path,
         select what you want, then confirm. Disc sets and ambiguous matches stay put.
         In flat layouts, files in a subfolder move to the platform folder; empty folders are left alone. Nested layouts are left untouched with an explanation.</p>
@@ -5542,7 +5542,7 @@ RENDER.stats=async()=>{
       ${a.scanned||0} scanned · ${a.verified||0} verified ·
       <b style="color:${a.bad?'var(--bad)':'inherit'}">${a.bad||0} bad</b> ·
       ${a.unknown||0} unknown · ${allDupes.length} duplicate(s)</p>
-      ${a.archive_skipped?'<p class="help">'+esc(a.archive_skipped)+' 7z or RAR file(s) stayed unknown. Possible causes include multiple ROMs, unreadable archives, or missing bsdtar.</p>':''}
+      ${a.archive_skipped?'<p class="help">'+esc(a.archive_skipped)+' archive(s) could not be verified. Check for missing tracks, split volumes, unreadable files, or an unavailable decoder.</p>':''}
       ${(a.bad_files||[]).length?`<details><summary class="help"
         style="cursor:pointer;margin:0">Bad dumps</summary>
         <div style="color:var(--dim);font-size:12px">${a.bad_files.map(f=>

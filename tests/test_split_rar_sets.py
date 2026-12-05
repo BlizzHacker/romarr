@@ -313,3 +313,36 @@ def test_single_volume_cartridge_hashes_for_library_audit(tmp_path, make_volumes
     archive = tmp_path / "Renamed [1].rar"
     archive.write_bytes(make_volumes("Cartridge [1].sfc", body, len(body))[0])
     assert single_external_rom_hashes(archive, resolve("snes")) == (hash_bytes(body),)
+
+
+def test_multi_member_rar4_audit_verifies_complete_tracks(tmp_path):
+    from romarr.audit_archive import audit_external
+    from romarr.dat import Dat, DatIndex, Game, Rom, hash_bytes
+
+    if not library.bsdtar_path():
+        pytest.skip("libarchive bsdtar is required for library audit")
+    tracks = (("Track 01.bin", b"sample track one"), ("Track 02.bin", b"sample track two"))
+    cue = b'FILE "Track 01.bin" BINARY\nFILE "Track 02.bin" BINARY\n'
+    archive = tmp_path / "Disc.rar"
+    # Join complete stored file blocks under one archive header.
+    main = b"Rar!\x1a\x07\x00" + _block(0x73, 0, bytes(6))
+    blocks = [stored_rar_volumes(name, data, len(data))[0][len(main):-7]
+              for name, data in (("Disc.cue", cue), *tracks)]
+    archive.write_bytes(main + b"".join(blocks) + _block(0x7B, 0, b""))
+    dat = Dat("Test DAT", games={"Disc": Game("Disc", tuple(
+        Rom(name, **hash_bytes(data)) for name, data in tracks))})
+    dats = DatIndex()
+    dats.add(dat)
+    match, hashes = audit_external(archive, resolve("psx"), dats)
+    assert match.status == "verified" and not hashes
+
+
+@pytest.mark.parametrize("make_volumes", [stored_rar_volumes, stored_rar5_volumes])
+def test_library_audit_refuses_a_split_volume_as_a_complete_archive(tmp_path, make_volumes):
+    from romarr.audit_archive import audit_external
+    from romarr.dat import DatIndex
+
+    archive = tmp_path / "First part.rar"
+    archive.write_bytes(make_volumes("Track.bin", b"Disc bytes", 4)[0])
+    with pytest.raises(ValueError, match="split RAR"):
+        audit_external(archive, resolve("psx"), DatIndex())

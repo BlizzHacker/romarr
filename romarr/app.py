@@ -5754,7 +5754,7 @@ class ROMarr:
     def _present_titles(self, platform_slug: str = "", dat: Dat | None = None,
                         *, scan: dict | None = None) -> dict[str, str]:
         """Read the platform folders or the cached shelf, keyed by DAT title."""
-        from .audit_archive import archive_file_stamp, single_zip_fingerprint
+        from .audit_archive import ZIP_ARCHIVES, archive_file_stamp, single_zip_fingerprint
         from .collections import PRESENT_UNKNOWN, PRESENT_VERIFIED, PRESENT_BAD
         from .dat import nds_padded_size, zero_blocks
         from zlib import crc32
@@ -5879,7 +5879,7 @@ class ROMarr:
                             present[name] = PRESENT_VERIFIED
                             continue
                     # Also count folders named for disc sets and nested ROMs.
-                    if (not note(entry.stem) and entry.suffix.lower() == ".zip"
+                    if (not note(entry.stem) and entry.suffix.lower() in ZIP_ARCHIVES
                             and fingerprints
                             and (fingerprint := single_zip_fingerprint(entry))
                             and (name := match_zip(fingerprint))):
@@ -9247,8 +9247,8 @@ class ROMarr:
         dats = self.dats
 
         def run():
-            from .audit_archive import (EXTERNAL_ARCHIVES, archive_file_stamp,
-                                        audit_zip, single_external_rom_hashes)
+            from .audit_archive import (CHIP_ARCHIVES, EXTERNAL_ARCHIVES, ZIP_ARCHIVES,
+                                        archive_file_stamp, audit_external, audit_zip)
             from .dat import (BAD_DUMP, UNKNOWN, VERIFIED, Match, file_hash_variants,
                               hash_file, lookup_hash_variants)
             from .quarantine import raw_sha1
@@ -9261,7 +9261,7 @@ class ROMarr:
             from .libraries import FolderLibrary
             allowed_extensions = {
                 ext.lower() if ext.startswith(".") else f".{ext.lower()}"
-                for ext in (set(platform.extensions) | set(FolderLibrary.ARCHIVES))
+                for ext in (set(platform.extensions) | set(FolderLibrary.ARCHIVES) | ZIP_ARCHIVES)
             }
             try:
                 files = [p for p in sorted(root.rglob("*"))
@@ -9270,25 +9270,26 @@ class ROMarr:
             except OSError as err:
                 state.update(status="failed", error=str(err))
                 return
+            inspect_archive = not platform.archive_is_the_rom or platform.slug in CHIP_ARCHIVES
             for path in files:
                 suffix = path.suffix.lower()
-                external = suffix in EXTERNAL_ARCHIVES and not platform.archive_is_the_rom
+                archive = suffix in ZIP_ARCHIVES or suffix in EXTERNAL_ARCHIVES
                 archive_hashes = ()
                 skipped = False
                 try:
                     before = archive_file_stamp(path.stat())
-                    if suffix == ".zip" and not platform.archive_is_the_rom:
-                        verdict = audit_zip(path, platform, dats)
+                    if archive and inspect_archive:
                         digest = hash_file(path)
-                    elif external:
-                        digest = hash_file(path)
-                        try:
-                            if platform.is_disc:
-                                raise ValueError("Disc sets in 7z and RAR do not have a single cartridge.")
-                            archive_hashes = single_external_rom_hashes(path, platform)
-                            verdict, _ = lookup_hash_variants(dats, archive_hashes)
-                        except (OSError, ValueError):
-                            verdict, skipped = Match(UNKNOWN), True
+                        verdict = dats.lookup(**digest) if platform.archive_is_the_rom else Match(UNKNOWN)
+                        if verdict.status != VERIFIED:
+                            if suffix in ZIP_ARCHIVES:
+                                verdict = audit_zip(path, platform, dats)
+                                skipped = verdict.status == UNKNOWN and bool(verdict.detail)
+                            else:
+                                try:
+                                    verdict, archive_hashes = audit_external(path, platform, dats)
+                                except (OSError, ValueError):
+                                    verdict, skipped = Match(UNKNOWN), True
                     else:
                         verdict, digest = lookup_hash_variants(dats, file_hash_variants(path))
                     after = archive_file_stamp(path.stat())
@@ -9316,7 +9317,7 @@ class ROMarr:
                 # DAT verification strips copier headers on some platforms.
                 # Quarantine candidates must match every physical byte instead.
                 try:
-                    raw_sha = digest["sha1"] if suffix in (".zip", ".7z", ".rar") else raw_sha1(path)
+                    raw_sha = digest["sha1"] if archive else raw_sha1(path)
                     final = path.stat()
                     raw_size = final.st_size
                 except OSError:

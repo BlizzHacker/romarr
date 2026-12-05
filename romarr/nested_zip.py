@@ -11,9 +11,10 @@ import struct
 import sys
 import tempfile
 import zipfile
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Callable
+from typing import BinaryIO, Callable
 
 MAX_ZIP_LAYERS = 3
 MAX_INNER_ARCHIVES = 16
@@ -49,7 +50,8 @@ def _bounded_alt_zipfile_reads(version=None) -> bool:
     return minor >= 15
 
 
-def check_zip_central_directory(path: Path, *, max_members: int | None = None) -> None:
+def check_zip_central_directory(path: Path, *, max_members: int | None = None,
+                                source: BinaryIO | None = None) -> None:
     """Bound ZIP metadata before opening it, with a caller-specific entry cap.
 
     A flat outer ZIP can hold more entries than a nested indexed ZIP, but both
@@ -60,7 +62,7 @@ def check_zip_central_directory(path: Path, *, max_members: int | None = None) -
     if max_members < 1:
         raise ValueError("ZIP entry limit must be positive")
     member_label = "nested ZIP" if max_members == MAX_ZIP_MEMBERS else "ZIP"
-    with path.open("rb") as stream:
+    with (path.open("rb") if source is None else nullcontext(source)) as stream:
         stream.seek(0, 2)
         size = stream.tell()
         tail_size = min(size, 65_557)
