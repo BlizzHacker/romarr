@@ -1,8 +1,8 @@
 """Read-only official Nightly revision comparison tests, with no live GitHub calls."""
 from __future__ import annotations
 
+from contextvars import ContextVar
 from pathlib import PureWindowsPath
-from threading import get_ident
 from types import SimpleNamespace
 
 import pytest
@@ -42,10 +42,10 @@ def _response_get(*replies):
     """Supply and count a bounded sequence of fake GitHub responses."""
     seen = []
 
-    def get(url, *, timeout, headers):
+    def get(url, *, timeout, headers, allow_redirects=False, stream=False):
         """Ensure every request is bounded, official and read-only."""
         assert url.startswith("https://api.github.com/repos/BlizzHacker/romarr/")
-        assert timeout == 10
+        assert 0 < timeout <= 10
         assert headers["Accept"] == "application/vnd.github+json"
         seen.append(url)
         return replies[len(seen) - 1]
@@ -132,7 +132,7 @@ def test_newer_main_is_available_only_with_proven_ancestry():
     out = nightly.compare_main_revision(RUNNING, get, {"Accept": "application/vnd.github+json"})
     assert out["state"] == "available"
     assert out["latest_revision"] == LATEST
-    assert calls[1].endswith(RUNNING + "..." + LATEST)
+    assert calls[1] == f"{nightly.COMPARE_URL}{RUNNING}...{LATEST}?per_page=1&page=2"
 
 
 @pytest.mark.parametrize("answer", [
@@ -197,12 +197,13 @@ def test_manual_nightly_status_uses_verified_revision_and_never_applies(
         service, monkeypatch):
     """Report a new Nightly in the existing API without launching updates."""
     get, calls = _response_get(Reply({"sha": LATEST}), _comparison())
-    owner_thread = get_ident()
+    owner = ContextVar("manual_nightly_check", default=False)
+    owner.set(True)
 
     def request(url, **kwargs):
         # Other services may still have a scheduler running in the suite.
         # Only the synchronous manual check owns this response sequence.
-        if get_ident() != owner_thread:
+        if not owner.get():
             return Reply({})
         return get(url, **kwargs)
 

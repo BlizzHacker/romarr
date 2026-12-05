@@ -6,11 +6,10 @@ import os
 import re
 import subprocess
 import time
-import threading
 import uuid
 from pathlib import Path
 import requests
-from . import selfupdate, update_safety
+from . import github_metadata, selfupdate, update_safety
 
 REPO = "BlizzHacker/romarr"
 API = "https://api.github.com/repos/" + REPO
@@ -19,7 +18,6 @@ RANK = {"alpha": 0, "beta": 1, "rc": 2, "stable": 3}
 VERSION = re.compile(r"v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-(alpha|beta|rc)\.(0|[1-9]\d*))?\Z")
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 IDENT = re.compile(r"[0-9a-f]{32}\Z")
-_FETCH_SLOTS = threading.BoundedSemaphore(2)
 
 
 def version_key(value):
@@ -48,33 +46,18 @@ def installed_release_version(value):
 
 
 def _read(path):
-    """Read bounded official metadata without forwarding credentials to redirects."""
-    headers = {"Accept": "application/vnd.github+json", "User-Agent": "ROMarr-updates"}
+    """Read metadata for the official repository with the configured credential."""
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    if token:
-        headers["Authorization"] = "Bearer " + token
-    with requests.get(API + path, headers=headers, timeout=10, stream=True, allow_redirects=False) as response:
-        if response.status_code != 200:
-            raise ValueError("GitHub metadata unavailable (HTTP %s); try again later" % response.status_code)
-        raw = bytearray()
-        for chunk in response.iter_content(65536):
-            raw.extend(chunk)
-            if len(raw) > 2 * 1024 * 1024:
-                raise ValueError("GitHub metadata exceeded its size budget")
-        return json.loads(raw)
+    headers = {"Authorization": "Bearer " + token} if token else None
+    return github_metadata.read_json(API + path, headers=headers)
 
 
 def _get(path):
-    """Limit concurrent metadata probes without waiting indefinitely."""
-    if not _FETCH_SLOTS.acquire(blocking=False):
-        raise ValueError("Another update metadata check is running; retry shortly")
+    """Fetch official metadata with sanitized transport errors."""
     try:
         return _read(path)
-    except (requests.RequestException, UnicodeError) as exc:
-        # Transport exceptions may echo a malformed Authorization header.
-        raise ValueError("GitHub metadata request failed; check connectivity and credentials") from exc
-    finally:
-        _FETCH_SLOTS.release()
+    except (requests.RequestException, UnicodeError):
+        raise github_metadata.GitHubMetadataError() from None
 
 
 def releases(channel="stable"):
@@ -108,6 +91,12 @@ def check_channel(service, channel, running, *, request_id=""):
     from .build_info import get_build_info
     try:
         rows = releases(channel)
+    except github_metadata.GitHubMetadataBusy:
+        raise
+    except github_metadata.GitHubMetadataRateLimited as exc:
+        service._record_update_check("error", "rate_limited", checked_channel=channel, error=str(exc))
+        return {"ok": False, "state": "error", "reason": "rate_limited",
+                "retry_after": exc.retry_after, "update_available": False, "message": str(exc)}
     except (ValueError, OSError, requests.RequestException) as exc:
         service._record_update_check("error", "release_catalogue_unavailable", checked_channel=channel,
                                      error=str(exc))
