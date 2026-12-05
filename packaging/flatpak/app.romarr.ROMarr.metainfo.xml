@@ -87,6 +87,19 @@
   </keywords>
 
   <releases>
+    <release version="1.21.5" date="2026-12-05">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.5</url>
+      <description>
+        <ul>
+          <li>Verify multi-file ROM sets in ZIP, ZIP64, ZIPX, 7z, and single-volume RAR4/RAR5 archives without unpacking them. Audit CUE/BIN and GDI tracks, M3U playlists, and complete Arcade and Neo Geo chip sets against the DAT.</li>
+          <li>Filter collection plans by status, put missing ROMs first, and page through large sets. Use a completed audit to identify renamed single-ROM 7z and RAR archives in the planner.</li>
+          <li>Follow source sync progress from a plugin's settings and see the result for each source. Enabled plugins that declare sync run when settings are saved or when you select Sync now.</li>
+          <li>Keep healthy plugins visible when a plugin's files are missing. Repair damaged installations from the Plugins page.</li>
+          <li>Reuse GitHub release metadata across update checks and respect rate limits and permission errors.</li>
+          <li>Use Igir with cross-spawn 7.1.1 in both Docker editions.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.21.4" date="2026-12-05">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.4</url>
       <description>
