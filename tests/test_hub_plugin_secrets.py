@@ -29,12 +29,13 @@ def test_an_unreadable_store_means_no_secrets_not_a_failure(monkeypatch):
 
 
 def test_every_in_process_plugin_start_passes_secrets():
-    """search_all and both PluginProcess starts in hub.py hand secrets over."""
+    """Search, direct plugin starts and sync pass saved secrets to the broker."""
     import inspect
     source = inspect.getsource(hub)
+    direct_secret_calls = source.count("secrets=_plugin_secrets(plugin)")
     assert "secrets_for=_plugin_secrets" in source
-    assert source.count("secrets=_plugin_secrets(plugin)") == 2
-    assert source.count("PluginProcess(") == source.count("secrets=_plugin_secrets(plugin)")
+    assert "secrets=_plugin_secrets(plugin)" in inspect.getsource(hub.sync_plugin)
+    assert source.count("PluginProcess(") + 1 == direct_secret_calls
 
 
 def test_lite_folder_skips_implicit_romm_bridge(monkeypatch):
