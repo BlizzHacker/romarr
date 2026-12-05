@@ -287,6 +287,13 @@ def sync_status(slug):
         return {"ok": True, **_sync_jobs.get(slug, {"state": "idle"})}
 
 
+def disable(slug):
+    with _lock:
+        if _sync_jobs.get(slug, {}).get("state") == "running":
+            return {"ok": False, "error": "Wait for the current sync before disabling this plugin."}
+        return hub.disable(slug)
+
+
 def start_sync(slug):
     with _lock:
         try:
@@ -313,7 +320,7 @@ def save(slug: str, values: dict | None = None, secrets: dict | None = None,
         except Exception as exc:  # noqa: BLE001
             return {"ok": False, "error": f"{slug} is not installed: {exc}"}
         should_sync = _can_sync(plugin)
-        if should_sync:
+        if should_sync or _sync_jobs.get(slug, {}).get("state") == "running":
             unavailable = _sync_unavailable(slug)
             if unavailable:
                 return {"ok": False, "error": unavailable}

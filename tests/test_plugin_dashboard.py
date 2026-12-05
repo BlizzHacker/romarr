@@ -249,6 +249,8 @@ def test_save_syncs_committed_settings_and_reports_progress(env, monkeypatch):
         assert pd.sync_status("demozoo") == {"ok": True, "state": "running", "done": 1,
                                             "total": 2, "message": "Reading https://example.org"}
         assert not pd.start_sync("demozoo")["ok"]
+        assert not pd.disable("demozoo")["ok"]
+        env.plugin.enabled = False
         assert not pd.save("demozoo", {"max_requests": 30})["ok"]
         assert env.registry.saved["max_requests"] == 25
     finally:

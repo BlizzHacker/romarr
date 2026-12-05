@@ -398,7 +398,7 @@ def test_worker_timeout_preserves_no_store_headers(monkeypatch, tmp_path, read, 
     )
     cached = _github_reply(200, {"old": True}, {"ETag": '"before"'})
     _, key = github_metadata._request_details(MAIN, None)
-    github_metadata._remember_validator(key, cached, cached.json(), size=len(cached.content))
+    github_metadata._remember_validator(key, cached, cached.content)
     monkeypatch.setattr(github_metadata, "_WORKER_PATH", worker)
 
     with pytest.raises(github_metadata.GitHubMetadataError, match="Update check failed") as failure:
@@ -442,6 +442,32 @@ def test_embedded_deadline_preserves_forbidden_headers(monkeypatch, read):
             read(MAIN)
     finally:
         release_body.set()
+        assert github_metadata._FETCH_SLOT.acquire(timeout=5)
+        github_metadata._FETCH_SLOT.release()
+
+
+def test_android_timeout_still_returns_an_observed_rate_limit(monkeypatch):
+    entered_log, release_log = Event(), Event()
+    original_failure = github_metadata._github_failure
+
+    def blocked_log(url, reason, response=None):
+        if reason == "rate_limited":
+            entered_log.set()
+            assert release_log.wait(5)
+        return original_failure(url, reason, response)
+
+    monkeypatch.setattr(github_metadata, "_android_runtime", lambda: True)
+    monkeypatch.setattr(github_metadata, "_fetch_response", subprocess_fetch)
+    monkeypatch.setattr(github_metadata, "_github_failure", blocked_log)
+    monkeypatch.setattr(github_metadata._MetadataSession, "get", lambda *_args, **_kwargs:
+                        _github_reply(429, headers={"Retry-After": "90"}))
+    try:
+        with pytest.raises(github_metadata.GitHubMetadataRateLimited) as error:
+            github_metadata.read_json(MAIN, timeout=0.5)
+        assert entered_log.is_set()
+        assert error.value.retry_after == 90
+    finally:
+        release_log.set()
         assert github_metadata._FETCH_SLOT.acquire(timeout=5)
         github_metadata._FETCH_SLOT.release()
 
@@ -535,3 +561,18 @@ def test_embedded_dns_timeout_does_not_hold_request_slot(monkeypatch):
         resume.set()
         if started.is_set():
             assert complete.wait(1)
+
+
+
+def test_cached_response_reuses_the_original_utf8_bytes(monkeypatch):
+    reply = _github_reply(200, headers={"ETag": '"emoji"'})
+    raw = json.dumps("😀" * 400_000, ensure_ascii=False).encode()
+    reply._content = raw
+    reply.encoding = "utf-8"
+    responses = iter((reply, _github_reply(304)))
+    monkeypatch.setattr(github_metadata.requests, "get", lambda *_args, **_kwargs: next(responses))
+
+    assert github_metadata.request_response(MAIN).content == raw
+    cached = github_metadata.request_response(MAIN)
+    assert cached.content == raw
+    assert cached.encoding == "utf-8"

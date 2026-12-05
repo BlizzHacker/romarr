@@ -1589,13 +1589,15 @@ function pluginBrowserLink(row){
 // One installed plugin's own page: what it is, what it still needs, its
 // settings from its manifest, how to use it, a way to try it, and its README.
 const pluginDashboard=async(slug,onBack)=>{
-  const p=$('#page');
+  const p=$('#page'), version=pageVersion;
+  const current=()=>activePage==='hub'&&pageVersion===version;
   p.innerHTML='<div class="empty">Opening '+esc(slug)+'…</div>';
   let d;
   try{d=await j('/api/v1/hub/plugin/detail?slug='+encodeURIComponent(slug));}
   catch(e){d={ok:false,error:'ROMarr did not answer.'};}
+  if(!current()) return;
   const back='<button class="mini" id="pd-back">&larr; All plugins</button>';
-  const reopen=()=>pluginDashboard(slug,onBack);
+  const reopen=()=>{if(current()) pluginDashboard(slug,onBack);};
   if(!d.ok){
     p.innerHTML=back+'<div class="panel-note panel-warn">'+esc(d.error||'Could not open this plugin.')+'</div>';
     $('#pd-back').onclick=onBack; return;
@@ -1674,21 +1676,23 @@ const pluginDashboard=async(slug,onBack)=>{
     reopen();
   };
   const sync=$('#pd-sync');
-  let timer;
+  let timer, failures=0;
+  const ownsSync=()=>current()&&sync?.isConnected&&$('#pd-sync')===sync;
   async function pollSync(){
-    if(!sync?.isConnected) return;
+    if(!ownsSync()) return;
     clearTimeout(timer);
     const status=await j('/api/v1/hub/plugin/sync?slug='+encodeURIComponent(slug)).catch(()=>null);
-    if(!sync.isConnected) return;
+    if(!ownsSync()) return;
     const message=$('#pd-sync-message'), progress=$('#pd-sync-progress'), results=$('#pd-sync-results');
     const submit=$('#pd-form button[type=submit]');
     if(!status?.ok){
-      message.textContent='Could not read sync progress.';
-      sync.disabled=false;
-      if(submit) submit.disabled=false;
-      progress.hidden=true;
+      failures+=1;
+      message.textContent=failures<=8?'Could not read sync progress. Retrying…'
+        :'Could not read sync progress. Reopen the plugin to check its status.';
+      if(failures<=8&&ownsSync()) timer=setTimeout(pollSync,Math.min(5000,800*2**(failures-1)));
       return;
     }
+    failures=0;
     const running=status.state==='running';
     sync.disabled=running;
     if(submit) submit.disabled=running;
@@ -1704,7 +1708,7 @@ const pluginDashboard=async(slug,onBack)=>{
       +rows.map(x=>'<tr><td>'+esc(x.name||x.url||'Source')+'</td><td>'+esc(String(x.entries??'—'))
         +'</td><td>'+esc(String(x.indexes??'—'))+'</td><td>'+esc(String(x.skipped??'—'))
         +'</td><td>'+esc(x.error||(x.ok?'Synced':'Failed'))+'</td></tr>').join('')+'</tbody></table>':'';
-    if(running) timer=setTimeout(pollSync,800);
+    if(running&&ownsSync()) timer=setTimeout(pollSync,800);
   }
   if(sync){
     sync.onclick=async()=>{
@@ -1712,6 +1716,7 @@ const pluginDashboard=async(slug,onBack)=>{
       const result=await fetch('/api/v1/hub/plugin/sync-start',{method:'POST',
         headers:{'Content-Type':'application/json'},body:JSON.stringify({slug})})
         .then(r=>r.json()).catch(()=>({error:'ROMarr did not answer.'}));
+      if(!ownsSync()) return;
       if(!result.ok) toast(result.error||'Could not start sync.');
       pollSync();
     };

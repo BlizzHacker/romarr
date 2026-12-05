@@ -14136,7 +14136,7 @@ def make_handler(service: ROMarr):
                 if action == "install" and not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
                     return self._install_hub_source(slug)
                 fn = {"install": hub.install, "enable": hub.enable,
-                      "disable": hub.disable, "uninstall": hub.uninstall}[action]
+                      "disable": plugin_dashboard.disable, "uninstall": hub.uninstall}[action]
                 result = fn(slug)
                 return self._json(200 if result.get("ok") else 500, result)
             if route.path == "/api/v1/hub/igir":

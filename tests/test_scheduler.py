@@ -216,6 +216,8 @@ def test_manual_run_waits_for_the_scheduled_job_to_finish():
     running, release, manual_entered, manual_completed, other_completed = (
         threading.Event() for _ in range(5))
 
+    scheduled_timed_out = threading.Event()
+
     class ObservedLock:
         def __init__(self):
             self.lock = threading.Lock()
@@ -239,7 +241,8 @@ def test_manual_run_waits_for_the_scheduled_job_to_finish():
             manual_completed.set()
             return "Up to date"
         running.set()
-        assert release.wait(5)
+        if not release.wait(5):
+            scheduled_timed_out.set()
         raise RetryJobSoon("GitHub metadata busy")
 
     job = scheduler.add("MetadataRetry", "Check for updates", lambda: 86400, run)
@@ -265,5 +268,6 @@ def test_manual_run_waits_for_the_scheduled_job_to_finish():
         if other_thread.ident is not None:
             other_thread.join(5)
     assert not scheduled_thread.is_alive() and not manual_thread.is_alive()
+    assert not scheduled_timed_out.is_set()
     assert job.last_result == "Up to date"
     assert not scheduler._due(job)

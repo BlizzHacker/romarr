@@ -3,7 +3,6 @@
 from collections import OrderedDict
 from concurrent.futures import Future
 from contextvars import ContextVar, copy_context
-from copy import deepcopy
 import hashlib
 import json
 import logging
@@ -16,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from typing import NamedTuple
 from urllib.parse import urljoin, urlsplit
 
 import requests
@@ -162,14 +162,23 @@ def _valid_etag(etag):
     return isinstance(etag, str) and 0 < len(etag) < 512 and "\r" not in etag and "\n" not in etag
 
 
-def _remember_validator(key, response, payload, *, size):
+class _Validator(NamedTuple):
+    url: str
+    etag: str
+    body: bytes
+    encoding: str | None
+    link: str | None
+
+
+def _remember_validator(key, response, body):
     headers = getattr(response, "headers", {}) or {}
     etag = headers.get("ETag")
     with _VALIDATOR_LOCK:
-        if size > _MAX_METADATA_BYTES or _no_store(headers) or not _valid_etag(etag):
+        if len(body) > _MAX_METADATA_BYTES or _no_store(headers) or not _valid_etag(etag):
             _validators.pop(key, None)
             return
-        _validators[key] = (response.url or key[1], etag, deepcopy(payload), headers.get("Link"))
+        _validators[key] = _Validator(response.url or key[1], etag, body, response.encoding,
+                                      headers.get("Link"))
         _validators.move_to_end(key)
         while len(_validators) > 24:
             _validators.popitem(last=False)
@@ -177,10 +186,10 @@ def _remember_validator(key, response, payload, *, size):
 
 def _freshen_validator(key, cached, response):
     """Reuse this payload and retain the updated metadata for later revalidation."""
-    etag = response.headers.get("ETag", cached[1])
+    etag = response.headers.get("ETag", cached.etag)
     if not _valid_etag(etag):
-        etag = cached[1]
-    refreshed = (cached[0], etag, cached[2], response.headers.get("Link", cached[3]))
+        etag = cached.etag
+    refreshed = cached._replace(etag=etag, link=response.headers.get("Link", cached.link))
     with _VALIDATOR_LOCK:
         if _no_store(response.headers):
             _validators.pop(key, None)
@@ -204,7 +213,7 @@ def _conditional_headers(headers, target, validator):
 
 
 def _matches_validator(response, url, validator):
-    return validator is not None and validator[0] == (response.url or url)
+    return validator is not None and validator.url == (response.url or url)
 
 
 def _validate_url(url):
@@ -446,13 +455,8 @@ def _embedded_response(url, deadline, headers, validator):
             observation = _ANDROID_OBSERVATION.get()
             if observation is not None:
                 key, observed = observation
-                try:
-                    _check_response_headers(url, response, key)
-                except GitHubMetadataRateLimited as limited:
-                    observed.set_result((response, limited))
-                    raise
+                _check_response_headers(url, response, key, observed=observed)
                 response._metadata_headers_checked = True
-                observed.set_result((response, None))
             if response.status_code in (200, 403):
                 try:
                     response._content = _read_body(url, response, deadline)
@@ -533,12 +537,14 @@ def _fetch_response(url, deadline, headers, validator=None):
     return response
 
 
-def _check_response_headers(url, response, key):
+def _check_response_headers(url, response, key, *, observed=None):
     """Apply response headers even if receiving the body failed."""
     if _no_store(getattr(response, "headers", {}) or {}):
         with _VALIDATOR_LOCK:
             _validators.pop(key, None)
     limited = _observe_rate_limit(response, key)
+    if observed is not None:
+        observed.set_result((response, limited))
     if limited is not None:
         _github_failure(url, "rate_limited", response)
         raise limited
@@ -578,15 +584,15 @@ def _request_response(url, deadline, headers, key):
                     _github_failure(url, "rate_limited", response)
                     raise limited
         if response.status_code == 304 and _matches_validator(response, url, cached):
-            terminal_url, etag, payload, link = _freshen_validator(key, cached, response)
+            refreshed = _freshen_validator(key, cached, response)
             cached_response = requests.Response()
             cached_response.status_code = 200
-            cached_response.url = terminal_url
-            cached_response.headers["ETag"] = etag
-            if link is not None:
-                cached_response.headers["Link"] = link
-            cached_response.encoding = "utf-8"
-            cached_response._content = json.dumps(payload).encode()
+            cached_response.url = refreshed.url
+            cached_response.headers["ETag"] = refreshed.etag
+            if refreshed.link is not None:
+                cached_response.headers["Link"] = refreshed.link
+            cached_response.encoding = refreshed.encoding
+            cached_response._content = refreshed.body
             cached_response._content_consumed = True
             return cached_response
         if response.status_code == 200:
@@ -594,11 +600,11 @@ def _request_response(url, deadline, headers, key):
             size = len(response.content) if isinstance(response, requests.Response) else 0
             if response_headers.get("ETag") and size <= _MAX_METADATA_BYTES:
                 try:
-                    payload = response.json()
+                    json.loads(response.content)
                 except ValueError:
                     pass
                 else:
-                    _remember_validator(key, response, payload, size=size)
+                    _remember_validator(key, response, response.content)
             else:
                 with _VALIDATOR_LOCK:
                     _validators.pop(key, None)
@@ -627,8 +633,7 @@ def _read_json(url, deadline, headers, key):
     with _fetch_response(url, deadline, headers, cached) as response:
         _check_response(url, deadline, response, key)
         if response.status_code == 304 and _matches_validator(response, url, cached):
-            _, _, payload, _ = _freshen_validator(key, cached, response)
-            return deepcopy(payload)
+            return json.loads(_freshen_validator(key, cached, response).body)
         if response.status_code not in (200, 403):
             raise _github_failure(url, "http_error", response)
         raw = response.content if getattr(response, "_content_consumed", False) else _read_body(url, response, deadline)
@@ -643,7 +648,7 @@ def _read_json(url, deadline, headers, key):
                 _github_failure(url, "rate_limited", response)
                 raise limited
             raise _github_failure(url, "request_denied", response)
-        _remember_validator(key, response, payload, size=len(raw))
+        _remember_validator(key, response, raw)
         return payload
 
 
