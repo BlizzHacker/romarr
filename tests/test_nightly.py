@@ -132,7 +132,7 @@ def test_newer_main_is_available_only_with_proven_ancestry():
     out = nightly.compare_main_revision(RUNNING, get, {"Accept": "application/vnd.github+json"})
     assert out["state"] == "available"
     assert out["latest_revision"] == LATEST
-    assert calls[1].endswith(RUNNING + "..." + LATEST)
+    assert calls[1] == f"{nightly.COMPARE_URL}{RUNNING}...{LATEST}?per_page=1&page=2"
 
 
 @pytest.mark.parametrize("answer", [

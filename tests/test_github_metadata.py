@@ -1,12 +1,14 @@
 """Regression coverage for authenticated revalidation and shared cooldowns."""
 
 import json
-from threading import Event
+from threading import Thread
+import time
 from types import SimpleNamespace
 
 import pytest
 
 from romarr import github_metadata
+from romarr.github_metadata import _fetch_response as subprocess_fetch
 
 REPO = github_metadata.API + "/repos/BlizzHacker/romarr"
 MAIN = REPO + "/commits/main"
@@ -194,27 +196,77 @@ def test_slow_response_body_is_closed_at_deadline(monkeypatch, read):
     assert closed == [True]
 
 
-def test_caller_times_out_without_starting_a_second_transport(monkeypatch):
-    unblock = Event()
-    calls = []
+def test_stalled_worker_is_reaped_before_next_transport(monkeypatch, tmp_path):
+    """Stop a waiting worker at the deadline and allow the next metadata request."""
+    worker = tmp_path / "transport.py"
+    started = tmp_path / "transport.ready"
+    (tmp_path / "collections.py").write_text("raise AssertionError('module shadowing')\n", encoding="utf-8")
+    worker.write_text(
+        "import json, pathlib, sys, time\n"
+        "url, _, _ = json.load(sys.stdin)\n"
+        "if url.endswith('/commits/main'):\n"
+        "    pathlib.Path(__file__).with_suffix('.ready').touch()\n"
+        "    time.sleep(60)\n"
+        "else:\n"
+        "    print(json.dumps([200, 'utf-8', {}]))\n"
+        "    print('ok')\n"
+        "    print(json.dumps({'ok': True}))\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(github_metadata, "_WORKER_PATH", worker)
+    monkeypatch.setattr(github_metadata, "_fetch_response", subprocess_fetch)
+    errors = []
+
+    def request():
+        try:
+            github_metadata.request_response(MAIN, timeout=3)
+        except github_metadata.GitHubMetadataError as error:
+            errors.append(error.reason)
+
+    thread = Thread(target=request, daemon=True)
+    thread.start()
+    try:
+        poll_until = time.monotonic() + 2
+        while not started.exists() and time.monotonic() < poll_until:
+            time.sleep(0.02)
+        assert started.exists()
+        with pytest.raises(github_metadata.GitHubMetadataBusy):
+            github_metadata.request_response(REPO + "/pulls")
+    finally:
+        thread.join(5)
+    assert not thread.is_alive()
+    assert errors == ["deadline_exceeded"]
+    assert github_metadata.request_response(REPO + "/pulls").json() == {"ok": True}
+
+
+@pytest.mark.parametrize("read_first", [github_metadata.request_response, github_metadata.read_json])
+def test_repeated_304_updates_and_evicts_validator(monkeypatch, read_first):
+    """Keep refreshed pagination and drop the validator after a no-store response."""
+    page = REPO + "/pulls?per_page=50&page=1"
+    old_link = f'<{REPO}/pulls?page=2>; rel="next"'
+    new_link = f'<{REPO}/pulls?page=3>; rel="next"'
+    payload = [{"number": 85}]
+    responses = iter([
+        _github_reply(200, payload, {"ETag": '"page"', "Link": old_link}),
+        _github_reply(304, headers={"ETag": '"page"', "Link": new_link}),
+        _github_reply(304),
+        _github_reply(304, headers={"Cache-Control": "max-age=0, no-store"}),
+        _github_reply(200, payload),
+    ])
+    validators = []
 
     def get(url, **kwargs):
-        calls.append(url)
-        assert unblock.wait(5)
-        return _github_reply(200)
+        validators.append(kwargs["headers"].get("If-None-Match"))
+        return next(responses)
 
     monkeypatch.setattr(github_metadata.requests, "get", get)
-    try:
-        with pytest.raises(github_metadata.GitHubMetadataError):
-            github_metadata.request_response(MAIN, timeout=0.1)
-        with pytest.raises(github_metadata.GitHubMetadataBusy):
-            github_metadata.read_json(REPO + "/pulls")
-        assert calls == [MAIN]
-    finally:
-        unblock.set()
-        assert github_metadata._FETCH_SLOT.acquire(timeout=5)
-        github_metadata._FETCH_SLOT.release()
-
+    read_first(page, headers=AUTH)
+    read_first(page, headers=AUTH)
+    refreshed = github_metadata.request_response(page, headers=AUTH)
+    assert refreshed.json() == payload and refreshed.headers["Link"] == new_link
+    read_first(page, headers=AUTH)
+    assert github_metadata.request_response(page, headers=AUTH).json() == payload
+    assert validators == [None, '"page"', '"page"', '"page"', None]
 
 
 @pytest.mark.parametrize("read", [github_metadata.request_response, github_metadata.read_json])

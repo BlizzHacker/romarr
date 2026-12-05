@@ -1,14 +1,15 @@
 """Shared REST metadata transport for GitHub reads."""
 
 from collections import OrderedDict
-from concurrent.futures import Future
-from contextvars import copy_context
 from copy import deepcopy
 import hashlib
 import json
 import logging
 import math
+from pathlib import Path
 import re
+import subprocess
+import sys
 import threading
 import time
 from urllib.parse import urlsplit
@@ -19,6 +20,9 @@ from urllib3.exceptions import HTTPError as Urllib3HTTPError
 API = "https://api.github.com"
 _API_VERSION = "2022-11-28"
 _MAX_METADATA_BYTES = 2 * 1024 * 1024
+_WORKER_PATH = Path(__file__).resolve()
+_RESPONSE_HEADERS = ("Cache-Control", "Content-Type", "ETag", "Link", "Retry-After",
+                     "X-RateLimit-Remaining", "X-RateLimit-Reset")
 _FETCH_SLOT = threading.Lock()
 _SECONDARY_MIN_DELAY = 60
 _SECONDARY_MAX_DELAY = 15 * 60
@@ -34,8 +38,9 @@ _LOG = logging.getLogger(__name__)
 class GitHubMetadataError(ValueError):
     """An upstream metadata failure with a user-facing message."""
 
-    def __init__(self):
+    def __init__(self, reason="request_failed"):
         super().__init__("Update check failed")
+        self.reason = reason
 
 
 class GitHubMetadataRateLimited(GitHubMetadataError):
@@ -68,7 +73,7 @@ def _github_failure(url, reason, response=None):
         rate_field("X-RateLimit-Remaining"), rate_field("X-RateLimit-Reset"),
         rate_field("Retry-After"),
     )
-    return GitHubMetadataError()
+    return GitHubMetadataError(reason)
 
 
 def _observe_rate_limit(response, credential, *, secondary=False):
@@ -132,18 +137,41 @@ def _secondary_limit(payload):
     return "secondary rate limit" in str(payload.get("message", "")).lower()
 
 
+def _no_store(headers):
+    return any(directive.strip().lower() == "no-store"
+               for directive in headers.get("Cache-Control", "").split(","))
+
+
+def _valid_etag(etag):
+    return isinstance(etag, str) and 0 < len(etag) < 512 and "\r" not in etag and "\n" not in etag
+
+
 def _remember_validator(key, response, payload, *, size):
     headers = getattr(response, "headers", {}) or {}
     etag = headers.get("ETag")
     with _VALIDATOR_LOCK:
-        if (size > _MAX_METADATA_BYTES or "no-store" in headers.get("Cache-Control", "").lower() or
-                not isinstance(etag, str) or not 0 < len(etag) < 512 or "\r" in etag or "\n" in etag):
+        if size > _MAX_METADATA_BYTES or _no_store(headers) or not _valid_etag(etag):
             _validators.pop(key, None)
             return
         _validators[key] = (etag, deepcopy(payload), headers.get("Link"))
         _validators.move_to_end(key)
         while len(_validators) > 24:
             _validators.popitem(last=False)
+
+
+def _freshen_validator(key, cached, response):
+    """Reuse this payload and retain the updated metadata for later revalidation."""
+    etag = response.headers.get("ETag", cached[0])
+    if not _valid_etag(etag):
+        etag = cached[0]
+    refreshed = (etag, cached[1], response.headers.get("Link", cached[2]))
+    with _VALIDATOR_LOCK:
+        if _no_store(response.headers):
+            _validators.pop(key, None)
+        else:
+            _validators[key] = refreshed
+            _validators.move_to_end(key)
+    return refreshed
 
 
 def _conditional(key, headers):
@@ -170,33 +198,14 @@ def _request_details(url, supplied_headers):
     return headers, (credential, url, headers["Accept"], headers["X-GitHub-Api-Version"])
 
 
-def _run_request(url, timeout, read):
-    """Bound caller wait and keep the slot until the transport has closed."""
-    deadline = time.monotonic() + timeout
+def _run_request(timeout, read):
+    """Hold the request slot through transport cleanup."""
     if not _FETCH_SLOT.acquire(blocking=False):
         raise GitHubMetadataBusy("Another GitHub metadata check is running")
-    result = Future()
-
-    def run():
-        try:
-            value = read(deadline)
-        except BaseException as exc:
-            _FETCH_SLOT.release()
-            result.set_exception(exc)
-        else:
-            _FETCH_SLOT.release()
-            result.set_result(value)
-
     try:
-        context = copy_context()
-        threading.Thread(target=context.run, args=(run,), name="romarr-github-metadata", daemon=True).start()
-    except RuntimeError:
+        return read(time.monotonic() + timeout)
+    finally:
         _FETCH_SLOT.release()
-        raise
-    try:
-        return result.result(timeout=max(0, deadline - time.monotonic()))
-    except TimeoutError:
-        raise _github_failure(url, "deadline_exceeded") from None
 
 
 def _remaining(url, deadline, response=None):
@@ -226,9 +235,92 @@ def _read_body(url, response, deadline):
     return bytes(raw)
 
 
+class _MetadataSession(requests.Session):
+    """Keep explicit credentials and avoid buffering redirect responses."""
+
+    def get_redirect_target(self, response):
+        return None
+
+
+def _worker():
+    """Return bounded metadata through pipes and keep credentials out of argv."""
+    url, timeout, supplied_headers = json.load(sys.stdin)
+    headers, _ = _request_details(url, supplied_headers)
+    deadline = time.monotonic() + timeout
+    output = sys.stdout.buffer
+    try:
+        with _MetadataSession() as session:
+            # An explicit auth handler prevents netrc from replacing the selected credential.
+            session.auth = lambda request: request
+            with session.get(url, timeout=_remaining(url, deadline), headers=headers,
+                             stream=True, allow_redirects=False) as response:
+                selected = {name: response.headers[name] for name in _RESPONSE_HEADERS
+                            if name in response.headers}
+                output.write(json.dumps([response.status_code, response.encoding, selected]).encode() + b"\n")
+                output.flush()
+                body = b""
+                if response.status_code in (200, 403):
+                    body = _read_body(url, response, deadline)
+                output.write(b"ok\n" + body)
+    except GitHubMetadataError as exc:
+        output.write(exc.reason.encode("ascii") + b"\n")
+    except (requests.RequestException, Urllib3HTTPError) as exc:
+        output.write(type(exc).__name__.encode("ascii") + b"\n")
+
+
 def _fetch_response(url, deadline, headers):
-    return requests.get(url, timeout=_remaining(url, deadline), headers=headers,
-                        stream=True, allow_redirects=False)
+    """Kill and reap a stalled transport before allowing another metadata read."""
+    remaining = _remaining(url, deadline)
+    request = json.dumps([url, remaining, dict(headers)]).encode()
+    timed_out = False
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-P", "-u", str(_WORKER_PATH)], input=request,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=remaining,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=True,
+        )
+        output = completed.stdout
+    except subprocess.TimeoutExpired as exc:
+        output = exc.output or b""
+        timed_out = True
+    except (OSError, subprocess.CalledProcessError) as exc:
+        raise _github_failure(url, type(exc).__name__) from None
+
+    head, _, rest = output.partition(b"\n")
+    try:
+        status, encoding, response_headers = json.loads(head)
+    except (TypeError, ValueError):
+        if timed_out:
+            raise _github_failure(url, "deadline_exceeded") from None
+        reason = head.decode("ascii", "replace")
+        raise _github_failure(url, reason if re.fullmatch(r"[A-Za-z_]+", reason) else "transport_failed") from None
+
+    state, _, body = rest.partition(b"\n")
+    response = requests.Response()
+    response.status_code = status
+    response.url = url
+    response.encoding = encoding
+    response.headers.update(response_headers)
+    response._content = body
+    response._content_consumed = True
+    if timed_out:
+        response._metadata_error = "deadline_exceeded"
+    elif state != b"ok":
+        reason = state.decode("ascii", "replace")
+        response._metadata_error = reason if re.fullmatch(r"[A-Za-z_]+", reason) else "transport_failed"
+    return response
+
+
+def _check_response(url, deadline, response, credential):
+    """Record quota headers even if receiving the corresponding body failed."""
+    limited = _observe_rate_limit(response, credential)
+    if limited is not None:
+        _github_failure(url, "rate_limited", response)
+        raise limited
+    failure = getattr(response, "_metadata_error", None)
+    if failure:
+        raise _github_failure(url, failure, response)
+    _remaining(url, deadline, response)
 
 
 def _request_response(url, deadline, headers, key):
@@ -239,9 +331,8 @@ def _request_response(url, deadline, headers, key):
     cached = _conditional(key, headers)
     response = _fetch_response(url, deadline, headers)
     try:
-        limited = _observe_rate_limit(response, credential)
-        _remaining(url, deadline, response)
-        if limited is None and response.status_code in (200, 403):
+        _check_response(url, deadline, response, credential)
+        if response.status_code in (200, 403):
             if isinstance(response, requests.Response) and response._content is False:
                 response._content = _read_body(url, response, deadline)
                 response._content_consumed = True
@@ -252,19 +343,18 @@ def _request_response(url, deadline, headers, key):
                     secondary = False
                 if secondary:
                     limited = _observe_rate_limit(response, credential, secondary=True)
-        if limited is not None:
-            _github_failure(url, "rate_limited", response)
-            raise limited
+                    _github_failure(url, "rate_limited", response)
+                    raise limited
         if response.status_code == 304 and cached is not None:
+            etag, payload, link = _freshen_validator(key, cached, response)
             cached_response = requests.Response()
             cached_response.status_code = 200
             cached_response.url = url
-            cached_response.headers["ETag"] = response.headers.get("ETag", cached[0])
-            link = response.headers.get("Link", cached[2])
+            cached_response.headers["ETag"] = etag
             if link is not None:
                 cached_response.headers["Link"] = link
             cached_response.encoding = "utf-8"
-            cached_response._content = json.dumps(cached[1]).encode()
+            cached_response._content = json.dumps(payload).encode()
             cached_response._content_consumed = True
             return cached_response
         if response.status_code == 200:
@@ -290,7 +380,7 @@ def request_response(url, *, timeout=10, headers=None):
     """Get bounded GitHub metadata for callers that handle HTTP statuses."""
     headers, key = _request_details(url, headers)
     try:
-        return _run_request(url, timeout, lambda deadline: _request_response(url, deadline, headers, key))
+        return _run_request(timeout, lambda deadline: _request_response(url, deadline, headers, key))
     except (requests.RequestException, Urllib3HTTPError) as exc:
         raise _github_failure(url, type(exc).__name__) from None
 
@@ -302,16 +392,13 @@ def _read_json(url, deadline, headers, key):
         raise GitHubMetadataRateLimited(paused)
     cached = _conditional(key, headers)
     with _fetch_response(url, deadline, headers) as response:
-        limited = _observe_rate_limit(response, credential)
-        _remaining(url, deadline, response)
-        if limited is not None:
-            _github_failure(url, "rate_limited", response)
-            raise limited
+        _check_response(url, deadline, response, credential)
         if response.status_code == 304 and cached is not None:
-            return deepcopy(cached[1])
+            _, payload, _ = _freshen_validator(key, cached, response)
+            return deepcopy(payload)
         if response.status_code not in (200, 403):
             raise _github_failure(url, "http_error", response)
-        raw = _read_body(url, response, deadline)
+        raw = response.content if getattr(response, "_content_consumed", False) else _read_body(url, response, deadline)
         try:
             payload = json.loads(raw)
         except (ValueError, UnicodeError) as exc:
@@ -330,6 +417,10 @@ def read_json(url, *, timeout=10, headers=None):
     """Read bounded JSON metadata, revalidating any saved response with GitHub."""
     headers, key = _request_details(url, headers)
     try:
-        return _run_request(url, timeout, lambda deadline: _read_json(url, deadline, headers, key))
+        return _run_request(timeout, lambda deadline: _read_json(url, deadline, headers, key))
     except (requests.RequestException, Urllib3HTTPError) as exc:
         raise _github_failure(url, type(exc).__name__) from None
+
+
+if __name__ == "__main__":
+    _worker()

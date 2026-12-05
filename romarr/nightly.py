@@ -153,8 +153,9 @@ def compare_main_revision(running: str, request_get, headers: dict) -> dict:
         if latest == running:
             return {"state": "current", "reason": "nightly_revision_equal",
                     "latest_revision": latest}
-        compared = _github_json(request_get, COMPARE_URL + running + "..." + latest,
-                                headers)
+        # GitHub returns ancestry on every page and changed files only on page one.
+        comparison_url = f"{COMPARE_URL}{running}...{latest}?per_page=1&page=2"
+        compared = _github_json(request_get, comparison_url, headers)
         base = compared.get("base_commit") or {}
         ancestor = compared.get("merge_base_commit") or {}
         ahead = compared.get("ahead_by")
