@@ -1622,6 +1622,7 @@ const pluginDashboard=async(slug,onBack)=>{
       +'" value="'+esc(f.value==null?'':String(f.value))+'">'+help+'</div>';
   };
   const caps=d.capabilities||[];
+  const canSync=caps.includes('sync')&&d.enabled;
   const tries=[];
   if(caps.includes('search')) tries.push('<div class="pd-field"><label>Search this plugin only</label>'
     +'<div class="row"><input type="text" id="pd-q" placeholder="Game title, for example Super Metroid" maxlength="200">'
@@ -1655,6 +1656,11 @@ const pluginDashboard=async(slug,onBack)=>{
       +'<button class="btn" type="submit">Save settings</button></form>'
       :'<p class="help">This plugin has no settings.</p>')
     +'</div>'
+    +(canSync?'<div class="pd-box"><h3>Source sync</h3>'
+      +'<button class="mini" id="pd-sync">Sync now</button>'
+      +'<p id="pd-sync-message" class="help" role="status"></p>'
+      +'<progress id="pd-sync-progress" aria-label="Source sync progress" hidden></progress>'
+      +'<div id="pd-sync-results"></div></div>':'')
     +(tries.length?'<div class="pd-box"><h3>Try it</h3>'+tries.join('')+'<div id="pd-out"></div></div>':'')
     +'</div>'
     +(d.terms?'<div class="panel-note"><b>Terms.</b> '+esc(d.terms)+'</div>':'')
@@ -1667,6 +1673,50 @@ const pluginDashboard=async(slug,onBack)=>{
     toast(r.ok?(d.enabled?'Disabled ':'Enabled ')+d.name:(r.err||r.error||'Could not change it'));
     reopen();
   };
+  const sync=$('#pd-sync');
+  let timer;
+  async function pollSync(){
+    if(!sync?.isConnected) return;
+    clearTimeout(timer);
+    const status=await j('/api/v1/hub/plugin/sync?slug='+encodeURIComponent(slug)).catch(()=>null);
+    if(!sync.isConnected) return;
+    const message=$('#pd-sync-message'), progress=$('#pd-sync-progress'), results=$('#pd-sync-results');
+    const submit=$('#pd-form button[type=submit]');
+    if(!status?.ok){
+      message.textContent='Could not read sync progress.';
+      sync.disabled=false;
+      if(submit) submit.disabled=false;
+      progress.hidden=true;
+      return;
+    }
+    const running=status.state==='running';
+    sync.disabled=running;
+    if(submit) submit.disabled=running;
+    message.textContent=(running&&status.total?status.done+' / '+status.total+' · ':'')+(status.message||'');
+    progress.hidden=!running;
+    if(status.total){
+      progress.max=status.total;
+      progress.value=status.done;
+    }else progress.removeAttribute('value');
+    const rows=status.result?.sources||[];
+    results.innerHTML=rows.length?'<table class="pd-table"><thead><tr><th>Source</th><th>Entries</th>'
+      +'<th>Indexes</th><th>Skipped</th><th>Result</th></tr></thead><tbody>'
+      +rows.map(x=>'<tr><td>'+esc(x.name||x.url||'Source')+'</td><td>'+esc(String(x.entries??'—'))
+        +'</td><td>'+esc(String(x.indexes??'—'))+'</td><td>'+esc(String(x.skipped??'—'))
+        +'</td><td>'+esc(x.error||(x.ok?'Synced':'Failed'))+'</td></tr>').join('')+'</tbody></table>':'';
+    if(running) timer=setTimeout(pollSync,800);
+  }
+  if(sync){
+    sync.onclick=async()=>{
+      sync.disabled=true;
+      const result=await fetch('/api/v1/hub/plugin/sync-start',{method:'POST',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({slug})})
+        .then(r=>r.json()).catch(()=>({error:'ROMarr did not answer.'}));
+      if(!result.ok) toast(result.error||'Could not start sync.');
+      pollSync();
+    };
+    pollSync();
+  }
   const form=$('#pd-form');
   if(form) form.onsubmit=async e=>{
     e.preventDefault();
@@ -1679,7 +1729,7 @@ const pluginDashboard=async(slug,onBack)=>{
     const btn=form.querySelector('button[type=submit]'); btn.disabled=true;
     const r=await fetch('/api/v1/hub/plugin/config',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({slug,values,secrets,clear})}).then(r=>r.json()).catch(()=>({error:'ROMarr did not answer.'}));
-    if(r.ok){toast('Settings saved'); reopen();}
+    if(r.ok){toast(r.sync?'Settings saved. Sync started.':'Settings saved'); reopen();}
     else{btn.disabled=false; toast(r.error||'Could not save the settings');}
   };
   p.querySelectorAll('button[data-run]').forEach(b=>b.onclick=async()=>{

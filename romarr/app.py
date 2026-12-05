@@ -12989,10 +12989,12 @@ def make_handler(service: ROMarr):
                     game, (query.get("platform") or [""])[0]))
             if route.path == "/api/v1/hub/plugins":
                 return self._json(200, hub.plugins())
-            if route.path == "/api/v1/hub/plugin/detail":
+            if route.path in ("/api/v1/hub/plugin/detail", "/api/v1/hub/plugin/sync"):
                 slug = (query.get("slug") or [""])[0].strip()
                 if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
                     return self._json(400, {"error": "a plugin slug is required"})
+                if route.path == "/api/v1/hub/plugin/sync":
+                    return self._json(200, plugin_dashboard.sync_status(slug))
                 result = plugin_dashboard.detail(slug)
                 return self._json(200 if result.get("ok") else 404, result)
             if route.path == "/api/v1/hub/igir":
@@ -14087,7 +14089,8 @@ def make_handler(service: ROMarr):
                     email=payload.get("email", ""), password=payload.get("password", ""),
                     clear=payload.get("clear", False))
                 return self._json(200 if result.get("ok") else 400, result)
-            if route.path in ("/api/v1/hub/plugin/config", "/api/v1/hub/plugin/run"):
+            if route.path in ("/api/v1/hub/plugin/config", "/api/v1/hub/plugin/run",
+                              "/api/v1/hub/plugin/sync-start"):
                 payload = body if isinstance(body, dict) else {}
                 slug = str(payload.get("slug") or "").strip()
                 if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
@@ -14099,6 +14102,8 @@ def make_handler(service: ROMarr):
                             and isinstance(clear, list)):
                         return self._json(400, {"error": "values and secrets are objects, clear a list"})
                     result = plugin_dashboard.save(slug, values, secrets_in, clear)
+                elif route.path == "/api/v1/hub/plugin/sync-start":
+                    result = plugin_dashboard.start_sync(slug)
                 else:
                     result = plugin_dashboard.run(
                         slug, str(payload.get("action") or ""),
