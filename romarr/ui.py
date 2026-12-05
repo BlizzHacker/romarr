@@ -1677,13 +1677,14 @@ const pluginDashboard=async(slug,onBack)=>{
   };
   const sync=$('#pd-sync');
   const pollInterval=800;
-  let timer, retryDelay=pollInterval;
+  let timer, retryDelay=pollInterval, statusRequest=0;
   const ownsSync=()=>current()&&sync?.isConnected&&$('#pd-sync')===sync;
   async function pollSync(){
     if(!ownsSync()) return;
     clearTimeout(timer);
+    const request=++statusRequest;
     const status=await j('/api/v1/hub/plugin/sync?slug='+encodeURIComponent(slug)).catch(()=>null);
-    if(!ownsSync()) return;
+    if(!ownsSync()||request!==statusRequest) return;
     const message=$('#pd-sync-message'), progress=$('#pd-sync-progress'), results=$('#pd-sync-results');
     const submit=$('#pd-form button[type=submit]');
     if(!status?.ok){
@@ -1713,6 +1714,8 @@ const pluginDashboard=async(slug,onBack)=>{
   if(sync){
     sync.onclick=async()=>{
       sync.disabled=true;
+      clearTimeout(timer);
+      ++statusRequest;
       const result=await fetch('/api/v1/hub/plugin/sync-start',{method:'POST',
         headers:{'Content-Type':'application/json'},body:JSON.stringify({slug})})
         .then(r=>r.json()).catch(()=>({error:'ROMarr did not answer.'}));
