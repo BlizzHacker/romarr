@@ -134,7 +134,7 @@ from . import github_metadata, release_controls
 LIST_SECRETS = ("api_key", "openxbl_key", "npsso", "itchio_key",
                 "epic_code", "epic_refresh", "ea_token",
                 "battlenet_cookie", "battlenet_json", "humble_cookie")
-from .scheduler import Scheduler, next_search_due
+from .scheduler import RetryJobSoon, Scheduler, next_search_due
 from .selection import (Release, best_release, clean_group_name, infer_platform,
                         judge, score,
                         collection_content_kind, collection_content_refusal,
@@ -1324,7 +1324,7 @@ class ROMarr:
         self.scheduler.add(
             "UpdateCheck", "Check github.com for a newer ROMarr",
             lambda: 86400 if self.store.settings.get("update_check", True) else 0,
-            lambda: self.check_update()["message"])
+            self._scheduled_update_check)
         # Plugins update on the same daily clock, gated by their own setting:
         # each re-installs from the source its registry entry recorded, so
         # "latest from GitHub" is the Hub's own install path, not a git
@@ -9802,6 +9802,13 @@ class ROMarr:
             "in_progress": in_progress,
         }
 
+    def _scheduled_update_check(self) -> str:
+        """Retry contention without consuming the next daily check."""
+        result = self.check_update()
+        if result.get("busy"):
+            raise RetryJobSoon(result["message"])
+        return result["message"]
+
     def check_update(self, *, manual: bool = False, request_id: str = "") -> dict:
         """Check release tags or verified Nightly ancestry without stale writes.
 
@@ -9894,6 +9901,11 @@ class ROMarr:
                 raise
             except github_metadata.GitHubMetadataRateLimited as err:
                 return {**failed("rate_limited", str(err)), "retry_after": err.retry_after}
+            except github_metadata.GitHubMetadataError as err:
+                if err.reason == "request_denied":
+                    return failed("request_denied", str(err))
+                return failed("request_failed",
+                              f"could not reach github.com: {err.__class__.__name__}")
             except Exception as err:
                 return failed("request_failed",
                               f"could not reach github.com: {err.__class__.__name__}")

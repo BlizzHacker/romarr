@@ -301,7 +301,7 @@ def test_update_check_reports_a_rate_limit_without_exposing_credentials(tmp_path
     assert out["ok"] is False
     assert out["reason"] == "rate_limited"
     assert out["retry_after"] > 0
-    assert out["message"] == "Update check failed"
+    assert out["message"] == f"GitHub rate limit reached. Try again in {out['retry_after']} seconds."
     assert "status=403 reason=rate_limited" in caplog.text
 
 

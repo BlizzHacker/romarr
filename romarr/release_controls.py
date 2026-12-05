@@ -93,6 +93,10 @@ def check_channel(service, channel, running, *, request_id=""):
         rows = releases(channel)
     except github_metadata.GitHubMetadataBusy:
         raise
+    except github_metadata.GitHubMetadataRateLimited as exc:
+        service._record_update_check("error", "rate_limited", checked_channel=channel, error=str(exc))
+        return {"ok": False, "state": "error", "reason": "rate_limited",
+                "retry_after": exc.retry_after, "update_available": False, "message": str(exc)}
     except (ValueError, OSError, requests.RequestException) as exc:
         service._record_update_check("error", "release_catalogue_unavailable", checked_channel=channel,
                                      error=str(exc))

@@ -112,7 +112,7 @@ class NightlyCheckError(Exception):
 
 def _github_json(request_get, url: str, headers: dict) -> dict:
     """Fetch one bounded GitHub API response, retaining rate-limit distinctions."""
-    from .github_metadata import GitHubMetadataBusy, GitHubMetadataRateLimited
+    from .github_metadata import GitHubMetadataBusy, GitHubMetadataError, GitHubMetadataRateLimited
 
     try:
         response = request_get(url, timeout=10, headers=headers)
@@ -129,6 +129,11 @@ def _github_json(request_get, url: str, headers: dict) -> dict:
         raise NightlyCheckError("rate_limited", str(err)) from err
     except (GitHubMetadataBusy, NightlyCheckError):
         raise
+    except GitHubMetadataError as err:
+        if err.reason == "request_denied":
+            raise NightlyCheckError("request_denied", str(err)) from err
+        raise NightlyCheckError(
+            "request_failed", f"could not verify Nightly revision: {err.__class__.__name__}") from err
     except Exception as err:
         raise NightlyCheckError(
             "request_failed", f"could not verify Nightly revision: {err.__class__.__name__}") from err

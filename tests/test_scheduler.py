@@ -133,3 +133,23 @@ def test_uptime_shorter_than_the_interval_does_not_block_the_first_run(monkeypat
     for interval in (60, 3600, 86400):
         job = s.add(f"J{interval}", "j", lambda i=interval: i, lambda: "ok")
         assert s._due(job), f"interval {interval} blocked on a 5s uptime"
+
+
+def test_busy_scheduled_job_retries_without_consuming_interval():
+    """A busy Update check should remain due on the next scheduler tick."""
+    from romarr.scheduler import RetryJobSoon
+
+    scheduler = Scheduler()
+
+    def busy():
+        raise RetryJobSoon("GitHub metadata busy")
+
+    job = scheduler.add("MetadataRetry", "Check for updates", lambda: 86400, busy)
+    scheduler._run(job)
+    assert job.last_result == "GitHub metadata busy"
+    assert scheduler._due(job)
+
+    job.run = lambda: "Up to date"
+    scheduler._run(job)
+    assert job.last_result == "Up to date"
+    assert not scheduler._due(job)

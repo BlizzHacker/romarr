@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -18,6 +19,8 @@ import time
 from urllib.parse import urlsplit
 
 import requests
+from urllib3.connection import HTTPSConnection
+from urllib3.connectionpool import HTTPSConnectionPool
 from urllib3.exceptions import HTTPError as Urllib3HTTPError
 
 API = "https://api.github.com"
@@ -27,6 +30,8 @@ _WORKER_PATH = Path(__file__).resolve()
 _RESPONSE_HEADERS = ("Cache-Control", "Content-Type", "ETag", "Link", "Retry-After",
                      "X-RateLimit-Remaining", "X-RateLimit-Reset")
 _FETCH_SLOT = threading.Lock()
+_RESOLVER_LOCK = threading.Lock()
+_resolving = None
 _SECONDARY_MIN_DELAY = 60
 _SECONDARY_MAX_DELAY = 15 * 60
 _RATE_LOCK = threading.Lock()
@@ -41,8 +46,9 @@ _LOG = logging.getLogger(__name__)
 class GitHubMetadataError(ValueError):
     """An upstream metadata failure with a user-facing message."""
 
-    def __init__(self, reason="request_failed"):
-        super().__init__("Update check failed")
+    def __init__(self, reason="request_failed", message=None):
+        super().__init__(message or ("GitHub denied the update check (HTTP 403)"
+                                    if reason == "request_denied" else "Update check failed"))
         self.reason = reason
 
 
@@ -50,8 +56,9 @@ class GitHubMetadataRateLimited(GitHubMetadataError):
     """A confirmed upstream rate limit with a retry time in seconds."""
 
     def __init__(self, retry_after):
-        super().__init__()
         self.retry_after = max(1, math.ceil(retry_after))
+        super().__init__("rate_limited",
+                         f"GitHub rate limit reached. Try again in {self.retry_after} seconds.")
 
 
 class GitHubMetadataBusy(ValueError):
@@ -282,9 +289,120 @@ def _open_response(session, url, deadline, headers):
                        stream=True, allow_redirects=False)
 
 
+def _resolve_before(host, port, deadline):
+    """Wait for at most one native DNS lookup, without tying up the request slot."""
+    global _resolving
+    with _RESOLVER_LOCK:
+        key = (host, port)
+        if _resolving is not None and not _resolving[1].done():
+            active_key, future = _resolving
+            if active_key != key:
+                raise OSError("GitHub metadata DNS lookup is still pending")
+        else:
+            future = Future()
+
+            def resolve():
+                try:
+                    future.set_result(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+                except OSError as error:
+                    future.set_exception(error)
+
+            _resolving = key, future
+            try:
+                threading.Thread(target=resolve, name="romarr-github-dns", daemon=True).start()
+            except RuntimeError:
+                _resolving = None
+                raise
+    return future.result(timeout=max(0, deadline - time.monotonic()))
+
+
+class _AndroidDeadlineAdapter(requests.adapters.HTTPAdapter):
+    """Keep the normal HTTPS stack and interrupt it at an absolute deadline."""
+
+    def __init__(self, deadline):
+        self.deadline = deadline
+        self.sockets = []
+        super().__init__()
+
+    def _install_pool(self, manager):
+        adapter = self
+
+        class DeadlineConnection(HTTPSConnection):
+            def _new_conn(self):
+                return adapter.connect(self._dns_host, self.port, self.source_address, self.socket_options)
+
+        class DeadlinePool(HTTPSConnectionPool):
+            ConnectionCls = DeadlineConnection
+
+        manager.pool_classes_by_scheme = {**manager.pool_classes_by_scheme, "https": DeadlinePool}
+
+    def init_poolmanager(self, *args, **kwargs):
+        super().init_poolmanager(*args, **kwargs)
+        self._install_pool(self.poolmanager)
+
+    def proxy_manager_for(self, proxy, **proxy_kwargs):
+        manager = super().proxy_manager_for(proxy, **proxy_kwargs)
+        if proxy.lower().startswith("socks"):
+            raise OSError("SOCKS proxies are unsupported by embedded GitHub metadata")
+        self._install_pool(manager)
+        return manager
+
+    def connect(self, host, port, source_address, options):
+        error = OSError("No address for GitHub metadata")
+        for family, kind, proto, _, address in _resolve_before(host, port, self.deadline):
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("GitHub metadata connection deadline exceeded")
+            sock = socket.socket(family, kind, proto)
+            try:
+                sock.settimeout(remaining)
+                for level, option, value in options or ():
+                    sock.setsockopt(level, option, value)
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(address)
+                # SSL takes ownership of the original descriptor. Keep a separate
+                # handle so shutdown still interrupts it during headers or body.
+                interrupt = sock.dup()
+                timer = threading.Timer(max(0, self.deadline - time.monotonic()),
+                                        self._interrupt, (interrupt,))
+                timer.daemon = True
+                try:
+                    timer.start()
+                except RuntimeError:
+                    interrupt.close()
+                    raise
+                self.sockets.append((timer, interrupt))
+                return sock
+            except OSError as failure:
+                error = failure
+                sock.close()
+            except BaseException:
+                sock.close()
+                raise
+        raise error
+
+    @staticmethod
+    def _interrupt(sock):
+        try:
+            sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def close(self):
+        try:
+            super().close()
+        finally:
+            for timer, sock in self.sockets:
+                timer.cancel()
+                sock.close()
+            self.sockets.clear()
+
+
 def _embedded_response(url, deadline, headers):
     """Read metadata without starting a Python process on Android."""
     with _MetadataSession() as session:
+        session.mount("https://", _AndroidDeadlineAdapter(deadline))
         with _open_response(session, url, deadline, headers) as response:
             if response.status_code in (200, 403):
                 try:
@@ -375,6 +493,8 @@ def _check_response(url, deadline, response, key):
         _github_failure(url, "rate_limited", response)
         raise limited
     failure = getattr(response, "_metadata_error", None)
+    if response.status_code == 403 and (failure or time.monotonic() >= deadline):
+        raise _github_failure(url, "request_denied", response)
     if failure:
         raise _github_failure(url, failure, response)
     _remaining(url, deadline, response)
@@ -438,8 +558,9 @@ def request_response(url, *, timeout=10, headers=None):
     headers, key = _request_details(url, headers)
     try:
         return _run_request(url, timeout, lambda deadline: _request_response(url, deadline, headers, key))
-    except (requests.RequestException, Urllib3HTTPError) as exc:
-        raise _github_failure(url, type(exc).__name__) from None
+    except (requests.RequestException, Urllib3HTTPError, OSError) as exc:
+        reason = "deadline_exceeded" if isinstance(exc, TimeoutError) else type(exc).__name__
+        raise _github_failure(url, reason) from None
 
 
 def _read_json(url, deadline, headers, key):
@@ -459,7 +580,8 @@ def _read_json(url, deadline, headers, key):
         try:
             payload = json.loads(raw)
         except (ValueError, UnicodeError) as exc:
-            raise _github_failure(url, type(exc).__name__, response) from None
+            reason = "request_denied" if response.status_code == 403 else type(exc).__name__
+            raise _github_failure(url, reason, response) from None
         if response.status_code == 403:
             if _secondary_limit(payload):
                 limited = _observe_rate_limit(response, credential, secondary=True)
@@ -475,8 +597,9 @@ def read_json(url, *, timeout=10, headers=None):
     headers, key = _request_details(url, headers)
     try:
         return _run_request(url, timeout, lambda deadline: _read_json(url, deadline, headers, key))
-    except (requests.RequestException, Urllib3HTTPError) as exc:
-        raise _github_failure(url, type(exc).__name__) from None
+    except (requests.RequestException, Urllib3HTTPError, OSError) as exc:
+        reason = "deadline_exceeded" if isinstance(exc, TimeoutError) else type(exc).__name__
+        raise _github_failure(url, reason) from None
 
 
 if __name__ == "__main__":

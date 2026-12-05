@@ -36,6 +36,10 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+class RetryJobSoon(Exception):
+    """A busy job should retry on the next scheduler tick."""
+
+
 @dataclass
 class Job:
     """One recurring task and what happened last time it ran."""
@@ -116,10 +120,15 @@ class Scheduler:
         return (time.monotonic() - job._last_started) >= seconds
 
     def _run(self, job: Job) -> None:
+        previous_start = job._last_started
         job._last_started = time.monotonic()
         job.last_run = _now_iso()
         try:
             job.last_result = str(job.run() or "done")
+            job.last_error = ""
+        except RetryJobSoon as exc:
+            job._last_started = previous_start
+            job.last_result = str(exc)
             job.last_error = ""
         except Exception as exc:
             # The job failed; the scheduler must not. Recorded where the
