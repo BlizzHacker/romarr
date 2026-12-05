@@ -38,6 +38,7 @@ _SECONDARY_MAX_DELAY = 15 * 60
 _RATE_LOCK = threading.Lock()
 _rate_pause_until = 0.0
 _token_pauses = {}
+# Preserve a limited request's backoff across successful reads of other URLs.
 _secondary_backoff = OrderedDict()
 _VALIDATOR_LOCK = threading.Lock()
 _validators = OrderedDict()
@@ -90,10 +91,11 @@ def _github_failure(url, reason, response=None):
     return GitHubMetadataError(reason)
 
 
-def _observe_rate_limit(response, credential, *, secondary=False):
+def _observe_rate_limit(response, key, *, secondary=False):
     """Pause new metadata calls for GitHub's stated quota window."""
     global _rate_pause_until
     headers = getattr(response, "headers", {}) or {}
+    credential = key[0]
 
     def seconds(header):
         value = headers.get(header, "")
@@ -108,7 +110,7 @@ def _observe_rate_limit(response, credential, *, secondary=False):
     if not (exhausted or secondary):
         if status in (200, 304):
             with _RATE_LOCK:
-                _secondary_backoff.pop(credential, None)
+                _secondary_backoff.pop(key, None)
         return None
 
     reset = seconds("X-RateLimit-Reset") - time.time() if exhausted else 0
@@ -116,14 +118,14 @@ def _observe_rate_limit(response, credential, *, secondary=False):
     with _RATE_LOCK:
         now = time.monotonic()
         if secondary:
-            previous_delay, expires = _secondary_backoff.get(credential, (0, 0))
+            previous_delay, expires = _secondary_backoff.get(key, (0, 0))
             if expires <= now:
                 previous_delay = 0
             minimum = min(_SECONDARY_MAX_DELAY, max(_SECONDARY_MIN_DELAY, 2 * previous_delay))
             if previous_delay or not wait:
                 wait = max(wait, minimum)
-            _secondary_backoff[credential] = (minimum, now + wait + _SECONDARY_MAX_DELAY)
-            _secondary_backoff.move_to_end(credential)
+            _secondary_backoff[key] = (minimum, now + wait + _SECONDARY_MAX_DELAY)
+            _secondary_backoff.move_to_end(key)
             while len(_secondary_backoff) > 128:
                 _secondary_backoff.popitem(last=False)
         until = now + (wait if wait > 0 else _SECONDARY_MIN_DELAY)
@@ -529,7 +531,7 @@ def _check_response_headers(url, response, key):
     if _no_store(getattr(response, "headers", {}) or {}):
         with _VALIDATOR_LOCK:
             _validators.pop(key, None)
-    limited = _observe_rate_limit(response, key[0])
+    limited = _observe_rate_limit(response, key)
     if limited is not None:
         _github_failure(url, "rate_limited", response)
         raise limited
@@ -565,7 +567,7 @@ def _request_response(url, deadline, headers, key):
                 except (ValueError, AttributeError):
                     secondary = False
                 if secondary:
-                    limited = _observe_rate_limit(response, credential, secondary=True)
+                    limited = _observe_rate_limit(response, key, secondary=True)
                     _github_failure(url, "rate_limited", response)
                     raise limited
         if response.status_code == 304 and cached is not None:
@@ -630,7 +632,7 @@ def _read_json(url, deadline, headers, key):
             raise _github_failure(url, reason, response) from None
         if response.status_code == 403:
             if _secondary_limit(payload):
-                limited = _observe_rate_limit(response, credential, secondary=True)
+                limited = _observe_rate_limit(response, key, secondary=True)
                 _github_failure(url, "rate_limited", response)
                 raise limited
             raise _github_failure(url, "request_denied", response)

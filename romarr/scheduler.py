@@ -68,6 +68,7 @@ class Job:
     #: monotonic was already large. That is why this only ever failed in CI.
     _last_started: float | None = field(default=None, repr=False)
     _retry_at: float | None = field(default=None, repr=False)
+    _delayed_retries: int = field(default=0, repr=False)
     _run_lock: object = field(default_factory=threading.Lock, repr=False, compare=False)
 
 
@@ -78,6 +79,8 @@ class Scheduler:
     #: that a one-minute job runs roughly every minute; coarse enough to cost
     #: nothing.
     TICK = 15.0
+    #: Return to the normal interval if a cooldown keeps deferring the job.
+    MAX_DELAYED_RETRIES = 3
 
     def __init__(self):
         self._jobs: list[Job] = []
@@ -138,17 +141,21 @@ class Scheduler:
     def _run(self, job: Job) -> None:
         previous_start = job._last_started
         job._last_started = time.monotonic()
-        job._retry_at = None
         job.last_run = _now_iso()
         try:
             job.last_result = str(job.run() or "done")
             job.last_error = ""
         except RetryJobSoon as exc:
-            job._last_started = previous_start
-            if exc.delay > 0:
-                job._retry_at = time.monotonic() + exc.delay
-            job.last_result = str(exc)
-            job.last_error = ""
+            if exc.delay <= 0 or job._delayed_retries < self.MAX_DELAYED_RETRIES:
+                job._last_started = previous_start
+                if exc.delay > 0:
+                    job._retry_at = time.monotonic() + exc.delay
+                    job._delayed_retries += 1
+                job.last_result = str(exc)
+                job.last_error = ""
+                return
+            job.last_error = str(exc)
+            job.last_result = ""
         except Exception as exc:
             # The job failed; the scheduler must not. Recorded where the
             # Tasks page can show it, because a job that fails silently on a
@@ -156,6 +163,8 @@ class Scheduler:
             job.last_error = f"{exc.__class__.__name__}: {exc}"
             job.last_result = ""
             log.warning("scheduled %s failed: %s", job.name, job.last_error)
+        job._retry_at = None
+        job._delayed_retries = 0
 
     # -- surface -------------------------------------------------------------
 
@@ -163,7 +172,7 @@ class Scheduler:
         """Run one job immediately, for the Tasks page's Run button."""
         for job in self._jobs:
             if job.name == name:
-                with self._lock, job._run_lock:
+                with job._run_lock, self._lock:
                     self._run(job)
                     return self.describe(job)
         return None

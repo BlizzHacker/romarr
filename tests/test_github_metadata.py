@@ -177,6 +177,7 @@ def test_secondary_backoff_honors_github_and_resets_after_success(monkeypatch):
     monkeypatch.setattr(github_metadata, "time", clock)
     outcomes = iter([
         _github_reply(429, headers={"Retry-After": "30"}),
+        _github_reply(200, {"pulls": []}),
         _github_reply(403, {"message": "You have exceeded a secondary rate limit"}),
         _github_reply(429, headers={"Retry-After": "1200"}),
         _github_reply(304),
@@ -198,11 +199,13 @@ def test_secondary_backoff_honors_github_and_resets_after_success(monkeypatch):
             github_metadata.read_json(REPO + "/pulls", headers=AUTH)
         assert len(calls) == count
         now += expected
+        if expected == 30:
+            assert github_metadata.read_json(REPO + "/pulls", headers=AUTH) == {"pulls": []}
     assert github_metadata.request_response(MAIN, headers=AUTH).status_code == 304
     with pytest.raises(github_metadata.GitHubMetadataRateLimited) as error:
         github_metadata.request_response(MAIN, headers=AUTH)
     assert error.value.retry_after == 60
-    assert len(calls) == 5
+    assert len(calls) == 6
 
 
 
