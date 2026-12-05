@@ -9596,7 +9596,10 @@ function wireCollectionPlanRows(root,titles){
   const refresh=()=>{
     offset=0;
     filtered=status.value?titles.filter(t=>(t.status||'unknown')===status.value):titles.slice();
-    if(order.value==='status') filtered.sort((a,b)=>(rank[a.status]??2)-(rank[b.status]??2));
+    const byName=(a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base',numeric:true});
+    filtered.sort(order.value==='status'
+      ?(a,b)=>(rank[a.status]??2)-(rank[b.status]??2)||byName(a,b)
+      :byName);
     draw();
   };
   status.onchange=order.onchange=refresh;

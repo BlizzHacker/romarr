@@ -299,11 +299,12 @@ def test_every_live_style_dat_name_maps_where_romarr_has_the_platform():
     assert {name: platform_for_dat(name) for name in expected} == expected
 
 
-def test_plan_filters_before_pagination_and_unsorts_cleanly():
+def test_plan_filters_and_sorts_display_names_before_pagination():
     _render_harness({}, """
 const controls={};
 const root={querySelector:key=>controls[key]||(controls[key]={value:''})};
 const titles=Array.from({length:301},(_,i)=>({name:'Have '+i,status:'unknown'}));
+titles.unshift({name:'Zeta (USA)',status:'missing'});
 titles.push({name:'Missing beyond first page',status:'missing'});
 wireCollectionPlanRows(root,titles);
 const rows=controls['[data-plan-rows]'], show=controls['[data-plan-status]'];
@@ -311,11 +312,13 @@ const order=controls['[data-plan-order]'], range=controls['[data-plan-range]'];
 assert.doesNotMatch(rows.innerHTML,/Missing beyond first page/);
 order.value='status'; order.onchange();
 assert.match(rows.innerHTML,/^<tr><td>Missing beyond first page/);
-assert.equal(titles[0].name,'Have 0');
+assert.equal(titles[0].name,'Zeta (USA)');
+order.value='title'; order.onchange();
+assert.match(rows.innerHTML,/^<tr><td>Have 0/);
 show.value='missing'; show.onchange();
 assert.match(rows.innerHTML,/Missing beyond first page/);
 assert.doesNotMatch(rows.innerHTML,/Have /);
-assert.match(range.textContent,/1 of 1/);
+assert.match(range.textContent,/1–2 of 2/);
 assert.equal(controls['[data-plan-next]'].hidden,true);
 show.value='unknown'; show.onchange();
 controls['[data-plan-next]'].onclick();
