@@ -46,6 +46,7 @@ function fixture() {
     const { hostname, pathname } = new URL(request.url);
     if (hostname === 'openrouter.ai') {
       state.providerCalls += 1;
+      if (state.rateLimitResponse) return state.rateLimitResponse;
       if (state.delayedBody) {
         return new Response(new ReadableStream({
           start(controller) {
@@ -189,4 +190,53 @@ test('an expired provider deadline fails cleanly without a retry or hold', async
   assert.equal(state.providerCalls, 1);
   assert.deepEqual(state.published, []);
   assert.equal(state.hold, null);
+});
+
+test('rate-limit diagnostics separate upstream capacity from account quota without logging provider text', async t => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const scenarios = [
+    { source: 'upstream_provider_shared_pool', logged: 'upstream_provider_shared_pool', retryAfter: null },
+    { source: 'openrouter_free_tier_per_minute', logged: 'openrouter_free_tier_per_minute', retryAfter: '120' },
+    { source: 'openrouter_free_tier_daily', logged: 'openrouter_free_tier_daily', retryAfter: '120' },
+    { source: 'unexpected sensitive provider text', logged: 'unclassified', retryAfter: null },
+  ];
+  for (const { source, logged, retryAfter } of scenarios) {
+    const { state, invoke } = fixture();
+    state.rateLimitResponse = Response.json({
+      error: {
+        code: 429,
+        message: 'sensitive error body',
+        metadata: { limit_source: source, raw: 'sensitive provider details' },
+      },
+    }, { status: 429, headers: retryAfter ? { 'Retry-After': retryAfter } : {} });
+    assert.match(await invoke(), /hold recorded/);
+    assert.equal(state.relayStatus, 429);
+    assert.equal(state.providerCalls, 1);
+    assert.deepEqual(state.published, []);
+    if (retryAfter || source === 'upstream_provider_shared_pool') {
+      assert.match(state.hold.description, /^until:\d{13}$/);
+    }
+    else assert.equal(state.hold.description, 'unknown');
+    assert.match(await invoke('check'), /hold active/);
+    assert.equal(state.providerCalls, 1);
+    assert.deepEqual(warn.mock.calls.at(-1)?.arguments, [
+      `OpenRouter rate limit (HTTP 429, source: ${logged}).`,
+    ]);
+  }
+});
+
+test('a confirmed upstream limit without reset gets a five-minute cooldown', () => {
+  const body = { error: { code: 429, metadata: { limit_source: 'upstream_provider_shared_pool' } } };
+  const response = new Response(null, { status: 429 });
+  const ends = now + 300_000;
+  const hold = rateLimit(response, body, now);
+  assert.equal(hold, `until:${ends}`);
+  assert.ok(holdReason(hold, false, ends - 1));
+  assert.equal(holdReason(hold, false, ends), null);
+  assert.equal(rateLimit(new Response(null, {
+    status: 429, headers: { 'Retry-After': '600' },
+  }), body, now), `until:${now + 600_000}`);
+  assert.equal(rateLimit(response, {
+    error: { code: 429, metadata: { limit_source: 'openrouter_free_tier_daily' } },
+  }, now), 'unknown');
 });
