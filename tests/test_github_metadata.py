@@ -58,7 +58,7 @@ def test_permission_denial_does_not_block_next_request(monkeypatch):
     monkeypatch.setattr(github_metadata.requests, "get", lambda *a, **kw: next(outcomes))
     with pytest.raises(github_metadata.GitHubMetadataError) as error:
         github_metadata.read_json(MAIN)
-    assert not isinstance(error.value, github_metadata.GitHubMetadataRateLimited)
+    assert error.value.reason == "request_denied"
     assert github_metadata.read_json(MAIN) == {"sha": "current"}
 
 
@@ -292,12 +292,12 @@ def test_stalled_worker_is_reaped_before_next_transport(monkeypatch, tmp_path, s
     (tmp_path / "collections.py").write_text("raise AssertionError('module shadowing')\n", encoding="utf-8")
     worker.write_text(
         "import json, pathlib, sys, time\n"
-        "url, _, _ = json.load(sys.stdin)\n"
+        "url, _, _, _ = json.load(sys.stdin)\n"
         "if url.endswith('/commits/main'):\n"
         "    pathlib.Path(__file__).with_suffix('.ready').touch()\n"
         "    time.sleep(60)\n"
         "else:\n"
-        "    sys.stdout.buffer.write(json.dumps([200, 'utf-8', {}]).encode() + b'\\n')\n"
+        "    sys.stdout.buffer.write(json.dumps([200, 'utf-8', {}, url]).encode() + b'\\n')\n"
         "    sys.stdout.buffer.write(b'ok\\n' + json.dumps({'ok': True}).encode())\n",
         encoding="utf-8",
     )
@@ -386,14 +386,14 @@ def test_worker_timeout_preserves_no_store_headers(monkeypatch, tmp_path, read, 
     worker = tmp_path / "transport.py"
     worker.write_text(
         "import json, sys, time\n"
-        "url, _, headers = json.load(sys.stdin)\n"
+        "url, _, _, validator = json.load(sys.stdin)\n"
         "out = sys.stdout.buffer\n"
-        "if headers.get('If-None-Match'):\n"
-        "    out.write(b'[200, \"utf-8\", {\"Cache-Control\": \"no-store\"}]\\n')\n"
+        "if validator:\n"
+        "    out.write(json.dumps([200, 'utf-8', {'Cache-Control': 'no-store'}, url]).encode() + b'\\n' )\n"
         "    out.flush()\n"
         "    time.sleep(60)\n"
         "else:\n"
-        "    out.write(b'[200, \"utf-8\", {}]\\nok\\n{\"fresh\": true}')\n",
+        "    out.write(json.dumps([200, 'utf-8', {}, url]).encode() + b'\\nok\\n{\"fresh\": true}' )\n",
         encoding="utf-8",
     )
     cached = _github_reply(200, {"old": True}, {"ETag": '"before"'})
@@ -460,7 +460,7 @@ def test_metadata_follows_only_bounded_api_redirects(monkeypatch):
     monkeypatch.setattr(github_metadata._MetadataSession, "get", get)
     with github_metadata._MetadataSession() as session:
         result = github_metadata._open_response(
-            session, MAIN, time.monotonic() + 5, {**AUTH, "If-None-Match": '"original"'})
+            session, MAIN, time.monotonic() + 5, AUTH, (MAIN, '"original"'))
     assert result.json() == {"sha": "canonical"}
     assert calls == [(MAIN, AUTH["Authorization"], '"original"'),
                      (canonical, AUTH["Authorization"], None)]
@@ -481,6 +481,29 @@ def test_metadata_follows_only_bounded_api_redirects(monkeypatch):
         assert requests == [MAIN] * count
 
 
+
+@pytest.mark.parametrize("read", [github_metadata.request_response, github_metadata.read_json])
+def test_redirect_revalidates_only_at_terminal_url(monkeypatch, read):
+    monkeypatch.setattr(github_metadata, "_android_runtime", lambda: True)
+    monkeypatch.setattr(github_metadata, "_fetch_response", subprocess_fetch)
+    canonical = github_metadata.API + "/repositories/123/commits/main"
+    calls = []
+
+    def get(_session, url, **kwargs):
+        etag = kwargs["headers"].get("If-None-Match")
+        calls.append((url, etag))
+        if url == MAIN:
+            return _github_reply(301, headers={"Location": canonical})
+        if etag == '"terminal"':
+            return _github_reply(304)
+        return _github_reply(200, {"sha": "canonical"}, {"ETag": '"terminal"'})
+
+    monkeypatch.setattr(github_metadata._MetadataSession, "get", get)
+    read(MAIN, headers=AUTH)
+    assert github_metadata.read_json(MAIN, headers=AUTH) == {"sha": "canonical"}
+    assert calls == [(MAIN, None), (canonical, None), (MAIN, None), (canonical, '"terminal"')]
+
+
 def test_embedded_dns_timeout_does_not_hold_request_slot(monkeypatch):
     """A stalled platform DNS lookup cannot keep all metadata callers busy."""
     from threading import Event
@@ -499,7 +522,7 @@ def test_embedded_dns_timeout_does_not_hold_request_slot(monkeypatch):
     monkeypatch.setattr(github_metadata, "_resolving", None)
     monkeypatch.setattr(github_metadata.socket, "getaddrinfo", resolve)
     monkeypatch.setattr(github_metadata, "_fetch_response",
-                        lambda url, deadline, headers:
+                        lambda url, deadline, headers, validator:
                             github_metadata._resolve_before("api.github.com", 443, deadline))
     try:
         with pytest.raises(github_metadata.GitHubMetadataError) as failure:

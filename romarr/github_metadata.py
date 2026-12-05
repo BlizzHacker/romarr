@@ -169,7 +169,7 @@ def _remember_validator(key, response, payload, *, size):
         if size > _MAX_METADATA_BYTES or _no_store(headers) or not _valid_etag(etag):
             _validators.pop(key, None)
             return
-        _validators[key] = (etag, deepcopy(payload), headers.get("Link"))
+        _validators[key] = (response.url or key[1], etag, deepcopy(payload), headers.get("Link"))
         _validators.move_to_end(key)
         while len(_validators) > 24:
             _validators.popitem(last=False)
@@ -177,10 +177,10 @@ def _remember_validator(key, response, payload, *, size):
 
 def _freshen_validator(key, cached, response):
     """Reuse this payload and retain the updated metadata for later revalidation."""
-    etag = response.headers.get("ETag", cached[0])
+    etag = response.headers.get("ETag", cached[1])
     if not _valid_etag(etag):
-        etag = cached[0]
-    refreshed = (etag, cached[1], response.headers.get("Link", cached[2]))
+        etag = cached[1]
+    refreshed = (cached[0], etag, cached[2], response.headers.get("Link", cached[3]))
     with _VALIDATOR_LOCK:
         if _no_store(response.headers):
             _validators.pop(key, None)
@@ -190,13 +190,21 @@ def _freshen_validator(key, cached, response):
     return refreshed
 
 
-def _conditional(key, headers):
+def _validator(key):
     with _VALIDATOR_LOCK:
-        cached = _validators.get(key)
-    headers.pop("If-None-Match", None)
-    if cached is not None:
-        headers["If-None-Match"] = cached[0]
-    return cached
+        return _validators.get(key)
+
+
+def _conditional_headers(headers, target, validator):
+    hop_headers = headers.copy()
+    hop_headers.pop("If-None-Match", None)
+    if validator is not None and validator[0] == target:
+        hop_headers["If-None-Match"] = validator[1]
+    return hop_headers
+
+
+def _matches_validator(response, url, validator):
+    return validator is not None and validator[0] == (response.url or url)
 
 
 def _validate_url(url):
@@ -300,14 +308,15 @@ class _MetadataSession(requests.Session):
         return None
 
 
-def _open_response(session, url, deadline, headers):
+def _open_response(session, url, deadline, headers, validator=None):
     # An explicit auth handler prevents netrc from replacing the selected credential.
     session.auth = lambda request: request
     target = url
     for redirects in range(_MAX_REDIRECTS + 1):
-        response = session.get(target, timeout=_remaining(url, deadline), headers=headers,
-                               stream=True, allow_redirects=False)
+        response = session.get(target, timeout=_remaining(url, deadline),
+                               headers=_conditional_headers(headers, target, validator), stream=True, allow_redirects=False)
         if not response.is_redirect:
+            response.url = target
             return response
         response.close()
         if redirects == _MAX_REDIRECTS:
@@ -317,9 +326,6 @@ def _open_response(session, url, deadline, headers):
             _validate_url(target)
         except ValueError:
             raise _github_failure(url, "invalid_redirect", response) from None
-        # An ETag for the original URL might identify a different resource.
-        headers = headers.copy()
-        headers.pop("If-None-Match", None)
 
 
 def _resolve_before(host, port, deadline):
@@ -432,11 +438,11 @@ class _AndroidDeadlineAdapter(requests.adapters.HTTPAdapter):
             self.sockets.clear()
 
 
-def _embedded_response(url, deadline, headers):
+def _embedded_response(url, deadline, headers, validator):
     """Read metadata without starting a Python process on Android."""
     with _MetadataSession() as session:
         session.mount("https://", _AndroidDeadlineAdapter(deadline))
-        with _open_response(session, url, deadline, headers) as response:
+        with _open_response(session, url, deadline, headers, validator) as response:
             observation = _ANDROID_OBSERVATION.get()
             if observation is not None:
                 key, observed = observation
@@ -460,16 +466,16 @@ def _embedded_response(url, deadline, headers):
 
 def _worker():
     """Return bounded metadata through pipes and keep credentials out of argv."""
-    url, timeout, supplied_headers = json.load(sys.stdin)
+    url, timeout, supplied_headers, validator = json.load(sys.stdin)
     headers, _ = _request_details(url, supplied_headers)
     deadline = time.monotonic() + timeout
     output = sys.stdout.buffer
     try:
         with _MetadataSession() as session:
-            with _open_response(session, url, deadline, headers) as response:
+            with _open_response(session, url, deadline, headers, validator) as response:
                 selected = {name: response.headers[name] for name in _RESPONSE_HEADERS
                             if name in response.headers}
-                output.write(json.dumps([response.status_code, response.encoding, selected]).encode() + b"\n")
+                output.write(json.dumps([response.status_code, response.encoding, selected, response.url]).encode() + b"\n")
                 output.flush()
                 body = b""
                 if response.status_code in (200, 403):
@@ -481,12 +487,13 @@ def _worker():
         output.write(type(exc).__name__.encode("ascii") + b"\n")
 
 
-def _fetch_response(url, deadline, headers):
+def _fetch_response(url, deadline, headers, validator=None):
     """Use a cancellable subprocess when a standalone interpreter is available."""
     if _android_runtime():
-        return _embedded_response(url, deadline, headers)
+        return _embedded_response(url, deadline, headers, validator)
     remaining = _remaining(url, deadline)
-    request = json.dumps([url, remaining, dict(headers)]).encode()
+    conditional = validator[:2] if validator is not None else None
+    request = json.dumps([url, remaining, dict(headers), conditional]).encode()
     timed_out = False
     try:
         completed = subprocess.run(
@@ -503,7 +510,7 @@ def _fetch_response(url, deadline, headers):
 
     head, _, rest = output.partition(b"\n")
     try:
-        status, encoding, response_headers = json.loads(head)
+        status, encoding, response_headers, terminal_url = json.loads(head)
     except (TypeError, ValueError):
         if timed_out:
             raise _github_failure(url, "deadline_exceeded") from None
@@ -513,7 +520,7 @@ def _fetch_response(url, deadline, headers):
     state, _, body = rest.partition(b"\n")
     response = requests.Response()
     response.status_code = status
-    response.url = url
+    response.url = terminal_url
     response.encoding = encoding
     response.headers.update(response_headers)
     response._content = body
@@ -553,8 +560,8 @@ def _request_response(url, deadline, headers, key):
     paused = _pause_remaining(credential)
     if paused > 0:
         raise GitHubMetadataRateLimited(paused)
-    cached = _conditional(key, headers)
-    response = _fetch_response(url, deadline, headers)
+    cached = _validator(key)
+    response = _fetch_response(url, deadline, headers, cached)
     try:
         _check_response(url, deadline, response, key)
         if response.status_code in (200, 403):
@@ -570,11 +577,11 @@ def _request_response(url, deadline, headers, key):
                     limited = _observe_rate_limit(response, key, secondary=True)
                     _github_failure(url, "rate_limited", response)
                     raise limited
-        if response.status_code == 304 and cached is not None:
-            etag, payload, link = _freshen_validator(key, cached, response)
+        if response.status_code == 304 and _matches_validator(response, url, cached):
+            terminal_url, etag, payload, link = _freshen_validator(key, cached, response)
             cached_response = requests.Response()
             cached_response.status_code = 200
-            cached_response.url = url
+            cached_response.url = terminal_url
             cached_response.headers["ETag"] = etag
             if link is not None:
                 cached_response.headers["Link"] = link
@@ -616,11 +623,11 @@ def _read_json(url, deadline, headers, key):
     paused = _pause_remaining(credential)
     if paused > 0:
         raise GitHubMetadataRateLimited(paused)
-    cached = _conditional(key, headers)
-    with _fetch_response(url, deadline, headers) as response:
+    cached = _validator(key)
+    with _fetch_response(url, deadline, headers, cached) as response:
         _check_response(url, deadline, response, key)
-        if response.status_code == 304 and cached is not None:
-            _, payload, _ = _freshen_validator(key, cached, response)
+        if response.status_code == 304 and _matches_validator(response, url, cached):
+            _, _, payload, _ = _freshen_validator(key, cached, response)
             return deepcopy(payload)
         if response.status_code not in (200, 403):
             raise _github_failure(url, "http_error", response)

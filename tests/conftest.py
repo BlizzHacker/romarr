@@ -31,9 +31,10 @@ def isolate_github_metadata_state(monkeypatch):
     monkeypatch.setattr(github_metadata, "_secondary_backoff", OrderedDict())
     monkeypatch.setattr(github_metadata, "_validators", OrderedDict())
 
-    def fetch(url, deadline, headers):
+    def fetch(url, deadline, headers, validator=None):
         return github_metadata.requests.get(
-            url, timeout=github_metadata._remaining(url, deadline), headers=headers,
+            url, timeout=github_metadata._remaining(url, deadline),
+            headers=github_metadata._conditional_headers(headers, url, validator),
             stream=True, allow_redirects=False)
 
     monkeypatch.setattr(github_metadata, "_fetch_response", fetch)
