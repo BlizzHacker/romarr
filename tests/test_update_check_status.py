@@ -2,11 +2,12 @@
 
 from datetime import datetime, timezone
 import threading
+from contextvars import ContextVar
 
 import pytest
 import requests
 
-from romarr import selfupdate
+from romarr import github_metadata, nightly, selfupdate
 from romarr.app import ROMarr
 from romarr.scheduler import Scheduler
 
@@ -319,6 +320,23 @@ def test_docker_configured_auto_apply_is_not_effective(tmp_path, monkeypatch):
     assert status["settings"]["auto_update_reason"] == "install_cannot_self_update"
 
 
+@pytest.mark.parametrize("channel", ["stable", "nightly", "beta"])
+def test_metadata_contention_returns_busy_without_recording_failure(tmp_path, monkeypatch, channel):
+    svc = _svc(tmp_path)
+    monkeypatch.setattr(svc, "_effective_update_channel", lambda settings: channel)
+    monkeypatch.setattr(nightly, "running_main_revision", lambda *args, **kwargs: "a" * 40)
+    monkeypatch.setattr(requests, "get", lambda *args, **kwargs: pytest.fail("Unexpected GitHub request"))
+    previous = svc.update_status()["check_status"]
+
+    with github_metadata._FETCH_SLOT:
+        result = svc.run_command("UpdateCheck")
+
+    assert result["ok"] is False
+    assert result["busy"] is True
+    assert result["update_available"] is False
+    assert svc.update_status()["check_status"] == previous
+
+
 def test_in_flight_manual_check_returns_busy_without_second_request(
         tmp_path, monkeypatch):
     """Reject overlapping manual checks without extra network requests."""
@@ -515,7 +533,7 @@ def test_scheduled_check_waits_for_manual_check_and_applies_once(
     fetched, release, lock_attempted, finished = (
         threading.Event(), threading.Event(), threading.Event(), threading.Event())
     requests_seen, applied, errors, answers = [], [], [], []
-    observed_threads = set()
+    observe_request = ContextVar("observe_update_request", default=False)
 
     real_lock = svc._update_check_lock
 
@@ -540,7 +558,7 @@ def test_scheduled_check_waits_for_manual_check_and_applies_once(
 
     def controlled_get(*args, **kwargs):
         """Hold only the first (manual) GitHub request during overlap."""
-        if threading.current_thread() not in observed_threads:
+        if not observe_request.get():
             return Release()
         requests_seen.append(True)
         if len(requests_seen) == 1:
@@ -550,6 +568,7 @@ def test_scheduled_check_waits_for_manual_check_and_applies_once(
 
     def manual():
         """Run the first check without applying a release."""
+        observe_request.set(True)
         try:
             answers.append(svc.run_command("UpdateCheck"))
         except BaseException as err:
@@ -557,6 +576,7 @@ def test_scheduled_check_waits_for_manual_check_and_applies_once(
 
     def scheduled():
         """Start the daily sweep while manual checking owns its lock."""
+        observe_request.set(True)
         try:
             answers.append(svc.check_update())
         except BaseException as err:
@@ -571,7 +591,6 @@ def test_scheduled_check_waits_for_manual_check_and_applies_once(
                         or {"ok": True, "message": "started"})
     first = threading.Thread(target=manual)
     second = threading.Thread(target=scheduled)
-    observed_threads.update((first, second))
     first.start()
     try:
         assert fetched.wait(5)

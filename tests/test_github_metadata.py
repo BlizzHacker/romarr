@@ -1,0 +1,369 @@
+"""Regression coverage for authenticated revalidation and shared cooldowns."""
+
+import json
+from threading import Thread
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from romarr import github_metadata
+from romarr.github_metadata import _fetch_response as subprocess_fetch
+
+REPO = github_metadata.API + "/repos/BlizzHacker/romarr"
+MAIN = REPO + "/commits/main"
+AUTH = {"Authorization": "Bearer release-reader"}
+
+
+def _github_reply(status, payload=None, headers=None):
+    reply = github_metadata.requests.Response()
+    reply.status_code = status
+    reply.headers.update(headers or {})
+    reply._content = json.dumps(payload).encode()
+    reply._content_consumed = True
+    return reply
+
+
+def test_read_revalidates_etag_across_update_callers(monkeypatch):
+    request_headers = []
+    outcomes = iter([
+        _github_reply(200, {"sha": "first"}, {"ETag": '"main-1"'}),
+        _github_reply(304),
+        _github_reply(200, {"sha": "second"}, {"ETag": '"main-2"'}),
+    ])
+
+    def get(url, **kwargs):
+        request_headers.append(kwargs["headers"])
+        return next(outcomes)
+
+    monkeypatch.setattr(github_metadata.requests, "get", get)
+    assert github_metadata.read_json(MAIN, headers=AUTH) == {"sha": "first"}
+    assert github_metadata.request_response(MAIN, headers=AUTH).json() == {"sha": "first"}
+    assert github_metadata.read_json(MAIN, headers={"Authorization": "Bearer different-reader"}) == {"sha": "second"}
+    assert [row.get("If-None-Match") for row in request_headers] == [None, '"main-1"', None]
+
+
+def test_permission_denial_does_not_block_next_request(monkeypatch):
+    outcomes = iter([_github_reply(403, {"message": "Resource not accessible"}),
+                     _github_reply(200, {"sha": "current"})])
+    monkeypatch.setattr(github_metadata.requests, "get", lambda *a, **kw: next(outcomes))
+    with pytest.raises(github_metadata.GitHubMetadataError) as error:
+        github_metadata.read_json(MAIN)
+    assert not isinstance(error.value, github_metadata.GitHubMetadataRateLimited)
+    assert github_metadata.read_json(MAIN) == {"sha": "current"}
+
+
+def test_secondary_limit_blocks_other_metadata_for_same_token(monkeypatch):
+    clock = SimpleNamespace(monotonic=lambda: 1000, time=lambda: 2000)
+    monkeypatch.setattr(github_metadata, "time", clock)
+    calls = []
+
+    def get(url, **kwargs):
+        calls.append(url)
+        return _github_reply(403, {"message": "You have exceeded a secondary rate limit"})
+
+    monkeypatch.setattr(github_metadata.requests, "get", get)
+    with pytest.raises(github_metadata.GitHubMetadataRateLimited):
+        github_metadata.read_json(REPO + "/pulls", headers=AUTH)
+    with pytest.raises(github_metadata.GitHubMetadataRateLimited) as error:
+        github_metadata.request_response(MAIN, headers=AUTH)
+    assert error.value.retry_after == 60
+    assert len(calls) == 1
+
+
+def test_rejects_a_different_host_before_sending_authorization(monkeypatch):
+    """A metadata call must never forward its credential to another host."""
+    monkeypatch.setattr(github_metadata.requests, "get", lambda *args, **kwargs: pytest.fail("unexpected request"))
+    with pytest.raises(ValueError, match="Expected a GitHub API"):
+        github_metadata.request_response("https://api.github.com.example.test/repos/example/project", headers=AUTH)
+
+
+def test_no_store_replaces_previous_validator(monkeypatch):
+    """A repository that disables storage must lose its old validator."""
+    answers = iter([_github_reply(200, {"sha": "first"}, {"ETag": '"first"'}),
+                    _github_reply(200, {"sha": "second"}, {"ETag": '"second"', "Cache-Control": "no-store"}),
+                    _github_reply(200, {"sha": "third"})])
+    conditional = []
+
+    def get(url, **kwargs):
+        conditional.append(kwargs["headers"].get("If-None-Match"))
+        return next(answers)
+
+    monkeypatch.setattr(github_metadata.requests, "get", get)
+    for sha in ("first", "second", "third"):
+        assert github_metadata.read_json(MAIN) == {"sha": sha}
+    assert conditional == [None, '"first"', None]
+
+
+@pytest.mark.parametrize("read", [github_metadata.request_response, github_metadata.read_json])
+@pytest.mark.parametrize("failure", ["invalid_json", "response_too_large"])
+def test_no_store_evicts_validator_when_response_body_fails(monkeypatch, read, failure):
+    cached = _github_reply(200, {"sha": "first"}, {"ETag": '"first"'})
+    failed = _github_reply(200, headers={"ETag": '"second"', "Cache-Control": "no-store"})
+    failed._content = b"{"
+    if failure == "response_too_large":
+        failed._metadata_error = failure
+    current = _github_reply(200, {"sha": "third"}, {"ETag": '"third"'})
+    outcomes = iter([cached, failed, current])
+    validators = []
+
+    def get(url, **kwargs):
+        validators.append(kwargs["headers"].get("If-None-Match"))
+        return next(outcomes)
+
+    monkeypatch.setattr(github_metadata.requests, "get", get)
+    assert github_metadata.read_json(MAIN) == {"sha": "first"}
+    if read is github_metadata.request_response and failure == "invalid_json":
+        with pytest.raises(ValueError):
+            read(MAIN).json()
+    else:
+        with pytest.raises(github_metadata.GitHubMetadataError):
+            read(MAIN)
+    assert github_metadata.read_json(MAIN) == {"sha": "third"}
+    assert validators == [None, '"first"', None]
+
+
+def test_revalidation_preserves_pagination_and_pins_api_version(monkeypatch):
+    page = REPO + "/pulls?per_page=50&page=1"
+    next_page = REPO + "/pulls?per_page=50&page=2"
+    payload = [{"number": 85}]
+    outcomes = iter([
+        _github_reply(200, payload, {"ETag": '"pulls-1"', "Link": f'<{next_page}>; rel="next"'}),
+        _github_reply(304),
+    ])
+    requests = []
+
+    def get(url, **kwargs):
+        requests.append((url, kwargs["headers"]))
+        return next(outcomes)
+
+    monkeypatch.setattr(github_metadata.requests, "get", get)
+    assert github_metadata.read_json(page, headers=AUTH) == payload
+    response = github_metadata.request_response(page, headers=AUTH)
+    assert response.json() == payload
+    assert response.links["next"]["url"] == next_page
+    assert response.headers["ETag"] == '"pulls-1"'
+    assert [url for url, _ in requests] == [page, page]
+    assert all(headers["X-GitHub-Api-Version"] == "2022-11-28" for _, headers in requests)
+    assert requests[1][1]["If-None-Match"] == '"pulls-1"'
+
+
+def test_manual_and_scheduled_requests_share_one_in_flight_slot(monkeypatch):
+    calls = []
+
+    def get(url, **kwargs):
+        calls.append(url)
+        with pytest.raises(github_metadata.GitHubMetadataBusy):
+            github_metadata.read_json(REPO + "/pulls")
+        return _github_reply(200, {"sha": "current"})
+
+    monkeypatch.setattr(github_metadata.requests, "get", get)
+    assert github_metadata.request_response(MAIN, headers=AUTH).json() == {"sha": "current"}
+    assert calls == [MAIN]
+
+
+def test_secondary_backoff_honors_github_and_resets_after_success(monkeypatch):
+    now = 1000
+    clock = SimpleNamespace(monotonic=lambda: now, time=lambda: now)
+    monkeypatch.setattr(github_metadata, "time", clock)
+    outcomes = iter([
+        _github_reply(429, headers={"Retry-After": "30"}),
+        _github_reply(403, {"message": "You have exceeded a secondary rate limit"}),
+        _github_reply(429, headers={"Retry-After": "1200"}),
+        _github_reply(304),
+        _github_reply(429),
+    ])
+    calls = []
+
+    def get(url, **kwargs):
+        calls.append(url)
+        return next(outcomes)
+
+    monkeypatch.setattr(github_metadata.requests, "get", get)
+    for expected in (30, 120, 1200):
+        with pytest.raises(github_metadata.GitHubMetadataRateLimited) as error:
+            github_metadata.request_response(MAIN, headers=AUTH)
+        assert error.value.retry_after == expected
+        count = len(calls)
+        with pytest.raises(github_metadata.GitHubMetadataRateLimited):
+            github_metadata.read_json(REPO + "/pulls", headers=AUTH)
+        assert len(calls) == count
+        now += expected
+    assert github_metadata.request_response(MAIN, headers=AUTH).status_code == 304
+    with pytest.raises(github_metadata.GitHubMetadataRateLimited) as error:
+        github_metadata.request_response(MAIN, headers=AUTH)
+    assert error.value.retry_after == 60
+    assert len(calls) == 5
+
+
+
+@pytest.mark.parametrize("read", [github_metadata.request_response, github_metadata.read_json])
+def test_slow_response_body_is_closed_at_deadline(monkeypatch, read):
+    now = 1000
+    clock = SimpleNamespace(monotonic=lambda: now, time=lambda: now)
+    monkeypatch.setattr(github_metadata, "time", clock)
+    received = []
+    closed = []
+    response = _github_reply(200)
+    response._content = False
+    response._content_consumed = False
+
+    def read1(size, *, decode_content):
+        nonlocal now
+        now += 4
+        received.append(size)
+        return b"x"
+
+    response.raw = SimpleNamespace(read1=read1, close=lambda: closed.append(True))
+    monkeypatch.setattr(github_metadata.requests, "get", lambda *a, **kw: response)
+    with pytest.raises(github_metadata.GitHubMetadataError):
+        read(MAIN, timeout=10)
+    assert github_metadata._FETCH_SLOT.acquire(timeout=5)
+    github_metadata._FETCH_SLOT.release()
+    assert len(received) == 3
+    assert closed == [True]
+
+
+@pytest.mark.parametrize("read", [github_metadata.request_response, github_metadata.read_json])
+def test_response_body_cap_rejects_partial_payload_and_releases_slot(monkeypatch, read):
+    monkeypatch.setattr(github_metadata, "_MAX_METADATA_BYTES", 24)
+    body = _github_reply(200, headers={"ETag": '"oversized"'})
+    body._content = False
+    body._content_consumed = False
+    chunks = iter([b'{"name":"', b"too long for this test", b'"}'])
+    closed = []
+    body.raw = SimpleNamespace(
+        read1=lambda size, *, decode_content: next(chunks, b""),
+        close=lambda: closed.append(True),
+    )
+    outcomes = iter([body, _github_reply(200, {"ok": True})])
+    sent_headers = []
+
+    def get(url, **kwargs):
+        sent_headers.append(kwargs["headers"])
+        return next(outcomes)
+
+    monkeypatch.setattr(github_metadata.requests, "get", get)
+    with pytest.raises(github_metadata.GitHubMetadataError) as error:
+        read(MAIN, headers=AUTH)
+
+    assert error.value.reason == "response_too_large"
+    assert closed == [True]
+    assert github_metadata.read_json(MAIN, headers=AUTH) == {"ok": True}
+    assert all("If-None-Match" not in headers for headers in sent_headers)
+
+
+def test_android_metadata_uses_embedded_transport(monkeypatch):
+    """Keep both readers functional without a standalone Android interpreter."""
+    monkeypatch.setenv("ROMARR_ANDROID", "1")
+    monkeypatch.setattr(github_metadata, "_fetch_response", subprocess_fetch)
+    monkeypatch.setattr(github_metadata.subprocess, "run",
+                        lambda *args, **kwargs: pytest.fail("Android launched Python"))
+    requests = []
+
+    def get(session, url, **kwargs):
+        assert kwargs["stream"] and not kwargs["allow_redirects"]
+        assert kwargs["headers"]["Authorization"] == AUTH["Authorization"]
+        requests.append(url)
+        return _github_reply(200, {"sha": "current"})
+
+    monkeypatch.setattr(github_metadata._MetadataSession, "get", get)
+    assert github_metadata.request_response(MAIN, headers=AUTH).json() == {"sha": "current"}
+    assert github_metadata.read_json(MAIN, headers=AUTH) == {"sha": "current"}
+    assert requests == [MAIN, MAIN]
+
+
+def test_stalled_worker_is_reaped_before_next_transport(monkeypatch, tmp_path):
+    """Stop a waiting worker at the deadline and allow the next metadata request."""
+    worker = tmp_path / "transport.py"
+    started = tmp_path / "transport.ready"
+    (tmp_path / "collections.py").write_text("raise AssertionError('module shadowing')\n", encoding="utf-8")
+    worker.write_text(
+        "import json, pathlib, sys, time\n"
+        "url, _, _ = json.load(sys.stdin)\n"
+        "if url.endswith('/commits/main'):\n"
+        "    pathlib.Path(__file__).with_suffix('.ready').touch()\n"
+        "    time.sleep(60)\n"
+        "else:\n"
+        "    sys.stdout.buffer.write(json.dumps([200, 'utf-8', {}]).encode() + b'\\n')\n"
+        "    sys.stdout.buffer.write(b'ok\\n' + json.dumps({'ok': True}).encode())\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(github_metadata, "_WORKER_PATH", worker)
+    monkeypatch.setattr(github_metadata, "_fetch_response", subprocess_fetch)
+    errors = []
+
+    def request():
+        try:
+            github_metadata.request_response(MAIN, timeout=3)
+        except github_metadata.GitHubMetadataError as error:
+            errors.append(error.reason)
+
+    thread = Thread(target=request, daemon=True)
+    thread.start()
+    try:
+        poll_until = time.monotonic() + 2
+        while not started.exists() and time.monotonic() < poll_until:
+            time.sleep(0.02)
+        assert started.exists()
+        with pytest.raises(github_metadata.GitHubMetadataBusy):
+            github_metadata.request_response(REPO + "/pulls")
+    finally:
+        thread.join(5)
+    assert not thread.is_alive()
+    assert errors == ["deadline_exceeded"]
+    assert github_metadata.request_response(REPO + "/pulls").json() == {"ok": True}
+
+
+@pytest.mark.parametrize("read_first", [github_metadata.request_response, github_metadata.read_json])
+def test_repeated_304_updates_and_evicts_validator(monkeypatch, read_first):
+    """Keep refreshed pagination and drop the validator after a no-store response."""
+    page = REPO + "/pulls?per_page=50&page=1"
+    old_link = f'<{REPO}/pulls?page=2>; rel="next"'
+    new_link = f'<{REPO}/pulls?page=3>; rel="next"'
+    payload = [{"number": 85}]
+    responses = iter([
+        _github_reply(200, payload, {"ETag": '"page"', "Link": old_link}),
+        _github_reply(304, headers={"ETag": '"page"', "Link": new_link}),
+        _github_reply(304),
+        _github_reply(304, headers={"Cache-Control": "max-age=0, no-store"}),
+        _github_reply(200, payload),
+    ])
+    validators = []
+
+    def get(url, **kwargs):
+        validators.append(kwargs["headers"].get("If-None-Match"))
+        return next(responses)
+
+    monkeypatch.setattr(github_metadata.requests, "get", get)
+    read_first(page, headers=AUTH)
+    read_first(page, headers=AUTH)
+    refreshed = github_metadata.request_response(page, headers=AUTH)
+    assert refreshed.json() == payload and refreshed.headers["Link"] == new_link
+    read_first(page, headers=AUTH)
+    assert github_metadata.request_response(page, headers=AUTH).json() == payload
+    assert validators == [None, '"page"', '"page"', '"page"', None]
+
+
+@pytest.mark.parametrize("read", [github_metadata.request_response, github_metadata.read_json])
+def test_late_rate_limit_response_still_sets_cooldown(monkeypatch, read):
+    now = 1000
+    clock = SimpleNamespace(monotonic=lambda: now, time=lambda: now)
+    monkeypatch.setattr(github_metadata, "time", clock)
+    calls = []
+
+    def get(url, **kwargs):
+        nonlocal now
+        calls.append(url)
+        now += 11
+        return _github_reply(429, headers={"Retry-After": "90"})
+
+    monkeypatch.setattr(github_metadata.requests, "get", get)
+    with pytest.raises(github_metadata.GitHubMetadataError):
+        read(MAIN, headers=AUTH, timeout=10)
+    assert github_metadata._FETCH_SLOT.acquire(timeout=5)
+    github_metadata._FETCH_SLOT.release()
+    with pytest.raises(github_metadata.GitHubMetadataRateLimited) as error:
+        github_metadata.request_response(REPO + "/pulls", headers=AUTH)
+    assert error.value.retry_after == 90
+    assert calls == [MAIN]

@@ -112,6 +112,8 @@ class NightlyCheckError(Exception):
 
 def _github_json(request_get, url: str, headers: dict) -> dict:
     """Fetch one bounded GitHub API response, retaining rate-limit distinctions."""
+    from .github_metadata import GitHubMetadataBusy, GitHubMetadataRateLimited
+
     try:
         response = request_get(url, timeout=10, headers=headers)
         code = getattr(response, "status_code", None)
@@ -123,7 +125,9 @@ def _github_json(request_get, url: str, headers: dict) -> dict:
                 "github.com limited or denied the Nightly revision check")
         response.raise_for_status()
         answer = response.json()
-    except NightlyCheckError:
+    except GitHubMetadataRateLimited as err:
+        raise NightlyCheckError("rate_limited", str(err)) from err
+    except (GitHubMetadataBusy, NightlyCheckError):
         raise
     except Exception as err:
         raise NightlyCheckError(
@@ -149,8 +153,9 @@ def compare_main_revision(running: str, request_get, headers: dict) -> dict:
         if latest == running:
             return {"state": "current", "reason": "nightly_revision_equal",
                     "latest_revision": latest}
-        compared = _github_json(request_get, COMPARE_URL + running + "..." + latest,
-                                headers)
+        # GitHub returns ancestry on every page and changed files only on page one.
+        comparison_url = f"{COMPARE_URL}{running}...{latest}?per_page=1&page=2"
+        compared = _github_json(request_get, comparison_url, headers)
         base = compared.get("base_commit") or {}
         ancestor = compared.get("merge_base_commit") or {}
         ahead = compared.get("ahead_by")
