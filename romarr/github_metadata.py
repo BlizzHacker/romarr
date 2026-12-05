@@ -1,11 +1,14 @@
 """Shared REST metadata transport for GitHub reads."""
 
 from collections import OrderedDict
+from concurrent.futures import Future
+from contextvars import copy_context
 from copy import deepcopy
 import hashlib
 import json
 import logging
 import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -198,14 +201,44 @@ def _request_details(url, supplied_headers):
     return headers, (credential, url, headers["Accept"], headers["X-GitHub-Api-Version"])
 
 
-def _run_request(timeout, read):
-    """Hold the request slot through transport cleanup."""
+def _android_runtime():
+    return sys.platform == "android" or os.environ.get("ROMARR_ANDROID") == "1"
+
+
+def _run_request(url, timeout, read):
+    """Hold the request slot through transport cleanup and bound caller wait."""
+    deadline = time.monotonic() + timeout
     if not _FETCH_SLOT.acquire(blocking=False):
         raise GitHubMetadataBusy("Another GitHub metadata check is running")
+
+    def read_then_release():
+        try:
+            return read(deadline)
+        finally:
+            _FETCH_SLOT.release()
+
+    if not _android_runtime():
+        return read_then_release()
+
+    # Embedded Android Python has no standalone interpreter to reap.
+    result = Future()
+    context = copy_context()
+
+    def run():
+        try:
+            result.set_result(context.run(read_then_release))
+        except BaseException as exc:
+            result.set_exception(exc)
+
     try:
-        return read(time.monotonic() + timeout)
-    finally:
+        threading.Thread(target=run, name="romarr-github-metadata", daemon=True).start()
+    except RuntimeError:
         _FETCH_SLOT.release()
+        raise
+    try:
+        return result.result(timeout=max(0, deadline - time.monotonic()))
+    except TimeoutError:
+        raise _github_failure(url, "deadline_exceeded") from None
 
 
 def _remaining(url, deadline, response=None):
@@ -242,6 +275,28 @@ class _MetadataSession(requests.Session):
         return None
 
 
+def _open_response(session, url, deadline, headers):
+    # An explicit auth handler prevents netrc from replacing the selected credential.
+    session.auth = lambda request: request
+    return session.get(url, timeout=_remaining(url, deadline), headers=headers,
+                       stream=True, allow_redirects=False)
+
+
+def _embedded_response(url, deadline, headers):
+    """Read metadata without starting a Python process on Android."""
+    with _MetadataSession() as session:
+        with _open_response(session, url, deadline, headers) as response:
+            if response.status_code in (200, 403):
+                try:
+                    response._content = _read_body(url, response, deadline)
+                    response._content_consumed = True
+                except GitHubMetadataError as exc:
+                    response._metadata_error = exc.reason
+                except (requests.RequestException, Urllib3HTTPError) as exc:
+                    response._metadata_error = type(exc).__name__
+            return response
+
+
 def _worker():
     """Return bounded metadata through pipes and keep credentials out of argv."""
     url, timeout, supplied_headers = json.load(sys.stdin)
@@ -250,10 +305,7 @@ def _worker():
     output = sys.stdout.buffer
     try:
         with _MetadataSession() as session:
-            # An explicit auth handler prevents netrc from replacing the selected credential.
-            session.auth = lambda request: request
-            with session.get(url, timeout=_remaining(url, deadline), headers=headers,
-                             stream=True, allow_redirects=False) as response:
+            with _open_response(session, url, deadline, headers) as response:
                 selected = {name: response.headers[name] for name in _RESPONSE_HEADERS
                             if name in response.headers}
                 output.write(json.dumps([response.status_code, response.encoding, selected]).encode() + b"\n")
@@ -269,7 +321,9 @@ def _worker():
 
 
 def _fetch_response(url, deadline, headers):
-    """Kill and reap a stalled transport before allowing another metadata read."""
+    """Use a cancellable subprocess when a standalone interpreter is available."""
+    if _android_runtime():
+        return _embedded_response(url, deadline, headers)
     remaining = _remaining(url, deadline)
     request = json.dumps([url, remaining, dict(headers)]).encode()
     timed_out = False
@@ -380,7 +434,7 @@ def request_response(url, *, timeout=10, headers=None):
     """Get bounded GitHub metadata for callers that handle HTTP statuses."""
     headers, key = _request_details(url, headers)
     try:
-        return _run_request(timeout, lambda deadline: _request_response(url, deadline, headers, key))
+        return _run_request(url, timeout, lambda deadline: _request_response(url, deadline, headers, key))
     except (requests.RequestException, Urllib3HTTPError) as exc:
         raise _github_failure(url, type(exc).__name__) from None
 
@@ -417,7 +471,7 @@ def read_json(url, *, timeout=10, headers=None):
     """Read bounded JSON metadata, revalidating any saved response with GitHub."""
     headers, key = _request_details(url, headers)
     try:
-        return _run_request(timeout, lambda deadline: _read_json(url, deadline, headers, key))
+        return _run_request(url, timeout, lambda deadline: _read_json(url, deadline, headers, key))
     except (requests.RequestException, Urllib3HTTPError) as exc:
         raise _github_failure(url, type(exc).__name__) from None
 

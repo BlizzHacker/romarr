@@ -196,6 +196,26 @@ def test_slow_response_body_is_closed_at_deadline(monkeypatch, read):
     assert closed == [True]
 
 
+def test_android_metadata_uses_embedded_transport(monkeypatch):
+    """Keep both readers functional without a standalone Android interpreter."""
+    monkeypatch.setenv("ROMARR_ANDROID", "1")
+    monkeypatch.setattr(github_metadata, "_fetch_response", subprocess_fetch)
+    monkeypatch.setattr(github_metadata.subprocess, "run",
+                        lambda *args, **kwargs: pytest.fail("Android launched Python"))
+    requests = []
+
+    def get(session, url, **kwargs):
+        assert kwargs["stream"] and not kwargs["allow_redirects"]
+        assert kwargs["headers"]["Authorization"] == AUTH["Authorization"]
+        requests.append(url)
+        return _github_reply(200, {"sha": "current"})
+
+    monkeypatch.setattr(github_metadata._MetadataSession, "get", get)
+    assert github_metadata.request_response(MAIN, headers=AUTH).json() == {"sha": "current"}
+    assert github_metadata.read_json(MAIN, headers=AUTH) == {"sha": "current"}
+    assert requests == [MAIN, MAIN]
+
+
 def test_stalled_worker_is_reaped_before_next_transport(monkeypatch, tmp_path):
     """Stop a waiting worker at the deadline and allow the next metadata request."""
     worker = tmp_path / "transport.py"
