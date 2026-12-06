@@ -12713,7 +12713,7 @@ def make_handler(service: ROMarr):
                         "file_name": getattr(g, "file_name", ""),
                         "platform": getattr(g, "platform", ""),
                     }
-                    for g in (getattr(service, "_shelf", None) or [])
+                    for g in ((getattr(service, "_library_cache", None) or (None,))[0] or [])
                 ]
                 return self._json(200, scan_upgrade_candidates(shelf_rows))
             if route.path == "/api/v1/upgrades/compare":
