@@ -62,6 +62,7 @@ import unicodedata
 
 import requests
 
+from .backlog import BacklogStore, pc_intel_links
 from .libraries import (
     FolderScanError, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
     initial_library_kind, lite_install, load_backend_plugins, merge_library_secrets, redact_library, rom_file_extensions, route_library,
@@ -2377,6 +2378,14 @@ class ROMarr:
         return patch
 
 
+
+    def backlog_store(self) -> BacklogStore:
+        with self._lock:
+            store = getattr(self, "_backlog_store", None)
+            if store is None:
+                store = BacklogStore(Path(self.store.path).parent / "backlog.db")
+                self._backlog_store = store
+            return store
 
     def report_manager(self):
         """Create the bounded local report service lazily for authenticated requests."""
@@ -12703,6 +12712,46 @@ def make_handler(service: ROMarr):
                 })
             if route.path == "/api/v1/library/schema":
                 return self._json(200, {"types": LIBRARY_TYPES})
+            if route.path == "/api/v1/backlog":
+                try:
+                    data = service.backlog_store().list_entries(
+                        status=(query.get("status") or [""])[0],
+                        platform=(query.get("platform") or [""])[0],
+                        q=(query.get("q") or [""])[0],
+                        limit=int((query.get("limit") or ["500"])[0] or 500),
+                    )
+                    return self._json(200, data)
+                except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
+            if route.path == "/api/v1/backlog/roulette":
+                try:
+                    cached = getattr(service, "_library_cache", None)
+                    shelf_games = (cached[0] if cached and cached[0] else [])
+                    shelf_rows = []
+                    for g in shelf_games:
+                        shelf_rows.append({
+                            "id": getattr(g, "id", ""),
+                            "name": getattr(g, "name", ""),
+                            "platform": getattr(g, "platform", ""),
+                            "cover": getattr(g, "cover", ""),
+                            "year": getattr(g, "year", 0),
+                            "genres": getattr(g, "genres", ()),
+                        })
+                    res = service.backlog_store().spin_roulette(
+                        shelf_rows,
+                        platform=(query.get("platform") or [""])[0],
+                        genre=(query.get("genre") or [""])[0],
+                        status=(query.get("status") or [""])[0],
+                    )
+                    return self._json(200, res)
+                except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
+            if route.path == "/api/v1/pc-intel":
+                return self._json(200, pc_intel_links(
+                    (query.get("title") or [""])[0],
+                    platform=(query.get("platform") or [""])[0],
+                    steam_appid=(query.get("steam_appid") or [""])[0],
+                ))
             if route.path == "/api/v1/switch/updates":
                 return self._json(200, service.switch_updates((query.get("refresh") or [""])[0] == "1"))
             if route.path == "/api/v1/switch/gaps":
@@ -14370,6 +14419,19 @@ def make_handler(service: ROMarr):
                             if body.get("id") else None)
                 return self._json(200, service.test_library(
                     merge_library_secrets(dict(body), existing)))
+            if route.path == "/api/v1/backlog":
+                try:
+                    entry = service.backlog_store().upsert(
+                        game_key=str(body.get("game_key") or ""),
+                        title=(str(body["title"]) if "title" in body and body["title"] is not None else None),
+                        platform=(str(body["platform"]) if "platform" in body and body["platform"] is not None else None),
+                        status=str(body.get("status") or "unplayed"),
+                        rating=body["rating"] if "rating" in body else None,
+                        notes=body["notes"] if "notes" in body else None,
+                    )
+                    return self._json(200, {"ok": True, "item": entry.to_dict()})
+                except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
             if route.path == "/api/v1/moonlight/pin":
                 return self._json(200, service.moonlight_pin(body))
             if route.path == "/api/v1/downloadclient/test":

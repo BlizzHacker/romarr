@@ -530,6 +530,9 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/library/schema": ("GET", "Library backend types and their fields."),
     "/api/v1/library/config": ("GET", "One library's stored configuration."),
     "/api/v1/library/test": ("POST", "Test one library server."),
+    "/api/v1/backlog": ("GET", "List play-status backlog entries and counts."),
+    "/api/v1/backlog/roulette": ("GET", "Spin Backlog Roulette to pick a random unplayed game from the library."),
+    "/api/v1/pc-intel": ("GET", "Zero-key ProtonDB and PCGamingWiki lookup links for a game title."),
     "/api/v1/hub/status": ("GET", "Whether ROM Hub is installed and reachable, plus connection status for the optional Discord bot."),
     "/api/v1/moonlight": ("GET", "The configured Moonlight host (Wolf, "
                                  "Sunshine or Steam Headless): whether it "
