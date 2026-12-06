@@ -35,7 +35,7 @@ def sweep(tmp_path, monkeypatch):
         cfg = {"path": str(tmp_path / "lib")}
         monkeypatch.setattr(service, "library_for",
                             lambda slug: (cfg, SimpleNamespace(rescan=lambda slug: None)))
-        monkeypatch.setattr(service, "_virus_check", lambda *a: None)
+        monkeypatch.setattr(service, "_virus_check", lambda *a, **kw: None)
         service.store.settings["reconcile_after_import"] = False
         return service, item
     return make
@@ -164,10 +164,10 @@ def test_delayed_scan_keeps_header_inference_for_next_sweep(tmp_path, sweep, mon
     """A pending antivirus result must not turn a guessed platform into a request."""
     service, item = sweep("", nup_file(tmp_path, S2_BASE))
     monkeypatch.setattr(service, "_virus_check",
-                        lambda *args: {"name": item.game, "ok": False, "reason": "waiting"})
+                        lambda *args, **kw: {"name": item.game, "ok": False, "reason": "waiting"})
     service.import_finished()
     assert item.platform == ""
-    monkeypatch.setattr(service, "_virus_check", lambda *args: None)
+    monkeypatch.setattr(service, "_virus_check", lambda *args, **kw: None)
     assert service.import_finished()[0]["ok"]
     assert item.platform == "switch-2"
 

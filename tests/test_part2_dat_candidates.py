@@ -4,7 +4,7 @@ These tests are deliberately read-only. They do not yet exercise the queue
 guard or any archive imports; that integration remains separately required.
 """
 
-from romarr.dat import BAD_DUMP, DatIndex, VERIFIED, parse_dat
+from romarr.dat import BAD_DUMP, UNKNOWN, DatIndex, VERIFIED, parse_dat
 
 
 def _dat(name: str, game: str, crc: str = "a1b2c3d4"):
@@ -62,7 +62,7 @@ def test_wrong_checksum_with_known_size_is_not_verified():
     index.add(_dat("First", "Game"))
 
     assert index.verified_candidates(crc="00000000", size=4) == ()
-    assert index.lookup(crc="00000000", size=4).status == BAD_DUMP
+    assert index.lookup(crc="00000000", size=4).status == UNKNOWN
 
 
 def test_empty_index_returns_no_verified_candidates():
