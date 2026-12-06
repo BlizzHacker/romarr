@@ -80,14 +80,10 @@ RUN echo user_allow_other >> /etc/fuse.conf
 # ROMarr installs it into ROM_HUB_HOME on first start, with no network.
 # Not on armv7, which has no ROM Hub.
 ARG COMPRESSATORIUM_PLUGIN_REF=v0.1.0
-ARG ARCADE_PUNKS_PLUGIN_REF=v0.1.0
 RUN if [ "$TARGETARCH" != "arm" ]; then \
       git clone --quiet --depth 1 --branch "$COMPRESSATORIUM_PLUGIN_REF" \
         https://git.romarr.app/romarr/rom-hub-compressatorium \
-        /opt/romarr/bundled-plugins/compressatorium && \
-      git clone --quiet --depth 1 --branch "$ARCADE_PUNKS_PLUGIN_REF" \
-        https://git.moveweight.com/BlizzHacker/rom-hub-arcade-punks \
-        /opt/romarr/bundled-plugins/arcade-punks; \
+        /opt/romarr/bundled-plugins/compressatorium; \
     fi
 # The Mister Download Manager plugin (romarr/mdm_plugin.py), bundled the same way.
 ARG MDM_PLUGIN_REF=v0.1.0

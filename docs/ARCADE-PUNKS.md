@@ -1,3 +1,9 @@
+> **Opt-in external plugin:** Arcade Punks is separated out of ROMarr's bundled plugins and hosted on `git.moveweight.com`. Install it via:
+> ```bash
+> rom-hub catalog add moveweight
+> rom-hub plugin install arcade-punks
+> ```
+
 # Arcade Punks
 
 [Arcade Punks](https://www.arcadepunks.com) publishes pre-built retro gaming images: Batocera, RetroBat, CoinOps, Attract Mode and LaunchBox builds, Raspberry Pi, Steam Deck and handheld images, Dreamcast conversions of Atomiswave arcade games, and artwork and video packs. Their guides recommend Usenet: [How to Get Started with NZBGet](https://www.arcadepunks.com/how-to-get-started-with-nzbget/) and [How to Set Up Usenet for Arcade Punks](https://www.arcadepunks.com/how-to-set-up-usenet-for-arcade-punks-retro-gaming-content/).

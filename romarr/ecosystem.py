@@ -87,7 +87,7 @@ ECOSYSTEM: dict[str, list[Project]] = {
         Project(
             "Arcade Punks",
             "Pre-built Batocera, RetroBat, CoinOps, Raspberry Pi and handheld "
-            "images, released over Usenet. The preinstalled plugin searches the "
+            "images, released over Usenet. Install the optional external plugin from git.moveweight.com to search the "
             "catalogue; ROMarr downloads a member's NZB, torrent, Mega or "
             "Rapidgator link with the right client.",
             repo="https://git.moveweight.com/BlizzHacker/rom-hub-arcade-punks",
