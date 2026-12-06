@@ -19,12 +19,13 @@ def test_the_defaults_include_archive_org_pinned_to_a_release():
     by_slug = {s: (r, ref) for s, r, ref in pp.DEFAULT_PLUGINS}
     assert "archive-org" in by_slug
     for slug, (repo, ref) in by_slug.items():
-        assert repo == f"https://github.com/BlizzHacker/rom-hub-{slug}"
+        assert repo == f"https://git.romarr.app/romarr/rom-hub-{slug}"
         assert ref.startswith("v")
 
 
 def test_the_dockerfile_bundles_the_same_defaults_at_the_same_refs():
+    """ROMarr bundles zero plugins in Dockerfile; all plugins are external and opt-in from private forges."""
     from pathlib import Path
-    docker = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
-    for slug, _, ref in pp.DEFAULT_PLUGINS:
-        assert f"{slug}:{ref}" in docker
+    docker = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
+    assert "/opt/romarr/bundled-plugins/" not in docker
+

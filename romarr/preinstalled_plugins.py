@@ -141,11 +141,11 @@ def _install_bundled(reg, bundled: Path, home: Path, slug: str) -> None:
 #: releases and Universal-DB's homebrew index. Like the other preinstalled
 #: plugins they are installed once and can be disabled.
 DEFAULT_PLUGINS: tuple[tuple[str, str, str], ...] = (
-    ("archive-org", "https://github.com/BlizzHacker/rom-hub-archive-org", "v0.4.1"),
-    ("homebrew", "https://github.com/BlizzHacker/rom-hub-homebrew", "v0.3.0"),
-    ("libretro-content", "https://github.com/BlizzHacker/rom-hub-libretro-content", "v0.2.0"),
-    ("scummvm-freeware", "https://github.com/BlizzHacker/rom-hub-scummvm-freeware", "v0.2.0"),
-    ("universal-db", "https://github.com/BlizzHacker/rom-hub-universal-db", "v0.2.0"),
+    ("archive-org", "https://git.romarr.app/romarr/rom-hub-archive-org", "v0.4.1"),
+    ("homebrew", "https://git.romarr.app/romarr/rom-hub-homebrew", "v0.3.0"),
+    ("libretro-content", "https://git.romarr.app/romarr/rom-hub-libretro-content", "v0.2.0"),
+    ("scummvm-freeware", "https://git.romarr.app/romarr/rom-hub-scummvm-freeware", "v0.2.0"),
+    ("universal-db", "https://git.romarr.app/romarr/rom-hub-universal-db", "v0.2.0"),
 )
 
 

@@ -601,6 +601,9 @@ def test_a_rapidgator_account_unlocks_rapidgator_links(monkeypatch):
 
 
 def test_dockerfile_bundles_the_tagged_plugin():
+    """Arcade Punks is separated into an opt-in external plugin on git.moveweight.com, not bundled in Dockerfile."""
     text = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
-    assert f"ARG ARCADE_PUNKS_PLUGIN_REF={ap.PLUGIN_REF}" in text
-    assert ap.PLUGIN_REPO in text and "/opt/romarr/bundled-plugins/arcade-punks" in text
+    assert "ARCADE_PUNKS_PLUGIN_REF" not in text
+    assert "rom-hub-arcade-punks" not in text
+    assert ap.PLUGIN_REPO == "https://git.moveweight.com/BlizzHacker/rom-hub-arcade-punks"
+

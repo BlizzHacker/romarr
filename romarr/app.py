@@ -14826,17 +14826,9 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
         log.exception("integration recovery skipped (non-fatal)")
 
     bind_env = env if env is not None else os.environ
-    # The Lite profile leaves optional catalogues and tools for the operator.
-    # Existing settings and manually installed plugins still work.
-    if not service.lite_profile:
-        try:
-            from . import arcade_punks, compressatorium_plugin, mdm_plugin, preinstalled_plugins
-            compressatorium_plugin.preinstall_in_background()
-            mdm_plugin.preinstall_in_background()
-            preinstalled_plugins.preinstall_defaults_in_background()
-            arcade_punks.preinstall_in_background()
-        except Exception:
-            log.exception("plugin preinstall skipped (non-fatal)")
+    # All ROM Hub plugins and downloaders are strictly opt-in from self-hosted
+    # forges (git.romarr.app, git.moveweight.com, git.blizzhackers.net).
+    # ROMarr does not auto-install any plugins on startup.
 
     private_access = str(bind_env.get("ROMARR_PRIVATE_ACCESS") or "").strip().lower() in (
         "1", "true", "yes", "on")

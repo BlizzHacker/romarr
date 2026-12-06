@@ -50,7 +50,7 @@ import requests
 log = logging.getLogger(__name__)
 
 SLUG = "arcade-punks"
-PLUGIN_REPO = "https://github.com/BlizzHacker/rom-hub-arcade-punks"
+PLUGIN_REPO = "https://git.moveweight.com/BlizzHacker/rom-hub-arcade-punks"
 #: The release ROMarr preinstalls when it has no bundled copy to install from.
 PLUGIN_REF = "v0.1.0"
 SITE_URL = "https://www.arcadepunks.com"

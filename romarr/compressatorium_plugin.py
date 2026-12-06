@@ -38,7 +38,7 @@ from .preinstalled_plugins import (  # noqa: F401 - part of this module's API
 log = logging.getLogger(__name__)
 
 SLUG = "compressatorium"
-PLUGIN_REPO = "https://github.com/BlizzHacker/rom-hub-compressatorium"
+PLUGIN_REPO = "https://git.romarr.app/romarr/rom-hub-compressatorium"
 #: The release ROMarr preinstalls when it has no bundled copy to install from.
 PLUGIN_REF = "v0.1.0"
 UPSTREAM_URL = "https://github.com/pacnpal/compressatorium"

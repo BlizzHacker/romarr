@@ -16,9 +16,9 @@ The [optional Discord bot](DISCORD.md) runs in ROMarr and can search enabled ROM
 | Native Windows app | The Windows ZIP includes ROM Hub. Linux seccomp confinement is unavailable on Windows. |
 | Windows source helper | ROM Hub is optional. The PowerShell helper installs ROMarr's base requirements; see the command below for the additional host package. |
 
-Two plugins come preinstalled: **Compressatorium** ([rom-hub-compressatorium](https://github.com/BlizzHacker/rom-hub-compressatorium)), which holds the address of a [Compressatorium](https://github.com/pacnpal/compressatorium) container for batch decompression and Switch compression (see [Features](FEATURES.md#batch-decompression)), and **Arcade Punks** ([rom-hub-arcade-punks](https://github.com/BlizzHacker/rom-hub-arcade-punks)), which searches the Arcade Punks catalogue and sits beside ROMarr's downloader for their NZB, torrent, Mega and Rapidgator links (see [Arcade Punks](ARCADE-PUNKS.md)). ROMarr installs each once, the first time it starts with ROM Hub available: from a copy bundled in the Docker image, otherwise from GitHub. If you disable one, it stays disabled.
+Two plugins come preinstalled: **Compressatorium** ([rom-hub-compressatorium](https://git.romarr.app/romarr/rom-hub-compressatorium)), which holds the address of a [Compressatorium](https://github.com/pacnpal/compressatorium) container for batch decompression and Switch compression (see [Features](FEATURES.md#batch-decompression)), and **Arcade Punks** ([rom-hub-arcade-punks](https://git.moveweight.com/BlizzHacker/rom-hub-arcade-punks)), which searches the Arcade Punks catalogue and sits beside ROMarr's downloader for their NZB, torrent, Mega and Rapidgator links (see [Arcade Punks](ARCADE-PUNKS.md)). ROMarr installs each once, the first time it starts with ROM Hub available: from a copy bundled in the Docker image, otherwise from GitHub. If you disable one, it stays disabled.
 
-A second plugin comes preinstalled the same way: **Mister Download Manager (direct downloads)** ([rom-hub-mdm](https://github.com/BlizzHacker/rom-hub-mdm)), which holds the settings of the two standalone download clients built on [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager) (by anefzaoui, GPL-3.0-or-later). Its card in **Hub → Plugins** takes a mode (`cli` or `remote`), the remote URL, the API token (kept in ROM Hub's secret store), the number of connections for direct HTTP, and an optional MDM category. Once a mode is set, **Standalone Direct HTTP (MDM)** and **Standalone BitTorrent (MDM)** both use these settings, and saving either client in **Settings → Download Clients** writes its settings back to the plugin, so the two always agree. With no mode set, each client keeps its own settings. The plugin's `cores` entries also offer MDM's official release archives for Linux x86_64, Windows x86_64 and macOS, each with the SHA-256 GitHub reports for it and the release's `SHA256SUMS.txt` beside it. No MDM code is included in ROMarr or the plugin.
+A second plugin comes preinstalled the same way: **Mister Download Manager (direct downloads)** ([rom-hub-mdm](https://git.moveweight.com/BlizzHacker/rom-hub-mdm)), which holds the settings of the two standalone download clients built on [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager) (by anefzaoui, GPL-3.0-or-later). Its card in **Hub → Plugins** takes a mode (`cli` or `remote`), the remote URL, the API token (kept in ROM Hub's secret store), the number of connections for direct HTTP, and an optional MDM category. Once a mode is set, **Standalone Direct HTTP (MDM)** and **Standalone BitTorrent (MDM)** both use these settings, and saving either client in **Settings → Download Clients** writes its settings back to the plugin, so the two always agree. With no mode set, each client keeps its own settings. The plugin's `cores` entries also offer MDM's official release archives for Linux x86_64, Windows x86_64 and macOS, each with the SHA-256 GitHub reports for it and the release's `SHA256SUMS.txt` beside it. No MDM code is included in ROMarr or the plugin.
 
 The top of the Plugins page reports whether plugins can run confined on your host. Installing a plugin runs third-party code with access available to the ROMarr process, so read its repository and install sources you trust.
 
@@ -74,12 +74,12 @@ These entries and their tagged source repositories were checked on **2026-10-24*
 
 | Plugin | Purpose | Source |
 |---|---|---|
-| **Homebrew Hub** | Search/import GB/GBC homebrew from gbdev's catalogue | [rom-hub-homebrew v0.3.0](https://github.com/BlizzHacker/rom-hub-homebrew/tree/v0.3.0) |
-| **ScummVM freeware games** | Search/import the supported freeware collection | [rom-hub-scummvm-freeware v0.2.0](https://github.com/BlizzHacker/rom-hub-scummvm-freeware/tree/v0.2.0) |
-| **Aminet** | Search/import from the Amiga archive | [rom-hub-aminet v0.2.0](https://github.com/BlizzHacker/rom-hub-aminet/tree/v0.2.0) |
-| **libretro Thumbnails** | Metadata/artwork capability, rather than game search | [rom-hub-libretro-thumbnails v0.2.0](https://github.com/BlizzHacker/rom-hub-libretro-thumbnails/tree/v0.2.0) |
-| **Igir 1G1R Collection Manager** | Igir v5.8.0 1G1R DAT verification, patching (BPS/IPS/UPS/Xdelta3/PMSR) & cleanup for RomM, Gaseous, Retrom, ES-DE & Batocera | [rom-hub-igir v0.1.0](https://github.com/BlizzHacker/rom-hub-igir/tree/v0.1.0) |
-| **eXo2romm** | Repackage eXoDOS game zips for standalone RomM playback by rewriting pack-root `dosbox.conf` mounts (credits [derkommutator/eXo2romm](https://github.com/derkommutator/eXo2romm); inspired to assist more users) | [rom-hub-exo2romm v0.1.0](https://github.com/BlizzHacker/rom-hub-exo2romm/tree/v0.1.0) |
+| **Homebrew Hub** | Search/import GB/GBC homebrew from gbdev's catalogue | [rom-hub-homebrew v0.3.0](https://git.romarr.app/romarr/rom-hub-homebrew/tree/v0.3.0) |
+| **ScummVM freeware games** | Search/import the supported freeware collection | [rom-hub-scummvm-freeware v0.2.0](https://git.romarr.app/romarr/rom-hub-scummvm-freeware/tree/v0.2.0) |
+| **Aminet** | Search/import from the Amiga archive | [rom-hub-aminet v0.2.0](https://git.romarr.app/romarr/rom-hub-aminet/tree/v0.2.0) |
+| **libretro Thumbnails** | Metadata/artwork capability, rather than game search | [rom-hub-libretro-thumbnails v0.2.0](https://git.romarr.app/romarr/rom-hub-libretro-thumbnails/tree/v0.2.0) |
+| **Igir 1G1R Collection Manager** | Igir v5.8.0 1G1R DAT verification, patching (BPS/IPS/UPS/Xdelta3/PMSR) & cleanup for RomM, Gaseous, Retrom, ES-DE & Batocera | [rom-hub-igir v0.1.0](https://git.romarr.app/romarr/rom-hub-igir/tree/v0.1.0) |
+| **eXo2romm** | Repackage eXoDOS game zips for standalone RomM playback by rewriting pack-root `dosbox.conf` mounts (credits [derkommutator/eXo2romm](https://github.com/derkommutator/eXo2romm); inspired to assist more users) | [rom-hub-exo2romm v0.1.0](https://git.romarr.app/romarr/rom-hub-exo2romm/tree/v0.1.0) |
 
 eXo2romm only reads and writes inside your configured library folders, download folders, ROMarr data folder and the default eXoDOS paths (`/data/eXoDOS`, `/var/lib/romm/library`). Download-client staging folders count as download folders. To use another folder, add it to the `EXO2ROMM_ROOTS` environment variable of the ROMarr service or container (separate entries with `:` on Linux, `;` on Windows). It is deliberately not a web setting, so an API client cannot widen its own access.
 
@@ -109,7 +109,7 @@ For upstream websites that return Cloudflare challenges to plain HTTP requests (
 
 ### gamesgamesgamesgamesgames Video Game Standard (`rom-hub-gamesgames`)
 
-The `gamesgames` ROM Hub plugin ([`BlizzHacker/rom-hub-gamesgames`](https://github.com/BlizzHacker/rom-hub-gamesgames)) packages [gamesgamesgamesgamesgames](https://github.com/gamesgamesgamesgamesgames)' decentralized video game data architecture as an opt-in metadata plugin (`[capabilities] metadata`) rather than baking ATProto into ROMarr core:
+The `gamesgames` ROM Hub plugin ([`BlizzHacker/rom-hub-gamesgames`](https://git.romarr.app/romarr/rom-hub-gamesgames)) packages [gamesgamesgamesgamesgames](https://github.com/gamesgamesgamesgamesgames)' decentralized video game data architecture as an opt-in metadata plugin (`[capabilities] metadata`) rather than baking ATProto into ROMarr core:
 
 - **Video Game Lexicons ([gamesgamesgamesgamesgames/lexicon](https://github.com/gamesgamesgamesgamesgames/lexicon))**:
   - `games.gamesgamesgamesgames.game`: Unified open standard for video games with IGDB, Wikidata, and ROMarr/RomM links.
@@ -129,7 +129,7 @@ Install Git using your operating system's package manager. Then install the host
 ```bash
 # Proxmox installation path; change it for your own source checkout.
 /opt/romarr/.venv/bin/python -m pip install \
-  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/4923837163ac0ec948701e6759cfc93781a89362.tar.gz"
+  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/13030e24bc9236012483ad7463ae3c7677b7526a.tar.gz"
 ```
 
 **Upgrading an existing install:** every Hub revision reports version 0.1.0, so pip says
@@ -138,7 +138,7 @@ restart ROMarr so it loads the new module:
 
 ```bash
 /opt/romarr/.venv/bin/python -m pip install --force-reinstall --no-deps \
-  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/4923837163ac0ec948701e6759cfc93781a89362.tar.gz"
+  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/13030e24bc9236012483ad7463ae3c7677b7526a.tar.gz"
 ```
 
 For a checkout using `.venv`, use `.venv/bin/python` instead. Installing into system Python or another virtual environment will not make the package available to ROMarr. Refresh the Plugins page after installing; restart ROMarr after a package upgrade if it has already loaded an older module.
@@ -146,13 +146,13 @@ For a checkout using `.venv`, use `.venv/bin/python` instead. Installing into sy
 For the advanced [Windows source helper](INSTALL.md#windows-source-install), run from the repository directory:
 
 ```powershell
-.\.venv-windows\Scripts\python.exe -m pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/4923837163ac0ec948701e6759cfc93781a89362.tar.gz"
+.\.venv-windows\Scripts\python.exe -m pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/13030e24bc9236012483ad7463ae3c7677b7526a.tar.gz"
 ```
 
 To upgrade an existing Windows install, add `--force-reinstall --no-deps`, then restart ROMarr:
 
 ```powershell
-.\.venv-windows\Scripts\python.exe -m pip install --force-reinstall --no-deps "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/4923837163ac0ec948701e6759cfc93781a89362.tar.gz"
+.\.venv-windows\Scripts\python.exe -m pip install --force-reinstall --no-deps "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/13030e24bc9236012483ad7463ae3c7677b7526a.tar.gz"
 ```
 
 Use your chosen virtual-environment path if you changed `-VenvDirectory`. Git must be on `PATH` when installing plugin repositories. The Hub page reports the lack of Linux sandbox support on Windows; do not assume it is confined there.
@@ -217,3 +217,10 @@ ROM Hub sources expect. For example, selecting **Sega Genesis / Mega Drive**
 queries the plugins as `genesis`; you do not need to clear the platform filter.
 The same translation covers TurboGrafx-16, Odyssey 2, ZX81, and Apple II.
 Your saved platform choices and library folders stay the same.
+
+
+## Submitting a plugin or contacting the maintainer
+
+Plugin submitters can host their plugin on **any** public Git host (GitHub, GitLab, Codeberg, Gitea, Forgejo, `git.romarr.app`, `git.moveweight.com`, or `git.blizzhackers.net`) and submit it via [ROM Hub Plugin Submission](https://github.com/BlizzHacker/rom-hub/issues/new?template=plugin_submission.yml).
+
+If you encounter a private Git repository, need help moving or mirroring a plugin off GitHub, or want to reach the maintainer directly, visit **[romarr.app/#plugin-contact](https://romarr.app/#plugin-contact)**, email **[me@romarr.app](mailto:me@romarr.app)**, or join **[Discord](https://discord.gg/ywNFceuAd)**.

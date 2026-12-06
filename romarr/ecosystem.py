@@ -73,7 +73,7 @@ ECOSYSTEM: dict[str, list[Project]] = {
             "mounts so imported zips launch standalone. Created by derkommutator -- "
             "this plugin was inspired to assist with more users having this.",
             repo="https://github.com/derkommutator/eXo2romm",
-            site="https://github.com/BlizzHacker/rom-hub-exo2romm",
+            site="https://git.romarr.app/romarr/rom-hub-exo2romm",
             tab="acquisition"),
         Project(
             "Compressatorium",
@@ -82,15 +82,15 @@ ECOSYSTEM: dict[str, list[Project]] = {
             "verifies every output against your DATs; the preinstalled "
             "Compressatorium plugin holds its address.",
             repo="https://github.com/pacnpal/compressatorium",
-            site="https://github.com/BlizzHacker/rom-hub-compressatorium",
+            site="https://git.romarr.app/romarr/rom-hub-compressatorium",
             tab="acquisition"),
         Project(
             "Arcade Punks",
             "Pre-built Batocera, RetroBat, CoinOps, Raspberry Pi and handheld "
-            "images, released over Usenet. The preinstalled plugin searches the "
+            "images, released over Usenet. Install the optional external plugin from git.moveweight.com to search the "
             "catalogue; ROMarr downloads a member's NZB, torrent, Mega or "
             "Rapidgator link with the right client.",
-            repo="https://github.com/BlizzHacker/rom-hub-arcade-punks",
+            repo="https://git.moveweight.com/BlizzHacker/rom-hub-arcade-punks",
             site="https://www.arcadepunks.com",
             tab="acquisition"),
     ],
