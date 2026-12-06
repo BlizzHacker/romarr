@@ -54,7 +54,7 @@ def test_backlog_roulette_excludes_completed_and_shelved_by_default(tmp_path):
     assert res["candidates_count"] == 1
     assert res["pick"]["title"] == "EarthBound"
     assert res["pick"]["status"] == "unplayed"
-    assert "pcgamingwiki.com" in res["pick"]["pc_intel"]["pcgamingwiki_url"]
+    assert res["pick"]["pc_intel"]["pcgamingwiki_url"].startswith("https://www.pcgamingwiki.com/")
 
 
 def test_pc_intel_links_with_and_without_steam_appid():
@@ -66,3 +66,18 @@ def test_pc_intel_links_with_and_without_steam_appid():
     no_id = pc_intel_links("Super Mario World", platform="snes")
     assert no_id["is_pc"] is False
     assert "protondb.com/search?q=Super+Mario+World" in no_id["protondb_url"]
+
+
+def test_backlog_partial_update_preserves_fields_and_rejects_bad_rating(tmp_path):
+    store = BacklogStore(tmp_path / "backlog.db")
+    created = store.upsert(game_key="g1", title="EarthBound", platform="snes", status="playing", rating=9, notes="Classic")
+    updated = store.upsert(game_key=created.game_key, status="completed")
+    assert updated.title == "EarthBound"
+    assert updated.platform == "snes"
+    assert updated.rating == 9
+    assert updated.notes == "Classic"
+    assert updated.status == "completed"
+    with pytest.raises(ValueError):
+        store.upsert(game_key="g1", status="playing", rating=11)
+    with pytest.raises(ValueError):
+        store.upsert(game_key="g1", status="playing", rating=8.5)

@@ -2380,11 +2380,12 @@ class ROMarr:
 
 
     def backlog_store(self) -> BacklogStore:
-        store = getattr(self, "_backlog_store", None)
-        if store is None:
-            store = BacklogStore(Path(self.state_dir) / "backlog.db")
-            self._backlog_store = store
-        return store
+        with self._lock:
+            store = getattr(self, "_backlog_store", None)
+            if store is None:
+                store = BacklogStore(Path(self.store.path).parent / "backlog.db")
+                self._backlog_store = store
+            return store
 
     def report_manager(self):
         """Create the bounded local report service lazily for authenticated requests."""
@@ -12724,8 +12725,10 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"ok": False, "error": str(err)})
             if route.path == "/api/v1/backlog/roulette":
                 try:
+                    cached = getattr(service, "_library_cache", None)
+                    shelf_games = (cached[0] if cached and cached[0] else [])
                     shelf_rows = []
-                    for g in (getattr(service, "_shelf", None) or []):
+                    for g in shelf_games:
                         shelf_rows.append({
                             "id": getattr(g, "id", ""),
                             "name": getattr(g, "name", ""),
@@ -14420,11 +14423,11 @@ def make_handler(service: ROMarr):
                 try:
                     entry = service.backlog_store().upsert(
                         game_key=str(body.get("game_key") or ""),
-                        title=str(body.get("title") or ""),
-                        platform=str(body.get("platform") or ""),
+                        title=(str(body["title"]) if "title" in body and body["title"] is not None else None),
+                        platform=(str(body["platform"]) if "platform" in body and body["platform"] is not None else None),
                         status=str(body.get("status") or "unplayed"),
-                        rating=body.get("rating"),
-                        notes=body.get("notes"),
+                        rating=body["rating"] if "rating" in body else None,
+                        notes=body["notes"] if "notes" in body else None,
                     )
                     return self._json(200, {"ok": True, "item": entry.to_dict()})
                 except ValueError as err:

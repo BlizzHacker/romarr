@@ -124,8 +124,8 @@ class BacklogStore:
         self,
         *,
         game_key: str = "",
-        title: str = "",
-        platform: str = "",
+        title: str | None = None,
+        platform: str | None = None,
         status: str = "unplayed",
         rating: int | None = None,
         notes: str | None = None,
@@ -135,35 +135,41 @@ class BacklogStore:
             raise ValueError(
                 f"invalid status {status!r}; expected one of {', '.join(VALID_STATUSES)}"
             )
-        clean_title = str(title or "").strip()[:300]
-        clean_platform = str(platform or "").strip().lower()[:64]
+        has_title = title is not None and bool(str(title).strip())
+        clean_title = str(title).strip()[:300] if has_title else ""
+        has_platform = platform is not None and bool(str(platform).strip())
+        clean_platform = str(platform).strip().lower()[:64] if has_platform else ""
         key = normalize_key(game_key, title=clean_title, platform=clean_platform)
         if not key:
             raise ValueError("game_key or title is required")
-        if not clean_title:
-            clean_title = key
+        has_rating = rating is not None
         clean_rating = 0
-        if rating is not None:
-            try:
-                clean_rating = max(0, min(10, int(rating)))
-            except (TypeError, ValueError) as exc:
-                raise ValueError("rating must be an integer between 0 and 10") from exc
-        clean_notes = str(notes or "").strip()[:2000]
+        if has_rating:
+            if isinstance(rating, bool) or not isinstance(rating, int) or not (0 <= rating <= 10):
+                raise ValueError("rating must be an integer between 0 and 10")
+            clean_rating = rating
+        has_notes = notes is not None
+        clean_notes = str(notes).strip()[:2000] if has_notes else ""
         now = time.time()
         with self._lock, self._connect() as con:
+            existing = con.execute("SELECT * FROM backlog WHERE game_key = ?", (key,)).fetchone()
+            final_title = clean_title if has_title else (str(existing["title"]) if existing else key)
+            final_platform = clean_platform if has_platform else (str(existing["platform"]) if existing else "")
+            final_rating = clean_rating if has_rating else (int(existing["rating"]) if existing else 0)
+            final_notes = clean_notes if has_notes else (str(existing["notes"]) if existing else "")
             con.execute(
                 """
                 INSERT INTO backlog (game_key, title, platform, status, rating, notes, updated_at)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(game_key) DO UPDATE SET
                     title = excluded.title,
-                    platform = CASE WHEN excluded.platform != '' THEN excluded.platform ELSE backlog.platform END,
+                    platform = excluded.platform,
                     status = excluded.status,
                     rating = excluded.rating,
                     notes = excluded.notes,
                     updated_at = excluded.updated_at
                 """,
-                (key, clean_title, clean_platform, clean_status, clean_rating, clean_notes, now),
+                (key, final_title, final_platform, clean_status, final_rating, final_notes, now),
             )
             row = con.execute("SELECT * FROM backlog WHERE game_key = ?", (key,)).fetchone()
         return self._row_to_entry(row)
@@ -255,6 +261,8 @@ class BacklogStore:
             seen.add(key)
 
             entry = statuses.get(key) or statuses.get(normalize_key(title=title, platform=plat))
+            if entry is not None:
+                seen.add(entry.game_key)
             cur_status = entry.status if entry else "unplayed"
             if status_filter:
                 if cur_status != status_filter:
