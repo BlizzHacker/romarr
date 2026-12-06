@@ -14830,9 +14830,8 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
     # Existing settings and manually installed plugins still work.
     if not service.lite_profile:
         try:
-            from . import arcade_punks, compressatorium_plugin, mdm_plugin, preinstalled_plugins
+            from . import compressatorium_plugin, preinstalled_plugins
             compressatorium_plugin.preinstall_in_background()
-            mdm_plugin.preinstall_in_background()
             preinstalled_plugins.preinstall_defaults_in_background()
         except Exception:
             log.exception("plugin preinstall skipped (non-fatal)")

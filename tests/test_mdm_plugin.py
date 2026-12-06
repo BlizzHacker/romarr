@@ -492,12 +492,13 @@ def test_the_hub_and_clients_pages_surface_the_plugin():
 
 
 def test_the_docker_image_bundles_the_pinned_plugin():
+    """MDM is separated into an opt-in external plugin on git.moveweight.com, not bundled in Dockerfile."""
     from pathlib import Path
 
     dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text("utf-8")
-    assert f"ARG MDM_PLUGIN_REF={mp.PLUGIN_REF}" in dockerfile
-    assert f"{mp.PLUGIN_REPO} \\\n        /opt/romarr/bundled-plugins/{mp.SLUG};" in dockerfile
-
+    assert "MDM_PLUGIN_REF" not in dockerfile
+    assert "rom-hub-mdm" not in dockerfile
+    assert mp.PLUGIN_REPO == "https://git.moveweight.com/BlizzHacker/rom-hub-mdm"
 
 def test_the_status_route_never_returns_the_token(server):
     base, _ = server

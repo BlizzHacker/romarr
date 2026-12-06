@@ -85,13 +85,6 @@ RUN if [ "$TARGETARCH" != "arm" ]; then \
         https://git.romarr.app/romarr/rom-hub-compressatorium \
         /opt/romarr/bundled-plugins/compressatorium; \
     fi
-# The Mister Download Manager plugin (romarr/mdm_plugin.py), bundled the same way.
-ARG MDM_PLUGIN_REF=v0.1.0
-RUN if [ "$TARGETARCH" != "arm" ]; then \
-      git clone --quiet --depth 1 --branch "$MDM_PLUGIN_REF" \
-        https://git.moveweight.com/BlizzHacker/rom-hub-mdm \
-        /opt/romarr/bundled-plugins/mdm; \
-    fi
 # Default source plugins (preinstalled_plugins.DEFAULT_PLUGINS), bundled the
 # same way so a new install has them with no network. Keep the refs in step.
 RUN if [ "$TARGETARCH" != "arm" ]; then \
