@@ -2231,3 +2231,53 @@ def run_exo2romm(cfg: dict | None = None, *, allowed_roots=None) -> dict:
     if not batch_ok:
         payload["error"] = results[0]["detail"] if results else "No archives could be processed."
     return payload
+
+
+def connect_forge_presets(presets: list[str] | tuple[str, ...], *, home: Path | None = None) -> dict:
+    """Register one or more named self-hosted forge catalogs in ROM Hub (operator-triggered)."""
+    from .catalogue import PRIVATE_FORGE_CATALOGS
+
+    names = [str(p or "").strip().lower() for p in (presets or []) if str(p or "").strip()]
+    if not names:
+        return {"ok": False, "error": "choose at least one catalog preset", "sources": [], "errors": []}
+    unknown = [n for n in names if n not in PRIVATE_FORGE_CATALOGS]
+    if unknown:
+        allowed = ", ".join(sorted(PRIVATE_FORGE_CATALOGS))
+        return {"ok": False, "error": f"unknown catalog preset(s): {', '.join(unknown)} (available: {allowed})", "sources": [], "errors": []}
+    if not available():
+        return {"ok": False, "error": "ROM Hub is not available in this installation", "sources": [], "errors": []}
+    root = Path(home or HOME)
+    root.mkdir(parents=True, exist_ok=True)
+    catalog_sources, _ = _import()
+    existing = {s.name: s for s in catalog_sources.read_sources(root)}
+    results = []
+    errors = []
+    for name in dict.fromkeys(names):
+        url = PRIVATE_FORGE_CATALOGS[name]
+        if name in existing:
+            results.append({"name": name, "url": url, "status": "present"})
+            continue
+        try:
+            catalog_sources.add_source(root, name, url)
+            results.append({"name": name, "url": url, "status": "added"})
+        except Exception as exc:
+            errors.append(f"{name}: {exc}")
+    return {"ok": not errors, "sources": results, "errors": errors, **({"error": "; ".join(errors)} if errors else {})}
+
+
+def install_starter_pack(*, home: Path | None = None) -> dict:
+    """Operator-triggered starter setup: connect git.romarr.app and install the 5 open-source starter plugins."""
+    from . import preinstalled_plugins
+
+    if not available():
+        return {"ok": False, "error": "ROM Hub is not available in this installation", "results": {}}
+    root = Path(home or HOME)
+    forge = connect_forge_presets(["romarr"], home=root)
+    outcomes = preinstalled_plugins.preinstall_defaults(home=root)
+    failed = {k: v for k, v in outcomes.items() if str(v).startswith("failed:")}
+    return {
+        "ok": not failed and forge.get("ok", False),
+        "sources": forge.get("sources", []),
+        "results": outcomes,
+        **({"error": "; ".join(f"{k}: {v}" for k, v in failed.items())} if failed else {}),
+    }

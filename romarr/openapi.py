@@ -265,6 +265,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                            "plugin source hosts, then install it "
                                            "through ROM Hub. Reports the actual "
                                            "installer outcome; requires authentication."),
+    "/api/v1/hub/catalog/preset": ("POST", "Register named self-hosted ROM Hub forge catalogs (romarr, unofficial, moveweight, blizzhackers)."),
+    "/api/v1/hub/starter-pack": ("POST", "Operator-triggered 1-click setup: connect git.romarr.app and install the 5 open-source starter plugins."),
     "/api/v1/hub/submit": ("POST", "Validate a catalogue submission and return "
                                    "a link. ROMarr does not post it."),
     "/api/v1/capture": ("POST", "Catalogue rows captured by the browser "

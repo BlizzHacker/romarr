@@ -14075,6 +14075,17 @@ def make_handler(service: ROMarr):
                                      add=body.get("add"),
                                      remove=body.get("remove"))
                 return self._json(200, {"tags": merged})
+            if route.path == "/api/v1/hub/catalog/preset":
+                raw_presets = body.get("presets") if isinstance(body, dict) else None
+                if raw_presets is None and isinstance(body, dict) and body.get("preset"):
+                    raw_presets = [body.get("preset")]
+                if not isinstance(raw_presets, list):
+                    return self._json(400, {"ok": False, "error": "presets must be a list of forge preset names"})
+                res = hub.connect_forge_presets(raw_presets)
+                return self._json(200 if res.get("ok") else 400, res)
+            if route.path == "/api/v1/hub/starter-pack":
+                res = hub.install_starter_pack()
+                return self._json(200 if res.get("ok") else 500, res)
             if route.path == "/api/v1/hub/submit":
                 # Prepared, never sent. Publishing under somebody's name is
                 # their decision; a tool that posts because a button was

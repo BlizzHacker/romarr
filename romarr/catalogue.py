@@ -63,6 +63,7 @@ EXTERNAL_DOWNLOADER_PLUGINS: dict[str, str] = {
 
 PRIVATE_FORGE_CATALOGS: dict[str, str] = {
     "romarr": "https://git.romarr.app/romarr/rom-hub/raw/branch/master/catalog/plugins.json",
+    "unofficial": "https://git.romarr.app/romarr/rom-hub/raw/branch/master/catalog/unofficial.json",
     "moveweight": "https://git.moveweight.com/BlizzHacker/rom-hub-catalog/raw/branch/main/plugins.json",
     "blizzhackers": "https://git.blizzhackers.net/moveweight/rom-hub-catalog/raw/branch/main/plugins.json",
 }

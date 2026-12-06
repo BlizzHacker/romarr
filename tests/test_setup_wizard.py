@@ -1,3 +1,4 @@
+from pathlib import Path
 """The guide is optional, private, and safe to skip."""
 import json
 import threading
@@ -320,3 +321,64 @@ def test_lite_seeds_standalone_and_preserves_optional_library_choice(tmp_path, m
     [library] = svc.store.list_items("libraries")
     assert library["type"] == "romm"
     assert library["url"] == "https://library.example"
+
+
+def test_guided_forge_preset_and_starter_pack_endpoints(tmp_path, monkeypatch):
+    from romarr import hub, preinstalled_plugins
+
+    calls = []
+    monkeypatch.setattr(hub, "available", lambda: True)
+    monkeypatch.setattr(
+        hub,
+        "connect_forge_presets",
+        lambda presets, home=None: (calls.append(("presets", list(presets))), {"ok": True, "sources": [{"name": p, "status": "added"} for p in presets], "errors": []})[1],
+    )
+    monkeypatch.setattr(
+        preinstalled_plugins,
+        "preinstall_defaults",
+        lambda home=None: {"archive-org": "installed", "homebrew": "installed"},
+    )
+
+    svc = service(tmp_path)
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(svc))
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/v1/hub/catalog/preset",
+            data=json.dumps({"presets": ["romarr", "unofficial", "moveweight", "blizzhackers"]}).encode(),
+            headers={"Content-Type": "application/json", "X-Api-Key": "testkey"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            body = json.loads(resp.read())
+        assert body["ok"] is True
+        assert [s["name"] for s in body["sources"]] == ["romarr", "unofficial", "moveweight", "blizzhackers"]
+
+        req2 = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/v1/hub/starter-pack",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "X-Api-Key": "testkey"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req2, timeout=10) as resp2:
+            body2 = json.loads(resp2.read())
+        assert body2["ok"] is True
+        assert body2["results"]["archive-org"] == "installed"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_setup_wizard_explains_dmca_resilient_forges_and_guided_buttons():
+    from romarr import ui
+
+    html = Path("romarr/ui.py").read_text(encoding="utf-8")
+    assert "setup-starter-plugins" in html
+    assert "setup-community-forges" in html
+    assert "self-hosted Git forges" in html
+    assert "Unofficial-search-plugins" in html
+    assert "romarr.app/#plugin-contact" in html
+    assert "docs.romm.app/latest/Getting-Started/Quick-Start-Guide/" in html
+    assert "github.com/rommapp/romm" in html
