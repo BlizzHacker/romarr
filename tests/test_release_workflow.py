@@ -6,6 +6,7 @@ import re
 import shutil
 import stat
 import subprocess
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -115,6 +116,91 @@ def env_for(tmp_path, **extra):
 def run(script, *args, tmp_path, check=True, **env):
     return subprocess.run([BASH, str(SCRIPTS / script), *args], cwd=tmp_path, env=env_for(tmp_path, **env),
                           capture_output=True, text=True, check=check)
+
+
+@pytest.mark.parametrize(
+    ("latest", "listing", "outputs", "message"),
+    [
+        ("found", "unused", "tag=v1.2.3\ndry_run=true\n", ""),
+        ("missing", "empty", "dry_run=true\nno_release=true\n", "Skipping release rehearsal"),
+        ("missing", "prerelease_only", "dry_run=true\nno_release=true\n", "Skipping release rehearsal"),
+        ("missing", "draft_only", "dry_run=true\nno_release=true\n", "Skipping release rehearsal"),
+        ("missing", "stable", None, "HTTP 404"),
+        ("missing", "denied", None, "HTTP 403"),
+        ("denied", "unused", None, "HTTP 403"),
+        ("unavailable", "unused", None, "HTTP 500"),
+    ],
+)
+@needs_bash
+def test_pr_release_lookup_skips_only_when_no_stable_release_is_confirmed(tmp_path, latest, listing, outputs, message):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(
+        """#!/usr/bin/env bash
+        case "$2" in
+          */releases/latest)
+            case "$LATEST" in
+              found) echo v1.2.3 ;;
+              missing) echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+              denied) echo 'gh: Forbidden (HTTP 403)' >&2; exit 1 ;;
+              unavailable) echo 'gh: Internal Server Error (HTTP 500)' >&2; exit 1 ;;
+            esac ;;
+          */releases\\?*)
+            case "$LISTING" in
+              empty) echo '[[]]' ;;
+              draft_only) echo '[[{"draft":true,"prerelease":false}]]' ;;
+              prerelease_only) echo '[[{"draft":false,"prerelease":true}]]' ;;
+              stable) echo '[[],[{"draft":false,"prerelease":false}]]' ;;
+              denied) echo 'gh: Forbidden (HTTP 403)' >&2; exit 1 ;;
+              *) exit 70 ;;
+            esac ;;
+          *) exit 71 ;;
+        esac
+        """,
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    block = next(block for block in run_blocks(jobs()["validate"]) if 'case "$EVENT_NAME"' in block)
+    script = textwrap.dedent(block.split("\n", 1)[1])
+    done = subprocess.run(
+        [BASH, "-c", script], capture_output=True, text=True,
+        env=env_for(tmp_path, PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+                    EVENT_NAME="pull_request", GITHUB_REPOSITORY="example/romarr", LATEST=latest, LISTING=listing),
+    )
+    out = tmp_path / "out"
+    if outputs is None:
+        assert done.returncode != 0
+        assert not out.exists()
+    else:
+        assert done.returncode == 0, done.stderr
+        assert out.read_text() == outputs
+    assert message in done.stdout + done.stderr
+
+
+@pytest.mark.parametrize(
+    ("event", "release_tag", "input_tag", "input_dry_run", "expected"),
+    [
+        ("release", "v1.2.3", "", "", "tag=v1.2.3\ndry_run=false\n"),
+        ("workflow_dispatch", "", "v1.2.3", "true", "tag=v1.2.3\ndry_run=true\n"),
+        ("release", "", "", "", None),
+    ],
+)
+@needs_bash
+def test_explicit_release_runs_do_not_use_the_pr_skip(tmp_path, event, release_tag, input_tag, input_dry_run, expected):
+    block = next(block for block in run_blocks(jobs()["validate"]) if 'case "$EVENT_NAME"' in block)
+    script = textwrap.dedent(block.split("\n", 1)[1])
+    done = subprocess.run(
+        [BASH, "-c", script], capture_output=True, text=True,
+        env=env_for(tmp_path, PATH="", EVENT_NAME=event, RELEASE_TAG=release_tag,
+                    INPUT_TAG=input_tag, INPUT_DRY_RUN=input_dry_run),
+    )
+    if expected is None:
+        assert done.returncode != 0
+        assert not (tmp_path / "out").exists()
+    else:
+        assert done.returncode == 0, done.stderr
+        assert (tmp_path / "out").read_text() == expected
 
 
 @needs_bash
