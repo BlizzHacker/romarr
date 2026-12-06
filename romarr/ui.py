@@ -8891,7 +8891,14 @@ RENDER.setup=async()=>{
       +added(state.libraries)
       +'<div class="row">'+action('setup-folder','Use a folder')+action('setup-library','Connect a library server')+'</div>'
       +'<p class="help">Choose the path ROMarr can see, such as <code>/roms</code>. If you use Docker, mount your ROM folder into the container first. Use <b>Test</b> in the form to check the path before saving.</p>'
-      +'<p class="help">You can preview files in <a href="#manualimport">Manual Import</a> before copying them into your library. Review the platform and destination first. DAT-verified single files can use the canonical name; multi-file disc sets keep their referenced filenames.</p>';
+      +'<p class="help">You can preview files in <a href="#manualimport">Manual Import</a> before copying them into your library. Review the platform and destination first. DAT-verified single files can use the canonical name; multi-file disc sets keep their referenced filenames.</p>'
+      +'<h4 style="margin-top:20px">New to RomM? Set up a beautiful self-hosted library</h4>'
+      +'<p class="help"><b><a href="https://romm.app" target="_blank" rel="noopener">RomM</a></b> is an open-source, self-hosted ROM manager and browser player that pairs seamlessly with ROMarr. Every verified game you organize can trigger a RomM library scan automatically with box art, metadata, saves, and handheld companions (Argosy, Grout, Playnite). <i>ROMarr is an independent community tool and is not affiliated with or endorsed by the RomM team.</i></p>'
+      +'<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">'
+      +'<a class="btn ghost" href="https://docs.romm.app/latest/Getting-Started/Quick-Start-Guide/" target="_blank" rel="noopener">RomM Quick-Start Setup Guide</a>'
+      +'<a class="btn ghost" href="https://github.com/rommapp/romm" target="_blank" rel="noopener">RomM on GitHub</a>'
+      +'<a class="btn ghost" href="https://docs.romm.app/latest/ecosystem/" target="_blank" rel="noopener">RomM Ecosystem Apps</a>'
+      +'</div>';
   }else if(active===2){
     content='<h3>Choose what downloads your files</h3><p class="help">Download on the ROMarr host, or connect an app you already run. Choose the protocol your source provides.</p>'
       +added(state.download_clients)

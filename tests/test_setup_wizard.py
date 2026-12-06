@@ -380,3 +380,5 @@ def test_setup_wizard_explains_dmca_resilient_forges_and_guided_buttons():
     assert "false DMCA takedowns" in html
     assert "Unofficial-search-plugins" in html
     assert "romarr.app/#plugin-contact" in html
+    assert "docs.romm.app/latest/Getting-Started/Quick-Start-Guide/" in html
+    assert "github.com/rommapp/romm" in html
