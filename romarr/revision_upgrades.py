@@ -27,7 +27,6 @@ _UNL_RE = re.compile(r"\((?:unl|unlicensed|pirate)\)", re.IGNORECASE)
 _REV_NUM_RE = re.compile(r"\(rev\s*(\d+)\)", re.IGNORECASE)
 _REV_ALPHA_RE = re.compile(r"\(rev\s*([a-z])\)", re.IGNORECASE)
 _VER_RE = re.compile(r"\(v(\d+)(?:\.(\d+))?(?:\.(\d+))?\)", re.IGNORECASE)
-_TAG_STRIP_RE = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]")
 
 
 @dataclass(frozen=True)
@@ -54,10 +53,21 @@ class ReleaseQuality:
 
 
 def normalize_base_title(name: str) -> str:
-    """Strip extension and parenthetical/bracket tags to match editions of one game."""
-    stem = re.sub(r"\.[a-z0-9]{1,5}$", "", str(name or "").strip(), flags=re.IGNORECASE)
-    cleaned = _TAG_STRIP_RE.sub("", stem)
-    return re.sub(r"\s+", " ", cleaned).strip().lower()
+    """Strip extension and parenthetical/bracket tags in linear O(n) time."""
+    raw = str(name or "").strip()[:512][:512]
+    dot = raw.rfind(".")
+    stem = raw[:dot] if (dot > 0 and 1 <= len(raw) - dot - 1 <= 5 and raw[dot + 1:].isalnum()) else raw
+    out: list[str] = []
+    depth = 0
+    for ch in stem:
+        if ch in "([":
+            depth += 1
+        elif ch in ")]":
+            if depth > 0:
+                depth -= 1
+        elif depth == 0:
+            out.append(ch)
+    return " ".join("".join(out).split()).lower()
 
 
 def classify_release(name: str) -> ReleaseQuality:
