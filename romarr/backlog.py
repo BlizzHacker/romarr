@@ -188,26 +188,23 @@ class BacklogStore:
         q: str = "",
         limit: int = 500,
     ) -> dict:
-        clauses: list[str] = []
-        params: list[object] = []
-        if status:
-            clean_status = status.strip().lower()
-            if clean_status not in VALID_STATUSES:
-                raise ValueError(f"invalid status {status!r}")
-            clauses.append("status = ?")
-            params.append(clean_status)
-        if platform:
-            clauses.append("LOWER(platform) = ?")
-            params.append(platform.strip().lower())
-        if q:
-            clauses.append("LOWER(title) LIKE ?")
-            params.append(f"%{q.strip().lower()}%")
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        clean_status = status.strip().lower() if status else ""
+        if clean_status and clean_status not in VALID_STATUSES:
+            raise ValueError(f"invalid status {status!r}")
+        clean_platform = platform.strip().lower() if platform else ""
+        clean_q = f"%{q.strip().lower()}%" if q and q.strip() else ""
         lim = max(1, min(2000, int(limit)))
         with self._lock, self._connect() as con:
             rows = con.execute(
-                f"SELECT * FROM backlog {where} ORDER BY updated_at DESC LIMIT ?",
-                (*params, lim),
+                """
+                SELECT * FROM backlog
+                WHERE (? = '' OR status = ?)
+                  AND (? = '' OR LOWER(platform) = ?)
+                  AND (? = '' OR LOWER(title) LIKE ?)
+                ORDER BY updated_at DESC
+                LIMIT ?
+                """,
+                (clean_status, clean_status, clean_platform, clean_platform, clean_q, clean_q, lim),
             ).fetchall()
             counts_rows = con.execute(
                 "SELECT status, COUNT(*) AS n FROM backlog GROUP BY status"
