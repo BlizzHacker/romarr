@@ -1994,17 +1994,20 @@ RENDER.hub=async()=>{
     const quickFilters=[['guides','Guides & FAQs'],['tutorials','Video Tutorials'],['mods','Mods & Addons'],['bots','Bots & Tools'],['github','Open-Source Repos']].map(([kw,label])=>
       '<button type="button" class="chip'+(q===kw?' on':'')+'" data-quick="'+esc(kw)+'" aria-pressed="'+(q===kw?'true':'false')+'">'+esc(label)+'</button>').join('');
     const starters=[
-      ['repacks','FitGirl & DODI Repacks','PC repacks & RSS auto-updates'],
       ['archive-org','Internet Archive','Classic ROM & disc sets'],
-      ['nointro-archive','Myrient / No-Intro','Verified cartridge dumps'],
-      ['vimm-net',"Vimm's Lair",'Curated console classics'],
+      ['homebrew','Homebrew','Open-source console homebrew'],
+      ['libretro-thumbnails','Libretro Thumbnails','Box art & screenshots'],
       ['modrinth','Modrinth','Zero-key mods & modpacks'],
-      ['strategywiki','StrategyWiki','Open community walkthroughs']
+      ['strategywiki','StrategyWiki','Open community walkthroughs'],
+      ['demozoo','Demozoo','Retro demoscene releases']
     ];
-    const starterBar='<div class="proof-bar" style="margin-top:12px"><div class="row" style="justify-content:space-between;align-items:center">'
+    const visibleStarters=starters.filter(([slug])=>
+      items.some(x=>x.slug===slug)||(hs.searchable_plugins||[]).includes(slug)
+    );
+    const starterBar=visibleStarters.length?'<div class="proof-bar" style="margin-top:12px"><div class="row" style="justify-content:space-between;align-items:center">'
       +'<b>Recommended Zero-Key Starter Sources</b><span class="help" style="margin:0">One click to install or open — no API key required</span></div>'
       +'<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">'
-      +starters.map(([slug,label,hint])=>{
+      +visibleStarters.map(([slug,label,hint])=>{
         const found=items.find(x=>x.slug===slug);
         const isInst=found?found.installed:(hs.searchable_plugins||[]).includes(slug);
         const isEn=found?found.enabled:(hs.searchable_plugins||[]).includes(slug);
@@ -2015,7 +2018,7 @@ RENDER.hub=async()=>{
               +'<button type="button" class="mini" data-open="'+esc(slug)+'">Open</button>'
             :'<button type="button" class="mini accent" data-act="install" data-slug="'+esc(slug)+'">Install</button>')
           +'</div>';
-      }).join('')+'</div></div>';
+      }).join('')+'</div></div>':'';
 
     const bot=hs.discord_bot;
     const botCard=bot?'<div class="card"><h3>Discord bot</h3>'
