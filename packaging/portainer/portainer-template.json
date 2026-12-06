@@ -1,0 +1,54 @@
+{
+  "version": "2",
+  "templates": [
+    {
+      "type": 1,
+      "title": "ROMarr",
+      "name": "romarr",
+      "description": "Automated retro game collection manager (*arr for games) with No-Intro/Redump DAT verification, RomM library integration, and modular self-hosted plugins. Source: https://github.com/BlizzHacker/romarr",
+      "categories": [
+        "Gaming",
+        "Media"
+      ],
+      "platform": "linux",
+      "logo": "https://raw.githubusercontent.com/BlizzHacker/romarr/main/docs/img/brand/romarr-icon-256.png",
+      "image": "ghcr.io/blizzhacker/romarr:latest",
+      "restart_policy": "unless-stopped",
+      "ports": [
+        "7878:7878/tcp"
+      ],
+      "volumes": [
+        {
+          "container": "/config"
+        },
+        {
+          "container": "/roms"
+        },
+        {
+          "container": "/downloads"
+        }
+      ],
+      "env": [
+        {
+          "name": "TZ",
+          "label": "Timezone",
+          "description": "Timezone for logs and scheduled tasks (e.g. America/Chicago or UTC)",
+          "default": "UTC"
+        },
+        {
+          "name": "PUID",
+          "label": "User ID (PUID)",
+          "description": "Host user ID for file ownership on mounted volumes",
+          "default": "1000"
+        },
+        {
+          "name": "PGID",
+          "label": "Group ID (PGID)",
+          "description": "Host group ID for file ownership on mounted volumes",
+          "default": "1000"
+        }
+      ],
+      "note": "Open <code>http://&lt;your-host&gt;:7878</code> after startup to run the guided first-run Setup Wizard (connects RomM or a local ROM folder, plus optional 1-click self-hosted plugin catalogs). Configuration and database live in <code>/config</code>, your game library in <code>/roms</code>, and downloads in <code>/downloads</code>. Compatible with both Dockhand and Portainer. Docs: <a href=\"https://romarr.app\" target=\"_blank\">romarr.app</a>"
+    }
+  ]
+}
