@@ -87,6 +87,18 @@
   </keywords>
 
   <releases>
+    <release version="1.21.7" date="2026-12-06">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.7</url>
+      <description>
+        <ul>
+          <li>RomM-Friendly Setup Guide + 1-Click Self-Hosted Forge Setup (#425): Warmly introduces RomM in Step 1 (romm.app, official Quick-Start Guide, Argosy, Grout, Playnite) and adds opt-in 1-click buttons in Step 4 (POST /api/v1/hub/starter-pack and POST /api/v1/hub/catalog/preset) to connect git.romarr.app and self-hosted plugin catalogs while keeping ROMarr 100% standalone.</li>
+          <li>Hub Starter Bar Fix (#428 / #429): Removed dropped/unofficial slugs (repacks, nointro-archive, vimm-net) from the default starter bar and defensively filtered entries against the live loaded GET /api/v1/hub/catalogue so broken Install buttons (HTTP 500) can no longer appear.</li>
+          <li>Dockhand &amp; Portainer v2 Template (#432): Added validated packaging/portainer/portainer-template.json for 1-click deployment in Dockhand and Portainer.</li>
+          <li>Release Pipeline Hardening (#430): Skips PR release rehearsal cleanly on forks/repos without a published stable release (thanks @TenchiMisaki!).</li>
+          <li>Test Cleanup (#427): Removed trailing blank lines in plugin tests (thanks @TenchiMisaki!).</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.21.6" date="2026-12-06">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.6</url>
       <description>
