@@ -75,11 +75,11 @@ def test_unmapped_dat_platform_is_held_before_publication(tmp_path):
     assert not (tmp_path / "library").exists()
 
 
-def test_bad_dump_is_rejected_before_publication(tmp_path):
+def test_size_collision_requires_review_before_publication(tmp_path):
     source = _zip(tmp_path / "dl.zip", payload=b"\x00" * len(ROM))
     results = _import(tmp_path, source)
     assert not results[0].ok
-    assert "DAT_FAILED" in results[0].reason
+    assert "DAT_UNKNOWN" in results[0].reason
     assert not (tmp_path / "library").exists()
 
 

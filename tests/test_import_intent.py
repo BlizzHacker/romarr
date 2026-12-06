@@ -79,7 +79,7 @@ def test_service_stops_bundle_until_review_then_persists_and_retains_source(tmp_
     service.clients = [client]
     cfg = {"path": str(tmp_path / "lib")}
     monkeypatch.setattr(service, "library_for", lambda slug: (cfg, SimpleNamespace(rescan=lambda slug: None)))
-    monkeypatch.setattr(service, "_virus_check", lambda *a: None)
+    monkeypatch.setattr(service, "_virus_check", lambda *a, **kw: None)
     service.store.settings["reconcile_after_import"] = False
     assert service.import_finished()[0]["ok"] is False
     assert item.state == "import-review" and not (tmp_path / "lib").exists()
@@ -117,7 +117,7 @@ def test_bad_archive_does_not_abort_next_completed_import(tmp_path, monkeypatch)
     service.clients = [SimpleNamespace(configured=True, completed=lambda: [{"name": "Bad", "content_path": str(bad)}, {"name": "Good", "content_path": str(good)}])]
     cfg = {"path": str(tmp_path / "lib")}
     monkeypatch.setattr(service, "library_for", lambda slug: (cfg, SimpleNamespace(rescan=lambda slug: None)))
-    monkeypatch.setattr(service, "_virus_check", lambda *a: None)
+    monkeypatch.setattr(service, "_virus_check", lambda *a, **kw: None)
     service.store.settings["reconcile_after_import"] = False
     results = service.import_finished()
     assert [r["ok"] for r in results] == [False, True]

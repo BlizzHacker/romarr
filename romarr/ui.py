@@ -5537,7 +5537,7 @@ RENDER.stats=async()=>{
     <details class="adv"><summary>Advanced maintenance: Library audit &amp; Fix existing filenames</summary>
     <div class="card"><h3>Library audit</h3>
       <p class="help">Verify what is already on the shelf: every file hashed
-        against your DATs — <b>bad dump</b> means right size, wrong bytes
+        against your DATs — <b>bad dump</b> means the checksums conflict
         (bit rot or tampering) — and byte-identical duplicates found by
         hash. ZIP, ZIPX, 7z and RAR are read in place, including disc tracks
         and multi-file sets. 7z and RAR require libarchive bsdtar. One platform per run.</p>
@@ -6503,6 +6503,8 @@ RENDER.media=()=>settingsPage('Media Management',
   'Where imported ROMs are filed. This must be the same path your library server scans.',
   fld('library_path','ROM library root',SETTINGS.library_path)
   +fld('dat_path','DAT directory',SETTINGS.dat_path||'')
+  +fld('decompress_path','Decompression folder',SETTINGS.decompress_path||'')
+  +'<p class="dim">Folder scanned by the Decompress task. Use a path ROMarr can access.</p>'
   +sel('library_layout','Folder structure',
      [['flat','Structure A — platform/rom'],['nested','Structure B — platform/roms/rom']],
      SETTINGS.library_layout||'flat',
@@ -6686,6 +6688,7 @@ RENDER.profiles=async()=>{
       ?rawGlobalMax
       :(rawPlatMax||(platInfo?(rawGlobalMax>0?Math.min(platInfo.max_size_mb,rawGlobalMax):platInfo.max_size_mb):rawGlobalMax));
     const minSeeders=getVal('min_seeders',1);
+    const protocol=(!isGlobal&&!(overrides||{}).preferred_protocol)?'':getVal('preferred_protocol','auto');
     const usenetMinAge=getVal('usenet_minimum_age_minutes',0);
     const usenetRetention=getVal('usenet_retention_days',0);
     const sizePref=getVal('size_preference','auto');
@@ -6785,6 +6788,16 @@ RENDER.profiles=async()=>{
           </div>
         </div>
         <div style="flex:1;min-width:260px">
+          <div class="field">
+            <label for="prof-protocol">Download protocol preference</label>
+            <select id="prof-protocol">
+              ${isGlobal?'':'<option value=""'+(protocol===''?' selected':'')+'>Use global setting</option>'}
+              <option value="auto"${protocol==='auto'?' selected':''}>Rank by score</option>
+              <option value="usenet"${protocol==='usenet'?' selected':''}>Prefer Usenet</option>
+              <option value="torrent"${protocol==='torrent'?' selected':''}>Prefer torrents</option>
+            </select>
+            <small>Use the other protocol when no preferred release qualifies.</small>
+          </div>
           <div class="field">
             <label>Usenet Minimum Age (minutes)</label>
             <input type="number" min="0" id="prof-usenet-min-age" value="${esc(usenetMinAge)}" placeholder="0">
@@ -6951,6 +6964,7 @@ RENDER.profiles=async()=>{
         patch.min_size_mb=minSz;
         patch.max_size_mb=maxSz;
         patch.min_seeders=seeders;
+        patch.preferred_protocol=$('#prof-protocol').value;
         patch.usenet_minimum_age_minutes=usenetAge;
         patch.usenet_retention_days=usenetKeep;
         patch.size_preference=sPref;
@@ -6971,6 +6985,7 @@ RENDER.profiles=async()=>{
           min_size_mb:minSz,
           max_size_mb:maxSz,
           min_seeders:seeders,
+          preferred_protocol:$('#prof-protocol').value,
           usenet_minimum_age_minutes:usenetAge,
           usenet_retention_days:usenetKeep,
           size_preference:sPref,
@@ -9739,29 +9754,38 @@ RENDER.manualimport=async()=>{
     }
   }
 
-  $('#miscan').onclick=async()=>{
+  const miView=typeof pageVersion==='number'?pageVersion:null;
+  let miScanId=0;
+  const miPageSize=200;
+  async function scanPage(path, offset){
+    const run=++miScanId;
     const out=$('#mires');
     out.innerHTML='<div class="empty">Scanning…</div>';
     let d;
     try{
-      const r=await fetch('/api/v1/manualimport?path='+encodeURIComponent($('#mipath').value));
+      const params=new URLSearchParams({path,offset,limit:miPageSize});
+      const r=await fetch('/api/v1/manualimport?'+params);
       const text=await r.text();
       try{ d=JSON.parse(text); }catch(_){ d={error:'Scan failed (HTTP '+r.status+'): '+(text.slice(0,200)||r.statusText||'empty response')}; }
       if(!r.ok && !d.error) d.error='Scan failed (HTTP '+r.status+' '+r.statusText+')';
     }catch(err){
       d={error:'Scan request failed: '+(err&&err.message?err.message:String(err))};
     }
+    if(run!==miScanId||(miView!==null&&miView!==pageVersion)||!out.isConnected)return;
     if(d.error){out.innerHTML='<div class="panel-note panel-warn">'+esc(d.error)+'</div>';return;}
     const c=d.candidates||[];
     const warns=Array.isArray(d.warnings)&&d.warnings.length
       ? '<div class="panel-note panel-warn">'+d.warnings.map(w=>esc(w)).join('<br>')+'</div>' : '';
-    out.innerHTML=warns+'<p class="help">'+c.length+' importable, '+(d.skipped||0)+' skipped.</p>'
+    out.innerHTML=warns+'<p class="help">'+(c.length?'Showing '+(offset+1)+'–'+(offset+c.length):'No results on this page')+'</p>'
+      +'<div class="row" style="margin-bottom:10px">'
+      +(offset?'<button class="btn ghost" id="miprev">Previous page</button>':'')
+      +(d.next_offset!=null?'<button class="btn ghost" id="minext">Next page</button>':'')+'</div>'
       +(c.length
         ?'<div class="row" style="margin-bottom:10px">'
-         +'<button class="btn ghost" id="miall">Import everything verified</button></div>'
+         +'<button class="btn ghost" id="miall">Import verified files on this page</button></div>'
          +'<table><thead><tr><th>File</th><th>Platform</th><th>Why</th>'
          +'<th>DAT</th><th></th><th></th></tr></thead><tbody>'
-         +c.slice(0,200).map(x=>'<tr data-path="'+esc(x.path||'')+'" '
+         +c.map(x=>'<tr data-path="'+esc(x.path||'')+'" '
            +'data-verdict="'+esc(x.verdict)+'">'
            +'<td>'+esc(x.filename)+'</td>'
            +'<td><select class="mi-pf">'+opts(x.platform)+'</select></td>'
@@ -9773,6 +9797,9 @@ RENDER.manualimport=async()=>{
         :'<div class="empty-cat"><b>Nothing importable there</b>'
          +'Check the path, or that the files carry extensions ROMarr knows.</div>');
 
+    const prev=out.querySelector('#miprev'), next=out.querySelector('#minext');
+    if(prev)prev.onclick=()=>scanPage(path,Math.max(0,offset-miPageSize));
+    if(next)next.onclick=()=>scanPage(path,d.next_offset);
     out.querySelectorAll('.mi-pf').forEach(el=>enhancePlatformSelect(el));
     out.querySelectorAll('tbody tr').forEach(row=>{
       const btn=row.querySelector('.mi-go');
@@ -9788,7 +9815,8 @@ RENDER.manualimport=async()=>{
       }
       all.disabled=false;
     };
-  };
+  }
+  $('#miscan').onclick=()=>scanPage($('#mipath').value,0);
 };
 
 
@@ -9868,7 +9896,7 @@ RENDER.tasks=async()=>{
      +'on the ROM Hub page, and RAR sets and multi-file archives are extracted by '
      +'ROMarr itself. Every output is verified against the DATs, and originals are '
      +'deleted only when they verified and the API call asked for it. Needs '
-     +'decompress_path set in settings.',null]];
+     +'<a href="#media">Decompression folder</a> set under Media Management.',null]];
   $('#page').innerHTML=`<div class="card"><h3>Tasks</h3>
     <p class="help">The service runs these on its own clock &mdash; intervals live
       under Settings &rarr; General. Run starts one now regardless.</p>

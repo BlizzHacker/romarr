@@ -163,6 +163,7 @@ class ReleaseProfile:
     usenet_minimum_age_minutes: int = 0
     #: Usenet posts older than this many days are refused (0 = off).
     usenet_retention_days: int = 0
+    preferred_protocol: str = "auto"
     #: Preferred regions in ranking order.
     preferred_regions: list[str] = field(default_factory=list)
     #: Custom scores per region: {"japan": 100, "usa": 40, "europe": 20}.
@@ -281,6 +282,11 @@ class ReleaseProfile:
             except (ValueError, TypeError):
                 return 0
 
+        protocol = str(platform_cfg.get("preferred_protocol") or settings.get("preferred_protocol")
+                       or "auto").strip().lower()
+        if protocol not in ("torrent", "usenet"):
+            protocol = "auto"
+
         usenet_min_age = _whole("usenet_minimum_age_minutes")
         usenet_retention = _whole("usenet_retention_days")
 
@@ -351,6 +357,7 @@ class ReleaseProfile:
             min_seeders=min_seeders,
             usenet_minimum_age_minutes=usenet_min_age,
             usenet_retention_days=usenet_retention,
+            preferred_protocol=protocol,
             preferred_regions=preferred_regions,
             region_scores=region_scores,
             size_preference=size_preference,

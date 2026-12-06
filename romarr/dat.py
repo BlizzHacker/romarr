@@ -14,8 +14,7 @@ release named badly can be byte-for-byte correct.
 Three distinctions this module refuses to blur:
 
   * **Verified** -- the hash is in a DAT. The file is the published dump.
-  * **Bad dump** -- a file the exact size of a known ROM whose hash does not
-    match. Corrupt, patched, or tampered with. This is the case worth catching.
+  * **Bad dump** -- independent evidence identifies a dump but its checksums conflict.
   * **Unknown** -- no hash matched anything. NOT a bad dump: homebrew,
     translations, new releases and an out-of-date DAT all land here, and
     treating absence as proof of badness would reject good files with total
@@ -134,6 +133,7 @@ class Match:
     rom: Rom | None = None
     dat: str = ""
     detail: str = ""
+    disc_sha1: str = ""
 
     @property
     def ok(self) -> bool:
@@ -428,26 +428,31 @@ class Dat:
         if row is not None:
             return self._verified(row, "")
 
+        conflicting = None
         row = table.md5_row(str(md5 or "").lower())
-        if row is not None and (match := self._verified(row, sha1)):
-            return match
+        if row is not None:
+            if match := self._verified(row, sha1):
+                return match
+            conflicting = row
 
         crc = str(crc or "").lower()
         if crc:
             row = table.crc_row(crc, int(size or 0))
             if row is None and not size:
                 row = table.crc_any_size(crc)
-            if row is not None and (match := self._verified(row, sha1)):
-                return match
+            if row is not None:
+                if match := self._verified(row, sha1):
+                    return match
+                if conflicting is None:
+                    conflicting = row
 
-        # Nothing matched. A file the exact size of a known ROM is the case
-        # worth separating out: that is a corrupt or altered copy of something
-        # this DAT knows, not an unrecognised file.
-        if size and (row := table.size_row(int(size))) is not None:
-            known = table.name_of(table.entry_of(row))
-            return Match(BAD_DUMP, dat=self.name,
-                         detail=f"{size} bytes matches {known!r} but the "
-                                f"checksum does not -- corrupt or altered")
+        if conflicting is not None and size:
+            game, rom = table.hit(conflicting)
+            if rom.size == size:
+                return Match(BAD_DUMP, game, rom, self.name,
+                             "A weaker checksum matched but the SHA-1 disagrees")
+        # Sizes recur across independent releases and platforms. A size
+        # collision alone does not identify a ROM or establish corruption.
         return Match(UNKNOWN, dat=self.name)
 
     def parent_of(self, game: str) -> str:
@@ -830,9 +835,7 @@ class DatIndex:
             got = dat.lookup(**hashes)
             if got.status == VERIFIED:
                 return got
-            # A bad-dump verdict from one DAT is only interesting if no other
-            # DAT verifies the file -- size collisions across systems are
-            # ordinary, so this is held back rather than returned early.
+            # A later full match outranks a conflicting weaker checksum.
             if got.status == BAD_DUMP and best.status == UNKNOWN:
                 best = got
         return best

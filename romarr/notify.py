@@ -35,6 +35,7 @@ import urllib.error
 import urllib.parse
 import threading
 import urllib.request
+from collections import Counter
 from dataclasses import dataclass, field
 
 log = logging.getLogger(__name__)
@@ -449,6 +450,22 @@ def failed(title: str, reason: str, *, platform: str = "",
                    platform=str(platform or ""),
                    external_request_id=str(external_request_id or ""),
                    assets=tuple(str(a) for a in (assets or ())))
+
+
+def import_digest(messages: list[Message]) -> Message:
+    """Summarize repeated events from one completed-download sweep."""
+    if len(messages) == 1:
+        return messages[0]
+    event = messages[0].event
+    label = "Import failures" if event == ON_FAILURE else "Bad dumps"
+    titles = ", ".join(dict.fromkeys(msg.title.removeprefix("Failed ").removeprefix("Imported ")
+                                     for msg in messages))[:230]
+    reasons = Counter(msg.body for msg in messages if msg.body)
+    body = "\n".join(f"{count} × {reason[:130]}" for reason, count in reasons.most_common(4))
+    if len(reasons) > 4:
+        body += f"\n{len(reasons) - 4} other reasons. See History."
+    return Message(event=event, title=f"{len(messages)} {label.lower()} in one scan",
+                   body=f"{titles}\n{body}".strip(), path="/#history")
 
 
 def update_available(current: str, latest: str, url: str = "") -> Message:

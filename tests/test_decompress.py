@@ -205,8 +205,7 @@ def test_unknown_output_keeps_the_original(library, monkeypatch):
 
     The original is the only copy of whatever this is. Deleting it because
     the index did not recognise the replacement would destroy the file the
-    index could not protect. A different size too, not just different bytes:
-    same-size-wrong-hash is the BAD_DUMP case, covered next.
+    index could not protect.
     """
     library["output"].write_bytes(b"a" * 5000)  # no DAT entry at this size
     client = FakeClient({str(library["source"]): library["output"]})
@@ -221,9 +220,14 @@ def test_unknown_output_keeps_the_original(library, monkeypatch):
 
 
 def test_bad_dump_keeps_the_original_and_fails_loudly(library, monkeypatch):
-    """Right size, wrong bytes: corrupt or tampered. Kept, and reported."""
-    # Same length as the DAT entry, different content -> BAD_DUMP verdict.
-    library["output"].write_bytes(bytes(reversed(library["content"])))
+    """A recorded CRC and a conflicting SHA-1 must keep the original."""
+    from romarr.dat import hash_bytes
+
+    content = bytes(reversed(library["content"]))
+    hashes = hash_bytes(content)
+    hashes["sha1"] = library["hashes"]["sha1"]
+    library["dats"] = _dat_index_for(library["output"].name, hashes)
+    library["output"].write_bytes(content)
     client = FakeClient({str(library["source"]): library["output"]})
     _patch_client(monkeypatch, client)
 
@@ -352,3 +356,26 @@ def test_a_nup_is_never_decompression_work(tmp_path):
     (tmp_path / "Game.nup").write_bytes(b"NUP\x01")
 
     assert [w.source for w in decompress.scan_work(tmp_path)] == []
+
+
+def test_cue_output_verifies_all_named_tracks_across_line_endings(tmp_path):
+    from romarr.dat import hash_bytes
+
+    cue = tmp_path / "Game.cue"
+    track = tmp_path / "Disc Track.bin"
+    cue.write_bytes(b'FILE "Disc Track.bin" BINARY\n')
+    track.write_bytes(b"track payload")
+    (tmp_path / "Unrelated.bin").write_bytes(b"not an output")
+    dats = _dat_index_for(track.name, hash_bytes(track.read_bytes()))
+    outputs = decompress._output_files(str(cue))
+    assert outputs == [str(cue), str(track)]
+    assert decompress._verify_outputs(outputs, dats, None)[0] == VERIFIED
+    track.unlink()
+    assert decompress._verify_outputs(outputs, dats, None)[0] == "bad-dump"
+
+
+def test_conversion_output_list_cannot_escape_the_job_directory(tmp_path):
+    sub = tmp_path / "output"
+    sub.mkdir()
+    with pytest.raises(ValueError, match="outside its destination"):
+        decompress._output_files(str(sub / "Game.iso"), (str(tmp_path / "unrelated.bin"),))

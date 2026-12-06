@@ -294,3 +294,17 @@ def test_test_button_retains_bounded_webhook_failure_details(monkeypatch, body, 
         "type": "webhook", "url": "https://webhook.test/private"})
     assert not ok
     assert message == "Not delivered: the endpoint answered HTTP 403 — " + detail
+
+
+def test_import_failure_digest_counts_reasons_and_preserves_single_message():
+    from romarr.notify import failed, import_digest
+
+    first = failed("Test Game", "already present")
+    second = failed("Other Game", "already present")
+    third = failed("Third Game", "could not read source")
+    assert import_digest([first]) is first
+    message = import_digest([first, second, third])
+    assert message.event == first.event
+    assert message.title == "3 import failures in one scan"
+    assert "2 × already present" in message.body
+    assert "1 × could not read source" in message.body

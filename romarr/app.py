@@ -105,11 +105,12 @@ from .catalogue import (Submission, check_source, facets as hub_facets,
 from .frontends import FORMATS as FRONTEND_FORMATS
 from .free_game_collector import FreeGameCollector
 from .metadata import PROVIDERS as METADATA_PROVIDERS, SECRET_FIELDS as METADATA_SECRET_FIELDS
-from .notify import (NOTIFIERS, Message, Notifier, failed, grabbed, imported,
+from .notify import (NOTIFIERS, ON_BAD_DUMP, ON_FAILURE, Message, Notifier,
+                     failed, grabbed, import_digest, imported,
                      FIELD_HELP, FIELD_LABELS, send_test,
                      update_available)
 from .profiles import Blocklist, ReleaseProfile, release_id
-from .upgrade import is_upgrade, merge_tags, scan as scan_directory
+from .upgrade import MANUAL_EXTENSIONS, is_upgrade, merge_tags, scan as scan_directory
 from .metadata import (Metadata, calendar as metadata_calendar,
                        igdb_catalog_config, igdb_catalog_platforms, igdb_catalog_search)
 from .metadata import discover as metadata_discover
@@ -136,7 +137,7 @@ LIST_SECRETS = ("api_key", "openxbl_key", "npsso", "itchio_key",
                 "battlenet_cookie", "battlenet_json", "humble_cookie")
 from .scheduler import RetryJobSoon, Scheduler, next_search_due
 from .selection import (Release, best_release, clean_group_name, infer_platform,
-                        judge, score,
+                        judge, protocol_rank, score,
                         collection_content_kind, collection_content_refusal,
                         package_class)
 from .game_packages import (BASE, DEFAULT_PARTS, GAME_FOLDER_LIBRARIES, PACKAGE_PLATFORMS, PARTS,
@@ -2789,14 +2790,15 @@ class ROMarr:
         releases = self._search_releases(game, platform)
         asked = self._request_parts(game, platform)
         favoured = self._preferred_group(game, platform)
+        profile = self.profile_for(platform)
         pick = best_release(releases, game, platform,
-                           profile=self.profile_for(platform), blocklist=self.blocklist,
+                           profile=profile, blocklist=self.blocklist,
                            parts=asked, preferred_group=favoured)
         scored = sorted(
-            ((score(r, game, platform, profile=self.profile_for(platform), parts=asked,
+            ((score(r, game, platform, profile=profile, parts=asked,
                     preferred_group=favoured), r)
              for r in releases),
-            key=lambda pair: -pair[0])
+            key=lambda pair: (pair[0] <= 0, protocol_rank(pair[1], profile), -pair[0]))
         # Which indexers actually contributed, and how many of their results
         # survived scoring. This is the question you have when a tracker you
         # just configured does not seem to be doing anything: "0 of 30 kept"
@@ -3572,13 +3574,14 @@ class ROMarr:
             judged.append((judge(r, game, inferred,
                                  profile=plat_prof, blocklist=self.blocklist,
                                  parts=parts_for[slug],
-                                 preferred_group=group_for[slug]), r))
-        judged.sort(key=lambda pair: (-pair[0].points, pair[1].size))
+                                 preferred_group=group_for[slug]), r,
+                           protocol_rank(r, plat_prof)))
+        judged.sort(key=lambda row: (not row[0].accepted, row[2], -row[0].points, row[1].size))
 
         key = f"{game}|{platform.slug if platform else ''}"
         held = {}
         items = []
-        for n, (verdict, r) in enumerate(judged):
+        for n, (verdict, r, fallback_rank) in enumerate(judged):
             rid = f"{abs(hash((key, r.title, r.size, r.indexer))):x}{n:02d}"
             inferred = platform or infer_platform(r)
             plat_slug = inferred.slug if inferred is not None else ""
@@ -3601,7 +3604,8 @@ class ROMarr:
                 "package": package_class(r, game, inferred),
                 "score": verdict.points,
                 "accepted": verdict.accepted,
-                "reasons": verdict.why(),
+                "reasons": verdict.why() + (["Fallback download protocol"]
+                                             if verdict.accepted and fallback_rank else []),
                 "grabbable": bool(r.download_url) and not collection_content_refusal(r),
                 "grab_refusal": collection_content_refusal(r),
             })
@@ -5417,12 +5421,12 @@ class ROMarr:
         return list((self.store.settings.get("_tags") or {}).get(str(item_id))
                     or [])
 
-    def scan(self, directory: str) -> dict:
+    def scan(self, directory: str, *, offset: int = 0, limit: int = 2000) -> dict:
         """Manual import: what is already on disk that ROMarr could adopt."""
         from .sniff import identify_file, looks_hollow
 
         try:
-            result = scan_directory(directory, PLATFORMS, self.dats)
+            result = scan_directory(directory, PLATFORMS, self.dats, offset=offset, limit=limit)
         except Exception as exc:  # noqa: BLE001 - never fail silently with 500
             log.warning("manual import scan failed for %r: %s", directory, exc, exc_info=True)
             return {
@@ -5484,6 +5488,8 @@ class ROMarr:
         return {
             "candidates": rows,
             "skipped": result.skipped,
+            "offset": offset,
+            "next_offset": result.next_offset,
             "warnings": warnings,
             "error": result.error,
         }
@@ -5572,13 +5578,9 @@ class ROMarr:
         the guess -- they can see the file and ROMarr cannot.
 
         `force` is what makes a BAD_DUMP importable. It is deliberately a
-        separate argument rather than a mode: a bad dump is a file whose hash
-        does not match a known ROM of the same size, and the operator may well
-        know why -- a translation patch, a hack, a modified Pokemon save
-        editor's output. ROMarr does not get to decide that for them. What it
-        does get to do is refuse silence: a forced import is recorded as forced,
-        with the verdict that was overridden, so the library never claims a
-        file was verified when it was not.
+        separate argument rather than a mode: the operator may have chosen
+        to keep bytes that differ from a known dump. The import history records
+        the original verdict and the override.
         """
         from .dat import BAD_DUMP, VERIFIED
 
@@ -5620,15 +5622,38 @@ class ROMarr:
         catalog_platforms = ({dat.name: self._dat_platform(dat.name) for dat in self.dats.dats}
                              if requested_game else None)
 
+        import_platform = replace(
+            platform, extensions=(*platform.extensions, *MANUAL_EXTENSIONS.get(platform.slug, ())))
+        suffix = source.suffix.lower()
+        if self.dats is not None and source.is_file() and suffix and suffix not in import_platform.extensions:
+            from .dat import file_hash_variants
+            from .library import is_archive_name
+
+            # A checksum in a DAT for this platform can authorize an unusual
+            # suffix without opening directory or archive selection to it.
+            from .selection import _is_extra
+            if not (_is_extra(source.name) or is_archive_name(source.name)):
+                try:
+                    known = source.stat().st_size <= platform.max_size and any(
+                        self._dat_platform(match.dat) == platform.slug
+                        for hashes in file_hash_variants(source)
+                        for match in self.dats.verified_candidates(**hashes))
+                except OSError:
+                    known = False
+                if known:
+                    import_platform = replace(import_platform,
+                                              extensions=(*import_platform.extensions, suffix))
+
         try:
             with self._scanned_manual_source(source, platform) as (staged_source, scan_refusal):
                 if scan_refusal is not None:
                     return {**scan_refusal, "refused": [{
                         "file": source.name, "reason": scan_refusal["reason"],
                         "needs_force": False}], "imported": []}
-                outcomes = import_rom(staged_source, platform, self.library_root(target_cfg),
+                outcomes = import_rom(staged_source, import_platform, self.library_root(target_cfg),
                                       dats=self.dats,
                                       require_verified=require_verified,
+                                      disc_client=self._disc_match_client(platform.slug),
                                       rename=bool(self.store.settings.get("rename_on_import", True)),
                         prefer_hardlinks=staged_source == source and bool(self.store.settings.get("prefer_hardlinks", False)),
                                       switch_extras=bool(self.store.settings.get("switch_attach_extras", True)),
@@ -5660,10 +5685,8 @@ class ROMarr:
                             or source.name,
                     "verdict": status,
                     "detail": getattr(verdict, "detail", ""),
-                    "reason": "bad dump: the file is the size of a known ROM "
-                              "but its hash does not match. Import anyway only "
-                              "if you know why -- a patch, a hack or a "
-                              "translation will look exactly like this.",
+                    "reason": "bad dump: the SHA-1 conflicts with the identified DAT entry."
+                              " Import anyway only if you expect the difference.",
                     "needs_force": True,
                 })
                 # Undo the write: refusing after landing the file leaves a
@@ -5693,6 +5716,7 @@ class ROMarr:
                 "file": str(outcome.destination),
                 "verdict": status,
                 "forced": forced,
+                **({"disc_sha1": verdict.disc_sha1} if getattr(verdict, "disc_sha1", "") else {}),
                 "import_method": outcome.import_method,
                 "fallback_reason": outcome.fallback_reason,
             })
@@ -7982,6 +8006,16 @@ class ROMarr:
     # secret is stored as `token` on both sides, so no second exchange is
     # needed to talk back.
 
+    def _disc_match_client(self, platform: str):
+        """Reuse the operator's configured Compressatorium for disc verification."""
+        from .compressatorium import DOLPHIN_PLATFORMS, CompressatoriumClient, CompressatoriumConfig
+        from .compressatorium_plugin import connection
+
+        if platform not in DOLPHIN_PLATFORMS:
+            return None
+        url, api_key, _ = connection(self._env)
+        return CompressatoriumClient(CompressatoriumConfig(url, api_key)) if url else None
+
     def _import_hash_options(self) -> dict:
         """Check imported payloads against retained copies across all configured roots."""
         index = getattr(self, "hashes", None)
@@ -9167,9 +9201,8 @@ class ROMarr:
 
         The import path verifies files at the border; this walks files that
         were already there -- hashed against the loaded DATs, so the answer
-        is the same three verdicts an import gets: verified, bad dump (the
-        one worth finding: right size, wrong bytes -- bit rot or a tampered
-        file), unknown (homebrew, translations, a stale DAT). Duplicates
+        is the same three verdicts an import gets: verified, conflicting
+        checksums, or unknown (homebrew, translations, a stale DAT). Duplicates
         are reported by HASH, because two byte-identical files are a dupe
         whatever their names, and two different dumps of one game are not.
 
@@ -9204,7 +9237,9 @@ class ROMarr:
                                         archive_file_stamp, audit_external, audit_zip)
             from .dat import (BAD_DUMP, UNKNOWN, VERIFIED, Match, file_hash_variants,
                               hash_file, lookup_hash_variants)
+            from .compressatorium import DOLPHIN_CONTAINERS, DOLPHIN_PLATFORMS, verify_dolphin_image
             from .quarantine import raw_sha1
+            disc_client = self._disc_match_client(platform.slug)
             seen: dict[tuple[str, int], str] = {}
             verified_archives = {}
             # Replace this platform's hashes rather than accumulating them,
@@ -9245,6 +9280,9 @@ class ROMarr:
                                     verdict, skipped = Match(UNKNOWN), True
                     else:
                         verdict, digest = lookup_hash_variants(dats, file_hash_variants(path))
+                        if (verdict.status != VERIFIED and platform.slug in DOLPHIN_PLATFORMS
+                                and suffix in DOLPHIN_CONTAINERS):
+                            verdict = verify_dolphin_image(path, dats, disc_client) or verdict
                     after = archive_file_stamp(path.stat())
                 except OSError:
                     continue
@@ -10949,7 +10987,8 @@ class ROMarr:
                 out["problem"] = str(err)
         return out
 
-    def _virus_check(self, path: Path, name: str, platform, queue_item) -> dict | None:
+    def _virus_check(self, path: Path, name: str, platform, queue_item, *,
+                     notify=None) -> dict | None:
         """None when a finished download may be imported, else why not.
 
         Scanning is fail-closed: a download ClamAV could not judge waits for
@@ -10975,8 +11014,8 @@ class ROMarr:
         self.store.record(Event(kind="failed", game=name, platform=platform.slug,
                                 detail=detail))
         req_id = getattr(queue_item, "external_request_id", "") if queue_item is not None else ""
-        self.notify(failed(name, detail, platform=platform.slug,
-                           external_request_id=req_id))
+        (notify or self.notify)(failed(name, detail, platform=platform.slug,
+                                       external_request_id=req_id))
         if queue_item is not None:
             queue_item.state = "import-failed"
             queue_item.release_fault = True
@@ -11060,13 +11099,19 @@ class ROMarr:
         with self._collection_lock:
             with self._collection_source_lock:
                 self._import_sweeps = getattr(self, "_import_sweeps", 0) + 1
+            messages = []
             try:
-                return self._import_finished(retry_failed=retry_failed)
+                return self._import_finished(retry_failed=retry_failed, messages=messages)
             finally:
                 with self._collection_source_lock:
                     self._import_sweeps -= 1
+                for event in (ON_FAILURE, ON_BAD_DUMP):
+                    group = [message for message in messages if message.event == event]
+                    if group:
+                        self.notify(import_digest(group))
 
-    def _import_finished(self, *, retry_failed: bool = True) -> list[dict]:
+    def _import_finished(self, *, retry_failed: bool = True,
+                         messages: list[Message] | None = None) -> list[dict]:
         """Import anything the download client has completed.
 
         Runs on the scheduler as well as from the Tasks page, so it has to be
@@ -11084,6 +11129,12 @@ class ROMarr:
                     if item.state == "import-failed":
                         item.state = "grabbed"
             self.store.save()
+        def notify(message: Message):
+            if messages is not None and message.event in (ON_FAILURE, ON_BAD_DUMP):
+                messages.append(message)
+            else:
+                self.notify(message)
+
         results = []
         compression_candidates = []
         finished = []
@@ -11212,7 +11263,7 @@ class ROMarr:
                                             platform=platform.slug, detail=detail))
                     results.append({"name": name, "ok": False, "reason": detail})
                     continue
-            refused = self._virus_check(path, name, platform, queue_item)
+            refused = self._virus_check(path, name, platform, queue_item, notify=notify)
             if refused is not None:
                 if platform_inferred and queue_item is not None and queue_item.state == "import-failed":
                     queue_item.platform = platform.slug
@@ -11328,6 +11379,7 @@ class ROMarr:
                 outcomes = import_rom(
                     path, platform, self.library_root(target_cfg),
                     dats=self.dats,
+                    disc_client=self._disc_match_client(platform.slug),
                     rename=bool(self.store.settings.get("rename_on_import", True)),
                     prefer_hardlinks=bool(self.store.settings.get("prefer_hardlinks", False)),
                     switch_extras=bool(self.store.settings.get("switch_attach_extras", True)),
@@ -11415,17 +11467,14 @@ class ROMarr:
                                             library=label,
                                             detail=f"{outcome.destination} ({outcome.import_method or 'copy'}) {outcome.fallback_reason}"))
                     if all_ok and fulfils_base:
-                        self.notify(imported(game_title, platform.slug,
-                                             outcome.verification,
-                                             external_request_id=req_id,
-                                             assets=imported_assets))
+                        notify(imported(game_title, platform.slug, outcome.verification,
+                                        external_request_id=req_id, assets=imported_assets))
                 else:
                     self.store.record(Event(kind="failed", game=game_title,
                                             platform=platform.slug,
                                             detail=outcome.reason))
-                    self.notify(failed(game_title, str(outcome.reason),
-                                       platform=platform.slug,
-                                       external_request_id=req_id))
+                    notify(failed(game_title, str(outcome.reason),
+                                  platform=platform.slug, external_request_id=req_id))
             if queue_item is not None:
                 # Marked so the scheduled sweep never re-attempts it; the
                 # Tasks page button clears failure marks to retry.
@@ -12510,8 +12559,15 @@ def make_handler(service: ROMarr):
                     method="GET",
                 )
             if route.path == "/api/v1/manualimport":
+                try:
+                    offset = int(query.get("offset", ["0"])[0])
+                    limit = int(query.get("limit", ["2000"])[0])
+                except ValueError:
+                    offset, limit = -1, 0
+                if offset < 0 or not 1 <= limit <= 2000:
+                    return self._json(400, {"error": "offset must be nonnegative and limit must be 1–2000"})
                 return self._json(200, service.scan(
-                    query.get("path", [""])[0]))
+                    query.get("path", [""])[0], offset=offset, limit=limit))
             if route.path == "/api/v1/collection/plan":
                 return self._json(200, service.collection_plan(
                     query.get("dat", [""])[0],

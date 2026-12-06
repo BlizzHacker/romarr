@@ -28,7 +28,7 @@ def _wait_done(svc, seconds=10):
     raise AssertionError("audit never finished")
 
 
-def test_the_audit_finds_verified_bad_and_duplicate_files(tmp_path):
+def test_the_audit_distinguishes_size_collisions_and_duplicates(tmp_path):
     import hashlib
     import zlib
 
@@ -51,7 +51,7 @@ def test_the_audit_finds_verified_bad_and_duplicate_files(tmp_path):
     shelf = tmp_path / "lib" / "snes"
     shelf.mkdir(parents=True)
     (shelf / "Good Game (USA).smc").write_bytes(good)
-    # Same size as the known ROM, different bytes: the case worth finding.
+    # Same size as the known ROM, with no matching checksum.
     (shelf / "Bad Copy (USA).smc").write_bytes(b"BADBYTES")
     # Byte-identical duplicate under another name.
     (shelf / "Good Game (copy).smc").write_bytes(good)
@@ -63,9 +63,9 @@ def test_the_audit_finds_verified_bad_and_duplicate_files(tmp_path):
     state = _wait_done(svc)
     assert state["scanned"] == 4
     assert state["verified"] == 2          # the good file and its twin
-    assert state["bad"] == 1
-    assert state["unknown"] == 1
-    assert state["bad_files"][0]["file"].endswith("Bad Copy (USA).smc")
+    assert state["bad"] == 0
+    assert state["unknown"] == 2
+    assert not state["bad_files"]
     assert len(state["duplicates"]) == 1
     assert "Good Game" in state["duplicates"][0]["file"]
 
@@ -275,7 +275,8 @@ def test_audit_keeps_library_root_snapshot_if_library_changes_mid_audit(tmp_path
     assert state["status"] == "done"
     assert state["scanned"] == 3
     assert state["verified"] == 2
-    assert state["bad"] == 1
+    assert state["bad"] == 0
+    assert state["unknown"] == 1
     assert len(state["duplicates"]) == 1
 
 
@@ -380,7 +381,7 @@ def test_zip_container_size_never_causes_bad_dump_verdict(tmp_path):
     # The ZIP's compressed size is a known DAT ROM size; its member is not.
     known = b"K" * path.stat().st_size
     dats = _zip_dat_index([("Known.smc", known)])
-    assert dats.lookup(**__import__("romarr.dat", fromlist=["hash_file"]).hash_file(path)).status == "bad-dump"
+    assert dats.lookup(**__import__("romarr.dat", fromlist=["hash_file"]).hash_file(path)).status == "unknown"
     assert audit_zip(path, resolve("snes"), dats).status == "unknown"
 
 

@@ -10,8 +10,7 @@ The rule the rest of this file exists to protect:
 UNKNOWN means "not in the DAT you loaded". That is the normal state for
 homebrew, for translations, for a hack, and for anything released after your
 DAT was published. Treating it as a problem would make ROMarr refuse most of
-what people actually own. BAD_DUMP is different and specific: a file the size
-of a known ROM whose hash does not match. That one is worth stopping for -- and
+what people actually own. BAD_DUMP means the evidence identifies a dump whose SHA-1 disagrees. That one is worth stopping for -- and
 still worth letting the operator override, because they may well know exactly
 why their Pokemon ROM does not match No-Intro.
 """
@@ -30,7 +29,7 @@ from romarr.dat import (BAD_DUMP, UNKNOWN, VERIFIED, DatIndex, header_size,
 NES_ROM = b"\x4e\x45\x53\x1a" + b"\xa5" * 4096
 
 
-def dat_for(name: str, blob: bytes) -> DatIndex:
+def dat_for(name: str, blob: bytes, *, sha1: str = "") -> DatIndex:
     """A DAT recording `blob` the way No-Intro records it.
 
     These fixtures carry a 16-byte iNES header, and ROMarr strips a copier
@@ -44,7 +43,7 @@ def dat_for(name: str, blob: bytes) -> DatIndex:
     index = DatIndex()
     index.add(parse_dat(f"""<?xml version="1.0"?>
 <datafile><header><name>Test</name></header>
-<game name="{name}"><rom name="{name}.nes" size="{len(payload)}" crc="{crc}"/></game>
+<game name="{name}"><rom name="{name}.nes" size="{len(payload)}" crc="{crc}" sha1="{sha1}"/></game>
 </datafile>"""))
     return index
 
@@ -91,10 +90,8 @@ def test_an_unknown_rom_imports_without_being_forced(service, tmp_path):
 
 def test_a_bad_dump_is_refused_until_the_operator_says_otherwise(service, tmp_path):
     svc, lib = service
-    # Same size as the known ROM, different contents: a hash mismatch, which
-    # is the only thing that earns a refusal.
-    svc.dats = dat_for("Real Game", NES_ROM)
     path = drop(tmp_path, "Real Game.nes", b"\x4e\x45\x53\x1a" + b"\x5a" * 4096)
+    svc.dats = dat_for("Real Game", path.read_bytes(), sha1="a" * 40)
 
     got = svc.adopt(str(path), "nes")
 
@@ -107,8 +104,8 @@ def test_a_bad_dump_is_refused_until_the_operator_says_otherwise(service, tmp_pa
 
 def test_a_bad_dump_imports_when_forced_and_is_recorded_as_forced(service, tmp_path):
     svc, lib = service
-    svc.dats = dat_for("Real Game", NES_ROM)
     path = drop(tmp_path, "Real Game.nes", b"\x4e\x45\x53\x1a" + b"\x5a" * 4096)
+    svc.dats = dat_for("Real Game", path.read_bytes(), sha1="a" * 40)
 
     got = svc.adopt(str(path), "nes", force=True)
 
@@ -277,3 +274,40 @@ def test_the_page_shows_no_badge_when_the_header_agrees():
 
     assert "imported" in shown
     assert "header says" not in shown
+
+
+@pytest.mark.parametrize("platform, filename", [
+    ("vic-20", "Test.20"),
+    ("atari7800", "Test.bin"),
+    ("gamegear", "Test.sms"),
+])
+def test_manual_import_supports_nointro_extension_aliases(service, tmp_path, platform, filename):
+    svc, _ = service
+    path = drop(tmp_path, filename, bytes(range(256)) * 4)
+    result = svc.adopt(str(path), platform)
+    assert result["ok"], result
+    assert Path(result["imported"][0]["file"]).suffix == path.suffix
+
+
+def test_manual_import_reports_the_verified_disc_sha1(service, tmp_path, monkeypatch):
+    from romarr.compressatorium import MatchResult
+
+    svc, _ = service
+    digest = "b" * 40
+    path = drop(tmp_path, "Original Name.rvz")
+    with path.open("r+b") as handle:
+        handle.truncate(8 * 1024 * 1024)
+
+    class DiscService:
+        def match_file(self, requested):
+            assert Path(requested) == path.resolve()
+            return MatchResult(requested, matched=True, dat="Redump",
+                               game="Disc Title", file_hash=digest,
+                               match_type="dolphin_disc_sha1")
+
+    monkeypatch.setattr(svc, "_disc_match_client", lambda platform: DiscService())
+    result = svc.adopt(str(path), "ngc")
+    assert result["ok"], result
+    assert result["imported"][0]["verdict"] == VERIFIED
+    assert result["imported"][0]["disc_sha1"] == digest
+    assert Path(result["imported"][0]["file"]).suffix == ".rvz"

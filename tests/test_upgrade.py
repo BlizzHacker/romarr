@@ -202,3 +202,19 @@ def test_a_scan_without_dats_still_works(tmp_path):
     (tmp_path / "Game.sfc").write_bytes(b"\x00")
     got = scan(tmp_path, PLATFORMS)
     assert got.candidates[0].verdict == UNKNOWN
+
+
+def test_scan_continues_past_the_legacy_limit(tmp_path):
+    folder = tmp_path / "snes"
+    folder.mkdir()
+    for number in range(2003):
+        (folder / f"{number:04}.sfc").touch()
+    (folder / "notes.txt").touch()
+    first = scan(folder, PLATFORMS)
+    assert len(first.candidates) == 2000
+    assert first.next_offset == 2000
+    rest = scan(folder, PLATFORMS, offset=first.next_offset)
+    assert [candidate.filename for candidate in rest.candidates] == [
+        "2000.sfc", "2001.sfc", "2002.sfc",
+    ]
+    assert rest.next_offset is None

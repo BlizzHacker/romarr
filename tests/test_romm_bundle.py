@@ -75,7 +75,7 @@ def service_fixture(tmp_path,monkeypatch,names=None):
     service.clients=[SimpleNamespace(configured=True,completed=lambda:[{"name":"bundle","id":"fixture","content_path":str(source)}])]
     cfg={"path":str(tmp_path/"library"),"type":"romm"}
     monkeypatch.setattr(service,"library_for",lambda slug:(cfg,SimpleNamespace(rescan=lambda slug:None)))
-    monkeypatch.setattr(service,"_virus_check",lambda *a:None)
+    monkeypatch.setattr(service,"_virus_check",lambda *a, **kw:None)
     service.store.settings["reconcile_after_import"]=False
     return service,row,source
 
