@@ -217,3 +217,10 @@ ROM Hub sources expect. For example, selecting **Sega Genesis / Mega Drive**
 queries the plugins as `genesis`; you do not need to clear the platform filter.
 The same translation covers TurboGrafx-16, Odyssey 2, ZX81, and Apple II.
 Your saved platform choices and library folders stay the same.
+
+
+## Submitting a plugin or contacting the maintainer
+
+Plugin submitters can host their plugin on **any** public Git host (GitHub, GitLab, Codeberg, Gitea, Forgejo, `git.romarr.app`, `git.moveweight.com`, or `git.blizzhackers.net`) and submit it via [ROM Hub Plugin Submission](https://github.com/BlizzHacker/rom-hub/issues/new?template=plugin_submission.yml).
+
+If you encounter a private Git repository, need help moving or mirroring a plugin off GitHub, or want to reach the maintainer directly, visit **[romarr.app/#plugin-contact](https://romarr.app/#plugin-contact)**, email **[me@romarr.app](mailto:me@romarr.app)**, or join **[Discord](https://discord.gg/ywNFceuAd)**.
