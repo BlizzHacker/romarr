@@ -49,6 +49,18 @@ DEFAULT_ALLOWED_HOSTS = ("github.com", "gitlab.com", "codeberg.org",
                          "git.blizzhackers.net", "git.blizzhackers.com")
 
 #: Built-in private / self-hosted forge catalog feeds for ROM Hub.
+
+#: External downloader, hoster, usenet, indexer, and download-manager plugins
+#: separated from ROMarr core and hosted on MoveWeight's private forge.
+EXTERNAL_DOWNLOADER_PLUGINS: dict[str, str] = {
+    "downloaders": "https://git.moveweight.com/BlizzHacker/rom-hub-downloaders",
+    "hosters": "https://git.moveweight.com/BlizzHacker/rom-hub-hosters",
+    "usenet": "https://git.moveweight.com/BlizzHacker/rom-hub-usenet",
+    "indexers": "https://git.moveweight.com/BlizzHacker/rom-hub-indexers",
+    "mdm": "https://git.moveweight.com/BlizzHacker/rom-hub-mdm",
+    "arcade-punks": "https://git.moveweight.com/BlizzHacker/rom-hub-arcade-punks",
+}
+
 PRIVATE_FORGE_CATALOGS: dict[str, str] = {
     "romarr": "https://git.romarr.app/romarr/rom-hub/raw/branch/master/catalog/plugins.json",
     "moveweight": "https://git.moveweight.com/BlizzHacker/rom-hub-catalog/raw/branch/main/plugins.json",

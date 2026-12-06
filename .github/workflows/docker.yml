@@ -38,16 +38,9 @@ jobs:
         # (regenerate with scripts/lock-requirements.sh).
         run: pip install --require-hashes -r locks/ci.txt
 
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: BlizzHacker/rom-hub-archive-org
-          ref: v0.4.1
-          path: .archive-org-proof
-          persist-credentials: false
-
       - name: Prepare private test evidence
         run: |
-          mv .archive-org-proof "$RUNNER_TEMP/archive-org-proof"
+          git clone --depth 1 --branch v0.4.1 https://git.romarr.app/romarr/rom-hub-archive-org "$RUNNER_TEMP/archive-org-proof"
           cp scripts/ci_evidence.py "$RUNNER_TEMP/romarr-ci-evidence.py"
 
       - name: Pin source before tests

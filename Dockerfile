@@ -74,27 +74,9 @@ RUN ln -s /opt/romarr/igir/node_modules/.bin/igir /usr/local/bin/igir \
 # container is the only thing this file governs.
 RUN echo user_allow_other >> /etc/fuse.conf
 
-# Plugins ROMarr ships preinstalled (romarr/compressatorium_plugin.py,
-# romarr/arcade_punks.py). Each is
-# a git checkout at a pinned tag, because ROM Hub installs plugins from git;
-# ROMarr installs it into ROM_HUB_HOME on first start, with no network.
-# Not on armv7, which has no ROM Hub.
-ARG COMPRESSATORIUM_PLUGIN_REF=v0.1.0
-RUN if [ "$TARGETARCH" != "arm" ]; then \
-      git clone --quiet --depth 1 --branch "$COMPRESSATORIUM_PLUGIN_REF" \
-        https://git.romarr.app/romarr/rom-hub-compressatorium \
-        /opt/romarr/bundled-plugins/compressatorium; \
-    fi
-# Default source plugins (preinstalled_plugins.DEFAULT_PLUGINS), bundled the
-# same way so a new install has them with no network. Keep the refs in step.
-RUN if [ "$TARGETARCH" != "arm" ]; then \
-      for spec in archive-org:v0.4.1 homebrew:v0.3.0 libretro-content:v0.2.0 \
-                  scummvm-freeware:v0.2.0 universal-db:v0.2.0; do \
-        git clone --quiet --depth 1 --branch "${spec#*:}" \
-          "https://git.romarr.app/romarr/rom-hub-${spec%%:*}" \
-          "/opt/romarr/bundled-plugins/${spec%%:*}"; \
-      done; \
-    fi
+# All ROM Hub plugins and downloaders are external and opt-in, sourced from
+# self-hosted forges (git.romarr.app, git.moveweight.com, git.blizzhackers.net).
+# Zero plugins are bundled in the ROMarr container image.
 
 # bsdtar reads one RAR volume at a time, so a release split into
 # .part1.rar/.r00/.001 volumes (the usual shape on usenet) could never import
