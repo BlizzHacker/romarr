@@ -377,7 +377,7 @@ def test_setup_wizard_explains_dmca_resilient_forges_and_guided_buttons():
     html = Path("romarr/ui.py").read_text(encoding="utf-8")
     assert "setup-starter-plugins" in html
     assert "setup-community-forges" in html
-    assert "false DMCA takedowns" in html
+    assert "self-hosted Git forges" in html
     assert "Unofficial-search-plugins" in html
     assert "romarr.app/#plugin-contact" in html
     assert "docs.romm.app/latest/Getting-Started/Quick-Start-Guide/" in html

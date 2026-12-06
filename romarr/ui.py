@@ -8926,7 +8926,7 @@ RENDER.setup=async()=>{
       +'<div class="field"><label for="setup-dat-path">Folder containing your DAT files</label><input id="setup-dat-path" value="'+esc(state.dat_path)+'" placeholder="/dats"></div>'
       +action('setup-dats','Check and load DATs')+'<div id="setup-dat-result" role="status" class="testline"></div>'
       +'<h4 style="margin-top:22px">Connect Your Plugins (Self-Hosted Forges)</h4>'
-      +'<p class="help"><b>ROMarr ships completely independent</b> with zero preinstalled plugins. All plugin repositories moved off GitHub to dedicated self-hosted Git forges (<code>git.romarr.app</code>, <code>git.moveweight.com</code>, and <code>git.blizzhackers.net</code>) to protect the community from repeated false DMCA takedowns — giving you the exact same plugins, faster and uninterrupted.</p>'
+      +'<p class="help"><b>ROMarr ships completely independent</b> with zero preinstalled plugins. Plugin repositories are hosted on dedicated self-hosted Git forges (<code>git.romarr.app</code>, <code>git.moveweight.com</code>, and <code>git.blizzhackers.net</code>) so your sources stay independent, fast, and always available.</p>'
       +(state.hub_available
         ?'<div class="row" style="flex-wrap:wrap;gap:8px;margin:10px 0">'
           +'<button class="btn" id="setup-starter-plugins">1-Click Connect Official Forge &amp; Install Starter Plugins</button>'
