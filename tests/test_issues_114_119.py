@@ -322,6 +322,9 @@ def test_issue_118_hub_search_filters_collection_paths(monkeypatch):
             return [FakePlugin()]
 
     fake_root = types.ModuleType("rom_hub")
+    fake_root.__file__ = __file__
+    fake_sdk = types.ModuleType("rom_hub_sdk")
+    fake_sdk.__file__ = __file__
     fake_registry = types.ModuleType("rom_hub.registry")
     fake_registry.Registry = FakeRegistry
 
@@ -330,6 +333,11 @@ def test_issue_118_hub_search_filters_collection_paths(monkeypatch):
         def close(self): pass
 
     fake_broker = types.ModuleType("rom_hub.broker")
+    fake_broker.__path__ = []
+    fake_host_mod = types.ModuleType("rom_hub.broker.host")
+    import subprocess
+    fake_host_mod.subprocess = subprocess
+    fake_host_mod.PluginHost = type("PluginHost", (), {})
     fake_fetcher_mod = types.ModuleType("rom_hub.broker.fetcher")
     fake_fetcher_mod.HttpxFetcher = FakeFetcher
 
@@ -342,8 +350,10 @@ def test_issue_118_hub_search_filters_collection_paths(monkeypatch):
     fake_root.dispatcher = fake_disp
 
     monkeypatch.setitem(sys.modules, "rom_hub", fake_root)
+    monkeypatch.setitem(sys.modules, "rom_hub_sdk", fake_sdk)
     monkeypatch.setitem(sys.modules, "rom_hub.registry", fake_registry)
     monkeypatch.setitem(sys.modules, "rom_hub.broker", fake_broker)
+    monkeypatch.setitem(sys.modules, "rom_hub.broker.host", fake_host_mod)
     monkeypatch.setitem(sys.modules, "rom_hub.broker.fetcher", fake_fetcher_mod)
     monkeypatch.setitem(sys.modules, "rom_hub.dispatcher", fake_disp)
 
