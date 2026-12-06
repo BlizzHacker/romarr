@@ -63,6 +63,8 @@ import unicodedata
 import requests
 
 from .backlog import BacklogStore, pc_intel_links
+from .library_doctor import scan_library_health
+from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
     FolderScanError, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
     initial_library_kind, lite_install, load_backend_plugins, merge_library_secrets, redact_library, rom_file_extensions, route_library,
@@ -12752,6 +12754,25 @@ def make_handler(service: ROMarr):
                     platform=(query.get("platform") or [""])[0],
                     steam_appid=(query.get("steam_appid") or [""])[0],
                 ))
+            if route.path == "/api/v1/upgrades/revisions":
+                shelf_rows = [
+                    {
+                        "id": getattr(g, "id", ""),
+                        "name": getattr(g, "name", ""),
+                        "file_name": getattr(g, "file_name", ""),
+                        "platform": getattr(g, "platform", ""),
+                    }
+                    for g in ((getattr(service, "_library_cache", None) or (None,))[0] or [])
+                ]
+                return self._json(200, scan_upgrade_candidates(shelf_rows))
+            if route.path == "/api/v1/upgrades/compare":
+                cur = (query.get("current") or [""])[0]
+                cand = (query.get("candidate") or [""])[0]
+                if not cur or not cand:
+                    return self._json(400, {"ok": False, "error": "current and candidate query params are required"})
+                return self._json(200, compare_upgrade(cur, cand))
+            if route.path == "/api/v1/doctor/scan":
+                return self._json(200, scan_library_health(Path(service.library)))
             if route.path == "/api/v1/switch/updates":
                 return self._json(200, service.switch_updates((query.get("refresh") or [""])[0] == "1"))
             if route.path == "/api/v1/switch/gaps":
