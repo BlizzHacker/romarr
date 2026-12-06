@@ -8,7 +8,7 @@ services:
       PROXY_AUTH_WHITELIST: "/api/*"
 
   web:
-    image: ghcr.io/blizzhacker/romarr:1.21.7@sha256:50c6b6c79fb34e79307ee985c3de5db18f65dd98fb310584ffa906c5c3d895cc
+    image: ghcr.io/blizzhacker/romarr:1.22.0@sha256:d43295006c96d37509cbe8b253a399e9447de6dc367029a7f39f9961c8b89bd5
     restart: on-failure
     stop_grace_period: 1m
     volumes:
