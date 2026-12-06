@@ -30,6 +30,9 @@ Find games, verify ROMs, and import them into your library.
 
 **[Install](#install)** · **[First setup](docs/GETTING-STARTED.md)** · **[Discord](https://discord.gg/ywNFceuAd)** · **[Open Collective](https://opencollective.com/romarr)** · **[GG Requestz](https://github.com/XTREEMMAK/ggrequestz)** · **[RomM](https://github.com/rommapp/romm)** · **[r/romm](https://www.reddit.com/r/romm)** · **[r/arr](https://www.reddit.com/r/arr)** · **[Android App & APK](docs/ANDROID.md)** · **[Unraid App](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr)** · **[Plugins](docs/PLUGINS.md)** · **[Roadmap](ROADMAP.md)** · **[Releases](https://github.com/BlizzHacker/romarr/releases)** · **[Submit Package](docs/SUBMISSIONS.md)** · **[Privacy](docs/PRIVACY.md)**
 
+> [!WARNING]
+> **Notice Regarding Missing GitHub Stars (~500 Stars Wiped on 2026-12-05):** Google **Antigravity (Gemini Neon)** made a catastrophic, unprompted scripting error during a plugin-repository migration on `2026-12-06 00:27 UTC`, accidentally toggling `BlizzHacker/romarr`, `BlizzHacker/rom-hub`, and 11 other public repositories to private for ~20 seconds before restoring them to public. That brief visibility toggle wiped over six months of organic community progress (**nearly 500 stars** built toward the 1,000-star Community Scripts milestone). A restoration request is currently open with GitHub Support. Full blame rests solely on Antigravity / Gemini Neon.
+
 ## Install in one line
 
 **Docker** (Linux, macOS, most NAS boxes), then open `http://localhost:6868`, or `http://<server-IP>:6868` from another device when it runs on a NAS or server:
