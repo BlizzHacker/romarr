@@ -102,8 +102,10 @@ def classify_release(name: str) -> ReleaseQuality:
         rev = (ord(ch) - ord("A") + 1,)
         rev_label = f"Rev {ch}"
     elif m_ver:
-        parts = tuple(int(p) for p in m_ver.groups() if p is not None)
-        rev = parts
+        parts = [int(p) for p in m_ver.groups() if p is not None]
+        while len(parts) > 1 and parts[-1] == 0:
+            parts.pop()
+        rev = tuple(parts)
         rev_label = "v" + ".".join(str(x) for x in parts)
 
     return ReleaseQuality(

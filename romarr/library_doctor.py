@@ -17,6 +17,7 @@ from pathlib import Path
 from .revision_upgrades import normalize_base_title
 
 _CUE_FILE_RE = re.compile(r'^\s*FILE\s+(?:"([^"]+)"|(\S+))', re.IGNORECASE)
+_DISC_TRACK_RE = re.compile(r"\((?:dis[ck]|track)\s*([0-9ivx]+)\)", re.IGNORECASE)
 
 # Uncompressed optical disc extensions -> recommended modern lossless format & typical ratio saved
 _COMPRESSIBLE_DISC_EXTS: dict[str, tuple[str, float]] = {
@@ -62,6 +63,7 @@ def scan_library_health(root: Path, *, max_files: int = 25000) -> dict:
     empty_files: list[str] = []
     broken_cues: list[dict] = []
     compressible_files: list[dict] = []
+    compressible_disc_count = 0
     compressible_bytes = 0
     estimated_savings_bytes = 0
     by_platform_title: dict[tuple[str, str], list[tuple[str, int]]] = {}
@@ -101,6 +103,7 @@ def scan_library_health(root: Path, *, max_files: int = 25000) -> dict:
             if ext in _COMPRESSIBLE_DISC_EXTS and size >= _MIN_COMPRESSIBLE_BYTES:
                 target_fmt, ratio = _COMPRESSIBLE_DISC_EXTS[ext]
                 saved = int(size * ratio)
+                compressible_disc_count += 1
                 compressible_bytes += size
                 estimated_savings_bytes += saved
                 if len(compressible_files) < 200:
@@ -114,7 +117,9 @@ def scan_library_health(root: Path, *, max_files: int = 25000) -> dict:
             if ext not in (".cue", ".txt", ".nfo", ".xml", ".png", ".jpg", ".jpeg", ".webp", ".json"):
                 bt = normalize_base_title(fname)
                 if bt:
-                    by_platform_title.setdefault((platform, bt), []).append((rel, size))
+                    m_dt = _DISC_TRACK_RE.search(fname)
+                    dedup_key = f"{bt}#disc={m_dt.group(1).lower()}" if m_dt else bt
+                    by_platform_title.setdefault((platform, dedup_key), []).append((rel, size))
         if truncated:
             break
 
@@ -155,7 +160,7 @@ def scan_library_health(root: Path, *, max_files: int = 25000) -> dict:
             "empty_files": len(empty_files),
             "duplicate_groups": len(duplicate_groups),
             "duplicate_reclaimable_bytes": duplicate_reclaim_bytes,
-            "compressible_disc_count": len(compressible_files),
+            "compressible_disc_count": compressible_disc_count,
             "compressible_bytes": compressible_bytes,
             "estimated_compression_savings_bytes": estimated_savings_bytes,
         },

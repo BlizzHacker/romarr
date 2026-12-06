@@ -71,3 +71,13 @@ def test_library_doctor_detects_broken_cue_empty_files_duplicates_and_savings(tm
     assert report["summary"]["compressible_disc_count"] == 1
     assert report["summary"]["estimated_compression_savings_bytes"] > 0
     assert 0 <= report["health_score"] < 100
+
+
+def test_library_doctor_preserves_multidisc_titles_and_normalizes_dotted_versions(tmp_path):
+    psx = tmp_path / "psx"
+    psx.mkdir()
+    (psx / "Final Fantasy VII (USA) (Disc 1).chd").write_bytes(b"1" * 1024)
+    (psx / "Final Fantasy VII (USA) (Disc 2).chd").write_bytes(b"2" * 1024)
+    report = scan_library_health(tmp_path)
+    assert report["summary"]["duplicate_groups"] == 0
+    assert classify_release("Game (v1.0).rom").revision == classify_release("Game (v1.0.0).rom").revision
