@@ -2,7 +2,7 @@
 
 [Arcade Punks](https://www.arcadepunks.com) publishes pre-built retro gaming images: Batocera, RetroBat, CoinOps, Attract Mode and LaunchBox builds, Raspberry Pi, Steam Deck and handheld images, Dreamcast conversions of Atomiswave arcade games, and artwork and video packs. Their guides recommend Usenet: [How to Get Started with NZBGet](https://www.arcadepunks.com/how-to-get-started-with-nzbget/) and [How to Set Up Usenet for Arcade Punks](https://www.arcadepunks.com/how-to-set-up-usenet-for-arcade-punks-retro-gaming-content/).
 
-ROMarr ships the [Arcade Punks plugin](https://github.com/BlizzHacker/rom-hub-arcade-punks) preinstalled, and its card on **Hub → Plugins** does two things:
+ROMarr ships the [Arcade Punks plugin](https://git.moveweight.com/BlizzHacker/rom-hub-arcade-punks) preinstalled, and its card on **Hub → Plugins** does two things:
 
 - **Search** the public catalogue. Each result links to its post and says what it is: a **build** for a front end or device, a **game** for one console, or a **media** pack, with the size read from the title.
 - **Download** a link you paste from a post's download area. The download area is shown to signed-in Arcade Punks members (registration is free). ROMarr never asks for your Arcade Punks login.

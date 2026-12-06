@@ -37,7 +37,7 @@ log = logging.getLogger(__name__)
 
 SLUG = "mdm"
 LABEL = "Mister Download Manager (direct downloads)"
-PLUGIN_REPO = "https://github.com/BlizzHacker/rom-hub-mdm"
+PLUGIN_REPO = "https://git.moveweight.com/BlizzHacker/rom-hub-mdm"
 #: The release ROMarr preinstalls when it has no bundled copy to install from.
 PLUGIN_REF = "v0.1.0"
 UPSTREAM_URL = "https://github.com/anefzaoui/misterdownloadmanager"

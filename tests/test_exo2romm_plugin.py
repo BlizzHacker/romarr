@@ -30,7 +30,7 @@ def test_exo2romm_status_credits_derkommutator_and_notes_inspiration():
     assert status["plugin_slug"] == "exo2romm"
     assert status["upstream_author"] == "derkommutator"
     assert status["upstream_url"] == "https://github.com/derkommutator/eXo2romm"
-    assert status["plugin_repo"] == "https://github.com/BlizzHacker/rom-hub-exo2romm"
+    assert status["plugin_repo"] == "https://git.romarr.app/romarr/rom-hub-exo2romm"
     assert "derkommutator" in status["credit"]
     assert "inspired to assist with more users having this" in status["credit"]
     assert "inspired to assist with more users having" in status["inspired_note"]
@@ -40,7 +40,7 @@ def test_ui_and_ecosystem_credit_derkommutator_for_exo2romm():
     html = page()
     assert "/api/v1/hub/exo2romm" in html
     assert "https://github.com/derkommutator/eXo2romm" in html
-    assert "https://github.com/BlizzHacker/rom-hub-exo2romm" in html
+    assert "https://git.romarr.app/romarr/rom-hub-exo2romm" in html
     assert "inspired to assist with more users having this" in html
     for fid in ("exo-in", "exo-dos", "exo-out", "exo-log", "exo-overwrite"):
         assert f'for="{fid}"' in html and f'id="{fid}"' in html

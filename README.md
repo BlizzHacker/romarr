@@ -315,7 +315,7 @@ Source plugins live in [ROM Hub](https://github.com/BlizzHacker/rom-hub); see it
 
 Thanks to the library, emulator and preservation projects ROMarr works with, and to [Radarr](https://github.com/Radarr/Radarr), [Sonarr](https://github.com/Sonarr/Sonarr), [Questarr](https://github.com/Doezer/Questarr) and [gamarr](https://github.com/JeremiahM37/gamarr) for ideas and familiar workflows.
 
-Batch decompression and opt-in Switch NSZ/XCZ compression hand files to [Compressatorium](https://github.com/pacnpal/compressatorium) by pacnpal over its HTTP API, through the preinstalled [Compressatorium plugin](https://github.com/BlizzHacker/rom-hub-compressatorium); no Compressatorium code is included.
+Batch decompression and opt-in Switch NSZ/XCZ compression hand files to [Compressatorium](https://github.com/pacnpal/compressatorium) by pacnpal over its HTTP API, through the preinstalled [Compressatorium plugin](https://git.romarr.app/romarr/rom-hub-compressatorium); no Compressatorium code is included.
 
 Before converting a library, ROMarr can preview the format each player wants, flag multi-disc playlists and companion files, estimate the saving, and verify every output before any original is touched: see [Converting a library](docs/CONVERSION.md). Its recommendations were written with reference to [rom-converto](https://github.com/DevYukine/rom-converto) by DevYukine (MIT).
 
@@ -325,8 +325,8 @@ Demo and executable refusals, Usenet minimum age and retention, and complete-edi
 
 Signed webhooks, notification links and NZB detection in Torznab feeds follow the behaviour of [Questarr](https://github.com/Doezer/Questarr); no Questarr code is included.
 
-Standalone direct HTTP and BitTorrent downloads use [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager) by anefzaoui (GPL-3.0-or-later), run as a separate program or over its Remote HTTPS API, with its settings in the preinstalled [Mister Download Manager plugin](https://github.com/BlizzHacker/rom-hub-mdm); no Mister Download Manager code is included.
-The preinstalled [Arcade Punks plugin](https://github.com/BlizzHacker/rom-hub-arcade-punks) searches [Arcade Punks](https://www.arcadepunks.com)' public catalogue, and ROMarr downloads the NZB, torrent, Mega and Rapidgator links its members paste ([guide](docs/ARCADE-PUNKS.md)); no Arcade Punks content is included.
+Standalone direct HTTP and BitTorrent downloads use [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager) by anefzaoui (GPL-3.0-or-later), run as a separate program or over its Remote HTTPS API, with its settings in the preinstalled [Mister Download Manager plugin](https://git.moveweight.com/BlizzHacker/rom-hub-mdm); no Mister Download Manager code is included.
+The preinstalled [Arcade Punks plugin](https://git.moveweight.com/BlizzHacker/rom-hub-arcade-punks) searches [Arcade Punks](https://www.arcadepunks.com)' public catalogue, and ROMarr downloads the NZB, torrent, Mega and Rapidgator links its members paste ([guide](docs/ARCADE-PUNKS.md)); no Arcade Punks content is included.
 
 Soundtracks, the Switch report, wishlist monitoring and plugin start-up hardening build on MIT-licensed work from [romarrng](https://github.com/Squeaks72/romarrng), Copyright (c) 2026 MOVE WEIGHT.
 

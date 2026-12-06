@@ -69,7 +69,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pd, "_secret_store", lambda: store)
     monkeypatch.setattr(hub, "plugins", lambda: {"items": [
         {"slug": "demozoo", "description": "Demoscene productions.", "key_required": True,
-         "repository": "https://github.com/BlizzHacker/rom-hub-demozoo", "platforms": ["dos", "amiga"]}]})
+         "repository": "https://git.romarr.app/romarr/rom-hub-demozoo", "platforms": ["dos", "amiga"]}]})
     hub.configure_github_token("")
     return SimpleNamespace(registry=registry, store=store, plugin=plugin)
 

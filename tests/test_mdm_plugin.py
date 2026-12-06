@@ -173,7 +173,7 @@ def test_without_a_bundled_copy_it_installs_the_pinned_release(home, monkeypatch
     monkeypatch.setattr(_registry, "Registry", FakeRegistry)
 
     assert mp.preinstall(home=home, env={"ROMARR_BUNDLED_PLUGINS": "/nonexistent"}) == "installed"
-    assert calls == [("https://github.com/BlizzHacker/rom-hub-mdm", "v0.1.0")]
+    assert calls == [("https://git.moveweight.com/BlizzHacker/rom-hub-mdm", "v0.1.0")]
 
 
 def test_no_hub_means_nothing_happens(tmp_path, monkeypatch):

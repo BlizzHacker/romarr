@@ -45,7 +45,16 @@ DEFAULT_ALLOWED_HOSTS = ("github.com", "gitlab.com", "codeberg.org",
                          "git.sr.ht", "bitbucket.org",
                          # ROMarr's own forges: the plugin catalogue lists
                          # plugins hosted there, so refusing them refused them.
-                         "git.moveweight.com", "git.romarr.app")
+                         "git.moveweight.com", "git.romarr.app",
+                         "git.blizzhackers.net", "git.blizzhackers.com")
+
+#: Built-in private / self-hosted forge catalog feeds for ROM Hub.
+PRIVATE_FORGE_CATALOGS: dict[str, str] = {
+    "romarr": "https://git.romarr.app/romarr/rom-hub/raw/branch/master/catalog/plugins.json",
+    "moveweight": "https://git.moveweight.com/BlizzHacker/rom-hub-catalog/raw/branch/main/plugins.json",
+    "blizzhackers": "https://git.blizzhackers.net/moveweight/rom-hub-catalog/raw/branch/main/plugins.json",
+}
+
 
 _HOST_RE = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 

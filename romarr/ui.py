@@ -2110,7 +2110,7 @@ RENDER.hub=async()=>{
       +'<button class="btn" id="exo-dry">Preview / Dry-Run (check dosbox.conf)</button>'
       +'<button class="btn ghost" id="exo-run">Repackage eXoDOS ZIPs</button>'
       +'<a class="btn ghost" href="https://github.com/derkommutator/eXo2romm" target="_blank" rel="noopener">Upstream: derkommutator/eXo2romm</a>'
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub-exo2romm" target="_blank" rel="noopener">ROM Hub Plugin Repo</a>'
+      +'<a class="btn ghost" href="https://git.romarr.app/romarr/rom-hub-exo2romm" target="_blank" rel="noopener">ROM Hub Plugin Repo</a>'
       +'</div>'
       +'<div id="exo-msg"></div></div>'
       +'<div class="panels">'
@@ -7441,7 +7441,7 @@ RENDER.general=async()=>{
        placeholder="git.example.com, forge.example.org">
      <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
        Plugins install from GitHub, GitLab, Codeberg, sourcehut, Bitbucket,
-       git.moveweight.com and git.romarr.app. Add the host of your own git forge here, comma separated.
+       git.moveweight.com, git.romarr.app, git.blizzhackers.net and git.blizzhackers.com. Add the host of your own git forge here, comma separated.
        Only https sources are accepted.</div></div>`
   +`<div class="field"><label>GitHub token for ROM Hub plugins</label>
      <input type="password" data-k="_github_token" autocomplete="new-password" maxlength="255"

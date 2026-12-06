@@ -1720,7 +1720,7 @@ def mcp_manifest(base_url: str = "<YOUR_ROMARR_URL>") -> dict:
 EXO2ROMM_VERSION = "0.1.0"
 EXO2ROMM_AUTHOR = "derkommutator"
 EXO2ROMM_UPSTREAM_URL = "https://github.com/derkommutator/eXo2romm"
-EXO2ROMM_PLUGIN_REPO = "https://github.com/BlizzHacker/rom-hub-exo2romm"
+EXO2ROMM_PLUGIN_REPO = "https://git.romarr.app/romarr/rom-hub-exo2romm"
 EXO2ROMM_CREDIT = (
     "Original creator: derkommutator (https://github.com/derkommutator/eXo2romm, "
     "The Unlicense). This plugin was inspired to assist with more users having this."
