@@ -309,6 +309,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # reload_dats when saved from the UI, so the setting acts rather than
     # just sits.
     "dat_path": "",
+    "decompress_path": "",
     # Explicit, optional DAT header-name -> canonical platform slug associations.
     # No automatic request-aware import reads these mappings yet (Part 2).
     "dat_catalog_platforms": {},
@@ -362,6 +363,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "min_seeders": 1,
     # Usenet: refuse posts younger than N minutes (propagation) and older
     # than N days (the news server's retention). 0 turns either off.
+    "preferred_protocol": "auto",
     "usenet_minimum_age_minutes": 0,
     "usenet_retention_days": 0,
     "min_size_mb": 0,

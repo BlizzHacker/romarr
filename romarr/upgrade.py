@@ -126,10 +126,19 @@ class ScanResult:
     skipped: int = 0
     error: str = ""
     warnings: list[str] = field(default_factory=list)
+    next_offset: int | None = None
 
 
 #: Never offered for import. Nothing here is a ROM, and listing them makes an
 #: operator read past twenty rows of noise to find the four that matter.
+# Manual imports can contain No-Intro variants that have a different suffix
+# from what indexers normally use. Keep these aliases out of release scoring.
+MANUAL_EXTENSIONS = {
+    "vic-20": (".20", ".40", ".60", ".70", ".a0", ".b0"),
+    "atari7800": (".bin",),
+    "gamegear": (".sms",),
+}
+
 _IGNORE_SUFFIXES = (
     ".nfo", ".txt", ".diz", ".sfv", ".jpg", ".jpeg", ".png", ".gif",
     ".url", ".md5", ".sha1", ".par2", ".exe", ".bat", ".db", ".ini",
@@ -137,7 +146,7 @@ _IGNORE_SUFFIXES = (
 )
 
 
-def scan(directory, platforms, dats=None, *, limit: int = 2000) -> ScanResult:
+def scan(directory, platforms, dats=None, *, limit: int = 2000, offset: int = 0) -> ScanResult:
     """Find importable files under a directory.
 
     Radarr calls this Manual Import and it exists for the same reason here:
@@ -165,11 +174,12 @@ def scan(directory, platforms, dats=None, *, limit: int = 2000) -> ScanResult:
     by_slug = {}
     for platform in platforms:
         by_slug[platform.slug.lower()] = platform
-        for extension in platform.extensions:
+        for extension in (*platform.extensions, *MANUAL_EXTENSIONS.get(platform.slug, ())):
             by_extension.setdefault(extension.lower(), []).append(platform)
 
     result = ScanResult()
     max_warnings = 20
+    remaining = offset
 
     def _on_walk_error(err: OSError) -> None:
         target = getattr(err, "filename", None) or str(root)
@@ -182,8 +192,6 @@ def scan(directory, platforms, dats=None, *, limit: int = 2000) -> ScanResult:
         dirnames.sort()
         filenames.sort()
         for fname in filenames:
-            if len(result.candidates) >= limit:
-                break
             path = Path(dirpath) / fname
             try:
                 if not path.is_file():
@@ -218,6 +226,13 @@ def scan(directory, platforms, dats=None, *, limit: int = 2000) -> ScanResult:
                 result.skipped += 1
                 continue
 
+            if remaining:
+                remaining -= 1
+                continue
+            if len(result.candidates) >= limit:
+                result.next_offset = offset + len(result.candidates)
+                return result
+
             candidate = Candidate(
                 path=str(path), filename=path.name,
                 size=size,
@@ -239,7 +254,5 @@ def scan(directory, platforms, dats=None, *, limit: int = 2000) -> ScanResult:
                     if len(result.warnings) < max_warnings:
                         result.warnings.append(f"Could not hash {path.name}: {exc.strerror or exc}")
             result.candidates.append(candidate)
-        if len(result.candidates) >= limit:
-            break
 
     return result

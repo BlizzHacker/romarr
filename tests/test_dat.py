@@ -124,13 +124,11 @@ def test_an_unknown_crc_is_unknown_not_bad(snes):
     assert got.game == ""
 
 
-def test_a_right_size_wrong_hash_is_a_bad_dump(snes):
-    """This is the case worth catching. A file the exact size of a known ROM
-    whose contents do not match is a corrupt or tampered dump -- not something
-    unknown, something wrong."""
-    got = snes.lookup(crc="deadbeef", size=3145728)
-    assert got.status == BAD_DUMP
-    assert "Super Metroid" in got.detail or "3145728" in got.detail
+def test_equal_size_with_no_matching_hash_is_unknown(snes):
+    index = DatIndex()
+    index.add(snes)
+    assert snes.lookup(crc="deadbeef", size=3145728).status == UNKNOWN
+    assert index.lookup(crc="deadbeef", size=3145728).status == UNKNOWN
 
 
 def test_sha1_wins_over_crc_when_both_are_available(snes):

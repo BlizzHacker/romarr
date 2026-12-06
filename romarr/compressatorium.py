@@ -52,6 +52,9 @@ is `Authorization: Bearer <token>` (the service also reads
 from __future__ import annotations
 
 import logging
+import re
+import shutil
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -242,6 +245,7 @@ class JobResult:
     #: The files the service deleted after verifying the output.
     deleted_paths: tuple[str, ...] = ()
     http_status: int = 0
+    output_files: tuple[str, ...] = ()
 
     @property
     def terminal(self) -> bool:
@@ -261,9 +265,45 @@ class MatchResult:
     #: helper, an unreadable embedded hash). That is not "unknown to the
     #: DATs", and the batch must not report it as if it were.
     error: str = ""
+    file_hash: str = ""
+    match_type: str = ""
 
 
 # -------------------------------------------------------------- client --
+
+DOLPHIN_CONTAINERS = frozenset({".rvz", ".wia", ".gcz"})
+DOLPHIN_PLATFORMS = frozenset({"ngc", "wii"})
+
+
+def verify_dolphin_image(path: Path, dats, client=None):
+    """Match reconstructed disc bytes; never identify an ISO by the wrapper hash."""
+    from .dat import VERIFIED, Match
+
+    executable = shutil.which("dolphin-tool") if dats is not None and dats.dats else None
+    if executable:
+        try:
+            result = subprocess.run(
+                [executable, "verify", "-i", str(path.resolve()), "--algorithm", "sha1"],
+                check=True, capture_output=True, text=True, errors="replace", timeout=180,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+        else:
+            sha1 = re.fullmatch(r"\s*(?:SHA-?1:\s*)?([0-9a-f]{40})\s*",
+                                result.stdout, flags=re.IGNORECASE)
+            if sha1:
+                digest = sha1[1].lower()
+                match = dats.lookup(sha1=digest)
+                if match.status == VERIFIED:
+                    return Match(VERIFIED, game=match.game, dat=match.dat, disc_sha1=digest)
+
+    if client is not None:
+        match = client.match_file(str(path.resolve()))
+        if (match.matched and match.match_type == "dolphin_disc_sha1"
+                and re.fullmatch(r"[0-9a-f]{40}", match.file_hash, flags=re.IGNORECASE)):
+            return Match(VERIFIED, game=match.game, dat=match.dat, disc_sha1=match.file_hash.lower())
+    return None
+
 
 class CompressatoriumClient:
     """Talk to a Compressatorium service.
@@ -514,6 +554,8 @@ class CompressatoriumClient:
             dat=str(payload.get("dat_name") or payload.get("dat") or ""),
             detail=str(payload.get("detail") or ""),
             error=str(payload.get("error") or ""),
+            file_hash=str(payload.get("file_hash") or ""),
+            match_type=str(payload.get("match_type") or ""),
         )
 
     # ------------------------------------------------------------ parse --
@@ -536,6 +578,9 @@ class CompressatoriumClient:
         deleted = payload.get("deleted_paths")
         if not isinstance(deleted, list):
             deleted = []
+        outputs = payload.get("output_files")
+        if not isinstance(outputs, list):
+            outputs = []
         if not job_id:
             return JobResult(job_id="", error="server returned no job id")
         return JobResult(
@@ -548,6 +593,7 @@ class CompressatoriumClient:
             progress=int(payload.get("progress") or 0),
             warning=str(payload.get("warning") or ""),
             deleted_paths=tuple(str(p) for p in deleted if p),
+            output_files=tuple(path for path in outputs if isinstance(path, str) and path),
         )
 
 

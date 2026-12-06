@@ -869,3 +869,19 @@ def test_installable_tag_outranks_nup_extension_in_both_orders(platform):
     container = rel("Example Game.nup", seeders=50)
     for pair in ([installable, container], [container, installable]):
         assert best_release(pair, "Example Game", by_slug(platform)) == installable
+
+
+def test_protocol_preference_ranks_eligible_releases_and_falls_back():
+    from romarr.profiles import ReleaseProfile
+
+    platform = resolve("snes")
+    torrent = rel("Super Metroid (USA) [SNES]", seeders=20)
+    usenet = rel("Super Metroid (USA) [SNES]", seeders=0, protocol="usenet",
+                 url="https://example.test/release.nzb")
+    wrong_game = rel("Chrono Trigger (USA) [SNES]", seeders=0, protocol="usenet",
+                     url="https://example.test/other.nzb")
+    preference = ReleaseProfile.from_settings({"preferred_protocol": "usenet"})
+    releases = [wrong_game, torrent, usenet]
+    assert best_release(releases, "Super Metroid", platform) is torrent
+    assert best_release(releases, "Super Metroid", platform, profile=preference) is usenet
+    assert best_release([wrong_game, torrent], "Super Metroid", platform, profile=preference) is torrent

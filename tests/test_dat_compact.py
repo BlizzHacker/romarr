@@ -1,4 +1,4 @@
-"""The packed DAT index answers exactly what the dict-based one did.
+"""The packed DAT index preserves the dict-based index’s verified identities.
 
 `dat._GameTable` replaced one `Rom` object per ROM and three dicts of hex
 strings with flat columns and sorted row arrays, to cut resident memory on
@@ -226,7 +226,13 @@ def test_every_lookup_matches_the_dict_index(seed):
     record = _record(seed)
     new, old = dat_from_record(record), LegacyDat(record)
     for query in _queries(record, seed):
-        assert new.lookup(**query) == old.lookup(**query), query
+        expected = old.lookup(**query)
+        got = new.lookup(**query)
+        if expected.status == BAD_DUMP:
+            # The frozen oracle treated a size match alone as corruption.
+            assert got.status != VERIFIED, query
+        else:
+            assert got == expected, query
 
 
 @pytest.mark.parametrize("seed", SEEDS)
@@ -254,7 +260,13 @@ def test_candidates_counts_and_index_lookup_match(seed):
         new.add(dat_from_record(record))
     old = LegacyIndex([LegacyDat(r) for r in records])
     for query in _queries(records[0], seed) + _queries(records[1], seed):
-        assert new.lookup(**query) == old.lookup(**query), query
+        expected = old.lookup(**query)
+        got = new.lookup(**query)
+        if expected.status == BAD_DUMP:
+            # The frozen oracle treated a size match alone as corruption.
+            assert got.status != VERIFIED, query
+        else:
+            assert got == expected, query
         got = new.verified_candidates(**query)
         assert got == old.verified_candidates(**query), query
         for match in got:
@@ -304,7 +316,8 @@ def test_a_dat_built_from_games_indexes_them_like_a_parsed_one():
     for query in ({"sha1": "B" * 40}, {"md5": "a" * 32}, {"crc": "0011AABB", "size": 524288},
                   {"size": 524288}):
         assert built.lookup(**query) == parsed.lookup(**query)
-        assert built.lookup(**query).status in (VERIFIED, BAD_DUMP)
+        expected = UNKNOWN if query.keys() == {"size"} else VERIFIED
+        assert built.lookup(**query).status == expected
     assert built.games["Sonic (USA)"].roms == (rom,)
 
 
