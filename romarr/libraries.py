@@ -648,7 +648,7 @@ class RetromLibrary:
 # What an operator may put in LIBRARY_KIND. Unknown values are refused rather
 # than defaulting: silently importing into the wrong library, or into none at
 # all, is worse than starting with a clear error.
-LIBRARY_KINDS = ("romm", "gaseous", "retrom", "folder")
+LIBRARY_KINDS = ("romm", "gaseous", "retrom", "jellyemu", "folder")
 
 
 def lite_install(env) -> bool:
@@ -659,6 +659,256 @@ def lite_install(env) -> bool:
 def initial_library_kind(env) -> str:
     """Resolve the environment's first library before stored settings load."""
     return (env.get("LIBRARY_KIND") or ("folder" if lite_install(env) else "romm")).strip().lower()
+
+
+
+
+# ------------------------------------------------------ Jellyfin / JellyEmu --
+
+_JELLYEMU_PLATFORM_ALIASES: dict[str, str] = {
+    "nes": "nes", "famicom": "nes", "fds": "nes",
+    "snes": "snes", "super nintendo": "snes", "super famicom": "snes",
+    "n64": "n64", "nintendo 64": "n64", "64dd": "n64",
+    "gb": "gb", "game boy": "gb", "gameboy": "gb",
+    "gbc": "gbc", "game boy color": "gbc", "gameboy color": "gbc",
+    "gba": "gba", "game boy advance": "gba",
+    "nds": "nds", "nintendo ds": "nds", "3ds": "3ds", "nintendo 3ds": "3ds",
+    "gc": "ngc", "gamecube": "ngc", "ngc": "ngc",
+    "wii": "wii", "wiiu": "wiiu", "wii u": "wiiu",
+    "switch": "switch", "nintendo switch": "switch",
+    "ps1": "psx", "psx": "psx", "playstation": "psx",
+    "ps2": "ps2", "playstation 2": "ps2",
+    "ps3": "ps3", "playstation 3": "ps3",
+    "psp": "psp", "playstation portable": "psp",
+    "vita": "psvita", "psvita": "psvita", "ps vita": "psvita",
+    "genesis": "genesis", "megadrive": "genesis", "mega drive": "genesis", "md": "genesis",
+    "sms": "sms", "master system": "sms", "game gear": "gamegear", "gg": "gamegear",
+    "saturn": "saturn", "sega saturn": "saturn",
+    "dreamcast": "dc", "dc": "dc", "sega dreamcast": "dc",
+    "arcade": "arcade", "mame": "arcade", "fbneo": "arcade", "neogeo": "neogeo",
+    "pce": "tg16", "pc engine": "tg16", "turbografx": "tg16", "tg16": "tg16",
+    "atari 2600": "atari2600", "atari2600": "atari2600",
+    "dos": "dos", "ms-dos": "dos", "pico-8": "pico8", "pico8": "pico8", "flash": "flash",
+}
+
+_JELLYEMU_ROM_EXTS: frozenset[str] = frozenset({
+    ".nes", ".fds", ".sfc", ".smc", ".z64", ".n64", ".v64", ".gb", ".gbc", ".gba",
+    ".nds", ".3ds", ".cia", ".iso", ".cue", ".bin", ".chd", ".rvz", ".cso", ".pbp",
+    ".md", ".gen", ".smd", ".sms", ".gg", ".pce", ".a26", ".a78", ".zip", ".7z",
+    ".p8", ".png", ".swf", ".nsp", ".xci", ".wbfs", ".wad", ".vpk", ".pkg",
+})
+
+
+@dataclass(frozen=True)
+class JellyEmuConfig:
+    base_url: str
+    api_key: str = ""
+    library_id: str = ""
+    public_url: str = ""
+    timeout: int = 30
+
+
+class JellyEmuLibrary:
+    """Jellyfin + JellyEmu game library over Jellyfin's REST API.
+
+    Connects with a standard Jellyfin API key (`X-Emby-Token`), optionally
+    scoped to a specific Jellyfin Games library (`library_id` / `ParentId`).
+    Deep-links directly to JellyEmu's in-browser player (`/jellyemu/play/{id}`)
+    and triggers Jellyfin library scans (`POST /Library/Refresh` or targeted
+    `POST /Items/{library_id}/Refresh`) after ROMarr imports a new game.
+    """
+
+    name = "Jellyfin / JellyEmu"
+    BACKGROUND_TIMEOUT = 120
+
+    def __init__(self, config: JellyEmuConfig, session: requests.Session | None = None):
+        self.cfg = config
+        self.base = (config.base_url or "").rstrip("/")
+        self.public_base = (config.public_url or config.base_url or "").rstrip("/")
+        self.s = session or requests.Session()
+        if config.api_key:
+            self.s.headers["X-Emby-Token"] = config.api_key
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.base and self.cfg.api_key)
+
+    def _headers(self) -> dict[str, str]:
+        return {"X-Emby-Token": self.cfg.api_key} if self.cfg.api_key else {}
+
+    def _get(self, path: str, *, params: dict | None = None,
+             timeout: int | None = None) -> dict | list:
+        r = self.s.get(
+            f"{self.base}{path}",
+            params=params,
+            headers=self._headers(),
+            timeout=timeout or self.cfg.timeout,
+        )
+        r.raise_for_status()
+        return r.json()
+
+    def detect_plugin(self, *, timeout: int = HEALTH_TIMEOUT) -> dict | None:
+        """Return JellyEmu plugin metadata from Jellyfin `/Plugins` when installed."""
+        if not self.configured:
+            return None
+        try:
+            plugins = self._get("/Plugins", timeout=timeout)
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(plugins, list):
+            return None
+        for p in plugins:
+            if isinstance(p, dict) and "jellyemu" in str(p.get("Name") or "").lower():
+                return {
+                    "name": str(p.get("Name") or "JellyEmu"),
+                    "version": str(p.get("Version") or ""),
+                    "status": str(p.get("Status") or ""),
+                }
+        return None
+
+    def reachable(self) -> bool:
+        if not self.configured:
+            return False
+        try:
+            info = self._get("/System/Info", timeout=HEALTH_TIMEOUT)
+            return isinstance(info, dict) and bool(info.get("ServerName") or info.get("Version") or info.get("Id"))
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _items_params(self, *, limit: int, offset: int) -> dict[str, str | int]:
+        params: dict[str, str | int] = {
+            "Recursive": "true",
+            "StartIndex": max(0, int(offset)),
+            "Limit": max(0, int(limit)),
+            "Fields": "Path,Genres,Overview,PremiereDate,ProductionYear,CommunityRating,DateCreated,Studios,Tags",
+        }
+        if self.cfg.library_id:
+            params["ParentId"] = self.cfg.library_id
+        return params
+
+    def count(self) -> int:
+        if not self.configured:
+            return 0
+        try:
+            data = self._get("/Items", params=self._items_params(limit=0, offset=0),
+                             timeout=HEALTH_TIMEOUT)
+            if isinstance(data, dict):
+                return int(data.get("TotalRecordCount") or 0)
+        except Exception:  # noqa: BLE001
+            return 0
+        return 0
+
+    def play_url(self, item_id: str) -> str:
+        """Deep-link directly into JellyEmu's browser player for this item."""
+        clean = str(item_id or "").strip()
+        if not clean or not self.public_base:
+            return ""
+        return f"{self.public_base}/jellyemu/play/{clean}"
+
+    @staticmethod
+    def _resolve_item_platform(item: dict) -> str:
+        raw_path = str(item.get("Path") or "")
+        tags = item.get("Tags") if isinstance(item.get("Tags"), list) else []
+        candidates: list[str] = []
+        for t in tags:
+            s = str(t or "").strip()
+            if s:
+                candidates.append(s)
+        if raw_path:
+            p = Path(raw_path)
+            for parent in (p.parent.name, p.parent.parent.name):
+                if parent:
+                    candidates.append(parent)
+        for cand in candidates:
+            low = cand.lower()
+            if low in _JELLYEMU_PLATFORM_ALIASES:
+                return _JELLYEMU_PLATFORM_ALIASES[low]
+            resolved = resolve_platform(cand)
+            if resolved:
+                return resolved.slug
+        return ""
+
+    @staticmethod
+    def _is_game_item(item: dict, *, scoped: bool) -> bool:
+        if not isinstance(item, dict) or item.get("IsFolder"):
+            return False
+        if scoped:
+            return True
+        item_type = str(item.get("Type") or "").lower()
+        if item_type in ("game", "rom"):
+            return True
+        raw_path = str(item.get("Path") or "")
+        return bool(raw_path and Path(raw_path).suffix.lower() in _JELLYEMU_ROM_EXTS)
+
+    def games(self, limit: int = 60, offset: int = 0,
+              timeout: int | None = None) -> list[Game]:
+        if not self.configured:
+            return []
+        data = self._get("/Items", params=self._items_params(limit=limit, offset=offset),
+                         timeout=timeout or self.cfg.timeout)
+        rows = data.get("Items") if isinstance(data, dict) else []
+        if not isinstance(rows, list):
+            return []
+        scoped = bool(self.cfg.library_id)
+        out: list[Game] = []
+        for item in rows:
+            if not self._is_game_item(item, scoped=scoped):
+                continue
+            item_id = str(item.get("Id") or "").strip()
+            name = str(item.get("Name") or "").strip()
+            if not item_id or not name:
+                continue
+            raw_path = str(item.get("Path") or "")
+            img_tags = item.get("ImageTags") if isinstance(item.get("ImageTags"), dict) else {}
+            cover = (
+                f"{self.public_base}/Items/{item_id}/Images/Primary"
+                if img_tags.get("Primary") and self.public_base
+                else ""
+            )
+            genres = tuple(str(g) for g in (item.get("Genres") or []) if g)
+            studios = tuple(
+                str(s.get("Name")) for s in (item.get("Studios") or [])
+                if isinstance(s, dict) and s.get("Name")
+            )
+            year = int(item.get("ProductionYear") or 0)
+            rating = float(item.get("CommunityRating") or 0.0)
+            released = str(item.get("PremiereDate") or "")[:10]
+            added = str(item.get("DateCreated") or "")[:10]
+            out.append(Game(
+                id=item_id,
+                name=name,
+                platform=self._resolve_item_platform(item),
+                cover=cover,
+                genres=genres,
+                year=year,
+                rating=rating,
+                released=released,
+                added=added,
+                companies=studios,
+                file_name=Path(raw_path).name if raw_path else "",
+            ))
+        return out
+
+    def rescan(self, platform_slug: str | None = None) -> bool:
+        if not self.configured:
+            return False
+        try:
+            if self.cfg.library_id:
+                r = self.s.post(
+                    f"{self.base}/Items/{self.cfg.library_id}/Refresh",
+                    params={"Recursive": "true", "MetadataRefreshMode": "Default"},
+                    headers=self._headers(),
+                    timeout=HEALTH_TIMEOUT,
+                )
+            else:
+                r = self.s.post(
+                    f"{self.base}/Library/Refresh",
+                    headers=self._headers(),
+                    timeout=HEALTH_TIMEOUT,
+                )
+            return r.status_code in (200, 202, 204)
+        except Exception:  # noqa: BLE001
+            return False
 
 
 def build_library(kind: str, env: dict[str, str]):
@@ -687,6 +937,13 @@ def build_library(kind: str, env: dict[str, str]):
                                             username=user, password=pw))
     if kind == "retrom":
         return RetromLibrary(RetromConfig(base_url=url, api_key=key))
+    if kind == "jellyemu":
+        return JellyEmuLibrary(JellyEmuConfig(
+            base_url=url,
+            api_key=key,
+            library_id=env.get("JELLYFIN_LIBRARY_ID") or env.get("LIBRARY_ID", ""),
+            public_url=env.get("LIBRARY_PUBLIC_URL", ""),
+        ))
     if kind == "folder":
         # No server, so the path is the whole configuration.
         return FolderLibrary(FolderConfig(
@@ -1189,6 +1446,18 @@ LIBRARY_TYPES = {
             _FIELD("api_key", "API Key", "secret"),
         ],
     },
+    "jellyemu": {
+        "label": "Jellyfin / JellyEmu",
+        "default_port": 8096,
+        "fields": _COMMON_LIBRARY_FIELDS + [
+            _FIELD("public_url", "Browser URL",
+                   help="Public Jellyfin URL used for Play in JellyEmu deep links (optional)."),
+            _FIELD("api_key", "Jellyfin API Key", "secret",
+                   help="Create in Jellyfin Dashboard -> API Keys"),
+            _FIELD("library_id", "Games Library ID",
+                   help="Optional Jellyfin ParentId to scope scans & listing to your Games library only"),
+        ],
+    },
     "folder": {
         "label": "Folder",
         "default_port": 0,
@@ -1374,6 +1643,13 @@ def build_library_from_config(cfg: dict, *, platform_folders: dict[str, str] | N
                                             username=user, password=pw))
     if kind == "retrom":
         return RetromLibrary(RetromConfig(base_url=url, api_key=key))
+    if kind == "jellyemu":
+        return JellyEmuLibrary(JellyEmuConfig(
+            base_url=url,
+            api_key=key,
+            library_id=str(cfg.get("library_id") or ""),
+            public_url=str(cfg.get("public_url") or ""),
+        ))
     if kind == "folder":
         return FolderLibrary(FolderConfig(root=cfg.get("path", ""), platform_folders=folders))
     if kind == "retrobat":
