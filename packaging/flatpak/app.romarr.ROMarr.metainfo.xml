@@ -87,6 +87,21 @@
   </keywords>
 
   <releases>
+    <release version="1.21.6" date="2026-12-06">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.6</url>
+      <description>
+        <ul>
+          <li>Separate all ROM Hub plugins and downloaders out of ROMarr's container image and startup preinstalls; source official clean plugins from git.romarr.app and opt-in community/downloader catalogs from git.moveweight.com and git.blizzhackers.net.</li>
+          <li>Send one digest notification per failure category during a completed-import pass instead of flooding providers, while keeping full per-file History records (#416).</li>
+          <li>Keep size-only DAT collisions as unknown rather than false bad-dump verdicts; require conflicting checksum evidence (#417).</li>
+          <li>Add the Decompression folder field to Media Management settings and link to it from Tasks (#418).</li>
+          <li>Add an optional Usenet or torrent protocol preference to global and per-platform release profiles (#419).</li>
+          <li>Accept No-Intro VIC-20, Atari 7800, and Game Gear extensions plus verified DAT-matched suffixes during manual import (#420).</li>
+          <li>Add pagination to Manual Import (GET /api/v1/manualimport) and the web UI beyond the 2,000-file first page (#421).</li>
+          <li>Discover and verify all generated CUE/BIN tracks during batch decompression while tolerating CUE line-ending differences (#422).</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.21.5" date="2026-12-05">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.21.5</url>
       <description>

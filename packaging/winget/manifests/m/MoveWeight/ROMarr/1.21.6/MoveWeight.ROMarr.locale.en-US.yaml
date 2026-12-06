@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.21.5
+PackageVersion: 1.21.6
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,13 +29,15 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Verify multi-file ROM sets in ZIP, ZIP64, ZIPX, 7z, and single-volume RAR4/RAR5 archives without unpacking them. Audit CUE/BIN and GDI tracks, M3U playlists, and complete Arcade and Neo Geo chip sets against the DAT.
-  - Filter collection plans by status, put missing ROMs first, and page through large sets. Use a completed audit to identify renamed single-ROM 7z and RAR archives in the planner.
-  - Follow source sync progress from a plugin's settings and see the result for each source. Enabled plugins that declare sync run when settings are saved or when you select Sync now.
-  - Keep healthy plugins visible when a plugin's files are missing. Repair damaged installations from the Plugins page.
-  - Reuse GitHub release metadata across update checks and respect rate limits and permission errors.
-  - Use Igir with cross-spawn 7.1.1 in both Docker editions.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.21.5
+  - Separate all ROM Hub plugins and downloaders out of ROMarr's container image and startup preinstalls; source official clean plugins from git.romarr.app and opt-in community/downloader catalogs from git.moveweight.com and git.blizzhackers.net.
+  - Send one digest notification per failure category during a completed-import pass instead of flooding providers, while keeping full per-file History records (#416).
+  - Keep size-only DAT collisions as unknown rather than false bad-dump verdicts; require conflicting checksum evidence (#417).
+  - Add the Decompression folder field to Media Management settings and link to it from Tasks (#418).
+  - Add an optional Usenet or torrent protocol preference to global and per-platform release profiles (#419).
+  - Accept No-Intro VIC-20, Atari 7800, and Game Gear extensions plus verified DAT-matched suffixes during manual import (#420).
+  - Add pagination to Manual Import (GET /api/v1/manualimport) and the web UI beyond the 2,000-file first page (#421).
+  - Discover and verify all generated CUE/BIN tracks during batch decompression while tolerating CUE line-ending differences (#422).
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.21.6
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
