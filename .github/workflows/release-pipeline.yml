@@ -68,7 +68,8 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
       version_code: ${{ steps.resolve.outputs.version_code }}
       dry_run: ${{ steps.which.outputs.dry_run }}
-      skip: ${{ steps.resolve.outputs.prerelease }}
+      skip: ${{ steps.which.outputs.no_release == 'true' && 'true' || steps.resolve.outputs.prerelease }}
+      no_release: ${{ steps.which.outputs.no_release }}
     steps:
       - name: Work out which release this run is for
         id: which
@@ -83,8 +84,30 @@ jobs:
           case "$EVENT_NAME" in
             release) tag="$RELEASE_TAG"; dry_run=false ;;
             workflow_dispatch) tag="$INPUT_TAG"; dry_run="$INPUT_DRY_RUN" ;;
-            *) tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name); dry_run=true ;;
+            pull_request)
+              dry_run=true
+              latest_error="$RUNNER_TEMP/romarr-latest-release.stderr"
+              if ! tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>"$latest_error"); then
+                if grep -Fq '(HTTP 404)' "$latest_error"; then
+                  # A 404 can also mean an inaccessible repository. Only skip after
+                  # a successful release listing confirms there is no stable release.
+                  releases=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate --slurp)
+                  has_release=$(jq 'flatten(1) | any(.draft == false and .prerelease == false)' <<<"$releases")
+                  if [ "$has_release" = false ]; then
+                    printf '%s\n' 'dry_run=true' 'no_release=true' >> "$GITHUB_OUTPUT"
+                    echo "::notice::Skipping release rehearsal: no published stable release in $GITHUB_REPOSITORY."
+                    exit 0
+                  fi
+                fi
+                cat "$latest_error" >&2
+                exit 1
+              fi ;;
+            *) echo "::error::Unexpected release workflow event: $EVENT_NAME"; exit 1 ;;
           esac
+          if [ -z "$tag" ] || [ "$tag" = null ]; then
+            echo "::error::No release tag was resolved for $EVENT_NAME."
+            exit 1
+          fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "dry_run=$dry_run" >> "$GITHUB_OUTPUT"
           echo "Release $tag, dry run: $dry_run"
@@ -92,22 +115,26 @@ jobs:
       # old tag can be re-run with today's pipeline) and from the run's own ref
       # otherwise, so changes to the pipeline are rehearsed before they merge.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ steps.which.outputs.no_release != 'true' }}
         with:
           ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || github.sha }}
           path: pipeline
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ steps.which.outputs.no_release != 'true' }}
         with:
           ref: ${{ steps.which.outputs.tag }}
           path: tagged
           fetch-depth: 0
           persist-credentials: false
       - name: The tag, the desktop project and the Android build must name one version
+        if: ${{ steps.which.outputs.no_release != 'true' }}
         id: resolve
         env:
           TAG: ${{ steps.which.outputs.tag }}
         run: python3 pipeline/scripts/release/release_cli.py resolve --tag "$TAG" --root tagged
       - name: Wait for docker.yml to pass on the tag
+        if: ${{ steps.which.outputs.no_release != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.which.outputs.tag }}
@@ -134,6 +161,7 @@ jobs:
             echo "docker.yml $state; waiting"; sleep 30
           done
       - name: Wait for the release assets and read the release
+        if: ${{ steps.which.outputs.no_release != 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.which.outputs.tag }}
@@ -150,6 +178,7 @@ jobs:
           echo "::notice::$TAG is a prerelease: no store, winget, Homebrew or packaging step runs."
           echo "### release-pipeline: $TAG is a prerelease, nothing published" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ steps.which.outputs.no_release != 'true' }}
         with:
           name: release-record
           path: record/
@@ -479,9 +508,15 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
           TAG: ${{ needs.validate.outputs.tag }}
           DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+          NO_RELEASE: ${{ needs.validate.outputs.no_release }}
         run: |
           {
-            echo "### release-pipeline: $TAG (dry run: $DRY_RUN)"
+            if [ "$NO_RELEASE" = true ]; then
+              echo "### Release rehearsal skipped"
+              echo "No published stable release was available in this repository."
+            else
+              echo "### release-pipeline: $TAG (dry run: $DRY_RUN)"
+            fi
             echo
             echo "| Job | Result |"
             echo "|---|---|"
