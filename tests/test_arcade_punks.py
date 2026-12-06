@@ -606,4 +606,3 @@ def test_dockerfile_bundles_the_tagged_plugin():
     assert "ARCADE_PUNKS_PLUGIN_REF" not in text
     assert "rom-hub-arcade-punks" not in text
     assert ap.PLUGIN_REPO == "https://git.moveweight.com/BlizzHacker/rom-hub-arcade-punks"
-
