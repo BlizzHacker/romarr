@@ -40,7 +40,7 @@ RUN if [ "$ROMARR_WITH_DISCORD" = "1" ] && [ "$TARGETARCH" != "arm" ]; then \
 # which is the truth.
 RUN if [ "$TARGETARCH" != "arm" ]; then \
       pip install --no-cache-dir --prefix=/install \
-        "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/4923837163ac0ec948701e6759cfc93781a89362.tar.gz"; \
+        "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/13030e24bc9236012483ad7463ae3c7677b7526a.tar.gz"; \
     fi
 
 
