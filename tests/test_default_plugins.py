@@ -28,4 +28,3 @@ def test_the_dockerfile_bundles_the_same_defaults_at_the_same_refs():
     from pathlib import Path
     docker = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
     assert "/opt/romarr/bundled-plugins/" not in docker
-
