@@ -8918,9 +8918,18 @@ RENDER.setup=async()=>{
       +'<div id="setup-dat-state">'+setupDatState(state)+'</div>'
       +'<div class="field"><label for="setup-dat-path">Folder containing your DAT files</label><input id="setup-dat-path" value="'+esc(state.dat_path)+'" placeholder="/dats"></div>'
       +action('setup-dats','Check and load DATs')+'<div id="setup-dat-result" role="status" class="testline"></div>'
-      +'<h4 style="margin-top:22px">Explore ROM Hub</h4><p class="help">ROM Hub is the plugin catalogue. Plugins can add supported search sources and download tools. Open a plugin’s details to check what it needs before installing.</p>'
-      +'<a class="btn ghost" href="#hub">Browse ROM Hub plugins</a>'
-      +(!state.hub_available?'<p class="help">ROM Hub is not available in this installation. The Plugins page explains how to add it; your folder and indexer setup can still work.</p>':'');
+      +'<h4 style="margin-top:22px">Connect Your Plugins (Self-Hosted Forges)</h4>'
+      +'<p class="help"><b>ROMarr ships completely independent</b> with zero preinstalled plugins. All plugin repositories moved off GitHub to dedicated self-hosted Git forges (<code>git.romarr.app</code>, <code>git.moveweight.com</code>, and <code>git.blizzhackers.net</code>) to protect the community from repeated false DMCA takedowns — giving you the exact same plugins, faster and uninterrupted.</p>'
+      +(state.hub_available
+        ?'<div class="row" style="flex-wrap:wrap;gap:8px;margin:10px 0">'
+          +'<button class="btn" id="setup-starter-plugins">1-Click Connect Official Forge &amp; Install Starter Plugins</button>'
+          +'<button class="btn ghost" id="setup-community-forges">Connect Community &amp; Unofficial Catalogs</button>'
+          +'<a class="btn ghost" href="#hub">Browse ROM Hub plugins</a>'
+          +'</div>'
+          +'<div id="setup-hub-result" role="status" class="testline"></div>'
+          +'<p class="help"><b>Official starter pack</b> connects <code>git.romarr.app</code> and installs 5 freeware/homebrew sources (Archive.org, Homebrew Hub, Libretro Content, ScummVM Freeware, Universal-DB). <b>Community &amp; Unofficial catalogs</b> adds the MoveWeight, BlizzHackers, and Unofficial listings (all 60 plugins, including separated downloaders). See the <a href="https://github.com/BlizzHacker/rom-hub/wiki/Unofficial-search-plugins" target="_blank" rel="noopener">Unofficial Plugins Wiki</a> or <a href="https://romarr.app/#plugin-contact" target="_blank" rel="noopener">contact the maintainer</a>.</p>'
+        :'<a class="btn ghost" href="#hub">Browse ROM Hub plugins</a>'
+          +'<p class="help">ROM Hub is not available in this installation. The Plugins page explains how to add it; your folder and indexer setup can still work.</p>');
   }else{
     content='<h3>Choose your first small task</h3><p class="help">You’re ready to try one small task. Finishing this guide saves your choices; check History after your first import to confirm it worked. You can reopen this guide from <b>Settings → Setup Guide</b> whenever you need it.</p>'
       +(SETUP.mode==='organize'
@@ -8991,6 +9000,36 @@ RENDER.setup=async()=>{
     else toast('Could not enable built-in clients: '+errs.join('; '));
     if(btn)btn.disabled=false;
     saved();
+  });
+  bind('setup-starter-plugins',async()=>{
+    const btn=$('#setup-starter-plugins'),out=$('#setup-hub-result');
+    if(btn)btn.disabled=true;
+    if(out)out.textContent='Connecting git.romarr.app and installing starter plugins...';
+    const r=await j('/api/v1/hub/starter-pack',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).catch(e=>({ok:false,error:e.message||'Request failed'}));
+    if(btn)btn.disabled=false;
+    if(r.ok){
+      const count=Object.keys(r.results||{}).length;
+      if(out)out.textContent='Connected git.romarr.app and ready ('+count+' starter plugins verified).';
+      toast('Connected official forge & installed starter plugins');
+    }else{
+      if(out)out.textContent=r.error||'Could not install starter plugins';
+      toast(r.error||'Starter plugin setup failed');
+    }
+  });
+  bind('setup-community-forges',async()=>{
+    const btn=$('#setup-community-forges'),out=$('#setup-hub-result');
+    if(btn)btn.disabled=true;
+    if(out)out.textContent='Connecting MoveWeight, BlizzHackers, and Unofficial catalogs...';
+    const r=await j('/api/v1/hub/catalog/preset',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({presets:['romarr','unofficial','moveweight','blizzhackers']})}).catch(e=>({ok:false,error:e.message||'Request failed'}));
+    if(btn)btn.disabled=false;
+    if(r.ok){
+      if(out)out.textContent='Connected all self-hosted forge catalogs (git.romarr.app, git.moveweight.com, git.blizzhackers.net). Open Plugins to browse all 60.';
+      toast('Connected community & unofficial forge catalogs');
+    }else{
+      if(out)out.textContent=r.error||'Could not connect catalogs';
+      toast(r.error||'Catalog connection failed');
+    }
   });
   bind('setup-newznab',()=>editItem('indexer',{type:'newznab'},saved));
   bind('setup-prowlarr',()=>editItem('indexer',{type:'prowlarr'},saved));
