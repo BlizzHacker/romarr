@@ -67,6 +67,7 @@ import requests
 
 from .backlog import BacklogStore, pc_intel_links
 from .scene_feed import SceneFeed
+from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
 from . import discover_saved, update_retention
 from .library_doctor import scan_library_health
@@ -876,6 +877,7 @@ class ROMarr:
         self.ggrequestz_url = e.get("GGREQUESTZ_URL", "")
         # xREL.to scene release dates for Discover, fetched on demand and cached.
         self.scene_feed = SceneFeed()
+        self.time_to_beat_cache = TimeToBeat()
 
         # Where ROMs are filed. LIBRARY_PATH is the name that matches a
         # pluggable library; ROMM_LIBRARY still works, the same way LIBRARY_URL
@@ -4622,6 +4624,11 @@ class ROMarr:
         return [int(row["id"]) for row in cache[1]
                 if (plat := resolve(row.get("name", ""))) is not None
                 and plat.slug == slug]
+
+    def time_to_beat(self, title: str) -> dict:
+        """IGDB's time-to-beat for a game page, cached; never raises."""
+        cfg = igdb_catalog_config(self.store.list_items("metadata_providers"))
+        return self.time_to_beat_cache.get(cfg, title)
 
     def discover_scene(self, *, limit: int = 60, refresh: bool = False) -> dict:
         """Latest scene game and console releases from xREL.to.
@@ -12737,6 +12744,8 @@ def make_handler(service: ROMarr):
                 if not term or len(term) > 200:
                     return self._json(400, {"error": "q is required"})
                 return self._json(200, service.lookup(term, (query.get("platform") or [""])[0]))
+            if route.path == "/api/v1/game/time-to-beat":
+                return self._json(200, service.time_to_beat((query.get("title") or [""])[0]))
             if route.path == "/api/v1/game/detail":
                 return self._json(200, service.game_detail(
                     (query.get("platform") or [""])[0],

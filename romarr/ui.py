@@ -3495,6 +3495,7 @@ RENDER.game=async()=>{
   $('#page').innerHTML=`<div class="card"><h2>${esc(d.title)}</h2><p class="help">${details}</p>
     ${cover?`<img src="${esc(cover)}" alt="${esc(d.title)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
+    <p class="help" id="game-ttb" hidden></p>
     ${offlineNote?`<p class="help" role="status">${esc(offlineNote)}</p>`:''}
     ${d.link_notice?`<p class="help" role="status" id="game-link-notice">${esc(d.link_notice)}</p>`:''}
     <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
@@ -3510,6 +3511,7 @@ RENDER.game=async()=>{
   wireVersionActions(d,current);
   wireOtherPlatforms(d,current);
   if(d.title)gameJournal(d,current);
+  if(d.title)gameTimeToBeat(d,current);
   const romm=$('#game-romm');
   if(romm){const url=gameDetailURL(d.romm_url);if(url)romm.href=url;else romm.remove();}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
@@ -3558,6 +3560,19 @@ function wireOtherPlatforms(d,current){
   };
   $('#game-other-add')?.addEventListener('click',()=>add(true,true));
   $('#game-other-wish')?.addEventListener('click',()=>add(false,false));
+}
+// IGDB's time to beat, fetched after the page so a slow answer never holds
+// it up. Hidden when IGDB is not configured or knows nothing.
+async function gameTimeToBeat(d,current){
+  const r=await j('/api/v1/game/time-to-beat?title='+encodeURIComponent(d.title)).catch(()=>null);
+  const el=$('#game-ttb');
+  if(!current()||!el||!r||!r.found)return;
+  const h=s=>s?(s>=3600?`${Math.round(s/360)/10}h`:`${Math.round(s/60)}m`):'';
+  const parts=[['Main',r.hastily],['Normal',r.normally],['Completionist',r.completely]]
+    .filter(([,s])=>s).map(([l,s])=>`${l} ${h(s)}`);
+  if(!parts.length)return;
+  el.textContent=`Time to beat: ${parts.join(' · ')} (IGDB${r.count?`, ${r.count} players`:''})`;
+  el.hidden=false;
 }
 // Play journal and screenshots: dated sessions with a length and a note,
 // and the user's own screenshots. Keyed like the backlog, by platform and
