@@ -8,6 +8,9 @@
 {% do c1.healthcheck.set_custom_test(["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:%d/api/health' % " ~ values.network.web_port.port_number ~ ", timeout=4)"]) %}
 {% do c1.environment.add_env("ROMARR_PORT", values.network.web_port.port_number) %}
 {% do c1.environment.add_env("ROMARR_DATA", "/config/romarr.json") %}
+{% if not values.romarr.additional_envs | selectattr('name', 'equalto', 'ROMARR_INSTALL_METHOD') | list %}
+{% do c1.environment.add_env("ROMARR_INSTALL_METHOD", "truenas") %}
+{% endif %}
 {% do c1.environment.add_env("ROM_HUB_HOME", "/config/rom-hub") %}
 {% do c1.environment.add_env("LIBRARY_PATH", "/roms") %}
 {% do c1.environment.add_user_envs(values.romarr.additional_envs) %}

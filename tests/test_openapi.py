@@ -62,3 +62,10 @@ def test_the_security_scheme_matches_how_auth_actually_works():
 
 def test_the_spec_serialises():
     json.dumps(spec())
+
+
+def test_lxc_channel_check_documents_no_build_conflict():
+    response = spec()["paths"]["/api/v1/update/lxc/check"]["post"]["responses"]["409"]
+    schema = response["content"]["application/json"]["schema"]
+    assert set(schema["required"]) == {"ok", "error"}
+    assert schema["properties"]["code"]["enum"] == ["no_channel_build"]

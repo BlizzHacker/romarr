@@ -37,7 +37,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/soundtracks/library/add": ("POST", "Upload an album from the music library into a game's soundtrack through RomM."),
     "/api/v1/soundtracks/targets": ("GET", "Configured RomM libraries and explicit soundtrack game selectors."),
     "/api/v1/update/prs": ("GET", "List official open ROMarr pull requests for optional owner-reviewed previews."),
-    "/api/v1/update/releases": ("GET", "Published release catalogue filtered by stable, RC, beta or alpha eligibility."),
+    "/api/v1/update/releases": ("GET", "Published release catalogue filtered by stable, RC, beta or alpha eligibility. The stale flag marks saved results when the catalogue could not be refreshed."),
+    "/api/v1/update/pr-preview/check": ("GET", "Compare the installed pull request preview with its current head or test merge commit."),
     "/api/v1/update/lxc/check": ("POST", "Check an official LXC channel and return a short-lived exact-build receipt."),
     "/api/v1/update/lxc/apply": ("POST", "Confirm the exact checked LXC build and start installation in the background."),
     "/api/v1/update/pr": ("POST", "Inspect an official PR author, exact head/base and completed check results without applying code."),
@@ -158,7 +159,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                  "reason each was blocked."),
     "/api/v1/tag": ("GET", "Tags, by library item."),
     "/api/v1/update": ("GET", "Update status: install shape, channel, the "
-                              "latest version on GitHub, ROM Hub plugin "
+                              "latest verified version and build date when available, ROM Hub plugin "
                               "sources, and the tail of the last self-update."),
     "/api/v1/asset": ("GET", "Relay one image from a configured library "
                              "server, for pages served over https that "
@@ -821,6 +822,26 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     }
     paths["/api/v1/arcade-punks/grab"]["post"]["responses"]["400"] = {
         "description": "The link is not one ROMarr accepts, no client can take it, or the client refused it.",
+    }
+    preview_responses = paths["/api/v1/update/pr-preview/check"]["get"]["responses"]
+    preview_responses["409"] = {"description": "The installed build has no comparable pull request ref."}
+    preview_responses["502"] = {"description": "GitHub did not return usable pull request metadata."}
+    preview_responses["503"] = {"description": "ROMarr could not save the completed preview check."}
+    paths["/api/v1/update/lxc/check"]["post"]["responses"]["409"] = {
+        "description": "No official build is available for the requested channel, or the check could not be completed.",
+        "content": {"application/json": {"schema": {
+            "type": "object",
+            "required": ["ok", "error"],
+            "properties": {
+                "ok": {"type": "boolean", "enum": [False]},
+                "error": {"type": "string"},
+                "code": {
+                    "type": "string",
+                    "enum": ["no_channel_build"],
+                    "description": "Present when the requested channel has no eligible official build.",
+                },
+            },
+        }}},
     }
     _guide_contracts(paths)
 

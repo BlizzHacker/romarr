@@ -20,6 +20,22 @@ def test_history_and_settings_survive_a_restart(tmp_path):
     assert reopened.events[0].game == "Super Mario World"
 
 
+def test_legacy_non_boolean_update_settings_load_as_off(tmp_path):
+    path = tmp_path / "romarr.json"
+    settings = {"update_check": "false", "auto_update": "false", "auto_update_plugins": "false"}
+    path.write_text(json.dumps({"settings": settings}), encoding="utf-8")
+    assert all(Store(path).settings[key] is False for key in settings)
+
+
+def test_restoring_update_channel_requires_a_fresh_comparison(tmp_path):
+    store = Store(tmp_path / "romarr.json")
+    store.settings.update({"_update_checked_channel": "stable", "_latest_version": "1.9.0"})
+    store.restore_settings({"update_channel": "nightly"})
+    store.restore_settings({"update_channel": "stable"})
+    assert "_update_checked_channel" not in store.settings
+    assert store.settings["_latest_version"] == "1.9.0"
+
+
 def test_a_setting_added_later_gets_its_default(tmp_path):
     """An older file must not leave a new setting missing entirely."""
     path = tmp_path / "romarr.json"

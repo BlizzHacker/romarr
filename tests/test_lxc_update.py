@@ -7,6 +7,26 @@ import pytest
 from romarr import lxc_update, release_controls
 
 
+@pytest.mark.parametrize("state,expected", [
+    ("applied", ""),
+    ("pending", "An LXC update was requested. Check worker status before retrying."),
+    ("failed", "The installation stopped. Check the system log for details."),
+    ("restored", "ROMarr has been restored to the previous build."),
+])
+def test_lxc_result_only_reports_states_that_need_attention(tmp_path, monkeypatch, state, expected):
+    monkeypatch.setattr(lxc_update, "ROOT", tmp_path)
+    (tmp_path / lxc_update.RESULT).write_text(state)
+    assert lxc_update.last_result() == (expected, "")
+    (tmp_path / lxc_update.RESULT).write_text(f"{state} {'a' * 32}")
+    assert lxc_update.last_result() == (expected, "a" * 32)
+
+    if state == "failed":
+        (tmp_path / lxc_update.RECOVERY).touch()
+        assert lxc_update.last_result() == (
+            "ROMarr couldn’t recover after the update failed. Check the system log for details.", "a" * 32
+        )
+
+
 @pytest.mark.parametrize("channel,tag,ref", [
     ("beta", "v1.21.0-beta.1", "/commits/refs/tags/v1.21.0-beta.1"),
     ("stable", "v1.22.0", "/commits/refs/tags/v1.22.0"),
@@ -14,16 +34,20 @@ from romarr import lxc_update, release_controls
 ])
 def test_lxc_target_resolves_exact_stage_and_commit(monkeypatch, channel, tag, ref):
     monkeypatch.setattr(release_controls, "releases", lambda _: [
-        {"stage": "stable", "tag": "v1.22.0"},
-        {"stage": "beta", "tag": "v1.21.0-beta.1"},
+        {"stage": "stable", "tag": "v1.22.0", "published": "2026-06-01T12:30:00Z"},
+        {"stage": "beta", "tag": "v1.21.0-beta.1", "published": "2026-06-01T12:30:00Z"},
     ])
 
     def metadata(path):
         assert path == ref
-        return {"sha": "a" * 40}
+        return {"sha": "a" * 40, "commit": {"committer": {"date": "2026-06-02T10:00:00Z"}}}
 
     monkeypatch.setattr(release_controls, "_get", metadata)
-    assert lxc_update.find_target(channel) == lxc_update.Target(channel, tag, "a" * 40)
+    expected = lxc_update.Target(channel, tag, "a" * 40)
+    assert lxc_update.find_target(channel) == expected
+    assert lxc_update.find_target_details(channel) == (
+        expected, "2026-06-02" if channel == "nightly" else "2026-06-01",
+    )
 
 
 def test_lxc_missing_prerelease_does_not_fallback(monkeypatch):
@@ -104,8 +128,9 @@ def test_lxc_activation_keeps_old_environment_and_recovers(tmp_path, monkeypatch
         assert [args[1] for args in actions] == ["stop", "start", "stop"]
         return
     if outcome == "rollback":
-        with pytest.raises(RuntimeError, match="unhealthy"):
+        with pytest.raises(lxc_update.ActivationRestored) as restored:
             lxc_update._activate(txn, source, 123, "http://127.0.0.1:6868/api/health")
+        assert str(restored.value.__cause__) == "new build unhealthy"
         assert (root / "romarr" / "identity").read_text() == "old"
         assert (root / "requirements.txt").read_text() == "old"
         assert not (root / ".venv").is_symlink()
@@ -166,9 +191,9 @@ def test_lxc_worker_reports_launch_rejection_but_preserves_ambiguous_state(
     monkeypatch.setattr(lxc_update.update_safety, "_health_url",
                         lambda: "http://127.0.0.1:6868/api/health")
     with pytest.raises(error_type):
-        lxc_update.launch(target)
+        lxc_update.launch(target, attempt_id="b" * 32)
     assert (tmp_path / lxc_update.RESULT).read_text() == (
-        "failed" if definitive_failure else "pending")
+        f"{'failed' if definitive_failure else 'pending'} {'b' * 32}")
 
 
 def test_manual_import_holds_slot_and_exclusive_update_refuses_new_imports(tmp_path, monkeypatch):
@@ -198,6 +223,32 @@ def test_manual_import_holds_slot_and_exclusive_update_refuses_new_imports(tmp_p
     assert len(observed) == 1
 
 
+def test_manual_import_releases_lock_with_an_inherited_descriptor(tmp_path, monkeypatch):
+    """A copy of the descriptor must not keep an ended import locked."""
+    fcntl = pytest.importorskip("fcntl")
+    monkeypatch.setattr(lxc_update, "ROOT", tmp_path)
+    flock = fcntl.flock
+    inherited = None
+
+    def duplicate_shared_lock(slot, mode):
+        nonlocal inherited
+        flock(slot, mode)
+        if mode == fcntl.LOCK_SH | fcntl.LOCK_NB:
+            inherited = lxc_update.os.dup(slot.fileno())
+
+    monkeypatch.setattr(fcntl, "flock", duplicate_shared_lock)
+    try:
+        with lxc_update._import_slot(exclusive=False) as admitted:
+            assert admitted and inherited is not None
+            with lxc_update._import_slot(exclusive=True) as update:
+                assert not update
+        with lxc_update._import_slot(exclusive=True) as update:
+            assert update
+    finally:
+        if inherited is not None:
+            lxc_update.os.close(inherited)
+
+
 @pytest.mark.parametrize("manual_import", [True, False])
 def test_lxc_worker_cleans_only_confirmed_pre_swap_refusals(tmp_path, monkeypatch, manual_import):
     """Release staging space when active work keeps the service running."""
@@ -225,14 +276,46 @@ def test_lxc_worker_cleans_only_confirmed_pre_swap_refusals(tmp_path, monkeypatc
         with lxc_update._import_slot(exclusive=False) as admitted:
             assert admitted
             with pytest.raises(RuntimeError, match="Manual imports are active"):
-                lxc_update.run_worker(stable, 123, "http://127.0.0.1:6868/api/health")
+                lxc_update.run_worker(stable, 123, "http://127.0.0.1:6868/api/health", "b" * 32)
     else:
         monkeypatch.setattr(lxc_update, "_same_unit", lambda _: True)
         (tmp_path / "romarr.json").write_text('{"queue":[{"state":"importing"}]}')
         with pytest.raises(RuntimeError, match="Downloads or imports are active"):
-            lxc_update.run_worker(stable, 123, "http://127.0.0.1:6868/api/health")
+            lxc_update.run_worker(stable, 123, "http://127.0.0.1:6868/api/health", "b" * 32)
     assert not list((tmp_path / lxc_update.STATE).iterdir())
     assert not (tmp_path / lxc_update.RECOVERY).exists()
+
+
+
+def test_successful_lxc_activation_survives_an_unwritable_receipt(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("fcntl")
+    monkeypatch.setattr(lxc_update, "ROOT", tmp_path)
+    monkeypatch.setattr(lxc_update.os, "geteuid", lambda: 0)
+    original_stat = Path.stat
+
+    def stat(path, *args, **kwargs):
+        report = original_stat(path, *args, **kwargs)
+        if path == tmp_path / lxc_update.STATE:
+            fields = list(report)
+            fields[4] = 0
+            return lxc_update.os.stat_result(fields)
+        return report
+
+    monkeypatch.setattr(Path, "stat", stat)
+    monkeypatch.setattr(lxc_update, "_run", lambda *_args: "lxc")
+    monkeypatch.setattr(lxc_update, "_prepare", lambda txn, _target: txn)
+    activated = []
+    monkeypatch.setattr(lxc_update, "_activate", lambda *args: activated.append(args))
+
+    def reject_receipt(state, _attempt):
+        assert state == "applied"
+        raise OSError("fixture receipt write failed")
+
+    monkeypatch.setattr(lxc_update, "_result", reject_receipt)
+    lxc_update.run_worker(lxc_update.Target("stable", "v1.21.0", "a" * 40), 123,
+                          "http://127.0.0.1:6868/api/health", "b" * 32)
+    assert len(activated) == 1
+    assert "completion receipt could not be saved" in capsys.readouterr().err
 
 
 def test_health_requires_the_same_pid_on_both_sides_of_each_probe(monkeypatch):

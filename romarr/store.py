@@ -245,6 +245,26 @@ class SeerrRequest:
     updated_at: str = field(default_factory=now_iso)
 
 
+_UPDATE_TOGGLES = ("update_check", "auto_update", "auto_update_plugins")
+
+
+def normalize_legacy_update_toggles(settings: dict[str, Any]) -> list[str]:
+    """Disable ambiguous update flags from older persisted settings."""
+    disabled = []
+    for key in _UPDATE_TOGGLES:
+        if key in settings and not isinstance(settings[key], bool):
+            settings[key] = False
+            disabled.append(key)
+    return disabled
+
+
+def _validate_update_toggles(settings: dict[str, Any]) -> None:
+    """Prevent a truthy non-boolean value from enabling scheduled work."""
+    for key in _UPDATE_TOGGLES:
+        if key in settings and not isinstance(settings[key], bool):
+            raise ValueError(f"{key} must be true or false")
+
+
 # Defaults are spelled out here rather than scattered through the UI so a fresh
 # install and a configured one disagree about nothing.
 DEFAULT_SETTINGS: dict[str, Any] = {
@@ -594,6 +614,8 @@ class Store:
             # Merged rather than replaced, so a setting added in a later
             # version has its default instead of being absent.
             self.settings = {**copy.deepcopy(DEFAULT_SETTINGS), **(raw.get("settings") or {})}
+            for key in normalize_legacy_update_toggles(self.settings):
+                log.warning("Invalid stored setting %s; disabled it", key)
             self.events = _rows(raw.get("events"), Event)
             self.wanted = _rows(raw.get("wanted"), WantedItem)
             # Absent in files written before the queue was persisted, which is
@@ -1097,12 +1119,34 @@ class Store:
             self.save()
         return True
 
+    def _invalidate_update_check_if_channel_changed(self, settings: dict[str, Any]) -> None:
+        """Require a new comparison when the saved update channel changes."""
+        if ("update_channel" in settings
+                and str(settings["update_channel"] or "stable").lower()
+                != str(self.settings.get("update_channel") or "stable").lower()):
+            self.settings.pop("_update_checked_channel", None)
+
+    def restore_settings(self, settings: dict[str, Any]) -> None:
+        """Restore config with the same update-toggle rules as General settings."""
+        _validate_update_toggles(settings)
+        with self._lock:
+            previous = self.settings.copy()
+            self._invalidate_update_check_if_channel_changed(settings)
+            self.settings.update(settings)
+            try:
+                self.save(raise_on_error=True)
+            except OSError:
+                self.settings.clear()
+                self.settings.update(previous)
+                raise
+
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         """Apply a partial settings update.
 
         Unknown keys are dropped rather than stored: a typo in a PUT should not
         silently become permanent state that nothing ever reads.
         """
+        _validate_update_toggles(patch)
         # Validate before changing any settings: a rejected mapping must not
         # commit unrelated fields from the same API request.
         mapping = (validate_dat_catalog_platforms(patch["dat_catalog_platforms"])
@@ -1138,12 +1182,7 @@ class Store:
                     and (mapping if mapping is not None
                          else self.settings.get("dat_catalog_platforms") or {})):
                 raise ValueError("Clear DAT catalog mappings before changing the DAT directory")
-            if ("update_channel" in patch
-                    and str(patch["update_channel"] or "stable").lower()
-                    != str(self.settings.get("update_channel") or "stable").lower()):
-                # Keep the last successful result for display, but require a
-                # new comparison after changing the saved release channel.
-                self.settings.pop("_update_checked_channel", None)
+            self._invalidate_update_check_if_channel_changed(patch)
             for key, value in patch.items():
                 if key in DEFAULT_SETTINGS:
                     self.settings[key] = mapping if key == "dat_catalog_platforms" else value

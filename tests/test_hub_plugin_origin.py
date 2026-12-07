@@ -79,6 +79,174 @@ def test_the_catalogue_is_cached_between_page_views(monkeypatch):
     assert calls == [hub.OFFICIAL_CATALOGUE_URL]
 
 
+def test_update_inventory_uses_installed_manifest_versions(monkeypatch, tmp_path):
+    """Separate the installed version from its pinned ref and preserve legacy rows."""
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    (tmp_path / "state.json").write_text(
+        '{"local":{"source":"fixture","ref":"main"},"typed":{"source":"fixture"},'
+        '"flat":{"source":"fixture"},"legacy":{"source":"other"}}')
+    registry = SimpleNamespace(Registry=lambda home: SimpleNamespace(installed=lambda: [
+        SimpleNamespace(slug="local", manifest={"plugin": {"version": "1.2.3"}}),
+        SimpleNamespace(slug="typed", manifest=SimpleNamespace(version="0.2.1")),
+        SimpleNamespace(slug="flat", manifest={"version": "1.4.0"}),
+        SimpleNamespace(slug="untracked", manifest={"version": "2.0.0"}),
+    ]))
+    monkeypatch.setattr(hub, "_import", lambda: (None, registry))
+    assert hub.installed_plugin_details() == {
+        "local": {"source": "fixture", "ref": "main", "commit": "", "version": "1.2.3"},
+        "typed": {"source": "fixture", "ref": None, "commit": "", "version": "0.2.1"},
+        "flat": {"source": "fixture", "ref": None, "commit": "", "version": "1.4.0"},
+        "legacy": {"source": "other", "ref": None, "commit": ""},
+    }
+
+
+def test_plugin_check_deduplicates_and_keeps_last_verified_status(monkeypatch, tmp_path):
+    from romarr import release_controls
+
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    installed = 'a' * 40
+    first = {"source": "https://github.com/Example/plugin.git", "ref": "main", "commit": installed}
+    second = {"source": "https://github.com/example/Plugin", "ref": "main", "commit": "b" * 40}
+    (tmp_path / "state.json").write_text(hub._json.dumps({"one": first, "two": second}))
+    calls = []
+
+    monkeypatch.setattr(hub, "_GITHUB_TOKEN", "")
+    monkeypatch.setenv("ROM_HUB_GITHUB_TOKEN", "test-hub-token")
+
+    def github(path, *, repository, token, deadline):
+        assert token == "test-hub-token"
+        assert deadline > hub.time.monotonic()
+        calls.append((path, repository))
+        if len(calls) > 1:
+            raise release_controls.GitHubMetadataError()
+        return {"sha": installed}
+
+    monkeypatch.setattr(release_controls, "_get", github)
+    monkeypatch.setattr(hub, "_run_cli", lambda *args: pytest.fail("An update check must not install"))
+    assert hub.check_plugin_updates()["ok"]
+    first_pass = hub.installed_plugin_details()
+    assert calls == [("/commits/main", "example/plugin")]
+    assert first_pass["one"]["update_check"]["status"] == "current"
+    assert first_pass["two"]["update_check"]["status"] == "available"
+    assert hub.check_plugin_updates()["ok"]
+    second_pass = hub.installed_plugin_details()
+    assert len(calls) == 2
+    assert second_pass["one"]["update_check"] == {
+        **first_pass["one"]["update_check"], "status": "failed",
+    }
+    assert second_pass["two"]["update_check"]["last_success_status"] == "available"
+    (tmp_path / "state.json").write_text(hub._json.dumps({"one": {**first, "ref": "next"}}))
+    assert "update_check" not in hub.installed_plugin_details()["one"]
+
+
+def test_plugin_metadata_does_not_probe_unrecognized_hosts(monkeypatch, tmp_path):
+    from romarr import release_controls
+
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    (tmp_path / "state.json").write_text(hub._json.dumps({
+        "private": {"source": "https://github.com.example.invalid/owner/repo", "commit": "a" * 40},
+    }))
+    monkeypatch.setattr(release_controls, "_get", lambda *args, **kwargs: pytest.fail("Unexpected fetch"))
+    monkeypatch.setattr(hub, "_verify_forge_plugin_revision",
+                        lambda *args, **kwargs: pytest.fail("Unexpected forge fetch"))
+    assert hub.check_plugin_updates()["ok"]
+    assert hub.installed_plugin_details()["private"]["update_check"]["status"] == "unavailable"
+
+
+def test_plugin_check_compares_forge_revision_without_installing(monkeypatch, tmp_path):
+    """Check direct and catalogue forge sources once and preserve verified results on failure."""
+    from types import SimpleNamespace
+    import requests
+    from romarr import release_controls
+
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    source = "https://git.romarr.app/romarr/rom-hub-if-archive"
+    ref = "v0.2.1"
+    revision = "a" * 40
+    (tmp_path / "state.json").write_text(hub._json.dumps({
+        "one": {"source": source, "ref": ref, "commit": revision},
+        "two": {"source": "catalog-slug", "commit": "b" * 40},
+    }))
+    entry = SimpleNamespace(slug="catalog-slug", install=source + ".git", ref=ref)
+    sources = SimpleNamespace(load_all=lambda home: SimpleNamespace(entries=[entry]))
+    monkeypatch.setattr(hub, "_import", lambda: (sources, None))
+    monkeypatch.setattr(hub, "_installed_slugs", lambda registry: {})
+    monkeypatch.setattr(hub, "_run_cli", lambda *args: pytest.fail("Unexpected install"))
+    monkeypatch.setattr(release_controls, "_get", lambda *args, **kwargs: pytest.fail("Unexpected GitHub fetch"))
+    calls = []
+
+    def get(session, url, *, params, timeout, headers, stream, allow_redirects):
+        """Capture the request and simulate a forge redirect on the second check."""
+        from io import BytesIO
+
+        assert not session.trust_env
+        assert not allow_redirects and stream
+        assert headers == {"Accept-Encoding": "identity"}
+        assert 0 < timeout <= 45
+        calls.append((url, params))
+        response = requests.Response()
+        response.status_code = 200 if len(calls) == 1 else 302
+        class RawBody(BytesIO):
+            """Expose the response's partial-read interface."""
+
+            def read1(self, size, *, decode_content=False):
+                """Return up to size response bytes."""
+                return super().read1(size)
+
+        response.raw = RawBody(hub._json.dumps([{"sha": revision}]).encode())
+        return response
+
+    monkeypatch.setattr(requests.Session, "get", get)
+    assert hub.check_plugin_updates()["ok"]
+    checks = hub.installed_plugin_details()
+    assert checks["one"]["update_check"]["status"] == "current"
+    assert checks["two"]["update_check"]["status"] == "available"
+    assert calls == [("https://git.romarr.app/api/v1/repos/romarr/rom-hub-if-archive/commits",
+                      {"limit": 1, "sha": ref})]
+
+    assert hub.check_plugin_updates()["ok"]
+    assert len(calls) == 2
+    failed = hub.installed_plugin_details()["one"]["update_check"]
+    assert failed == {**checks["one"]["update_check"], "status": "failed"}
+
+
+@pytest.mark.parametrize("published", [None, "not-a-date", "2026-11-22T16:42:34Z"])
+def test_installed_plugin_dates_only_use_the_manifest(monkeypatch, tmp_path, published):
+    """Rendering installed metadata does not run a process on the plugin checkout."""
+    import subprocess
+
+    revision = "a" * 40
+    (tmp_path / "plugins" / "example" / ".git").mkdir(parents=True)
+    (tmp_path / "state.json").write_text(hub._json.dumps({
+        "example": {"source": "fixture", "commit": revision},
+    }))
+    manifest = {"plugin": {"version": "1.2.3", "published_at": published}}
+    registry = SimpleNamespace(Registry=lambda home: SimpleNamespace(installed=lambda: [
+        SimpleNamespace(slug="example", manifest=manifest),
+    ]))
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    monkeypatch.setattr(hub, "_import", lambda: (None, registry))
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs:
+                        pytest.fail("Installed metadata must not run a subprocess"))
+
+    expected = {"source": "fixture", "ref": None, "commit": revision, "version": "1.2.3"}
+    if published == "2026-11-22T16:42:34Z":
+        expected["published_at"] = published
+    assert hub.installed_plugin_details() == {"example": expected}
+
+
+def test_update_inventory_keeps_sources_if_manifest_inspection_fails(monkeypatch):
+    sources = {"plugin": {"source": "fixture", "ref": "main", "commit": "a" * 40}}
+    monkeypatch.setattr(hub, "plugin_sources", lambda: sources)
+    monkeypatch.setattr(hub, "_import", lambda: (None, object()))
+
+    def denied(_registry):
+        raise OSError("cannot read manifests")
+
+    monkeypatch.setattr(hub, "_installed_slugs", denied)
+    assert hub.installed_plugin_details() == sources
+
+
 def test_missing_plugin_keeps_catalogue_and_search_usable(tmp_path, monkeypatch, caplog):
     import json
     from rom_hub import registry
