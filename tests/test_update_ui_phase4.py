@@ -3688,20 +3688,22 @@ return {html:$('#up-settings-card').innerHTML};
     assert 'Official upgrade guide' not in result["html"]
 
 
-@pytest.mark.parametrize("channel,tag,date,detail", [
-    ("stable", "v1.21.3", "2026-12-03", "Version 1.21.3 · 12-3-2026"),
-    ("beta", "v1.9.0-beta.1", "", "Version 1.9.0-beta.1"),
-    ("nightly", "", "2026-12-04", "Build aaaaaaaa · 12-4-2026"),
+@pytest.mark.parametrize("channel,tag,date,build_at,detail", [
+    ("stable", "v1.21.3", "2026-12-03", "2026-12-03T01:00:00+00:00", "Version 1.21.3 · 12-2-2026"),
+    ("beta", "v1.9.0-beta.1", "", "", "Version 1.9.0-beta.1"),
+    ("nightly", "", "2026-12-04", "", "Build aaaaaaaa · 12-4-2026"),
 ])
 def test_lxc_check_shows_channel_specific_copy_and_confirms_the_exact_build(
-    channel, tag, date, detail, english_update_dates,
+    channel, tag, date, build_at, detail, english_update_dates, monkeypatch,
 ):
+    monkeypatch.setenv("TZ", "America/Los_Angeles")
     result = _update_actions("""
 const label=data.tag||'Nightly '+'a'.repeat(40);
 let prompt;
 globalThis.confirm=text=>{prompt=text;return false;};
 const j=async url=>url.endsWith('/lxc/check')?{
   ok:true,receipt:'b'.repeat(32),channel:data.selected,tag:data.tag,revision:'a'.repeat(40),label,date:data.date,
+  build_at:data.build_at,
 }:data;
 """, """
 const channel=$('#up-lxc-channel'),check=$('#up-lxc-check');
@@ -3712,7 +3714,8 @@ channel.value=data.selected==='stable'?'beta':'stable';
 channel.onchange();
 return {status,extra:$('#page').innerHTML.includes('id="up-lxc-message"'),prompt,
   reset:!check.disabled&&!$('#up-lxc-status').innerHTML};
-""", _payload(lxc_channel_switch=True, selected=channel, tag=tag, date=date, worker_reserved=False))
+""", _payload(lxc_channel_switch=True, selected=channel, tag=tag, date=date,
+              build_at=build_at, worker_reserved=False))
     assert result["status"] == "" and not result["extra"]
     assert result["reset"]
     revision = " · aaaaaaaa" if tag else ""
@@ -3894,7 +3897,8 @@ return {checks, applies, offered, prompt, cancelled};
     assert result["checks"] == ["stable"]
     assert result["offered"] is (returned_tag == "v1.8.2")
     assert result["prompt"] == ({
-        "title": "Update ROMarr?", "note": "Version 1.8.2<br>ROMarr will restart briefly.",
+        "title": "Update ROMarr?",
+        "note": f'Version 1.8.2 · <code title="{"a" * 40}">aaaaaaaa</code><br>ROMarr will restart briefly.',
         "action": "Update Now",
     } if returned_tag == "v1.8.2" else None)
     assert result["cancelled"] is (True if returned_tag == "v1.8.2" else None)
