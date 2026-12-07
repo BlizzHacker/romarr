@@ -64,6 +64,7 @@ import unicodedata
 import requests
 
 from .backlog import BacklogStore, pc_intel_links
+from .scene_feed import SceneFeed
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
@@ -869,6 +870,8 @@ class ROMarr:
         # Where GG Requestz lives, so the status page can show the connection
         # the same way Seerr shows Radarr.
         self.ggrequestz_url = e.get("GGREQUESTZ_URL", "")
+        # xREL.to scene release dates for Discover, fetched on demand and cached.
+        self.scene_feed = SceneFeed()
 
         # Where ROMs are filed. LIBRARY_PATH is the name that matches a
         # pluggable library; ROMM_LIBRARY still works, the same way LIBRARY_URL
@@ -4597,6 +4600,23 @@ class ROMarr:
         return [int(row["id"]) for row in cache[1]
                 if (plat := resolve(row.get("name", ""))) is not None
                 and plat.slug == slug]
+
+    def discover_scene(self, *, limit: int = 60, refresh: bool = False) -> dict:
+        """Latest scene game and console releases from xREL.to.
+
+        Each row carries `state` (library, downloading, monitored,
+        unmonitored or empty) when the release names a platform ROMarr files.
+        """
+        out = self.scene_feed.latest(limit=limit, refresh=refresh)
+        known = self._owned_keys()
+        items = []
+        for row in out["items"]:
+            row = dict(row)
+            row["state"] = (self._game_state(row["title"], row["platform"], known)
+                            if row["platform"] else "")
+            row["owned"] = row["state"] == "library"
+            items.append(row)
+        return {**out, "items": items}
 
     def discover_platform(self, platform_name: str, *, sort: str = "popular",
                           query: str = "", page: int = 1, limit: int = 40,
@@ -12680,6 +12700,13 @@ def make_handler(service: ROMarr):
                     query=(query.get("q") or [""])[0],
                     page=_int("page", 1), limit=_int("limit", 40),
                     provider=(query.get("provider") or [""])[0]))
+            if route.path == "/api/v1/discover/scene":
+                try:
+                    limit = int((query.get("limit") or ["60"])[0] or 60)
+                except ValueError:
+                    limit = 60
+                return self._json(200, service.discover_scene(
+                    limit=limit, refresh=(query.get("refresh") or [""])[0] == "1"))
             if route.path == "/api/v1/discover":
                 return self._json(200, metadata_discover(
                     service.store.list_items("metadata_providers"),

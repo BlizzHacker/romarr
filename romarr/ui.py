@@ -4112,7 +4112,7 @@ RENDER.discover=async()=>{
                  ['by-genre','Genre'],['by-franchise','Franchise'],
                  ['by-company','Company']];
   const webTabs=[['popular','Popular'],['new','New releases'],['upcoming','Upcoming'],
-                 ['platform','By platform']];
+                 ['platform','By platform'],['scene','Scene releases']];
   const tabs=mine?libTabs:webTabs;
   if(mine&&!libTabs.some(t=>t[0]===DISC.shelf)) DISC.shelf='top-rated';
   if(!mine&&!webTabs.some(t=>t[0]===DISC.shelf)) DISC.shelf='popular';
@@ -4175,6 +4175,7 @@ RENDER.discover=async()=>{
   }
 
   if(DISC.shelf==='platform'){await discoverPlatform();return;}
+  if(DISC.shelf==='scene'){await discoverScene();return;}
   const d=await j('/api/v1/discover?shelf='+DISC.shelf).catch(()=>({items:[]}));
   const shelf=DISC.shelf;
   if(!d.items||!d.items.length){
@@ -4227,6 +4228,38 @@ RENDER.discover=async()=>{
     refreshCounts();
   });
 };
+
+// Scene release dates from xREL.to (competitor gap map #8). No API key; the
+// server fetches on demand and caches for 30 minutes.
+async function discoverScene(){
+  const version=pageVersion;
+  const current=()=>activePage==='discover'&&pageVersion===version;
+  const d=await j('/api/v1/discover/scene?limit=100').catch(()=>({items:[],error:'Could not reach ROMarr.'}));
+  if(!current()) return;
+  const items=d.items||[];
+  if(!items.length){
+    $('#d-out').innerHTML=`<div class="empty">${esc(d.error||'No game or console releases in the latest xREL.to list.')}</div>`;
+    return;
+  }
+  const label={library:'In library',downloading:'Downloading',monitored:'Wanted',unmonitored:'Wishlist'};
+  const plat=s=>(PLATFORMS.find(x=>x.slug===s)||{}).name||'';
+  $('#d-out').innerHTML=`<p class="help">${fmt(items.length)} scene release(s) from
+      ${esc(d.source||'xREL.to')}${d.fetched_at?', fetched '+esc(d.fetched_at.replace('T',' ').slice(0,16))+' UTC':''}.
+      Release names and dates only: nothing is downloaded until you search.${d.error?' '+esc(d.error):''}</p>
+    <table><thead><tr><th>Release</th><th>Game</th><th>Platform</th><th>Pre</th><th></th></tr></thead><tbody>
+    ${items.map((r,i)=>`<tr>
+      <td style="word-break:break-all">${esc(r.release)}${r.fix?' <span class="pill">fix</span>':''}</td>
+      <td>${esc(r.title)}</td>
+      <td>${esc(plat(r.platform)||(r.kind==='console'?'Console':''))}</td>
+      <td>${esc((r.released||'').replace('T',' ').slice(0,16))}</td>
+      <td>${r.state?esc(label[r.state]||''):r.platform?`<button class="btn ghost" data-scene="${i}" style="padding:2px 8px;font-size:12px">Search</button>`:''}</td>
+    </tr>`).join('')}</tbody></table>`;
+  document.querySelectorAll('[data-scene]').forEach(b=>b.onclick=()=>{
+    const r=items[Number(b.dataset.scene)];
+    go('search');$('#s-name').value=r.title;$('#s-plat').value=r.platform;
+    $('#s-plat').dispatchEvent(new Event('change'));$('#s-go').click();
+  });
+}
 
 // One platform's whole catalogue (issue #238): pick a system, sort it,
 // search inside it, and add games without leaving the page. Every row is about
