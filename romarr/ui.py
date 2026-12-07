@@ -8279,6 +8279,40 @@ RENDER.indexers=async()=>{
   $('#hy-q').onkeydown=e=>{if(e.key==='Enter')hyLoad();};
 };
 
+// Settings > General > LanCache prefill (romarr/lancache.py). Save the path
+// first; the button runs what is saved, never what is typed but unsaved.
+function lancacheRunText(st){
+  if(!st||!st.configured) return 'Set the path to SteamPrefill and save first.';
+  if(st.running) return 'Prefilling…';
+  if(st.exit_code===0) return 'Last prefill finished.';
+  if(st.exit_code!=null) return 'Last prefill stopped with exit code '+st.exit_code+'.';
+  if((st.output||[]).length) return 'Last prefill could not finish.';
+  return 'Not run yet.';
+}
+function wireLancachePrefill(){
+  const btn=$('#g-prefill'); if(!btn) return;
+  const ver=pageVersion;
+  const show=st=>{
+    if(activePage!=='general'||pageVersion!==ver) return false;
+    $('#g-prefillmsg').textContent=lancacheRunText(st);
+    const out=$('#g-prefillout');
+    out.style.display=(st.output||[]).length?'block':'none';
+    out.textContent=(st.output||[]).join('\n');
+    btn.disabled=!!st.running;
+    return true;
+  };
+  const poll=async()=>{
+    const st=await j('/api/v1/lancache/prefill').catch(()=>null);
+    if(st&&show(st)&&st.running) setTimeout(poll,5000);
+  };
+  btn.onclick=async()=>{
+    const r=await j('/api/v1/lancache/prefill',{method:'POST',
+      headers:{'content-type':'application/json'},body:'{}'}).catch(()=>({error:'Request failed'}));
+    if(r.error){toast(r.error);return;}
+    poll();
+  };
+  poll();
+}
 RENDER.general=async()=>{
   const opVer=pageVersion;
   $('#page').innerHTML='<div class="empty">Loading settings…</div>';
@@ -8431,8 +8465,27 @@ RENDER.general=async()=>{
      <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
        Blank = any user your provider authenticates (and in the required group,
        if set). The provider must send a <code>groups</code> claim for a group
-       restriction to work — Authentik needs it in the scope mapping.</div></div></details>`,
+       restriction to work — Authentik needs it in the scope mapping.</div></div></details>`
+  +`<details class="card" style="margin-top:12px"><summary><b>LanCache prefill</b></summary>
+    <p class="help">If you run <a href="https://lancache.net" target="_blank" rel="noopener noreferrer">LanCache</a>,
+      ROMarr can run SteamPrefill to download your Steam games through it ahead of time,
+      so the next real download comes from your network. Install SteamPrefill and sign it
+      in to Steam once yourself; ROMarr never sees that login. Leave the path blank to keep this off.</p>`
+  +fld('lancache_steam_prefill','Path to SteamPrefill',SETTINGS.lancache_steam_prefill||'',
+       'text','placeholder="/opt/SteamPrefill/SteamPrefill"')
+  +sel('lancache_prefill_mode','What to prefill',
+       [['selected','Only the games picked with SteamPrefill select-apps'],
+        ['recent','Those, plus games played or bought in the last two weeks'],
+        ['all','Every game you own on Steam']],
+       SETTINGS.lancache_prefill_mode||'selected')
+  +sel('lancache_prefill_os','Download for',
+       [['windows','Windows'],['linux','Linux'],['macos','macOS']],
+       SETTINGS.lancache_prefill_os||'windows')
+  +`<div class="row"><button class="btn ghost" type="button" id="g-prefill">Prefill now</button>
+     <span id="g-prefillmsg" class="help" style="margin:0"></span></div>
+    <pre id="g-prefillout" style="display:none;max-height:260px;overflow:auto"></pre></details>`,
   ()=>{
+    wireLancachePrefill();
     $('#g-key').onclick=async()=>{
       const d=await j('/api/v1/system/apikey').catch(()=>({}));
       $('#g-keyout').textContent=d.api_key||'could not read it';

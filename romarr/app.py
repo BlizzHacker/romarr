@@ -69,7 +69,7 @@ from .backlog import BacklogStore, pc_intel_links
 from .scene_feed import SceneFeed
 from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
-from . import discover_saved, gamevault, i18n, release_classifier, update_retention
+from . import discover_saved, gamevault, i18n, lancache, release_classifier, update_retention
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
@@ -878,6 +878,7 @@ class ROMarr:
         # xREL.to scene release dates for Discover, fetched on demand and cached.
         self.scene_feed = SceneFeed()
         self.time_to_beat_cache = TimeToBeat()
+        self.lancache_prefill = lancache.PrefillRunner()
 
         # Where ROMs are filed. LIBRARY_PATH is the name that matches a
         # pluggable library; ROMM_LIBRARY still works, the same way LIBRARY_URL
@@ -4630,6 +4631,21 @@ class ROMarr:
         return [int(row["id"]) for row in cache[1]
                 if (plat := resolve(row.get("name", ""))) is not None
                 and plat.slug == slug]
+
+    def lancache_prefill_status(self) -> dict:
+        s = self.store.settings
+        return {"configured": bool(s.get(lancache.PATH_KEY)),
+                "mode": s.get(lancache.MODE_KEY, "selected"),
+                "os": s.get(lancache.OS_KEY, "windows"),
+                **self.lancache_prefill.status()}
+
+    def start_lancache_prefill(self, *, dry_run: bool = False) -> dict:
+        """Run SteamPrefill once in the background. ValueError if it is not set up."""
+        s = self.store.settings
+        return self.lancache_prefill.start(s.get(lancache.PATH_KEY, ""),
+                                           s.get(lancache.MODE_KEY, "selected"),
+                                           s.get(lancache.OS_KEY, "windows"),
+                                           dry_run=dry_run)
 
     def time_to_beat(self, title: str) -> dict:
         """IGDB's time-to-beat for a game page, cached; never raises."""
@@ -12756,6 +12772,8 @@ def make_handler(service: ROMarr):
                 return self._json(200, service.lookup(term, (query.get("platform") or [""])[0]))
             if route.path == "/api/v1/game/time-to-beat":
                 return self._json(200, service.time_to_beat((query.get("title") or [""])[0]))
+            if route.path == "/api/v1/lancache/prefill":
+                return self._json(200, service.lancache_prefill_status())
             if route.path == "/api/v1/i18n":
                 return self._json(200, i18n.payload(
                     (query.get("lang") or [""])[0],
@@ -15280,6 +15298,14 @@ def make_handler(service: ROMarr):
                     return self._json(200, {"ok": True, "item": entry.to_dict()})
                 except ValueError as err:
                     return self._json(400, {"ok": False, "error": str(err)})
+            if route.path == "/api/v1/lancache/prefill":
+                dry_run = bool(body.get("dry_run")) if isinstance(body, dict) else False
+                try:
+                    return self._json(200, service.start_lancache_prefill(dry_run=dry_run))
+                except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
+                except RuntimeError as err:
+                    return self._json(409, {"ok": False, "error": str(err)})
             if route.path in ("/api/v1/backlog/journal", "/api/v1/backlog/journal/delete",
                               "/api/v1/backlog/screenshot", "/api/v1/backlog/screenshot/delete"):
                 if not isinstance(body, dict):

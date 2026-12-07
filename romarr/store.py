@@ -371,6 +371,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "nsz_compression": "block:18",
     "keep_update_versions": 0,      # update_retention.py: 0 keeps every update
     "ui_language": "",              # i18n.py: "" follows the browser
+    "lancache_steam_prefill": "",   # lancache.py: path to SteamPrefill; "" is off
+    "lancache_prefill_mode": "selected",
+    "lancache_prefill_os": "windows",
     "game_package_folders": True,   # RomM libraries: base/update/DLC in <Title>/, update/, dlc/
     "retain_downloads_after_import": True,
     "overwrite_existing": False,
@@ -1184,6 +1187,21 @@ class Store:
                 raise ValueError("ui_language must be one of: "
                                  + ", ".join(i18n.languages()) + " (or empty)")
             patch = dict(patch, ui_language=value)
+        if "lancache_prefill_mode" in patch:
+            from .lancache import parse_mode
+            patch = dict(patch, lancache_prefill_mode=parse_mode(patch["lancache_prefill_mode"]))
+        if "lancache_prefill_os" in patch:
+            from .lancache import OS_CHOICES
+            system = str(patch["lancache_prefill_os"] or "windows").strip().lower()
+            if system not in OS_CHOICES:
+                raise ValueError("lancache_prefill_os must be one of: " + ", ".join(OS_CHOICES))
+            patch = dict(patch, lancache_prefill_os=system)
+        if "lancache_steam_prefill" in patch:
+            path = str(patch["lancache_steam_prefill"] or "").strip()
+            if path:
+                from .lancache import validate_program
+                validate_program(path)
+            patch = dict(patch, lancache_steam_prefill=path)
         if "keep_update_versions" in patch:
             from .update_retention import parse_keep
             patch = dict(patch, keep_update_versions=parse_keep(patch["keep_update_versions"]))

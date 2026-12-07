@@ -1034,3 +1034,15 @@ did not import, so removing it leaves the library exactly as it was.
 ## Unraid: choose the official package
 
 Use the [official ROMarr listing](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr). Check that Repository is `ghcr.io/blizzhacker/romarr:latest` (or an official version tag). ROMarrNG is maintained separately and is not supported here. [Identify your build and read the support policy](OFFICIAL-DISTRIBUTION.md).
+
+### LanCache prefill
+
+If you run [LanCache](https://lancache.net), ROMarr can run
+[SteamPrefill](https://tpill90.github.io/steam-lancache-prefill/) to download
+your Steam games through it ahead of time. Install SteamPrefill where ROMarr
+can run it, sign it in to Steam once yourself, then set its path under
+Settings > General > LanCache prefill and press **Prefill now**. "What to
+prefill" picks the games: only the ones chosen with `SteamPrefill
+select-apps`, those plus games played or bought in the last two weeks
+(`--recent --recently-purchased`), or every owned game (`--all`). Epic and
+Battle.net prefill are not wired up yet.
