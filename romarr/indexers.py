@@ -645,6 +645,7 @@ class Prowlarr:
             cats = [c.get("name", "") for c in (row.get("capabilities") or {})
                     .get("categories", []) if isinstance(c, dict)]
             out.append({
+                "id": row.get("id"),
                 "name": row.get("name", ""),
                 "protocol": row.get("protocol", ""),
                 "enable": bool(row.get("enable", False)),

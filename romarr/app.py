@@ -2257,10 +2257,14 @@ class ROMarr:
                 if cfg.get("type") == "prowlarr" and cfg.get("enable", True):
                     try:
                         timeout = indexer_timeout(cfg)
+                    except ValueError:
+                        log.warning("Skipping stored Prowlarr entry with invalid timeout")
+                        continue
+                    try:
                         indexer_ids = parse_prowlarr_indexer_ids(cfg.get("indexer_ids"))
                     except ValueError:
-                        log.warning("Skipping stored Prowlarr entry with invalid timeout or indexer_ids")
-                        continue
+                        log.warning("Ignoring invalid stored Prowlarr indexer_ids; searching all indexers")
+                        indexer_ids = ()
                     active_prowlarr = Prowlarr(ProwlarrConfig(
                         base_url=cfg.get("url", ""), api_key=cfg.get("api_key", ""),
                         timeout=timeout, indexer_ids=indexer_ids))
@@ -15266,6 +15270,8 @@ def make_handler(service: ROMarr):
                     if is_indexer:
                         try:
                             merged["timeout"] = indexer_timeout(merged)
+                            if str(merged.get("type") or "").lower() == "prowlarr":
+                                parse_prowlarr_indexer_ids(merged.get("indexer_ids"))
                         except ValueError as err:
                             return self._json(400, {"error": str(err)})
                     else:
