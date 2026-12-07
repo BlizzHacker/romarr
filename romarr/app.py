@@ -31,6 +31,7 @@ Routes:
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import inspect
 import dataclasses
@@ -11852,6 +11853,38 @@ def _session_cookie(token: str, seconds: int) -> str:
             f"Path=/; Max-Age={seconds}")
 
 
+_GZIP_MIN_BYTES = 1024
+_GZIP_MEDIA_TYPES = frozenset({
+    "text/html",
+    "application/json",
+    "text/css",
+    "text/javascript",
+    "application/javascript",
+    "text/plain",
+    "image/svg+xml",
+    "application/xml",
+})
+
+
+def _accepts_gzip(header_value: str | None) -> bool:
+    """Return True when Accept-Encoding allows gzip (respecting q=0)."""
+    if not header_value:
+        return False
+    for item in header_value.split(","):
+        parts = [part.strip() for part in item.split(";") if part.strip()]
+        if not parts or parts[0].lower() != "gzip":
+            continue
+        q = 1.0
+        for param in parts[1:]:
+            if param.lower().startswith("q="):
+                try:
+                    q = float(param[2:].strip())
+                except ValueError:
+                    q = 0.0
+        return q > 0.0
+    return False
+
+
 def make_handler(service: ROMarr):
     """Build the HTTP request handler class bound to `service`."""
     class Handler(BaseHTTPRequestHandler):
@@ -11885,9 +11918,42 @@ def make_handler(service: ROMarr):
 
         def _send(self, code: int, body: bytes, content_type: str, headers=()):
             """Answer with `body`; `headers` are extra (name, value) pairs."""
+            media_type = content_type.split(";", 1)[0].strip().lower()
+            header_list = list(headers)
+            lower_names = {name.lower() for name, _ in header_list}
+
+            if media_type == "text/html" and "cache-control" not in lower_names:
+                header_list.append(("Cache-Control", "no-store"))
+                lower_names.add("cache-control")
+
+            req_headers = getattr(self, "headers", None)
+            accept_encoding = req_headers.get("Accept-Encoding", "") if req_headers else ""
+            if (
+                code != 206
+                and len(body) >= _GZIP_MIN_BYTES
+                and media_type in _GZIP_MEDIA_TYPES
+                and "content-encoding" not in lower_names
+                and "content-range" not in lower_names
+                and _accepts_gzip(accept_encoding)
+            ):
+                body = gzip.compress(body, compresslevel=6)
+                header_list.append(("Content-Encoding", "gzip"))
+                lower_names.add("content-encoding")
+                updated_vary = False
+                for idx, (name, value) in enumerate(header_list):
+                    if name.lower() == "vary":
+                        tokens = {t.strip().lower() for t in value.split(",") if t.strip()}
+                        if "accept-encoding" not in tokens:
+                            merged = f"{value}, Accept-Encoding" if value.strip() else "Accept-Encoding"
+                            header_list[idx] = (name, merged)
+                        updated_vary = True
+                        break
+                if not updated_vary:
+                    header_list.append(("Vary", "Accept-Encoding"))
+
             self.send_response(code)
             self.send_header("Content-Type", content_type)
-            for name, value in headers:
+            for name, value in header_list:
                 if "\r" in value or "\n" in value:
                     raise ValueError(f"line break in the {name} header")
                 self.send_header(name, value)
