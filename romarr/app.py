@@ -99,7 +99,7 @@ from .downloaders import (
     TorBox, active_torrent_queue_hash, hand_off_with_id, match_queue_item, merge_secrets, pick_client, redact,
 )
 from .indexers import INDEXER_TYPES, build_indexer, indexer_timeout, merge_indexer_secrets, redact_indexer
-from .indexers import Prowlarr, ProwlarrConfig, ProwlarrDownloadError
+from .indexers import Prowlarr, ProwlarrConfig, ProwlarrDownloadError, parse_prowlarr_indexer_ids
 from .library import _custom_platform_folder, import_rom, map_remote_path, mapped_download_members, platform_dir
 from .selective_import import selected_import_path
 from .collections import is_translation
@@ -2260,9 +2260,14 @@ class ROMarr:
                     except ValueError:
                         log.warning("Skipping stored Prowlarr entry with invalid timeout")
                         continue
+                    try:
+                        indexer_ids = parse_prowlarr_indexer_ids(cfg.get("indexer_ids"))
+                    except ValueError:
+                        log.warning("Ignoring invalid stored Prowlarr indexer_ids; searching all indexers")
+                        indexer_ids = ()
                     active_prowlarr = Prowlarr(ProwlarrConfig(
                         base_url=cfg.get("url", ""), api_key=cfg.get("api_key", ""),
-                        timeout=timeout))
+                        timeout=timeout, indexer_ids=indexer_ids))
                     active_prowlarr_url = cfg.get("url", "")
                     break
             if active_prowlarr is not None:
@@ -2646,13 +2651,30 @@ class ROMarr:
                                "placeholder -- type the real key"}
         try:
             if kind == "prowlarr":
+                selected_ids = parse_prowlarr_indexer_ids(cfg.get("indexer_ids"))
                 probe = Prowlarr(ProwlarrConfig(
-                    base_url=url, api_key=key, timeout=indexer_timeout(cfg)))
+                    base_url=url, api_key=key, timeout=indexer_timeout(cfg),
+                    indexer_ids=selected_ids))
                 indexers = probe.indexers()
                 private = sum(1 for i in indexers if i.get("privacy") == "private")
-                return {"ok": True,
-                        "message": f"Connected, {len(indexers)} indexer(s), "
-                                   f"{private} private"}
+                msg = f"Connected, {len(indexers)} indexer(s), {private} private"
+                by_id = {
+                    int(i["id"]): str(i.get("name") or i["id"])
+                    for i in indexers
+                    if isinstance(i, dict) and i.get("id") is not None
+                }
+                if selected_ids:
+                    missing_ids = [i for i in selected_ids if i not in by_id]
+                    matched_count = len(selected_ids) - len(missing_ids)
+                    msg += f" — searching {matched_count} selected ({', '.join(str(i) for i in selected_ids)})"
+                    if missing_ids:
+                        msg += f"; unknown ID(s): {', '.join(str(i) for i in missing_ids)}"
+                if by_id:
+                    preview = ", ".join(f"{iid}:{name}" for iid, name in list(by_id.items())[:12])
+                    if len(by_id) > 12:
+                        preview += f", +{len(by_id) - 12} more"
+                    msg += f" | IDs: {preview}"
+                return {"ok": True, "message": msg}
             probe = build_indexer(cfg)
             if probe is None:
                 return {"ok": False, "message": f"unknown indexer type: {kind!r}"}
@@ -15248,6 +15270,8 @@ def make_handler(service: ROMarr):
                     if is_indexer:
                         try:
                             merged["timeout"] = indexer_timeout(merged)
+                            if str(merged.get("type") or "").lower() == "prowlarr":
+                                parse_prowlarr_indexer_ids(merged.get("indexer_ids"))
                         except ValueError as err:
                             return self._json(400, {"error": str(err)})
                     else:

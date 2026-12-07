@@ -320,11 +320,34 @@ def _download_link(row: dict, *, private: bool = False) -> str:
     return http("magnetUrl", "guid")
 
 
+def parse_prowlarr_indexer_ids(raw) -> tuple[int, ...]:
+    """Parse optional Prowlarr indexer IDs from a CSV string or sequence of ints."""
+    if raw is None:
+        return ()
+    if isinstance(raw, str):
+        tokens = [t.strip() for t in re.split(r"[,\s]+", raw.strip()) if t.strip()]
+    elif isinstance(raw, (list, tuple, set)):
+        tokens = [str(t).strip() for t in raw if str(t).strip()]
+    else:
+        raise ValueError("indexer_ids must be a comma-separated string or list of positive integers")
+    ids: list[int] = []
+    for tok in tokens:
+        if not re.fullmatch(r"\d+", tok):
+            raise ValueError(f"invalid Prowlarr indexer ID: {tok!r}")
+        val = int(tok)
+        if val <= 0:
+            raise ValueError(f"Prowlarr indexer ID must be positive: {val}")
+        if val not in ids:
+            ids.append(val)
+    return tuple(ids)
+
+
 @dataclass(frozen=True)
 class ProwlarrConfig:
     base_url: str
     api_key: str
     timeout: int = 60
+    indexer_ids: tuple[int, ...] = ()
 
 
 class Prowlarr:
@@ -403,8 +426,9 @@ class Prowlarr:
         return [self._to_release(row, privacy) for row in rows]
 
     def _search_rows(self, term: str, categories, limit: int) -> list[dict]:
+        indexer_ids = list(self._config.indexer_ids) if self._config.indexer_ids else None
         url = self._url("search", query=term, categories=list(categories),
-                        type="search", limit=limit)
+                        indexerIds=indexer_ids, type="search", limit=limit)
         response = self._requests.get(self._session,
             url, headers={"X-Api-Key": self._config.api_key},
             timeout=self._config.timeout,
@@ -621,6 +645,7 @@ class Prowlarr:
             cats = [c.get("name", "") for c in (row.get("capabilities") or {})
                     .get("categories", []) if isinstance(c, dict)]
             out.append({
+                "id": row.get("id"),
                 "name": row.get("name", ""),
                 "protocol": row.get("protocol", ""),
                 "enable": bool(row.get("enable", False)),
@@ -1141,6 +1166,13 @@ INDEXER_TYPES = {
             INDEXER_FIELD("enable", "Enable", "bool", True),
             INDEXER_FIELD("url", "URL", default="http://localhost:9696"),
             INDEXER_FIELD("api_key", "API Key", "secret"),
+            INDEXER_FIELD(
+                "indexer_ids",
+                "Prowlarr Indexer IDs (optional)",
+                default="",
+                help="Comma-separated Prowlarr indexer IDs to search (e.g. 3, 7). "
+                     "Leave empty to search all Prowlarr indexers. Click Test to list available IDs.",
+            ),
         ],
     },
     # -- aggregators and proxies, all Torznab/Newznab underneath -------------
