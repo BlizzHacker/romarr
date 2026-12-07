@@ -392,13 +392,15 @@ def test_check_update_does_not_apply_when_auto_update_is_off(tmp_path, monkeypat
             pass
 
         def json(self):
-            return {"tag_name": "v99.0.0", "html_url": "https://x"}
+            return {"tag_name": "v99.0.0", "html_url": "https://x",
+                    "published_at": "2026-12-03T18:00:00Z"}
 
     import requests as _requests
     monkeypatch.setattr(_requests, "get", lambda *a, **kw: FakeResponse())
     out = svc.check_update()
     assert not applied
     assert out["update_available"] is True
+    assert svc.update_status()["check_status"]["last_success_build_date"] == "2026-12-03"
 
 
 def test_settings_default_to_safe(tmp_path):

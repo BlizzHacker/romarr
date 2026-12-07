@@ -21,7 +21,7 @@ def test_the_service_registers_its_jobs(tmp_path):
     s = svc(tmp_path)
     jobs = {j["name"]: j for j in s.scheduler.status()}
     assert set(jobs) == {"ImportCompleted", "MissingGameSearch", "RssSync",
-                         "ListSync", "UpdateCheck", "PluginUpdate", "HashIndex",
+                         "ListSync", "UpdateCheck", "PluginUpdateCheck", "PluginUpdate", "HashIndex",
                          "FailedDownloads", "SoundtrackTorrents", "CloudJobs",
                          "CollectionSets", "SwitchCompression", "FreeGameCollector"}
     assert not jobs["SwitchCompression"]["enabled"]
@@ -39,17 +39,51 @@ def test_collection_sets_job_is_off_until_a_set_is_queued(tmp_path):
     assert jobs["CollectionSets"]["interval_seconds"] == 600
 
 
-def test_plugin_update_job_is_off_until_asked_and_toggles_live(tmp_path):
-    """Auto-updating plugins is opt-in: the job exists but is disabled by
-    default, and flipping the setting arms it at the next tick without a
-    restart -- the same contract every other interval job has."""
+def test_plugin_update_job_is_off_until_asked_and_toggles_live(tmp_path, monkeypatch):
+    """Plugin scheduling is independent from ROMarr checks and manual runs."""
+    monkeypatch.setattr("romarr.scheduler.Scheduler.start", lambda self: None)
     s = svc(tmp_path)
+    runs = []
+    monkeypatch.setattr(s, "update_plugins", lambda: runs.append(True) or {"message": "updated"})
     jobs = {j["name"]: j for j in s.scheduler.status()}
     assert not jobs["PluginUpdate"]["enabled"]
-    s.store.update_settings({"auto_update_plugins": True})
+    assert jobs["UpdateCheck"]["enabled"]
+
+    s.store.update_settings({"auto_update_plugins": True, "update_check": False})
     jobs = {j["name"]: j for j in s.scheduler.status()}
     assert jobs["PluginUpdate"]["enabled"]
     assert jobs["PluginUpdate"]["interval_seconds"] == 86400
+    assert not jobs["UpdateCheck"]["enabled"]
+    assert s.scheduler.run_now("PluginUpdate")["last_result"] == "updated"
+
+    s.store.update_settings({"auto_update_plugins": False})
+    assert s.scheduler.run_now("PluginUpdate")["last_result"] == "Automatic plugin updates are off"
+    assert runs == [True]
+    assert s.run_command("PluginUpdate")["message"] == "updated"
+    assert runs == [True, True]
+
+
+def test_scheduled_plugin_check_retries_after_contention(tmp_path, monkeypatch):
+    """A busy plugin lock does not consume the daily interval."""
+    monkeypatch.setattr("romarr.scheduler.Scheduler.start", lambda self: None)
+    busy = {"ok": False, "busy": True, "message": "Another plugin operation is already running."}
+    results = iter([busy, busy, {"ok": True, "message": "Plugin update check complete."}])
+    monkeypatch.setattr("romarr.app.hub.check_plugin_updates", lambda: next(results))
+    scheduler = svc(tmp_path).scheduler
+    job = next(job for job in scheduler._jobs if job.name == "PluginUpdateCheck")
+
+    monkeypatch.setattr(scheduler, "_due", lambda candidate: candidate is job)
+    scheduler._run_scheduled(job)
+    assert job.last_result == busy["message"]
+    assert job._last_started is None
+
+    blocked = scheduler.run_now("PluginUpdateCheck")
+    assert blocked["last_result"] == "Another plugin operation is already running."
+    assert job._last_started is None
+
+    completed = scheduler.run_now("PluginUpdateCheck")
+    assert completed["last_result"] == "Plugin update check complete."
+    assert job._last_started is not None
 
 
 def test_turning_off_failed_download_handling_disables_its_job_live(tmp_path):
@@ -253,7 +287,7 @@ def test_update_check_notices_a_newer_release(tmp_path, monkeypatch):
     assert len(told) == 1
 
 
-def test_update_check_survives_github_being_down(tmp_path, monkeypatch):
+def test_update_check_survives_github_being_down(tmp_path, monkeypatch, caplog):
     s = svc(tmp_path)
     import requests as _requests
 
@@ -263,7 +297,9 @@ def test_update_check_survives_github_being_down(tmp_path, monkeypatch):
     monkeypatch.setattr(_requests, "get", down)
     out = s.check_update()
     assert not out["ok"]
-    assert "github.com" in out["message"]
+    assert out["message"] == "Update check failed"
+    assert "operation=/releases/latest" in caplog.text
+    assert "reason=ConnectionError" in caplog.text
 
 
 def test_grab_notifies_with_the_scorers_reasons(tmp_path, monkeypatch):
@@ -301,8 +337,9 @@ def test_update_check_reports_a_rate_limit_without_exposing_credentials(tmp_path
     assert out["ok"] is False
     assert out["reason"] == "rate_limited"
     assert out["retry_after"] > 0
-    assert out["message"] == f"GitHub rate limit reached. Try again in {out['retry_after']} seconds."
+    assert out["message"].startswith("GitHub rate limit · Retry in ")
     assert "status=403 reason=rate_limited" in caplog.text
+    assert "rate_limit_reset=1791912049" in caplog.text
 
 
 def test_update_check_sends_a_token_when_one_is_configured(tmp_path, monkeypatch):

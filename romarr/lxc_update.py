@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import date, datetime, timezone
 import json
 import os
 import re
@@ -26,12 +27,24 @@ RECOVERY = ".romarr-lxc-recovery"
 RESULT = ".romarr-lxc-last-result"
 
 
+class NoChannelBuild(ValueError):
+    """No official build is published for the requested channel."""
+
+
+class ServiceOwnershipError(ValueError):
+    """The request came from an instance outside the installed LXC service."""
+
+
 class WorkerError(RuntimeError):
     """A fixed diagnostic that can be shown in the worker journal."""
 
 
 class ActivationRefused(WorkerError):
     """Activation stopped before modifying the installed build."""
+
+
+class ActivationRestored(WorkerError):
+    """The previous build passed the health checks after rollback."""
 
 
 class Target(NamedTuple):
@@ -61,16 +74,34 @@ def _valid(target):
 
 
 def find_target(channel):
+    return find_target_details(channel)[0]
+
+
+def find_target_details(channel, *, checked_tag=None):
     """Resolve an official release of exactly the requested stage or main's tip."""
     if channel not in release_controls.CHANNELS:
         raise ValueError("Choose a supported release channel.")
+    date_value = ""
     if channel == "nightly":
         tag, ref = "", "main"
     else:
-        rows = release_controls.releases(channel)
-        tag = next((row["tag"] for row in rows if row["stage"] == channel), "")
-        if not tag:
-            raise ValueError("No official release was found for that channel.")
+        if checked_tag is None:
+            rows = release_controls.releases(channel)
+            release = next((row for row in rows if row["stage"] == channel), None)
+            if not release:
+                raise NoChannelBuild("No official release was found for that channel.")
+            tag = release["tag"]
+            date_value = release.get("published")
+        else:
+            tag = checked_tag
+            if not tag.startswith("v") or release_controls.stage(tag) != channel:
+                raise ValueError("The checked release is not in the requested stage.")
+            release = release_controls._get("/releases/tags/" + tag)
+            if (not isinstance(release, dict) or release.get("tag_name") != tag
+                    or release.get("draft") is not False
+                    or (channel == "stable" and release.get("prerelease") is not False)):
+                raise NoChannelBuild("The checked release is no longer available.")
+            date_value = release.get("published_at")
         if not release_controls.VERSION.fullmatch(tag) or not tag.startswith("v"):
             raise ValueError("GitHub returned an invalid release tag.")
         ref = "refs/tags/" + tag
@@ -78,7 +109,20 @@ def find_target(channel):
     target = Target(channel, tag, str(metadata.get("sha", "")) if isinstance(metadata, dict) else "")
     if not _valid(target):
         raise ValueError("Could not verify the exact official build.")
-    return target
+    if channel == "nightly":
+        commit = metadata.get("commit")
+        committer = commit.get("committer") if isinstance(commit, dict) else None
+        date_value = committer.get("date") if isinstance(committer, dict) else None
+    try:
+        if isinstance(date_value, str) and "T" in date_value:
+            stamp = datetime.fromisoformat(date_value.removesuffix("Z") + "+00:00"
+                                           if date_value.endswith("Z") else date_value)
+            build_date = stamp.astimezone(timezone.utc).isoformat(timespec="seconds") if stamp.tzinfo else ""
+        else:
+            build_date = date.fromisoformat(date_value).isoformat() if isinstance(date_value, str) else ""
+    except (ValueError, OverflowError):
+        build_date = ""
+    return target, build_date
 
 
 def _run(*args, cwd=ROOT, timeout=30):
@@ -123,7 +167,12 @@ def _import_slot(*, exclusive):
         except OSError:
             yield False
         else:
-            yield True
+            try:
+                yield True
+            finally:
+                # Closing this descriptor alone leaves the lock held if a
+                # child process inherited the same open file description.
+                fcntl.flock(slot, fcntl.LOCK_UN)
 
 
 @contextmanager
@@ -168,41 +217,47 @@ def reserved():
 
 
 def last_result():
-    """Expose only a fixed status from the local worker."""
+    """Read the operator message and attempt ID from one worker receipt."""
     try:
         with os.fdopen(os.open(ROOT / RESULT, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
-            return {
-                "applied": "The checked LXC build started successfully.",
-                "pending": "An LXC update was requested. Check worker status before retrying.",
-                "failed": "The LXC update stopped. Inspect the worker journal.",
-            }.get(handle.read(20), "")
-    except OSError:
-        return ""
+            raw = handle.read(64)
+        state, _, attempt_id = raw.partition(" ")
+        if not re.fullmatch(r"[a-f0-9]{32}", attempt_id):
+            attempt_id = ""
+        if state == "failed" and os.path.lexists(ROOT / RECOVERY):
+            return "ROMarr couldn’t recover after the update failed. Check the system log for details.", attempt_id
+        return {
+            "pending": "An LXC update was requested. Check worker status before retrying.",
+            "failed": "The installation stopped. Check the system log for details.",
+            "restored": "ROMarr has been restored to the previous build.",
+        }.get(state, ""), attempt_id
+    except (OSError, UnicodeError):
+        return "", ""
 
 
-def _result(state):
+def _result(state, attempt_id):
     from tempfile import NamedTemporaryFile
 
     with NamedTemporaryFile(mode="w", dir=ROOT, delete=False, encoding="ascii") as handle:
-        handle.write(state)
+        handle.write(f"{state} {attempt_id}")
         path = Path(handle.name)
     path.replace(ROOT / RESULT)
 
 
-def launch(target):
+def launch(target, *, attempt_id):
     """Start a detached, restricted worker with a fixed command and exact argv."""
-    if not _valid(target):
+    if not _valid(target) or not re.fullmatch(r"[a-f0-9]{32}", attempt_id):
         raise ValueError("Invalid checked LXC build.")
     if _run("systemd-detect-virt", "--container") != "lxc":
         raise ValueError("The process is not running in the expected LXC.")
     if _run("systemctl", "show", SERVICE, "--property=MainPID", "--value") != str(os.getpid()):
-        raise ValueError("The running process does not own the ROMarr service.")
+        raise ServiceOwnershipError("This ROMarr instance can’t install updates. No update was started.")
     from urllib.parse import urlsplit
 
     health = update_safety._health_url()
     if urlsplit(health).hostname not in ("127.0.0.1", "::1", "localhost"):
         raise ValueError("LXC updates require a loopback ROMarr health endpoint.")
-    _result("pending")
+    _result("pending", attempt_id)
     # The package is stopped and restarted by systemd, never by the web process.
     try:
         _run("systemd-run", "--collect", "--unit=" + UNIT, "--property=Type=exec",
@@ -211,9 +266,9 @@ def launch(target):
              "--property=ReadWritePaths=" + str(ROOT), "--property=RuntimeMaxSec=25min",
              "--working-directory=" + str(ROOT), str(ROOT / ".venv/bin/python"),
              "-m", "romarr.lxc_update", target.channel, target.tag, target.revision,
-             str(os.getpid()), health)
+             str(os.getpid()), health, attempt_id)
     except subprocess.CalledProcessError:
-        _result("failed")
+        _result("failed", attempt_id)
         raise
 
 
@@ -261,13 +316,15 @@ def _prepare(txn, target):
     package = source / "romarr"
     if not (package / "auth.py").is_file():
         raise WorkerError("The selected build does not include ROMarr authentication.")
+    committed_at = _run("git", "show", "-s", "--format=%cI", target.revision, cwd=source)
     version = target.tag.removeprefix("v") or "0.0.0+unknown"
     (package / "_version.py").write_text(f"__version__ = {json.dumps(version)}\n", encoding="ascii")
     (package / "_build_info.py").write_text(
         f"romarr_build_kind = {'release' if target.tag else 'development'!r}\n"
         f"romarr_source_ref = {target.ref!r}\n"
         f"romarr_source_repository = {release_controls.REPO!r}\n"
-        f"romarr_source_revision = {target.revision!r}\n", encoding="ascii")
+        f"romarr_source_revision = {target.revision!r}\n"
+        f"romarr_source_committed_at = {committed_at!r}\n", encoding="ascii")
     venv = txn / "venv"
     _run(sys.executable, "-m", "venv", str(venv), timeout=90)
     pip = [str(venv / "bin/python"), "-m", "pip", "--isolated", "install",
@@ -340,7 +397,7 @@ def _activate(txn, source, pid, health):
             installed.append(name)
         _run("systemctl", "start", SERVICE, timeout=60)
         _health(health)
-    except BaseException:
+    except BaseException as exc:
         # Do not overwrite code under a service that could not be stopped.
         _run("systemctl", "stop", SERVICE, timeout=60)
         snapshot = backup / data.name
@@ -358,11 +415,13 @@ def _activate(txn, source, pid, health):
         _run("systemctl", "start", SERVICE, timeout=60)
         _health(health)
         recovery.unlink()
+        if isinstance(exc, Exception):
+            raise ActivationRestored("The previous build was restored.") from exc
         raise
     recovery.unlink()
 
 
-def run_worker(target, pid, health):
+def run_worker(target, pid, health, attempt_id):
     """Install exactly the checked build under the shared LXC updater lock."""
     import fcntl
     import tempfile
@@ -397,16 +456,26 @@ def run_worker(target, pid, health):
         except ActivationRefused:
             shutil.rmtree(txn)
             raise
-        _result("applied")
+        try:
+            _result("applied", attempt_id)
+        except OSError:
+            print("ROMarr is healthy, but the completion receipt could not be saved.", file=sys.stderr)
         print(f"ROMarr is healthy on {target.label}. Previous build retained in {txn / 'previous'}.")
 
 
 if __name__ == "__main__":
     try:
-        channel, tag, revision, pid, health = sys.argv[1:]
-        run_worker(Target(channel, tag, revision), int(pid), health)
+        channel, tag, revision, pid, health, attempt_id = sys.argv[1:]
+        if not re.fullmatch(r"[a-f0-9]{32}", attempt_id):
+            raise ValueError("Invalid LXC update attempt.")
+    except ValueError:
+        raise SystemExit("Invalid LXC update worker arguments.") from None
+    try:
+        run_worker(Target(channel, tag, revision), int(pid), health, attempt_id)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        _result("failed")
+        _result("restored" if isinstance(exc, ActivationRestored) else "failed", attempt_id)
+        if isinstance(exc, ActivationRestored) and exc.__cause__ is not None:
+            exc = exc.__cause__
         if isinstance(exc, WorkerError):
             reason = str(exc)
         elif isinstance(exc, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):

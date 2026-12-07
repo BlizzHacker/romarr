@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from romarr import nightly, selfupdate
+from romarr import github_metadata, nightly, selfupdate
 from romarr.app import ROMarr
 from romarr.scheduler import Scheduler
 
@@ -56,7 +56,8 @@ def _response_get(*replies):
 def _comparison(status="ahead", ahead=1, behind=0, merge=RUNNING):
     """Build one ancestry response with an exact checked base commit."""
     return Reply({"status": status, "ahead_by": ahead, "behind_by": behind,
-                  "base_commit": {"sha": RUNNING},
+                  "base_commit": {"sha": RUNNING,
+                                  "commit": {"committer": {"date": "2026-12-02T09:00:00Z"}}},
                   "merge_base_commit": {"sha": merge}})
 
 
@@ -119,10 +120,11 @@ def test_clean_verified_git_checkout_uses_full_sha(monkeypatch, tmp_path):
 
 def test_same_commit_is_current_and_uses_one_request():
     """Equal full SHAs do not require a second ancestry API request."""
-    get, calls = _response_get(Reply({"sha": RUNNING}))
+    stamp = "2026-12-02T09:00:00Z"
+    get, calls = _response_get(Reply({"sha": RUNNING, "commit": {"committer": {"date": stamp}}}))
     out = nightly.compare_main_revision(RUNNING, get, {"Accept": "application/vnd.github+json"})
     assert out == {"state": "current", "reason": "nightly_revision_equal",
-                   "latest_revision": RUNNING}
+                   "latest_revision": RUNNING, "build_date": stamp, "installed_build_date": stamp}
     assert len(calls) == 1
 
 
@@ -132,6 +134,7 @@ def test_newer_main_is_available_only_with_proven_ancestry():
     out = nightly.compare_main_revision(RUNNING, get, {"Accept": "application/vnd.github+json"})
     assert out["state"] == "available"
     assert out["latest_revision"] == LATEST
+    assert out["installed_build_date"] == "2026-12-02T09:00:00Z"
     assert calls[1] == f"{nightly.COMPARE_URL}{RUNNING}...{LATEST}?per_page=1&page=2"
 
 
@@ -196,7 +199,8 @@ def service(tmp_path, monkeypatch):
 def test_manual_nightly_status_uses_verified_revision_and_never_applies(
         service, monkeypatch):
     """Report a new Nightly in the existing API without launching updates."""
-    get, calls = _response_get(Reply({"sha": LATEST}), _comparison())
+    latest_commit = {"committer": {"date": "2026-12-02T19:42:00-08:00"}}
+    get, calls = _response_get(Reply({"sha": LATEST, "commit": latest_commit}), _comparison())
     owner = ContextVar("manual_nightly_check", default=False)
     owner.set(True)
 
@@ -217,22 +221,60 @@ def test_manual_nightly_status_uses_verified_revision_and_never_applies(
     assert status["check_status"]["state"] == "available"
     assert status["check_status"]["latest_revision"] == LATEST
     assert status["check_status"]["running_revision"] == RUNNING
+    assert status["check_status"]["installed_build_date"] == "2026-12-02"
+    assert status["check_status"]["installed_build_at"] == "2026-12-02T09:00:00+00:00"
+    assert status["check_status"]["last_success_build_date"] == "2026-12-03"
+    assert status["check_status"]["last_success_build_at"] == "2026-12-03T03:42:00+00:00"
     assert status["update_available"] is True
     assert status["settings"]["auto_update_effective"] is False
     assert len(calls) == 2
     assert not invoked
 
 
+def test_failed_nightly_check_reports_safe_details_in_romarr_logs(service, monkeypatch):
+    def fail(*args, **kwargs):
+        raise requests.ConnectionError("private transport details")
+
+    monkeypatch.setattr(requests, "get", fail)
+    result = service.check_update(manual=True)
+
+    assert result["state"] == "error"
+    assert result["message"] == "Update check failed"
+    assert service.update_status()["check_status"]["last_error"] == "Update check failed"
+    messages = [row["message"] for row in service.logring.tail(level="WARNING")["items"]
+                if row["message"].startswith("Nightly update check failed")]
+    assert messages == [
+        "Nightly update check failed: could not verify Nightly revision: ConnectionError (request_failed)",
+    ]
+
+
 def test_scheduled_nightly_check_never_applies_or_notifies(service, monkeypatch):
     """An enabled daily check cannot schedule a Nightly installation."""
-    get, _ = _response_get(Reply({"sha": RUNNING}))
+    get, calls = _response_get(Reply({"sha": RUNNING}), Reply({
+        "sha": RUNNING, "commit": {"committer": {"date": "2026-12-04T18:14:55Z"}},
+    }))
     monkeypatch.setattr(requests, "get", get)
     invoked = []
     monkeypatch.setattr(service, "apply_update", lambda **k: invoked.append(k))
     monkeypatch.setattr(service, "notify", lambda *a: invoked.append(a))
     result = service.check_update(manual=False)
     assert result["state"] == "current"
+    assert calls[-1].endswith("/commits/" + RUNNING)
+    check = service.update_status()["check_status"]
+    assert check["installed_build_date"] == check["last_success_build_date"] == "2026-12-04"
     assert not invoked
+
+
+def test_busy_optional_date_lookup_keeps_verified_nightly_current(service, monkeypatch):
+    """A verified current revision remains current when its optional date cannot load."""
+    def get(url, **kwargs):
+        if url.endswith("/commits/main"):
+            return Reply({"sha": RUNNING})
+        assert url.endswith("/commits/" + RUNNING)
+        raise github_metadata.GitHubMetadataBusy("metadata request in progress")
+
+    monkeypatch.setattr(github_metadata, "request_response", get)
+    assert service.check_update(manual=True)["state"] == "current"
 
 
 def test_saved_channel_does_not_change_in_flight_nightly(service, monkeypatch):
@@ -262,7 +304,7 @@ def test_changed_installed_channel_invalidates_in_flight_nightly(service, monkey
 
 def test_changed_running_build_invalidates_persisted_nightly(service, monkeypatch):
     """A previous successful verdict must not survive a new running SHA."""
-    get, _ = _response_get(Reply({"sha": RUNNING}))
+    get, _ = _response_get(Reply({"sha": RUNNING}), Reply({"sha": RUNNING}))
     monkeypatch.setattr(requests, "get", get)
     assert service.run_command("UpdateCheck")["state"] == "current"
     monkeypatch.setattr("romarr.app.get_build_info",

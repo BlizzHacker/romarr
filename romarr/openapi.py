@@ -36,8 +36,9 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/soundtracks/library/search": ("GET", "Search the read-only music library (`q`) for albums to use as a soundtrack."),
     "/api/v1/soundtracks/library/add": ("POST", "Upload an album from the music library into a game's soundtrack through RomM."),
     "/api/v1/soundtracks/targets": ("GET", "Configured RomM libraries and explicit soundtrack game selectors."),
-    "/api/v1/update/prs": ("GET", "List official open ROMarr pull requests for optional owner-reviewed previews."),
-    "/api/v1/update/releases": ("GET", "Published release catalogue filtered by stable, RC, beta or alpha eligibility."),
+    "/api/v1/update/prs": ("GET", "List official open ROMarr pull requests for optional owner-reviewed previews. Use the optional page query and follow next_page."),
+    "/api/v1/update/releases": ("GET", "Published release catalogue filtered by stable, RC, beta or alpha eligibility. The stale flag marks saved results when the catalogue could not be refreshed."),
+    "/api/v1/update/pr-preview/check": ("GET", "Compare the installed pull request preview with its current head or test merge commit."),
     "/api/v1/update/lxc/check": ("POST", "Check an official LXC channel and return a short-lived exact-build receipt."),
     "/api/v1/update/lxc/apply": ("POST", "Confirm the exact checked LXC build and start installation in the background."),
     "/api/v1/update/pr": ("POST", "Inspect an official PR author, exact head/base and completed check results without applying code."),
@@ -158,7 +159,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                  "reason each was blocked."),
     "/api/v1/tag": ("GET", "Tags, by library item."),
     "/api/v1/update": ("GET", "Update status: install shape, channel, the "
-                              "latest version on GitHub, ROM Hub plugin "
+                              "latest verified version and build date when available, ROM Hub plugin "
                               "sources, and the tail of the last self-update."),
     "/api/v1/asset": ("GET", "Relay one image from a configured library "
                              "server, for pages served over https that "
@@ -821,6 +822,52 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     }
     paths["/api/v1/arcade-punks/grab"]["post"]["responses"]["400"] = {
         "description": "The link is not one ROMarr accepts, no client can take it, or the client refused it.",
+    }
+    pull_requests = paths["/api/v1/update/prs"]["get"]
+    pull_requests["parameters"] = [
+        {"name": "page", "in": "query", "required": False,
+         "schema": {"type": "integer", "default": 1, "minimum": 1, "maximum": 999999}}]
+    pull_requests["responses"]["200"] = {
+        "description": "A page of open pull requests.",
+        "content": {"application/json": {"schema": {
+            "type": "object",
+            "required": ["items", "next_page"],
+            "properties": {
+                "items": {"type": "array", "items": {"type": "object"}},
+                "next_page": {"type": ["integer", "null"],
+                              "description": "Page to request next, or null at the end."},
+            },
+        }}},
+    }
+    preview_responses = paths["/api/v1/update/pr-preview/check"]["get"]["responses"]
+    preview_responses["409"] = {"description": "The installed build has no comparable pull request ref."}
+    preview_responses["502"] = {"description": "GitHub did not return usable pull request metadata."}
+    preview_responses["503"] = {"description": "ROMarr could not save the completed preview check."}
+    lxc_check = paths["/api/v1/update/lxc/check"]["post"]
+    lxc_check["requestBody"] = {"required": True, "content": {"application/json": {"schema": {
+        "type": "object",
+        "required": ["channel"],
+        "properties": {
+            "channel": {"type": "string", "enum": ["stable", "rc", "beta", "alpha", "nightly"]},
+            "check_id": {"type": "string",
+                         "description": "Optional current Check Now receipt for the exact tagged update."},
+        },
+    }}}}
+    lxc_check["responses"]["409"] = {
+        "description": "No official build is available for the requested channel, or the check could not be completed.",
+        "content": {"application/json": {"schema": {
+            "type": "object",
+            "required": ["ok", "error"],
+            "properties": {
+                "ok": {"type": "boolean", "enum": [False]},
+                "error": {"type": "string"},
+                "code": {
+                    "type": "string",
+                    "enum": ["no_channel_build"],
+                    "description": "Present when the requested channel has no eligible official build.",
+                },
+            },
+        }}},
     }
     _guide_contracts(paths)
 

@@ -40,6 +40,20 @@ def test_valid_release_contains_exact_tag_and_revision(monkeypatch):
     assert info["source_revision"] == SHA
 
 
+@pytest.mark.parametrize("stamp,valid", [
+    ("2026-13-03T25:00:00Z", False),
+    ("2026-02-29T10:00:00Z", False),
+    ("2026-12-03T12:00:00+01:99", False),
+    ("2026-12-03T12:00:00Z", True),
+    ("2026-12-03T12:00:00-08:00", True),
+])
+def test_build_source_timestamp_checks_calendar_and_clock(monkeypatch, stamp, valid):
+    monkeypatch.setattr(build_info, "_generated",
+                        lambda: {**generated(), "romarr_source_committed_at": stamp})
+    info = build_info.get_build_info("1.8.1")
+    assert info.get("source_committed_at") == (stamp if valid else None)
+
+
 def test_development_provenance_does_not_invent_release_version(monkeypatch):
     """A development commit does not establish an official release version."""
     monkeypatch.setattr(build_info, "_generated", lambda: generated())
@@ -100,6 +114,7 @@ def _check_docker_build_steps(workflow):
         "ROMARR_SOURCE_REF": "${{ github.ref }}",
         "ROMARR_SOURCE_REVISION": "${{ github.sha }}",
         "ROMARR_SOURCE_REPOSITORY": "${{ github.repository }}",
+        "ROMARR_SOURCE_COMMITTED_AT": "${{ steps.source.outputs.committed_at }}",
     }
     build_roles = set()
     # Every list-item key can start a workflow step (including 'if' or 'uses').
@@ -155,7 +170,7 @@ def test_build_arguments_are_in_both_images_and_every_publish_leg():
     for dockerfile in ("Dockerfile", "Dockerfile.browser"):
         source = (ROOT / dockerfile).read_text()
         for name in ("ROMARR_BUILD_KIND", "ROMARR_SOURCE_REF",
-                     "ROMARR_SOURCE_REVISION", "ROMARR_SOURCE_REPOSITORY"):
+                     "ROMARR_SOURCE_REVISION", "ROMARR_SOURCE_REPOSITORY", "ROMARR_SOURCE_COMMITTED_AT"):
             assert "ARG " + name in source
         assert "_build_info.py" in source
     _check_docker_build_steps((ROOT / ".github/workflows/docker.yml").read_text())
@@ -175,6 +190,7 @@ def test_docker_build_step_validator_rejects_misconfigured_steps():
             ROMARR_SOURCE_REF=${{ github.ref }}
             ROMARR_SOURCE_REVISION=${{ github.sha }}
             ROMARR_SOURCE_REPOSITORY=${{ github.repository }}
+            ROMARR_SOURCE_COMMITTED_AT=${{ steps.source.outputs.committed_at }}
 """
     anchor = "\n  image-browser:\n"
     assert workflow.count(anchor) == 1
@@ -273,10 +289,17 @@ def test_docker_build_step_validator_rejects_misconfigured_steps():
             _check_docker_build_steps(changed)
 
 
-def test_update_and_status_apis_expose_same_build_metadata():
-    """Both read-only system APIs must expose the same provenance producer."""
-    source = (ROOT / "romarr/app.py").read_text()
-    assert source.count('"build": get_build_info(VERSION),') == 2
+def test_update_and_status_apis_expose_same_build_metadata(tmp_path, monkeypatch):
+    """Both read-only system APIs return identical provenance for the running build."""
+    from romarr.app import ROMarr
+
+    monkeypatch.setattr(build_info, "_generated", lambda: generated())
+    monkeypatch.setattr("romarr.scheduler.Scheduler.start", lambda self: None)
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json"),
+                      "LIBRARY_PATH": str(tmp_path / "roms")})
+    expected = build_info.get_build_info(service.update_status()["running_version"])
+    assert expected["source_revision"] == SHA
+    assert service.status()["build"] == service.update_status()["build"] == expected
 
 
 def test_development_branch_ref_requires_a_name(monkeypatch):
@@ -304,6 +327,7 @@ def test_docker_smoke_enforces_expected_build_identity():
         "source_ref": ("EXPECTED_SOURCE_REF", "GITHUB_REF"),
         "source_revision": ("EXPECTED_SOURCE_REVISION", "GITHUB_SHA"),
         "source_repository": ("EXPECTED_SOURCE_REPOSITORY", "GITHUB_REPOSITORY"),
+        "source_committed_at": ("EXPECTED_SOURCE_COMMITTED_AT", "SOURCE_COMMITTED_AT"),
     }
     for field, (expected, github_env) in checks.items():
         assert workflow.count(f'b["{field}"] == os.environ["{expected}"]') == 2

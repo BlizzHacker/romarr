@@ -7,9 +7,14 @@ can identify its channel.
 ## Release stages
 
 For an identified build, **Settings → General** and **System → Update**
-show the channel that matches the installed build. Use **Browse releases**
-to inspect other release channels. To switch channels, install the desired
-image, package, or verified source revision using your installation method.
+show the channel that matches the installed build. In **Advanced**, the release
+selector offers a prerelease channel when ROMarr finds a published build of
+that stage. An installed build keeps its channel identity if its release is
+withdrawn. **Browse releases** omits a stage that has no published builds. Once
+you choose an available channel, it also lists more stable builds.
+Nightly follows the official `main` revision and has no published release list.
+To switch channels, install the desired image, package, or verified source
+revision using your installation method.
 For builds without a managed channel, you can still set a check preference.
 
 Recognized release tags use `vMAJOR.MINOR.PATCH` with an optional numeric stage suffix:
@@ -17,7 +22,7 @@ Recognized release tags use `vMAJOR.MINOR.PATCH` with an optional numeric stage 
 `v1.10.0-alpha.1` → `v1.10.0-beta.1` → `v1.10.0-rc.1` → `v1.10.0`.
 Unsupported spellings and draft releases are excluded.
 
-| Update channel | Eligible published stages | Automatic application |
+| Update channel | Stages shown in Browse releases | Automatic application |
 | --- | --- | --- |
 | Stable | Stable | Existing explicit auto-update preference, for verified eligible source installs only |
 | RC | RC and Stable | Manual only |
@@ -62,10 +67,12 @@ check the early refusal and verify that a supported worker preserves an existing
 
 ### Switching channels on a standard Proxmox LXC
 
-In **System → Update**, select a channel under **Switch LXC channel**, then
-click **Check now**. The result shows the published tag and exact commit, or
-the official main commit for Nightly. To change what is installed, click
-**Install checked build** and confirm. A different channel can have a lower
+In System → Update, choose a channel under **Switch LXC Channel** and click
+**Switch Now**. ROMarr checks for a build in that channel and opens a
+confirmation with the exact release or Nightly revision. Review the displayed
+build and confirm the switch. If no build is available, choose another channel
+or use the [Official upgrade guide](INSTALL.md#upgrading).
+A different channel can have a lower
 version number. Finish manual imports and friend transfers before installing.
 ROMarr holds new transfers while the worker prepares the build and pauses
 manual imports during the switch.
@@ -88,8 +95,9 @@ remain outside this operation.
 ## Inspecting a pull request
 
 The Update page can list open PRs from `BlizzHacker/romarr`. Inspection records
-the PR number, author, title, exact forty-character head and base commits, draft
-state and CI check results. Only an open PR targeting official `main` qualifies.
+the PR number, author, title and check status. Expand the check summary to see the
+individual checks and exact head and base revisions. Only an open PR targeting
+official `main` qualifies.
 A passing `test` check is required; pending or failed check runs and failing or
 pending commit-status contexts block application. Incomplete/truncated check
 metadata also blocks it. CI success is evidence, not a guarantee that a PR is

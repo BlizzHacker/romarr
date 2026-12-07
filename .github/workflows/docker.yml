@@ -102,6 +102,9 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read the source commit date
+        id: source
+        uses: ./.github/actions/source-commit-date
 
       # armv7 has no musl wheel for charset-normalizer, so that leg compiles
       # under emulation. It is the slow one; the others are native-speed.
@@ -168,11 +171,14 @@ jobs:
             ROMARR_SOURCE_REF=${{ github.ref }}
             ROMARR_SOURCE_REVISION=${{ github.sha }}
             ROMARR_SOURCE_REPOSITORY=${{ github.repository }}
+            ROMARR_SOURCE_COMMITTED_AT=${{ steps.source.outputs.committed_at }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: false
 
       - name: Boot the image and ask it whether it is alive
+        env:
+          SOURCE_COMMITTED_AT: ${{ steps.source.outputs.committed_at }}
         run: |
           set -e
           mkdir -p "$RUNNER_TEMP/romarr-config" "$RUNNER_TEMP/romarr-roms" \
@@ -216,7 +222,8 @@ jobs:
              -e EXPECTED_SOURCE_REF="$GITHUB_REF" \
              -e EXPECTED_SOURCE_REVISION="$GITHUB_SHA" \
              -e EXPECTED_SOURCE_REPOSITORY="$GITHUB_REPOSITORY" \
-             smoke python -c 'import os; from romarr.build_info import get_build_info; from romarr.version import VERSION; b=get_build_info(VERSION); assert b["type"] == os.environ["EXPECTED_BUILD_TYPE"] and b["source_ref"] == os.environ["EXPECTED_SOURCE_REF"] and b["source_revision"] == os.environ["EXPECTED_SOURCE_REVISION"] and b["source_repository"] == os.environ["EXPECTED_SOURCE_REPOSITORY"]; print(b)' \
+             -e EXPECTED_SOURCE_COMMITTED_AT="$SOURCE_COMMITTED_AT" \
+             smoke python -c 'import os; from romarr.build_info import get_build_info; from romarr.version import VERSION; b=get_build_info(VERSION); assert b["type"] == os.environ["EXPECTED_BUILD_TYPE"] and b["source_ref"] == os.environ["EXPECTED_SOURCE_REF"] and b["source_revision"] == os.environ["EXPECTED_SOURCE_REVISION"] and b["source_repository"] == os.environ["EXPECTED_SOURCE_REPOSITORY"] and b["source_committed_at"] == os.environ["EXPECTED_SOURCE_COMMITTED_AT"]; print(b)' \
             || { echo "build identity is missing or inconsistent"; exit 1; }
           docker exec smoke python -c "from pathlib import Path; from rom_hub.catalog_sources import load_all; c=load_all(Path('/tmp/hub-smoke')); print(f'{len(c.entries)} bundled plugins'); assert c.entries" \
             || { echo "ROM Hub installed without its plugin catalogue"; exit 1; }
@@ -263,6 +270,7 @@ jobs:
             ROMARR_SOURCE_REF=${{ github.ref }}
             ROMARR_SOURCE_REVISION=${{ github.sha }}
             ROMARR_SOURCE_REPOSITORY=${{ github.repository }}
+            ROMARR_SOURCE_COMMITTED_AT=${{ steps.source.outputs.committed_at }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           # Provenance attestations add manifest entries that several self-host
@@ -317,6 +325,9 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Read the source commit date
+        id: source
+        uses: ./.github/actions/source-commit-date
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -362,11 +373,14 @@ jobs:
             ROMARR_SOURCE_REF=${{ github.ref }}
             ROMARR_SOURCE_REVISION=${{ github.sha }}
             ROMARR_SOURCE_REPOSITORY=${{ github.repository }}
+            ROMARR_SOURCE_COMMITTED_AT=${{ steps.source.outputs.committed_at }}
           cache-from: type=gha,scope=browser
           cache-to: type=gha,scope=browser,mode=max
           provenance: false
 
       - name: Boot it
+        env:
+          SOURCE_COMMITTED_AT: ${{ steps.source.outputs.committed_at }}
         run: |
           set -e
           docker run -d --name smoke -p 6868:6868 romarr:browser-smoke
@@ -379,7 +393,8 @@ jobs:
              -e EXPECTED_SOURCE_REF="$GITHUB_REF" \
              -e EXPECTED_SOURCE_REVISION="$GITHUB_SHA" \
              -e EXPECTED_SOURCE_REPOSITORY="$GITHUB_REPOSITORY" \
-             smoke python -c 'import os; from romarr.build_info import get_build_info; from romarr.version import VERSION; b=get_build_info(VERSION); assert b["type"] == os.environ["EXPECTED_BUILD_TYPE"] and b["source_ref"] == os.environ["EXPECTED_SOURCE_REF"] and b["source_revision"] == os.environ["EXPECTED_SOURCE_REVISION"] and b["source_repository"] == os.environ["EXPECTED_SOURCE_REPOSITORY"]; print(b)'
+             -e EXPECTED_SOURCE_COMMITTED_AT="$SOURCE_COMMITTED_AT" \
+             smoke python -c 'import os; from romarr.build_info import get_build_info; from romarr.version import VERSION; b=get_build_info(VERSION); assert b["type"] == os.environ["EXPECTED_BUILD_TYPE"] and b["source_ref"] == os.environ["EXPECTED_SOURCE_REF"] and b["source_revision"] == os.environ["EXPECTED_SOURCE_REVISION"] and b["source_repository"] == os.environ["EXPECTED_SOURCE_REPOSITORY"] and b["source_committed_at"] == os.environ["EXPECTED_SOURCE_COMMITTED_AT"]; print(b)'
           docker exec smoke sh -c 'command -v bsdtar >/dev/null && command -v git >/dev/null'
           # unar is what joins split RAR releases in this image (romarr/library.py::rar_tool).
           docker exec smoke python -c "from romarr.library import rar_tool; t = rar_tool(); assert t and t.kind == 'unar', t"
@@ -405,6 +420,7 @@ jobs:
             ROMARR_SOURCE_REF=${{ github.ref }}
             ROMARR_SOURCE_REVISION=${{ github.sha }}
             ROMARR_SOURCE_REPOSITORY=${{ github.repository }}
+            ROMARR_SOURCE_COMMITTED_AT=${{ steps.source.outputs.committed_at }}
           cache-from: type=gha,scope=browser
           cache-to: type=gha,scope=browser,mode=max
           provenance: false

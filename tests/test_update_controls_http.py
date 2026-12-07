@@ -1,14 +1,18 @@
 """Exercise update owner controls through the actual authenticated HTTP handler."""
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from http.server import ThreadingHTTPServer
+from itertools import product
+from types import SimpleNamespace
 import threading
+import json
 import requests
 import pytest
 from romarr.app import ROMarr, make_handler
-from romarr import release_controls
+from romarr import app as app_module, lxc_update, release_controls
 
 @pytest.fixture
-def endpoint(tmp_path):
+def endpoint(tmp_path, monkeypatch):
+    monkeypatch.setattr("romarr.scheduler.Scheduler.start", lambda self: None)
     app = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"), "ROMARR_API_KEY": "test-update-owner"})
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
     worker = threading.Thread(target=server.serve_forever, daemon=True)
@@ -19,27 +23,229 @@ def endpoint(tmp_path):
         server.shutdown(); server.server_close(); worker.join()
 
 @pytest.mark.parametrize("method,path", [("get", "/prs"), ("get", "/releases"),
-    ("post", "/pr"), ("post", "/pr/apply"), ("post", "/pr/restore")])
+    ("post", "/pr"), ("post", "/pr/apply"), ("post", "/pr/restore"), ("get", "/pr-preview/check")])
 def test_update_preview_routes_require_owner_auth(endpoint, method, path, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("Unauthenticated request reached preview metadata or mutation")
-    for name in ("list_prs", "releases", "inspect_pr", "apply_pr", "restore_preview"):
+    for name in ("list_prs", "releases", "browse_releases", "inspect_pr", "apply_pr", "restore_preview", "preview_revision"):
         monkeypatch.setattr(release_controls, name, unexpected)
     response = getattr(requests, method)(endpoint + "/api/v1/update" + path, json={}, timeout=5)
     assert response.status_code == 401
 
 
+@pytest.mark.parametrize("ref_kind,pull_state,revision,expected", [
+    ("head", "open", "a" * 40, "current"),
+    ("head", "open", "b" * 40, "available"),
+    ("head", "closed", None, "unavailable"),
+    ("merge", "open", "a" * 40, "current"),
+    ("merge", "open", "b" * 40, "available"),
+    ("merge", "open", None, "unavailable"),
+    ("merge", "pending", None, "unavailable"),
+])
+def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch, tmp_path, ref_kind, pull_state, revision, expected):
+    """Compare preview provenance without invoking the official release check."""
+    monkeypatch.setattr(app_module, "get_build_info", lambda _: {
+        "type": "development", "source_ref": f"refs/pull/42/{ref_kind}",
+        "source_repository": "Example/romarr", "source_revision": "a" * 40,
+    })
+
+    deadlines = []
+
+    def preview_revision(repository, number, kind, *, deadline):
+        assert (repository, number, kind) == ("Example/romarr", 42, ref_kind)
+        deadlines.append(deadline)
+        return pull_state, revision
+
+    monkeypatch.setattr(release_controls, "preview_revision", preview_revision)
+    def preview_commit_time(repository, revision, *, deadline):
+        assert repository == "Example/romarr" and revision in ("a" * 40, "b" * 40)
+        assert deadlines == [deadline]
+        return "2026-12-04T17:00:00Z" if revision.startswith("b") else "2026-12-04T15:00:00Z"
+
+    monkeypatch.setattr(release_controls, "preview_commit_time", preview_commit_time)
+    response = requests.get(endpoint + "/api/v1/update/pr-preview/check",
+                            headers={"X-Api-Key": "test-update-owner"}, timeout=5)
+    assert response.status_code == 200
+    assert response.json()["state"] == expected
+    if expected == "available":
+        assert response.json()["latest_revision"] == "b" * 40
+        assert response.json()["latest_date"] == "2026-12-04"
+    else:
+        assert "latest_revision" not in response.json()
+
+    headers = {"X-Api-Key": "test-update-owner"}
+    status_url = endpoint + "/api/v1/update"
+    saved = response.json()
+    assert saved["checked_at"]
+    assert requests.get(status_url, headers=headers, timeout=5).json()["preview_check"] == saved
+    disk = json.loads((tmp_path / "state.json").read_text())
+    assert disk["settings"]["_preview_check"]["result"] == saved
+
+    monkeypatch.setattr(release_controls, "preview_revision", lambda *args, **kwargs: ("closed", None))
+    closed = requests.get(status_url + "/pr-preview/check", headers=headers, timeout=5).json()
+    assert closed["state"] == "unavailable" and "latest_revision" not in closed
+    assert closed.get("installed_at") == saved.get("installed_at")
+    assert requests.get(status_url, headers=headers, timeout=5).json()["preview_check"] == closed
+
+    other_build = {**app_module.get_build_info(""), "source_revision": "c" * 40}
+    monkeypatch.setattr(app_module, "get_build_info", lambda _: other_build)
+    assert requests.get(status_url, headers=headers, timeout=5).json()["preview_check"] is None
+
+
+def test_late_preview_check_does_not_replace_newer_result(endpoint, monkeypatch):
+    """Keep the newer PR observation when an older check is waiting on a date."""
+    monkeypatch.setattr(app_module, "get_build_info", lambda _: {
+        "type": "development", "source_ref": "refs/pull/42/head",
+        "source_repository": "Example/romarr", "source_revision": "a" * 40,
+        "source_committed_at": "2026-12-04T15:00:00Z",
+    })
+    older_check_waiting = threading.Event()
+    release_older_check = threading.Event()
+
+    def preview_commit_time(*args, **kwargs):
+        older_check_waiting.set()
+        assert release_older_check.wait(timeout=5)
+        return "2026-12-04T17:00:00Z"
+
+    monkeypatch.setattr(release_controls, "preview_revision", lambda *args, **kwargs: ("open", "b" * 40))
+    monkeypatch.setattr(release_controls, "preview_commit_time", preview_commit_time)
+    headers = {"X-Api-Key": "test-update-owner"}
+    status_url = endpoint + "/api/v1/update"
+
+    def check_preview():
+        response = requests.get(status_url + "/pr-preview/check", headers=headers, timeout=8)
+        response.raise_for_status()
+        return response.json()
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        older = executor.submit(check_preview)
+        try:
+            assert older_check_waiting.wait(timeout=5)
+            monkeypatch.setattr(release_controls, "preview_revision", lambda *args, **kwargs: ("closed", None))
+            newer = check_preview()
+            assert newer["state"] == "unavailable"
+        finally:
+            release_older_check.set()
+        assert older.result(timeout=8) == newer
+    assert requests.get(status_url, headers=headers, timeout=5).json()["preview_check"] == newer
+
+
+def test_lxc_offer_uses_the_release_from_the_current_check(endpoint, monkeypatch):
+    monkeypatch.setattr(lxc_update, "supported", lambda _: True)
+    monkeypatch.setattr(lxc_update, "reserved", lambda: False)
+    monkeypatch.setattr(ROMarr, "_update_check_from_settings", lambda *args, **kwargs: {
+        "state": "available", "last_success_id": "current", "channel_managed": True,
+        "channel": "stable", "latest_version": "1.23.0", "apply_check_consumed": False,
+    })
+    monkeypatch.setattr(release_controls, "releases", lambda _: [
+        {"stage": "stable", "tag": "v1.24.0"},
+    ])
+    metadata = {
+        "/releases/tags/v1.23.0": {"tag_name": "v1.23.0", "draft": False, "prerelease": False,
+                                  "published_at": "2026-12-06T15:00:00Z"},
+        "/commits/refs/tags/v1.23.0": {"sha": "a" * 40},
+        "/commits/refs/tags/v1.24.0": {"sha": "b" * 40},
+    }
+    monkeypatch.setattr(release_controls, "_get", metadata.__getitem__)
+    url = endpoint + "/api/v1/update/lxc/check"
+    headers = {"X-Api-Key": "test-update-owner"}
+    stale = requests.post(url, headers=headers, json={"channel": "stable", "check_id": "stale"}, timeout=5)
+    assert stale.status_code == 409
+    offer = requests.post(url, headers=headers, json={"channel": "stable", "check_id": "current"}, timeout=5)
+    assert offer.status_code == 200
+    assert (offer.json()["tag"], offer.json()["revision"], offer.json()["date"]) == (
+        "v1.23.0", "a" * 40, "2026-12-06",
+    )
+    switch = requests.post(url, headers=headers, json={"channel": "stable"}, timeout=5)
+    assert switch.status_code == 200 and switch.json()["tag"] == "v1.24.0"
+
+
+@pytest.mark.parametrize("channel,tag,expected", [
+    ("stable", "v1.21.0", "v1.21.0 is available."),
+    ("alpha", "v1.21.0", "New build available."),
+    ("nightly", "", "New build available."),
+    ("beta", None, "No Beta build is available."),
+    ("stable", "rate-limited", "Update check failed"),
+])
+def test_official_update_check_on_preview_reports_the_selected_channel(endpoint, monkeypatch, channel, tag, expected):
+    """A manual preview check looks up the saved channel without allowing an update."""
+    def github_metadata(path):
+        if tag == "rate-limited":
+            raise release_controls.GitHubMetadataError()
+        if channel == "nightly":
+            assert path == "/commits/main"
+            return {"sha": "b" * 40}
+        assert path == "/releases?per_page=60&page=1"
+        return [{"tag_name": tag}] if tag else []
+
+    monkeypatch.setattr(release_controls, "_get", github_metadata)
+    monkeypatch.setattr(app_module, "get_build_info", lambda _: {
+        "type": "development", "source_ref": "refs/pull/42/head",
+        "source_repository": "Example/romarr", "source_revision": "a" * 40,
+    })
+    headers = {"X-Api-Key": "test-update-owner"}
+    saved = requests.put(endpoint + "/api/v1/config", headers=headers,
+                         json={"update_channel": channel}, timeout=5)
+    assert saved.status_code == 200
+    reply = requests.post(endpoint + "/api/v1/command", headers=headers,
+                          json={"name": "UpdateCheck", "request_id": "c" * 32}, timeout=5)
+    assert reply.status_code == 200
+    result = reply.json()
+    assert result["ok"] is (tag != "rate-limited")
+    assert result["reason"] == "pull_request_preview"
+    assert result["message"] == expected and result["update_available"] is False
+    view = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert view["build"]["source_revision"] == "a" * 40
+    status = view["check_status"]
+    assert status["state"] == "unknown" and status["reason"] == "pull_request_preview"
+    assert status["channel"] == channel and status["last_attempt_at"]
+
+
 def test_authenticated_catalogue_and_invalid_apply_are_bounded(endpoint, monkeypatch):
     headers = {"X-Api-Key": "test-update-owner"}
-    monkeypatch.setattr(release_controls, "list_prs", lambda: [{"number": 201, "title": "Preview"}])
-    response = requests.get(endpoint + "/api/v1/update/prs", headers=headers, timeout=5)
+    monkeypatch.setattr(release_controls, "list_prs", lambda page: {
+        "items": [{"number": 200 + page, "title": "Preview"}], "next_page": page + 1})
+    url = endpoint + "/api/v1/update/prs"
+    response = requests.get(url, headers=headers, timeout=5)
     assert response.status_code == 200 and response.json()["items"][0]["number"] == 201
+    response = requests.get(url, params={"page": "2"}, headers=headers, timeout=5)
+    assert response.status_code == 200 and response.json()["items"][0]["number"] == 202
+    assert response.json()["next_page"] == 3
+    response = requests.get(url, params={"page": "0"}, headers=headers, timeout=5)
+    assert response.status_code == 400
     for path, body in [("/pr", {"number": "201;echo no"}), ("/pr", []),
                        ("/pr/apply", {}), ("/pr/restore", {"confirm": False})]:
         response = requests.post(endpoint + "/api/v1/update" + path, headers=headers, json=body, timeout=5)
         assert response.status_code == 400 and response.json()["error"]
     response = requests.get(endpoint + "/api/v1/update/releases?channel=unknown", headers=headers, timeout=5)
     assert response.status_code == 400
+
+
+def test_authenticated_release_requests_share_the_catalogue_across_channels(endpoint, monkeypatch):
+    monkeypatch.setattr(release_controls, "_catalogue", None)
+    monkeypatch.setattr(release_controls, "_catalogue_retry_at", 0.0)
+    monkeypatch.setattr(release_controls, "_catalogue_retry_seconds", 60)
+    reads = []
+
+    def catalog(channel):
+        reads.append(channel)
+        return [{"tag": "v1.21.0-beta.1", "stage": "beta"}, {"tag": "v1.20.0", "stage": "stable"}]
+
+    monkeypatch.setattr(release_controls, "releases", catalog)
+    headers = {"X-Api-Key": "test-update-owner"}
+    for channel, count in [("alpha", 2), ("stable", 1), ("beta", 2), ("stable", 1)]:
+        response = requests.get(endpoint + "/api/v1/update/releases", params={"channel": channel},
+                                headers=headers, timeout=5)
+        assert response.status_code == 200
+        assert len(response.json()["items"]) == count
+        assert response.json()["stale"] is False
+    assert reads == ["alpha"]
+    _, rows = release_controls._catalogue
+    monkeypatch.setattr(release_controls, "_catalogue", (0.0, rows))
+    monkeypatch.setattr(release_controls, "time", SimpleNamespace(monotonic=lambda: 301))
+    monkeypatch.setattr(release_controls, "_catalogue_retry_at", 302.0)
+    response = requests.get(endpoint + "/api/v1/update/releases", headers=headers, timeout=5)
+    assert response.json() == {"items": [rows[1]], "stale": True}
 
 
 def test_all_channel_choices_persist_through_real_settings_api(endpoint, monkeypatch):
@@ -88,11 +294,18 @@ def test_apply_command_passes_the_displayed_target_to_the_service(endpoint, monk
     assert captured == [{"displayed_target": target}, {}]
 
 
-def test_update_check_command_accepts_only_a_well_formed_correlation_id(endpoint, monkeypatch):
+def test_update_check_command_accepts_only_a_well_formed_correlation_id(endpoint, monkeypatch, tmp_path):
     """Keep old command clients working and pass a new identifier to the checker."""
     captured = []
-    monkeypatch.setattr(ROMarr, "check_update",
-                        lambda self, **kwargs: captured.append(kwargs) or {"ok": True})
+    check_update = ROMarr.check_update
+
+    def capture(service, **kwargs):
+        if service.store.path != tmp_path / "state.json":
+            return check_update(service, **kwargs)
+        captured.append(kwargs)
+        return {"ok": True}
+
+    monkeypatch.setattr(ROMarr, "check_update", capture)
     url = endpoint + "/api/v1/command"
     headers = {"X-Api-Key": "test-update-owner"}
     request_id = "a" * 32
@@ -104,15 +317,16 @@ def test_update_check_command_accepts_only_a_well_formed_correlation_id(endpoint
     assert captured == [{"manual": True, "request_id": request_id}, {"manual": True}]
 
 
-@pytest.mark.parametrize("enabled", [True, False])
-def test_update_summary_reads_preferences_saved_by_general(endpoint, enabled, monkeypatch):
+@pytest.mark.parametrize(("daily_checks", "auto_apply", "auto_plugins"), list(product([True, False], repeat=3)))
+def test_update_summary_reads_preferences_saved_by_general(
+        endpoint, daily_checks, auto_apply, auto_plugins, monkeypatch):
     """The existing settings route feeds the Update summary without a second store."""
     monkeypatch.setattr(ROMarr, "_installed_update_channel", lambda self: None)
     headers = {"X-Api-Key": "test-update-owner"}
     settings = {
-        "update_check": enabled,
-        "auto_update": enabled,
-        "auto_update_plugins": enabled,
+        "update_check": daily_checks,
+        "auto_update": auto_apply,
+        "auto_update_plugins": auto_plugins,
         "update_channel": "rc",
     }
     saved = requests.put(endpoint + "/api/v1/config", headers=headers,
@@ -123,6 +337,66 @@ def test_update_summary_reads_preferences_saved_by_general(endpoint, enabled, mo
     summary = update.json()["settings"]
     assert {key: summary[key] for key in settings} == settings
     assert summary["auto_update_effective"] is False
+
+
+@pytest.mark.parametrize("key", ["update_check", "auto_update", "auto_update_plugins"])
+def test_update_flags_require_json_booleans_in_config_and_restore(endpoint, key):
+    headers = {"X-Api-Key": "test-update-owner"}
+    settings = {"update_check": False, "auto_update": False, "auto_update_plugins": False}
+    assert requests.put(endpoint + "/api/v1/config", headers=headers, json=settings, timeout=5).ok
+    invalid = {**settings, key: "false", "update_channel": "nightly"}
+    saved = requests.put(endpoint + "/api/v1/config", headers=headers, json=invalid, timeout=5)
+    restored = requests.post(endpoint + "/api/v1/restore", headers=headers, timeout=5,
+                             json={"kind": "romarr-backup", "settings": invalid})
+    assert saved.status_code == restored.status_code == 400
+    assert saved.json()["error"] == restored.json()["error"] == f"{key} must be true or false"
+    summary = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()["settings"]
+    assert {name: summary[name] for name in settings} == settings
+    assert summary["update_channel"] == "stable"
+
+
+
+def test_failed_restore_keeps_the_running_and_saved_settings(endpoint, tmp_path, monkeypatch):
+    import os
+
+    headers = {"X-Api-Key": "test-update-owner"}
+    state = tmp_path / "state.json"
+    assert requests.put(endpoint + "/api/v1/config", headers=headers,
+                        json={"update_check": False}, timeout=5).ok
+    old_state = state.read_bytes()
+    replace = os.replace
+
+    def reject_state_write(source, destination):
+        if destination == state:
+            raise OSError("fixture write failure")
+        return replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", reject_state_write)
+    response = requests.post(endpoint + "/api/v1/restore", headers=headers, timeout=5,
+                             json={"kind": "romarr-backup", "settings": {"update_check": True}})
+    assert response.status_code == 503
+    assert state.read_bytes() == old_state
+    summary = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert summary["settings"]["update_check"] is False
+
+
+def test_restoring_old_backup_cannot_mark_a_release_available(endpoint, monkeypatch):
+    monkeypatch.setattr(ROMarr, "_installed_update_channel", lambda self: None)
+    monkeypatch.setattr(app_module, "VERSION", "1.8.1")
+    headers = {"X-Api-Key": "test-update-owner"}
+    settings = {"update_channel": "stable", "update_check": False, "auto_update": True,
+                "auto_update_plugins": True, "_update_state": "available",
+                "_update_checked_channel": "stable", "_update_checked_version": "1.8.1",
+                "_update_last_success_id": "old-check", "_latest_version": "1.8.2"}
+    response = requests.post(endpoint + "/api/v1/restore", headers=headers, timeout=5,
+                             json={"kind": "romarr-backup", "settings": settings})
+    assert response.ok
+    summary = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert summary["settings"]["auto_update"] and summary["settings"]["auto_update_plugins"]
+    assert not summary["settings"]["auto_update_effective"]
+    assert summary["check_status"]["state"] == "never_checked"
+    assert not summary["check_status"]["last_success_id"]
+    assert not summary["update_available"]
 
 
 def test_pending_preview_is_visible_before_worker_reservation(endpoint, monkeypatch):
@@ -278,7 +552,9 @@ def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endp
         return {"sha": target.revision}
 
     monkeypatch.setattr(release_controls, "_get", commit)
-    monkeypatch.setattr(lxc_update, "launch", started.append)
+    monkeypatch.setattr(lxc_update, "launch", lambda target, *, attempt_id: started.append((target, attempt_id)))
+    restored = "ROMarr has been restored to the previous build."
+    monkeypatch.setattr(lxc_update, "last_result", lambda: (restored, started[-1][1]) if started else ("", ""))
     base = endpoint + "/api/v1/update/lxc/"
     headers = {"X-Api-Key": "test-update-owner"}
     assert requests.post(base + "check", json={"channel": "stable"}, timeout=5).status_code == 401
@@ -286,6 +562,7 @@ def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endp
     assert actual.status_code == 200
     result = actual.json()
     assert result["tag"] == "v1.21.0" and result["revision"] == target.revision and not started
+    assert result["expires_in"] == 300
     installed = requests.get(base.removesuffix("/lxc/"), headers=headers, timeout=5).json()
     assert installed["running_version"] == "1.22.0"
     assert installed["check_status"]["channel"] == "nightly"
@@ -295,7 +572,7 @@ def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endp
     for state in ("queued", "downloading", "importing"):
         transfers[:] = [{"state": state}]
         busy = requests.post(base + "apply", headers=headers, json=confirmation, timeout=5)
-        assert busy.status_code == 409 and "active downloads" in busy.json()["error"]
+        assert busy.status_code == 409 and "downloads and imports" in busy.json()["error"]
         assert not started
     transfers[:] = [{"state": "done"}]
     for wrong in ({"confirm": False}, {"revision": "b" * 40}, {"tag": "v1.22.0"},
@@ -305,9 +582,11 @@ def test_lxc_check_requires_auth_and_apply_consumes_confirmed_exact_receipt(endp
         assert rejected.status_code == 409
         assert not started
     assert requests.post(base + "apply", headers=headers, json=confirmation, timeout=5).status_code == 200
-    assert started == [target]
+    assert started == [(target, result["receipt"])]
+    update = requests.get(base.removesuffix("/lxc/"), headers=headers, timeout=5).json()
+    assert update["lxc_update_result"] == restored and update["lxc_update_attempt"] == result["receipt"]
     assert requests.post(base + "apply", headers=headers, json=confirmation, timeout=5).status_code == 409
-    assert started == [target]
+    assert started == [(target, result["receipt"])]
 
 
 @pytest.mark.parametrize("reservation", [True, None, False])
@@ -421,3 +700,25 @@ def test_friend_worker_checks_lxc_import_slot(monkeypatch, tmp_path, admitted):
     assert job["state"] == ("done" if admitted else "failed")
     if not admitted:
         assert "switching builds" in job["error"]
+
+
+@pytest.mark.parametrize("github_status,message", [
+    (404, "Couldn’t find PR #999999 in official ROMarr."),
+    (503, "Update check failed"),
+])
+def test_pr_inspection_reports_github_error_over_http(endpoint, monkeypatch, github_status, message):
+    """Keep missing and temporarily unavailable PR metadata distinct."""
+    upstream = requests.Response()
+    upstream.status_code = github_status
+    upstream.url = release_controls.API + "/pulls/999999"
+    upstream._content = b""
+    upstream._content_consumed = True
+
+    def github_get(url, **kwargs):
+        assert url == upstream.url
+        return upstream
+    monkeypatch.setattr(release_controls.requests, "get", github_get)
+    response = requests.post(endpoint + "/api/v1/update/pr", headers={"X-Api-Key": "test-update-owner"},
+                             json={"number": 999999}, timeout=5)
+    assert response.status_code == 400
+    assert response.json() == {"error": message}

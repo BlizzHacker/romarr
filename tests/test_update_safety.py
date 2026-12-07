@@ -304,7 +304,7 @@ def test_ambiguous_checkout_path_is_rejected_before_worker_claim(checkout, monke
         safety.preflight(env, "origin/main")
 
 
-def test_launch_failure_preserves_ambiguous_claim(checkout, monkeypatch):
+def test_launch_failure_preserves_ambiguous_claim(checkout, monkeypatch, caplog):
     _pub, repo, _origin, env = checkout
     original = safety.subprocess.run
     monkeypatch.setattr(safety.subprocess, "run", lambda args, **kwargs:
@@ -313,6 +313,7 @@ def test_launch_failure_preserves_ambiguous_claim(checkout, monkeypatch):
     result = safety.launch(env, "origin/main")
     assert result["ok"] is False
     assert "worker" in result["error"]
+    assert "Git update launch failed (RuntimeError)" in caplog.messages
     assert (repo / ".git" / safety.LOCK_NAME).exists()
 
 

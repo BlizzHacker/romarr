@@ -8,6 +8,7 @@ claim and evidence for manual recovery; they are never silently reclaimed.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shlex
@@ -18,6 +19,7 @@ from collections import deque
 from pathlib import Path
 from urllib.parse import urlsplit
 
+_LOG = logging.getLogger(__name__)
 LOCK_NAME = "romarr-selfupdate.lock"
 LOG_NAME = "romarr-selfupdate.log"
 OFFICIAL_REMOTES = frozenset({
@@ -435,6 +437,7 @@ def launch(env, target: str, *, expected_revision: str = "", expected_base: str 
     try:
         state = preflight(env, target, **options)
     except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        _LOG.warning("Git update preflight blocked (%s)", type(exc).__name__)
         return {"ok": False, "error": f"update preflight blocked: {exc}"}
     lock = state["gitdir"] / LOCK_NAME
     run_id = uuid.uuid4().hex
@@ -444,6 +447,7 @@ def launch(env, target: str, *, expected_revision: str = "", expected_base: str 
         return {"ok": False, "busy": True, "deferred": True,
                 "error": "an updater is already running or needs recovery; inspect its log and claim"}
     except OSError as exc:
+        _LOG.warning("Could not reserve Git updater ownership (%s)", type(exc).__name__)
         return {"ok": False, "error": f"cannot reserve updater ownership: {exc.__class__.__name__}"}
     started = False
     attempted = False
@@ -480,6 +484,7 @@ def launch(env, target: str, *, expected_revision: str = "", expected_base: str 
                 "from_commit": state["commit"], "run_id": run_id,
                 "message": "Git update worker launched; completion and service health not yet verified"}
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        _LOG.warning("Git update launch failed (%s)", type(exc).__name__)
         return {"ok": False, "error": f"update launch blocked: {exc}"}
     finally:
         if not started and not attempted:

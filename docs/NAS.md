@@ -34,7 +34,7 @@ Store status and submission steps for each one are in [STORES.md](STORES.md).
 - **Missing folders stop the install.** Each template uses `create_host_path: false` for the library and downloads mounts. A mistyped path fails with *bind source path does not exist*. Without that, Docker would quietly create an empty folder, and ROMarr would file games into it while every status showed green.
 - **Hardware transcoding: not needed.** ROMarr moves and checks files; it never encodes video. Don't pass through `/dev/dri` or a GPU.
 - **Settings are read once.** Environment values like `LIBRARY_PATH` are copied into ROMarr's settings on the first start. After that, use the Settings page.
-- **Updates.** Each package pins a ROMarr version, so updating means installing the next package or changing the image tag. ROMarr's own update notice tells you when a new version is out. On Docker, `latest` follows releases if you prefer that.
+- **Updates.** Each package pins a ROMarr version, so updating means installing the next package or changing the image tag. ROMarr's own update notice tells you when a new version is out. On Docker, `latest` follows Stable releases and `nightly` follows successful builds from the main branch. Pin a release tag for a specific Stable version.
 
 ### Memory and low-RAM models
 
@@ -232,7 +232,7 @@ Open the [official ROMarr store listing](https://ca.unraid.net/apps/romarr-04jsl
   The container side of downloads must match what your client reports.
 - **Port.** 6868.
 - **Cloud folder mounts.** Add the `/dev/fuse` device and put `--cap-add SYS_ADMIN` in **Extra Parameters**.
-- **Updates.** The template follows `latest`, so **Check for Updates** on the Docker tab picks up each release.
+- **Updates.** The template follows `latest`. Use the Unraid Apps Action Center to update it when a newer image is available.
 
 ## openmediavault
 

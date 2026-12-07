@@ -1,0 +1,15 @@
+name: Read source commit date
+description: Read the committer date of the checked-out Git revision.
+outputs:
+  committed_at:
+    description: Committer date in strict ISO 8601 format.
+    value: ${{ steps.source.outputs.committed_at }}
+runs:
+  using: composite
+  steps:
+    - id: source
+      shell: bash
+      run: |
+        committed_at="$(git show -s --format=%cI HEAD)"
+        test -n "$committed_at"
+        printf 'committed_at=%s\n' "$committed_at" >> "$GITHUB_OUTPUT"

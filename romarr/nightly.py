@@ -134,13 +134,34 @@ def _github_json(request_get, url: str, headers: dict) -> dict:
         if err.reason == "request_denied":
             raise NightlyCheckError("request_denied", str(err)) from err
         raise NightlyCheckError(
-            "request_failed", f"could not verify Nightly revision: {err.__class__.__name__}") from err
+            "request_failed", f"could not verify Nightly revision: {err.reason}") from err
     except Exception as err:
         raise NightlyCheckError(
             "request_failed", f"could not verify Nightly revision: {err.__class__.__name__}") from err
     if not isinstance(answer, dict):
         raise NightlyCheckError("invalid_response", "invalid GitHub revision response")
     return answer
+
+
+def _commit_date(revision: dict) -> str:
+    """Read the committer date attached to an exact GitHub revision."""
+    commit = revision.get("commit")
+    committer = commit.get("committer") if isinstance(commit, dict) else None
+    value = committer.get("date") if isinstance(committer, dict) else None
+    return value if isinstance(value, str) else ""
+
+
+def exact_commit_date(revision: str, request_get, headers: dict) -> str:
+    """Recover missing date metadata from the exact official commit."""
+    from .github_metadata import GitHubMetadataBusy
+
+    if not _SHA.fullmatch(revision):
+        return ""
+    try:
+        row = _github_json(request_get, MAIN_URL.removesuffix("main") + revision, headers)
+    except (GitHubMetadataBusy, NightlyCheckError):
+        return ""
+    return _commit_date(row) if row.get("sha") == revision else ""
 
 
 def compare_main_revision(running: str, request_get, headers: dict) -> dict:
@@ -153,12 +174,17 @@ def compare_main_revision(running: str, request_get, headers: dict) -> dict:
         return {"state": "unknown", "reason": "nightly_build_unverified",
                 "latest_revision": ""}
     try:
-        latest = str(_github_json(request_get, MAIN_URL, headers).get("sha") or "").lower()
+        main = _github_json(request_get, MAIN_URL, headers)
+        latest = str(main.get("sha") or "").lower()
+        build_date = _commit_date(main)
+        date_fields = {"build_date": build_date} if build_date else {}
         if not _SHA.fullmatch(latest):
             raise NightlyCheckError("invalid_revision", "invalid official main revision")
         if latest == running:
+            if build_date:
+                date_fields["installed_build_date"] = build_date
             return {"state": "current", "reason": "nightly_revision_equal",
-                    "latest_revision": latest}
+                    "latest_revision": latest, **date_fields}
         # GitHub returns ancestry on every page and changed files only on page one.
         comparison_url = f"{COMPARE_URL}{running}...{latest}?per_page=1&page=2"
         compared = _github_json(request_get, comparison_url, headers)
@@ -174,8 +200,11 @@ def compare_main_revision(running: str, request_get, headers: dict) -> dict:
             raise NightlyCheckError("invalid_comparison", "invalid commit comparison response")
         if (compared.get("status") == "ahead" and ahead > 0
                 and behind == 0 and ancestor.get("sha") == running):
+            installed_date = _commit_date(base)
+            if installed_date:
+                date_fields["installed_build_date"] = installed_date
             return {"state": "available", "reason": "nightly_newer_main",
-                    "latest_revision": latest}
+                    "latest_revision": latest, **date_fields}
         return {"state": "unknown", "reason": "nightly_history_inconclusive",
                 "latest_revision": latest}
     except NightlyCheckError as err:

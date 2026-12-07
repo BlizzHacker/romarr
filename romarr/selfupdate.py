@@ -37,6 +37,8 @@ but what `git fetch` verifies against the remote.
 from __future__ import annotations
 
 import os
+import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -109,6 +111,34 @@ def detect(root: Path | None = None) -> Environment:
     return Environment(kind="none", python=python,
                        detail="no git checkout and no container marker; "
                               "ROMarr cannot tell how it was installed")
+
+
+def windows_version_label() -> str:
+    """Return the native Windows client version used in the update summary."""
+    if sys.platform != "win32":
+        return ""
+
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,
+                            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+                            0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+            version, _ = winreg.QueryValueEx(key, "DisplayVersion")
+        release = platform.win32_ver()[0]
+    except OSError:
+        return ""
+    if release not in ("10", "11") or not isinstance(version, str):
+        return ""
+    return f"Windows {release} {version}" if re.fullmatch(r"[0-9]{2}H[12]", version) else ""
+
+
+def android_version_label() -> str:
+    """Return the OS version of the local Android runtime."""
+    if sys.platform != "android":
+        return ""
+    release = platform.android_ver().release
+    return f"Android {release}" if re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", release) else ""
 
 
 def _git(git: str, cwd: Path, *args: str) -> str:

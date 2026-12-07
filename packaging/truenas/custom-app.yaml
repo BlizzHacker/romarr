@@ -10,6 +10,7 @@ services:
       PGID: "568"
       TZ: Etc/UTC
       LIBRARY_PATH: /roms
+      ROMARR_INSTALL_METHOD: truenas
     ports:
       - "6868:6868"
     volumes:

@@ -1,5 +1,6 @@
 """Regression coverage for authenticated revalidation and shared cooldowns."""
 
+from concurrent.futures import Future
 import json
 import sys
 from threading import Event, Thread
@@ -31,6 +32,13 @@ def standalone_transport(monkeypatch):
         pytest.skip("Requires a standalone Python interpreter")
     monkeypatch.setattr(github_metadata, "_android_runtime", lambda: False)
     monkeypatch.setattr(github_metadata, "_fetch_response", subprocess_fetch)
+
+
+@pytest.mark.parametrize("seconds,text", [(652, "11 min"), (36, "36 sec")])
+def test_rate_limit_message_displays_compact_retry_time(seconds, text):
+    error = github_metadata.GitHubMetadataRateLimited(seconds)
+    assert error.retry_after == seconds
+    assert str(error) == f"GitHub rate limit · Retry in {text}"
 
 
 def test_read_revalidates_etag_across_update_callers(monkeypatch):
@@ -446,9 +454,31 @@ def test_embedded_deadline_preserves_forbidden_headers(monkeypatch, read):
         github_metadata._FETCH_SLOT.release()
 
 
+def test_rate_limit_reports_retry_after_without_deadline_rounding(monkeypatch):
+    clock = SimpleNamespace(monotonic=lambda: 38.009)
+    monkeypatch.setattr(github_metadata, "time", clock)
+    response = _github_reply(429, headers={"Retry-After": "90"})
+
+    error = github_metadata._observe_rate_limit(response, (None, MAIN))
+
+    assert error.retry_after == 90
+    assert github_metadata._rate_pause_until == clock.monotonic() + 90
+
+
 def test_android_timeout_still_returns_an_observed_rate_limit(monkeypatch):
+    """Preserve the observed delay, including at a floating-point boundary."""
+    clock = SimpleNamespace(monotonic=lambda: 999.9999999999999, time=time.time)
+    monkeypatch.setattr(github_metadata, "time", clock)
     entered_log, release_log = Event(), Event()
     original_failure = github_metadata._github_failure
+
+    # Trigger the caller's timeout only after the worker has published the response.
+    class DeadlineAfterResponse(Future):
+        def result(self, timeout=None):
+            if timeout is not None:
+                assert entered_log.wait(5)
+                return super().result(timeout=0)
+            return super().result()
 
     def blocked_log(url, reason, response=None):
         if reason == "rate_limited":
@@ -456,6 +486,7 @@ def test_android_timeout_still_returns_an_observed_rate_limit(monkeypatch):
             assert release_log.wait(5)
         return original_failure(url, reason, response)
 
+    monkeypatch.setattr(github_metadata, "Future", DeadlineAfterResponse)
     monkeypatch.setattr(github_metadata, "_android_runtime", lambda: True)
     monkeypatch.setattr(github_metadata, "_fetch_response", subprocess_fetch)
     monkeypatch.setattr(github_metadata, "_github_failure", blocked_log)
@@ -463,7 +494,7 @@ def test_android_timeout_still_returns_an_observed_rate_limit(monkeypatch):
                         _github_reply(429, headers={"Retry-After": "90"}))
     try:
         with pytest.raises(github_metadata.GitHubMetadataRateLimited) as error:
-            github_metadata.read_json(MAIN, timeout=0.5)
+            github_metadata.read_json(MAIN)
         assert entered_log.is_set()
         assert error.value.retry_after == 90
     finally:
@@ -576,3 +607,39 @@ def test_cached_response_reuses_the_original_utf8_bytes(monkeypatch):
     cached = github_metadata.request_response(MAIN)
     assert cached.content == raw
     assert cached.encoding == "utf-8"
+
+
+@pytest.mark.parametrize("failure", ["deadline_exceeded", "response_too_large"])
+def test_public_metadata_read_closes_failed_responses(monkeypatch, failure):
+    """Bound a public metadata read by elapsed time and bytes and close its response."""
+    deadline = github_metadata.time.monotonic() + 2
+    closed = []
+
+    class Raw:
+        """Expose one partial chunk and observe closure."""
+
+        def read1(self, size, *, decode_content):
+            """Simulate a read that consumes the deadline or exceeds the byte cap."""
+            if failure == "deadline_exceeded":
+                monkeypatch.setattr(github_metadata.time, "monotonic", lambda: deadline)
+                return b"x"
+            return b"xxxxx"
+
+        def close(self):
+            """Record transport cleanup."""
+            closed.append(True)
+
+    def get(session, url, **kwargs):
+        """Return a streamed response without using a network connection."""
+        assert not session.trust_env and kwargs["stream"] and not kwargs["allow_redirects"]
+        response = github_metadata.requests.Response()
+        response.status_code = 200
+        response.raw = Raw()
+        return response
+
+    monkeypatch.setattr(github_metadata._MetadataSession, "get", get)
+    monkeypatch.setattr(github_metadata, "_MAX_METADATA_BYTES", 4)
+    with pytest.raises(github_metadata.GitHubMetadataError) as caught:
+        github_metadata.read_public_https_json("https://git.romarr.app/meta", params={}, deadline=deadline)
+    assert caught.value.reason == failure
+    assert closed == [True]
