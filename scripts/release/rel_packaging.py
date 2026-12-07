@@ -223,9 +223,12 @@ def bump(root: Path, new: str, facts: Facts, old: str | None = None) -> list[str
         if tree.exists(relative):
             tree.edit(relative, lambda text: swap(text, old, new))
     tree.edit(TRUENAS_APP, _bump_patch)
-    tree.edit(HELM_CHART, lambda text: _bump_patch(
-        re.sub(rf'^(appVersion: "){re.escape(old)}(")$', rf"\g<1>{new}\g<2>", text, flags=re.M),
-        HELM_CHART))
+    # Optional: the release rehearsal runs this script against the default
+    # branch, which may not have the chart yet.
+    if tree.exists(HELM_CHART):
+        tree.edit(HELM_CHART, lambda text: _bump_patch(
+            re.sub(rf'^(appVersion: "){re.escape(old)}(")$', rf"\g<1>{new}\g<2>", text, flags=re.M),
+            HELM_CHART))
     tree.write(DIGESTS, _digests(new, facts.source))
     tree.edit(FLATPAK, lambda text: _release_link(text, old, new, facts.source["sha256"], "flatpak"))
     tree.edit(FORMULA, lambda text: _release_link(text, old, new, facts.source["sha256"], "formula"))
@@ -265,7 +268,8 @@ def verify(root: Path, version: str, facts: Facts | None = None) -> list[str]:
     expect("homeassistant/romarr/config.yaml", r'^version: "([^"]+)"$', "version")
     expect("packaging/umbrel/romarr/umbrel-app.yml", r'^version: "([^"]+)"$', "version")
     expect(TRUENAS_APP, r"^app_version: (\S+)$", "app_version")
-    expect(HELM_CHART, r'^appVersion: "([^"]+)"$', "appVersion")
+    if tree.exists(HELM_CHART):
+        expect(HELM_CHART, r'^appVersion: "([^"]+)"$', "appVersion")
     expect("packaging/synology/spksrc/cross/romarr/Makefile", r"^PKG_VERS = (\S+)$", "PKG_VERS")
     expect("packaging/synology/spksrc/spk/romarr/Makefile", r"^SPK_VERS = (\S+)$", "SPK_VERS")
     expect(FLATPAK, r"archive/refs/tags/v(\S+?)\.tar\.gz", "source tag")

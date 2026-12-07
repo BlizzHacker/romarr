@@ -257,6 +257,14 @@ def test_bump_moves_every_package_and_verifies_clean(packaging_tree):
     assert "  - Second <change> & more.\nReleaseNotesUrl: " in locale and locale.count("ReleaseNotes:") == 1
 
 
+def test_bump_works_on_a_tree_without_the_helm_chart(packaging_tree):
+    # The release rehearsal runs the new script against the default branch,
+    # which may not have the chart yet.
+    shutil.rmtree(packaging_tree / "packaging/helm")
+    assert pkg.bump(packaging_tree, "99.0.0", facts())
+    assert pkg.verify(packaging_tree, "99.0.0", facts()) == []
+
+
 def test_bump_records_history_and_raises_the_catalogue_version(packaging_tree):
     app = packaging_tree / pkg.TRUENAS_APP
     before = pkg._first(app.read_text(encoding="utf-8"), r"^version: (\S+)$")
