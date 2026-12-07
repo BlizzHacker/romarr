@@ -161,7 +161,8 @@ def test_config_backups_cannot_carry_update_receipts_or_build_dates():
     config = {"auto_update": True, "update_check": False, "auto_update_plugins": False}
     old_settings = {**config, "_latest_version": "1.9.0", "_update_state": "available",
                     "_update_last_success_id": "old", "_update_consumed_check_id": "consumed",
-                    "_update_last_success_build_date": "2026-12-03"}
+                    "_update_last_success_build_date": "2026-12-03",
+                    "_preview_check": {"result": {"state": "current"}}}
     assert make_backup(old_settings)["settings"] == config
     assert read_backup({"kind": "romarr-backup", "settings": old_settings})[0] == config
 

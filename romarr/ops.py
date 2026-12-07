@@ -230,7 +230,7 @@ def _strip_secrets(value):
 def _backup_settings(settings: dict) -> dict:
     """Exclude live update results, receipts, and notification history from configuration backups."""
     return {key: value for key, value in settings.items()
-            if key != "_latest_version" and not key.startswith("_update_")}
+            if key not in ("_latest_version", "_preview_check") and not key.startswith("_update_")}
 
 
 def make_backup(settings: dict, *, include_secrets: bool = False) -> dict:

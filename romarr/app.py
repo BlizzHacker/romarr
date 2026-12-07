@@ -881,6 +881,7 @@ class ROMarr:
         # A manual check and the daily sweep must never overlap or auto-apply twice.
         self._update_check_lock = threading.Lock()
         self._update_worker_status_unverified = False
+        self._last_preview_check_started_ns = -1
         self._lxc_update_offer = None
         # Preview validation can do network I/O before the detached worker claims ownership.
         self._preview_request_lock = threading.Lock()
@@ -1332,7 +1333,7 @@ class ROMarr:
             self._scheduled_update_check)
         self.scheduler.add(
             "PluginUpdateCheck", "Check for ROM Hub plugin updates",
-            lambda: 86400, lambda: hub.check_plugin_updates()["message"])
+            lambda: 86400, self._scheduled_plugin_update_check)
         # Plugins update on the same daily clock, gated by their own setting:
         # each re-installs from the source its registry entry recorded, so
         # "latest from GitHub" is the Hub's own install path, not a git
@@ -10226,6 +10227,13 @@ class ROMarr:
                 raise
             return {"ok": True, "message": "Installing " + target.label + ". ROMarr will restart."}
 
+    def _scheduled_plugin_update_check(self) -> str:
+        """Retry the daily check after contention with another plugin operation."""
+        result = hub.check_plugin_updates()
+        if result.get("busy"):
+            raise RetryJobSoon(result["message"])
+        return result["message"]
+
     def update_plugins(self) -> dict:
         """Admit plugin writes only when no ROMarr worker can restart the service."""
         from . import lxc_update, selfupdate
@@ -10342,14 +10350,18 @@ class ROMarr:
         return {key: build.get(key) for key in (
             "type", "source_repository", "source_ref", "source_revision")}
 
-    def record_preview_check(self, build: dict, result: dict) -> dict:
-        """Save the latest preview comparison and its completion time together."""
+    def record_preview_check(self, build: dict, result: dict, *, started_ns: int) -> dict:
+        """Persist the newest preview request even when requests finish out of order."""
         key = "_preview_check"
         with self._lock:
             check = {**result, "checked_at": datetime.now(timezone.utc).isoformat()}
             settings = self.store.settings
             previous = settings.get(key)
             identity = self._preview_build_identity(build)
+            if started_ns < self._last_preview_check_started_ns:
+                if isinstance(previous, dict) and previous.get("build") == identity:
+                    return previous["result"]
+                return check
             if (check["state"] == "unavailable" and isinstance(previous, dict)
                     and previous.get("build") == identity):
                 old_result = previous.get("result")
@@ -10364,6 +10376,7 @@ class ROMarr:
                 else:
                     settings[key] = previous
                 raise
+            self._last_preview_check_started_ns = started_ns
         return check
 
     def update_status(self) -> dict:
@@ -12708,6 +12721,7 @@ def make_handler(service: ROMarr):
                         or not re.fullmatch(r"[0-9a-f]{40}", revision)):
                     return self._json(409, {"error": "Update status is unavailable."})
                 # Leave room for the server reply inside the browser's 12-second timeout.
+                started_ns = time.monotonic_ns()
                 deadline = time.monotonic() + 10
                 try:
                     pull_state, latest = release_controls.preview_revision(
@@ -12739,7 +12753,7 @@ def make_handler(service: ROMarr):
                         release_controls.preview_commit_time(repository, revision, deadline=deadline)
                     )
                 try:
-                    result = service.record_preview_check(build, result)
+                    result = service.record_preview_check(build, result, started_ns=started_ns)
                 except OSError:
                     return self._json(503, {"error": "Couldn’t save the preview check."})
                 return self._json(200, result)

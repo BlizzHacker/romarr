@@ -4503,15 +4503,14 @@ return {wasDisabled,enabled:!focused.disabled,focused:document.activeElement===f
     assert got == {"wasDisabled": True, "enabled": True, "focused": True}
 
 
-def test_plugin_details_share_the_row_with_an_unchecked_status():
+def test_plugin_details_show_saved_status_before_manually_checking():
     html = _update(_payload(plugins={
         "if-archive": {"source": "https://github.com/example/if-archive.git",
                        "version": "0.2.1", "ref": "main", "commit": "a" * 40,
                        "update_check": {"status": "available", "last_success": 1700000000}},
     }))["html"]
     assert '<th scope="col">Status</th>' in html
-    assert "Update available" not in html
-    assert 'class="update-plugin-status-label">—</span>' in html
+    assert 'Update available</span>' in html
     assert 'class="btn ghost" id="up-plugins">Check Now</button>' in html
     assert 'id="up-plugins-check"' not in html
     assert 'class="update-plugin-details-box" id="up-plugin-details-0" hidden>' in html

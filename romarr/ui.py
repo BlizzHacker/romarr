@@ -10649,8 +10649,7 @@ RENDER.update=async()=>{
       +plugins.map(([name,plugin],index)=>{
         const busy=updatingPlugins||data.plugin_update_pending===true;
         const result=busy?{text:'Updating',tone:'checking',icon:''}:checkingPlugins?null:
-          retainedPluginResult(name,plugin)||(checkedPluginObservations.get(name)===pluginObservation(plugin)
-            ?persistedPluginStatus[plugin.update_check?.status]:null);
+          retainedPluginResult(name,plugin)||persistedPluginStatus[plugin.update_check?.status];
         const icon=result&&(result.icon||busy)?'<span class="update-check-icon" aria-hidden="true" data-state="'+result.tone+'">'+result.icon+'</span>':'';
         const expanded=expandedPlugins.has(name), id='up-plugin-details-'+index;
         const versionDate=publicationDate(plugin.published_at);

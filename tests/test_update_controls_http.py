@@ -92,6 +92,44 @@ def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch,
     assert requests.get(status_url, headers=headers, timeout=5).json()["preview_check"] is None
 
 
+def test_late_preview_check_does_not_replace_newer_result(endpoint, monkeypatch):
+    """Keep the newer PR observation when an older check is waiting on a date."""
+    monkeypatch.setattr(app_module, "get_build_info", lambda _: {
+        "type": "development", "source_ref": "refs/pull/42/head",
+        "source_repository": "Example/romarr", "source_revision": "a" * 40,
+        "source_committed_at": "2026-12-04T15:00:00Z",
+    })
+    older_check_waiting = threading.Event()
+    release_older_check = threading.Event()
+
+    def preview_commit_time(*args, **kwargs):
+        older_check_waiting.set()
+        assert release_older_check.wait(timeout=5)
+        return "2026-12-04T17:00:00Z"
+
+    monkeypatch.setattr(release_controls, "preview_revision", lambda *args, **kwargs: ("open", "b" * 40))
+    monkeypatch.setattr(release_controls, "preview_commit_time", preview_commit_time)
+    headers = {"X-Api-Key": "test-update-owner"}
+    status_url = endpoint + "/api/v1/update"
+
+    def check_preview():
+        response = requests.get(status_url + "/pr-preview/check", headers=headers, timeout=8)
+        response.raise_for_status()
+        return response.json()
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        older = executor.submit(check_preview)
+        try:
+            assert older_check_waiting.wait(timeout=5)
+            monkeypatch.setattr(release_controls, "preview_revision", lambda *args, **kwargs: ("closed", None))
+            newer = check_preview()
+            assert newer["state"] == "unavailable"
+        finally:
+            release_older_check.set()
+        assert older.result(timeout=8) == newer
+    assert requests.get(status_url, headers=headers, timeout=5).json()["preview_check"] == newer
+
+
 def test_lxc_offer_uses_the_release_from_the_current_check(endpoint, monkeypatch):
     monkeypatch.setattr(lxc_update, "supported", lambda _: True)
     monkeypatch.setattr(lxc_update, "reserved", lambda: False)
