@@ -4398,8 +4398,38 @@ RENDER.peers=async()=>{
       <div id="np-invites-list" class="compact-list" style="margin-top:10px"><div class="dim">Loading invitations&hellip;</div></div>
     </div>
     <div class="card" id="dd-card">
-      <h3>Discover Discords</h3>
-      <p class="help">Find active netplay, emulator, franchise, modding, and speedrun Discords for any game or your library via the <code>discover-discords</code> plugin.</p>
+      <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+        <h3 style="margin:0">Discover Discords</h3>
+        <button type="button" class="btn ghost" id="dd-toggle-submit">+ Submit a Discord</button>
+      </div>
+      <p class="help">Search 1,200+ curated &amp; live-verified game, netplay, emulator, modding, and speedrun Discords via <code>discover-discords</code>.</p>
+      <details class="disclosure" id="dd-submit-box">
+        <summary>Submit your Discord or a game Discord you know</summary>
+        <div class="panels" style="margin-top:6px">
+          <div class="field"><label>Discord Invite URL</label><input id="dd-sub-url" placeholder="https://discord.gg/..."></div>
+          <div class="field"><label>Server Name (auto-detected if blank)</label><input id="dd-sub-name" placeholder="e.g. Diablo II Classic Co-op"></div>
+          <div class="field"><label>Games / Keywords (comma-separated)</label><input id="dd-sub-kw" placeholder="e.g. diablo, arpg, co-op"></div>
+          <div class="field"><label>Platform (optional)</label><input id="dd-sub-plat" placeholder="e.g. pc, gamecube, ps2"></div>
+          <div class="field"><label>Category</label>
+            <select id="dd-sub-cat">
+              <option value="franchise">Game &amp; Franchise</option>
+              <option value="netplay">Netplay &amp; Co-op</option>
+              <option value="emulator">Emulators</option>
+              <option value="platform">Platforms &amp; Handhelds</option>
+              <option value="modding">Modding &amp; ROM Hacks</option>
+              <option value="speedrun">Speedrunning</option>
+              <option value="achievements">Achievements</option>
+              <option value="community">Ecosystem &amp; General</option>
+            </select>
+          </div>
+          <div class="field"><label>Description (optional)</label><input id="dd-sub-desc" placeholder="What this Discord is great for..."></div>
+        </div>
+        <div class="row" style="gap:10px;margin-top:6px;align-items:center;flex-wrap:wrap">
+          <label class="check" style="margin:0"><input type="checkbox" id="dd-sub-netplay"><span>Has Netplay / Multiplayer</span></label>
+          <button type="button" class="btn" id="dd-sub-save">Verify &amp; Save Discord</button>
+        </div>
+        <div id="dd-sub-msg" style="margin-top:8px"></div>
+      </details>
       <div class="compact-bar" style="margin-top:6px">
         <input id="dd-game" placeholder="Game or keyword (e.g. Melee, Diablo, Halo 2)">
         <input id="dd-plat" placeholder="Platform (optional)" style="max-width:170px">
@@ -4824,6 +4854,36 @@ RENDER.peers=async()=>{
   };
   if($('#dd-search')) $('#dd-search').onclick=()=>runDiscoverDiscords('search');
   if($('#dd-library')) $('#dd-library').onclick=()=>runDiscoverDiscords('library');
+  if($('#dd-toggle-submit')) $('#dd-toggle-submit').onclick=()=>{
+    const d=$('#dd-submit-box');
+    if(d){d.open=!d.open; if(d.open) $('#dd-sub-url')?.focus();}
+  };
+  if($('#dd-sub-save')) $('#dd-sub-save').onclick=async()=>{
+    const msg=$('#dd-sub-msg');
+    const url=$('#dd-sub-url')?.value.trim()||'';
+    if(!url){msg.innerHTML='<div class="panel panel-warn">Enter a Discord invite link (https://discord.gg/...).</div>';return;}
+    msg.innerHTML='<div class="dim">Verifying invite&hellip;</div>';
+    const res=await j('/api/v1/discords/submit',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({
+        url,
+        name:$('#dd-sub-name')?.value.trim()||'',
+        keywords:$('#dd-sub-kw')?.value.trim()||'',
+        platform:$('#dd-sub-plat')?.value.trim()||'',
+        category:$('#dd-sub-cat')?.value||'franchise',
+        description:$('#dd-sub-desc')?.value.trim()||'',
+        netplay:Boolean($('#dd-sub-netplay')?.checked),
+      })}).catch(()=>({ok:false,error:'Request failed'}));
+    if(res&&res.ok){
+      const e=res.entry||{};
+      msg.innerHTML=`<div class="panel"><b>Saved ${esc(e.name||'Discord')}</b> to your local catalog${res.verified?' (live-verified)':''}! `
+        +(res.upstream_submit_url?`<a class="mini accent" href="${esc(res.upstream_submit_url)}" target="_blank" rel="noopener" style="margin-left:8px">Share to Global Catalog ↗</a>`:'')
+        +`</div>`;
+      if($('#dd-game')&&e.name) $('#dd-game').value=e.name;
+      runDiscoverDiscords('search');
+    }else{
+      msg.innerHTML=`<div class="panel panel-warn">${esc((res&&res.error)||'Could not save Discord')}</div>`;
+    }
+  };
   ['#dd-game','#dd-plat'].forEach(sel=>{
     const el=$(sel);
     if(el) el.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();runDiscoverDiscords('search');}};

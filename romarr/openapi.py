@@ -418,6 +418,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/peer/netplay/invite": ("POST", "Peer-facing: receive a netplay "
                                             "session invitation from a paired "
                                             "ROMarr friend."),
+    "/api/v1/discords/submit": ("POST", "Submit a game or community Discord invite to Discover Discords."),
     "/api/v1/discords/discover": ("GET", "Query the installed Discover Discords "
                                          "ROM Hub plugin for game, platform, "
                                          "or library Discord communities."),

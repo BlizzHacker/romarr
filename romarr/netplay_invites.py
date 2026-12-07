@@ -576,18 +576,54 @@ def query_discover_discords_plugin(
             "error": "Could not load discover-discords plugin module.",
             "results": [],
         }
+    custom_path = str(plugin_dir.parent.parent / "discover-discords-custom.json")
     if mode == "library" and library_games is not None:
         res = mod.for_library(library_games, limit=limit)
     else:
-        res = mod.find_discords(
-            game=game,
-            platform=platform,
-            query=query,
-            category=category,
-            netplay_only=netplay_only,
-            limit=limit,
-        )
+        kwargs: dict[str, Any] = {
+            "game": game,
+            "platform": platform,
+            "query": query,
+            "category": category,
+            "netplay_only": netplay_only,
+            "limit": limit,
+        }
+        try:
+            res = mod.find_discords(**kwargs, custom_catalog_path=custom_path)
+        except TypeError:
+            res = mod.find_discords(**kwargs)
     res["installed"] = True
     res["plugin_dir"] = str(plugin_dir)
     res["install_url"] = _DISCOVER_DISCORDS_INSTALL_URL
     return res
+
+
+def submit_discord_to_plugin(
+    *,
+    hub_home: Path | str | None = None,
+    url: str = "",
+    name: str = "",
+    keywords: str = "",
+    platform: str = "",
+    category: str = "franchise",
+    description: str = "",
+    netplay: bool = False,
+) -> dict[str, Any]:
+    """Submit a Discord server to the local Discover Discords catalog and generate an upstream submission link."""
+    plugin_dir = _find_discover_discords_dir(hub_home)
+    if plugin_dir is None:
+        return {"ok": False, "error": "Discover Discords plugin is not installed yet."}
+    mod = _load_plugin_directory_module(plugin_dir)
+    if mod is None or not hasattr(mod, "submit_discord"):
+        return {"ok": False, "error": "Please update the Discover Discords plugin to v1.2.1+ to submit servers."}
+    custom_path = str(plugin_dir.parent.parent / "discover-discords-custom.json")
+    return mod.submit_discord(
+        url=url,
+        name=name,
+        keywords=keywords,
+        platform=platform,
+        category=category,
+        description=description,
+        netplay=netplay,
+        custom_catalog_path=custom_path,
+    )

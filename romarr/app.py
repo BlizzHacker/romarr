@@ -14329,6 +14329,20 @@ def make_handler(service: ROMarr):
                     return self._json(404, {"ok": False, "error": "Invitation not found"})
                 except ValueError as exc:
                     return self._json(400, {"ok": False, "error": str(exc)})
+            if route.path == "/api/v1/discords/submit":
+                from .netplay_invites import submit_discord_to_plugin
+                hub_home = getattr(service.hub, "home", None) if getattr(service, "hub", None) else None
+                res = submit_discord_to_plugin(
+                    hub_home=hub_home,
+                    url=str(data.get("url") or ""),
+                    name=str(data.get("name") or ""),
+                    keywords=str(data.get("keywords") or ""),
+                    platform=str(data.get("platform") or ""),
+                    category=str(data.get("category") or "franchise"),
+                    description=str(data.get("description") or ""),
+                    netplay=bool(data.get("netplay")),
+                )
+                return self._json(200 if res.get("ok") else 400, res)
             if route.path == "/api/v1/netplay/invites":
                 host_hdr = self.headers.get("Host") or ""
                 proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip()
