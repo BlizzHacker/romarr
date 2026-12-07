@@ -115,11 +115,25 @@ def scan_library_health(root: Path, *, max_files: int = 25000) -> dict:
                     })
 
             if ext not in (".cue", ".txt", ".nfo", ".xml", ".png", ".jpg", ".jpeg", ".webp", ".json"):
-                bt = normalize_base_title(fname)
-                if bt:
-                    m_dt = _DISC_TRACK_RE.search(fname)
-                    dedup_key = f"{bt}#disc={m_dt.group(1).lower()}" if m_dt else bt
-                    by_platform_title.setdefault((platform, dedup_key), []).append((rel, size))
+                subparts_lower = {part.lower() for part in rel_dir.parts[1:]}
+                is_extra_folder = bool(subparts_lower & {
+                    "update", "updates", "dlc", "dlcs", "patch", "patches", "extras", "translations",
+                })
+                is_arcade_chd = ext == ".chd" and (
+                    platform in {"arcade", "mame", "fbneo", "neogeo"} or len(rel_dir.parts) >= 2
+                )
+                is_multifile_pc_dir = len(rel_dir.parts) >= 2 and platform in {
+                    "scummvm", "dos", "pc", "win", "windows",
+                }
+                is_switch_extra_tag = bool(
+                    re.search(r"\[v(?:[1-9]\d*)\]|\[(?:upd|update|dlc)\]", fname, re.IGNORECASE)
+                )
+                if not (is_extra_folder or is_arcade_chd or is_multifile_pc_dir or is_switch_extra_tag):
+                    bt = normalize_base_title(fname)
+                    if bt:
+                        m_dt = _DISC_TRACK_RE.search(fname)
+                        dedup_key = f"{bt}#disc={m_dt.group(1).lower()}" if m_dt else bt
+                        by_platform_title.setdefault((platform, dedup_key), []).append((rel, size))
         if truncated:
             break
 

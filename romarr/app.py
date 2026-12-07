@@ -5438,7 +5438,7 @@ class ROMarr:
         from .sniff import identify_file, looks_hollow
 
         try:
-            result = scan_directory(directory, PLATFORMS, self.dats, offset=offset, limit=limit)
+            result = scan_directory(directory, PLATFORMS, self.dats, offset=offset, limit=limit, dat_platform=self._dat_platform)
         except Exception as exc:  # noqa: BLE001 - never fail silently with 500
             log.warning("manual import scan failed for %r: %s", directory, exc, exc_info=True)
             return {
@@ -5600,11 +5600,16 @@ class ROMarr:
         if not source.exists():
             return {"ok": False, "reason": f"{path} does not exist"}
 
-        platform = resolve(platform_slug) if platform_slug else None
-        if platform is None:
+        clean_slug = str(platform_slug or "").strip()
+        if clean_slug:
+            platform = resolve(clean_slug)
+            if platform is None:
+                return {"ok": False, "reason": f"unknown platform {clean_slug!r}"}
+        else:
+            platform = None
             # Fall back to the scan's own guess, so a caller that trusts
             # ROMarr's detection does not have to restate it.
-            guess = scan_directory(str(source.parent), PLATFORMS, self.dats)
+            guess = scan_directory(str(source.parent), PLATFORMS, self.dats, dat_platform=self._dat_platform)
             for candidate in guess.candidates:
                 if candidate.filename == source.name:
                     platform = resolve(candidate.platform)
@@ -9261,7 +9266,12 @@ class ROMarr:
             from .libraries import FolderLibrary
             allowed_extensions = {
                 ext.lower() if ext.startswith(".") else f".{ext.lower()}"
-                for ext in (set(platform.extensions) | set(FolderLibrary.ARCHIVES) | ZIP_ARCHIVES)
+                for ext in (
+                    set(platform.extensions)
+                    | set(MANUAL_EXTENSIONS.get(platform.slug, ()))
+                    | set(FolderLibrary.ARCHIVES)
+                    | ZIP_ARCHIVES
+                )
             }
             try:
                 files = [p for p in sorted(root.rglob("*"))

@@ -284,11 +284,12 @@ def zero_blocks(count: int):
 
 
 def cartridge_hashes(stream, suffix: str, *, pad_nds: bool = False) -> tuple[dict, ...]:
-    """Hash the ROM in one read, including NES and optional DS DAT variants."""
+    """Hash the ROM in one read, including headered/headerless and optional DS DAT variants."""
     digest, whole = _stream_digests(stream, suffix, 1024 * 1024)
     exact = digest.result()
-    if suffix.lower() == ".nes" and digest is not whole:
-        # No-Intro publishes both Headered and Headerless NES DATs.
+    if suffix.lower() in _FIXED_HEADERS and digest is not whole:
+        # No-Intro publishes both Headered and Headerless DATs for fixed-header systems
+        # (.nes, .fds, .lnx, .a78). Return both digests from the single read.
         return exact, whole.result()
     padded = nds_padded_size(suffix, digest.size) if pad_nds else 0
     if not padded:
@@ -334,11 +335,11 @@ def hash_file(path, *, chunk: int = 1024 * 1024) -> dict:
 
 
 def file_hash_variants(path) -> tuple[dict, ...]:
-    """Hash a loose ROM for audit or rename, including both NES DAT variants."""
+    """Hash a loose ROM for import, audit, or rename, including headered/headerless DAT variants."""
     from pathlib import Path
 
     path = Path(path)
-    if path.suffix.lower() == ".nes":
+    if path.suffix.lower() in _FIXED_HEADERS:
         with path.open("rb") as stream:
             return cartridge_hashes(stream, path.suffix)
     return (hash_file(path),)
