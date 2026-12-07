@@ -1341,6 +1341,16 @@ class GameyfinLibrary(FolderLibrary):
     name = "Gameyfin"
 
 
+class GameVaultLibrary(FolderLibrary):
+    """GameVault, which watches its ``/files`` volume and indexes what lands.
+
+    Like Gameyfin, the folder is the integration; ROMarr also renames each
+    imported file to GameVault's naming convention (see gamevault.py).
+    """
+
+    name = "GameVault"
+
+
 class RetroBatLibrary(FolderLibrary):
     """A local or mounted RetroBat roms directory."""
 
@@ -1473,6 +1483,17 @@ LIBRARY_TYPES = {
                    {**f, "help": "RetroBat's roms folder as ROMarr sees it. "
                                  "Update the gamelist in RetroBat after importing."}
                    for f in _COMMON_LIBRARY_FIELDS if f["name"] not in ("url", "layout")],
+    },
+    "gamevault": {
+        "label": "GameVault",
+        "default_port": 0,
+        # GameVault watches its /files volume itself, so the path is the
+        # integration. It indexes PC games only, so route PC platforms here.
+        "fields": [f if f["name"] != "path" else
+                   {**f, "help": "GameVault's /files volume as ROMarr sees it. GameVault "
+                                 "indexes PC games only, so set Platforms to win or linux; "
+                                 "imported files are renamed to Title (vX) (Year)"}
+                   for f in _COMMON_LIBRARY_FIELDS if f["name"] != "url"],
     },
     "gameyfin": {
         "label": "Gameyfin",
@@ -1656,6 +1677,8 @@ def build_library_from_config(cfg: dict, *, platform_folders: dict[str, str] | N
         return RetroBatLibrary(FolderConfig(root=cfg.get("path", ""), platform_folders=folders))
     if kind == "gameyfin":
         return GameyfinLibrary(FolderConfig(root=cfg.get("path", ""), platform_folders=folders))
+    if kind == "gamevault":
+        return GameVaultLibrary(FolderConfig(root=cfg.get("path", ""), platform_folders=folders))
     if kind == "romm":
         return Romm(RommConfig(base_url=url, username=user, password=pw,
                                api_token=key))

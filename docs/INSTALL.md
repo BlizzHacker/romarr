@@ -185,6 +185,10 @@ If you run the container with `--user`, rootless Docker, Podman userns, or
 Kubernetes `runAsUser`, PUID/PGID are ignored and logged as ignored — there is
 nothing to drop to and no authority to chown with.
 
+### GameVault
+
+To file PC games into [GameVault](https://gamevau.lt), see [GameVault](GAMEVAULT.md).
+
 ### Kubernetes (Helm)
 
 A chart lives in [`packaging/helm/romarr`](../packaging/helm/romarr/README.md):

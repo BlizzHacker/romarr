@@ -69,7 +69,7 @@ from .backlog import BacklogStore, pc_intel_links
 from .scene_feed import SceneFeed
 from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
-from . import discover_saved, update_retention
+from . import discover_saved, gamevault, update_retention
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
@@ -11873,6 +11873,10 @@ class ROMarr:
                 continue
 
             outcomes = confirm_in_library(outcomes, self.library_root(target_cfg))
+            if str((target_cfg or {}).get("type") or "").lower() == "gamevault":
+                outcomes = gamevault.rename_outcomes(
+                    outcomes, platform.slug,
+                    getattr(queue_item, "game", "") or name, release=name)
             all_ok = all(o.ok for o in outcomes)
             fulfils_base = not (queue_item and queue_item.import_intent.get("existing_game"))
             req_id = getattr(queue_item, "external_request_id", "") if queue_item is not None else ""
