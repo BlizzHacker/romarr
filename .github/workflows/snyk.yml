@@ -93,7 +93,7 @@ jobs:
           echo "### Snyk Open Source: exit $code (0 = clean, 1 = vulnerabilities reported)" >> "$GITHUB_STEP_SUMMARY"
 
       - if: steps.gate.outputs.enabled == 'true' && hashFiles('snyk-open-source.sarif') != ''
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: snyk-open-source.sarif
           category: snyk-open-source
@@ -113,7 +113,7 @@ jobs:
           echo "### Snyk Code: exit $code" >> "$GITHUB_STEP_SUMMARY"
 
       - if: steps.gate.outputs.enabled == 'true' && vars.SNYK_CODE_ENABLED == 'true' && hashFiles('snyk-code.sarif') != ''
-        uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: snyk-code.sarif
           category: snyk-code
