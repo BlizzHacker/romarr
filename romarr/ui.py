@@ -3504,10 +3504,12 @@ RENDER.game=async()=>{
     <p class="help">${esc(it.summary||'')}</p></div>
     ${gameVersionsCard(d)}
     ${gameOtherPlatformsCard(d)}
+    <div class="card" id="game-journal"><h3>Play journal</h3><p class="help">Loading…</p></div>
     <div class="card"><h3>Downloads</h3>${(d.queue||[]).map(q=>`<p>${esc(q.release)} · ${esc(q.state)}<br><span class="help">${esc(q.detail||'')}</span></p>`).join('')||'<p class="help">No downloads for this game.</p>'}</div>
     <div class="card"><h3>History</h3>${(d.history||[]).map(h=>`<p>${esc(h.kind)} · ${esc(h.detail||'')}</p>`).join('')||'<p class="help">No events yet.</p>'}</div>`;
   wireVersionActions(d,current);
   wireOtherPlatforms(d,current);
+  if(d.title)gameJournal(d,current);
   const romm=$('#game-romm');
   if(romm){const url=gameDetailURL(d.romm_url);if(url)romm.href=url;else romm.remove();}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
@@ -3556,6 +3558,65 @@ function wireOtherPlatforms(d,current){
   };
   $('#game-other-add')?.addEventListener('click',()=>add(true,true));
   $('#game-other-wish')?.addEventListener('click',()=>add(false,false));
+}
+// Play journal and screenshots: dated sessions with a length and a note,
+// and the user's own screenshots. Keyed like the backlog, by platform and
+// title, so it follows the game whichever library row is showing.
+async function gameJournal(d,current){
+  const ident={title:d.title,platform:d.platform};
+  const box=$('#game-journal');
+  const q=new URLSearchParams(ident);
+  const r=await j('/api/v1/backlog/journal?'+q).catch(()=>null);
+  if(!current()||!box)return;
+  if(!r||r.error){box.innerHTML='<h3>Play journal</h3><p class="help">The journal could not be read.</p>';return;}
+  const today=new Date().toISOString().slice(0,10);
+  const hm=m=>m?(m>=60?`${Math.floor(m/60)}h${m%60?` ${m%60}m`:''}`:`${m}m`):'';
+  const total=(r.entries||[]).reduce((n,e)=>n+(e.minutes||0),0);
+  box.innerHTML=`<h3>Play journal${total?` <span class="help" style="font-weight:400">· ${esc(hm(total))} logged</span>`:''}</h3>
+    <div class="row" style="gap:6px;flex-wrap:wrap;align-items:flex-end">
+      <div class="field"><label for="gj-day">Played on</label><input id="gj-day" type="date" value="${today}" max="${today}"></div>
+      <div class="field"><label for="gj-min">Minutes</label><input id="gj-min" type="number" min="0" max="1440" step="5" style="width:90px"></div>
+      <div class="field" style="flex:1;min-width:200px"><label for="gj-note">Note</label><input id="gj-note" maxlength="2000" placeholder="What happened this session"></div>
+      <button class="btn ghost" id="gj-add">Add entry</button></div>
+    ${(r.entries||[]).length?`<ul style="margin:8px 0;padding-left:18px">${r.entries.map(e=>`<li><strong>${esc(e.played_on)}</strong>${e.minutes?` · ${esc(hm(e.minutes))}`:''}${e.note?` · ${esc(e.note)}`:''}
+      <button class="mini" data-gj-del="${e.id}" aria-label="Delete entry from ${esc(e.played_on)}">Delete</button></li>`).join('')}</ul>`
+      :'<p class="help">No sessions logged yet.</p>'}
+    <h3 style="margin-top:12px">Screenshots</h3>
+    <div class="row" style="gap:6px;flex-wrap:wrap">
+      <input id="gj-shot" type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Choose a screenshot">
+      <input id="gj-cap" maxlength="200" placeholder="Caption (optional)">
+      <button class="btn ghost" id="gj-upload">Upload</button></div>
+    ${(r.screenshots||[]).length?`<div class="grid" style="margin-top:8px">${r.screenshots.map(x=>`<figure class="tile" style="margin:0">
+      <a href="/api/v1/backlog/screenshot?id=${x.id}" target="_blank" rel="noopener"><img src="/api/v1/backlog/screenshot?id=${x.id}" alt="${esc(x.caption||'Screenshot of '+d.title)}" loading="lazy" style="width:100%;height:auto"></a>
+      <figcaption class="help">${esc(x.caption||'')} <button class="mini" data-gs-del="${x.id}" aria-label="Delete screenshot">Delete</button></figcaption></figure>`).join('')}</div>`
+      :'<p class="help">No screenshots yet.</p>'}`;
+  const post=async(path,body)=>{
+    const res=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const out=await res.json().catch(()=>({}));
+    if(!res.ok){toast(out.error||'Could not save');return false;}
+    return true;
+  };
+  const again=()=>{if(current())gameJournal(d,current);};
+  $('#gj-add').onclick=async()=>{
+    const minutes=$('#gj-min').value;
+    if(await post('/api/v1/backlog/journal',{...ident,played_on:$('#gj-day').value,
+      minutes:minutes===''?0:Number(minutes),note:$('#gj-note').value}))again();
+  };
+  box.querySelectorAll('[data-gj-del]').forEach(b=>b.onclick=async()=>{
+    if(await post('/api/v1/backlog/journal/delete',{id:Number(b.dataset.gjDel)}))again();});
+  box.querySelectorAll('[data-gs-del]').forEach(b=>b.onclick=async()=>{
+    if(await post('/api/v1/backlog/screenshot/delete',{id:Number(b.dataset.gsDel)}))again();});
+  $('#gj-upload').onclick=()=>{
+    const file=$('#gj-shot').files?.[0];
+    if(!file){toast('Choose an image first');return;}
+    if(file.size>8*1024*1024){toast('Screenshots can be at most 8 MB');return;}
+    const reader=new FileReader();
+    reader.onload=async()=>{
+      const data=String(reader.result||'').split(',')[1]||'';
+      if(await post('/api/v1/backlog/screenshot',{...ident,caption:$('#gj-cap').value,data}))again();
+    };
+    reader.readAsDataURL(file);
+  };
 }
 let MISSING_VIEW='all';
 RENDER.missing=async()=>{

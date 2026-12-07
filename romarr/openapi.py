@@ -344,6 +344,10 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                      "re-runs the request, remove forgets it; resume-retained explicitly resumes an owned retained collection."),
     "/api/v1/queue/clear": ("POST", "Empty the queue, or only the rows in "
                                     "{state} (e.g. failed)."),
+    "/api/v1/backlog/journal": ("GET", "A game's play journal and screenshots (?title=&platform= or ?game_key=): dated sessions newest first, each with minutes and a note, and the screenshot list."),
+    "/api/v1/backlog/journal/delete": ("POST", "Delete one play journal entry ({id})."),
+    "/api/v1/backlog/screenshot": ("GET", "One uploaded screenshot's image (?id=), served with the type its bytes prove."),
+    "/api/v1/backlog/screenshot/delete": ("POST", "Delete one uploaded screenshot ({id})."),
     "/api/v1/discover/saved": ("GET", "Saved Discover filters: each has a name, mode (library or web), shelf, genre, platform, sort and search text. At most 20."),
     "/api/v1/discover/scene": ("GET", "Latest scene game and console releases from xREL.to (?limit=1-100, ?refresh=1), cached for 30 minutes. Each row has the release name, group, pre time, game title, platform when the name declares one, and whether the library already owns it."),
     "/api/v1/discover/platform": ("GET", "Browse one platform's catalogue: "
@@ -674,6 +678,10 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
         "/api/v1/mcp", "POST", "Stateless MCP JSON-RPC initialize, ping, tools/list and tools/call. Requires an explicit API-key header even when REST auth is disabled."))
     paths["/api/v1/mcp"]["post"]["requestBody"] = {
         "required": True, "content": {"application/json": {"schema": {"type": "object"}}}}
+    paths["/api/v1/backlog/journal"].update(_operation(
+        "/api/v1/backlog/journal", "POST", "Add a play journal entry: {title, platform} or {game_key}, played_on (YYYY-MM-DD, default today), minutes (0-1440) and note. A note or a play time is required."))
+    paths["/api/v1/backlog/screenshot"].update(_operation(
+        "/api/v1/backlog/screenshot", "POST", "Upload a screenshot for a game: {title, platform} or {game_key}, caption, and data as base64 PNG, JPEG, WebP or GIF of at most 8 MB."))
     paths["/api/v1/discover/saved"].update(_operation(
         "/api/v1/discover/saved", "POST", "Save a Discover filter under a name, replacing one of the same name ({name, filter}), or delete one ({name, delete: true}). Returns the new list."))
     paths["/api/v1/queue/import-plan"].update(_operation(

@@ -31,6 +31,8 @@ Routes:
 
 from __future__ import annotations
 
+import base64
+import binascii
 import gzip
 import hashlib
 import inspect
@@ -65,6 +67,7 @@ import requests
 
 from .backlog import BacklogStore, pc_intel_links
 from .scene_feed import SceneFeed
+from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
 from . import discover_saved, update_retention
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
@@ -2409,6 +2412,17 @@ class ROMarr:
                 store = BacklogStore(Path(self.store.path).parent / "backlog.db")
                 self._backlog_store = store
             return store
+
+    def play_journal(self):
+        """The per-game play journal and screenshot gallery, opened lazily."""
+        from .play_journal import PlayJournal
+        with self._lock:
+            journal = getattr(self, "_play_journal", None)
+            if journal is None:
+                state = Path(self.store.path).parent
+                journal = PlayJournal(state / "backlog.db", state / "screenshots")
+                self._play_journal = journal
+            return journal
 
     def report_manager(self):
         """Create the bounded local report service lazily for authenticated requests."""
@@ -13250,6 +13264,32 @@ def make_handler(service: ROMarr):
                     return self._json(200, data)
                 except ValueError as err:
                     return self._json(400, {"ok": False, "error": str(err)})
+            if route.path == "/api/v1/backlog/journal":
+                journal = service.play_journal()
+                try:
+                    key = journal.key((query.get("game_key") or [""])[0],
+                                      title=(query.get("title") or [""])[0],
+                                      platform=(query.get("platform") or [""])[0])
+                except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
+                return self._json(200, {"game_key": key, "entries": journal.entries(key),
+                                        "screenshots": journal.screenshots(key)})
+            if route.path == "/api/v1/backlog/screenshot":
+                try:
+                    found = service.play_journal().screenshot_file((query.get("id") or [""])[0])
+                except ValueError:
+                    found = None
+                if found is None:
+                    return self._json(404, {"error": "no such screenshot"})
+                data, ctype = found
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+                self.send_header("Cache-Control", "private, max-age=86400")
+                self.end_headers()
+                return self.wfile.write(data)
             if route.path == "/api/v1/backlog/roulette":
                 try:
                     cached = getattr(service, "_library_cache", None)
@@ -13971,6 +14011,11 @@ def make_handler(service: ROMarr):
             # which is not a refusal. Only this route is bounded here: a
             # restore legitimately posts a large backup, and a blanket cap
             # would break it.
+            # Base64 grows an image by a third; leave room for the JSON around it.
+            if (route.path == "/api/v1/backlog/screenshot"
+                    and length > SCREENSHOT_MAX_BYTES * 4 // 3 + 64 * 1024):
+                self._discard(length)
+                return self._json(413, {"error": "Screenshots can be at most 8 MB"})
             if route.path == "/api/v1/lists/device" and length > DEVICE_REPORT_MAX_BYTES:
                 self._discard(length)
                 return self._json(413, {"error": "Device report is too large"})
@@ -15210,6 +15255,32 @@ def make_handler(service: ROMarr):
                     )
                     return self._json(200, {"ok": True, "item": entry.to_dict()})
                 except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
+            if route.path in ("/api/v1/backlog/journal", "/api/v1/backlog/journal/delete",
+                              "/api/v1/backlog/screenshot", "/api/v1/backlog/screenshot/delete"):
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "expected a JSON object"})
+                journal = service.play_journal()
+                ident = {"game_key": str(body.get("game_key") or ""),
+                         "title": str(body.get("title") or ""),
+                         "platform": str(body.get("platform") or "")}
+                try:
+                    if route.path == "/api/v1/backlog/journal":
+                        return self._json(200, {"ok": True, "item": journal.add_entry(
+                            **ident, played_on=body.get("played_on"),
+                            minutes=body.get("minutes"), note=str(body.get("note") or ""))})
+                    if route.path == "/api/v1/backlog/screenshot":
+                        try:
+                            data = base64.b64decode(str(body.get("data") or ""), validate=True)
+                        except (ValueError, binascii.Error):
+                            return self._json(400, {"ok": False, "error": "data must be base64"})
+                        return self._json(200, {"ok": True, "item": journal.add_screenshot(
+                            data=data, caption=str(body.get("caption") or ""), **ident)})
+                    remove = (journal.delete_entry if route.path.endswith("journal/delete")
+                              else journal.delete_screenshot)
+                    ok = remove(int(body.get("id")))
+                    return self._json(200 if ok else 404, {"ok": ok})
+                except (TypeError, ValueError) as err:
                     return self._json(400, {"ok": False, "error": str(err)})
             if route.path == "/api/v1/moonlight/pin":
                 return self._json(200, service.moonlight_pin(body))
