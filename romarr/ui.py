@@ -10453,7 +10453,7 @@ RENDER.update=async()=>{
     if(remaining>0)return new Promise(resolve=>setTimeout(resolve,remaining));
   };
   let topCheckPending=false, manualResultCurrent=false, topCheckRun=null;
-  let prepareLxcUpdate=null, clearLxcUpdate=null, syncLxcSwitch=null;
+  let prepareLxcUpdate=null, clearLxcUpdate=null, syncLxcSwitch=null, syncReleaseMode=null;
   let lxcOfferGeneration=0;
   let lxcInstallSnapshot=null;
   let manualCheckPending=false, lxcCheckPending=false, channelSavePending=false, applyPending=false, previewPending=false;
@@ -10783,6 +10783,7 @@ RENDER.update=async()=>{
       &&!check.in_progress&&!data.preview?displayedTarget(data):null;
     const installReady=offeredTarget&&!applyBlocked();
     const heading=topCheckPending?'Checking for Updates…':updateRunning?'Updating ROMarr':
+      previewBuild&&previewCheck?.state==='unavailable'?'Preview Check Unavailable':
       previewBuild||state==='current'&&!confirmedCurrent?'Updates':labels[state];
     $('#up-update-heading').innerHTML='<h2 id="update-heading"'+(updateRunning?' data-installing':'')+'>'
       +esc(heading)+'</h2>'
@@ -10846,6 +10847,17 @@ RENDER.update=async()=>{
     +'<button class="btn ghost update-channel-trigger" type="button" id="'+id+'-trigger" aria-expanded="false"'
     +' aria-controls="'+id+'-options"></button><div class="update-channel-options" id="'+id+'-options"'
     +' role="group" aria-label="'+label+'" hidden></div></div>';
+  const releaseModeControls=browsing=>({
+    heading:browsing?'Browse Releases by Channel':'Choose a Release Channel',
+    help:browsing?'Choose a channel to see its published releases.'
+      :'Choose which channel ROMarr checks for updates. Stable is the default. Nightly tracks the latest development build. Install prerelease and Nightly builds manually.',
+    label:browsing?'Release Channel':'Channel',
+    options:(browsing?'<option value="" selected hidden>Choose a channel</option>':'')
+      +channels.filter(([value])=>!browsing||value!=='nightly').map(([value,label])=>
+        '<option value="'+value+'"'+(!browsing&&value===(d.settings?.update_channel||'stable')?' selected':'')+'>'+label+'</option>').join(''),
+  });
+  let browsingReleases=browseOnly();
+  const releaseMode=releaseModeControls(browsingReleases);
   const shell='<section class="card update-overview" aria-label="Updates"><div class="update-head">'
     +'<div class="update-heading-group"><div id="up-update-heading" aria-live="polite"></div><div id="up-msg" role="status" aria-live="polite"></div><div id="up-poll-msg" role="status" aria-live="polite"></div><div id="up-lxc-status" role="status"></div><div id="up-lxc-result" role="status"></div></div>'
     +'<div class="update-check-row"><span id="up-check-indicator" aria-hidden="true"></span><div id="up-check-button"></div>'
@@ -10874,17 +10886,12 @@ RENDER.update=async()=>{
       +'<span class="update-check-icon" data-state="warning" aria-hidden="true">⚠</span>'
       +'<span id="up-lxc-retry-detail"></span></p></section>':'')
     +'<section class="card update-advanced" id="up-advanced-card" aria-labelledby="up-advanced-heading" hidden><h3 id="up-advanced-heading">Release Channels &amp; PR Previews</h3>'
-    +(browseOnly()
-      ?'<div class="update-advanced-section"><h3>Browse Releases by Channel</h3><p class="help">Choose a channel to see its published releases.</p>'
-        +(channelManaged()?'<p class="help">Update checks follow the installed build: <strong>'
-          +esc(updateChannelName(d.settings.update_channel))+'</strong>.</p>':'')
-      :'<div class="update-advanced-section"><h3>Choose a Release Channel</h3><p class="help">Choose which channel ROMarr checks for updates. Stable is the default. Nightly tracks the latest development build. Install prerelease and Nightly builds manually.</p>')
-    +'<div class="update-advanced-controls">'+(browseOnly()?'<label for="up-channel">Release Channel</label>':'')
-      +'<select id="up-channel" aria-label="'+(browseOnly()?'Release Channel':'Channel')+'">'
-      +(browseOnly()?'<option value="" selected hidden>Choose a channel</option>':'')
-      +channels.filter(([value])=>!browseOnly()||value!=='nightly').map(([value,label])=>
-        '<option value="'+value+'"'+(!browseOnly()&&value===(d.settings?.update_channel||'stable')?' selected':'')+'>'
-        +label+'</option>').join('')+'</select>'+channelPickerMarkup('up-release','Release channels')+'<button class="btn ghost" id="up-channel-save"'+(browseOnly()?' hidden disabled':'')+'>Save and Check</button><span id="up-channel-saved" role="status"></span><button class="btn ghost" id="up-releases"'+(browseOnly()?' disabled':'')+'>Browse Releases</button></div>'
+    +'<div class="update-advanced-section"><h3 id="up-release-mode-heading">'+releaseMode.heading+'</h3>'
+    +'<p class="help" id="up-release-mode-help">'+releaseMode.help+'</p>'
+    +'<p class="help" id="up-release-installed"'+(channelManaged()?'':' hidden')+'>Update checks follow the installed build: <strong id="up-release-installed-channel">'
+      +esc(updateChannelName(d.settings?.update_channel||'stable'))+'</strong>.</p>'
+    +'<div class="update-advanced-controls"><label for="up-channel" id="up-release-mode-label"'+(browsingReleases?'':' hidden')+'>Release Channel</label>'
+    +'<select id="up-channel" aria-label="'+releaseMode.label+'">'+releaseMode.options+'</select>'+channelPickerMarkup('up-release','Release channels')+'<button class="btn ghost" id="up-channel-save"'+(browseOnly()?' hidden disabled':'')+'>Save and Check</button><span id="up-channel-saved" role="status"></span><button class="btn ghost" id="up-releases"'+(browseOnly()?' disabled':'')+'>Browse Releases</button></div>'
     +'<div class="update-advanced-feedback"><div id="up-advanced-message" role="status" aria-live="polite"></div>'
     +'<div id="up-release-message" role="status" aria-live="polite"></div></div>'
     +'<p class="help" id="up-nightly-guidance" hidden></p>'
@@ -11180,7 +11187,8 @@ RENDER.update=async()=>{
   };
   const sameInstalledBuild=(status,record)=>{
     if(record.revision){
-      const revision=status.build?.source_revision||status.check_status?.running_revision;
+      const revision=status?.build?.source_revision||status?.check_status?.running_revision;
+      if(record.lxc&&record.ref)return revision===record.revision&&status?.build?.source_ref===record.ref;
       return revision===record.revision;
     }
     const clean=value=>String(value||'').replace(/^v/i,'');
@@ -11222,7 +11230,7 @@ RENDER.update=async()=>{
             failedLxc=outcome;
             break;
           }
-          runningLxc=Boolean(record.lxc&&record.revision&&status?.build?.source_revision===record.revision
+          runningLxc=Boolean(record.lxc&&record.ref&&sameInstalledBuild(status,record)
             &&(status.worker_reserved===false||status.worker_reserved===undefined));
           if(runningLxc&&(status.check_status?.last_success_request_id===undefined||status.worker_reserved===undefined))break;
           if(status?.worker_reserved===false){
@@ -11471,6 +11479,7 @@ RENDER.update=async()=>{
     }
   }
   function syncAdvancedActions(){
+    syncReleaseMode?.();
     $('#up-channel-save').disabled=browseOnly()||operationBlocked()
       ||!!$('#up-channel').selectedOptions?.[0]?.disabled;
     const restore=$('#up-pr-restore'), preview=$('#up-pr-apply');
@@ -11519,7 +11528,7 @@ RENDER.update=async()=>{
         if(!currentUpdate())return;
         await finishCheckFeedback(started);
         if(!currentUpdate())return;
-        if(result.state==='current'||(result.state==='available'&&validSha(result.latest_revision)))
+        if(['current','unavailable'].includes(result.state)||(result.state==='available'&&validSha(result.latest_revision)))
           d={...d,preview_check:result};
         const label={available:'New Update Available',current:'Updates'}[result.state]||result.message;
         say(label,false,'#up-msg',result.state,false,action);
@@ -11953,7 +11962,6 @@ RENDER.update=async()=>{
       return ()=>{};
     }
     const picker=$('#'+id+'-picker'), trigger=$('#'+id+'-trigger'), options=$('#'+id+'-options');
-    const accessibleName=channel.getAttribute('aria-label');
     const labelElement=$('#page').querySelector('label[for="'+channel.id+'"]');
     if(labelElement)labelElement.htmlFor=trigger.id;
     let opening=null;
@@ -11970,7 +11978,7 @@ RENDER.update=async()=>{
     const syncPicker=()=>{
       const label=channel.selectedOptions[0]?.textContent||'Choose a channel';
       trigger.textContent=label;
-      trigger.setAttribute('aria-label',accessibleName+': '+label);
+      trigger.setAttribute('aria-label',channel.getAttribute('aria-label')+': '+label);
       trigger.disabled=channel.disabled;
       if(trigger.disabled)close();
       if(options.hidden)return;
@@ -12062,7 +12070,7 @@ RENDER.update=async()=>{
       showSwitchFailure();
       syncLxcSwitch();
     };
-    let availableLxcStages=new Set(['stable']), renderedInstalledChannel=installedChannel();
+    let availableLxcStages=null, renderedInstalledChannel=installedChannel();
     const syncPicker=enhanceChannelPicker(channel,'up-lxc',loadLxcChannels);
     syncLxcSwitch=()=>{
       if(topOffer&&!matchesDisplayedLxcTarget(topOffer.checkedTarget))clearLxcUpdate();
@@ -12079,7 +12087,7 @@ RENDER.update=async()=>{
       for(const option of options){
         if(!option.value)continue;
         const installed=option.value===renderedInstalledChannel;
-        option.hidden=!installed&&option.value!=='nightly'&&!availableLxcStages.has(option.value);
+        option.hidden=!installed&&option.value!=='nightly'&&!!availableLxcStages&&!availableLxcStages.has(option.value);
         option.disabled=installed||!!option.hidden;
         option.textContent=updateChannelName(option.value)+(installed?' — Installed':'');
       }
@@ -12091,15 +12099,14 @@ RENDER.update=async()=>{
       }
     };
     async function loadLxcChannels(){
-      let stages;
       try{
-        stages=(await readReleaseCatalogue()).map(item=>item.stage);
+        const stages=(await readReleaseCatalogue()).map(item=>item.stage);
+        if(!currentUpdate())return;
+        availableLxcStages=new Set(stages);
       }catch{
-        // Keep the standard channels accessible. Switch Now verifies the exact build.
-        stages=['stable'];
+        // Keep the last verified options. Switch Now still verifies the build.
       }
       if(!currentUpdate())return;
-      availableLxcStages=new Set(stages);
       renderChannelAvailability();
       syncLxcSwitch();
     }
@@ -12125,7 +12132,7 @@ RENDER.update=async()=>{
       if(!nightly&&!release)return;
       const offerChannel=nightly?'nightly':release[1]||'stable';
       const generation=lxcOfferGeneration, started=Date.now();
-      const result=await lxcRequest('check',{channel:offerChannel});
+      const result=await lxcRequest('check',nightly?{channel:offerChannel}:{channel:offerChannel,check_id:target.check_id});
       if(!currentUpdate()||generation!==lxcOfferGeneration||!matchesDisplayedLxcTarget(target))return;
       const matchesCandidate=nightly?result.revision===target.candidate:
         typeof result.tag==='string'&&result.tag.replace(/^v/,'')===String(target.candidate).replace(/^v/,'');
@@ -12228,7 +12235,8 @@ RENDER.update=async()=>{
         return;
       }
       applyPending=true;
-      const record={channel:target.channel,revision:target.revision,started:Date.now(),lxc:true,attempt:target.receipt};
+      const ref=target.channel==='nightly'?'refs/heads/main':'refs/tags/'+target.tag;
+      const record={channel:target.channel,revision:target.revision,ref,started:Date.now(),lxc:true,attempt:target.receipt};
       const showsProgress=startInstallVerification({...record,unacknowledged:record.started});
       clearLxcUpdate();
       lxcInstallSnapshot=d;
@@ -12383,6 +12391,26 @@ RENDER.update=async()=>{
     nightlyGuidance.textContent=d.lxc_channel_switch?'Select Nightly under Switch LXC Channel, then click Switch Now.'
       :(d.settings?.update_channel==='nightly'?'Click Check Now to look for a Nightly build.'
         :channelManaged()?'Install a Nightly build to follow that channel.':'Click Save and Check to look for a Nightly build.');
+  };
+  syncReleaseMode=()=>{
+    const browsing=browseOnly();
+    const managed=channelManaged();
+    $('#up-release-installed').hidden=!managed;
+    if(managed)$('#up-release-installed-channel').textContent=updateChannelName(d.settings.update_channel);
+    if(browsing===browsingReleases)return;
+    browsingReleases=browsing;
+    const mode=releaseModeControls(browsing);
+    $('#up-release-mode-heading').textContent=mode.heading;
+    $('#up-release-mode-help').textContent=mode.help;
+    $('#up-release-mode-label').hidden=!browsing;
+    $('#up-channel-save').hidden=browsing;
+    channelSelect.setAttribute('aria-label',mode.label);
+    channelSelect.innerHTML=mode.options;
+    channelSelect.value=browsing?'':(d.settings?.update_channel||'stable');
+    availableReleaseChannels=null;
+    channelEdited=false;
+    submittedChannel=null;
+    resetReleaseList();
   };
   syncReleaseControl();
   if(releaseRows.length)renderReleasePage();

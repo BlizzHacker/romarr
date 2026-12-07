@@ -88,6 +88,7 @@ const $=selector=>{
         }
       },
       events:{},addEventListener(event,handler){this.events[event]=handler;},
+      setAttribute(name,value){this[name]=value;},
       textContent:'',onclick:null,disabled:/\sdisabled(?:\s|=|$)/.test(tag),value:'',
       replaceChildren(){this.innerHTML='';},
       focus(){if(typeof document!=='undefined')document.activeElement=this;}
@@ -731,7 +732,7 @@ def test_nightly_comparison_uses_the_browser_calendar_day(locale, zone, installe
                       "last_success_build_at": "2026-12-03T06:42:00+00:00",
                       "last_success_channel": "nightly", "last_success_at": "2026-12-03T13:18:00Z"},
         settings={"update_channel": "nightly"},
-    ), browser_clock=(locale, zone))["html"]
+    ), browser_clock=(locale, zone))["html"].replace("\u202f", " ")
     assert f"<span>Installed build date</span><strong>{_build_detail_markup(installed)}</strong>" in html
     assert f'<span>Latest build date</span><strong class="update-newer">{_build_detail_markup(latest)}</strong>' in html
     assert f">{last_check}</time>" in html
@@ -805,7 +806,7 @@ def test_installed_channel_is_shown_and_other_releases_can_be_browsed():
         running_version="1.20.0",
         settings={"update_channel": "stable", "update_channel_managed": True},
     ))["html"]
-    assert "Update checks follow the installed build: <strong>Stable</strong>" in html
+    assert 'Update checks follow the installed build: <strong id="up-release-installed-channel">Stable</strong>' in html
     assert 'id="up-channel-save" hidden disabled' in html
     assert 'id="up-releases"' in html
 
@@ -3758,7 +3759,7 @@ await click('#up-releases');
 const markup=$('#page').innerHTML;
 const picker=id=>markup.split('id="'+id+'"')[1].split('</select>')[0];
 return {requests,heading:markup.includes('Browse Releases by Channel'),
-  label:markup.includes('<label for="up-channel">Release Channel</label>'),
+  label:markup.includes('<label for="up-channel" id="up-release-mode-label">Release Channel</label>'),
   saveHidden:markup.includes('id="up-channel-save" hidden disabled'),
   visibleBeforeChoice,disabledBeforeChoice,enabledAfterChoice,placeholder:picker('up-channel').includes('<option value="" selected hidden>Choose a channel</option>'),
   advancedNightly:picker('up-channel').includes('value="nightly"'),
@@ -4008,34 +4009,46 @@ return {channel:channel.value,unavailable:unavailable.disabled&&unavailable.hidd
     }
 
 
-def test_lxc_apply_with_unverified_status_renders_refresh_control():
-    """A lost apply response leaves a way to recover current worker status."""
+def test_lxc_apply_recovers_status_after_a_lost_reply():
+    """A background status read unlocks the channel without retrying the apply."""
     result = _update_actions("""
 const revision='a'.repeat(40);
 globalThis.confirm=()=>Boolean(revision);
-let lost=false,lxcChecks=0;
+let unreachable=false,lxcChecks=0,applies=0,reads=0;
 const j=async(url,options)=>{
   if(url.endsWith('/lxc/check')){
     lxcChecks++;
     return {ok:true,receipt:'b'.repeat(32),channel:'beta',tag:'v1.9.0-beta.1',
       label:'v1.9.0-beta.1',revision};
   }
-  if(url.endsWith('/lxc/apply'))lost=true;
-  if(lost)throw Error('Could not reach ROMarr.');
+  if(url.endsWith('/lxc/apply')){unreachable=true;applies++;}
+  if(url==='/api/v1/update')reads++;
+  if(unreachable)throw Error('Could not reach ROMarr.');
   return data;
 };
 """, """
+const switchButton=$('#up-lxc-check');
 $('#up-lxc-channel').value='beta';
 await click('#up-lxc-check');
 await click('#up-lxc-check');
-return {summary:$('#up-update-actions').innerHTML,lxcChecks};
+const first=timers.shift();
+if(!first)throw Error('The update did not schedule a status read');
+first();
+await new Promise(resolve=>setImmediate(resolve));
+const blocked=switchButton.disabled, failedReads=reads;
+unreachable=false;
+const retry=timers.shift();
+if(!retry)throw Error('The update did not schedule another status read');
+retry();
+await new Promise(resolve=>setImmediate(resolve));
+return {blocked,unlocked:!switchButton.disabled,lxcChecks,applies,failedReads,reads};
 """, _payload(
         lxc_channel_switch=True, worker_reserved=False,
         install={"kind": "none", "method": "lxc", "can_apply": False},
         settings={"update_channel": "stable", "update_channel_managed": True},
-    ))
-    assert "Refresh status" not in result["summary"]
-    assert result["lxcChecks"] == 1
+    ), timer="const timers=[];const setTimeout=(fn,ms)=>{if(ms===1000)timers.push(fn);};")
+    assert result == {"blocked": True, "unlocked": True, "lxcChecks": 1, "applies": 1,
+                      "failedReads": 2, "reads": 3}
 
 
 def test_advanced_release_pages_replace_rows_and_reset_for_new_channel(english_update_dates):
@@ -4653,10 +4666,11 @@ const j=async url=>{
 await click('#up-pr-list');
 const next=$('#up-pr-older'), previous=$('#up-pr-newer'), list=$('#up-pr-choices');
 for(let i=0;i<5;i++)await click('#up-pr-older');
-const before={calls:[...calls],next:next.disabled,rows:(list.innerHTML.match(/Details for PR #/g)||[]).length};
+const visibleBeforeError=list.innerHTML;
+const before={calls:[...calls],next:next.disabled,rows:(visibleBeforeError.match(/Details for PR #/g)||[]).length};
 await click('#up-pr-older');
 const afterError={next:next.disabled,previous:previous.disabled,range:$('#up-pr-range').textContent,
-  message:$('#up-pr-catalogue-message').innerHTML};
+  rowsPreserved:list.innerHTML===visibleBeforeError,message:$('#up-pr-catalogue-message').innerHTML};
 await click('#up-pr-older');
 const last={range:$('#up-pr-range').textContent,next:next.disabled,
   older:list.innerHTML.includes('Older PR'),rows:(list.innerHTML.match(/Details for PR #/g)||[]).length};
@@ -4665,6 +4679,7 @@ return {before,afterError,last,calls,returned:$('#up-pr-range').textContent};
 """, _payload(rows=[{"number": number, "title": f"Change {number}"} for number in range(31, 1, -1)]))
     assert result["before"] == {"calls": [1], "next": False, "rows": 5}
     assert "Temporary catalogue error" in result["afterError"]["message"]
+    assert result["afterError"]["rowsPreserved"]
     assert result["afterError"]["range"] == "26–30" and not result["afterError"]["next"]
     assert result["last"] == {"range": "31–31 of 31", "next": True, "older": True, "rows": 1}
     assert result["calls"] == [1, 2, 2] and result["returned"] == "26–30 of 31"
@@ -4689,12 +4704,16 @@ if(!row)throw Error('PR #23 detail button did not render');
 const number=row.match(/data-pr-number="([0-9]+)"/)?.[1];
 const controlsId=row.match(/aria-controls="([^"]+)"/)?.[1];
 const button=prButton(Number(number));
+if(!choices.innerHTML.includes('id="'+controlsId+'"'))throw Error('The controlled details row did not render');
+const details=$('#'+controlsId);
+let appended;
+details.querySelector=selector=>selector==='.update-plugin-details-box'?{append(result){appended=result;}}:null;
 button.setAttribute('aria-controls',controlsId);
 choices.contains=element=>element===button&&choices.innerHTML.includes(row);
 await choices.onclick({target:button});
-return {inspected,expanded:button.getAttribute('aria-expanded')};
+return {inspected,expanded:button.getAttribute('aria-expanded'),resultMoved:appended===$('#up-pr-result')};
 ''', _payload(worker_reserved=False))
-    assert result == {"inspected": 23, "expanded": "true"}
+    assert result == {"inspected": 23, "expanded": "true", "resultMoved": True}
 
 
 def test_plugin_check_failure_survives_navigation_and_clears_after_recovery():
@@ -4749,6 +4768,52 @@ return {failed,unchanged,cleared:$('#up-plugin-msg').innerHTML==='',
     assert "Last check failed" in result["failed"]
     assert result["unchanged"] == result["failed"]
     assert result["cleared"] and result["refreshed"]
+
+
+@pytest.mark.parametrize("ref_matches", [True, False])
+def test_lxc_nightly_verification_matches_the_ref_on_a_shared_commit(ref_matches):
+    result = _update_actions("""
+const heading={}, close={}, note={}, actions={};
+const dialog={isConnected:true,open:false,setAttribute(){},addEventListener(){},
+  querySelector(selector){return {'h2':heading,'[data-install-close]':close,
+    '[data-switch-note]':note,'.update-install-actions':actions}[selector];},
+  showModal(){this.open=true;}};
+const document={body:{append(){}},createElement:()=>dialog};
+const window={addEventListener(){}};
+let pending=JSON.stringify({channel:'nightly',revision:'a'.repeat(40),ref:'refs/heads/main',
+  lxc:true,started:Date.now()});
+const sessionStorage={getItem:()=>pending,removeItem(){pending=null;},setItem(_,item){pending=item;}};
+const j=async()=>data;
+""", """
+await new Promise(resolve=>setImmediate(resolve));
+return {heading:heading.innerHTML,detail:note.textContent,cleared:pending===null};
+""", _payload(
+        lxc_channel_switch=True, worker_reserved=False,
+        build={"type": "development" if ref_matches else "release", "source_repository": "BlizzHacker/romarr",
+               "source_ref": "refs/heads/main" if ref_matches else "refs/tags/v1.8.1", "source_revision": "a" * 40},
+    ), timer="let clock=0;Date.now=()=>clock;const setTimeout=(fn,ms)=>{if(ms===2000){clock+=25*60*1000;queueMicrotask(fn);}};")
+    assert result["cleared"]
+    assert result["heading"] == ("ROMarr Is Running" if ref_matches else "Something Went Wrong")
+    assert ("The selected build is running." in result["detail"]) is ref_matches
+
+
+def test_advanced_channel_choice_is_restored_when_leaving_an_unmanaged_preview():
+    result = _update_actions("""
+let loads=0;
+const j=async()=>++loads===1?data:{...data,build:{...data.build,type:'release',
+  source_ref:'refs/tags/v1.8.1'}};
+""", """
+const save=$('#up-channel-save');
+const initial=$('#page').innerHTML.includes('id="up-channel-save" hidden disabled');
+await pollUpdateStatus(true);
+return {initial,restored:!save.hidden&&!save.disabled,selection:$('#up-channel').value,
+  hasNightly:$('#up-channel').innerHTML.includes('value="nightly"')};
+""", _payload(
+        worker_reserved=False, settings={"update_channel": "stable"},
+        build={"type": "development", "source_repository": "BlizzHacker/romarr",
+               "source_ref": "refs/pull/23/head", "source_revision": "a" * 40},
+    ), expose_poll=True)
+    assert result == {"initial": True, "restored": True, "selection": "stable", "hasNightly": True}
 
 
 @pytest.mark.parametrize("worker,reserved,expected,detail", [

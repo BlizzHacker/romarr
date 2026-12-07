@@ -8,7 +8,7 @@ import json
 import requests
 import pytest
 from romarr.app import ROMarr, make_handler
-from romarr import app as app_module, release_controls
+from romarr import app as app_module, lxc_update, release_controls
 
 @pytest.fixture
 def endpoint(tmp_path, monkeypatch):
@@ -75,9 +75,6 @@ def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch,
 
     headers = {"X-Api-Key": "test-update-owner"}
     status_url = endpoint + "/api/v1/update"
-    if expected == "unavailable":
-        assert requests.get(status_url, headers=headers, timeout=5).json()["preview_check"] is None
-        return
     saved = response.json()
     assert saved["checked_at"]
     assert requests.get(status_url, headers=headers, timeout=5).json()["preview_check"] == saved
@@ -85,12 +82,44 @@ def test_preview_check_reports_the_installed_pull_request(endpoint, monkeypatch,
     assert disk["settings"]["_preview_check"]["result"] == saved
 
     monkeypatch.setattr(release_controls, "preview_revision", lambda *args, **kwargs: ("closed", None))
-    assert requests.get(status_url + "/pr-preview/check", headers=headers, timeout=5).json()["state"] == "unavailable"
-    assert requests.get(status_url, headers=headers, timeout=5).json()["preview_check"] == saved
+    closed = requests.get(status_url + "/pr-preview/check", headers=headers, timeout=5).json()
+    assert closed["state"] == "unavailable" and "latest_revision" not in closed
+    assert closed.get("installed_at") == saved.get("installed_at")
+    assert requests.get(status_url, headers=headers, timeout=5).json()["preview_check"] == closed
 
     other_build = {**app_module.get_build_info(""), "source_revision": "c" * 40}
     monkeypatch.setattr(app_module, "get_build_info", lambda _: other_build)
     assert requests.get(status_url, headers=headers, timeout=5).json()["preview_check"] is None
+
+
+def test_lxc_offer_uses_the_release_from_the_current_check(endpoint, monkeypatch):
+    monkeypatch.setattr(lxc_update, "supported", lambda _: True)
+    monkeypatch.setattr(lxc_update, "reserved", lambda: False)
+    monkeypatch.setattr(ROMarr, "_update_check_from_settings", lambda *args, **kwargs: {
+        "state": "available", "last_success_id": "current", "channel_managed": True,
+        "channel": "stable", "latest_version": "1.23.0", "apply_check_consumed": False,
+    })
+    monkeypatch.setattr(release_controls, "releases", lambda _: [
+        {"stage": "stable", "tag": "v1.24.0"},
+    ])
+    metadata = {
+        "/releases/tags/v1.23.0": {"tag_name": "v1.23.0", "draft": False, "prerelease": False,
+                                  "published_at": "2026-12-06T15:00:00Z"},
+        "/commits/refs/tags/v1.23.0": {"sha": "a" * 40},
+        "/commits/refs/tags/v1.24.0": {"sha": "b" * 40},
+    }
+    monkeypatch.setattr(release_controls, "_get", metadata.__getitem__)
+    url = endpoint + "/api/v1/update/lxc/check"
+    headers = {"X-Api-Key": "test-update-owner"}
+    stale = requests.post(url, headers=headers, json={"channel": "stable", "check_id": "stale"}, timeout=5)
+    assert stale.status_code == 409
+    offer = requests.post(url, headers=headers, json={"channel": "stable", "check_id": "current"}, timeout=5)
+    assert offer.status_code == 200
+    assert (offer.json()["tag"], offer.json()["revision"], offer.json()["date"]) == (
+        "v1.23.0", "a" * 40, "2026-12-06",
+    )
+    switch = requests.post(url, headers=headers, json={"channel": "stable"}, timeout=5)
+    assert switch.status_code == 200 and switch.json()["tag"] == "v1.24.0"
 
 
 @pytest.mark.parametrize("channel,tag,expected", [

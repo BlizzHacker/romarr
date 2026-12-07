@@ -9,8 +9,9 @@ can identify its channel.
 For an identified build, **Settings → General** and **System → Update**
 show the channel that matches the installed build. In **Advanced**, the release
 selector offers a prerelease channel when ROMarr finds a published build of
-that stage. A saved channel stays visible if its build is withdrawn. Once you
-choose an available channel, **Browse releases** also lists more stable builds.
+that stage. An installed build keeps its channel identity if its release is
+withdrawn. **Browse releases** omits a stage that has no published builds. Once
+you choose an available channel, it also lists more stable builds.
 Nightly follows the official `main` revision and has no published release list.
 To switch channels, install the desired image, package, or verified source
 revision using your installation method.
@@ -66,13 +67,11 @@ check the early refusal and verify that a supported worker preserves an existing
 
 ### Switching channels on a standard Proxmox LXC
 
-In System → Update, choose a channel under Switch LXC channel and click Check
-now. The update summary shows the build you are running. If ROMarr finds a build,
-**Install this build** replaces **Check now**. The confirmation shows the exact
-release or Nightly revision. LXC uses a build from the selected stage.
-Changing the channel or letting the check expire brings back **Check now**.
-If no build is available,
-choose another channel or use the [Official upgrade guide](INSTALL.md#upgrading).
+In System → Update, choose a channel under **Switch LXC Channel** and click
+**Switch Now**. ROMarr checks for a build in that channel and opens a
+confirmation with the exact release or Nightly revision. Review the displayed
+build and confirm the switch. If no build is available, choose another channel
+or use the [Official upgrade guide](INSTALL.md#upgrading).
 A different channel can have a lower
 version number. Finish manual imports and friend transfers before installing.
 ROMarr holds new transfers while the worker prepares the build and pauses

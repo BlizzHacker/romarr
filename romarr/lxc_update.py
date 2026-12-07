@@ -77,7 +77,7 @@ def find_target(channel):
     return find_target_details(channel)[0]
 
 
-def find_target_details(channel):
+def find_target_details(channel, *, checked_tag=None):
     """Resolve an official release of exactly the requested stage or main's tip."""
     if channel not in release_controls.CHANNELS:
         raise ValueError("Choose a supported release channel.")
@@ -85,12 +85,23 @@ def find_target_details(channel):
     if channel == "nightly":
         tag, ref = "", "main"
     else:
-        rows = release_controls.releases(channel)
-        release = next((row for row in rows if row["stage"] == channel), None)
-        if not release:
-            raise NoChannelBuild("No official release was found for that channel.")
-        tag = release["tag"]
-        date_value = release.get("published")
+        if checked_tag is None:
+            rows = release_controls.releases(channel)
+            release = next((row for row in rows if row["stage"] == channel), None)
+            if not release:
+                raise NoChannelBuild("No official release was found for that channel.")
+            tag = release["tag"]
+            date_value = release.get("published")
+        else:
+            tag = checked_tag
+            if not tag.startswith("v") or release_controls.stage(tag) != channel:
+                raise ValueError("The checked release is not in the requested stage.")
+            release = release_controls._get("/releases/tags/" + tag)
+            if (not isinstance(release, dict) or release.get("tag_name") != tag
+                    or release.get("draft") is not False
+                    or (channel == "stable" and release.get("prerelease") is not False)):
+                raise NoChannelBuild("The checked release is no longer available.")
+            date_value = release.get("published_at")
         if not release_controls.VERSION.fullmatch(tag) or not tag.startswith("v"):
             raise ValueError("GitHub returned an invalid release tag.")
         ref = "refs/tags/" + tag

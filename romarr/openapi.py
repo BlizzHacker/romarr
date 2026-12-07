@@ -827,7 +827,17 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     preview_responses["409"] = {"description": "The installed build has no comparable pull request ref."}
     preview_responses["502"] = {"description": "GitHub did not return usable pull request metadata."}
     preview_responses["503"] = {"description": "ROMarr could not save the completed preview check."}
-    paths["/api/v1/update/lxc/check"]["post"]["responses"]["409"] = {
+    lxc_check = paths["/api/v1/update/lxc/check"]["post"]
+    lxc_check["requestBody"] = {"required": True, "content": {"application/json": {"schema": {
+        "type": "object",
+        "required": ["channel"],
+        "properties": {
+            "channel": {"type": "string", "enum": ["stable", "rc", "beta", "alpha", "nightly"]},
+            "check_id": {"type": "string",
+                         "description": "Optional current Check Now receipt for the exact tagged update."},
+        },
+    }}}}
+    lxc_check["responses"]["409"] = {
         "description": "No official build is available for the requested channel, or the check could not be completed.",
         "content": {"application/json": {"schema": {
             "type": "object",

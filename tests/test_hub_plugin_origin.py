@@ -235,6 +235,16 @@ def test_installed_plugin_dates_only_use_the_manifest(monkeypatch, tmp_path, pub
     assert hub.installed_plugin_details() == {"example": expected}
 
 
+@pytest.mark.parametrize("raw,ok", [(None, True), ("{}", True), ("[]", False), ("{", False)])
+def test_update_check_distinguishes_missing_inventory_from_read_failure(monkeypatch, tmp_path, raw, ok):
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    if raw is not None:
+        (tmp_path / "state.json").write_text(raw, encoding="utf-8")
+    result = hub.check_plugin_updates()
+    assert result["ok"] is ok
+    assert result["message"] == ("No installed plugins." if ok else "Couldn’t read the installed plugin registry.")
+
+
 def test_update_inventory_keeps_sources_if_manifest_inspection_fails(monkeypatch):
     sources = {"plugin": {"source": "fixture", "ref": "main", "commit": "a" * 40}}
     monkeypatch.setattr(hub, "plugin_sources", lambda: sources)

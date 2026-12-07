@@ -10156,7 +10156,7 @@ class ROMarr:
                         self._last_preview_request_id = request_id
                     self._preview_request_lock.release()
 
-    def check_lxc_channel(self, channel):
+    def check_lxc_channel(self, channel, check_id=None):
         """Check a channel without changing installed identity or saved preferences."""
         from . import lxc_update
 
@@ -10171,7 +10171,19 @@ class ROMarr:
                 self._lxc_update_offer = None
             if lxc_update.reserved() is not False:
                 raise ValueError("An LXC update is running or its status cannot be verified.")
-            target, build_date = lxc_update.find_target_details(channel)
+            checked_tag = None
+            if check_id is not None:
+                with self._lock:
+                    check = self._update_check_from_settings(self.store.settings, in_progress=False)
+                candidate = check["latest_version"]
+                if (not check_id or check_id != check["last_success_id"]
+                        or check["state"] != "available" or check["apply_check_consumed"]
+                        or not check["channel_managed"] or check["channel"] == "nightly"
+                        or release_controls.stage(candidate) != channel):
+                    raise ValueError("The available update changed. Check again before installing.")
+                checked_tag = "v" + candidate.removeprefix("v")
+            target, build_date = (lxc_update.find_target_details(channel) if checked_tag is None
+                                  else lxc_update.find_target_details(channel, checked_tag=checked_tag))
             receipt = uuid.uuid4().hex
             expires_in = 300
             with self._lock:
@@ -10331,13 +10343,19 @@ class ROMarr:
             "type", "source_repository", "source_ref", "source_revision")}
 
     def record_preview_check(self, build: dict, result: dict) -> dict:
-        """Save the successful preview comparison and its completion time together."""
+        """Save the latest preview comparison and its completion time together."""
         key = "_preview_check"
         with self._lock:
             check = {**result, "checked_at": datetime.now(timezone.utc).isoformat()}
             settings = self.store.settings
             previous = settings.get(key)
-            settings[key] = {"build": self._preview_build_identity(build), "result": check}
+            identity = self._preview_build_identity(build)
+            if (check["state"] == "unavailable" and isinstance(previous, dict)
+                    and previous.get("build") == identity):
+                old_result = previous.get("result")
+                if isinstance(old_result, dict) and old_result.get("installed_at"):
+                    check["installed_at"] = old_result["installed_at"]
+            settings[key] = {"build": identity, "result": check}
             try:
                 self.store.save(raise_on_error=True)
             except OSError:
@@ -12720,10 +12738,10 @@ def make_handler(service: ROMarr):
                         (result.get("latest_at") if revision == latest else None) or
                         release_controls.preview_commit_time(repository, revision, deadline=deadline)
                     )
-                    try:
-                        result = service.record_preview_check(build, result)
-                    except OSError:
-                        return self._json(503, {"error": "Couldn’t save the preview check."})
+                try:
+                    result = service.record_preview_check(build, result)
+                except OSError:
+                    return self._json(503, {"error": "Couldn’t save the preview check."})
                 return self._json(200, result)
             if route.path == "/api/v1/update":
                 return self._json(200, service.update_status())
@@ -13633,7 +13651,7 @@ def make_handler(service: ROMarr):
                 if not isinstance(body, dict):
                     return self._json(400, {"error": "Expected an object"})
                 try:
-                    result = (service.check_lxc_channel(body.get("channel"))
+                    result = (service.check_lxc_channel(body.get("channel"), body.get("check_id"))
                               if route.path.endswith("/check") else service.apply_lxc_channel(body))
                 except lxc_update.NoChannelBuild as exc:
                     return self._json(409, {"ok": False, "error": str(exc), "code": "no_channel_build"})

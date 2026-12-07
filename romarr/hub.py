@@ -596,7 +596,7 @@ def install(slug: str) -> dict:
     return _run_cli("plugin", "install", slug)
 
 
-def plugin_sources() -> dict:
+def plugin_sources(*, require_readable: bool = False) -> dict:
     """slug -> {source, ref, commit} for every installed plugin.
 
     The registry's state.json records what each plugin was installed FROM
@@ -608,6 +608,8 @@ def plugin_sources() -> dict:
     try:
         state = _read_plugin_state(HOME)
     except (OSError, ValueError):
+        if require_readable:
+            raise
         return out
     for slug, entry in state.items():
         if isinstance(entry, dict):
@@ -734,7 +736,11 @@ def check_plugin_updates() -> dict:
 
 def _check_plugin_updates() -> dict:
     """Persist update status against each plugin's installed identity."""
-    sources = plugin_sources()
+    try:
+        sources = plugin_sources(require_readable=True)
+    except (OSError, ValueError):
+        log.warning("Could not read the installed plugin registry during update check")
+        return {"ok": False, "message": "Couldn’t read the installed plugin registry."}
     if not sources:
         return {"ok": True, "message": "No installed plugins."}
     catalogue = {}
