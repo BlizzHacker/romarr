@@ -1414,26 +1414,6 @@ const $=s=>document.querySelector(s);
 const j=(u,o)=>fetch(u,o).then(r=>r.json());
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-// Translations (romarr/i18n.py). A string is its own key, so t() hands
-// back the English text when no translation exists.
-let I18N={language:'en',languages:{en:'English'},strings:{}};
-const t=s=>(I18N.strings&&I18N.strings[s])||s;
-function applyI18n(root=document){
-  for(const el of root.querySelectorAll('.navgroup .group-title, .navlinks .nav .lbl, [data-i18n]')){
-    const key=el.dataset.i18nKey||el.textContent;
-    el.dataset.i18nKey=key;
-    el.textContent=t(key);
-  }
-  for(const el of root.querySelectorAll('[data-i18n-placeholder]'))
-    el.placeholder=t(el.dataset.i18nPlaceholder);
-  document.documentElement.lang=I18N.language||'en';
-}
-async function loadI18n(lang=''){
-  try{
-    I18N=await j('/api/v1/i18n'+(lang?'?lang='+encodeURIComponent(lang):''));
-  }catch(_){return;}
-  applyI18n();
-}
 // Library counts here run to six figures; grouped, they are readable at a
 // glance instead of a digit-counting exercise.
 const fmt=n=>Number(n||0).toLocaleString();
@@ -1614,6 +1594,26 @@ function toast(msg){
 }
 
 /* ---------------- sidebar ---------------- */
+// Translations (romarr/i18n.py). A string is its own key, so t() hands
+// back the English text when no translation exists.
+let I18N={language:'en',languages:{en:'English'},strings:{}};
+const t=s=>(I18N.strings&&I18N.strings[s])||s;
+function applyI18n(root=document){
+  for(const el of root.querySelectorAll('.navgroup .group-title, .navlinks .nav .lbl, [data-i18n]')){
+    const key=el.dataset.i18nKey||el.textContent;
+    el.dataset.i18nKey=key;
+    el.textContent=t(key);
+  }
+  for(const el of root.querySelectorAll('[data-i18n-placeholder]'))
+    el.placeholder=t(el.dataset.i18nPlaceholder);
+  document.documentElement.lang=I18N.language||'en';
+}
+async function loadI18n(lang=''){
+  try{
+    I18N=await j('/api/v1/i18n'+(lang?'?lang='+encodeURIComponent(lang):''));
+  }catch(_){return;}
+  applyI18n();
+}
 function sidebarSyncNav(page){
   const current = [...document.querySelectorAll('.nav[data-page]')]
     .find(link=>link.dataset.page===page);
