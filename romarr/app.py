@@ -1759,7 +1759,14 @@ class ROMarr:
         # a library past LIBRARY_MAX, and conflating them is how the shelf
         # came to report a different "games" number than the nav badge did on
         # the same screen. Both are published, each labelled for what it is.
-        return {"items": [asdict(g) for g in page],
+        owned_on = self._owned_platforms_by_title()
+        items = []
+        for g in page:
+            row = asdict(g)
+            slug = self._slug_of(g).casefold()
+            row["also_on"] = sorted(owned_on.get(self._title_key(g.name), set()) - {slug})
+            items.append(row)
+        return {"items": items,
                 "loading": False,
                 "partial": getattr(self, "_library_partial", False),
                 "scan": scan, "scan_message": scan_message,
@@ -4654,6 +4661,41 @@ class ROMarr:
                        "page": max(1, int(page or 1))})
         return result
 
+    def _owned_platforms_by_title(self) -> dict[str, set[str]]:
+        """Title key -> every platform slug the local library holds it on."""
+        out: dict[str, set[str]] = {}
+        for key, slug in self._owned_keys():
+            out.setdefault(key, set()).add(slug)
+        return out
+
+    def other_platforms(self, title: str, slug: str) -> list[dict]:
+        """Where else this game stands: owned, downloading or wanted elsewhere.
+
+        Gamarr's "add another platform of an owned game": the game page lists
+        each other platform the title is on, so adding the Switch copy of a
+        game you own on PS4 is one click instead of a new search.
+        """
+        key = self._title_key(title)
+        if not key:
+            return []
+        here = str(slug or "").casefold()
+        known = self._owned_keys()
+        slugs = {s for k, s in known if k == key}
+        slugs |= {q.platform.casefold() for q in self.store.queue
+                  if self._title_key(q.game) == key}
+        slugs |= {w.platform.casefold() for w in self.store.wanted
+                  if self._title_key(w.game) == key}
+        out = []
+        for other in sorted(slugs - {here, ""}):
+            state = self._game_state(title, other, known)
+            if not state:
+                continue
+            platform = resolve(other)
+            out.append({"platform": other,
+                        "platform_name": platform.name if platform else other,
+                        "state": state})
+        return out
+
     def _game_state(self, title: str, slug: str, known: set | None = None) -> str:
         """library | downloading | monitored | unmonitored | '' for one game."""
         key = self._title_key(title)
@@ -4827,6 +4869,7 @@ class ROMarr:
                          if name else {}),
                 "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else "",
                 "versions": versions,
+                "other_platforms": self.other_platforms(name, slug) if name else [],
                 "recommended_reason": comparison.get("reason", ""),
                 "ambiguous": len(matches) > 1,
                 "preferred_version": chosen,

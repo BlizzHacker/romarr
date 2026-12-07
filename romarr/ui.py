@@ -3012,7 +3012,7 @@ RENDER.library=async()=>{
       data-shelf="${i}" role="button" tabindex="0" aria-label="${esc(g.name)} · ${esc(g.platform||'')}" style="cursor:pointer" title="Open game details and notes">
     <div class="art" style="background-image:url('${esc(g.cover||'')}')"></div>
     <div class="nm">${esc(g.name)}</div>
-    <div class="pf">${esc(g.platform||'')}</div>${mark(g)}</div>`).join('')}</div>`;
+    <div class="pf">${esc(g.platform||'')}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}</div>`).join('')}</div>`;
   const more=LIB.offset+items.length<d.total
     ?`<div class="row" style="justify-content:center;margin:16px 0">
        <button class="btn" id="lib-more">Show more
@@ -3503,9 +3503,11 @@ RENDER.game=async()=>{
     <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
     <p class="help">${esc(it.summary||'')}</p></div>
     ${gameVersionsCard(d)}
+    ${gameOtherPlatformsCard(d)}
     <div class="card"><h3>Downloads</h3>${(d.queue||[]).map(q=>`<p>${esc(q.release)} · ${esc(q.state)}<br><span class="help">${esc(q.detail||'')}</span></p>`).join('')||'<p class="help">No downloads for this game.</p>'}</div>
     <div class="card"><h3>History</h3>${(d.history||[]).map(h=>`<p>${esc(h.kind)} · ${esc(h.detail||'')}</p>`).join('')||'<p class="help">No events yet.</p>'}</div>`;
   wireVersionActions(d,current);
+  wireOtherPlatforms(d,current);
   const romm=$('#game-romm');
   if(romm){const url=gameDetailURL(d.romm_url);if(url)romm.href=url;else romm.remove();}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
@@ -3523,6 +3525,38 @@ RENDER.game=async()=>{
     if(current()&&r.ok)go(ROUTE_SPEC);
   });
 };
+// The same game on other platforms (Gamarr's "add another platform of an
+// owned game"): where else it is owned or wanted, and one control to add it
+// on a platform it is not on yet.
+function gameOtherPlatformsCard(d){
+  if(!d.title)return '';
+  const label={library:'In library',downloading:'Downloading',monitored:'Wanted',unmonitored:'Wishlist'};
+  const rows=d.other_platforms||[];
+  const taken=new Set([String(d.platform||'').toLowerCase(),...rows.map(r=>r.platform)]);
+  const choices=PLATFORMS.filter(p=>!taken.has(String(p.slug).toLowerCase()));
+  return `<div class="card"><h3>Other platforms</h3>
+    ${rows.length?`<div class="tablewrap"><table><thead><tr><th>Platform</th><th>State</th></tr></thead><tbody>
+      ${rows.map(r=>`<tr><td><a href="${esc(gameHref(r.platform,'',d.title))}">${esc(r.platform_name)}</a></td><td>${esc(label[r.state]||r.state)}</td></tr>`).join('')}
+    </tbody></table></div>`:'<p class="help">Not in your library or Wanted on any other platform.</p>'}
+    ${choices.length?`<div class="row" style="gap:6px;flex-wrap:wrap">
+      <label class="help" for="game-other-plat" style="margin:0">Add on</label>
+      <select id="game-other-plat">${choices.map(p=>`<option value="${esc(p.slug)}">${esc(p.name)}</option>`).join('')}</select>
+      <button class="btn ghost" id="game-other-add">Monitor and search</button>
+      <button class="btn ghost" id="game-other-wish">Save to wishlist</button></div>`:''}</div>`;
+}
+function wireOtherPlatforms(d,current){
+  const add=async(monitored,search)=>{
+    const platform=$('#game-other-plat')?.value;
+    if(!platform)return;
+    const r=await j('/api/v1/wanted/add',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({game:d.title,platform,monitored,search})}).catch(()=>({ok:false}));
+    refreshCounts();if(!current())return;
+    toast(r.ok?(r.search?.ok?'Download started':search?'No release yet; monitoring is on':'Saved to wishlist'):r.error||'Could not save');
+    if(r.ok)go(ROUTE_SPEC);
+  };
+  $('#game-other-add')?.addEventListener('click',()=>add(true,true));
+  $('#game-other-wish')?.addEventListener('click',()=>add(false,false));
+}
 let MISSING_VIEW='all';
 RENDER.missing=async()=>{
   const version=pageVersion;
