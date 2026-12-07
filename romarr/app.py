@@ -10700,6 +10700,11 @@ class ROMarr:
                     if str(_meta.get("type") or "").lower() == "jellyemu":
                         wanted = _orig
                         break
+            elif sub_path.startswith(("/_app/", "/GGR_Logo")):
+                for _orig, _meta in targets.items():
+                    if str(_meta.get("type") or "").lower() == "ggrequestz":
+                        wanted = _orig
+                        break
             elif sub_path.startswith("/assets/"):
                 _cur_meta = targets.get(wanted.rstrip("/"), {})
                 if str(_cur_meta.get("type") or "").lower() == "jellyemu":
@@ -10891,6 +10896,18 @@ class ROMarr:
                             flags=_re.IGNORECASE,
                         )
                     raw = html_text.encode("utf-8")
+                elif response.status_code == 200 and "/_app/" in raw.decode("utf-8", errors="replace"):
+                    import re as _re
+                    html_text = raw.decode("utf-8", errors="replace")
+                    if "<base " not in html_text.lower():
+                        html_text = _re.sub(
+                            r"(<head\b[^>]*>)",
+                            r'\1<base href="/">',
+                            html_text,
+                            count=1,
+                            flags=_re.IGNORECASE,
+                        )
+                        raw = html_text.encode("utf-8")
             else:
                 raw = response.content[:500 * 1024 * 1024]
             return ProxyResponse(response.status_code, ctype, raw, dict(response.headers))
@@ -11871,13 +11888,13 @@ def has_unsafe_path_segments(path: str) -> bool:
 
 def is_portal_asset(path: str) -> bool:
     """Whether `path` is a static asset or manifest requested by the embedded portal shell."""
-    if path.startswith(("/assets/", "/_next/", "/static/", "/emulatorjs/", "/web/")):
+    if path.startswith(("/assets/", "/_next/", "/_app/", "/static/", "/emulatorjs/", "/web/")):
         return True
     if path in ("/site.webmanifest", "/manifest.webmanifest", "/manifest.json",
                 "/apple-touch-icon.png", "/safari-pinned-tab.svg",
                 "/favicon-32x32.png", "/favicon-16x16.png",
                 "/android-chrome-192x192.png", "/android-chrome-512x512.png",
-                "/sw.js"):
+                "/sw.js", "/GGR_Logo.webp"):
         return True
     if path.startswith("/workbox-"):
         return True
@@ -13523,6 +13540,26 @@ def make_handler(service: ROMarr):
                     base_url=base_url,
                 )
                 return self._json(200, {"ok": True, "invites": items, "count": len(items)})
+            if route.path == "/api/v1/communities/discover":
+                from .netplay_invites import query_game_communities_plugin
+                mode = (query.get("mode") or ["search"])[0]
+                lib_games = None
+                if mode == "library":
+                    try:
+                        lib_games = service.library_items()
+                    except Exception:
+                        lib_games = []
+                hub_home = getattr(service.hub, "home", None) if getattr(service, "hub", None) else None
+                return self._json(200, query_game_communities_plugin(
+                    hub_home=hub_home,
+                    game=(query.get("game") or [""])[0],
+                    platform=(query.get("platform") or [""])[0],
+                    query=(query.get("q") or [""])[0],
+                    kind=(query.get("kind") or [""])[0],
+                    mode=mode,
+                    library_games=lib_games,
+                    limit=int((query.get("limit") or ["14"])[0] or 14),
+                ))
             if route.path == "/api/v1/discords/discover":
                 from .netplay_invites import query_discover_discords_plugin
                 mode = (query.get("mode") or ["search"])[0]
@@ -14329,6 +14366,19 @@ def make_handler(service: ROMarr):
                     return self._json(404, {"ok": False, "error": "Invitation not found"})
                 except ValueError as exc:
                     return self._json(400, {"ok": False, "error": str(exc)})
+            if route.path == "/api/v1/communities/submit":
+                from .netplay_invites import submit_game_community_to_plugin
+                hub_home = getattr(service.hub, "home", None) if getattr(service, "hub", None) else None
+                res = submit_game_community_to_plugin(
+                    hub_home=hub_home,
+                    url=str(body.get("url") or ""),
+                    name=str(body.get("name") or ""),
+                    kind=str(body.get("kind") or "forum"),
+                    keywords=str(body.get("keywords") or ""),
+                    platform=str(body.get("platform") or ""),
+                    description=str(body.get("description") or ""),
+                )
+                return self._json(200 if res.get("ok") else 400, res)
             if route.path == "/api/v1/discords/submit":
                 from .netplay_invites import submit_discord_to_plugin
                 hub_home = getattr(service.hub, "home", None) if getattr(service, "hub", None) else None

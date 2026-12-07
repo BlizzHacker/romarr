@@ -4398,11 +4398,17 @@ RENDER.peers=async()=>{
       <div id="np-invites-list" class="compact-list" style="margin-top:10px"><div class="dim">Loading invitations&hellip;</div></div>
     </div>
     <div class="card" id="dd-card">
-      <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
-        <h3 style="margin:0">Discover Discords</h3>
+      <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+        <div class="row" style="gap:8px;align-items:center">
+          <h3 style="margin:0">Community Finder</h3>
+          <div class="row" style="gap:4px">
+            <button type="button" class="chip on" id="dd-tab-discords">Discords (1,200+)</button>
+            <button type="button" class="chip" id="dd-tab-web">Reddits, Forums &amp; Sites</button>
+          </div>
+        </div>
         <button type="button" class="btn ghost" id="dd-toggle-submit">+ Submit a Discord</button>
       </div>
-      <p class="help">Search 1,200+ curated &amp; live-verified game, netplay, emulator, modding, and speedrun Discords via <code>discover-discords</code>.</p>
+      <p class="help">Search 1,200+ curated &amp; live-verified Discords, Subreddits, Forums, PCGamingWiki, StrategyWiki, and Steam Hubs for any game or your library.</p>
       <details class="disclosure" id="dd-submit-box">
         <summary>Submit your Discord or a game Discord you know</summary>
         <div class="panels" style="margin-top:6px">
@@ -4766,9 +4772,37 @@ RENDER.peers=async()=>{
       loadInvites();
     });
   };
+  let ddTab='discords';
   const runDiscoverDiscords=async(mode)=>{
     const box=$('#dd-results');
     if(!box) return;
+    if(ddTab==='web'){
+      box.innerHTML='<div class="dim">Searching Reddits, Forums, Wikis &amp; Sites&hellip;</div>';
+      const qs=new URLSearchParams();
+      if(mode==='library') qs.set('mode','library');
+      else{
+        const g=$('#dd-game')?.value.trim()||'';
+        const pl=$('#dd-plat')?.value.trim()||'';
+        if(g) qs.set('game',g);
+        if(pl) qs.set('platform',pl);
+      }
+      const res=await j('/api/v1/communities/discover?'+qs.toString()).catch(()=>({ok:false}));
+      const items=(res&&res.results)||[];
+      if(!items.length){
+        box.innerHTML='<div class="dim">No matching subreddits, forums, or wikis found.</div>';
+        return;
+      }
+      box.innerHTML=`<div class="dim" style="margin-bottom:4px">Showing ${items.length} community(s) across Reddit, Forums, Wikis &amp; Sites</div>`
+        +items.map(c=>`<div class="compact-item">
+          <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <div><b>${esc(c.name)}</b> <span class="pill">${esc(c.kind||'site')}</span>${c.live?' <span class="pill imported">Live</span>':''}</div>
+            <a class="mini accent" href="${esc(c.url)}" target="_blank" rel="noopener">Open ↗</a>
+          </div>
+          <div class="dim" style="margin-top:4px">${esc(c.description||'')}</div>
+          ${(c.match_reasons||[]).length?`<div class="dim" style="font-size:11.5px;margin-top:2px">${esc(c.match_reasons.join(' · '))}</div>`:''}
+        </div>`).join('');
+      return;
+    }
     box.innerHTML='<div class="dim">Searching Discords&hellip;</div>';
     const qs=new URLSearchParams();
     if(mode==='library') qs.set('mode','library');
@@ -4854,6 +4888,18 @@ RENDER.peers=async()=>{
   };
   if($('#dd-search')) $('#dd-search').onclick=()=>runDiscoverDiscords('search');
   if($('#dd-library')) $('#dd-library').onclick=()=>runDiscoverDiscords('library');
+  if($('#dd-tab-discords')) $('#dd-tab-discords').onclick=()=>{
+    ddTab='discords';
+    $('#dd-tab-discords').classList.add('on');
+    $('#dd-tab-web')?.classList.remove('on');
+    runDiscoverDiscords('search');
+  };
+  if($('#dd-tab-web')) $('#dd-tab-web').onclick=()=>{
+    ddTab='web';
+    $('#dd-tab-web').classList.add('on');
+    $('#dd-tab-discords')?.classList.remove('on');
+    runDiscoverDiscords('search');
+  };
   if($('#dd-toggle-submit')) $('#dd-toggle-submit').onclick=()=>{
     const d=$('#dd-submit-box');
     if(d){d.open=!d.open; if(d.open) $('#dd-sub-url')?.focus();}

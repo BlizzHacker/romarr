@@ -627,3 +627,108 @@ def submit_discord_to_plugin(
         netplay=netplay,
         custom_catalog_path=custom_path,
     )
+
+
+_GAME_COMMUNITIES_INSTALL_URL = "https://git.romarr.app/romarr/rom-hub-game-communities"
+
+
+def _find_game_communities_dir(hub_home: Path | str | None = None) -> Path | None:
+    candidates: list[Path] = []
+    if hub_home:
+        base = Path(hub_home)
+        candidates.extend([base / "plugins" / "game-communities", base / "plugins" / "rom-hub-game-communities"])
+    env_home = os.environ.get("ROM_HUB_HOME")
+    if env_home:
+        eb = Path(env_home)
+        candidates.extend([eb / "plugins" / "game-communities", eb / "plugins" / "rom-hub-game-communities"])
+    for root in (
+        Path.home() / ".config" / "rom-hub" / "plugins",
+        Path("/config/rom-hub/plugins"),
+        Path("/var/lib/romarr/rom-hub/plugins"),
+    ):
+        candidates.extend([root / "game-communities", root / "rom-hub-game-communities"])
+    for cand in candidates:
+        if (cand / "game_communities" / "directory.py").is_file():
+            return cand
+    return None
+
+
+def _load_communities_module(plugin_dir: Path):
+    mod_path = plugin_dir / "game_communities" / "directory.py"
+    spec = importlib.util.spec_from_file_location("rom_hub_game_communities_directory", mod_path)
+    if spec is None or spec.loader is None:
+        return None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def query_game_communities_plugin(
+    *,
+    hub_home: Path | str | None = None,
+    game: str = "",
+    platform: str = "",
+    query: str = "",
+    kind: str = "",
+    mode: str = "search",
+    library_games: list[dict[str, Any]] | None = None,
+    limit: int = 14,
+) -> dict[str, Any]:
+    plugin_dir = _find_game_communities_dir(hub_home)
+    if plugin_dir is None:
+        return {
+            "ok": True,
+            "installed": False,
+            "plugin": "game-communities",
+            "install_url": _GAME_COMMUNITIES_INSTALL_URL,
+            "message": "Game Communities plugin is not installed yet.",
+            "results": [],
+            "kinds": ["reddit", "forum", "wiki", "site"],
+        }
+    mod = _load_communities_module(plugin_dir)
+    if mod is None:
+        return {"ok": False, "installed": True, "error": "Could not load game-communities module.", "results": []}
+    custom_path = str(plugin_dir.parent.parent / "game-communities-custom.json")
+    if mode == "library" and library_games is not None:
+        res = mod.for_library(library_games, limit=limit)
+    else:
+        res = mod.find_communities(
+            game=game,
+            platform=platform,
+            query=query,
+            kind=kind,
+            limit=limit,
+            custom_catalog_path=custom_path,
+        )
+    res["installed"] = True
+    res["plugin_dir"] = str(plugin_dir)
+    res["install_url"] = _GAME_COMMUNITIES_INSTALL_URL
+    return res
+
+
+def submit_game_community_to_plugin(
+    *,
+    hub_home: Path | str | None = None,
+    url: str = "",
+    name: str = "",
+    kind: str = "forum",
+    keywords: str = "",
+    platform: str = "",
+    description: str = "",
+) -> dict[str, Any]:
+    plugin_dir = _find_game_communities_dir(hub_home)
+    if plugin_dir is None:
+        return {"ok": False, "error": "Game Communities plugin is not installed yet."}
+    mod = _load_communities_module(plugin_dir)
+    if mod is None or not hasattr(mod, "submit_community"):
+        return {"ok": False, "error": "Game Communities plugin does not support submissions."}
+    custom_path = str(plugin_dir.parent.parent / "game-communities-custom.json")
+    return mod.submit_community(
+        url=url,
+        name=name,
+        kind=kind,
+        keywords=keywords,
+        platform=platform,
+        description=description,
+        custom_catalog_path=custom_path,
+    )
