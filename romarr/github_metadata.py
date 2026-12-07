@@ -130,7 +130,8 @@ def _observe_rate_limit(response, key, *, secondary=False):
             _secondary_backoff.move_to_end(key)
             while len(_secondary_backoff) > 128:
                 _secondary_backoff.popitem(last=False)
-        until = now + (wait if wait > 0 else _SECONDARY_MIN_DELAY)
+        delay = wait if wait > 0 else _SECONDARY_MIN_DELAY
+        until = now + delay
         if credential is None:
             _rate_pause_until = max(_rate_pause_until, until)
         else:
@@ -139,7 +140,7 @@ def _observe_rate_limit(response, key, *, secondary=False):
                 del _token_pauses[key]
             _token_pauses[credential] = max(_token_pauses.get(credential, 0), until)
     if response.status_code in (403, 429):
-        return GitHubMetadataRateLimited(until - now)
+        return GitHubMetadataRateLimited(delay)
     return None
 
 
