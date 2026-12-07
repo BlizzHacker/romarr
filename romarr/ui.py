@@ -2441,7 +2441,9 @@ RENDER.hub=async()=>{
     };
     if($('#igir-portal')) $('#igir-portal').onclick=()=>go('portal');
     if($('#igir-eco')) $('#igir-eco').onclick=()=>go('ecosystem');
+    const igirPageVer=typeof pageVersion==='number'?pageVersion:0;
     fetch('/api/v1/hub/igir').then(r=>r.json()).then(st=>{
+      if(activePage!=='hub'||(typeof pageVersion==='number'&&pageVersion!==igirPageVer))return;
       const prof=st&&st.default_profile;
       if(!prof||!$('#igir-reg'))return;
       if(Array.isArray(prof.prefer_regions)&&prof.prefer_regions.length)$('#igir-reg').value=prof.prefer_regions.join(',');
@@ -2485,18 +2487,21 @@ RENDER.hub=async()=>{
         const r=await fetch('/api/v1/hub/igir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
         const res=await r.json();
         let repHtml='';
-        if(res.report&&(res.report.missing?.length||res.report.unused?.length)){
+        if(res.report){
           const c=res.report.counts||{};
           const miss=res.report.missing||[];
           const un=res.report.unused||[];
-          repHtml='<details class="disclosure" style="margin-top:8px"><summary>Report details: '
-            +(c.FOUND?('FOUND '+c.FOUND+' · '):'')
-            +'MISSING '+(c.MISSING||miss.length)+' · UNUSED '+(c.UNUSED||un.length)+'</summary>'
-            +(miss.length?'<div style="margin-top:6px"><b>Missing DAT picks ('+miss.length+(c.MISSING>miss.length?' of '+c.MISSING:'')+'):</b><ul style="margin:4px 0 8px 18px;font-size:12px">'
-              +miss.map(m=>'<li>'+esc(m.game||m.rom)+'</li>').join('')+'</ul></div>':'')
-            +(un.length?'<div style="margin-top:6px"><b>Unused input files ('+un.length+(c.UNUSED>un.length?' of '+c.UNUSED:'')+'):</b><ul style="margin:4px 0 0 18px;font-size:12px">'
-              +un.map(u=>'<li><code>'+esc(u.file)+'</code></li>').join('')+'</ul></div>':'')
-            +'</details>';
+          const summary='FOUND '+(c.FOUND||0)+' · MISSING '+(c.MISSING||miss.length)+' · UNUSED '+(c.UNUSED||un.length);
+          if(miss.length||un.length){
+            repHtml='<details class="disclosure" style="margin-top:8px"><summary>Report details: '+summary+'</summary>'
+              +(miss.length?'<div style="margin-top:6px"><b>Missing DAT picks ('+miss.length+(c.MISSING>miss.length?' of '+c.MISSING:'')+'):</b><ul style="margin:4px 0 8px 18px;font-size:12px">'
+                +miss.map(m=>'<li>'+esc(m.game||m.rom)+'</li>').join('')+'</ul></div>':'')
+              +(un.length?'<div style="margin-top:6px"><b>Unused input files ('+un.length+(c.UNUSED>un.length?' of '+c.UNUSED:'')+'):</b><ul style="margin:4px 0 0 18px;font-size:12px">'
+                +un.map(u=>'<li><code>'+esc(u.file)+'</code></li>').join('')+'</ul></div>':'')
+              +'</details>';
+          }else{
+            repHtml='<div class="dim" style="margin-top:6px;font-size:12px">Report: '+summary+'</div>';
+          }
         }
         box.innerHTML=(res.warning?'<div class="panel-note panel-warn" style="margin-bottom:6px">'+esc(res.warning)+'</div>':'')
           +'<div class="panel-note'+(res.ok?'':' panel-warn')+'"><b>Command:</b> <code>'+esc(res.command||'')+'</code><br>'

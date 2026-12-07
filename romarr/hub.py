@@ -1629,27 +1629,40 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
     return args
 
 
-_IGIR_ARCHIVE_EXTS = frozenset({".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz"})
+_IGIR_ARCHIVE_EXTS = frozenset({".zip", ".zipx", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz"})
 
 
-def _input_has_archives(input_dirs: list[str] | tuple[str, ...], max_files: int = 5000) -> bool:
-    """Return True if any existing local input path contains an archive Igir link mode cannot read."""
+def _input_has_archives(input_dirs: list[str] | tuple[str, ...], max_files: int = 50000) -> bool:
+    """Return True if any input path/glob contains an archive (or if scan cap is exceeded)."""
+    import glob
+
     scanned = 0
     for raw in input_dirs or []:
-        p = Path(str(raw).strip())
-        if not p.exists():
+        raw_str = str(raw).strip()
+        if not raw_str:
             continue
-        if p.is_file():
-            if p.suffix.lower() in _IGIR_ARCHIVE_EXTS:
+        if any(ch in raw_str for ch in ("*", "?", "[")):
+            matches = glob.glob(raw_str, recursive=True)
+            if not matches:
                 return True
-            continue
-        for _dirpath, _dirnames, filenames in os.walk(p):
-            for fname in filenames:
-                if Path(fname).suffix.lower() in _IGIR_ARCHIVE_EXTS:
+            paths = [Path(m) for m in matches]
+        else:
+            paths = [Path(raw_str)]
+        for p in paths:
+            if not p.exists():
+                continue
+            if p.is_file():
+                if p.suffix.lower() in _IGIR_ARCHIVE_EXTS:
                     return True
-                scanned += 1
-                if scanned >= max_files:
-                    return False
+                continue
+            for _dirpath, _dirnames, filenames in os.walk(p):
+                for fname in filenames:
+                    if Path(fname).suffix.lower() in _IGIR_ARCHIVE_EXTS:
+                        return True
+                    scanned += 1
+                    if scanned >= max_files:
+                        # Conservative: never treat an incomplete scan as archive-free.
+                        return True
     return False
 
 
@@ -1692,6 +1705,7 @@ def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
     import shlex
     import subprocess
     import tempfile
+    import uuid
 
     effective_cfg = dict(cfg) if isinstance(cfg, dict) else {}
     archive_fallback = False
@@ -1707,21 +1721,22 @@ def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
     ):
         archive_fallback = True
         warning = (
-            "Archived files (.zip/.7z/.rar) were detected in the input folder. "
+            "Archived files (.zip/.zipx/.7z/.rar) or unresolved glob inputs were detected. "
             "Igir link mode cannot read archives, so this run fell back to copy + extract."
         )
         effective_cfg["prefer_hardlinks"] = False
-        if "commands" in effective_cfg and isinstance(effective_cfg["commands"], list):
-            effective_cfg["commands"] = ["copy" if c == "link" else c for c in effective_cfg["commands"]]
-            if "extract" not in effective_cfg["commands"]:
-                idx = effective_cfg["commands"].index("copy") + 1 if "copy" in effective_cfg["commands"] else 0
-                effective_cfg["commands"].insert(idx, "extract")
+        effective_cfg["commands"] = [
+            "copy",
+            "extract",
+            *[c for c in commands if c not in ("link", "copy", "extract", "zip")],
+        ]
         cmd = build_igir_command(effective_cfg)
         commands = cmd[1:next(i for i, arg in enumerate(cmd) if arg.startswith("--"))]
 
     reports = HOME.resolve() / "igir-reports"
+    run_id = uuid.uuid4().hex[:8]
     if "report" in commands:
-        cmd.extend(["--report-output", str(reports / "igir-%x.csv")])
+        cmd.extend(["--report-output", str(reports / f"igir-%x-{run_id}.csv")])
     cmd_str = " ".join(shlex.quote(part) for part in cmd)
     if effective_cfg.get("preview_only"):
         res: dict = {"ok": True, "command": cmd_str, "out": f"Planned 1G1R command: {cmd_str}", "err": ""}
@@ -1743,14 +1758,8 @@ def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
             res["warning"] = warning
         return res
     try:
-        before_mtimes: dict[Path, float] = {}
         if "report" in commands:
             reports.mkdir(parents=True, exist_ok=True)
-            for existing in reports.glob("igir-*.csv"):
-                try:
-                    before_mtimes[existing] = existing.stat().st_mtime
-                except OSError:
-                    pass
         with tempfile.TemporaryDirectory(prefix="romarr-igir-") as scratch:
             proc = subprocess.run(
                 [status["binary"], *cmd[1:], "--cache-path", str(Path(scratch) / "cache.json"),
@@ -1759,17 +1768,13 @@ def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
             )
         report_data = None
         if "report" in commands and reports.is_dir():
-            candidates = []
-            for p in reports.glob("igir-*.csv"):
-                try:
-                    mt = p.stat().st_mtime
-                except OSError:
-                    continue
-                if p not in before_mtimes or mt > before_mtimes[p]:
-                    candidates.append((mt, p))
-            if candidates:
-                candidates.sort(key=lambda item: item[0], reverse=True)
-                report_data = parse_igir_report_csv(candidates[0][1])
+            matches = sorted(
+                reports.glob(f"igir-*-{run_id}.csv"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if matches:
+                report_data = parse_igir_report_csv(matches[0])
         res = {
             "ok": proc.returncode == 0,
             "command": cmd_str,
