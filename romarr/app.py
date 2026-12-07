@@ -31,6 +31,8 @@ Routes:
 
 from __future__ import annotations
 
+import base64
+import binascii
 import gzip
 import hashlib
 import inspect
@@ -64,6 +66,10 @@ import unicodedata
 import requests
 
 from .backlog import BacklogStore, pc_intel_links
+from .scene_feed import SceneFeed
+from .time_to_beat import TimeToBeat
+from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
+from . import discover_saved, gamevault, i18n, lancache, release_classifier, update_retention
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
@@ -869,6 +875,10 @@ class ROMarr:
         # Where GG Requestz lives, so the status page can show the connection
         # the same way Seerr shows Radarr.
         self.ggrequestz_url = e.get("GGREQUESTZ_URL", "")
+        # xREL.to scene release dates for Discover, fetched on demand and cached.
+        self.scene_feed = SceneFeed()
+        self.time_to_beat_cache = TimeToBeat()
+        self.lancache_prefill = lancache.PrefillRunner()
 
         # Where ROMs are filed. LIBRARY_PATH is the name that matches a
         # pluggable library; ROMM_LIBRARY still works, the same way LIBRARY_URL
@@ -1755,7 +1765,17 @@ class ROMarr:
         # a library past LIBRARY_MAX, and conflating them is how the shelf
         # came to report a different "games" number than the nav badge did on
         # the same screen. Both are published, each labelled for what it is.
-        return {"items": [asdict(g) for g in page],
+        owned_on = self._owned_platforms_by_title()
+        items = []
+        for g in page:
+            row = asdict(g)
+            slug = self._slug_of(g).casefold()
+            # Only on a row that has one, so a row is still exactly its Game.
+            also_on = sorted(owned_on.get(self._title_key(g.name), set()) - {slug})
+            if also_on:
+                row["also_on"] = also_on
+            items.append(row)
+        return {"items": items,
                 "loading": False,
                 "partial": getattr(self, "_library_partial", False),
                 "scan": scan, "scan_message": scan_message,
@@ -2398,6 +2418,17 @@ class ROMarr:
                 store = BacklogStore(Path(self.store.path).parent / "backlog.db")
                 self._backlog_store = store
             return store
+
+    def play_journal(self):
+        """The per-game play journal and screenshot gallery, opened lazily."""
+        from .play_journal import PlayJournal
+        with self._lock:
+            journal = getattr(self, "_play_journal", None)
+            if journal is None:
+                state = Path(self.store.path).parent
+                journal = PlayJournal(state / "backlog.db", state / "screenshots")
+                self._play_journal = journal
+            return journal
 
     def report_manager(self):
         """Create the bounded local report service lazily for authenticated requests."""
@@ -3623,6 +3654,9 @@ class ROMarr:
                 "torrent_file_path": getattr(r, "torrent_file_path", ""),
                 # Base game, update, DLC or a combined pack, where games have them.
                 "package": package_class(r, game, inferred),
+                # A second opinion from an offline model, shown and never
+                # scored: the rules above decide.
+                "kind": release_classifier.classify(r.title),
                 "score": verdict.points,
                 "accepted": verdict.accepted,
                 "reasons": verdict.why() + (["Fallback download protocol"]
@@ -4598,6 +4632,43 @@ class ROMarr:
                 if (plat := resolve(row.get("name", ""))) is not None
                 and plat.slug == slug]
 
+    def lancache_prefill_status(self) -> dict:
+        s = self.store.settings
+        return {"configured": bool(s.get(lancache.PATH_KEY)),
+                "mode": s.get(lancache.MODE_KEY, "selected"),
+                "os": s.get(lancache.OS_KEY, "windows"),
+                **self.lancache_prefill.status()}
+
+    def start_lancache_prefill(self, *, dry_run: bool = False) -> dict:
+        """Run SteamPrefill once in the background. ValueError if it is not set up."""
+        s = self.store.settings
+        return self.lancache_prefill.start(s.get(lancache.PATH_KEY, ""),
+                                           s.get(lancache.MODE_KEY, "selected"),
+                                           s.get(lancache.OS_KEY, "windows"),
+                                           dry_run=dry_run)
+
+    def time_to_beat(self, title: str) -> dict:
+        """IGDB's time-to-beat for a game page, cached; never raises."""
+        cfg = igdb_catalog_config(self.store.list_items("metadata_providers"))
+        return self.time_to_beat_cache.get(cfg, title)
+
+    def discover_scene(self, *, limit: int = 60, refresh: bool = False) -> dict:
+        """Latest scene game and console releases from xREL.to.
+
+        Each row carries `state` (library, downloading, monitored,
+        unmonitored or empty) when the release names a platform ROMarr files.
+        """
+        out = self.scene_feed.latest(limit=limit, refresh=refresh)
+        known = self._owned_keys()
+        items = []
+        for row in out["items"]:
+            row = dict(row)
+            row["state"] = (self._game_state(row["title"], row["platform"], known)
+                            if row["platform"] else "")
+            row["owned"] = row["state"] == "library"
+            items.append(row)
+        return {**out, "items": items}
+
     def discover_platform(self, platform_name: str, *, sort: str = "popular",
                           query: str = "", page: int = 1, limit: int = 40,
                           provider: str = "") -> dict:
@@ -4632,6 +4703,41 @@ class ROMarr:
                        "sort": sort, "query": str(query or "").strip()[:200],
                        "page": max(1, int(page or 1))})
         return result
+
+    def _owned_platforms_by_title(self) -> dict[str, set[str]]:
+        """Title key -> every platform slug the local library holds it on."""
+        out: dict[str, set[str]] = {}
+        for key, slug in self._owned_keys():
+            out.setdefault(key, set()).add(slug)
+        return out
+
+    def other_platforms(self, title: str, slug: str) -> list[dict]:
+        """Where else this game stands: owned, downloading or wanted elsewhere.
+
+        Gamarr's "add another platform of an owned game": the game page lists
+        each other platform the title is on, so adding the Switch copy of a
+        game you own on PS4 is one click instead of a new search.
+        """
+        key = self._title_key(title)
+        if not key:
+            return []
+        here = str(slug or "").casefold()
+        known = self._owned_keys()
+        slugs = {s for k, s in known if k == key}
+        slugs |= {q.platform.casefold() for q in self.store.queue
+                  if self._title_key(q.game) == key}
+        slugs |= {w.platform.casefold() for w in self.store.wanted
+                  if self._title_key(w.game) == key}
+        out = []
+        for other in sorted(slugs - {here, ""}):
+            state = self._game_state(title, other, known)
+            if not state:
+                continue
+            platform = resolve(other)
+            out.append({"platform": other,
+                        "platform_name": platform.name if platform else other,
+                        "state": state})
+        return out
 
     def _game_state(self, title: str, slug: str, known: set | None = None) -> str:
         """library | downloading | monitored | unmonitored | '' for one game."""
@@ -4806,6 +4912,7 @@ class ROMarr:
                          if name else {}),
                 "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else "",
                 "versions": versions,
+                "other_platforms": self.other_platforms(name, slug) if name else [],
                 "recommended_reason": comparison.get("reason", ""),
                 "ambiguous": len(matches) > 1,
                 "preferred_version": chosen,
@@ -5689,6 +5796,7 @@ class ROMarr:
                                       platform_folders=target_folders,
                                       requested_game=requested_game,
                                       catalog_platforms=catalog_platforms,
+                                      staged_scan=self._extracted_scanner(source.name, platform, None),
                                       **self._import_hash_options())
         except (OSError, ValueError) as err:
             reason = f"could not prepare scanned import: {err}"
@@ -6071,6 +6179,32 @@ class ROMarr:
                 pending |= _asked(item.parts)
                 monitored = item.monitored
         return PendingParts(pending, monitored)
+
+    def _retain_updates(self, game: str, platform, outcomes, label: str = "") -> list[str]:
+        """Remove updates older than the newest `keep_update_versions`.
+
+        Only folders this import filed an update into are looked at, and the
+        files it just wrote are never removed. Off (0) by default.
+        """
+        try:
+            keep = update_retention.parse_keep(self.store.settings.get(update_retention.SETTING_KEY, 0))
+        except ValueError:
+            return []
+        if keep <= 0 or platform.slug not in PACKAGE_PLATFORMS:
+            return []
+        written = [Path(o.destination) for o in outcomes if o.ok and o.destination]
+        folders = [p.parent for p in written
+                   if imported_role(p, game, platform.slug) == "update"]
+        if not folders:
+            return []
+        removed, failed = update_retention.prune(folders, keep, platform.slug, protect=written)
+        for path in removed:
+            self.store.record(Event(kind="update", game=game, platform=platform.slug,
+                                    release=path.name, library=label,
+                                    detail=f"older update removed (keeping the newest {keep})"))
+        for path, error in failed:
+            log.warning("could not remove superseded update %s: %s", path, error)
+        return [p.name for p in removed]
 
     def _settle_parts(self, queue_item, platform, outcomes, pending: "PendingParts") -> None:
         """Leave on Wanted exactly the asked-for package parts the import did not bring.
@@ -11260,6 +11394,41 @@ class ROMarr:
                 out["problem"] = str(err)
         return out
 
+    def _extracted_scanner(self, name: str, platform, queue_item):
+        """A `staged_scan` hook for `import_rom`, or None when it is not needed.
+
+        Runs the enabled scanners again on what an archive unpacked to, in its
+        private staging folder, before anything is published. The download
+        scan already judged the archive; ClamAV may skip an oversized or
+        encrypted member and hash reputation never sees inside one, so the
+        extracted bytes get their own verdict. Fail-closed like the download
+        scan: no verdict refuses the file. An infection marks the queue row as
+        the release's fault, so failed download handling replaces it.
+        """
+        settings = self.store.settings
+        if not settings.get("scan_extracted_files", True):
+            return None
+        if not any(settings.get(key) for key in (
+                "clamav_enabled", "scanner_defender_enabled", "scanner_mwm_enabled",
+                "scanner_vt_enabled")):
+            return None
+
+        def scan_staged(path: Path) -> None:
+            try:
+                found, _ = scanners.scan(settings, self._env, path)
+            except (scanners.ScanUnavailable, OSError) as err:
+                raise ValueError(f"extracted files could not be scanned: {err}") from err
+            if not found:
+                return
+            detail = "Malware scan after extraction: " + "; ".join(
+                f"{f.signature} in {Path(f.path).name}" for f in found)
+            # The failed outcome is recorded and notified once by the caller.
+            if queue_item is not None:
+                queue_item.release_fault = True
+            raise ValueError(detail)
+
+        return scan_staged
+
     def _virus_check(self, path: Path, name: str, platform, queue_item, *,
                      notify=None) -> dict | None:
         """None when a finished download may be imported, else why not.
@@ -11663,6 +11832,7 @@ class ROMarr:
                     translation=is_translation(name),
                     platform_folders=target_folders,
                     member_paths=members,
+                    staged_scan=self._extracted_scanner(name, platform, queue_item),
                     **self._import_hash_options(),
                     **({"selected_primaries": selected_primaries} if selected_primaries is not None else {}),
                     **({"bundle_routes": bundle_routes} if bundle_routes is not None else {}))
@@ -11722,6 +11892,10 @@ class ROMarr:
                 continue
 
             outcomes = confirm_in_library(outcomes, self.library_root(target_cfg))
+            if str((target_cfg or {}).get("type") or "").lower() == "gamevault":
+                outcomes = gamevault.rename_outcomes(
+                    outcomes, platform.slug,
+                    getattr(queue_item, "game", "") or name, release=name)
             all_ok = all(o.ok for o in outcomes)
             fulfils_base = not (queue_item and queue_item.import_intent.get("existing_game"))
             req_id = getattr(queue_item, "external_request_id", "") if queue_item is not None else ""
@@ -11812,6 +11986,7 @@ class ROMarr:
                            for identity in _fulfil_identities(name, outcomes)):
                         self.store.fulfil(w.game, w.platform)
                 self._settle_parts(queue_item, platform, outcomes, pending)
+                self._retain_updates(queue_item.game, platform, outcomes, label)
                 # Close the aliasing gap on this platform: drop wanted titles
                 # that are already present and verified in the library but were
                 # never fulfilled (word-order/alias titles, pre-existing stale
@@ -12595,6 +12770,15 @@ def make_handler(service: ROMarr):
                 if not term or len(term) > 200:
                     return self._json(400, {"error": "q is required"})
                 return self._json(200, service.lookup(term, (query.get("platform") or [""])[0]))
+            if route.path == "/api/v1/game/time-to-beat":
+                return self._json(200, service.time_to_beat((query.get("title") or [""])[0]))
+            if route.path == "/api/v1/lancache/prefill":
+                return self._json(200, service.lancache_prefill_status())
+            if route.path == "/api/v1/i18n":
+                return self._json(200, i18n.payload(
+                    (query.get("lang") or [""])[0],
+                    service.store.settings.get(i18n.SETTING_KEY, ""),
+                    self.headers.get("Accept-Language", "")))
             if route.path == "/api/v1/game/detail":
                 return self._json(200, service.game_detail(
                     (query.get("platform") or [""])[0],
@@ -12643,6 +12827,16 @@ def make_handler(service: ROMarr):
                     query=(query.get("q") or [""])[0],
                     page=_int("page", 1), limit=_int("limit", 40),
                     provider=(query.get("provider") or [""])[0]))
+            if route.path == "/api/v1/discover/saved":
+                return self._json(200, {"items": discover_saved.listing(service.store.settings),
+                                        "max": discover_saved.MAX_SAVED})
+            if route.path == "/api/v1/discover/scene":
+                try:
+                    limit = int((query.get("limit") or ["60"])[0] or 60)
+                except ValueError:
+                    limit = 60
+                return self._json(200, service.discover_scene(
+                    limit=limit, refresh=(query.get("refresh") or [""])[0] == "1"))
             if route.path == "/api/v1/discover":
                 return self._json(200, metadata_discover(
                     service.store.list_items("metadata_providers"),
@@ -13112,6 +13306,32 @@ def make_handler(service: ROMarr):
                     return self._json(200, data)
                 except ValueError as err:
                     return self._json(400, {"ok": False, "error": str(err)})
+            if route.path == "/api/v1/backlog/journal":
+                journal = service.play_journal()
+                try:
+                    key = journal.key((query.get("game_key") or [""])[0],
+                                      title=(query.get("title") or [""])[0],
+                                      platform=(query.get("platform") or [""])[0])
+                except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
+                return self._json(200, {"game_key": key, "entries": journal.entries(key),
+                                        "screenshots": journal.screenshots(key)})
+            if route.path == "/api/v1/backlog/screenshot":
+                try:
+                    found = service.play_journal().screenshot_file((query.get("id") or [""])[0])
+                except ValueError:
+                    found = None
+                if found is None:
+                    return self._json(404, {"error": "no such screenshot"})
+                data, ctype = found
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+                self.send_header("Cache-Control", "private, max-age=86400")
+                self.end_headers()
+                return self.wfile.write(data)
             if route.path == "/api/v1/backlog/roulette":
                 try:
                     cached = getattr(service, "_library_cache", None)
@@ -13833,6 +14053,11 @@ def make_handler(service: ROMarr):
             # which is not a refusal. Only this route is bounded here: a
             # restore legitimately posts a large backup, and a blanket cap
             # would break it.
+            # Base64 grows an image by a third; leave room for the JSON around it.
+            if (route.path == "/api/v1/backlog/screenshot"
+                    and length > SCREENSHOT_MAX_BYTES * 4 // 3 + 64 * 1024):
+                self._discard(length)
+                return self._json(413, {"error": "Screenshots can be at most 8 MB"})
             if route.path == "/api/v1/lists/device" and length > DEVICE_REPORT_MAX_BYTES:
                 self._discard(length)
                 return self._json(413, {"error": "Device report is too large"})
@@ -13864,6 +14089,24 @@ def make_handler(service: ROMarr):
 
             if route.path.startswith("/api/v1/soundtracks/") and not isinstance(body, dict):
                 return self._json(400, {"error": "expected a JSON object"})
+            if route.path == "/api/v1/discover/saved":
+                # One route for save and delete so the spec stays one path:
+                # {"name", "filter"} saves or replaces, {"name", "delete": true}
+                # removes.
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "expected a JSON object"})
+                try:
+                    if body.get("delete"):
+                        items = discover_saved.delete(service.store.settings, body.get("name"))
+                    else:
+                        items = discover_saved.save(service.store.settings,
+                                                    body.get("name"), body.get("filter"))
+                except KeyError:
+                    return self._json(404, {"error": "no saved filter by that name"})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                service.store.update_settings({discover_saved.SETTING_KEY: items})
+                return self._json(200, {"items": items, "max": discover_saved.MAX_SAVED})
             if route.path == "/api/v1/soundtracks/undo":
                 if not isinstance(body, dict):
                     return self._json(400, {"error": "expected a JSON object"})
@@ -15054,6 +15297,40 @@ def make_handler(service: ROMarr):
                     )
                     return self._json(200, {"ok": True, "item": entry.to_dict()})
                 except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
+            if route.path == "/api/v1/lancache/prefill":
+                dry_run = bool(body.get("dry_run")) if isinstance(body, dict) else False
+                try:
+                    return self._json(200, service.start_lancache_prefill(dry_run=dry_run))
+                except ValueError as err:
+                    return self._json(400, {"ok": False, "error": str(err)})
+                except RuntimeError as err:
+                    return self._json(409, {"ok": False, "error": str(err)})
+            if route.path in ("/api/v1/backlog/journal", "/api/v1/backlog/journal/delete",
+                              "/api/v1/backlog/screenshot", "/api/v1/backlog/screenshot/delete"):
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "expected a JSON object"})
+                journal = service.play_journal()
+                ident = {"game_key": str(body.get("game_key") or ""),
+                         "title": str(body.get("title") or ""),
+                         "platform": str(body.get("platform") or "")}
+                try:
+                    if route.path == "/api/v1/backlog/journal":
+                        return self._json(200, {"ok": True, "item": journal.add_entry(
+                            **ident, played_on=body.get("played_on"),
+                            minutes=body.get("minutes"), note=str(body.get("note") or ""))})
+                    if route.path == "/api/v1/backlog/screenshot":
+                        try:
+                            data = base64.b64decode(str(body.get("data") or ""), validate=True)
+                        except (ValueError, binascii.Error):
+                            return self._json(400, {"ok": False, "error": "data must be base64"})
+                        return self._json(200, {"ok": True, "item": journal.add_screenshot(
+                            data=data, caption=str(body.get("caption") or ""), **ident)})
+                    remove = (journal.delete_entry if route.path.endswith("journal/delete")
+                              else journal.delete_screenshot)
+                    ok = remove(int(body.get("id")))
+                    return self._json(200 if ok else 404, {"ok": ok})
+                except (TypeError, ValueError) as err:
                     return self._json(400, {"ok": False, "error": str(err)})
             if route.path == "/api/v1/moonlight/pin":
                 return self._json(200, service.moonlight_pin(body))

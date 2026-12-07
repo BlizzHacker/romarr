@@ -24,6 +24,7 @@ METAINFO = "packaging/flatpak/app.romarr.ROMarr.metainfo.xml"
 FORMULA = "packaging/homebrew/Formula/romarr.rb"
 ASUSTOR_LOG = "packaging/asustor/apk/CONTROL/changelog.txt"
 TRUENAS_APP = "packaging/truenas/ix-dev/community/romarr/app.yaml"
+HELM_CHART = "packaging/helm/romarr/Chart.yaml"
 # Every file whose version text is simply old -> new.
 VERSIONED = (
     "homeassistant/romarr/config.yaml",
@@ -143,11 +144,11 @@ def _pin_digests(text: str, old: str, new: str, digest: str) -> str:
     return re.sub(rf'(tag: "){re.escape(old)}@sha256:[0-9a-f]{{64}}(")', rf"\g<1>{new}@{digest}\g<2>", text)
 
 
-def _bump_patch(text: str) -> str:
-    """TrueNAS wants its own catalogue version raised for every app change."""
+def _bump_patch(text: str, where: str = TRUENAS_APP) -> str:
+    """TrueNAS and Helm want their own catalogue/chart version raised for every app change."""
     match = re.search(r"^version: (\d+)\.(\d+)\.(\d+)$", text, re.M)
     if not match:
-        raise ReleaseError(f"{TRUENAS_APP}: no catalogue 'version: X.Y.Z' line to raise.")
+        raise ReleaseError(f"{where}: no catalogue 'version: X.Y.Z' line to raise.")
     major, minor, patch = match.groups()
     return text.replace(match.group(0), f"version: {major}.{minor}.{int(patch) + 1}", 1)
 
@@ -222,6 +223,12 @@ def bump(root: Path, new: str, facts: Facts, old: str | None = None) -> list[str
         if tree.exists(relative):
             tree.edit(relative, lambda text: swap(text, old, new))
     tree.edit(TRUENAS_APP, _bump_patch)
+    # Optional: the release rehearsal runs this script against the default
+    # branch, which may not have the chart yet.
+    if tree.exists(HELM_CHART):
+        tree.edit(HELM_CHART, lambda text: _bump_patch(
+            re.sub(rf'^(appVersion: "){re.escape(old)}(")$', rf"\g<1>{new}\g<2>", text, flags=re.M),
+            HELM_CHART))
     tree.write(DIGESTS, _digests(new, facts.source))
     tree.edit(FLATPAK, lambda text: _release_link(text, old, new, facts.source["sha256"], "flatpak"))
     tree.edit(FORMULA, lambda text: _release_link(text, old, new, facts.source["sha256"], "formula"))
@@ -261,6 +268,8 @@ def verify(root: Path, version: str, facts: Facts | None = None) -> list[str]:
     expect("homeassistant/romarr/config.yaml", r'^version: "([^"]+)"$', "version")
     expect("packaging/umbrel/romarr/umbrel-app.yml", r'^version: "([^"]+)"$', "version")
     expect(TRUENAS_APP, r"^app_version: (\S+)$", "app_version")
+    if tree.exists(HELM_CHART):
+        expect(HELM_CHART, r'^appVersion: "([^"]+)"$', "appVersion")
     expect("packaging/synology/spksrc/cross/romarr/Makefile", r"^PKG_VERS = (\S+)$", "PKG_VERS")
     expect("packaging/synology/spksrc/spk/romarr/Makefile", r"^SPK_VERS = (\S+)$", "SPK_VERS")
     expect(FLATPAK, r"archive/refs/tags/v(\S+?)\.tar\.gz", "source tag")

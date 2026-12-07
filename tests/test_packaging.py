@@ -72,6 +72,7 @@ def package_versions() -> dict[str, str]:
         "umbrel version": only(r'^version: "([\d.]+)"$', read("umbrel/romarr/umbrel-app.yml")),
         "umbrel image": only(r"blizzhacker/romarr:([\d.]+)@", read("umbrel/romarr/docker-compose.yml")),
         "truenas custom app": only(r"blizzhacker/romarr:([\d.]+)", read("truenas/custom-app.yaml")),
+        "helm appVersion": only(r'^appVersion: "([\d.]+)"$', read("helm/romarr/Chart.yaml")),
         "winget folder": winget.name,
         "winget PackageVersion": only(r"^PackageVersion: ([\d.]+)$", winget_text),
         "winget zip": only(r"ROMarr-([\d.]+)-win-x64\.zip", winget_text),

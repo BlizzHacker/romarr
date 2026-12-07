@@ -369,6 +369,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "compress_switch_xci": False,
     # "<solid|block>:<level>", level 1-22. An .xci is always sent as block.
     "nsz_compression": "block:18",
+    "keep_update_versions": 0,      # update_retention.py: 0 keeps every update
+    "ui_language": "",              # i18n.py: "" follows the browser
+    "lancache_steam_prefill": "",   # lancache.py: path to SteamPrefill; "" is off
+    "lancache_prefill_mode": "selected",
+    "lancache_prefill_os": "windows",
     "game_package_folders": True,   # RomM libraries: base/update/DLC in <Title>/, update/, dlc/
     "retain_downloads_after_import": True,
     "overwrite_existing": False,
@@ -414,6 +419,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # entry keeps a ledger of what it already added, so a list re-syncing
     # never resurrects a title that was acquired and fulfilled.
     "import_lists": [],
+    "discover_saved_filters": [],   # see discover_saved.py
     "owned_devices": [],
     "list_sync_interval_hours": 6,
     # Download clients and indexers, each a list of stored configurations.
@@ -437,6 +443,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "scanner_mwm_enabled": False,
     "scanner_mwm_url": "",
     "scanner_vt_enabled": False,
+    # Scan what an archive unpacks to, as well as the archive itself, before
+    # it is published. Hash-based and some local scanners never look inside
+    # a 7z or RAR, so the extracted files are the bytes that matter.
+    "scan_extracted_files": True,
     # Failed download handling, the same idea Radarr and Sonarr have: a
     # release that could not be downloaded is not one to choose again. When
     # on, a download that the client refused, that finished with no ROMs in
@@ -1170,6 +1180,31 @@ class Store:
             patch = dict(patch, plugin_hosts=", ".join(parse_hosts(patch["plugin_hosts"])))
         if "max_queue" in patch:
             patch = dict(patch, max_queue=self.parse_max_queue(patch["max_queue"]))
+        if "ui_language" in patch:
+            from . import i18n
+            value = str(patch["ui_language"] or "").strip().lower()
+            if not i18n.valid_setting(value):
+                raise ValueError("ui_language must be one of: "
+                                 + ", ".join(i18n.languages()) + " (or empty)")
+            patch = dict(patch, ui_language=value)
+        if "lancache_prefill_mode" in patch:
+            from .lancache import parse_mode
+            patch = dict(patch, lancache_prefill_mode=parse_mode(patch["lancache_prefill_mode"]))
+        if "lancache_prefill_os" in patch:
+            from .lancache import OS_CHOICES
+            system = str(patch["lancache_prefill_os"] or "windows").strip().lower()
+            if system not in OS_CHOICES:
+                raise ValueError("lancache_prefill_os must be one of: " + ", ".join(OS_CHOICES))
+            patch = dict(patch, lancache_prefill_os=system)
+        if "lancache_steam_prefill" in patch:
+            path = str(patch["lancache_steam_prefill"] or "").strip()
+            if path:
+                from .lancache import validate_program
+                validate_program(path)
+            patch = dict(patch, lancache_steam_prefill=path)
+        if "keep_update_versions" in patch:
+            from .update_retention import parse_keep
+            patch = dict(patch, keep_update_versions=parse_keep(patch["keep_update_versions"]))
         with self._lock:
             # No catalog provenance can be trusted without a selected DAT root.
             # Refuse the whole patch before changing memory or the saved file.

@@ -1,0 +1,87 @@
+"""Web UI translations: the catalog, language choice, setting and route."""
+
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from romarr import i18n
+from romarr.ui import JS, NAV
+
+
+def test_german_is_offered_and_english_is_first():
+    langs = i18n.languages()
+    assert list(langs)[0] == "en"
+    assert langs["de"] == "Deutsch"
+
+
+def test_every_sidebar_label_has_a_german_string():
+    de = i18n.strings("de")
+    for group, items in NAV:
+        assert group in de, group
+        for _, label, _ in items:
+            assert label in de, label
+
+
+def test_every_catalog_key_is_text_the_ui_shows():
+    from pathlib import Path
+    import romarr.ui
+    source = Path(romarr.ui.__file__).read_text(encoding="utf-8").replace("\\u2014", "\u2014")
+    for path in i18n.LOCALE_DIR.glob("*.json"):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for key, value in data.items():
+            if key.startswith("_"):
+                continue
+            assert isinstance(value, str) and value.strip(), (path.name, key)
+            assert key in source, f"{path.name}: {key!r} is not in the UI"
+
+
+def test_english_has_no_strings_and_unknown_languages_fall_back():
+    assert i18n.strings("en") == {}
+    assert i18n.strings("xx") == {}
+    assert i18n.choose("xx") == "en"
+
+
+@pytest.mark.parametrize("header,want", [
+    ("de-DE,de;q=0.9,en;q=0.8", "de"),
+    ("en-US,de;q=0.5", "en"),
+    ("fr;q=1, de;q=0.3", "de"),
+    ("de;q=0", "en"),
+    ("", "en"),
+    ("*", "en"),
+])
+def test_accept_language(header, want):
+    assert i18n.from_accept_language(header) == want
+
+
+def test_request_beats_setting_beats_browser():
+    assert i18n.choose("de", "en", "en") == "de"
+    assert i18n.choose("", "de", "en") == "de"
+    assert i18n.choose("", "", "de") == "de"
+    assert i18n.payload("de")["strings"]["Games"] == "Spiele"
+
+
+def test_setting_accepts_only_known_languages(tmp_path):
+    from romarr.store import Store
+    store = Store(str(tmp_path / "romarr.json"))
+    assert store.settings.get("ui_language") == ""
+    store.update_settings({"ui_language": "DE"})
+    assert store.settings["ui_language"] == "de"
+    with pytest.raises(ValueError):
+        store.update_settings({"ui_language": "klingon"})
+    store.update_settings({"ui_language": ""})
+    assert store.settings["ui_language"] == ""
+
+
+def test_translate_helper_falls_back_to_english():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    start = JS.index("let I18N=")
+    end = JS.index("function applyI18n(", start)
+    src = (JS[start:end]
+           + "I18N={language:'de',languages:{},strings:{Games:'Spiele'}};"
+           + "process.stdout.write(JSON.stringify([t('Games'),t('Not translated')]));")
+    out = subprocess.run([node, "-e", src], capture_output=True, text=True, check=True).stdout
+    assert json.loads(out) == ["Spiele", "Not translated"]

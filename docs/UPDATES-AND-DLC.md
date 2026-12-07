@@ -93,3 +93,17 @@ Turn the layout off under **Settings → Media Management → In RomM libraries,
 file games with updates and DLC as one game folder** (`game_package_folders`,
 on by default).
 Files already in your library are never moved.
+
+## Keep only the newest updates
+
+Each update lands beside the ones before it, so a game's `update/` folder
+grows with every patch. Set **Settings → Media Management → Keep only the
+newest N updates of each game** (`keep_update_versions`) to remove older
+updates when a newer one is imported. `0`, the default, keeps them all.
+
+Only what can be proved is removed. The file must be an update (by its
+header, title ID, `update/` folder or name), its version must be readable
+from its name (`[v131072]`, `A0105-V0100`, `v1.05`), and it must belong to
+the same game as the newer ones. A file with no readable version, a link,
+a version that ties with a kept one and the file just imported are never
+removed. Each removal is written to History.

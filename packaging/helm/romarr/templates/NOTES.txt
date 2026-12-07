@@ -1,0 +1,16 @@
+ROMarr is starting. Open it with:
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}/
+{{- end }}
+{{- else }}
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "romarr.fullname" . }} 6868:{{ .Values.service.port }}
+  then http://127.0.0.1:6868/
+{{- end }}
+
+The first visit asks you to create the admin account.
+{{- if not .Values.persistence.library.enabled }}
+
+No library volume is mounted. Set persistence.library.existingClaim and
+persistence.library.enabled=true so ROMarr has somewhere to file games.
+{{- end }}

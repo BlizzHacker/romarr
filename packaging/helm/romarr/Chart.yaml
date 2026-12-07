@@ -1,0 +1,26 @@
+apiVersion: v2
+name: romarr
+description: The *arr for games. Request a title and ROMarr searches your indexers through Prowlarr, grabs the best release and files it into RomM, Gaseous, Retrom or a plain folder tree.
+type: application
+# The chart's own version. Bump it on any change to this folder.
+version: 0.1.0
+# The ROMarr release this chart installs by default; kept in step with the
+# other store packages by tests/test_packaging.py.
+appVersion: "1.22.2"
+home: https://romarr.app
+icon: https://raw.githubusercontent.com/BlizzHacker/romarr/main/website/assets/romarr-icon-512.png
+sources:
+  - https://github.com/BlizzHacker/romarr
+keywords:
+  - rom
+  - games
+  - emulation
+  - arr
+  - prowlarr
+  - romm
+maintainers:
+  - name: BlizzHacker
+    url: https://github.com/BlizzHacker
+annotations:
+  artifacthub.io/license: MIT
+  artifacthub.io/category: integration-delivery

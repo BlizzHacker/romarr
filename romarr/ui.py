@@ -1594,6 +1594,26 @@ function toast(msg){
 }
 
 /* ---------------- sidebar ---------------- */
+// Translations (romarr/i18n.py). A string is its own key, so t() hands
+// back the English text when no translation exists.
+let I18N={language:'en',languages:{en:'English'},strings:{}};
+const t=s=>(I18N.strings&&I18N.strings[s])||s;
+function applyI18n(root=document){
+  for(const el of root.querySelectorAll('.navgroup .group-title, .navlinks .nav .lbl, [data-i18n]')){
+    const key=el.dataset.i18nKey||el.textContent;
+    el.dataset.i18nKey=key;
+    el.textContent=t(key);
+  }
+  for(const el of root.querySelectorAll('[data-i18n-placeholder]'))
+    el.placeholder=t(el.dataset.i18nPlaceholder);
+  document.documentElement.lang=I18N.language||'en';
+}
+async function loadI18n(lang=''){
+  try{
+    I18N=await j('/api/v1/i18n'+(lang?'?lang='+encodeURIComponent(lang):''));
+  }catch(_){return;}
+  applyI18n();
+}
 function sidebarSyncNav(page){
   const current = [...document.querySelectorAll('.nav[data-page]')]
     .find(link=>link.dataset.page===page);
@@ -1751,7 +1771,7 @@ function go(pageSpec){
     collections:'Collections \u2014 full sets and 1G1R',
     getstarted:'Get Started',setup:'Setup Guide',reports:'Reports & Help',
     hub:'ROM Hub — Plugins',emulators:'Emulator Hub',portal:'Library & Devices',assistant:'Chat Agent',cloud:'Cloud & File Hosts',agents:'AI Agents (MCP)'};
-  $('#top h1').textContent=titles[page]||'ROMarr';
+  $('#top h1').textContent=t(titles[page]||'ROMarr');
   $('#search').classList.toggle('hide', page !== 'library');
   (RENDER[page]||RENDER.library)();
 }
@@ -3012,7 +3032,7 @@ RENDER.library=async()=>{
       data-shelf="${i}" role="button" tabindex="0" aria-label="${esc(g.name)} · ${esc(g.platform||'')}" style="cursor:pointer" title="Open game details and notes">
     <div class="art" style="background-image:url('${esc(g.cover||'')}')"></div>
     <div class="nm">${esc(g.name)}</div>
-    <div class="pf">${esc(g.platform||'')}</div>${mark(g)}</div>`).join('')}</div>`;
+    <div class="pf">${esc(g.platform||'')}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}</div>`).join('')}</div>`;
   const more=LIB.offset+items.length<d.total
     ?`<div class="row" style="justify-content:center;margin:16px 0">
        <button class="btn" id="lib-more">Show more
@@ -3229,6 +3249,14 @@ RENDER.add=async()=>{
   };
 };
 
+// The offline classifier's read of a release, shown only when it is sure
+// the release is something other than the game itself. It never scores.
+function kindPill(k){
+  if(!k||k.label==='game'||!(k.confidence>=0.6))return '';
+  const names={update:'Update?',dlc:'DLC?',crack:'Crack only?',demo:'Demo?',extra:'Extra?'};
+  const n=names[k.label];
+  return n?` <span class="pill" title="An offline model reads this as ${esc(k.label)} (${Math.round(k.confidence*100)}% sure). It does not change the score.">${n}</span>`:'';
+}
 RENDER.search=async()=>{
   const version=typeof pageVersion==='number'?pageVersion:null;
   const current=()=>version===null||(version===pageVersion&&activePage==='search');
@@ -3304,6 +3332,7 @@ RENDER.search=async()=>{
           ${r.torrent_file_path?`<div class="help" title="Only this path is selected from the collection">File: <code>${esc(r.torrent_file_path)}</code></div>`:''}
           ${r.platform?` <span class="pill" title="Target platform">${esc(r.platform)}</span>`:''}
           ${r.package?` <span class="pill" title="What this release holds: base game, update, DLC or a pack">${esc(r.package)}</span>`:''}
+          ${kindPill(r.kind)}
           ${r.private?' <span class="pill">private</span>':''}
           ${r.protocol==='usenet'?' <span class="pill">usenet</span>':''}</td>
         <td style="white-space:nowrap">${mb(r.size)}</td>
@@ -3495,6 +3524,7 @@ RENDER.game=async()=>{
   $('#page').innerHTML=`<div class="card"><h2>${esc(d.title)}</h2><p class="help">${details}</p>
     ${cover?`<img src="${esc(cover)}" alt="${esc(d.title)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
+    <p class="help" id="game-ttb" hidden></p>
     ${offlineNote?`<p class="help" role="status">${esc(offlineNote)}</p>`:''}
     ${d.link_notice?`<p class="help" role="status" id="game-link-notice">${esc(d.link_notice)}</p>`:''}
     <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
@@ -3503,9 +3533,14 @@ RENDER.game=async()=>{
     <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
     <p class="help">${esc(it.summary||'')}</p></div>
     ${gameVersionsCard(d)}
+    ${gameOtherPlatformsCard(d)}
+    <div class="card" id="game-journal"><h3>Play journal</h3><p class="help">Loading…</p></div>
     <div class="card"><h3>Downloads</h3>${(d.queue||[]).map(q=>`<p>${esc(q.release)} · ${esc(q.state)}<br><span class="help">${esc(q.detail||'')}</span></p>`).join('')||'<p class="help">No downloads for this game.</p>'}</div>
     <div class="card"><h3>History</h3>${(d.history||[]).map(h=>`<p>${esc(h.kind)} · ${esc(h.detail||'')}</p>`).join('')||'<p class="help">No events yet.</p>'}</div>`;
   wireVersionActions(d,current);
+  wireOtherPlatforms(d,current);
+  if(d.title)gameJournal(d,current);
+  if(d.title)gameTimeToBeat(d,current);
   const romm=$('#game-romm');
   if(romm){const url=gameDetailURL(d.romm_url);if(url)romm.href=url;else romm.remove();}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
@@ -3523,6 +3558,110 @@ RENDER.game=async()=>{
     if(current()&&r.ok)go(ROUTE_SPEC);
   });
 };
+// The same game on other platforms (Gamarr's "add another platform of an
+// owned game"): where else it is owned or wanted, and one control to add it
+// on a platform it is not on yet.
+function gameOtherPlatformsCard(d){
+  if(!d.title)return '';
+  const label={library:'In library',downloading:'Downloading',monitored:'Wanted',unmonitored:'Wishlist'};
+  const rows=d.other_platforms||[];
+  const taken=new Set([String(d.platform||'').toLowerCase(),...rows.map(r=>r.platform)]);
+  const choices=PLATFORMS.filter(p=>!taken.has(String(p.slug).toLowerCase()));
+  return `<div class="card"><h3>Other platforms</h3>
+    ${rows.length?`<div class="tablewrap"><table><thead><tr><th>Platform</th><th>State</th></tr></thead><tbody>
+      ${rows.map(r=>`<tr><td><a href="${esc(gameHref(r.platform,'',d.title))}">${esc(r.platform_name)}</a></td><td>${esc(label[r.state]||r.state)}</td></tr>`).join('')}
+    </tbody></table></div>`:'<p class="help">Not in your library or Wanted on any other platform.</p>'}
+    ${choices.length?`<div class="row" style="gap:6px;flex-wrap:wrap">
+      <label class="help" for="game-other-plat" style="margin:0">Add on</label>
+      <select id="game-other-plat">${choices.map(p=>`<option value="${esc(p.slug)}">${esc(p.name)}</option>`).join('')}</select>
+      <button class="btn ghost" id="game-other-add">Monitor and search</button>
+      <button class="btn ghost" id="game-other-wish">Save to wishlist</button></div>`:''}</div>`;
+}
+function wireOtherPlatforms(d,current){
+  const add=async(monitored,search)=>{
+    const platform=$('#game-other-plat')?.value;
+    if(!platform)return;
+    const r=await j('/api/v1/wanted/add',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({game:d.title,platform,monitored,search})}).catch(()=>({ok:false}));
+    refreshCounts();if(!current())return;
+    toast(r.ok?(r.search?.ok?'Download started':search?'No release yet; monitoring is on':'Saved to wishlist'):r.error||'Could not save');
+    if(r.ok)go(ROUTE_SPEC);
+  };
+  $('#game-other-add')?.addEventListener('click',()=>add(true,true));
+  $('#game-other-wish')?.addEventListener('click',()=>add(false,false));
+}
+// IGDB's time to beat, fetched after the page so a slow answer never holds
+// it up. Hidden when IGDB is not configured or knows nothing.
+async function gameTimeToBeat(d,current){
+  const r=await j('/api/v1/game/time-to-beat?title='+encodeURIComponent(d.title)).catch(()=>null);
+  const el=$('#game-ttb');
+  if(!current()||!el||!r||!r.found)return;
+  const h=s=>s?(s>=3600?`${Math.round(s/360)/10}h`:`${Math.round(s/60)}m`):'';
+  const parts=[['Main',r.hastily],['Normal',r.normally],['Completionist',r.completely]]
+    .filter(([,s])=>s).map(([l,s])=>`${l} ${h(s)}`);
+  if(!parts.length)return;
+  el.textContent=`Time to beat: ${parts.join(' · ')} (IGDB${r.count?`, ${r.count} players`:''})`;
+  el.hidden=false;
+}
+// Play journal and screenshots: dated sessions with a length and a note,
+// and the user's own screenshots. Keyed like the backlog, by platform and
+// title, so it follows the game whichever library row is showing.
+async function gameJournal(d,current){
+  const ident={title:d.title,platform:d.platform};
+  const box=$('#game-journal');
+  const q=new URLSearchParams(ident);
+  const r=await j('/api/v1/backlog/journal?'+q).catch(()=>null);
+  if(!current()||!box)return;
+  if(!r||r.error){box.innerHTML='<h3>Play journal</h3><p class="help">The journal could not be read.</p>';return;}
+  const today=new Date().toISOString().slice(0,10);
+  const hm=m=>m?(m>=60?`${Math.floor(m/60)}h${m%60?` ${m%60}m`:''}`:`${m}m`):'';
+  const total=(r.entries||[]).reduce((n,e)=>n+(e.minutes||0),0);
+  box.innerHTML=`<h3>Play journal${total?` <span class="help" style="font-weight:400">· ${esc(hm(total))} logged</span>`:''}</h3>
+    <div class="row" style="gap:6px;flex-wrap:wrap;align-items:flex-end">
+      <div class="field"><label for="gj-day">Played on</label><input id="gj-day" type="date" value="${today}" max="${today}"></div>
+      <div class="field"><label for="gj-min">Minutes</label><input id="gj-min" type="number" min="0" max="1440" step="5" style="width:90px"></div>
+      <div class="field" style="flex:1;min-width:200px"><label for="gj-note">Note</label><input id="gj-note" maxlength="2000" placeholder="What happened this session"></div>
+      <button class="btn ghost" id="gj-add">Add entry</button></div>
+    ${(r.entries||[]).length?`<ul style="margin:8px 0;padding-left:18px">${r.entries.map(e=>`<li><strong>${esc(e.played_on)}</strong>${e.minutes?` · ${esc(hm(e.minutes))}`:''}${e.note?` · ${esc(e.note)}`:''}
+      <button class="mini" data-gj-del="${e.id}" aria-label="Delete entry from ${esc(e.played_on)}">Delete</button></li>`).join('')}</ul>`
+      :'<p class="help">No sessions logged yet.</p>'}
+    <h3 style="margin-top:12px">Screenshots</h3>
+    <div class="row" style="gap:6px;flex-wrap:wrap">
+      <input id="gj-shot" type="file" accept="image/png,image/jpeg,image/webp,image/gif" aria-label="Choose a screenshot">
+      <input id="gj-cap" maxlength="200" placeholder="Caption (optional)">
+      <button class="btn ghost" id="gj-upload">Upload</button></div>
+    ${(r.screenshots||[]).length?`<div class="grid" style="margin-top:8px">${r.screenshots.map(x=>`<figure class="tile" style="margin:0">
+      <a href="/api/v1/backlog/screenshot?id=${x.id}" target="_blank" rel="noopener"><img src="/api/v1/backlog/screenshot?id=${x.id}" alt="${esc(x.caption||'Screenshot of '+d.title)}" loading="lazy" style="width:100%;height:auto"></a>
+      <figcaption class="help">${esc(x.caption||'')} <button class="mini" data-gs-del="${x.id}" aria-label="Delete screenshot">Delete</button></figcaption></figure>`).join('')}</div>`
+      :'<p class="help">No screenshots yet.</p>'}`;
+  const post=async(path,body)=>{
+    const res=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const out=await res.json().catch(()=>({}));
+    if(!res.ok){toast(out.error||'Could not save');return false;}
+    return true;
+  };
+  const again=()=>{if(current())gameJournal(d,current);};
+  $('#gj-add').onclick=async()=>{
+    const minutes=$('#gj-min').value;
+    if(await post('/api/v1/backlog/journal',{...ident,played_on:$('#gj-day').value,
+      minutes:minutes===''?0:Number(minutes),note:$('#gj-note').value}))again();
+  };
+  box.querySelectorAll('[data-gj-del]').forEach(b=>b.onclick=async()=>{
+    if(await post('/api/v1/backlog/journal/delete',{id:Number(b.dataset.gjDel)}))again();});
+  box.querySelectorAll('[data-gs-del]').forEach(b=>b.onclick=async()=>{
+    if(await post('/api/v1/backlog/screenshot/delete',{id:Number(b.dataset.gsDel)}))again();});
+  $('#gj-upload').onclick=()=>{
+    const file=$('#gj-shot').files?.[0];
+    if(!file){toast('Choose an image first');return;}
+    if(file.size>8*1024*1024){toast('Screenshots can be at most 8 MB');return;}
+    const reader=new FileReader();
+    reader.onload=async()=>{
+      const data=String(reader.result||'').split(',')[1]||'';
+      if(await post('/api/v1/backlog/screenshot',{...ident,caption:$('#gj-cap').value,data}))again();
+    };
+    reader.readAsDataURL(file);
+  };
+}
 let MISSING_VIEW='all';
 RENDER.missing=async()=>{
   const version=pageVersion;
@@ -4112,7 +4251,7 @@ RENDER.discover=async()=>{
                  ['by-genre','Genre'],['by-franchise','Franchise'],
                  ['by-company','Company']];
   const webTabs=[['popular','Popular'],['new','New releases'],['upcoming','Upcoming'],
-                 ['platform','By platform']];
+                 ['platform','By platform'],['scene','Scene releases']];
   const tabs=mine?libTabs:webTabs;
   if(mine&&!libTabs.some(t=>t[0]===DISC.shelf)) DISC.shelf='top-rated';
   if(!mine&&!webTabs.some(t=>t[0]===DISC.shelf)) DISC.shelf='popular';
@@ -4123,8 +4262,10 @@ RENDER.discover=async()=>{
       ${tabs.map(([k,l])=>`<button class="btn ${k===DISC.shelf?'':'ghost'}"
         data-shelf="${k}" style="padding:4px 10px;font-size:12px">${l}</button>`).join('')}
     </div>
+    <div id="d-saved" class="row" style="margin-bottom:10px;gap:6px;flex-wrap:wrap"></div>
     <div id="d-genres" style="margin-bottom:10px"></div>
     <div id="d-out"><div class="empty">Browsing…</div></div>`;
+  discoverSavedBar();
   document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{
     DISC.mode=b.dataset.mode; go('discover');});
   document.querySelectorAll('[data-shelf]').forEach(b=>b.onclick=()=>{
@@ -4175,6 +4316,7 @@ RENDER.discover=async()=>{
   }
 
   if(DISC.shelf==='platform'){await discoverPlatform();return;}
+  if(DISC.shelf==='scene'){await discoverScene();return;}
   const d=await j('/api/v1/discover?shelf='+DISC.shelf).catch(()=>({items:[]}));
   const shelf=DISC.shelf;
   if(!d.items||!d.items.length){
@@ -4227,6 +4369,80 @@ RENDER.discover=async()=>{
     refreshCounts();
   });
 };
+
+// Scene release dates from xREL.to (competitor gap map #8). No API key; the
+// server fetches on demand and caches for 30 minutes.
+async function discoverScene(){
+  const version=pageVersion;
+  const current=()=>activePage==='discover'&&pageVersion===version;
+  const d=await j('/api/v1/discover/scene?limit=100').catch(()=>({items:[],error:'Could not reach ROMarr.'}));
+  if(!current()) return;
+  const items=d.items||[];
+  if(!items.length){
+    $('#d-out').innerHTML=`<div class="empty">${esc(d.error||'No game or console releases in the latest xREL.to list.')}</div>`;
+    return;
+  }
+  const label={library:'In library',downloading:'Downloading',monitored:'Wanted',unmonitored:'Wishlist'};
+  const plat=s=>(PLATFORMS.find(x=>x.slug===s)||{}).name||'';
+  $('#d-out').innerHTML=`<p class="help">${fmt(items.length)} scene release(s) from
+      ${esc(d.source||'xREL.to')}${d.fetched_at?', fetched '+esc(d.fetched_at.replace('T',' ').slice(0,16))+' UTC':''}.
+      Release names and dates only: nothing is downloaded until you search.${d.error?' '+esc(d.error):''}</p>
+    <table><thead><tr><th>Release</th><th>Game</th><th>Platform</th><th>Pre</th><th></th></tr></thead><tbody>
+    ${items.map((r,i)=>`<tr>
+      <td style="word-break:break-all">${esc(r.release)}${r.fix?' <span class="pill">fix</span>':''}</td>
+      <td>${esc(r.title)}</td>
+      <td>${esc(plat(r.platform)||(r.kind==='console'?'Console':''))}</td>
+      <td>${esc((r.released||'').replace('T',' ').slice(0,16))}</td>
+      <td>${r.state?esc(label[r.state]||''):r.platform?`<button class="btn ghost" data-scene="${i}" style="padding:2px 8px;font-size:12px">Search</button>`:''}</td>
+    </tr>`).join('')}</tbody></table>`;
+  document.querySelectorAll('[data-scene]').forEach(b=>b.onclick=()=>{
+    const r=items[Number(b.dataset.scene)];
+    go('search');$('#s-name').value=r.title;$('#s-plat').value=r.platform;
+    $('#s-plat').dispatchEvent(new Event('change'));$('#s-go').click();
+  });
+}
+
+// Saved filters: a named set of Discover choices, kept server-side so it
+// follows the user to another browser. Applying one only sets DISC and
+// redraws; the server already checked every field against known values.
+async function discoverSavedBar(){
+  const version=pageVersion;
+  const box=$('#d-saved');
+  if(!box) return;
+  const d=await j('/api/v1/discover/saved').catch(()=>({items:[],max:20}));
+  if(activePage!=='discover'||pageVersion!==version) return;
+  const items=d.items||[];
+  const same=f=>['mode','shelf','genre','platform','sort','q'].every(k=>(f[k]||'')===(DISC[k]||''));
+  box.innerHTML=`<span class="muted" style="font-size:12px">Saved:</span>
+    ${items.length?items.map((f,i)=>`<span class="row" style="gap:2px">
+      <button class="btn ${same(f)?'':'ghost'}" data-dsaved="${i}" style="padding:3px 9px;font-size:12px">${esc(f.name)}</button>
+      <button class="btn ghost" data-ddel="${i}" title="Delete ${esc(f.name)}" aria-label="Delete ${esc(f.name)}" style="padding:3px 6px;font-size:12px">×</button></span>`).join('')
+      :'<span class="muted" style="font-size:12px">none yet</span>'}
+    <button class="btn ghost" id="d-save" style="padding:3px 9px;font-size:12px"${items.length>=(d.max||20)?' disabled':''}>Save this view</button>`;
+  box.querySelectorAll('[data-dsaved]').forEach(b=>b.onclick=()=>{
+    const f=items[+b.dataset.dsaved];
+    Object.assign(DISC,{mode:f.mode,shelf:f.shelf,genre:f.genre||'',
+      platform:f.platform||'',sort:f.sort||'popular',q:f.q||''});
+    go('discover');
+  });
+  const post=async body=>{
+    const r=await fetch('/api/v1/discover/saved',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const out=await r.json().catch(()=>({}));
+    if(!r.ok){toast(out.error||'Could not save the filter');return false;}
+    return true;
+  };
+  box.querySelectorAll('[data-ddel]').forEach(b=>b.onclick=async()=>{
+    const f=items[+b.dataset.ddel];
+    if(await post({name:f.name,delete:true})) discoverSavedBar();
+  });
+  $('#d-save').onclick=async()=>{
+    const name=(prompt('Name this Discover view')||'').trim();
+    if(!name) return;
+    const {mode,shelf,genre,platform,sort,q}=DISC;
+    if(await post({name,filter:{mode,shelf,genre,platform,sort,q}})) discoverSavedBar();
+  };
+}
 
 // One platform's whole catalogue (issue #238): pick a system, sort it,
 // search inside it, and add games without leaving the page. Every row is about
@@ -7132,7 +7348,7 @@ async function editItem(kind, item, afterSave){
 function settingsPage(title, help, body, after){
   $('#page').innerHTML=`<div class="card"><h3>${title}</h3>
     <p class="help">${help}</p>${body}
-    <button class="btn" id="s-save">Save</button></div>`;
+    <button class="btn" id="s-save">${esc(t('Save'))}</button></div>`;
   if(after) after();
   $('#s-save').onclick=async()=>{
     const patch={};
@@ -7156,8 +7372,10 @@ function settingsPage(title, help, body, after){
     const saved=await j('/api/v1/config',{method:'PUT',
       headers:{'content-type':'application/json'},body:JSON.stringify(patch)});
     if(saved.error){toast(saved.error);return;}
+    const relang=(SETTINGS.ui_language||'')!==(saved.ui_language||'');
     SETTINGS=saved;
-    toast('Saved');
+    if(relang) await loadI18n();
+    toast(t('Saved'));
   };
 }
 const fld=(k,label,val,type='text',extra='')=>`<div class="field"><label>${label}</label>
@@ -7249,6 +7467,7 @@ RENDER.media=()=>settingsPage('Media Management',
      ${esc(XCI_WARNING)}</div>`
   +fld('nsz_compression','NSZ compression (solid or block, level 1-22; XCZ always uses block)',SETTINGS.nsz_compression||'block:18','text','placeholder="block:18" pattern="(solid|block):([1-9]|1[0-9]|2[0-2])"')
   +chk('game_package_folders','In RomM libraries, file games with updates and DLC (PlayStation, 3DS, Wii U, Switch) as one game folder: base game in &lt;Title&gt;/, update in update/, DLC in dlc/',SETTINGS.game_package_folders!==false)
+  +fld('keep_update_versions','Keep only the newest N updates of each game (0 keeps them all). Older updates in the game\'s folder are deleted when a newer one is imported; a file whose version cannot be read is never deleted.',SETTINGS.keep_update_versions||0,'number','min="0" max="99" step="1"')
   +`</details>`
   +`<details class="adv"><summary>Advanced: Antivirus &amp; hash reputation scanners (Defender, MWM, VirusTotal, ClamAV)</summary>`
   +chk('scanner_defender_enabled','Scan imports with Microsoft Defender on this Windows host',SETTINGS.scanner_defender_enabled)
@@ -7259,6 +7478,7 @@ RENDER.media=()=>settingsPage('Media Management',
   +`<p class="help">MWM needs ROMARR_MWM_TOKEN on this host and access to the same file paths.
       VirusTotal needs ROMARR_VIRUSTOTAL_API_KEY. It receives file hashes only.
       Enabled scanners must finish before a manual or completed download import can proceed.</p>`
+  +chk('scan_extracted_files','Also scan the files an archive unpacks to, before they reach the library',SETTINGS.scan_extracted_files!==false)
   +chk('clamav_enabled','Scan downloads with ClamAV before importing them',SETTINGS.clamav_enabled)
   +fld('clamav_address','ClamAV address',SETTINGS.clamav_address||'','text',
      'placeholder="tcp://clamav:3310 or /run/clamav/clamd.sock"')
@@ -8059,6 +8279,40 @@ RENDER.indexers=async()=>{
   $('#hy-q').onkeydown=e=>{if(e.key==='Enter')hyLoad();};
 };
 
+// Settings > General > LanCache prefill (romarr/lancache.py). Save the path
+// first; the button runs what is saved, never what is typed but unsaved.
+function lancacheRunText(st){
+  if(!st||!st.configured) return 'Set the path to SteamPrefill and save first.';
+  if(st.running) return 'Prefilling…';
+  if(st.exit_code===0) return 'Last prefill finished.';
+  if(st.exit_code!=null) return 'Last prefill stopped with exit code '+st.exit_code+'.';
+  if((st.output||[]).length) return 'Last prefill could not finish.';
+  return 'Not run yet.';
+}
+function wireLancachePrefill(){
+  const btn=$('#g-prefill'); if(!btn) return;
+  const ver=pageVersion;
+  const show=st=>{
+    if(activePage!=='general'||pageVersion!==ver) return false;
+    $('#g-prefillmsg').textContent=lancacheRunText(st);
+    const out=$('#g-prefillout');
+    out.style.display=(st.output||[]).length?'block':'none';
+    out.textContent=(st.output||[]).join('\n');
+    btn.disabled=!!st.running;
+    return true;
+  };
+  const poll=async()=>{
+    const st=await j('/api/v1/lancache/prefill').catch(()=>null);
+    if(st&&show(st)&&st.running) setTimeout(poll,5000);
+  };
+  btn.onclick=async()=>{
+    const r=await j('/api/v1/lancache/prefill',{method:'POST',
+      headers:{'content-type':'application/json'},body:'{}'}).catch(()=>({error:'Request failed'}));
+    if(r.error){toast(r.error);return;}
+    poll();
+  };
+  poll();
+}
 RENDER.general=async()=>{
   const opVer=pageVersion;
   $('#page').innerHTML='<div class="empty">Loading settings…</div>';
@@ -8092,6 +8346,10 @@ RENDER.general=async()=>{
        Each grab goes to a client that accepts its protocol.</div></div>
    <div class="field"><label>RomM</label>
      <input type="text" value="${esc(SETTINGS._romm_url||'')}" disabled></div>`
+  +sel('ui_language',esc(t('Language')),
+       [['',esc(t('Follow the browser'))],...Object.entries(I18N.languages||{en:'English'}).map(([c,n])=>[esc(c),esc(n)])],
+       SETTINGS.ui_language||'',
+       esc(t('The language of this web UI. Pages not translated yet stay in English.')))
   +chk('auto_import','Import completed downloads automatically',SETTINGS.auto_import)
   +chk('update_check','Check github.com daily for a newer ROMarr',
        SETTINGS.update_check)
@@ -8207,8 +8465,27 @@ RENDER.general=async()=>{
      <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
        Blank = any user your provider authenticates (and in the required group,
        if set). The provider must send a <code>groups</code> claim for a group
-       restriction to work — Authentik needs it in the scope mapping.</div></div></details>`,
+       restriction to work — Authentik needs it in the scope mapping.</div></div></details>`
+  +`<details class="card" style="margin-top:12px"><summary><b>LanCache prefill</b></summary>
+    <p class="help">If you run <a href="https://lancache.net" target="_blank" rel="noopener noreferrer">LanCache</a>,
+      ROMarr can run SteamPrefill to download your Steam games through it ahead of time,
+      so the next real download comes from your network. Install SteamPrefill and sign it
+      in to Steam once yourself; ROMarr never sees that login. Leave the path blank to keep this off.</p>`
+  +fld('lancache_steam_prefill','Path to SteamPrefill',SETTINGS.lancache_steam_prefill||'',
+       'text','placeholder="/opt/SteamPrefill/SteamPrefill"')
+  +sel('lancache_prefill_mode','What to prefill',
+       [['selected','Only the games picked with SteamPrefill select-apps'],
+        ['recent','Those, plus games played or bought in the last two weeks'],
+        ['all','Every game you own on Steam']],
+       SETTINGS.lancache_prefill_mode||'selected')
+  +sel('lancache_prefill_os','Download for',
+       [['windows','Windows'],['linux','Linux'],['macos','macOS']],
+       SETTINGS.lancache_prefill_os||'windows')
+  +`<div class="row"><button class="btn ghost" type="button" id="g-prefill">Prefill now</button>
+     <span id="g-prefillmsg" class="help" style="margin:0"></span></div>
+    <pre id="g-prefillout" style="display:none;max-height:260px;overflow:auto"></pre></details>`,
   ()=>{
+    wireLancachePrefill();
     $('#g-key').onclick=async()=>{
       const d=await j('/api/v1/system/apikey').catch(()=>({}));
       $('#g-keyout').textContent=d.api_key||'could not read it';
@@ -13362,6 +13639,7 @@ async function refreshCounts(){
     j('/api/platforms').catch(()=>[]), j('/api/v1/config').catch(()=>({})),
     j('/api/v1/setup/status').catch(()=>({}))]);
   PLATFORMS.sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base',numeric:true}));
+  await loadI18n();
   go(location.hash.slice(1)||(setupState.suggested?'setup':'library'));
   refreshCounts(); setInterval(refreshCounts,15000);
 })();
@@ -14091,7 +14369,7 @@ def page() -> str:
 <div id="main">
   <div id="top"><label id="sidebar-menu-native" for="sidebar-native-toggle">☰</label>
   <button id="sidebar-menu" type="button" aria-label="Open navigation"
-    aria-controls="rail" aria-expanded="false">☰</button><h1>Games</h1><button id="cmd-trigger" class="btn ghost" type="button" title="Quick jump or search any game">Quick Launch <kbd>⌘K</kbd></button><button id="ui-mode-toggle" class="btn ghost" type="button" aria-pressed="false" title="Toggle Simple / Advanced view">Simple view</button><button id="install-app" class="btn ghost" type="button" hidden>Install app</button><input id="search" aria-label="Filter current page" placeholder="Filter…" autocomplete="off"></div>
+    aria-controls="rail" aria-expanded="false">☰</button><h1>Games</h1><button id="cmd-trigger" class="btn ghost" type="button" title="Quick jump or search any game">Quick Launch <kbd>⌘K</kbd></button><button id="ui-mode-toggle" class="btn ghost" type="button" aria-pressed="false" title="Toggle Simple / Advanced view">Simple view</button><button id="install-app" class="btn ghost" type="button" hidden>Install app</button><input id="search" aria-label="Filter current page" placeholder="Filter…" data-i18n-placeholder="Filter…" autocomplete="off"></div>
   <div class="page" id="page"{update_method}></div>
 </div>
 <div id="chat-dock-fab-wrap"><button id="chat-dock-fab" type="button" aria-label="Open AI Assistant" title="Open ROMarr AI Assistant (drag to move)">✦ AI Chat</button><button id="chat-dock-fab-hide" type="button" aria-label="Hide AI Chat button" title="Hide AI Chat button (restore in Appearance or Quick Launch)">×</button></div>

@@ -302,11 +302,49 @@ def _apprise(cfg: dict, message: Message) -> bool:
     return _json_post(f"{base}/notify", payload)
 
 
+#: Notifiarr's generic integration. The API key is a path segment, so the
+#: logged form of this URL (see `_safe`) drops the path.
+NOTIFIARR_URL = "https://notifiarr.com/api/v1/notification/passthrough/"
+#: Embed colours by event, as Notifiarr's six-digit HTML codes.
+NOTIFIARR_COLOURS = {"grab": "3498DB", "import": "2ECC71", "upgrade": "9B59B6",
+                     "failure": "E74C3C", "bad-dump": "E67E22", "update": "F1C40F"}
+
+
+def _notifiarr(cfg: dict, message: Message) -> bool:
+    """Notifiarr's Passthrough integration, which posts an embed to Discord.
+
+    Notifiarr has no ROMarr integration of its own, so this uses the generic
+    passthrough: the API key from its Passthrough integration page and the
+    Discord channel id to post into, both required.
+    """
+    key = urllib.parse.quote(str(cfg.get("token") or "").strip(), safe="")
+    channel = str(cfg.get("channel") or "").strip()
+    if not key or not channel.isdigit():
+        _last.reason = "Notifiarr needs its passthrough API key and a numeric Discord channel id"
+        _last.status = 0
+        return False
+    fields = [{"title": "Platform", "text": message.platform, "inline": True}] if message.platform else []
+    if message.reasons:
+        fields.append({"title": "Why", "text": "\n".join(message.reasons)[:1000], "inline": False})
+    if message.url:
+        fields.append({"title": "Open", "text": message.url, "inline": False})
+    payload = {
+        "notification": {"update": False, "name": "ROMarr", "event": ""},
+        "discord": {
+            "color": NOTIFIARR_COLOURS.get(message.event, "95A5A6"),
+            "text": {"title": message.title[:250], "description": message.body[:2000],
+                     "fields": fields[:25], "footer": "ROMarr"},
+            "ids": {"channel": int(channel)},
+        },
+    }
+    return _json_post(NOTIFIARR_URL + key, payload)
+
+
 #: Hints for the fields that are not the main address. Without these the
 #: editor repeated the provider's URL hint under every field, so Discord's
 #: Username box said "A Discord channel webhook URL."
 FIELD_LABELS = {"url": "URL", "chat_id": "Chat ID", "urls": "Apprise URLs",
-                "secret": "Signing Secret"}
+                "secret": "Signing Secret", "channel": "Discord Channel ID"}
 
 FIELD_HELP = {
     "username": "Optional. Overrides the webhook's display name.",
@@ -315,6 +353,7 @@ FIELD_HELP = {
     "chat_id": "The chat id to post into.",
     "user": "Your user key.",
     "urls": "Optional. Apprise URLs to notify, one per line or comma separated.",
+    "channel": "The Discord channel id Notifiarr posts into (Developer Mode → Copy Channel ID).",
     "secret": "Optional, 16 characters or more. Signs every delivery with "
               "HMAC-SHA256 in the X-ROMarr-Signature header.",
 }
@@ -343,6 +382,10 @@ NOTIFIERS: dict[str, dict] = {
                 "fields": ("url", "urls"),
                 "help": "An Apprise API server, which fans out to a hundred "
                         "more services."},
+    "notifiarr": {"label": "Notifiarr", "send": _notifiarr,
+                  "fields": ("token", "channel"),
+                  "help": "The API key from Notifiarr's Passthrough integration "
+                          "and the Discord channel to post into."},
 }
 
 

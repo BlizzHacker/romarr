@@ -1,0 +1,80 @@
+"""The same game on other platforms (competitor gap N2, Gamarr #286).
+
+A game owned on one platform shows where else it is owned or wanted, offers
+to add it on another platform, and library tiles say how many other
+platforms hold the same title.
+"""
+from __future__ import annotations
+
+import shutil
+import subprocess
+
+import pytest
+
+from romarr.app import ROMarr
+from romarr.libraries import Game
+from romarr.ui import JS
+
+
+@pytest.fixture
+def service(tmp_path):
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"), "ROMARR_API_KEY": "k"})
+    svc._library_cache = ([
+        Game("1", "Chrono Trigger", "Super Nintendo", platform_slug="snes"),
+        Game("2", "Chrono Trigger", "Nintendo DS", platform_slug="nds"),
+        Game("3", "Chrono Trigger", "PlayStation", platform_slug="psx", origin="cloud"),
+        Game("4", "EarthBound", "Super Nintendo", platform_slug="snes"),
+    ], 0, "")
+    return svc
+
+
+def test_other_platforms_lists_owned_and_wanted_but_not_cloud_or_here(service):
+    service.store.want("Chrono Trigger", "switch", monitored=False)
+    service.store.want("Chrono Trigger", "gba", monitored=True)
+    rows = service.other_platforms("Chrono Trigger", "snes")
+    assert [(r["platform"], r["state"]) for r in rows] == [
+        ("gba", "monitored"), ("nds", "library"), ("switch", "unmonitored")]
+    assert all(r["platform_name"] for r in rows)
+    # Title matching uses the library's own key, so punctuation does not split it.
+    assert [r["platform"] for r in service.other_platforms("chrono trigger!", "nds")] == [
+        "gba", "snes", "switch"]
+    assert service.other_platforms("EarthBound", "snes") == []
+    assert service.other_platforms("", "snes") == []
+
+
+def test_game_detail_carries_other_platforms(service):
+    detail = service.game_detail("snes", title="Chrono Trigger")
+    assert [r["platform"] for r in detail["other_platforms"]] == ["nds"]
+
+
+def test_library_rows_say_which_other_platforms_own_the_title(service):
+    out = service.library_view(platform="", limit=50)
+    also = {(g["name"], g.get("platform_slug")): g.get("also_on", []) for g in out["items"]}
+    assert also[("Chrono Trigger", "snes")] == ["nds"]
+    assert also[("Chrono Trigger", "nds")] == ["snes"]
+    assert also[("EarthBound", "snes")] == []
+
+
+def test_game_page_card_offers_only_platforms_the_game_is_not_on():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    start = JS.index("function gameOtherPlatformsCard(")
+    end = JS.index("function wireOtherPlatforms(")
+    harness = """
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const gameHref=(p,i,t)=>'#game/'+p+'/~'+t;
+const PLATFORMS=[{slug:'snes',name:'Super Nintendo'},{slug:'nds',name:'Nintendo DS'},{slug:'switch',name:'Switch'}];
+"""
+    checks = """
+const html=gameOtherPlatformsCard({title:'Chrono <Trigger>',platform:'snes',
+  other_platforms:[{platform:'nds',platform_name:'Nintendo DS',state:'library'}]});
+if(!html.includes('In library')) throw new Error('state label missing');
+if(html.includes('<Trigger>')) throw new Error('title not escaped');
+const options=[...html.matchAll(/<option value="([^"]+)"/g)].map(m=>m[1]);
+if(JSON.stringify(options)!=='["switch"]') throw new Error('options '+options);
+if(gameOtherPlatformsCard({title:''})!=='') throw new Error('empty title should render nothing');
+"""
+    result = subprocess.run([node, "-e", harness + JS[start:end] + checks],
+                            capture_output=True, text=True, timeout=30)
+    assert result.returncode == 0, result.stderr
