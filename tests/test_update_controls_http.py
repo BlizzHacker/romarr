@@ -136,9 +136,16 @@ def test_official_update_check_on_preview_reports_the_selected_channel(endpoint,
 
 def test_authenticated_catalogue_and_invalid_apply_are_bounded(endpoint, monkeypatch):
     headers = {"X-Api-Key": "test-update-owner"}
-    monkeypatch.setattr(release_controls, "list_prs", lambda: [{"number": 201, "title": "Preview"}])
-    response = requests.get(endpoint + "/api/v1/update/prs", headers=headers, timeout=5)
+    monkeypatch.setattr(release_controls, "list_prs", lambda page: {
+        "items": [{"number": 200 + page, "title": "Preview"}], "next_page": page + 1})
+    url = endpoint + "/api/v1/update/prs"
+    response = requests.get(url, headers=headers, timeout=5)
     assert response.status_code == 200 and response.json()["items"][0]["number"] == 201
+    response = requests.get(url, params={"page": "2"}, headers=headers, timeout=5)
+    assert response.status_code == 200 and response.json()["items"][0]["number"] == 202
+    assert response.json()["next_page"] == 3
+    response = requests.get(url, params={"page": "0"}, headers=headers, timeout=5)
+    assert response.status_code == 400
     for path, body in [("/pr", {"number": "201;echo no"}), ("/pr", []),
                        ("/pr/apply", {}), ("/pr/restore", {"confirm": False})]:
         response = requests.post(endpoint + "/api/v1/update" + path, headers=headers, json=body, timeout=5)

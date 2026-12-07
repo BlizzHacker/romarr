@@ -36,7 +36,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/soundtracks/library/search": ("GET", "Search the read-only music library (`q`) for albums to use as a soundtrack."),
     "/api/v1/soundtracks/library/add": ("POST", "Upload an album from the music library into a game's soundtrack through RomM."),
     "/api/v1/soundtracks/targets": ("GET", "Configured RomM libraries and explicit soundtrack game selectors."),
-    "/api/v1/update/prs": ("GET", "List official open ROMarr pull requests for optional owner-reviewed previews."),
+    "/api/v1/update/prs": ("GET", "List official open ROMarr pull requests for optional owner-reviewed previews. Use the optional page query and follow next_page."),
     "/api/v1/update/releases": ("GET", "Published release catalogue filtered by stable, RC, beta or alpha eligibility. The stale flag marks saved results when the catalogue could not be refreshed."),
     "/api/v1/update/pr-preview/check": ("GET", "Compare the installed pull request preview with its current head or test merge commit."),
     "/api/v1/update/lxc/check": ("POST", "Check an official LXC channel and return a short-lived exact-build receipt."),

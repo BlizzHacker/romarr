@@ -435,7 +435,23 @@ def test_pr_catalogue_only_offers_inspectable_targets(monkeypatch):
         assert path == "/pulls?state=open&base=main&per_page=30"
         return rows
     monkeypatch.setattr(controls, "_get", read_catalogue)
-    assert [row["number"] for row in controls.list_prs()] == [201, 202]
+    result = controls.list_prs()
+    assert [row["number"] for row in result["items"]] == [201, 202]
+    assert result["next_page"] is None
+
+
+def test_pr_catalogue_keeps_next_page_when_some_rows_are_filtered(monkeypatch):
+    eligible = metadata(monkeypatch)
+    rows = [eligible] + [{**eligible, "state": "closed"}] * 29
+
+    def read_catalogue(path):
+        assert path == "/pulls?state=open&base=main&per_page=30&page=2"
+        return rows
+
+    monkeypatch.setattr(controls, "_get", read_catalogue)
+    result = controls.list_prs(2)
+    assert [row["number"] for row in result["items"]] == [201]
+    assert result["next_page"] == 3
 
 
 @pytest.mark.parametrize("state,branch,message", [

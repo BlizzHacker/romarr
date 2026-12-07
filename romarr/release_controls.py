@@ -284,16 +284,24 @@ def _pr_target_error(row):
     return None
 
 
-def list_prs():
-    """List open official-main PRs eligible for inspection, without fetching code."""
-    rows = _get("/pulls?state=open&base=main&per_page=30")
+def list_prs(page=1):
+    """Read one page of inspectable official-main PRs without fetching code."""
+    if type(page) is not int or page < 1:
+        raise ValueError("Choose a valid pull request page.")
+    page_size = 30
+    path = f"/pulls?state=open&base=main&per_page={page_size}"
+    if page > 1:
+        path += f"&page={page}"
+    rows = _get(path)
     if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
         raise _github_failure("/pulls", REPO, "invalid_catalogue")
-    return [{"number": r["number"], "title": str(r.get("title") or "")[:200],
-             "author": str((r.get("user") or {}).get("login") or "")[:100],
-             "url": "https://github.com/" + REPO + "/pull/" + str(r["number"])}
-            for r in rows[:30] if type(r.get("number")) is int and 1 <= r["number"] <= 999999
-            and isinstance(r.get("user") or {}, dict) and _pr_target_error(r) is None]
+    items = [{"number": r["number"], "title": str(r.get("title") or "")[:200],
+              "author": str((r.get("user") or {}).get("login") or "")[:100],
+              "url": "https://github.com/" + REPO + "/pull/" + str(r["number"])}
+             for r in rows[:page_size] if type(r.get("number")) is int and 1 <= r["number"] <= 999999
+             and isinstance(r.get("user") or {}, dict) and _pr_target_error(r) is None]
+    # Filtered rows do not tell us whether the remote catalogue has ended.
+    return {"items": items, "next_page": page + 1 if len(rows) == page_size else None}
 
 
 def inspect_pr(number):

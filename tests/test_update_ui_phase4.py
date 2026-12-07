@@ -48,7 +48,8 @@ const fetch=async(url,options)=>{
   if(!['/api/v1/update','/api/v1/command','/api/v1/config','/api/v1/update/pr',
     '/api/v1/update/pr/apply','/api/v1/update/pr/restore','/api/v1/update/prs',
     '/api/v1/update/lxc/check','/api/v1/update/lxc/apply','/api/v1/update/pr-preview/check'].includes(url)
-      &&!url.startsWith('/api/v1/update/releases?channel=')){
+      &&!url.startsWith('/api/v1/update/releases?channel=')
+      &&!/^\/api\/v1\/update\/prs\?page=[1-9][0-9]*$/.test(url)){
     throw Error('Unexpected fetch: '+url);
   }
   const body=await j(url,options);
@@ -4633,6 +4634,40 @@ return {first,last,returned:snapshot(),html:root.innerHTML};
         "hidden": False, "previous": False, "next": True, "range": "6–6 of 6", "rows": 1,
     })
 
+
+
+def test_pull_request_paging_loads_past_the_first_github_page():
+    """Keep five visible rows while loading the next batch on demand."""
+    result = _update_actions("""
+const calls=[];
+const j=async url=>{
+  if(url==='/api/v1/update/prs'){calls.push(1);return {items:data.rows,next_page:2};}
+  if(url==='/api/v1/update/prs?page=2'){
+    calls.push(2);
+    if(calls.filter(page=>page===2).length===1)throw Error('Temporary catalogue error');
+    return {items:[data.rows[29],{number:1,title:'Older PR'}]};
+  }
+  return data;
+};
+""", """
+await click('#up-pr-list');
+const next=$('#up-pr-older'), previous=$('#up-pr-newer'), list=$('#up-pr-choices');
+for(let i=0;i<5;i++)await click('#up-pr-older');
+const before={calls:[...calls],next:next.disabled,rows:(list.innerHTML.match(/Details for PR #/g)||[]).length};
+await click('#up-pr-older');
+const afterError={next:next.disabled,previous:previous.disabled,range:$('#up-pr-range').textContent,
+  message:$('#up-pr-catalogue-message').innerHTML};
+await click('#up-pr-older');
+const last={range:$('#up-pr-range').textContent,next:next.disabled,
+  older:list.innerHTML.includes('Older PR'),rows:(list.innerHTML.match(/Details for PR #/g)||[]).length};
+await click('#up-pr-newer');
+return {before,afterError,last,calls,returned:$('#up-pr-range').textContent};
+""", _payload(rows=[{"number": number, "title": f"Change {number}"} for number in range(31, 1, -1)]))
+    assert result["before"] == {"calls": [1], "next": False, "rows": 5}
+    assert "Temporary catalogue error" in result["afterError"]["message"]
+    assert result["afterError"]["range"] == "26–30" and not result["afterError"]["next"]
+    assert result["last"] == {"range": "31–31 of 31", "next": True, "older": True, "rows": 1}
+    assert result["calls"] == [1, 2, 2] and result["returned"] == "26–30 of 31"
 
 
 def test_rendered_pr_catalogue_row_supplies_the_inspected_number():

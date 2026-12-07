@@ -12672,7 +12672,10 @@ def make_handler(service: ROMarr):
             if route.path in ("/api/v1/update/prs", "/api/v1/update/releases"):
                 try:
                     if route.path.endswith("/prs"):
-                        return self._json(200, {"items": release_controls.list_prs()})
+                        page = (query.get("page") or ["1"])[0]
+                        if not re.fullmatch(r"[1-9][0-9]{0,5}", page):
+                            raise ValueError("Choose a valid pull request page.")
+                        return self._json(200, release_controls.list_prs(int(page)))
                     channel = (query.get("channel") or ["stable"])[0]
                     return self._json(200, release_controls.browse_releases(channel))
                 except (ValueError, requests.RequestException) as exc:

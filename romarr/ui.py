@@ -12464,6 +12464,8 @@ RENDER.update=async()=>{
   const prResult=$('#up-pr-result');
   const prPages=$('#up-pr-pages'),prNewer=$('#up-pr-newer'),prOlder=$('#up-pr-older'),prList=$('#up-pr-list');
   let inspection=0, pendingInspection=null, prRows=view.prRows||[], prOffset=view.prOffset||0, expandedPr=null;
+  let prBrowseOpen=prRows.length>0, prBrowseRequest=0, prPagePending=false;
+  let prNextPage=view.prNextPage??null;
   const inspectionSay=(message,bad,action)=>say(message,bad,'#up-pr-inspection-message','',false,action);
   const clearInspection=()=>{
     view.inspectedPr=null;
@@ -12490,22 +12492,62 @@ RENDER.update=async()=>{
           +updateDetailsButton('Details for PR #'+String(pr.number),'data-pr-number="'+number+'" aria-expanded="false" aria-controls="'+id+'"')
           +'</td></tr><tr class="update-expanded-row" id="'+id+'" hidden><td colspan="2"><div class="update-plugin-details-box"></div></td></tr>';
       }).join('')+'</tbody></table></div>':'';
-    prPages.hidden=prRows.length<=releasesPerPage;
-    $('#up-pr-range').textContent=prPages.hidden?'':(prOffset+1)+'–'+(prOffset+visible.length)+' of '+prRows.length;
-    prNewer.disabled=prOffset===0;
-    prOlder.disabled=prOffset+releasesPerPage>=prRows.length;
+    syncPrPager();
   };
-  const turnPrPage=(button,other,step)=>{
+  const syncPrPager=()=>{
+    prPages.hidden=prRows.length<=releasesPerPage&&!prNextPage;
+    const range=(prOffset+1)+'–'+Math.min(prOffset+releasesPerPage,prRows.length);
+    $('#up-pr-range').textContent=prPages.hidden?'':range+(prNextPage?'':' of '+prRows.length);
+    prNewer.disabled=prPagePending||prOffset===0;
+    prOlder.disabled=prPagePending||(!prNextPage&&prOffset+releasesPerPage>=prRows.length);
+  };
+  const prBrowseCurrent=generation=>currentUpdate()&&prBrowseOpen&&generation===prBrowseRequest;
+  const loadPrRows=async(target,generation)=>{
+    while(prNextPage&&prRows.length<target){
+      const page=prNextPage;
+      const result=await updateRequest('/api/v1/update/prs'+(page===1?'':'?page='+page));
+      if(!prBrowseCurrent(generation))return false;
+      if(result.error)throw Error(result.error);
+      const seen=new Set(prRows.map(row=>row.number));
+      for(const row of result.items||[]){
+        if(seen.has(row.number))continue;
+        seen.add(row.number);
+        prRows.push(row);
+      }
+      view.prNextPage=prNextPage=result.next_page===page+1?result.next_page:null;
+    }
+    return true;
+  };
+  const turnPrPage=async(button,other,step)=>{
     if(!currentUpdate()||button.disabled)return;
+    const target=prOffset+step*releasesPerPage;
+    if(step>0&&prNextPage&&target+releasesPerPage>prRows.length){
+      const generation=prBrowseRequest, action=beginGitHubAction();
+      prPagePending=true;
+      syncPrPager();
+      say('Loading pull requests…',false,'#up-pr-catalogue-message','info',false,action);
+      try{
+        if(!await loadPrRows(target+releasesPerPage,generation))return;
+        say('',false,'#up-pr-catalogue-message','',false,action);
+      }catch(error){
+        if(prBrowseCurrent(generation))say(error.message,true,'#up-pr-catalogue-message','',false,action);
+        return;
+      }finally{
+        if(prBrowseCurrent(generation)){
+          prPagePending=false;
+          syncPrPager();
+          if(button.disabled)(other.disabled?prList:other).focus();
+        }
+      }
+    }
+    if(target>=prRows.length)return;
     clearInspection();
-    prOffset+=step*releasesPerPage;
-    view.prOffset=prOffset;
+    view.prOffset=prOffset=target;
     renderPrPage();
     if(button.disabled)other.focus();
   };
   prNewer.onclick=()=>turnPrPage(prNewer,prOlder,-1);
   prOlder.onclick=()=>turnPrPage(prOlder,prNewer,1);
-  let prBrowseOpen=prRows.length>0, prBrowseRequest=0;
   if(prBrowseOpen){
     renderPrPage();
     prBrowser.hidden=false;
@@ -12519,14 +12561,13 @@ RENDER.update=async()=>{
     prList.setAttribute?.('aria-expanded','false');
     view.prRows=prRows=[];
     view.prOffset=prOffset=0;
+    view.prNextPage=prNextPage=prBrowseOpen?1:null;
+    prPagePending=false;
     clearInspection();
     catalogueSay('');
     if(!prBrowseOpen)return;
     try{
-      const result=await updateRequest('/api/v1/update/prs');
-      if(!currentUpdate()||generation!==prBrowseRequest)return;
-      if(result.error)throw Error(result.error);
-      view.prRows=prRows=result.items||[];
+      if(!await loadPrRows(releasesPerPage,generation))return;
       if(!prRows.length){
         prBrowseOpen=false;
         say('No open pull requests are available to review right now.',false,'#up-pr-catalogue-message','info');
