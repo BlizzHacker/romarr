@@ -49,7 +49,7 @@ def test_game_detail_carries_other_platforms(service):
 
 def test_library_rows_say_which_other_platforms_own_the_title(service):
     out = service.library_view(platform="", limit=50)
-    also = {(g["name"], g.get("platform_slug")): g["also_on"] for g in out["items"]}
+    also = {(g["name"], g.get("platform_slug")): g.get("also_on", []) for g in out["items"]}
     assert also[("Chrono Trigger", "snes")] == ["nds"]
     assert also[("Chrono Trigger", "nds")] == ["snes"]
     assert also[("EarthBound", "snes")] == []

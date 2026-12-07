@@ -1769,7 +1769,10 @@ class ROMarr:
         for g in page:
             row = asdict(g)
             slug = self._slug_of(g).casefold()
-            row["also_on"] = sorted(owned_on.get(self._title_key(g.name), set()) - {slug})
+            # Only on a row that has one, so a row is still exactly its Game.
+            also_on = sorted(owned_on.get(self._title_key(g.name), set()) - {slug})
+            if also_on:
+                row["also_on"] = also_on
             items.append(row)
         return {"items": items,
                 "loading": False,
