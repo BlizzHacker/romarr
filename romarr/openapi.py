@@ -408,6 +408,23 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/friends/netplay": ("POST", "Offer a friend a game to play, "
                                         "carrying the SHA1 of your dump so "
                                         "both sides agree on the bytes."),
+    "/api/v1/netplay/types": ("GET", "List all supported multiplayer and co-op "
+                                     "session types (RetroArch, Fightcade, "
+                                     "Dolphin, PPSSPP, Wolf/Moonlight, Parsec, "
+                                     "RomM/JellyEmu Web, Custom/LAN)."),
+    "/api/v1/netplay/invites": ("GET", "List active and incoming netplay "
+                                       "invitations; POST creates and shares "
+                                       "a new invitation."),
+    "/api/v1/peer/netplay/invite": ("POST", "Peer-facing: receive a netplay "
+                                            "session invitation from a paired "
+                                            "ROMarr friend."),
+    "/api/v1/trailers/search": ("GET", "Query the installed Game Trailers plugin for official HD trailers and retro commercials."),
+    "/api/v1/communities/discover": ("GET", "Query the installed Game Communities plugin for Subreddits, Forums, Wikis, and Fan Sites."),
+    "/api/v1/communities/submit": ("POST", "Submit a Subreddit, Forum, Wiki, or Fan Site to the local Game Communities catalog."),
+    "/api/v1/discords/submit": ("POST", "Submit a game or community Discord invite to Discover Discords."),
+    "/api/v1/discords/discover": ("GET", "Query the installed Discover Discords "
+                                         "ROM Hub plugin for game, platform, "
+                                         "or library Discord communities."),
     "/api/v1/friends/fetch": ("POST", "Download and import a game from a RomM or ROMarr "
                                       "confirmed friend whose sharing policy "
                                       "grants fetch access."),

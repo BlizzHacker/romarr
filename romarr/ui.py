@@ -200,7 +200,7 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
   color:var(--fg);border:1px solid var(--line);border-radius:var(--r-sm);
   outline:none;transition:border-color var(--t),box-shadow var(--t)}
 #top input:focus{border-color:var(--accent-line);box-shadow:var(--ring)}
-.page{padding:24px 26px 48px;max-width:1600px}
+.page{padding:20px 24px 44px;max-width:1280px}
 
 /* ---- plugin catalogue ---------------------------------------------------
    A card grid rather than a table. A plugin is a thing you decide to trust,
@@ -314,16 +314,29 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
   filter:none}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .card{background:var(--surface);border:1px solid var(--line);
-  border-radius:var(--r-lg);padding:18px 20px;margin-bottom:16px;
+  border-radius:var(--r-lg);padding:16px 18px;margin-bottom:14px;
   box-shadow:var(--shadow-1),var(--edge)}
 /* The accent tick. It is the one place the operator's chosen colour appears
    on every page, which is what makes the choice feel like it took. */
-.card h3{font-size:14.5px;font-weight:650;letter-spacing:-.01em;
-  margin-bottom:13px;color:var(--fg);display:flex;align-items:center;gap:9px}
-.card h3::before{content:"";flex:none;width:3px;height:15px;border-radius:2px;
+.card h3{font-size:14px;font-weight:650;letter-spacing:-.01em;
+  margin-bottom:10px;color:var(--fg);display:flex;align-items:center;gap:9px}
+.card h3::before{content:"";flex:none;width:3px;height:14px;border-radius:2px;
   background:var(--accent)}
-.card p.help{color:var(--dim);font-size:12.5px;margin:-7px 0 13px}
-.help{color:var(--dim);font-size:12.5px;line-height:1.6}
+.card p.help{color:var(--dim);font-size:12px;line-height:1.45;margin:-4px 0 12px;max-width:74ch}
+.help{color:var(--dim);font-size:12px;line-height:1.5;max-width:74ch}
+details.disclosure{border:1px solid var(--line-soft);border-radius:var(--r-md);
+  background:var(--bg);padding:10px 12px;margin:10px 0}
+details.disclosure>summary{cursor:pointer;font-size:12.5px;font-weight:600;
+  color:var(--fg);list-style:none;display:flex;align-items:center;gap:8px}
+details.disclosure>summary::-webkit-details-marker{display:none}
+details.disclosure>summary::before{content:"▸";font-size:11px;color:var(--accent-text);transition:transform var(--t)}
+details.disclosure[open]>summary::before{transform:rotate(90deg)}
+details.disclosure[open]>summary{margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid var(--line-soft)}
+.compact-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.compact-bar input,.compact-bar select{width:auto;min-width:140px;flex:1;padding:7px 10px;font-size:12.5px}
+.compact-list{display:flex;flex-direction:column;gap:8px}
+.compact-item{background:var(--bg);border:1px solid var(--line-soft);border-radius:var(--r-md);padding:10px 12px}
+.compact-item:hover{border-color:var(--line)}
 table{width:100%;border-collapse:collapse}
 th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line-soft);
   vertical-align:top;font-size:13px}
@@ -2091,6 +2104,7 @@ RENDER.hub=async()=>{
           :'Set the address of your Compressatorium container to let batch decompression use it.')
         +' Mount your library into it at the same path ROMarr uses.</p>'
         +'<form id="cm-form" autocomplete="off">'
+        +'<input type="text" autocomplete="username" style="display:none" aria-hidden="true" tabindex="-1">'
         +'<div class="row"><input id="cm-url" type="url" placeholder="http://compressatorium:8080" '
         +'maxlength="2048" value="'+esc(cm.source==='plugin'?(cm.url||''):'')+'">'
         +'<input id="cm-key" type="password" placeholder="'+(cm.api_key_set?'API key saved':'API key (optional)')+'" '
@@ -2125,6 +2139,7 @@ RENDER.hub=async()=>{
           :'Pick a mode to have the Standalone Direct HTTP and BitTorrent (MDM) download clients '
             +'use these settings. Left unset, each client keeps its own.')+'</p>'
         +'<form id="md-form" autocomplete="off">'
+        +'<input type="text" autocomplete="username" style="display:none" aria-hidden="true" tabindex="-1">'
         +'<div class="row"><select id="md-mode" title="Mode">'
         +mdOpt('','Not set (clients keep their own)',md.mode||'')
         +mdOpt('cli','Local MDM CLI',md.mode||'')
@@ -2238,65 +2253,46 @@ RENDER.hub=async()=>{
     const visibleStarters=starters.filter(([slug])=>
       items.some(x=>x.slug===slug)||(hs.searchable_plugins||[]).includes(slug)
     );
-    const starterBar=visibleStarters.length?'<div class="proof-bar" style="margin-top:12px"><div class="row" style="justify-content:space-between;align-items:center">'
-      +'<b>Recommended Zero-Key Starter Sources</b><span class="help" style="margin:0">One click to install or open — no API key required</span></div>'
-      +'<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">'
+    const starterBar=visibleStarters.length?'<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft)">'
+      +'<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">'
+      +'<span style="font-size:11.5px;font-weight:600;color:var(--fg-2)">Recommended Zero-Key Starter Sources</span>'
+      +'<span class="dim" style="font-size:11px">One-click install, no API key needed</span></div>'
+      +'<div class="row" style="flex-wrap:wrap;gap:6px">'
       +visibleStarters.map(([slug,label,hint])=>{
         const found=items.find(x=>x.slug===slug);
         const isInst=found?found.installed:(hs.searchable_plugins||[]).includes(slug);
         const isEn=found?found.enabled:(hs.searchable_plugins||[]).includes(slug);
-        return '<div class="proof-pill'+(isInst&&isEn?' ok':'')+'" title="'+esc(hint)+'">'
-          +'<span><b>'+esc(label)+'</b></span>'
+        return '<div class="proof-pill'+(isInst&&isEn?' ok':'')+'" title="'+esc(hint)+'" style="padding:4px 8px">'
+          +'<span style="font-size:12px"><b>'+esc(label)+'</b></span>'
           +(found?.broken?repairAction(found):isInst
-            ?'<span class="pill" style="background:var(--ok);color:#08210d">'+(isEn?'Ready':'Installed')+'</span>'
-              +'<button type="button" class="mini" data-open="'+esc(slug)+'">Open</button>'
-            :'<button type="button" class="mini accent" data-act="install" data-slug="'+esc(slug)+'">Install</button>')
+            ?'<span class="pill imported" style="font-size:10.5px;padding:1px 7px">'+(isEn?'Ready':'Installed')+'</span>'
+              +'<button type="button" class="mini" data-open="'+esc(slug)+'" style="margin-left:2px;padding:2px 8px">Open</button>'
+            :'<button type="button" class="mini accent" data-act="install" data-slug="'+esc(slug)+'" style="margin-left:2px;padding:2px 8px">Install</button>')
           +'</div>';
       }).join('')+'</div></div>':'';
 
     const bot=hs.discord_bot;
-    const botCard=bot?'<div class="card"><h3>Discord bot</h3>'
-      +'<p class="help" role="status">'+esc(bot.detail)+'</p>'
-      +'<p>Search the library, submit Wishlist requests and check progress with <code>/romarr</code>.</p>'
-      +(bot.ai?'<p class="help">AI chat is enabled for the configured Discord role.</p>':'')
-      +(bot.webhook&&bot.webhook.state!=='disabled'?'<p class="help">Activity webhook · '+esc(bot.webhook.detail)+'</p>'
-        :bot.notifications&&bot.state==='ready'?'<p class="help">'+(bot.notification_channel_available
-        ?'GG Requestz and import activity goes to the configured channel.'
-        :'The configured activity channel is unavailable to the bot.')+'</p>':'')
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/romarr/blob/main/docs/DISCORD.md" target="_blank" rel="noopener">Discord setup</a></div>':'';
+    const botCard=bot?'<div class="panel"><b>Discord bot</b>'
+      +'<div class="help" role="status" style="margin:4px 0 6px">'+esc(bot.detail)+'</div>'
+      +'<div class="dim" style="font-size:12px;margin-bottom:8px">Search library, submit Wishlist requests and check progress with <code>/romarr</code>.'
+      +(bot.ai?' AI chat enabled.':'')
+      +(bot.webhook&&bot.webhook.state!=='disabled'?' Webhook: '+esc(bot.webhook.detail)+'.':'')+'</div>'
+      +'<a class="mini" href="https://github.com/BlizzHacker/romarr/blob/main/docs/DISCORD.md" target="_blank" rel="noopener">Discord setup</a></div>':'';
 
-    p.innerHTML='<div class="card"><h3>From finding a game to playing it</h3>'
-      +'<p>ROM Hub adds sources. ROMarr handles requests, verification, and imports into your chosen library. '
-      +'Cartridge plays your library on supported devices. Yarr.It publishes the games you choose to share.</p>'
-      +'<div class="row"><a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub/tree/master/catalog" '
-      +'target="_blank" rel="noopener noreferrer">Browse ROM Hub plugins</a>'
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/romarr/releases" '
-      +'target="_blank" rel="noopener noreferrer">View ROMarr releases</a>'
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/romarr/releases/tag/v1.8.0" '
-      +'target="_blank" rel="noopener noreferrer">Download Cartridge for Windows</a>'
-      +'<a class="btn ghost" href="https://yarrit.com/games.html" '
-      +'target="_blank" rel="noopener noreferrer">See the live Yarr.It catalog</a></div></div>'
-      +'<div class="card"><h3>Add game, mod, guide, bot &amp; repo sources with ROM Hub</h3>'
-      +'<p>ROM Hub brings ROMs, <b>game mods</b> (CurseForge, ModDB, Nexus Mods, Modrinth, Thunderstore, GameBanana), <b>guides &amp; FAQs</b> (GameFAQs, StrategyWiki, Game Manuals), <b>video tutorials</b> (YouTube), and <b>open-source games &amp; bots</b> (GitHub) into ROMarr. Pick a source below, install it, and enable it.</p>'
-      +'<p class="help">To download files through Interactive Search, add a ROM Hub download client and choose a writable download folder. Eight of the eleven new community plugins require zero API keys.</p>'
-      +'<div class="row"><button class="btn" id="hub-connect">Set up ROM Hub downloads</button>'
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub" target="_blank" rel="noopener">Install ROM Hub and view setup help</a>'
-      +'<button class="btn ghost" id="hub-search">Open Interactive Search</button></div>'
+    p.innerHTML='<div class="card">'
+      +'<div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">'
+      +'<div><h3 style="margin:0">ROM Hub &mdash; Plugins &amp; Sources</h3>'
+      +'<p class="help" style="margin:4px 0 0">Install game, mod, guide, and community plugins. ROMarr verifies and imports into your library.</p></div>'
+      +'<div class="row" style="gap:8px;flex-wrap:wrap">'
+      +'<button class="btn" id="hub-connect">Set up downloads</button>'
+      +'<button class="btn ghost" id="hub-search">Interactive Search</button>'
+      +'<a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub" target="_blank" rel="noopener">Docs</a>'
+      +'</div></div>'
       +starterBar+'</div>'
-      +'<div class="card"><h3>Cartridge Player</h3><p>Install and launch Cartridge on a Windows ROMarr host. '
-      +'For browser play or streaming, see the routes available for your library.</p>'
-      +'<div class="row">'+(hs.cartridge?.can_auto_install&&!hs.cartridge?.installed
-        ?'<button class="btn" type="button" id="hub-install-cartridge">Install Cartridge</button>' : '')
-      +'<a class="btn ghost" href="#emulators">Open Emulator Hub</a>'
-      +'<a class="btn ghost" href="#portal">Library &amp; Devices</a></div>'
-      +'<p class="help" id="hub-cartridge-result" role="status"></p></div>'
-      +'<div class="card"><h3>Set up your own Vimm’s Lair–style game site</h3>'
-      +'<p>Run your own game streaming and download site with Yarr.It, and connect ROMarr from the server side. '
-      +'Keep the ROMarr admin interface on a private network. You can also connect Yarr.It to Radarr, Sonarr, and other supported services.</p>'
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#install-it-linux-or-macos" target="_blank" rel="noopener noreferrer">Install Yarr.It ↗</a>'
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#publish-a-game-site-with-romarr" target="_blank" rel="noopener noreferrer">Connect ROMarr to Yarr.It ↗</a></div>'
-      +botCard+acqNote+browserNote+'<div class="card"><h3>Plugins'
-      +'<span class="help" style="margin-left:10px">'+items.length+' of '+(d.total||0)+'</span></h3>'
+      +acqNote+browserNote
+      +'<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">'
+      +'<h3 style="margin:0">Plugin Catalog <span class="pill" style="margin-left:6px">'+items.length+' of '+(d.total||0)+'</span></h3>'
+      +'</div>'
       +pluginSources(d)
       +(d.runtime===false?'<div class="panel-note" role="status">'+esc(d.notice||'This build cannot run ROM Hub plugins.')+'</div>':'')
       +'<div class="cat-bar">'
@@ -2312,6 +2308,29 @@ RENDER.hub=async()=>{
         :'<div class="empty-cat"><b>Nothing matches</b>'
          +'Try a different search, or add your own plugin below.</div>')
       +'</div></div>'
+
+      +'<details class="disclosure"><summary>Ecosystem, Cartridge Player, Yarr.It &amp; Discord Bot</summary>'
+      +'<div class="panels" style="margin-top:8px">'
+      +'<div class="panel"><b>Cartridge Player</b>'
+      +'<div class="dim" style="font-size:12px;margin:4px 0 8px">Install and launch Cartridge on a Windows host, or use browser/streaming routes in Library &amp; Devices.</div>'
+      +'<div class="row" style="gap:6px">'+(hs.cartridge?.can_auto_install&&!hs.cartridge?.installed
+        ?'<button class="mini accent" type="button" id="hub-install-cartridge">Install Cartridge</button>' : '')
+      +'<a class="mini" href="#emulators">Emulator Hub</a>'
+      +'<a class="mini" href="#portal">Library &amp; Devices</a></div>'
+      +'<p class="help" id="hub-cartridge-result" role="status" style="margin:6px 0 0"></p></div>'
+      +'<div class="panel"><b>Yarr.It Game Site</b>'
+      +'<div class="dim" style="font-size:12px;margin:4px 0 8px">Self-host a Vimm’s Lair–style game portal backed by ROMarr. Keep ROMarr admin on a private network.</div>'
+      +'<div class="row" style="gap:6px">'
+      +'<a class="mini" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#install-it-linux-or-macos" target="_blank" rel="noopener noreferrer">Install Yarr.It ↗</a>'
+      +'<a class="mini" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#publish-a-game-site-with-romarr" target="_blank" rel="noopener noreferrer">Connect ROMarr ↗</a>'
+      +'<a class="mini" href="https://yarrit.com/games.html" target="_blank" rel="noopener noreferrer">Live Catalog ↗</a></div></div>'
+      +'<div class="panel"><b>From finding a game to playing it</b>'
+      +'<div class="dim" style="font-size:12px;margin:4px 0 8px">ROM Hub adds sources. ROMarr handles requests, verification, and imports. Cartridge &amp; RomM play your library.</div>'
+      +'<div class="row" style="gap:6px">'
+      +'<a class="mini" href="https://github.com/BlizzHacker/rom-hub/tree/master/catalog" target="_blank" rel="noopener noreferrer">ROM Hub Catalog</a>'
+      +'<a class="mini" href="https://github.com/BlizzHacker/romarr/releases" target="_blank" rel="noopener noreferrer">ROMarr Releases</a>'
+      +'<a class="mini" href="https://github.com/BlizzHacker/romarr/releases/tag/v1.8.0" target="_blank" rel="noopener noreferrer">Cartridge Windows</a></div></div>'
+      +botCard+'</div></details>'
 
       +'<details class="adv"><summary>Advanced: Power tools, custom repositories &amp; sandbox status (Igir 1G1R, eXo2romm, custom git plugins)</summary>'
       +sandboxNote+solverNote
@@ -4319,42 +4338,134 @@ RENDER.peers=async()=>{
     verified:'Verified dumps only',all:'Everything'};
   const accessLabel={catalogue:'See titles only',stream:'Play here',
     fetch:'Download from me'};
-  $('#page').innerHTML=`<div class="card"><h3>Friends</h3>
-      <p class="help">Share a library with someone running their own server —
-        RomM, Gaseous, Retrom, it does not matter, because ROMarr speaks all
-        of them. Peering is by invitation and confirmed on both sides: there
-        is no directory, and nobody finds you.
-        <b>Peering shares nothing by itself</b> — you choose what each friend
-        sees, and separately what they may do with it.</p>
-      <div class="row" style="flex-wrap:wrap;gap:8px">
-        <button class="btn" id="p-invite">Invite a friend</button>
-        <button class="btn ghost" id="p-redeem">I have an invitation</button>
-        <button class="btn ghost" id="p-romm">Add a RomM server</button>
+  $('#page').innerHTML=`<div class="card">
+      <div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+        <h3 style="margin:0">Friends &amp; Library Peering</h3>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <button class="btn" id="p-invite">Invite Friend</button>
+          <button class="btn ghost" id="p-redeem">Redeem Invite</button>
+          <button class="btn ghost" id="p-romm">Add RomM Server</button>
+        </div>
       </div>
-      <p class="help" style="margin-top:10px">Your friend does not have to run
-        ROMarr. If they run <b>RomM</b>, ask them for an account on it and use
-        <b>Add a RomM server</b> — RomM already publishes a hash for every ROM,
-        so browsing and netplay matching both work with nothing installed on
-        their side. The trade is honest: an account on their RomM grants
-        whatever their RomM grants it, and no setting here can narrow that.</p>
-      <div id="p-out" style="margin-top:12px"></div></div>
-    <div class="card"><h3>What netplay can prove</h3>
-      <p class="help">Netplay is settled on the ROM's SHA1, never its title —
-        “Super Mario Kart” is four different ROMs, and two of them desync
-        within seconds in a way that reads as lag. ROMarr can only match games
-        whose hash it knows.</p>
-      ${hx.count
-        ? `<div class="panel"><b>${hx.count.toLocaleString()}</b> dump(s) can be
-             matched, across ${Object.keys(hx.platforms||{}).length} platform(s).</div>`
-        : `<div class="panel panel-warn">No hashes yet, so every netplay offer
-             will come back <i>missing</i>. ROMarr reads these from your library
-             server automatically — it already stores a hash for every ROM it
-             has scanned.</div>`}
+      <p class="help">Invite-only library sharing &amp; SHA-1 dump matching across ROMarr, RomM, Gaseous, and Retrom. Peering shares nothing until you choose scope &amp; access.</p>
+      <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding-top:8px;border-top:1px solid var(--line-soft)">
+        <div class="dim" style="font-size:12px">${hx.count
+          ? `<span class="pill imported">${hx.count.toLocaleString()} SHA-1 hashes</span> across ${Object.keys(hx.platforms||{}).length} platform(s) ready for netplay verification`
+          : `<span class="pill failed">0 hashes indexed</span> — rescan your library server to enable SHA-1 netplay matching`}</div>
+        <button class="mini" id="p-seed">Rescan Hashes</button>
+      </div>
       <div id="p-seedlive"></div>
-      <div class="row" style="gap:8px;margin-top:10px">
-        <button class="btn ghost" id="p-seed">Read them again now</button>
+      <div id="p-seedout"></div>
+      <div id="p-out" style="margin-top:10px"></div></div>
+    <div class="card" id="np-suite-card">
+      <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">
+        <h3 style="margin:0">Netplay Invitations</h3>
+        <button type="button" class="btn" id="np-toggle-composer">+ New Invite</button>
       </div>
-      <div id="p-seedout"></div></div>
+      <p class="help">Shareable RSVP links, SHA-1 dump proof, and Discord cards for RetroArch, Fightcade, Dolphin, PPSSPP, Wolf/Moonlight, Parsec, RomM/JellyEmu, or LAN.</p>
+      <details class="disclosure" id="np-composer">
+        <summary>Create a Netplay or Co-op Invite</summary>
+        <div class="panels" style="margin-top:6px">
+          <div class="field"><label>Game Title</label><input id="np-game" placeholder="e.g. Super Smash Bros. Melee"></div>
+          <div class="field"><label>Platform</label><input id="np-plat" placeholder="e.g. gamecube, snes, arcade, ps2"></div>
+          <div class="field"><label>Session Type</label>
+            <select id="np-type">
+              <option value="retroarch">RetroArch Netplay</option>
+              <option value="fightcade">Fightcade (GGPO Rollback)</option>
+              <option value="dolphin">Dolphin Netplay (GC / Wii)</option>
+              <option value="ppsspp">PPSSPP Ad-Hoc (PSP)</option>
+              <option value="wolf_moonlight">Wolf / Moonlight / Sunshine</option>
+              <option value="parsec">Parsec Co-op</option>
+              <option value="web_session">RomM / JellyEmu Web</option>
+              <option value="custom_lan">Custom / LAN / Revival</option>
+            </select>
+          </div>
+          <div class="field"><label>Room Code / Lobby / Host:Port</label><input id="np-room" placeholder="Room code, lobby, or IP:Port"></div>
+          <div class="field"><label>Join URL (optional)</label><input id="np-url" placeholder="https://parsec.app/g/... or web URL"></div>
+          <div class="field"><label>Core / Emulator (optional)</label><input id="np-core" placeholder="e.g. snes9x, fbneo, dolphin"></div>
+          <div class="field"><label>Discord Link (optional)</label><input id="np-discord" placeholder="https://discord.gg/..."></div>
+          <div class="field"><label>Max Players &amp; Expiry (hrs)</label>
+            <div class="row" style="gap:6px"><input id="np-max" type="number" min="2" max="32" value="4" style="width:76px"><input id="np-ttl" type="number" min="1" max="168" value="8" style="width:84px"></div>
+          </div>
+        </div>
+        <div class="field" style="margin-top:4px;max-width:none"><label>Note (optional)</label><input id="np-note" placeholder="Region/version notes, voice channel, start time..."></div>
+        <div class="row" style="gap:8px;margin-top:8px">
+          <button type="button" class="btn" id="np-create">Create &amp; Share Invite</button>
+          <button type="button" class="btn ghost" id="np-find-discord">Find Discord for Game</button>
+        </div>
+        <div id="np-create-msg" style="margin-top:8px"></div>
+      </details>
+      <div id="np-invites-list" class="compact-list" style="margin-top:10px"><div class="dim">Loading invitations&hellip;</div></div>
+    </div>
+    <div class="card" id="dd-card">
+      <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px">
+        <div class="row" style="gap:8px;align-items:center">
+          <h3 style="margin:0">Community Finder</h3>
+          <div class="row" style="gap:4px">
+            <button type="button" class="chip on" id="dd-tab-discords">Discords (1,200+)</button>
+            <button type="button" class="chip" id="dd-tab-web">Reddits, Forums &amp; Sites</button>
+            <button type="button" class="chip" id="dd-tab-trailers">Game Trailers</button>
+          </div>
+        </div>
+        <button type="button" class="btn ghost" id="dd-toggle-submit">+ Submit a Community</button>
+      </div>
+      <p class="help">Search 1,200+ curated &amp; live-verified Discords, Subreddits, Forums, PCGamingWiki, StrategyWiki, and Steam Hubs for any game or your library.</p>
+      <details class="disclosure" id="dd-submit-box">
+        <summary>Submit your Discord, Subreddit, Forum, Wiki, or Fan Site</summary>
+        <div class="panels" style="margin-top:6px">
+          <div class="field"><label>Community Type</label>
+            <select id="dd-sub-kind">
+              <option value="discord">Discord Server</option>
+              <option value="reddit">Subreddit (Reddit)</option>
+              <option value="forum">Forum</option>
+              <option value="wiki">Wiki / Guide</option>
+              <option value="site">Fan Site / Hub</option>
+            </select>
+          </div>
+          <div class="field"><label>URL / Invite Link</label><input id="dd-sub-url" placeholder="https://discord.gg/... or https://reddit.com/r/..."></div>
+          <div class="field"><label>Name (auto-detected for Discord)</label><input id="dd-sub-name" placeholder="e.g. r/MyGame or Diablo II Classic Co-op"></div>
+          <div class="field"><label>Games / Keywords (comma-separated)</label><input id="dd-sub-kw" placeholder="e.g. diablo, arpg, co-op"></div>
+          <div class="field"><label>Platform (optional)</label><input id="dd-sub-plat" placeholder="e.g. pc, gamecube, ps2"></div>
+          <div class="field"><label>Category (for Discord)</label>
+            <select id="dd-sub-cat">
+              <option value="franchise">Game &amp; Franchise</option>
+              <option value="netplay">Netplay &amp; Co-op</option>
+              <option value="emulator">Emulators</option>
+              <option value="platform">Platforms &amp; Handhelds</option>
+              <option value="modding">Modding &amp; ROM Hacks</option>
+              <option value="speedrun">Speedrunning</option>
+              <option value="achievements">Achievements</option>
+              <option value="community">Ecosystem &amp; General</option>
+            </select>
+          </div>
+          <div class="field"><label>Description (optional)</label><input id="dd-sub-desc" placeholder="What this community is great for..."></div>
+        </div>
+        <div class="row" style="gap:10px;margin-top:6px;align-items:center;flex-wrap:wrap">
+          <label class="check" style="margin:0"><input type="checkbox" id="dd-sub-netplay"><span>Has Netplay / Multiplayer</span></label>
+          <button type="button" class="btn" id="dd-sub-save">Verify &amp; Save Community</button>
+        </div>
+        <div id="dd-sub-msg" style="margin-top:8px"></div>
+      </details>
+      <div class="compact-bar" style="margin-top:6px">
+        <input id="dd-game" placeholder="Game or keyword (e.g. Melee, Diablo, Halo 2)">
+        <input id="dd-plat" placeholder="Platform (optional)" style="max-width:170px">
+        <select id="dd-cat" style="max-width:175px">
+          <option value="">All Categories</option>
+          <option value="netplay">Netplay &amp; Co-op</option>
+          <option value="franchise">Game &amp; Franchise</option>
+          <option value="emulator">Emulators</option>
+          <option value="platform">Platforms &amp; Handhelds</option>
+          <option value="modding">Modding &amp; ROM Hacks</option>
+          <option value="speedrun">Speedrunning</option>
+          <option value="achievements">Achievements</option>
+          <option value="community">Ecosystem &amp; General</option>
+        </select>
+        <button type="button" class="btn" id="dd-search">Search</button>
+        <button type="button" class="btn ghost" id="dd-library">Match Library</button>
+      </div>
+      <label class="check" style="margin:8px 0 0;font-size:12px"><input type="checkbox" id="dd-netplay"><span>Netplay / Multiplayer only</span></label>
+      <div id="dd-results" class="compact-list" style="margin-top:10px"><div class="dim">Search for a game or platform above, or click <b>Match Library</b> to find communities for your games.</div></div>
+    </div>
     ${list.length?`<div class="card"><h3>Your friends</h3>
       <table><thead><tr><th>Name</th><th>You share (scope)</th><th>You allow (access)</th>
         <th>State</th><th></th></tr></thead><tbody>
@@ -4616,6 +4727,275 @@ RENDER.peers=async()=>{
       close(); toast(r.detail||'Connected'); go('peers');
     };
   };
+
+  const loadInvites=async()=>{
+    const box=$('#np-invites-list');
+    if(!box) return;
+    const res=await j('/api/v1/netplay/invites').catch(()=>({ok:false,invites:[]}));
+    const invs=(res&&res.invites)||[];
+    if(!invs.length){
+      box.innerHTML='<div class="dim">No active invitations yet. Click <b>+ New Invite</b> to start a session.</div>';
+      return;
+    }
+    box.innerHTML=invs.map(inv=>{
+      const fullUrl=location.origin+(inv.invite_path||'');
+      const roster=(inv.rsvps||[]).map(r=>`<span class="pill">${esc(r.player)}: ${esc(r.status)}</span>`).join(' ');
+      return `<div class="compact-item">
+        <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div><b>${esc(inv.game)}</b> <span class="pill">${esc(inv.session_short||inv.session_type)}</span>
+            ${inv.platform?`<span class="pill">${esc(inv.platform)}</span>`:''}
+            <span class="pill">${esc(inv.status)}</span>
+            ${inv.direction==='incoming'?'<span class="pill">Incoming</span>':''}</div>
+          <div class="dim">${inv.going_count||0}/${inv.max_players||4} players &middot; Host: ${esc(inv.host_name||'Host')}</div>
+        </div>
+        ${inv.join_instructions?`<div class="dim" style="margin-top:4px">${esc(inv.join_instructions)}</div>`:''}
+        ${inv.sha1?`<div class="dim" style="font-size:11.5px">SHA-1: <code>${esc(inv.sha1)}</code></div>`:''}
+        ${inv.discord_url?`<div style="margin-top:4px"><a href="${esc(inv.discord_url)}" target="_blank" rel="noopener">Discord Server</a></div>`:''}
+        ${roster?`<div style="margin-top:6px">${roster}</div>`:''}
+        <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+          <button type="button" class="mini accent" data-np-copy-link="${esc(fullUrl)}">Copy Link</button>
+          <button type="button" class="mini" data-np-copy-discord="${esc(inv.discord_message||'')}">Discord Card</button>
+          <button type="button" class="mini" data-np-rsvp="${esc(inv.id)}" data-np-rsvp-st="in_lobby">In Lobby</button>
+          <button type="button" class="mini" data-np-status="${esc(inv.id)}" data-np-st="${inv.status==='live'?'closed':'live'}">${inv.status==='live'?'Close':'Reopen'}</button>
+          <button type="button" class="mini" data-np-del="${esc(inv.id)}">Delete</button>
+        </div>
+      </div>`;
+    }).join('');
+    box.querySelectorAll('[data-np-copy-link]').forEach(btn=>btn.onclick=async()=>{
+      try{await navigator.clipboard.writeText(btn.dataset.npCopyLink);toast('Invite link copied');}catch{toast(btn.dataset.npCopyLink);}
+    });
+    box.querySelectorAll('[data-np-copy-discord]').forEach(btn=>btn.onclick=async()=>{
+      try{await navigator.clipboard.writeText(btn.dataset.npCopyDiscord);toast('Discord card copied');}catch{toast('Copied');}
+    });
+    box.querySelectorAll('[data-np-rsvp]').forEach(btn=>btn.onclick=async()=>{
+      await j('/api/v1/netplay/invites/'+encodeURIComponent(btn.dataset.npRsvp)+'/rsvp',{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({status:btn.dataset.npRsvpSt})}).catch(()=>null);
+      loadInvites();
+    });
+    box.querySelectorAll('[data-np-status]').forEach(btn=>btn.onclick=async()=>{
+      await j('/api/v1/netplay/invites/'+encodeURIComponent(btn.dataset.npStatus)+'/status',{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({status:btn.dataset.npSt})}).catch(()=>null);
+      loadInvites();
+    });
+    box.querySelectorAll('[data-np-del]').forEach(btn=>btn.onclick=async()=>{
+      await j('/api/v1/netplay/invites/'+encodeURIComponent(btn.dataset.npDel),{method:'DELETE'}).catch(()=>null);
+      loadInvites();
+    });
+  };
+  let ddTab='discords';
+  const runDiscoverDiscords=async(mode)=>{
+    const box=$('#dd-results');
+    if(!box) return;
+    if(ddTab==='trailers'){
+      const g=$('#dd-game')?.value.trim()||'';
+      const pl=$('#dd-plat')?.value.trim()||'';
+      if(!g){
+        box.innerHTML='<div class="dim">Enter a game title above and click <b>Search</b> to watch official HD trailers &amp; retro commercials.</div>';
+        return;
+      }
+      box.innerHTML='<div class="dim">Finding trailers&hellip;</div>';
+      const qs=new URLSearchParams({game:g});
+      if(pl) qs.set('platform',pl);
+      const res=await j('/api/v1/trailers/search?'+qs.toString()).catch(()=>({ok:false}));
+      const items=(res&&res.results)||[];
+      if(!items.length){
+        box.innerHTML='<div class="dim">No trailers found for that title.</div>';
+        return;
+      }
+      box.innerHTML=items.map(t=>`<div class="compact-item">
+        <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div><b>${esc(t.title)}</b> <span class="pill">${esc(t.source||'Trailer')}</span></div>
+          <a class="mini accent" href="${esc(t.url)}" target="_blank" rel="noopener">Open ↗</a>
+        </div>
+        ${t.playable&&t.video_url?`<video controls preload="none" ${t.thumbnail?`poster="${esc(t.thumbnail)}"`:''} style="width:100%;max-width:560px;border-radius:var(--r-sm);margin-top:8px;background:#000"><source src="${esc(t.video_url)}"></video>`:''}
+      </div>`).join('');
+      return;
+    }
+    if(ddTab==='web'){
+      box.innerHTML='<div class="dim">Searching Reddits, Forums, Wikis &amp; Sites&hellip;</div>';
+      const qs=new URLSearchParams();
+      if(mode==='library') qs.set('mode','library');
+      else{
+        const g=$('#dd-game')?.value.trim()||'';
+        const pl=$('#dd-plat')?.value.trim()||'';
+        if(g) qs.set('game',g);
+        if(pl) qs.set('platform',pl);
+      }
+      const res=await j('/api/v1/communities/discover?'+qs.toString()).catch(()=>({ok:false}));
+      const items=(res&&res.results)||[];
+      if(!items.length){
+        box.innerHTML='<div class="dim">No matching subreddits, forums, or wikis found.</div>';
+        return;
+      }
+      box.innerHTML=`<div class="dim" style="margin-bottom:4px">Showing ${items.length} community(s) across Reddit, Forums, Wikis &amp; Sites</div>`
+        +items.map(c=>`<div class="compact-item">
+          <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <div><b>${esc(c.name)}</b> <span class="pill">${esc(c.kind||'site')}</span>${c.live?' <span class="pill imported">Live</span>':''}</div>
+            <a class="mini accent" href="${esc(c.url)}" target="_blank" rel="noopener">Open ↗</a>
+          </div>
+          <div class="dim" style="margin-top:4px">${esc(c.description||'')}</div>
+          ${(c.match_reasons||[]).length?`<div class="dim" style="font-size:11.5px;margin-top:2px">${esc(c.match_reasons.join(' · '))}</div>`:''}
+        </div>`).join('');
+      return;
+    }
+    box.innerHTML='<div class="dim">Searching Discords&hellip;</div>';
+    const qs=new URLSearchParams();
+    if(mode==='library') qs.set('mode','library');
+    else{
+      const g=$('#dd-game')?.value.trim()||'';
+      const pl=$('#dd-plat')?.value.trim()||'';
+      const cat=$('#dd-cat')?.value||'';
+      if(g) qs.set('game',g);
+      if(pl) qs.set('platform',pl);
+      if(cat) qs.set('category',cat);
+      if($('#dd-netplay')?.checked) qs.set('netplay_only','1');
+    }
+    const res=await j('/api/v1/discords/discover?'+qs.toString()).catch(()=>({ok:false}));
+    if(res&&res.installed===false){
+      box.innerHTML=`<div class="panel panel-warn"><b>Discover Discords plugin not installed yet.</b>
+        <div style="margin-top:6px"><button type="button" class="mini accent" id="dd-install-btn">Install Discover Discords from ROM Hub</button></div></div>`;
+      const ib=$('#dd-install-btn');
+      if(ib) ib.onclick=async()=>{
+        ib.disabled=true; ib.textContent='Installing…';
+        const ir=await j('/api/v1/hub/install',{method:'POST',headers:{'content-type':'application/json'},
+          body:JSON.stringify({url:res.install_url})}).catch(()=>({ok:false}));
+        if(ir&&ir.ok){toast('Discover Discords installed');runDiscoverDiscords(mode);}
+        else{ib.disabled=false;ib.textContent='Install Discover Discords from ROM Hub';toast((ir&&ir.error)||'Install failed');}
+      };
+      return;
+    }
+    const items=(res&&res.results)||[];
+    if(!items.length){
+      box.innerHTML='<div class="dim">No matching Discord communities found. Try clearing filters.</div>';
+      return;
+    }
+    box.innerHTML=`<div class="dim" style="margin-bottom:4px">Showing ${items.length} community(s)${res.games_analyzed?` matched against ${res.games_analyzed} library games`:''}</div>`
+      +items.map(c=>`<div class="compact-item">
+        <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div><b>${esc(c.name)}</b> <span class="pill">${esc(c.category||'community')}</span>${c.netplay?' <span class="pill">Netplay</span>':''}</div>
+          <div class="row" style="gap:6px">
+            <a class="mini accent" href="${esc(c.url)}" target="_blank" rel="noopener">Open Discord</a>
+            <button type="button" class="mini" data-dd-use="${esc(c.url)}">Use in Invite</button>
+          </div>
+        </div>
+        <div class="dim" style="margin-top:4px">${esc(c.description||'')}</div>
+        ${(c.match_reasons||[]).length?`<div class="dim" style="font-size:11.5px;margin-top:2px">Match: ${esc(c.match_reasons.join(' · '))}</div>`:''}
+      </div>`).join('');
+    box.querySelectorAll('[data-dd-use]').forEach(btn=>btn.onclick=()=>{
+      if($('#np-composer')) $('#np-composer').open=true;
+      if($('#np-discord')){$('#np-discord').value=btn.dataset.ddUse;toast('Discord link added to invite form');}
+    });
+  };
+  if($('#np-toggle-composer')) $('#np-toggle-composer').onclick=()=>{
+    const d=$('#np-composer');
+    if(d){d.open=!d.open; if(d.open) $('#np-game')?.focus();}
+  };
+  if($('#np-create')) $('#np-create').onclick=async()=>{
+    const msg=$('#np-create-msg');
+    const game=$('#np-game')?.value.trim()||'';
+    if(!game){msg.innerHTML='<div class="panel panel-warn">Enter a game title first.</div>';return;}
+    const res=await j('/api/v1/netplay/invites',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({
+        game,
+        platform:$('#np-plat')?.value.trim()||'',
+        session_type:$('#np-type')?.value||'retroarch',
+        room_code:$('#np-room')?.value.trim()||'',
+        join_url:$('#np-url')?.value.trim()||'',
+        core:$('#np-core')?.value.trim()||'',
+        discord_url:$('#np-discord')?.value.trim()||'',
+        max_players:Number($('#np-max')?.value||4),
+        expires_in_hours:Number($('#np-ttl')?.value||8),
+        note:$('#np-note')?.value.trim()||'',
+      })}).catch(()=>({ok:false,error:'Request failed'}));
+    if(res&&res.ok){
+      msg.innerHTML='<div class="panel">Invite created! Share the link or Discord card below.</div>';
+      if($('#np-composer')) $('#np-composer').open=false;
+      loadInvites();
+    }else{
+      msg.innerHTML=`<div class="panel panel-warn">${esc((res&&res.error)||'Could not create invite')}</div>`;
+    }
+  };
+  if($('#np-find-discord')) $('#np-find-discord').onclick=()=>{
+    if($('#dd-game')&&$('#np-game')) $('#dd-game').value=$('#np-game').value;
+    if($('#dd-plat')&&$('#np-plat')) $('#dd-plat').value=$('#np-plat').value;
+    runDiscoverDiscords('search');
+    $('#dd-card')?.scrollIntoView({behavior:'smooth'});
+  };
+  if($('#dd-search')) $('#dd-search').onclick=()=>runDiscoverDiscords('search');
+  if($('#dd-library')) $('#dd-library').onclick=()=>runDiscoverDiscords('library');
+  if($('#dd-tab-discords')) $('#dd-tab-discords').onclick=()=>{
+    ddTab='discords';
+    $('#dd-tab-discords').classList.add('on');
+    $('#dd-tab-web')?.classList.remove('on');
+    $('#dd-tab-trailers')?.classList.remove('on');
+    if(($('#dd-game')?.value.trim()||'')||($('#dd-plat')?.value.trim()||'')||($('#dd-cat')?.value||'')) runDiscoverDiscords('search');
+    else if($('#dd-results')) $('#dd-results').innerHTML='<div class="dim">Search for a game or platform above, or click <b>Match Library</b> to find Discords for your games.</div>';
+  };
+  if($('#dd-tab-web')) $('#dd-tab-web').onclick=()=>{
+    ddTab='web';
+    $('#dd-tab-web').classList.add('on');
+    $('#dd-tab-discords')?.classList.remove('on');
+    $('#dd-tab-trailers')?.classList.remove('on');
+    if(($('#dd-game')?.value.trim()||'')||($('#dd-plat')?.value.trim()||'')) runDiscoverDiscords('search');
+    else if($('#dd-results')) $('#dd-results').innerHTML='<div class="dim">Search for a game or platform above, or click <b>Match Library</b> to find Subreddits, Forums &amp; Wikis for your games.</div>';
+  };
+  if($('#dd-tab-trailers')) $('#dd-tab-trailers').onclick=()=>{
+    ddTab='trailers';
+    $('#dd-tab-trailers').classList.add('on');
+    $('#dd-tab-discords')?.classList.remove('on');
+    $('#dd-tab-web')?.classList.remove('on');
+    if($('#dd-game')?.value.trim()||'') runDiscoverDiscords('search');
+    else if($('#dd-results')) $('#dd-results').innerHTML='<div class="dim">Enter a game title above and click <b>Search</b> to watch official HD trailers &amp; retro commercials.</div>';
+  };
+  if($('#dd-toggle-submit')) $('#dd-toggle-submit').onclick=()=>{
+    const d=$('#dd-submit-box');
+    if(d){d.open=!d.open; if(d.open) $('#dd-sub-url')?.focus();}
+  };
+  if($('#dd-sub-save')) $('#dd-sub-save').onclick=async()=>{
+    const msg=$('#dd-sub-msg');
+    const kind=$('#dd-sub-kind')?.value||'discord';
+    const url=$('#dd-sub-url')?.value.trim()||'';
+    if(!url){msg.innerHTML='<div class="panel panel-warn">Enter a valid URL (https://discord.gg/... or https://reddit.com/r/...).</div>';return;}
+    msg.innerHTML='<div class="dim">Saving community&hellip;</div>';
+    const isDiscord=kind==='discord';
+    const endpoint=isDiscord?'/api/v1/discords/submit':'/api/v1/communities/submit';
+    const payload=isDiscord?{
+      url,
+      name:$('#dd-sub-name')?.value.trim()||'',
+      keywords:$('#dd-sub-kw')?.value.trim()||'',
+      platform:$('#dd-sub-plat')?.value.trim()||'',
+      category:$('#dd-sub-cat')?.value||'franchise',
+      description:$('#dd-sub-desc')?.value.trim()||'',
+      netplay:Boolean($('#dd-sub-netplay')?.checked),
+    }:{
+      url,
+      name:$('#dd-sub-name')?.value.trim()||'',
+      kind,
+      keywords:$('#dd-sub-kw')?.value.trim()||'',
+      platform:$('#dd-sub-plat')?.value.trim()||'',
+      description:$('#dd-sub-desc')?.value.trim()||'',
+    };
+    const res=await j(endpoint,{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify(payload)}).catch(()=>({ok:false,error:'Request failed'}));
+    if(res&&res.ok){
+      const e=res.entry||{};
+      msg.innerHTML=`<div class="panel"><b>Saved ${esc(e.name||'Community')}</b> to your local catalog${res.verified?' (live-verified)':''}! `
+        +(res.upstream_submit_url?`<a class="mini accent" href="${esc(res.upstream_submit_url)}" target="_blank" rel="noopener" style="margin-left:8px">Share to Global Catalog ↗</a>`:'')
+        +`</div>`;
+      ddTab=isDiscord?'discords':'web';
+      $('#dd-tab-discords')?.classList.toggle('on',isDiscord);
+      $('#dd-tab-web')?.classList.toggle('on',!isDiscord);
+      if($('#dd-game')&&e.name) $('#dd-game').value=e.name;
+      runDiscoverDiscords('search');
+    }else{
+      msg.innerHTML=`<div class="panel panel-warn">${esc((res&&res.error)||'Could not save community')}</div>`;
+    }
+  };
+  ['#dd-game','#dd-plat'].forEach(sel=>{
+    const el=$(sel);
+    if(el) el.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();runDiscoverDiscords('search');}};
+  });
+  loadInvites();
 };
 
 //: Live P2P transfer monitor on the Friends page.
@@ -4966,7 +5346,7 @@ RENDER.portal=async()=>{
       const canProxy=isConfiguredOrigin(currentUrl);
       const effectiveProxy=useProxy&&canProxy;
       const frameSrc=currentUrl
-        ? (effectiveProxy ? ('/api/v1/portal/proxy?url='+encodeURIComponent(currentUrl)) : currentUrl)
+        ? (effectiveProxy ? ('/api/v1/portal/proxy?url='+encodeURIComponent(currentUrl)+'&_v='+viewGen) : currentUrl)
         : '';
       const popOutHref=effectiveProxy?frameSrc:(activeSrv?(activeSrv.public_url||activeSrv.url):currentUrl);
 
@@ -10211,18 +10591,21 @@ RENDER.health=async()=>{
       esc(x.label)}${x.destructive?' (asks first)':''}</button>`).join(' ')}
       <span class="help fix-result" style="margin-left:8px"></span></div></div>`;
   const b=r.backup||{};
-  $('#page').innerHTML=`<div class="card"><h3>Health</h3>
-    <p><span class="dot ${r.status==='ok'?'up':'down'}"></span> <b>${esc(r.summary)}</b></p>
-    <p class="help">Checked ${r.checks_run} areas in ${esc(r.took_seconds)} s.
-      Settings backup: ${b.exists?esc(age(b.age_seconds)):'none yet'}.</p>
-    <button class="btn" id="health-recheck">Check again</button>
-    <button class="btn ghost" data-fix="create-backup">Back up settings</button>
-    <a class="btn ghost" href="/api/v1/health/support-bundle" download>Download support bundle</a>
-    <span class="help fix-result" style="margin-left:8px"></span>
-    <p class="help" style="margin-top:12px">The support bundle holds this report, the
-      status, settings, tasks, queue and recent logs. Passwords, API keys, tokens,
-      credentials inside URLs, e-mail addresses and personal folder names are replaced
-      by placeholders. Read it before you share it.</p></div>
+  $('#page').innerHTML=`<div class="card">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+      <div><h3 style="margin:0">System Health</h3>
+        <div style="margin-top:4px"><span class="dot ${r.status==='ok'?'up':'down'}"></span> <b>${esc(r.summary)}</b>
+        <span class="dim" style="font-size:12px;margin-left:8px">Checked ${r.checks_run} areas in ${esc(r.took_seconds)} s &middot; Backup: ${b.exists?esc(age(b.age_seconds)):'none yet'}</span></div></div>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn" id="health-recheck">Check again</button>
+        <button class="btn ghost" data-fix="create-backup">Back up settings</button>
+        <a class="btn ghost" href="/api/v1/health/support-bundle" download>Support bundle</a>
+      </div>
+    </div>
+    <span class="help fix-result"></span>
+    <details class="disclosure" style="margin:8px 0 0"><summary>What is in the support bundle?</summary>
+      <p class="help" style="margin:0">Includes this report, status, settings, tasks, queue and recent logs. Passwords, API keys, tokens, credentials inside URLs, e-mail addresses and personal folder names are redacted automatically. Review before sharing.</p>
+    </details></div>
     ${r.findings.length?r.findings.map(item).join(''):
       '<div class="card"><p>Nothing needs attention.</p></div>'}
     <div class="card"><h3>Library Doctor &amp; Revision Upgrades</h3>
@@ -13622,7 +14005,7 @@ JS += r"""
 })();
 """
 
-APP_HEAD = ('<link rel="manifest" href="/manifest.webmanifest">'
+APP_HEAD = ('<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">'
             '<meta name="theme-color" content="#12141a">')
 APP_BOOT = """
 if ('serviceWorker' in navigator && window.isSecureContext) {
