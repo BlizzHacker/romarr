@@ -2362,11 +2362,14 @@ RENDER.hub=async()=>{
       +'<div class="field"><label>DAT Directory (--dat)</label><input id="igir-dat" value="/config/dats"></div>'
       +'<div class="field"><label>1G1R Region Priority (--prefer-region)</label><input id="igir-reg" value="USA,WORLD,EUR,JPN"></div>'
       +'<div class="field"><label>Preferred Languages (--prefer-language)</label><input id="igir-lang" value="EN"></div>'
+      +'<div class="field"><label for="igir-rev">Revision Preference (--prefer-revision)</label>'
+      +'<select id="igir-rev"><option value="newer" selected>Newest revision (recommended)</option><option value="older">Oldest revision</option><option value="">No preference (DAT order)</option></select></div>'
       +'</div>'
       +'<div class="row" style="margin-top:6px;gap:14px;flex-wrap:wrap">'
       +'<label class="check"><input type="checkbox" id="igir-strict"><span>Strict: only these regions &amp; languages (--filter-region / --filter-language)</span></label>'
+      +'<label class="check"><input type="checkbox" id="igir-retail" checked><span>Prefer retail releases (--prefer-retail)</span></label>'
       +'<label class="check"><input type="checkbox" id="igir-clean"><span>Exclude unlicensed &amp; BIOS (--no-unlicensed --no-bios)</span></label>'
-      +'<label class="check"><input type="checkbox" id="igir-link"><span>Hardlink instead of copy (link)</span></label>'
+      +'<label class="check"><input type="checkbox" id="igir-link"><span>Hardlink instead of copy (unarchived files only; archives fall back to copy + extract)</span></label>'
       +'</div>'
       +'<div class="row" style="margin-top:8px">'
       +'<button class="btn" id="igir-dry">Dry-run preview (test + report)</button>'
@@ -2445,6 +2448,8 @@ RENDER.hub=async()=>{
       if(Array.isArray(prof.prefer_languages))$('#igir-lang').value=prof.prefer_languages.join(',');
       if(Array.isArray(prof.dat_dirs)&&prof.dat_dirs[0])$('#igir-dat').value=prof.dat_dirs[0];
       if($('#igir-strict'))$('#igir-strict').checked=Boolean(prof.strict_regions||prof.strict_languages);
+      if($('#igir-retail'))$('#igir-retail').checked=prof.prefer_retail!==false;
+      if($('#igir-rev')&&typeof prof.prefer_revision==='string')$('#igir-rev').value=prof.prefer_revision;
       if($('#igir-link'))$('#igir-link').checked=Boolean(prof.prefer_hardlinks);
     }).catch(()=>{});
     const runIgirJob=async(dryRun)=>{
@@ -2453,6 +2458,8 @@ RENDER.hub=async()=>{
       const regs=$('#igir-reg').value.split(',').map(s=>s.trim()).filter(Boolean);
       const langs=$('#igir-lang')?$('#igir-lang').value.split(',').map(s=>s.trim()).filter(Boolean):[];
       const strict=Boolean($('#igir-strict')&&$('#igir-strict').checked);
+      const retail=$('#igir-retail')?Boolean($('#igir-retail').checked):true;
+      const rev=$('#igir-rev')?String($('#igir-rev').value||''):'newer';
       const clean=Boolean($('#igir-clean')&&$('#igir-clean').checked);
       const link=Boolean($('#igir-link')&&$('#igir-link').checked);
       const payload={
@@ -2461,6 +2468,8 @@ RENDER.hub=async()=>{
         dat_dirs:[$('#igir-dat').value.trim()],
         prefer_regions:regs,
         prefer_languages:langs,
+        prefer_revision:rev,
+        prefer_retail:retail,
         strict_regions:strict,
         strict_languages:strict&&langs.length>0,
         no_unlicensed:clean,
@@ -2475,8 +2484,23 @@ RENDER.hub=async()=>{
       try{
         const r=await fetch('/api/v1/hub/igir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
         const res=await r.json();
-        box.innerHTML='<div class="panel-note'+(res.ok?'':' panel-warn')+'"><b>Command:</b> <code>'+esc(res.command||'')+'</code><br>'
-          +esc(res.out||res.error||res.err||'Done.')+'</div>';
+        let repHtml='';
+        if(res.report&&(res.report.missing?.length||res.report.unused?.length)){
+          const c=res.report.counts||{};
+          const miss=res.report.missing||[];
+          const un=res.report.unused||[];
+          repHtml='<details class="disclosure" style="margin-top:8px"><summary>Report details: '
+            +(c.FOUND?('FOUND '+c.FOUND+' · '):'')
+            +'MISSING '+(c.MISSING||miss.length)+' · UNUSED '+(c.UNUSED||un.length)+'</summary>'
+            +(miss.length?'<div style="margin-top:6px"><b>Missing DAT picks ('+miss.length+(c.MISSING>miss.length?' of '+c.MISSING:'')+'):</b><ul style="margin:4px 0 8px 18px;font-size:12px">'
+              +miss.map(m=>'<li>'+esc(m.game||m.rom)+'</li>').join('')+'</ul></div>':'')
+            +(un.length?'<div style="margin-top:6px"><b>Unused input files ('+un.length+(c.UNUSED>un.length?' of '+c.UNUSED:'')+'):</b><ul style="margin:4px 0 0 18px;font-size:12px">'
+              +un.map(u=>'<li><code>'+esc(u.file)+'</code></li>').join('')+'</ul></div>':'')
+            +'</details>';
+        }
+        box.innerHTML=(res.warning?'<div class="panel-note panel-warn" style="margin-bottom:6px">'+esc(res.warning)+'</div>':'')
+          +'<div class="panel-note'+(res.ok?'':' panel-warn')+'"><b>Command:</b> <code>'+esc(res.command||'')+'</code><br>'
+          +esc(res.out||res.error||res.err||'Done.')+repHtml+'</div>';
       }catch(e){
         box.innerHTML='<div class="panel-note panel-warn">Could not reach /api/v1/hub/igir</div>';
       }
