@@ -64,7 +64,7 @@ def test_plugin_update_job_is_off_until_asked_and_toggles_live(tmp_path, monkeyp
 
 
 def test_scheduled_plugin_check_retries_after_contention(tmp_path, monkeypatch):
-    """A busy plugin lock leaves the daily check due for the next scheduler tick."""
+    """A busy plugin lock does not consume the daily interval."""
     monkeypatch.setattr("romarr.scheduler.Scheduler.start", lambda self: None)
     results = iter([
         {"ok": False, "busy": True, "message": "Another plugin operation is already running."},
@@ -75,10 +75,15 @@ def test_scheduled_plugin_check_retries_after_contention(tmp_path, monkeypatch):
     job = next(job for job in scheduler._jobs if job.name == "PluginUpdateCheck")
 
     scheduler._run_scheduled(job)
-    assert scheduler._due(job)
-    scheduler._run_scheduled(job)
-    assert not scheduler._due(job)
-    assert job.last_result == "Plugin update check complete."
+    assert job.last_run == ""
+
+    blocked = scheduler.run_now("PluginUpdateCheck")
+    assert blocked["last_result"] == "Another plugin operation is already running."
+    assert job._last_started is None
+
+    completed = scheduler.run_now("PluginUpdateCheck")
+    assert completed["last_result"] == "Plugin update check complete."
+    assert job._last_started is not None
 
 
 def test_turning_off_failed_download_handling_disables_its_job_live(tmp_path):
