@@ -65,6 +65,7 @@ import requests
 
 from .backlog import BacklogStore, pc_intel_links
 from .scene_feed import SceneFeed
+from . import discover_saved
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
@@ -12700,6 +12701,9 @@ def make_handler(service: ROMarr):
                     query=(query.get("q") or [""])[0],
                     page=_int("page", 1), limit=_int("limit", 40),
                     provider=(query.get("provider") or [""])[0]))
+            if route.path == "/api/v1/discover/saved":
+                return self._json(200, {"items": discover_saved.listing(service.store.settings),
+                                        "max": discover_saved.MAX_SAVED})
             if route.path == "/api/v1/discover/scene":
                 try:
                     limit = int((query.get("limit") or ["60"])[0] or 60)
@@ -13928,6 +13932,24 @@ def make_handler(service: ROMarr):
 
             if route.path.startswith("/api/v1/soundtracks/") and not isinstance(body, dict):
                 return self._json(400, {"error": "expected a JSON object"})
+            if route.path == "/api/v1/discover/saved":
+                # One route for save and delete so the spec stays one path:
+                # {"name", "filter"} saves or replaces, {"name", "delete": true}
+                # removes.
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "expected a JSON object"})
+                try:
+                    if body.get("delete"):
+                        items = discover_saved.delete(service.store.settings, body.get("name"))
+                    else:
+                        items = discover_saved.save(service.store.settings,
+                                                    body.get("name"), body.get("filter"))
+                except KeyError:
+                    return self._json(404, {"error": "no saved filter by that name"})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                service.store.update_settings({discover_saved.SETTING_KEY: items})
+                return self._json(200, {"items": items, "max": discover_saved.MAX_SAVED})
             if route.path == "/api/v1/soundtracks/undo":
                 if not isinstance(body, dict):
                     return self._json(400, {"error": "expected a JSON object"})

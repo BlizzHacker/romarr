@@ -4123,8 +4123,10 @@ RENDER.discover=async()=>{
       ${tabs.map(([k,l])=>`<button class="btn ${k===DISC.shelf?'':'ghost'}"
         data-shelf="${k}" style="padding:4px 10px;font-size:12px">${l}</button>`).join('')}
     </div>
+    <div id="d-saved" class="row" style="margin-bottom:10px;gap:6px;flex-wrap:wrap"></div>
     <div id="d-genres" style="margin-bottom:10px"></div>
     <div id="d-out"><div class="empty">Browsing…</div></div>`;
+  discoverSavedBar();
   document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{
     DISC.mode=b.dataset.mode; go('discover');});
   document.querySelectorAll('[data-shelf]').forEach(b=>b.onclick=()=>{
@@ -4259,6 +4261,48 @@ async function discoverScene(){
     go('search');$('#s-name').value=r.title;$('#s-plat').value=r.platform;
     $('#s-plat').dispatchEvent(new Event('change'));$('#s-go').click();
   });
+}
+
+// Saved filters: a named set of Discover choices, kept server-side so it
+// follows the user to another browser. Applying one only sets DISC and
+// redraws; the server already checked every field against known values.
+async function discoverSavedBar(){
+  const version=pageVersion;
+  const box=$('#d-saved');
+  if(!box) return;
+  const d=await j('/api/v1/discover/saved').catch(()=>({items:[],max:20}));
+  if(activePage!=='discover'||pageVersion!==version) return;
+  const items=d.items||[];
+  const same=f=>['mode','shelf','genre','platform','sort','q'].every(k=>(f[k]||'')===(DISC[k]||''));
+  box.innerHTML=`<span class="muted" style="font-size:12px">Saved:</span>
+    ${items.length?items.map((f,i)=>`<span class="row" style="gap:2px">
+      <button class="btn ${same(f)?'':'ghost'}" data-dsaved="${i}" style="padding:3px 9px;font-size:12px">${esc(f.name)}</button>
+      <button class="btn ghost" data-ddel="${i}" title="Delete ${esc(f.name)}" aria-label="Delete ${esc(f.name)}" style="padding:3px 6px;font-size:12px">×</button></span>`).join('')
+      :'<span class="muted" style="font-size:12px">none yet</span>'}
+    <button class="btn ghost" id="d-save" style="padding:3px 9px;font-size:12px"${items.length>=(d.max||20)?' disabled':''}>Save this view</button>`;
+  box.querySelectorAll('[data-dsaved]').forEach(b=>b.onclick=()=>{
+    const f=items[+b.dataset.dsaved];
+    Object.assign(DISC,{mode:f.mode,shelf:f.shelf,genre:f.genre||'',
+      platform:f.platform||'',sort:f.sort||'popular',q:f.q||''});
+    go('discover');
+  });
+  const post=async body=>{
+    const r=await fetch('/api/v1/discover/saved',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const out=await r.json().catch(()=>({}));
+    if(!r.ok){toast(out.error||'Could not save the filter');return false;}
+    return true;
+  };
+  box.querySelectorAll('[data-ddel]').forEach(b=>b.onclick=async()=>{
+    const f=items[+b.dataset.ddel];
+    if(await post({name:f.name,delete:true})) discoverSavedBar();
+  });
+  $('#d-save').onclick=async()=>{
+    const name=(prompt('Name this Discover view')||'').trim();
+    if(!name) return;
+    const {mode,shelf,genre,platform,sort,q}=DISC;
+    if(await post({name,filter:{mode,shelf,genre,platform,sort,q}})) discoverSavedBar();
+  };
 }
 
 // One platform's whole catalogue (issue #238): pick a system, sort it,

@@ -414,6 +414,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # entry keeps a ledger of what it already added, so a list re-syncing
     # never resurrects a title that was acquired and fulfilled.
     "import_lists": [],
+    "discover_saved_filters": [],   # see discover_saved.py
     "owned_devices": [],
     "list_sync_interval_hours": 6,
     # Download clients and indexers, each a list of stored configurations.
