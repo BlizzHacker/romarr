@@ -10806,6 +10806,7 @@ class ROMarr:
             headers["Range"] = range_header
         if with_credentials and creds.get("api_key") and not auth:
             headers["X-Api-Key"] = creds["api_key"]
+            headers["X-Emby-Token"] = creds["api_key"]
             headers["Authorization"] = f"Bearer {creds['api_key']}"
         csrf = session.cookies.get("romm_csrftoken") if with_credentials else None
         if csrf:
@@ -10834,6 +10835,20 @@ class ROMarr:
                 ctype = "text/html; charset=utf-8"
             else:
                 raw = response.content[:500 * 1024 * 1024]
+            if response.status_code == 200 and ctype.lower().startswith("text/html"):
+                final_path = urlsplit(str(getattr(response, "url", "") or "")).path
+                if final_path.startswith("/web/") or final_path == "/web":
+                    html_text = raw.decode("utf-8", errors="replace")
+                    if "<base " not in html_text.lower():
+                        import re as _re
+                        html_text = _re.sub(
+                            r"(<head\b[^>]*>)",
+                            r'\1<base href="/web/">',
+                            html_text,
+                            count=1,
+                            flags=_re.IGNORECASE,
+                        )
+                        raw = html_text.encode("utf-8")
             return ProxyResponse(response.status_code, ctype, raw, dict(response.headers))
 
     def _auto_import_summary(self) -> str:
@@ -11844,8 +11859,16 @@ def is_portal_subpath(path: str) -> bool:
                         "/api/streaming", "/api/login", "/api/logout",
                         "/ws/", "/socket.io/", "/netplay")):
         return True
-    if (path.startswith(("/rom/", "/platform/", "/console/"))
-            or path in ("/collections", "/stats", "/activity")):
+    if (path.startswith((
+            "/rom/", "/platform/", "/console/",
+            "/web/", "/System/", "/Users/", "/Branding/", "/Items/",
+            "/Library/", "/Sessions/", "/DisplayPreferences/", "/Plugins/",
+            "/QuickConnect/", "/Localization/", "/UserViews", "/Shows/",
+            "/Movies/", "/Audio/", "/Videos/", "/Images/", "/jellyemu/",
+            "/emby/", "/socket", "/Playback/", "/Search/", "/Genres/",
+            "/Studios/", "/Persons/", "/Artists/", "/MusicGenres/",
+            "/Playlists/", "/UserImage", "/UserItems/"))
+            or path in ("/collections", "/stats", "/activity", "/web", "/Items")):
         return True
     return False
 
