@@ -24,25 +24,47 @@ from collections import deque
 from pathlib import Path
 
 PATH_KEY = "lancache_steam_prefill"
+EPIC_PATH_KEY = "lancache_epic_prefill"
+BATTLENET_PATH_KEY = "lancache_battlenet_prefill"
 MODE_KEY = "lancache_prefill_mode"
 OS_KEY = "lancache_prefill_os"
+SCHEDULE_KEY = "lancache_prefill_interval_hours"
+PROVIDERS = ("steam", "epic", "battlenet")
+PROVIDER_KEYS = {
+    "steam": PATH_KEY,
+    "epic": EPIC_PATH_KEY,
+    "battlenet": BATTLENET_PATH_KEY,
+}
 MODES = ("selected", "recent", "all")
 OS_CHOICES = ("windows", "linux", "macos")
 TIMEOUT_SECONDS = 6 * 3600
 TAIL_LINES = 40
-_NAME = re.compile(r"^SteamPrefill(?:\.exe)?$", re.I)
+_PROVIDER_NAMES = {
+    "steam": ("SteamPrefill", re.compile(r"^SteamPrefill(?:\.exe)?$", re.I)),
+    "epic": ("EpicPrefill", re.compile(r"^EpicPrefill(?:\.exe)?$", re.I)),
+    "battlenet": ("BattleNetPrefill", re.compile(r"^BattleNetPrefill(?:\.exe)?$", re.I)),
+}
 
 
-def validate_program(path: str) -> Path:
-    """The SteamPrefill program at `path`, or ValueError saying why not."""
+def parse_provider(value) -> str:
+    prov = str(value or "steam").strip().lower()
+    if prov not in PROVIDERS:
+        raise ValueError("provider must be one of: " + ", ".join(PROVIDERS))
+    return prov
+
+
+def validate_program(path: str, provider: str = "steam") -> Path:
+    """The prefill program at `path`, or ValueError saying why not."""
+    prov = parse_provider(provider)
+    expected_label, pattern = _PROVIDER_NAMES[prov]
     text = str(path or "").strip()
     if not text:
-        raise ValueError("Set the path to SteamPrefill first")
+        raise ValueError(f"Set the path to {expected_label} first")
     program = Path(text)
     if not program.is_absolute():
-        raise ValueError("The SteamPrefill path must be absolute")
-    if not _NAME.match(program.name):
-        raise ValueError("The program must be named SteamPrefill")
+        raise ValueError(f"The {expected_label} path must be absolute")
+    if not pattern.match(program.name):
+        raise ValueError(f"The program must be named {expected_label}")
     if not program.is_file():
         raise ValueError(f"No file at {program}")
     if os.name != "nt" and not os.access(program, os.X_OK):
@@ -57,18 +79,50 @@ def parse_mode(value) -> str:
     return mode
 
 
-def command(program: Path, mode: str = "selected", system: str = "windows") -> list[str]:
+def command(program: Path, mode: str = "selected", system: str = "windows",
+            provider: str = "steam") -> list[str]:
     """The argv for one run. 'selected' prefills only what select-apps chose."""
+    prov = parse_provider(provider)
     mode = parse_mode(mode)
-    system = str(system or "windows").lower()
-    if system not in OS_CHOICES:
-        system = "windows"
-    argv = [str(program), "prefill", "--no-ansi", "--os", system]
-    if mode == "recent":
-        argv += ["--recent", "--recently-purchased"]
-    elif mode == "all":
+    if prov == "steam":
+        system = str(system or "windows").lower()
+        if system not in OS_CHOICES:
+            system = "windows"
+        argv = [str(program), "prefill", "--no-ansi", "--os", system]
+        if mode == "recent":
+            argv += ["--recent", "--recently-purchased"]
+        elif mode == "all":
+            argv.append("--all")
+        return argv
+    argv = [str(program), "prefill", "--no-ansi"]
+    if mode == "all":
         argv.append("--all")
     return argv
+
+
+def reconcile_cached_games(owned_titles: list[str], output_lines: list[str]) -> dict:
+    """Reconcile owned PC titles against the latest prefill output lines."""
+    haystack = "\n".join(str(line or "") for line in (output_lines or [])).casefold()
+    cached: list[str] = []
+    pending: list[str] = []
+    seen: set[str] = set()
+    for raw in owned_titles or []:
+        title = str(raw or "").strip()
+        key = title.casefold()
+        if not title or key in seen:
+            continue
+        seen.add(key)
+        if haystack and key in haystack:
+            cached.append(title)
+        else:
+            pending.append(title)
+    return {
+        "total": len(cached) + len(pending),
+        "cached_count": len(cached),
+        "pending_count": len(pending),
+        "cached": cached[:50],
+        "pending": pending[:50],
+    }
 
 
 class PrefillRunner:
@@ -85,19 +139,21 @@ class PrefillRunner:
         with self._lock:
             return dict(self.state, output=list(self.state["output"]))
 
-    def start(self, path: str, mode: str, system: str = "windows", *, dry_run: bool = False) -> dict:
-        argv = command(validate_program(path), mode, system)
+    def start(self, path: str, mode: str, system: str = "windows", *,
+              dry_run: bool = False, provider: str = "steam") -> dict:
+        prov = parse_provider(provider)
+        argv = command(validate_program(path, prov), mode, system, prov)
         if dry_run:
-            return {"ok": True, "dry_run": True, "command": argv}
+            return {"ok": True, "dry_run": True, "provider": prov, "command": argv}
         with self._lock:
             if self.state["running"]:
                 raise RuntimeError("A prefill is already running")
-            self.state = {"running": True, "started": time.time(), "finished": 0.0,
+            self.state = {"running": True, "provider": prov, "started": time.time(), "finished": 0.0,
                           "exit_code": None, "command": argv, "output": []}
             self._thread = threading.Thread(target=self._run, args=(argv,),
                                             name="lancache-prefill", daemon=True)
             self._thread.start()
-        return {"ok": True, "started": True, "command": argv}
+        return {"ok": True, "started": True, "provider": prov, "command": argv}
 
     def _run(self, argv: list[str]) -> None:
         tail: deque[str] = deque(maxlen=TAIL_LINES)

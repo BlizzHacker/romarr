@@ -64,3 +64,26 @@ def test_library_type_builds_a_folder_backend(tmp_path):
 def test_docs_explain_the_limits():
     text = (Path(__file__).resolve().parent.parent / "docs" / "GAMEVAULT.md").read_text(encoding="utf-8")
     assert "PC games only" in text and "Title (vX) (Year).ext" in text
+
+
+def test_487_early_access_tag_added_to_gamevault_filename(tmp_path):
+    assert gv.is_early_access("Hades.II.Early.Access.v0.9-TENOKE") is True
+    assert gv.is_early_access("Palworld (Early Access)") is True
+    assert gv.is_early_access("Hollow.Knight.v1.5.78-GOG") is False
+    assert gv.filename("Hades II", ".zip", version="0.9", year=2024, early_access=True) == (
+        "Hades II (v0.9) (EarlyAccess) (2024).zip"
+    )
+
+    lib = tmp_path / "files" / "win"
+    lib.mkdir(parents=True)
+    src = lib / "hades2_ea.zip"
+    src.write_bytes(b"ea")
+    out = gv.rename_outcomes(
+        [ImportResult(True, src)],
+        "win",
+        "Hades II",
+        release="Hades.II.Early.Access.v0.9-TENOKE",
+        year=2024,
+    )
+    assert out[0].destination == lib / "Hades II (v0.9) (EarlyAccess) (2024).zip"
+    assert out[0].destination.exists()

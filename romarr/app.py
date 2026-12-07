@@ -4656,18 +4656,34 @@ class ROMarr:
 
     def lancache_prefill_status(self) -> dict:
         s = self.store.settings
-        return {"configured": bool(s.get(lancache.PATH_KEY)),
+        st = self.lancache_prefill.status()
+        providers = {
+            prov: bool(s.get(key))
+            for prov, key in lancache.PROVIDER_KEYS.items()
+        }
+        owned_pc = [
+            g.name for g in self.store.list_games()
+            if str(getattr(g, "platform", "") or "").lower() in ("win", "pc", "windows", "linux")
+        ]
+        reconcile = lancache.reconcile_cached_games(owned_pc, st.get("output") or [])
+        return {"configured": any(providers.values()),
+                "providers": providers,
+                "interval_hours": int(s.get(lancache.SCHEDULE_KEY, 0) or 0),
                 "mode": s.get(lancache.MODE_KEY, "selected"),
                 "os": s.get(lancache.OS_KEY, "windows"),
-                **self.lancache_prefill.status()}
+                "reconcile": reconcile,
+                **st}
 
-    def start_lancache_prefill(self, *, dry_run: bool = False) -> dict:
-        """Run SteamPrefill once in the background. ValueError if it is not set up."""
+    def start_lancache_prefill(self, *, dry_run: bool = False, provider: str = "steam") -> dict:
+        """Run SteamPrefill, EpicPrefill or BattleNetPrefill in the background."""
         s = self.store.settings
-        return self.lancache_prefill.start(s.get(lancache.PATH_KEY, ""),
+        prov = lancache.parse_provider(provider)
+        key = lancache.PROVIDER_KEYS[prov]
+        return self.lancache_prefill.start(s.get(key, ""),
                                            s.get(lancache.MODE_KEY, "selected"),
                                            s.get(lancache.OS_KEY, "windows"),
-                                           dry_run=dry_run)
+                                           dry_run=dry_run,
+                                           provider=prov)
 
     def time_to_beat(self, title: str) -> dict:
         """IGDB's time-to-beat for a game page, cached; never raises."""
@@ -15324,8 +15340,9 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"ok": False, "error": str(err)})
             if route.path == "/api/v1/lancache/prefill":
                 dry_run = bool(body.get("dry_run")) if isinstance(body, dict) else False
+                provider = str(body.get("provider") or "steam") if isinstance(body, dict) else "steam"
                 try:
-                    return self._json(200, service.start_lancache_prefill(dry_run=dry_run))
+                    return self._json(200, service.start_lancache_prefill(dry_run=dry_run, provider=provider))
                 except ValueError as err:
                     return self._json(400, {"ok": False, "error": str(err)})
                 except RuntimeError as err:

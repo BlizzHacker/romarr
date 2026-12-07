@@ -14,14 +14,17 @@ def test_german_is_offered_and_english_is_first():
     langs = i18n.languages()
     assert list(langs)[0] == "en"
     assert langs["de"] == "Deutsch"
+    for code in ("es", "fr", "pt", "ja", "zh"):
+        assert code in langs, code
 
 
 def test_every_sidebar_label_has_a_german_string():
-    de = i18n.strings("de")
-    for group, items in NAV:
-        assert group in de, group
-        for _, label, _ in items:
-            assert label in de, label
+    for code in ("de", "es", "fr", "pt", "ja", "zh"):
+        catalog = i18n.strings(code)
+        for group, items in NAV:
+            assert group in catalog, (code, group)
+            for _, label, _ in items:
+                assert label in catalog, (code, label)
 
 
 def test_every_catalog_key_is_text_the_ui_shows():
@@ -45,8 +48,10 @@ def test_english_has_no_strings_and_unknown_languages_fall_back():
 
 @pytest.mark.parametrize("header,want", [
     ("de-DE,de;q=0.9,en;q=0.8", "de"),
+    ("es-MX,es;q=0.9,en;q=0.8", "es"),
     ("en-US,de;q=0.5", "en"),
-    ("fr;q=1, de;q=0.3", "de"),
+    ("sv;q=1, de;q=0.3", "de"),
+    ("fr;q=1, de;q=0.3", "fr"),
     ("de;q=0", "en"),
     ("", "en"),
     ("*", "en"),

@@ -372,6 +372,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "keep_update_versions": 0,      # update_retention.py: 0 keeps every update
     "ui_language": "",              # i18n.py: "" follows the browser
     "lancache_steam_prefill": "",   # lancache.py: path to SteamPrefill; "" is off
+    "lancache_epic_prefill": "",    # lancache.py: path to EpicPrefill; "" is off
+    "lancache_battlenet_prefill": "",  # lancache.py: path to BattleNetPrefill; "" is off
+    "lancache_prefill_interval_hours": 0,  # 0 = manual only
     "lancache_prefill_mode": "selected",
     "lancache_prefill_os": "windows",
     "game_package_folders": True,   # RomM libraries: base/update/DLC in <Title>/, update/, dlc/
@@ -1196,12 +1199,25 @@ class Store:
             if system not in OS_CHOICES:
                 raise ValueError("lancache_prefill_os must be one of: " + ", ".join(OS_CHOICES))
             patch = dict(patch, lancache_prefill_os=system)
-        if "lancache_steam_prefill" in patch:
-            path = str(patch["lancache_steam_prefill"] or "").strip()
-            if path:
-                from .lancache import validate_program
-                validate_program(path)
-            patch = dict(patch, lancache_steam_prefill=path)
+        for key, prov in (
+            ("lancache_steam_prefill", "steam"),
+            ("lancache_epic_prefill", "epic"),
+            ("lancache_battlenet_prefill", "battlenet"),
+        ):
+            if key in patch:
+                path = str(patch[key] or "").strip()
+                if path:
+                    from .lancache import validate_program
+                    validate_program(path, prov)
+                patch = dict(patch, **{key: path})
+        if "lancache_prefill_interval_hours" in patch:
+            try:
+                hrs = int(patch["lancache_prefill_interval_hours"] or 0)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("lancache_prefill_interval_hours must be an integer") from exc
+            if hrs < 0 or hrs > 168:
+                raise ValueError("lancache_prefill_interval_hours must be between 0 and 168")
+            patch = dict(patch, lancache_prefill_interval_hours=hrs)
         if "keep_update_versions" in patch:
             from .update_retention import parse_keep
             patch = dict(patch, keep_update_versions=parse_keep(patch["keep_update_versions"]))

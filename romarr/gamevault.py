@@ -31,8 +31,14 @@ PC_PLATFORMS = frozenset({"win", "pc", "windows", "linux", "dos"})
 
 _FORBIDDEN = re.compile(r'[/<>:"\\|?*\x00-\x1f]')
 _VERSION = re.compile(r"(?<![A-Za-z0-9])v?(\d+(?:\.\d+){1,3})(?![A-Za-z0-9]|\.\d)", re.I)
+_EARLY_ACCESS = re.compile(r"(?<![A-Za-z0-9])early[\s._-]*access(?![A-Za-z0-9])", re.I)
 _RESERVED = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(1, 10)),
              *(f"lpt{i}" for i in range(1, 10))}
+
+
+def is_early_access(name: str) -> bool:
+    """Whether a release or title declares itself an Early Access build."""
+    return bool(_EARLY_ACCESS.search(str(name or "")))
 
 
 def clean_title(title: str) -> str:
@@ -44,7 +50,8 @@ def clean_title(title: str) -> str:
     return text
 
 
-def filename(title: str, extension: str, *, version: str = "", year: str | int = "") -> str:
+def filename(title: str, extension: str, *, version: str = "", year: str | int = "",
+             early_access: bool = False) -> str:
     """GameVault's file name for one game version, or "" without a title."""
     base = clean_title(title)
     if not base:
@@ -52,6 +59,8 @@ def filename(title: str, extension: str, *, version: str = "", year: str | int =
     found = _VERSION.fullmatch(str(version or "").strip())
     if found:
         base += f" (v{found.group(1)})"
+    if early_access:
+        base += " (EarlyAccess)"
     year_text = str(year or "").strip()
     if re.fullmatch(r"(19|20)\d\d", year_text):
         base += f" ({year_text})"
@@ -76,6 +85,7 @@ def rename_outcomes(outcomes, platform_slug: str, title: str, *,
     if str(platform_slug or "").casefold() not in PC_PLATFORMS:
         return list(outcomes)
     version = version_in(release)
+    early_access = is_early_access(release) or is_early_access(title)
     out = []
     for outcome in outcomes:
         dest = getattr(outcome, "destination", None)
@@ -84,7 +94,8 @@ def rename_outcomes(outcomes, platform_slug: str, title: str, *,
             continue
         dest = Path(dest)
         # GameVault reads only the last extension (".gz", not ".tar.gz").
-        name = filename(title or dest.stem, dest.suffix, version=version, year=year)
+        name = filename(title or dest.stem, dest.suffix, version=version, year=year,
+                        early_access=early_access)
         target = dest.with_name(name) if name else dest
         if target == dest or target.exists():
             out.append(outcome)
