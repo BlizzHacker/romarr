@@ -79,7 +79,8 @@ FOREIGN_PLATFORM_MARKERS = {
     # "Dynasty Warriors 2 - PlayStation 2" as its own platform: "playstation"
     # is psx's alias, and it is a substring of every later Sony console.
     "playstation 2", "playstation 3", "playstation 4", "playstation 5",
-    "playstation portable", "playstation vita", "ps vita",
+    "playstation2", "playstation3", "playstation4", "playstation5",
+    "playstation portable", "playstation vita", "ps vita", "psvita",
     "nintendo 64", "n64", "super nintendo", "super nes", "snes",
     "nintendo entertainment system", "nes",
     "game boy advance", "gameboy advance", "gba",
@@ -91,8 +92,10 @@ FOREIGN_PLATFORM_MARKERS = {
     # are needed for the same reason "playstation 2" is above: markers are
     # tried longest-first, and without these an Xbox request treats an "Xbox
     # 360" title as naming itself and imports a disc no Xbox can read.
-    "xbox", "xbox 360", "xbox one", "xbox live arcade", "xbox series",
-    "xbox series x", "xbox series s", "x360", "xbla",
+    "xbox", "xbox 360", "xbox360", "xbox one", "xboxone",
+    "xbox live arcade", "xbox series",
+    "xbox series x", "xbox series s", "xboxseriesx", "xboxseriess",
+    "x360", "xbla",
     "nintendo gamecube", "gamecube", "gcn",
     "nintendo wii u", "nintendo wii", "wii", "wiiu", "wii u",
     "new nintendo 3ds", "new 3ds", "nintendo 3ds", "n3ds", "3ds",
