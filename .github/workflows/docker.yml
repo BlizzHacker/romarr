@@ -38,6 +38,14 @@ jobs:
         # (regenerate with scripts/lock-requirements.sh).
         run: pip install --require-hashes -r locks/ci.txt
 
+      - name: Install archive test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libarchive-tools unar
+          command -v bsdtar
+          command -v unar
+          command -v lsar
+
       - name: Prepare private test evidence
         run: |
           git clone --depth 1 --branch v0.4.1 https://git.romarr.app/romarr/rom-hub-archive-org "$RUNNER_TEMP/archive-org-proof"
