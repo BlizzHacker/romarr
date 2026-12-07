@@ -65,7 +65,7 @@ import requests
 
 from .backlog import BacklogStore, pc_intel_links
 from .scene_feed import SceneFeed
-from . import discover_saved
+from . import discover_saved, update_retention
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
@@ -6094,6 +6094,32 @@ class ROMarr:
                 monitored = item.monitored
         return PendingParts(pending, monitored)
 
+    def _retain_updates(self, game: str, platform, outcomes, label: str = "") -> list[str]:
+        """Remove updates older than the newest `keep_update_versions`.
+
+        Only folders this import filed an update into are looked at, and the
+        files it just wrote are never removed. Off (0) by default.
+        """
+        try:
+            keep = update_retention.parse_keep(self.store.settings.get(update_retention.SETTING_KEY, 0))
+        except ValueError:
+            return []
+        if keep <= 0 or platform.slug not in PACKAGE_PLATFORMS:
+            return []
+        written = [Path(o.destination) for o in outcomes if o.ok and o.destination]
+        folders = [p.parent for p in written
+                   if imported_role(p, game, platform.slug) == "update"]
+        if not folders:
+            return []
+        removed, failed = update_retention.prune(folders, keep, platform.slug, protect=written)
+        for path in removed:
+            self.store.record(Event(kind="update", game=game, platform=platform.slug,
+                                    release=path.name, library=label,
+                                    detail=f"older update removed (keeping the newest {keep})"))
+        for path, error in failed:
+            log.warning("could not remove superseded update %s: %s", path, error)
+        return [p.name for p in removed]
+
     def _settle_parts(self, queue_item, platform, outcomes, pending: "PendingParts") -> None:
         """Leave on Wanted exactly the asked-for package parts the import did not bring.
 
@@ -11870,6 +11896,7 @@ class ROMarr:
                            for identity in _fulfil_identities(name, outcomes)):
                         self.store.fulfil(w.game, w.platform)
                 self._settle_parts(queue_item, platform, outcomes, pending)
+                self._retain_updates(queue_item.game, platform, outcomes, label)
                 # Close the aliasing gap on this platform: drop wanted titles
                 # that are already present and verified in the library but were
                 # never fulfilled (word-order/alias titles, pre-existing stale

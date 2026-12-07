@@ -369,6 +369,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "compress_switch_xci": False,
     # "<solid|block>:<level>", level 1-22. An .xci is always sent as block.
     "nsz_compression": "block:18",
+    "keep_update_versions": 0,      # update_retention.py: 0 keeps every update
     "game_package_folders": True,   # RomM libraries: base/update/DLC in <Title>/, update/, dlc/
     "retain_downloads_after_import": True,
     "overwrite_existing": False,
@@ -1175,6 +1176,9 @@ class Store:
             patch = dict(patch, plugin_hosts=", ".join(parse_hosts(patch["plugin_hosts"])))
         if "max_queue" in patch:
             patch = dict(patch, max_queue=self.parse_max_queue(patch["max_queue"]))
+        if "keep_update_versions" in patch:
+            from .update_retention import parse_keep
+            patch = dict(patch, keep_update_versions=parse_keep(patch["keep_update_versions"]))
         with self._lock:
             # No catalog provenance can be trusted without a selected DAT root.
             # Refuse the whole patch before changing memory or the saved file.

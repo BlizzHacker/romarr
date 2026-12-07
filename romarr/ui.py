@@ -7326,6 +7326,7 @@ RENDER.media=()=>settingsPage('Media Management',
      ${esc(XCI_WARNING)}</div>`
   +fld('nsz_compression','NSZ compression (solid or block, level 1-22; XCZ always uses block)',SETTINGS.nsz_compression||'block:18','text','placeholder="block:18" pattern="(solid|block):([1-9]|1[0-9]|2[0-2])"')
   +chk('game_package_folders','In RomM libraries, file games with updates and DLC (PlayStation, 3DS, Wii U, Switch) as one game folder: base game in &lt;Title&gt;/, update in update/, DLC in dlc/',SETTINGS.game_package_folders!==false)
+  +fld('keep_update_versions','Keep only the newest N updates of each game (0 keeps them all). Older updates in the game\'s folder are deleted when a newer one is imported; a file whose version cannot be read is never deleted.',SETTINGS.keep_update_versions||0,'number','min="0" max="99" step="1"')
   +`</details>`
   +`<details class="adv"><summary>Advanced: Antivirus &amp; hash reputation scanners (Defender, MWM, VirusTotal, ClamAV)</summary>`
   +chk('scanner_defender_enabled','Scan imports with Microsoft Defender on this Windows host',SETTINGS.scanner_defender_enabled)
