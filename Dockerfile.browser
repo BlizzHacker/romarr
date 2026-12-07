@@ -18,7 +18,7 @@ FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164
 COPY docker/igir/package.json docker/igir/package-lock.json /opt/romarr/igir/
 RUN npm ci --prefix /opt/romarr/igir --omit=dev --ignore-scripts --engine-strict --no-audit --no-fund
 
-FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 
 ARG TARGETARCH
 # Must match the playwright run-server you point at (client/server skew is the
