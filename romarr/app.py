@@ -14334,13 +14334,13 @@ def make_handler(service: ROMarr):
                 hub_home = getattr(service.hub, "home", None) if getattr(service, "hub", None) else None
                 res = submit_discord_to_plugin(
                     hub_home=hub_home,
-                    url=str(data.get("url") or ""),
-                    name=str(data.get("name") or ""),
-                    keywords=str(data.get("keywords") or ""),
-                    platform=str(data.get("platform") or ""),
-                    category=str(data.get("category") or "franchise"),
-                    description=str(data.get("description") or ""),
-                    netplay=bool(data.get("netplay")),
+                    url=str(body.get("url") or ""),
+                    name=str(body.get("name") or ""),
+                    keywords=str(body.get("keywords") or ""),
+                    platform=str(body.get("platform") or ""),
+                    category=str(body.get("category") or "franchise"),
+                    description=str(body.get("description") or ""),
+                    netplay=bool(body.get("netplay")),
                 )
                 return self._json(200 if res.get("ok") else 400, res)
             if route.path == "/api/v1/netplay/invites":
