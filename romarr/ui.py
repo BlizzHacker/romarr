@@ -3229,6 +3229,14 @@ RENDER.add=async()=>{
   };
 };
 
+// The offline classifier's read of a release, shown only when it is sure
+// the release is something other than the game itself. It never scores.
+function kindPill(k){
+  if(!k||k.label==='game'||!(k.confidence>=0.6))return '';
+  const names={update:'Update?',dlc:'DLC?',crack:'Crack only?',demo:'Demo?',extra:'Extra?'};
+  const n=names[k.label];
+  return n?` <span class="pill" title="An offline model reads this as ${esc(k.label)} (${Math.round(k.confidence*100)}% sure). It does not change the score.">${n}</span>`:'';
+}
 RENDER.search=async()=>{
   const version=typeof pageVersion==='number'?pageVersion:null;
   const current=()=>version===null||(version===pageVersion&&activePage==='search');
@@ -3304,6 +3312,7 @@ RENDER.search=async()=>{
           ${r.torrent_file_path?`<div class="help" title="Only this path is selected from the collection">File: <code>${esc(r.torrent_file_path)}</code></div>`:''}
           ${r.platform?` <span class="pill" title="Target platform">${esc(r.platform)}</span>`:''}
           ${r.package?` <span class="pill" title="What this release holds: base game, update, DLC or a pack">${esc(r.package)}</span>`:''}
+          ${kindPill(r.kind)}
           ${r.private?' <span class="pill">private</span>':''}
           ${r.protocol==='usenet'?' <span class="pill">usenet</span>':''}</td>
         <td style="white-space:nowrap">${mb(r.size)}</td>

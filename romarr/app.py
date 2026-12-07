@@ -69,7 +69,7 @@ from .backlog import BacklogStore, pc_intel_links
 from .scene_feed import SceneFeed
 from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
-from . import discover_saved, gamevault, update_retention
+from . import discover_saved, gamevault, release_classifier, update_retention
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
@@ -3653,6 +3653,9 @@ class ROMarr:
                 "torrent_file_path": getattr(r, "torrent_file_path", ""),
                 # Base game, update, DLC or a combined pack, where games have them.
                 "package": package_class(r, game, inferred),
+                # A second opinion from an offline model, shown and never
+                # scored: the rules above decide.
+                "kind": release_classifier.classify(r.title),
                 "score": verdict.points,
                 "accepted": verdict.accepted,
                 "reasons": verdict.why() + (["Fallback download protocol"]
