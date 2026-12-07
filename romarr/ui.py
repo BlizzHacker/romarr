@@ -2329,8 +2329,13 @@ RENDER.hub=async()=>{
          +'Try a different search, or add your own plugin below.</div>')
       +'</div></div>'
 
-      +'<details class="disclosure"><summary>Ecosystem, Cartridge Player, Yarr.It &amp; Discord Bot</summary>'
+      +'<details class="disclosure"><summary>Ecosystem, qBittorrent Plugin, Cartridge Player, Yarr.It &amp; Discord Bot</summary>'
       +'<div class="panels" style="margin-top:8px">'
+      +'<div class="panel"><b>Standalone qBittorrent Plugin</b>'
+      +'<div class="dim" style="font-size:12px;margin:4px 0 8px">If a full ROMarr server feels like a bit much, you’re always welcome to use our standalone search &amp; organizer plugin directly inside qBittorrent — no ROMarr server required.</div>'
+      +'<div class="row" style="gap:6px">'
+      +'<a class="mini" href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">View Plugin ↗</a>'
+      +'<button class="mini" type="button" id="hub-copy-qbit-plugin">Copy Search Plugin URL</button></div></div>'
       +'<div class="panel"><b>Cartridge Player</b>'
       +'<div class="dim" style="font-size:12px;margin:4px 0 8px">Install and launch Cartridge on a Windows host, or use browser/streaming routes in Library &amp; Devices.</div>'
       +'<div class="row" style="gap:6px">'+(hs.cartridge?.can_auto_install&&!hs.cartridge?.installed
@@ -2427,6 +2432,12 @@ RENDER.hub=async()=>{
 
     $('#hub-connect').onclick=()=>editItem('downloadclient',{type:'hub'},()=>RENDER.hub());
     $('#hub-search').onclick=()=>go('search');
+    const copyQbit=$('#hub-copy-qbit-plugin');
+    if(copyQbit)copyQbit.onclick=async()=>{
+      const url='https://raw.githubusercontent.com/BlizzHacker/romarr-qbittorrent-plugin/main/romarr_games.py';
+      try{await navigator.clipboard.writeText(url);if(!current()||!copyQbit.isConnected)return;toast('Copied qBittorrent search plugin URL — paste in qBittorrent → Search plugins → Web link');}
+      catch(_){if(!current()||!copyQbit.isConnected)return;window.prompt('Copy qBittorrent search plugin URL:',url);}
+    };
     const cartridge=$('#hub-install-cartridge');
     if(cartridge)cartridge.onclick=async()=>{
       cartridge.disabled=true;
@@ -8018,6 +8029,7 @@ RENDER.clients=async()=>{
         <td><div class="rowact"><button data-edit="${i}">Edit</button></div></td>
         </tr>`).join('')}</tbody></table>`
     :'<div class="empty">No download clients yet. Use 1-Click Enable above or Add one to start grabbing.</div>'}
+    <p class="help" style="margin-top:10px">Prefer to keep things lightweight? If a full ROMarr server feels like a bit much, you’re always welcome to use our <a href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">standalone qBittorrent plugin ↗</a> directly inside qBittorrent — no ROMarr server required.</p>
     <details class="adv"><summary>Advanced: Standalone engines (MDM / Usenet) &amp; Headless Browser details</summary>
     ${mdmNote}
     ${br?`<p class="help">ROM sites are fetched over plain HTTP by the
@@ -9886,7 +9898,7 @@ RENDER.setup=async()=>{
       +'<div class="pick"><button data-setup-mode="organize" aria-pressed="'+(SETUP.mode==='organize')+'">ROMarr Lite · I already have ROMs<small>Use your own folders or connect a library you already run. Add search, downloads, or integrations whenever you need them.</small></button>'
       +'<button data-setup-mode="download" aria-pressed="'+(SETUP.mode==='download')+'">Find and download games<small>Choose a library, a download client, and a search source. Use built-in engines or services you already run.</small></button></div>'
       +'<p class="help" style="margin-top:16px"><b>ROMarr finds, checks and organizes games.</b> Your emulator plays them. <b>RomM</b> is an optional library frontend with playback support for supported systems. If you already use Sonarr or Radarr, the search-and-import workflow will feel familiar.</p>';
-    content+='<p><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></p><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p>';
+    content+='<p><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></p><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p><p class="help">If a full ROMarr server feels like a bit much, you’re always welcome to use our <a href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">standalone qBittorrent plugin ↗</a> directly with qBittorrent instead.</p>';
   }else if(active===1){
     content='<h3>Where should your ROMs live?</h3><p class="help">Use a plain folder, or connect RomM, Jellyfin / JellyEmu, Gaseous, Retrom, or another supported library. Your existing files stay in place when you add a library.</p>'
       +added(state.libraries)
