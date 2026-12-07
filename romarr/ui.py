@@ -7259,6 +7259,7 @@ RENDER.media=()=>settingsPage('Media Management',
   +`<p class="help">MWM needs ROMARR_MWM_TOKEN on this host and access to the same file paths.
       VirusTotal needs ROMARR_VIRUSTOTAL_API_KEY. It receives file hashes only.
       Enabled scanners must finish before a manual or completed download import can proceed.</p>`
+  +chk('scan_extracted_files','Also scan the files an archive unpacks to, before they reach the library',SETTINGS.scan_extracted_files!==false)
   +chk('clamav_enabled','Scan downloads with ClamAV before importing them',SETTINGS.clamav_enabled)
   +fld('clamav_address','ClamAV address',SETTINGS.clamav_address||'','text',
      'placeholder="tcp://clamav:3310 or /run/clamav/clamd.sock"')

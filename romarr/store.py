@@ -437,6 +437,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "scanner_mwm_enabled": False,
     "scanner_mwm_url": "",
     "scanner_vt_enabled": False,
+    # Scan what an archive unpacks to, as well as the archive itself, before
+    # it is published. Hash-based and some local scanners never look inside
+    # a 7z or RAR, so the extracted files are the bytes that matter.
+    "scan_extracted_files": True,
     # Failed download handling, the same idea Radarr and Sonarr have: a
     # release that could not be downloaded is not one to choose again. When
     # on, a download that the client refused, that finished with no ROMs in

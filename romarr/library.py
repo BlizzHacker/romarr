@@ -1625,7 +1625,7 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
                member_paths: list[Path] | None = None,
                package_folders: bool = False, game_title: str = "",
                package_roles: dict[str, str] | None = None,
-               disc_client=None) -> list[ImportResult]:
+               disc_client=None, staged_scan=None) -> list[ImportResult]:
     """Place every ROM from a finished download into the library.
 
     A cartridge zip may hold several games (a 3-in-1 collection, a bundle)
@@ -1644,6 +1644,9 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
     game folder named `game_title`,
     with `update/` and `dlc/` inside it, the layout RomM reads (see
     `package_routes`). `package_roles` carries roles chosen in review.
+    `staged_scan`, when given, is called with each extracted file or set
+    folder before it is published and raises `ValueError` to refuse it; it is
+    skipped for loose files, whose bytes were already scanned as downloaded.
     """
     if not download.exists():
         msg = (
@@ -1681,9 +1684,23 @@ def import_rom(download: Path, platform: Platform, library_root: Path, *,
             requested_game=requested_game, catalog_platforms=catalog_platforms,
             hash_index=hash_index, duplicate_roots=duplicate_roots,
             switch_extras=switch_extras, package_folders=package_folders,
-            game_title=game_title, package_roles=package_roles, disc_client=disc_client)
+            game_title=game_title, package_roles=package_roles, disc_client=disc_client,
+            staged_scan=staged_scan)
     finally:
         source.close()
+
+
+def _came_from_archive(source: _Source, names) -> bool:
+    """Whether any of these members was unpacked rather than copied as is.
+
+    A loose file is published byte for byte, so the download scan has already
+    judged exactly those bytes; only unpacked members need a second scan.
+    """
+    if type(source) is _PathSource:  # noqa: E721 - subclasses can unpack archives
+        return False
+    if isinstance(source, _DirectorySource):
+        return any(source.members.get(name, (source,))[0] is not source for name in names)
+    return True
 
 
 def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
@@ -1695,7 +1712,7 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                             requested_game=None, catalog_platforms=None,
                             hash_index=None, duplicate_roots=(),
                             switch_extras=False, package_folders=False, game_title="",
-                            package_roles=None, disc_client=None):
+                            package_roles=None, disc_client=None, staged_scan=None):
     """Finish import while the validated source and its scratch ZIPs remain open."""
     if selected_primaries is not None:
         selected = set(selected_primaries)
@@ -1899,6 +1916,8 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                         if reason:
                             results.append(ImportResult(False, destination, reason, verification=verdict))
                             continue
+                    if staged_scan is not None and _came_from_archive(source, [chosen.primary]):
+                        staged_scan(staged)
                     publish_staged(staged, destination, overwrite)
             except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, subprocess.SubprocessError) as exc:
                 results.append(ImportResult(False, destination, f"copy/extraction or publication failed: {exc}"))
@@ -1957,6 +1976,8 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                 total_set_size = sum((staged_dir / name).stat().st_size for name in written)
                 if platform.slug in ("ps2", "ngc", "xbox") and total_set_size < 8 * 1024 * 1024:
                     raise ValueError(f"too small to be a {platform.name} disc image ({total_set_size // (1024*1024)}MB < 8MB)")
+                if staged_scan is not None and _came_from_archive(source, written.values()):
+                    staged_scan(staged_dir)
                 destination.mkdir(parents=True, exist_ok=True)
                 resolved_targets: dict[Path, str] = {}
                 resolved_ancestors: dict[Path, str] = {}

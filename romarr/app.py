@@ -5689,6 +5689,7 @@ class ROMarr:
                                       platform_folders=target_folders,
                                       requested_game=requested_game,
                                       catalog_platforms=catalog_platforms,
+                                      staged_scan=self._extracted_scanner(source.name, platform, None),
                                       **self._import_hash_options())
         except (OSError, ValueError) as err:
             reason = f"could not prepare scanned import: {err}"
@@ -11260,6 +11261,41 @@ class ROMarr:
                 out["problem"] = str(err)
         return out
 
+    def _extracted_scanner(self, name: str, platform, queue_item):
+        """A `staged_scan` hook for `import_rom`, or None when it is not needed.
+
+        Runs the enabled scanners again on what an archive unpacked to, in its
+        private staging folder, before anything is published. The download
+        scan already judged the archive; ClamAV may skip an oversized or
+        encrypted member and hash reputation never sees inside one, so the
+        extracted bytes get their own verdict. Fail-closed like the download
+        scan: no verdict refuses the file. An infection marks the queue row as
+        the release's fault, so failed download handling replaces it.
+        """
+        settings = self.store.settings
+        if not settings.get("scan_extracted_files", True):
+            return None
+        if not any(settings.get(key) for key in (
+                "clamav_enabled", "scanner_defender_enabled", "scanner_mwm_enabled",
+                "scanner_vt_enabled")):
+            return None
+
+        def scan_staged(path: Path) -> None:
+            try:
+                found, _ = scanners.scan(settings, self._env, path)
+            except (scanners.ScanUnavailable, OSError) as err:
+                raise ValueError(f"extracted files could not be scanned: {err}") from err
+            if not found:
+                return
+            detail = "Malware scan after extraction: " + "; ".join(
+                f"{f.signature} in {Path(f.path).name}" for f in found)
+            # The failed outcome is recorded and notified once by the caller.
+            if queue_item is not None:
+                queue_item.release_fault = True
+            raise ValueError(detail)
+
+        return scan_staged
+
     def _virus_check(self, path: Path, name: str, platform, queue_item, *,
                      notify=None) -> dict | None:
         """None when a finished download may be imported, else why not.
@@ -11663,6 +11699,7 @@ class ROMarr:
                     translation=is_translation(name),
                     platform_folders=target_folders,
                     member_paths=members,
+                    staged_scan=self._extracted_scanner(name, platform, queue_item),
                     **self._import_hash_options(),
                     **({"selected_primaries": selected_primaries} if selected_primaries is not None else {}),
                     **({"bundle_routes": bundle_routes} if bundle_routes is not None else {}))
