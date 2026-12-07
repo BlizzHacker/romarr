@@ -1460,6 +1460,8 @@ DEFAULT_IGIR_PROFILE = {
     "single_1g1r": True,
     "prefer_verified": True,
     "prefer_good": True,
+    "prefer_revision": "newer",
+    "prefer_retail": True,
     "prefer_regions": ["USA", "WORLD", "EUR", "JPN"],
     "prefer_languages": ["EN"],
     "strict_regions": False,
@@ -1516,7 +1518,6 @@ def igir_profile_from_settings(settings: dict | None = None) -> dict:
         profile["dat_dirs"] = [dat_path]
     if settings.get("prefer_hardlinks"):
         profile["prefer_hardlinks"] = True
-        profile["commands"] = ["link", "extract", "test", "report"]
     if str(settings.get("region_mode") or "").lower() == "strict":
         profile["strict_regions"] = True
     return profile
@@ -1563,6 +1564,9 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
         cmds = ["test", "report"]
     if merged.get("prefer_hardlinks") and "copy" in cmds and "link" not in cmds:
         cmds = ["link" if c == "copy" else c for c in cmds]
+    # Igir treats link, extract, and zip as mutually exclusive; drop extract/zip whenever link is present.
+    if "link" in cmds:
+        cmds = [c for c in cmds if c not in ("extract", "zip")]
     if merged.get("dry_run"):
         cmds = [c for c in cmds if c in ("test", "report")] or ["test", "report"]
 
@@ -1592,6 +1596,13 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
         if langs:
             args.extend(["--prefer-language", ",".join(langs)])
 
+        rev = str(merged.get("prefer_revision") or "").strip().lower()
+        if rev in ("newer", "older"):
+            args.extend(["--prefer-revision", rev])
+
+        if merged.get("prefer_retail", True):
+            args.append("--prefer-retail")
+
     filter_regions = [str(r).strip().upper() for r in (merged.get("filter_regions") or []) if str(r).strip()]
     if not filter_regions and merged.get("strict_regions"):
         filter_regions = [str(r).strip().upper() for r in (merged.get("prefer_regions") or []) if str(r).strip()]
@@ -1618,29 +1629,134 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
     return args
 
 
+_IGIR_ARCHIVE_EXTS = frozenset({".zip", ".zipx", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz"})
+
+
+def _input_has_archives(input_dirs: list[str] | tuple[str, ...], max_files: int = 50000) -> bool:
+    """Return True if any input path/glob contains an archive (or if scan cap is exceeded)."""
+    import glob
+
+    scanned = 0
+    for raw in input_dirs or []:
+        raw_str = str(raw).strip()
+        if not raw_str:
+            continue
+        if any(ch in raw_str for ch in ("*", "?", "[")):
+            matches = glob.glob(raw_str, recursive=True)
+            if not matches:
+                return True
+            paths = [Path(m) for m in matches]
+        else:
+            paths = [Path(raw_str)]
+        for p in paths:
+            if not p.exists():
+                continue
+            if p.is_file():
+                if p.suffix.lower() in _IGIR_ARCHIVE_EXTS:
+                    return True
+                continue
+            for _dirpath, _dirnames, filenames in os.walk(p):
+                for fname in filenames:
+                    if Path(fname).suffix.lower() in _IGIR_ARCHIVE_EXTS:
+                        return True
+                    scanned += 1
+                    if scanned >= max_files:
+                        # Conservative: never treat an incomplete scan as archive-free.
+                        return True
+    return False
+
+
+def parse_igir_report_csv(csv_path: Path, limit: int = 100) -> dict:
+    """Parse an Igir CSV report and summarize counts plus MISSING and UNUSED entries."""
+    import csv
+
+    counts: dict[str, int] = {}
+    missing: list[dict[str, str]] = []
+    unused: list[dict[str, str]] = []
+    try:
+        with csv_path.open("r", encoding="utf-8-sig", errors="replace", newline="") as fh:
+            reader = csv.DictReader(fh)
+            for row in reader:
+                norm = {str(k or "").strip().lower(): str(v or "").strip() for k, v in row.items()}
+                status = norm.get("status", "").upper()
+                if not status:
+                    continue
+                counts[status] = counts.get(status, 0) + 1
+                dat_name = norm.get("dat name") or norm.get("dat") or ""
+                game_name = norm.get("game name") or norm.get("game") or ""
+                rom_files = norm.get("rom files") or norm.get("rom") or ""
+                input_files = norm.get("input files") or norm.get("input") or norm.get("file") or ""
+                if status == "MISSING" and len(missing) < limit:
+                    missing.append({"dat": dat_name, "game": game_name or rom_files, "rom": rom_files})
+                elif status == "UNUSED" and len(unused) < limit:
+                    unused.append({"dat": dat_name, "file": input_files or rom_files or game_name})
+    except OSError:
+        return {"file": str(csv_path), "counts": {}, "missing": [], "unused": []}
+    return {
+        "file": str(csv_path),
+        "counts": counts,
+        "missing": missing,
+        "unused": unused,
+    }
+
+
 def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
     """Execute Igir v5.8.1 or return the planned 1G1R command line."""
     import shlex
     import subprocess
     import tempfile
+    import uuid
 
-    cmd = build_igir_command(cfg)
-    reports = HOME.resolve() / "igir-reports"
+    effective_cfg = dict(cfg) if isinstance(cfg, dict) else {}
+    archive_fallback = False
+    warning = ""
+
+    cmd = build_igir_command(effective_cfg)
     commands = cmd[1:next(i for i, arg in enumerate(cmd) if arg.startswith("--"))]
+    if (
+        "link" in commands
+        and not effective_cfg.get("dry_run")
+        and not effective_cfg.get("force_link")
+        and _input_has_archives(effective_cfg.get("input_dirs") or DEFAULT_IGIR_PROFILE["input_dirs"])
+    ):
+        archive_fallback = True
+        warning = (
+            "Archived files (.zip/.zipx/.7z/.rar) or unresolved glob inputs were detected. "
+            "Igir link mode cannot read archives, so this run fell back to copy + extract."
+        )
+        effective_cfg["prefer_hardlinks"] = False
+        effective_cfg["commands"] = [
+            "copy",
+            "extract",
+            *[c for c in commands if c not in ("link", "copy", "extract", "zip")],
+        ]
+        cmd = build_igir_command(effective_cfg)
+        commands = cmd[1:next(i for i, arg in enumerate(cmd) if arg.startswith("--"))]
+
+    reports = HOME.resolve() / "igir-reports"
+    run_id = uuid.uuid4().hex[:8]
     if "report" in commands:
-        cmd.extend(["--report-output", str(reports / "igir-%x.csv")])
+        cmd.extend(["--report-output", str(reports / f"igir-%x-{run_id}.csv")])
     cmd_str = " ".join(shlex.quote(part) for part in cmd)
-    if isinstance(cfg, dict) and cfg.get("preview_only"):
-        return {"ok": True, "command": cmd_str, "out": f"Planned 1G1R command: {cmd_str}", "err": ""}
+    if effective_cfg.get("preview_only"):
+        res: dict = {"ok": True, "command": cmd_str, "out": f"Planned 1G1R command: {cmd_str}", "err": ""}
+        if archive_fallback:
+            res["archive_fallback"] = True
+            res["warning"] = warning
+        return res
     status = igir_status()
     if not status["available"]:
-        return {
+        res = {
             "ok": False,
             "command": cmd_str,
             "error": ("Igir is unavailable in this ROMarr runtime. Update the Docker image "
                       "to a build that bundles Igir, or install the executable where ROMarr runs."),
             "out": "",
         }
+        if archive_fallback:
+            res["archive_fallback"] = True
+            res["warning"] = warning
+        return res
     try:
         if "report" in commands:
             reports.mkdir(parents=True, exist_ok=True)
@@ -1650,13 +1766,28 @@ def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
                  "--temp-dir", scratch],
                 capture_output=True, text=True, timeout=timeout, env=_host_env(),
             )
-        return {
+        report_data = None
+        if "report" in commands and reports.is_dir():
+            matches = sorted(
+                reports.glob(f"igir-*-{run_id}.csv"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if matches:
+                report_data = parse_igir_report_csv(matches[0])
+        res = {
             "ok": proc.returncode == 0,
             "command": cmd_str,
             "out": (proc.stdout or "")[-4000:],
             "err": (proc.stderr or "")[-2000:],
             "code": proc.returncode,
         }
+        if archive_fallback:
+            res["archive_fallback"] = True
+            res["warning"] = warning
+        if report_data is not None:
+            res["report"] = report_data
+        return res
     except subprocess.TimeoutExpired:
         return {"ok": False, "command": cmd_str, "error": "igir timed out", "out": ""}
     except Exception as exc:
