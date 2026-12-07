@@ -833,6 +833,18 @@ def test_update_page_matching_nightly_revision_keeps_installed_identity(build_ty
     assert f'<span>Source revision</span><strong><code title="{revision}">aaaaaaaa</code>' in html
 
 
+def test_nightly_update_shows_the_verified_candidate_when_the_date_is_missing():
+    """The latest build comparison still identifies a verified Nightly revision."""
+    html = _update(_payload(
+        check_status={"state": "available", "channel": "nightly",
+                      "running_revision": "a" * 40, "latest_revision": "b" * 40,
+                      "last_success_channel": "nightly", "last_success_id": "checked"},
+        settings={"update_channel": "nightly"},
+        install={"kind": "git", "can_apply": True, "worker_tools_available": True},
+    ))["html"]
+    assert f'<code class="update-build-revision" title="{"b" * 40}">bbbbbbbb</code>' in html
+
+
 def test_stats_nightly_banner_reports_revisions_not_release_versions():
     """Stats must not describe a Nightly check as a stable release update."""
     running, latest = "a" * 40, "b" * 40
@@ -3663,14 +3675,14 @@ return $('#up-lxc-result').innerHTML;
 """, _payload(lxc_channel_switch=True, worker_reserved=False, lxc_update_result=message))
     assert rendered == expected
 
-def test_manual_lxc_details_point_to_the_available_channel_controls():
+def test_lxc_details_report_in_app_updates_without_git_tools():
     result = _update_actions("""
 root.dataset={romarrUpdateMethod:'lxc'};
 const j=async()=>data;
 """, """
 return {html:$('#up-settings-card').innerHTML};
 """, _payload(lxc_channel_switch=True, install={"kind": "git", "can_apply": False}))
-    assert '<th scope="row">Update method</th><td>Manual</td>' in result["html"]
+    assert '<th scope="row">Update method</th><td>In-app</td>' in result["html"]
     assert 'update-package-mobile' not in result["html"]
     assert result["html"].count('Use Check Now for updates or Switch LXC Channel to change channels.') == 1
     assert 'Official upgrade guide' not in result["html"]
@@ -3703,7 +3715,8 @@ return {status,extra:$('#page').innerHTML.includes('id="up-lxc-message"'),prompt
 """, _payload(lxc_channel_switch=True, selected=channel, tag=tag, date=date, worker_reserved=False))
     assert result["status"] == "" and not result["extra"]
     assert result["reset"]
-    assert result["prompt"] == f"Switch to {channel.title()}?\n\n{detail}\nROMarr will restart briefly."
+    revision = " · aaaaaaaa" if tag else ""
+    assert result["prompt"] == f"Switch to {channel.title()}?\n\n{detail}{revision}\nROMarr will restart briefly."
 
 
 def test_preview_browses_releases_without_changing_the_update_channel():
@@ -4930,6 +4943,74 @@ return {applies,disabled:button.disabled,visible:!$('#up-lxc-retry-message').hid
 """, _payload(lxc_channel_switch=True, worker_reserved=False))
     assert got == {"applies": 1, "disabled": True, "visible": True, "icon": True,
                    "message": "This ROMarr instance can’t install updates. No update was started."}
+
+
+@pytest.mark.parametrize("outcome", ["launched", "declined", "superseded"])
+def test_git_install_keeps_its_target_across_navigation(outcome):
+    """Keep the provisional target before acknowledgement and reconcile only that attempt."""
+    result = _update_actions("""
+let activePage='update',pageVersion=1,finish,stored=null;
+const document={activeElement:null,body:{}};
+const sessionStorage={getItem:()=>stored,removeItem(){stored=null;},setItem(_,item){stored=item;}};
+const j=async url=>url==='/api/v1/command'?new Promise(resolve=>{finish=resolve;}):data;
+""", """
+const pending=click('#up-apply');
+const provisional=JSON.parse(stored);
+pageVersion++;
+if(data.outcome==='superseded')
+  stored=JSON.stringify({...provisional,attempt:'other',version:'1.8.3'});
+finish(data.outcome==='declined'?{ok:false,error:'Update was declined'}
+  :{ok:true,state:'launched',run_id:'worker'});
+await pending;
+const saved=JSON.parse(stored);
+return {provisional:provisional.version,wasUnacknowledged:!!provisional.unacknowledged,
+  savedVersion:saved?.version||null,runId:saved?.runId||null};
+""", _payload(outcome=outcome, worker_reserved=False,
+              latest_version="1.8.2", install={"kind": "git", "can_apply": True},
+              check_status={"state": "available", "last_success_id": "checked"}))
+    expected_version = {"launched": "1.8.2", "declined": None, "superseded": "1.8.3"}[outcome]
+    assert result == {"provisional": "1.8.2", "wasUnacknowledged": True,
+                      "savedVersion": expected_version, "runId": "worker" if outcome == "launched" else None}
+
+
+def test_install_verification_has_time_to_read_the_follow_up_receipt():
+    """A build observed near the install deadline has a fresh verification window."""
+    result = _update_actions("""
+const heading={}, close={}, note={}, actions={};
+const dialog={isConnected:true,open:false,setAttribute(){},addEventListener(){},
+  querySelector(selector){return {'h2':heading,'[data-install-close]':close,
+    '[data-switch-note]':note,'.update-install-actions':actions}[selector];},
+  showModal(){this.open=true;}};
+const document={body:{append(){}},createElement:()=>dialog};
+const window={addEventListener(){}};
+let now=Date.now(), requestId='', reloaded=false;
+Date.now=()=>now;
+let pending=JSON.stringify({channel:'stable',version:'1.8.2',runId:'worker',
+  started:now-25*60*1000+1000});
+const sessionStorage={getItem:()=>pending,removeItem(){pending=null;},setItem(_,item){pending=item;}};
+const location={reload(){reloaded=true;}};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    now+=2000;
+    return {ok:true,state:'current'};
+  }
+  return {...data,check_status:{...data.check_status,last_success_request_id:requestId}};
+};
+""", """
+const turn=()=>new Promise(resolve=>setImmediate(resolve));
+await turn();
+const saved=JSON.parse(pending);
+const pastInstallDeadline=now-saved.started>25*60*1000;
+const extended=saved.verificationDeadline>now;
+timers.find(([,delay])=>delay===2000)?.[0]();
+await turn();
+return {pastInstallDeadline,extended,reloaded,cleared:pending===null};
+""", _payload(running_version="1.8.2", worker_reserved=False,
+              install={"kind": "git", "can_apply": True},
+              check_status={"state": "current", "channel": "stable", "in_progress": False}),
+        timer="const timers=[];const setTimeout=(callback,delay)=>timers.push([callback,delay]);")
+    assert result == {"pastInstallDeadline": True, "extended": True, "reloaded": True, "cleared": True}
 
 
 def test_git_install_verifies_a_promotion_on_the_installed_channel():

@@ -456,6 +456,7 @@ def test_prerelease_dates_are_bound_to_the_installed_version(tmp_path, monkeypat
     check = svc.update_status()["check_status"]
     assert check["last_success_build_date"] == "2026-12-03"
     assert check["installed_build_date"] == "2026-12-02"
+    assert check["installed_build_at"] == "2026-12-02T09:00:00+00:00"
 
     monkeypatch.setattr("romarr.app.VERSION", "1.20.0b2")
     assert svc.update_status()["check_status"]["installed_build_date"] == ""

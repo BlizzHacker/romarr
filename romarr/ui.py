@@ -10340,12 +10340,13 @@ RENDER.update=async()=>{
     if(message?.startsWith('The LXC update stopped')||message===lxcStoppedMessage)return ['Update Failed',lxcStoppedMessage];
     return null;
   };
-  const installDeadline=25*60*1000;
+  const installDeadline=25*60*1000, installVerificationWindow=60*1000;
+  const installTimeRemaining=record=>Date.now()<(record.verificationDeadline||record.started+installDeadline);
   const installRecord=()=>{
     try{
       const record=JSON.parse(sessionStorage.getItem(installStorageKey)||'null');
       return record&&['stable','rc','beta','alpha','nightly'].includes(record.channel)
-        &&(record.revision||record.version)&&Date.now()-record.started<installDeadline?record:null;
+        &&(record.revision||record.version)&&installTimeRemaining(record)?record:null;
     }catch{return null;}
   };
   const saveInstallRecord=record=>{
@@ -10397,17 +10398,19 @@ RENDER.update=async()=>{
   const confirmLxcInstall=(target,switching)=>{
     const title=switching?'Switch to '+updateChannelName(target.channel)+'?':'Update ROMarr?';
     const version=target.tag?displayStableVersion(target.tag):target.revision.slice(0,8);
-    const date=buildDate(target.date).label;
+    const date=buildDate(target.date,target.build_at).label;
     const dateSuffix=date==='—'?'':' · '+date;
+    const revisionSuffix=target.tag?' · '+target.revision.slice(0,8):'';
     const restart='ROMarr will restart briefly.';
     const buildLabel=target.tag?'Version ':'Build ';
     if(!showInstallDialog(title))
-      return globalThis.confirm(title+'\n\n'+buildLabel+version+dateSuffix+'\n'+restart);
+      return globalThis.confirm(title+'\n\n'+buildLabel+version+dateSuffix+revisionSuffix+'\n'+restart);
     const dialog=installDialog;
     dialog.querySelector('h2').textContent=title;
     const note=dialog.querySelector('[data-switch-note]');
     const build=target.tag?esc(version):'<code>'+esc(version)+'</code>';
-    note.innerHTML=buildLabel+build+esc(dateSuffix)+'<br>'+restart;
+    const pinned=target.tag?' · <code title="'+esc(target.revision)+'">'+esc(target.revision.slice(0,8))+'</code>':'';
+    note.innerHTML=buildLabel+build+esc(dateSuffix)+pinned+'<br>'+restart;
     note.hidden=false;
     const actions=dialog.querySelector('.update-install-actions');
     const [cancel,confirm]=actions.querySelectorAll('button');
@@ -10431,7 +10434,7 @@ RENDER.update=async()=>{
   $('#page').innerHTML='<div class="empty" role="status">Reading update status…</div>';
   let d=await readUpdateStatus(resumedInstall?3000:undefined);
   if(resumedInstall&&!d&&typeof document!=='undefined'){
-    while(!d&&currentUpdate()&&Date.now()-resumedInstall.started<installDeadline){
+    while(!d&&currentUpdate()&&installTimeRemaining(resumedInstall)){
       await new Promise(resolve=>setTimeout(resolve,2000));
       d=await readUpdateStatus(3000);
     }
@@ -10740,7 +10743,11 @@ RENDER.update=async()=>{
       :!stale&&comparable&&release?displayStableVersion(release):'—';
     let installedDetail=esc(installed);
     let latestDetail=esc(latest);
-    if(nightly&&state==='available') [installedDetail,latestDetail]=pairedBuildDates(installedDate,latestDate,nightlyRevision,check.latest_revision);
+    if(nightly&&state==='available'){
+      [installedDetail,latestDetail]=pairedBuildDates(installedDate,latestDate,nightlyRevision,check.latest_revision);
+      if(latest==='—')latestDetail='<code class="update-build-revision" title="'+esc(check.latest_revision)+'">'
+        +esc(check.latest_revision.slice(0,8))+'</code>';
+    }
     if(nightly&&state==='current'&&installed=== '—'&&latest!=='—')installedDetail=latestDetail;
     if(nightly&&state==='current'&&latest==='—'&&installed!=='—')latestDetail=installedDetail;
     const marker=$('#page').dataset?.romarrUpdateMethod;
@@ -10808,7 +10815,7 @@ RENDER.update=async()=>{
           +comparisonCell('Latest Preview Build',previewDates[1],newerPreview?'update-newer':'')
         :nightly?comparisonCell('Installed build date',installedDetail)
           +comparisonCell(!verified&&latest!=='—'?'Last known build date':'Latest build date',latestDetail,
-            state==='available'&&latest!=='—'?'update-newer':'')
+            state==='available'?'update-newer':'')
           +comparisonCell('Build type',esc(buildType))
         :comparisonCell('Installed build',installedDetail)
           +comparisonCell(verified||verifiedStableRelease?'Latest release':'Last known release',latestDetail,
@@ -10823,7 +10830,7 @@ RENDER.update=async()=>{
       +'<table class="update-settings"><thead><tr><th scope="col">Setting</th>'
       +'<th scope="col">Status</th><th scope="col">Details</th></tr></thead><tbody>'
       +'<tr><th scope="row">Update method'+mobileMethod+'</th>'
-      +cell(canApply?'In-app':method==='lxc'||kind!=='Unknown installation'?'Manual':'Unknown',methodDetail,methodLinks)
+      +cell(canApply||data.lxc_channel_switch?'In-app':method==='lxc'||kind!=='Unknown installation'?'Manual':'Unknown',methodDetail,methodLinks)
       +'<tr><th scope="row">Daily update check</th>'+cell(badge(boolLabel(settings.update_check)),settings.update_check===true?'Checks in the background while ROMarr is running.'
         :settings.update_check===false?'Use Check Now to check manually.':'Schedule could not be verified.')
       +'<tr><th scope="row">Install ROMarr updates automatically</th>'+cell(badge(auto)+mobilePause,autoDetail)
@@ -11215,9 +11222,14 @@ RENDER.update=async()=>{
       const verificationTimeout=20000;
       let verified=false, runningLxc=false, failure='', failedLxc=null, reachable=false;
       try{
-        while(currentUpdate()&&Date.now()-record.started<installDeadline){
+        while(currentUpdate()&&installTimeRemaining(record)){
           const status=await readUpdateStatus(4000);
           if(!currentUpdate())return;
+          if(record.attempt&&!record.lxc){
+            const stored=installRecord();
+            if(stored?.attempt===record.attempt&&stored.runId)
+              record={...record,runId:stored.runId,unacknowledged:stored.unacknowledged};
+          }
           reachable=!!status;
           if(workerLogOutcome(status?.update_log,record.runId).recovery){
             failure='The update stopped. Check the self-update log.';
@@ -11238,6 +11250,10 @@ RENDER.update=async()=>{
               break;
             }
             if(sameInstalledBuild(status,record)){
+              if(!record.verificationDeadline){
+                record={...record,verificationDeadline:Date.now()+installVerificationWindow};
+                saveInstallRecord(record);
+              }
               showInstallDialog('Verifying');
               if(requestId&&verifiedInstallStatus(status,record,requestId)){verified=true;break;}
               const idle=status.check_status?.in_progress===false;
@@ -11331,13 +11347,26 @@ RENDER.update=async()=>{
     const started=topCheck?performance.now():null;
     if(topCheck)showTopCheck();
     else say(manualCheck?'Checking for updates…':'',false,selector,manualCheck?'checking':'');
+    let gitInstall=null;
     if(target){
+      const startedAt=Date.now();
+      gitInstall={channel:target.channel,started:startedAt,unacknowledged:startedAt,attempt:newRequestId(),
+        ...(target.channel==='nightly'?{revision:target.candidate}:{version:target.candidate})};
+      saveInstallRecord(gitInstall);
       pendingInstallTarget=target;
       renderSummary(d);
       bindCheck();
     }
     try{
       const result=await (manualCheck?checkCommand():cmd(name,target));
+      if(gitInstall){
+        const saved=installRecord();
+        const sameAttempt=saved?.attempt===gitInstall.attempt;
+        if(result.ok&&result.state==='launched'){
+          gitInstall={...(sameAttempt?saved:gitInstall),unacknowledged:0,runId:result.run_id};
+          if(sameAttempt)saveInstallRecord(gitInstall);
+        }else if(sameAttempt)saveInstallRecord(null);
+      }
       if(result.busy&&deferred&&RENDER.update.channelSave===deferred&&!RENDER.update.deferredChannelCheck){
         RENDER.update.deferredChannelCheck=deferred;
       }
@@ -11369,11 +11398,7 @@ RENDER.update=async()=>{
       }else if(result.ok&&result.state==='launched'){
         requireFreshCheck();
         startWorker(result,selector,target);
-        if(target){
-          const record={channel:target.channel,started:Date.now(),runId:result.run_id,
-            ...(target.channel==='nightly'?{revision:target.candidate}:{version:target.candidate})};
-          if(startInstallVerification(record))void finishInstallVerification(record);
-        }
+        if(gitInstall&&startInstallVerification(gitInstall))void finishInstallVerification(gitInstall);
         return;
       }else if(!result.ok){
         if(result.check_required)requireFreshCheck();
@@ -11391,6 +11416,8 @@ RENDER.update=async()=>{
         :completed?'Update check complete.':result.error||result.message||'Done.';
       say(text,result.ok===false&&!result.busy,selector,inlineResult?result.state:'',false,action,inlineResult);
     }catch(error){
+      const rejected=[400,401,403].includes(error.responseStatus);
+      if(rejected&&gitInstall&&installRecord()?.attempt===gitInstall.attempt)saveInstallRecord(null);
       if(!currentUpdate())return;
       if(manualCheck){
         const recoveringRequest=freshCheckRequest;
@@ -11414,7 +11441,10 @@ RENDER.update=async()=>{
           say(error.message,true,selector,'',false,action);
         }
       }else{
-        if(![400,401,403].includes(error.responseStatus))requireFreshCheck();
+        if(!rejected){
+          requireFreshCheck();
+          if(gitInstall&&startInstallVerification(gitInstall))void finishInstallVerification(gitInstall);
+        }
         await verifyWorkerStatus();
         say(error.message+(freshCheckRequired?' Check status and run Check Now before trying again.':''),true,selector,'',false,action);
       }

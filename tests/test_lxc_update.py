@@ -46,7 +46,7 @@ def test_lxc_target_resolves_exact_stage_and_commit(monkeypatch, channel, tag, r
     expected = lxc_update.Target(channel, tag, "a" * 40)
     assert lxc_update.find_target(channel) == expected
     assert lxc_update.find_target_details(channel) == (
-        expected, "2026-06-02" if channel == "nightly" else "2026-06-01",
+        expected, "2026-06-02T10:00:00+00:00" if channel == "nightly" else "2026-06-01T12:30:00+00:00",
     )
 
 

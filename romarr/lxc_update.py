@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, datetime, timezone
 import json
 import os
 import re
@@ -114,8 +114,13 @@ def find_target_details(channel, *, checked_tag=None):
         committer = commit.get("committer") if isinstance(commit, dict) else None
         date_value = committer.get("date") if isinstance(committer, dict) else None
     try:
-        build_date = date.fromisoformat(date_value[:10]).isoformat() if isinstance(date_value, str) else ""
-    except ValueError:
+        if isinstance(date_value, str) and "T" in date_value:
+            stamp = datetime.fromisoformat(date_value.removesuffix("Z") + "+00:00"
+                                           if date_value.endswith("Z") else date_value)
+            build_date = stamp.astimezone(timezone.utc).isoformat(timespec="seconds") if stamp.tzinfo else ""
+        else:
+            build_date = date.fromisoformat(date_value).isoformat() if isinstance(date_value, str) else ""
+    except (ValueError, OverflowError):
         build_date = ""
     return target, build_date
 

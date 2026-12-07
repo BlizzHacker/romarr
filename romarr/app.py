@@ -9798,7 +9798,7 @@ class ROMarr:
                 settings["_update_last_success_channel"] = checked_channel
                 settings["_update_last_success_version"] = latest
                 build_at = normalise_timestamp(build_date)
-                installed_at = normalise_timestamp(installed_build_date) if checked_channel == "nightly" else ""
+                installed_at = normalise_timestamp(installed_build_date)
                 settings["_update_last_success_build_at"] = build_at
                 settings["_update_last_success_installed_build_at"] = installed_at
                 settings["_update_last_success_build_date"] = build_at[:10] or normalise_date(build_date)
@@ -10191,7 +10191,8 @@ class ROMarr:
                 self._lxc_update_offer = (receipt, target, time.monotonic() + expires_in)
             return {"ok": True, "receipt": receipt, "channel": channel,
                     "tag": target.tag, "revision": target.revision, "label": target.label,
-                    "date": build_date, "expires_in": expires_in}
+                    "date": build_date[:10], "build_at": build_date if "T" in build_date else "",
+                    "expires_in": expires_in}
         finally:
             self._update_check_lock.release()
 
