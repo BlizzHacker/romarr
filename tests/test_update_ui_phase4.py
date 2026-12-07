@@ -4603,6 +4603,47 @@ return {initial,checked,checkOnly,focused,finished,newer,writes,message};
                    "finished": True, "newer": False, "writes": ["PluginUpdateCheck", "PluginUpdate"]}
 
 
+@pytest.mark.parametrize("confirm_update", [False, True])
+def test_plugin_metadata_failure_allows_explicit_install(confirm_update):
+    """Check Now stays read-only and the fallback needs its own confirmation."""
+    got = _update_actions("""
+let status='current';
+const writes=[], prompts=[];
+const document={activeElement:null,body:{}};
+globalThis.confirm=message=>{prompts.push(message);return data.confirm_update;};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    const name=JSON.parse(options.body).name;
+    writes.push(name);
+    if(name==='PluginUpdateCheck'){
+      status='failed';
+      return {ok:true};
+    }
+    status='current';
+    return {ok:true,updated:[],unchanged:['example']};
+  }
+  return {...data,plugins:{example:{...data.plugins.example,update_check:{status,last_success:1}}}};
+};
+""", """
+const initiallyHidden=!root.innerHTML.includes('id="up-plugins-fallback"');
+await click('#up-plugins');
+const checked=$('#up-plugin-panel').innerHTML.includes('id="up-plugins">Check Now</button>');
+const offered=$('#up-plugin-panel').innerHTML.includes('id="up-plugins-fallback"');
+const afterCheck=writes.slice();
+if(offered)await click('#up-plugins-fallback');
+return {initiallyHidden,checked,offered,afterCheck,writes,prompts,
+  stillOffered:$('#up-plugin-panel').innerHTML.includes('id="up-plugins-fallback"')};
+""", _payload(plugins={"example":{"source":"fixture"}},worker_reserved=False,
+              confirm_update=confirm_update,settings={"update_check":False}))
+    assert got == {
+        "initiallyHidden": True, "checked": True, "offered": True,
+        "afterCheck": ["PluginUpdateCheck"],
+        "writes": ["PluginUpdateCheck", "PluginUpdate"] if confirm_update else ["PluginUpdateCheck"],
+        "prompts": ["Some plugin checks failed. Reinstall all plugins from their recorded sources?"],
+        "stillOffered": not confirm_update,
+    }
+
+
 @pytest.mark.parametrize("status,label", [("current", "Up to Date"), ("available", "Update available")])
 def test_plugin_check_publishes_row_status_after_feedback_hold(status, label):
     """A fast response must not reveal row results while the check is still showing."""
