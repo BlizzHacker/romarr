@@ -13550,6 +13550,15 @@ def make_handler(service: ROMarr):
                     base_url=base_url,
                 )
                 return self._json(200, {"ok": True, "invites": items, "count": len(items)})
+            if route.path == "/api/v1/trailers/search":
+                from .netplay_invites import query_game_trailers_plugin
+                hub_home = getattr(service.hub, "home", None) if getattr(service, "hub", None) else None
+                return self._json(200, query_game_trailers_plugin(
+                    hub_home=hub_home,
+                    game=(query.get("game") or [""])[0],
+                    platform=(query.get("platform") or [""])[0],
+                    limit=int((query.get("limit") or ["8"])[0] or 8),
+                ))
             if route.path == "/api/v1/communities/discover":
                 from .netplay_invites import query_game_communities_plugin
                 mode = (query.get("mode") or ["search"])[0]

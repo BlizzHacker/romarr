@@ -732,3 +732,56 @@ def submit_game_community_to_plugin(
         description=description,
         custom_catalog_path=custom_path,
     )
+
+
+_GAME_TRAILERS_INSTALL_URL = "https://git.romarr.app/romarr/rom-hub-game-trailers"
+
+
+def _find_game_trailers_dir(hub_home: Path | str | None = None) -> Path | None:
+    candidates: list[Path] = []
+    if hub_home:
+        base = Path(hub_home)
+        candidates.extend([base / "plugins" / "game-trailers", base / "plugins" / "rom-hub-game-trailers"])
+    env_home = os.environ.get("ROM_HUB_HOME")
+    if env_home:
+        eb = Path(env_home)
+        candidates.extend([eb / "plugins" / "game-trailers", eb / "plugins" / "rom-hub-game-trailers"])
+    for root in (
+        Path.home() / ".config" / "rom-hub" / "plugins",
+        Path("/config/rom-hub/plugins"),
+        Path("/var/lib/romarr/rom-hub/plugins"),
+    ):
+        candidates.extend([root / "game-trailers", root / "rom-hub-game-trailers"])
+    for cand in candidates:
+        if (cand / "game_trailers" / "trailers.py").is_file():
+            return cand
+    return None
+
+
+def query_game_trailers_plugin(
+    *,
+    hub_home: Path | str | None = None,
+    game: str = "",
+    platform: str = "",
+    limit: int = 8,
+) -> dict[str, Any]:
+    plugin_dir = _find_game_trailers_dir(hub_home)
+    if plugin_dir is None:
+        return {
+            "ok": True,
+            "installed": False,
+            "plugin": "game-trailers",
+            "install_url": _GAME_TRAILERS_INSTALL_URL,
+            "message": "Game Trailers plugin is not installed yet.",
+            "results": [],
+        }
+    mod_path = plugin_dir / "game_trailers" / "trailers.py"
+    spec = importlib.util.spec_from_file_location("rom_hub_game_trailers_mod", mod_path)
+    if spec is None or spec.loader is None:
+        return {"ok": False, "installed": True, "error": "Could not load game-trailers module.", "results": []}
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    res = mod.search_trailers(game=game, platform=platform, limit=limit)
+    res["installed"] = True
+    res["install_url"] = _GAME_TRAILERS_INSTALL_URL
+    return res

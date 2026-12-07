@@ -2255,7 +2255,7 @@ RENDER.hub=async()=>{
     );
     const starterBar=visibleStarters.length?'<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft)">'
       +'<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">'
-      +'<span style="font-size:11.5px;font-weight:600;color:var(--fg-2)">Zero-Key Starter Sources</span>'
+      +'<span style="font-size:11.5px;font-weight:600;color:var(--fg-2)">Recommended Zero-Key Starter Sources</span>'
       +'<span class="dim" style="font-size:11px">One-click install, no API key needed</span></div>'
       +'<div class="row" style="flex-wrap:wrap;gap:6px">'
       +visibleStarters.map(([slug,label,hint])=>{
@@ -4404,19 +4404,29 @@ RENDER.peers=async()=>{
           <div class="row" style="gap:4px">
             <button type="button" class="chip on" id="dd-tab-discords">Discords (1,200+)</button>
             <button type="button" class="chip" id="dd-tab-web">Reddits, Forums &amp; Sites</button>
+            <button type="button" class="chip" id="dd-tab-trailers">Game Trailers</button>
           </div>
         </div>
-        <button type="button" class="btn ghost" id="dd-toggle-submit">+ Submit a Discord</button>
+        <button type="button" class="btn ghost" id="dd-toggle-submit">+ Submit a Community</button>
       </div>
       <p class="help">Search 1,200+ curated &amp; live-verified Discords, Subreddits, Forums, PCGamingWiki, StrategyWiki, and Steam Hubs for any game or your library.</p>
       <details class="disclosure" id="dd-submit-box">
-        <summary>Submit your Discord or a game Discord you know</summary>
+        <summary>Submit your Discord, Subreddit, Forum, Wiki, or Fan Site</summary>
         <div class="panels" style="margin-top:6px">
-          <div class="field"><label>Discord Invite URL</label><input id="dd-sub-url" placeholder="https://discord.gg/..."></div>
-          <div class="field"><label>Server Name (auto-detected if blank)</label><input id="dd-sub-name" placeholder="e.g. Diablo II Classic Co-op"></div>
+          <div class="field"><label>Community Type</label>
+            <select id="dd-sub-kind">
+              <option value="discord">Discord Server</option>
+              <option value="reddit">Subreddit (Reddit)</option>
+              <option value="forum">Forum</option>
+              <option value="wiki">Wiki / Guide</option>
+              <option value="site">Fan Site / Hub</option>
+            </select>
+          </div>
+          <div class="field"><label>URL / Invite Link</label><input id="dd-sub-url" placeholder="https://discord.gg/... or https://reddit.com/r/..."></div>
+          <div class="field"><label>Name (auto-detected for Discord)</label><input id="dd-sub-name" placeholder="e.g. r/MyGame or Diablo II Classic Co-op"></div>
           <div class="field"><label>Games / Keywords (comma-separated)</label><input id="dd-sub-kw" placeholder="e.g. diablo, arpg, co-op"></div>
           <div class="field"><label>Platform (optional)</label><input id="dd-sub-plat" placeholder="e.g. pc, gamecube, ps2"></div>
-          <div class="field"><label>Category</label>
+          <div class="field"><label>Category (for Discord)</label>
             <select id="dd-sub-cat">
               <option value="franchise">Game &amp; Franchise</option>
               <option value="netplay">Netplay &amp; Co-op</option>
@@ -4428,11 +4438,11 @@ RENDER.peers=async()=>{
               <option value="community">Ecosystem &amp; General</option>
             </select>
           </div>
-          <div class="field"><label>Description (optional)</label><input id="dd-sub-desc" placeholder="What this Discord is great for..."></div>
+          <div class="field"><label>Description (optional)</label><input id="dd-sub-desc" placeholder="What this community is great for..."></div>
         </div>
         <div class="row" style="gap:10px;margin-top:6px;align-items:center;flex-wrap:wrap">
           <label class="check" style="margin:0"><input type="checkbox" id="dd-sub-netplay"><span>Has Netplay / Multiplayer</span></label>
-          <button type="button" class="btn" id="dd-sub-save">Verify &amp; Save Discord</button>
+          <button type="button" class="btn" id="dd-sub-save">Verify &amp; Save Community</button>
         </div>
         <div id="dd-sub-msg" style="margin-top:8px"></div>
       </details>
@@ -4454,7 +4464,7 @@ RENDER.peers=async()=>{
         <button type="button" class="btn ghost" id="dd-library">Match Library</button>
       </div>
       <label class="check" style="margin:8px 0 0;font-size:12px"><input type="checkbox" id="dd-netplay"><span>Netplay / Multiplayer only</span></label>
-      <div id="dd-results" class="compact-list" style="margin-top:10px"><div class="dim">Loading Discover Discords&hellip;</div></div>
+      <div id="dd-results" class="compact-list" style="margin-top:10px"><div class="dim">Search for a game or platform above, or click <b>Match Library</b> to find communities for your games.</div></div>
     </div>
     ${list.length?`<div class="card"><h3>Your friends</h3>
       <table><thead><tr><th>Name</th><th>You share (scope)</th><th>You allow (access)</th>
@@ -4776,6 +4786,31 @@ RENDER.peers=async()=>{
   const runDiscoverDiscords=async(mode)=>{
     const box=$('#dd-results');
     if(!box) return;
+    if(ddTab==='trailers'){
+      const g=$('#dd-game')?.value.trim()||'';
+      const pl=$('#dd-plat')?.value.trim()||'';
+      if(!g){
+        box.innerHTML='<div class="dim">Enter a game title above and click <b>Search</b> to watch official HD trailers &amp; retro commercials.</div>';
+        return;
+      }
+      box.innerHTML='<div class="dim">Finding trailers&hellip;</div>';
+      const qs=new URLSearchParams({game:g});
+      if(pl) qs.set('platform',pl);
+      const res=await j('/api/v1/trailers/search?'+qs.toString()).catch(()=>({ok:false}));
+      const items=(res&&res.results)||[];
+      if(!items.length){
+        box.innerHTML='<div class="dim">No trailers found for that title.</div>';
+        return;
+      }
+      box.innerHTML=items.map(t=>`<div class="compact-item">
+        <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div><b>${esc(t.title)}</b> <span class="pill">${esc(t.source||'Trailer')}</span></div>
+          <a class="mini accent" href="${esc(t.url)}" target="_blank" rel="noopener">Open ↗</a>
+        </div>
+        ${t.playable&&t.video_url?`<video controls preload="none" ${t.thumbnail?`poster="${esc(t.thumbnail)}"`:''} style="width:100%;max-width:560px;border-radius:var(--r-sm);margin-top:8px;background:#000"><source src="${esc(t.video_url)}"></video>`:''}
+      </div>`).join('');
+      return;
+    }
     if(ddTab==='web'){
       box.innerHTML='<div class="dim">Searching Reddits, Forums, Wikis &amp; Sites&hellip;</div>';
       const qs=new URLSearchParams();
@@ -4892,13 +4927,25 @@ RENDER.peers=async()=>{
     ddTab='discords';
     $('#dd-tab-discords').classList.add('on');
     $('#dd-tab-web')?.classList.remove('on');
-    runDiscoverDiscords('search');
+    $('#dd-tab-trailers')?.classList.remove('on');
+    if(($('#dd-game')?.value.trim()||'')||($('#dd-plat')?.value.trim()||'')||($('#dd-cat')?.value||'')) runDiscoverDiscords('search');
+    else if($('#dd-results')) $('#dd-results').innerHTML='<div class="dim">Search for a game or platform above, or click <b>Match Library</b> to find Discords for your games.</div>';
   };
   if($('#dd-tab-web')) $('#dd-tab-web').onclick=()=>{
     ddTab='web';
     $('#dd-tab-web').classList.add('on');
     $('#dd-tab-discords')?.classList.remove('on');
-    runDiscoverDiscords('search');
+    $('#dd-tab-trailers')?.classList.remove('on');
+    if(($('#dd-game')?.value.trim()||'')||($('#dd-plat')?.value.trim()||'')) runDiscoverDiscords('search');
+    else if($('#dd-results')) $('#dd-results').innerHTML='<div class="dim">Search for a game or platform above, or click <b>Match Library</b> to find Subreddits, Forums &amp; Wikis for your games.</div>';
+  };
+  if($('#dd-tab-trailers')) $('#dd-tab-trailers').onclick=()=>{
+    ddTab='trailers';
+    $('#dd-tab-trailers').classList.add('on');
+    $('#dd-tab-discords')?.classList.remove('on');
+    $('#dd-tab-web')?.classList.remove('on');
+    if($('#dd-game')?.value.trim()||'') runDiscoverDiscords('search');
+    else if($('#dd-results')) $('#dd-results').innerHTML='<div class="dim">Enter a game title above and click <b>Search</b> to watch official HD trailers &amp; retro commercials.</div>';
   };
   if($('#dd-toggle-submit')) $('#dd-toggle-submit').onclick=()=>{
     const d=$('#dd-submit-box');
@@ -4906,28 +4953,42 @@ RENDER.peers=async()=>{
   };
   if($('#dd-sub-save')) $('#dd-sub-save').onclick=async()=>{
     const msg=$('#dd-sub-msg');
+    const kind=$('#dd-sub-kind')?.value||'discord';
     const url=$('#dd-sub-url')?.value.trim()||'';
-    if(!url){msg.innerHTML='<div class="panel panel-warn">Enter a Discord invite link (https://discord.gg/...).</div>';return;}
-    msg.innerHTML='<div class="dim">Verifying invite&hellip;</div>';
-    const res=await j('/api/v1/discords/submit',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({
-        url,
-        name:$('#dd-sub-name')?.value.trim()||'',
-        keywords:$('#dd-sub-kw')?.value.trim()||'',
-        platform:$('#dd-sub-plat')?.value.trim()||'',
-        category:$('#dd-sub-cat')?.value||'franchise',
-        description:$('#dd-sub-desc')?.value.trim()||'',
-        netplay:Boolean($('#dd-sub-netplay')?.checked),
-      })}).catch(()=>({ok:false,error:'Request failed'}));
+    if(!url){msg.innerHTML='<div class="panel panel-warn">Enter a valid URL (https://discord.gg/... or https://reddit.com/r/...).</div>';return;}
+    msg.innerHTML='<div class="dim">Saving community&hellip;</div>';
+    const isDiscord=kind==='discord';
+    const endpoint=isDiscord?'/api/v1/discords/submit':'/api/v1/communities/submit';
+    const payload=isDiscord?{
+      url,
+      name:$('#dd-sub-name')?.value.trim()||'',
+      keywords:$('#dd-sub-kw')?.value.trim()||'',
+      platform:$('#dd-sub-plat')?.value.trim()||'',
+      category:$('#dd-sub-cat')?.value||'franchise',
+      description:$('#dd-sub-desc')?.value.trim()||'',
+      netplay:Boolean($('#dd-sub-netplay')?.checked),
+    }:{
+      url,
+      name:$('#dd-sub-name')?.value.trim()||'',
+      kind,
+      keywords:$('#dd-sub-kw')?.value.trim()||'',
+      platform:$('#dd-sub-plat')?.value.trim()||'',
+      description:$('#dd-sub-desc')?.value.trim()||'',
+    };
+    const res=await j(endpoint,{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify(payload)}).catch(()=>({ok:false,error:'Request failed'}));
     if(res&&res.ok){
       const e=res.entry||{};
-      msg.innerHTML=`<div class="panel"><b>Saved ${esc(e.name||'Discord')}</b> to your local catalog${res.verified?' (live-verified)':''}! `
+      msg.innerHTML=`<div class="panel"><b>Saved ${esc(e.name||'Community')}</b> to your local catalog${res.verified?' (live-verified)':''}! `
         +(res.upstream_submit_url?`<a class="mini accent" href="${esc(res.upstream_submit_url)}" target="_blank" rel="noopener" style="margin-left:8px">Share to Global Catalog ↗</a>`:'')
         +`</div>`;
+      ddTab=isDiscord?'discords':'web';
+      $('#dd-tab-discords')?.classList.toggle('on',isDiscord);
+      $('#dd-tab-web')?.classList.toggle('on',!isDiscord);
       if($('#dd-game')&&e.name) $('#dd-game').value=e.name;
       runDiscoverDiscords('search');
     }else{
-      msg.innerHTML=`<div class="panel panel-warn">${esc((res&&res.error)||'Could not save Discord')}</div>`;
+      msg.innerHTML=`<div class="panel panel-warn">${esc((res&&res.error)||'Could not save community')}</div>`;
     }
   };
   ['#dd-game','#dd-plat'].forEach(sel=>{
@@ -4935,7 +4996,6 @@ RENDER.peers=async()=>{
     if(el) el.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();runDiscoverDiscords('search');}};
   });
   loadInvites();
-  runDiscoverDiscords('search');
 };
 
 //: Live P2P transfer monitor on the Friends page.
