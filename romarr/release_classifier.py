@@ -131,6 +131,44 @@ extra|Stardew.Valley.Save.Game.Completed
 extra|Elden.Ring.Cheat.Engine.Table
 demo|Pikmin 4 Demo NSP
 demo|Xenoblade.Chronicles.Trial
+game|Hades.II.Early.Access.v0.9.1-TENOKE
+game|Palworld.Early.Access.v0.3.4-RUNE
+game|Enshrouded.Early.Access-P2P
+game|Resident.Evil.4.Gold.Edition-EMPRESS
+game|Death.Stranding.Directors.Cut-GOG
+game|Skyrim.Anniversary.Edition-CODEX
+game|Divinity.Original.Sin.2.Definitive.Edition-GOG
+game|Halo.The.Master.Chief.Collection-HOODLUM
+game|Super.Smash.Bros.Ultimate.[01006A800016E000][v0].NSP
+game|The.Last.of.Us.Part.I.Remake-FitGirl.Repack
+update|Hades.II.Update.v0.9.2-TENOKE
+update|Palworld.Update.v0.3.5.Hotfix-RUNE
+update|Super.Smash.Bros.Ultimate.[01006A800016E800][v131072].Update.NSP
+update|Cyberpunk.2077.Patch.2.13-GOG
+update|No.Mans.Sky.Update.v5.11-RUNE
+update|Elden.Ring.Regulation.Update.v1.14-RUNE
+update|Divinity.Original.Sin.2.Definitive.Edition.Update.v3-GOG
+update|Skyrim.Anniversary.Edition.Update.v1.6.1170-CODEX
+update|Resident.Evil.4.Gold.Edition.Update.v1.05-EMPRESS
+dlc|Super.Smash.Bros.Ultimate.Fighters.Pass.DLC.Pack.NSP
+dlc|Monster.Hunter.Rise.Sunbreak.Expansion.DLC-EMPRESS
+dlc|Street.Fighter.6.Character.Pass.DLC-RUNE
+dlc|Sims.4.Expansion.Pack.DLC.Unlocker
+dlc|Persona.3.Reload.Expansion.Pass.DLC
+dlc|Zelda.Hyrule.Warriors.Season.Pass.DLC.NSP
+crack|Starfield.Steamworks.Fix-ONLINE
+crack|Monster.Hunter.Rise.Crackfix.v2-EMPRESS
+crack|Palworld.Online.Fix.v3-ONLINE
+crack|Elden.Ring.Bypass.Loader.Only
+crack|Cyberpunk.2077.NoDVD.Crack.Only-RUNE
+demo|Metaphor.ReFantazio.Prologue.Demo-RUNE
+demo|Monster.Hunter.Wilds.Open.Beta.Test
+demo|Black.Myth.Wukong.Benchmark.Tool
+demo|Street.Fighter.6.Closed.Beta.Build
+extra|Hollow.Knight.Digital.Artbook.and.Wallpapers
+extra|Final.Fantasy.VII.Rebirth.Mini.Soundtrack.FLAC
+extra|Cyberpunk.2077.Official.Guide.PDF
+extra|Baldur.Gate.3.Save.Editor.Trainer
 """
 
 _TOKEN = re.compile(r"[a-z]+|\d+")
@@ -140,14 +178,14 @@ _SWITCH_TID = re.compile(r"\b0100[0-9a-f]{9}([0-9a-f]{3})\b", re.I)
 # words say nothing about what kind of release a title is, and with a corpus
 # this small the model would learn them as noise ("RUNE" means update).
 CUES = frozenset("""
-update patch hotfix tu
-dlc addon add on expansion season pass upgrade booster pack bundle
-crack crackfix fix only loader emu steam online repair
-demo trial beta preview playtest test technical network build
-ost soundtrack flac mp artbook manual guide strategy pdf scan trainer
-cheat engine table save completed percent official original
-edition complete goty deluxe ultimate premium remastered definitive
-repack nsp xci usa europe japan disc final cut
+update patch hotfix tu regulation
+dlc addon add on expansion season pass upgrade booster pack bundle unlocker character fighters
+crack crackfix fix only loader emu steam steamworks online repair bypass nodvd
+demo trial beta preview playtest test technical network build prologue benchmark open closed
+ost soundtrack flac mp artbook wallpapers manual guide strategy pdf scan trainer
+cheat engine table save completed percent official original editor mini digital
+edition complete goty deluxe ultimate premium remastered definitive gold anniversary directors cut remake early access collection
+repack nsp xci usa europe japan disc final
 """.split())
 
 

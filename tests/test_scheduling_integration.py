@@ -23,7 +23,7 @@ def test_the_service_registers_its_jobs(tmp_path):
     assert set(jobs) == {"ImportCompleted", "MissingGameSearch", "RssSync",
                          "ListSync", "UpdateCheck", "PluginUpdateCheck", "PluginUpdate", "HashIndex",
                          "FailedDownloads", "SoundtrackTorrents", "CloudJobs",
-                         "CollectionSets", "SwitchCompression", "FreeGameCollector"}
+                         "CollectionSets", "SwitchCompression", "FreeGameCollector", "LanCachePrefill"}
     assert not jobs["SwitchCompression"]["enabled"]
     assert jobs["FreeGameCollector"]["interval_seconds"] == 1800
 

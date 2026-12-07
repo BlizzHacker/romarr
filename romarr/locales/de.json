@@ -64,5 +64,16 @@
   "Collections — full sets and 1G1R": "Sammlungen — komplette Sets und 1G1R",
   "ROM Hub — Plugins": "ROM Hub — Plugins",
   "Emulator Hub": "Emulator-Hub",
-  "AI Agents (MCP)": "KI-Agenten (MCP)"
+  "AI Agents (MCP)": "KI-Agenten (MCP)",
+  "Import completed downloads automatically": "Abgeschlossene Downloads automatisch importieren",
+  "Check github.com daily for a newer ROMarr": "Täglich auf github.com nach einer neueren ROMarr-Version suchen",
+  "Update channel": "Aktualisierungskanal",
+  "Update ROM Hub plugins daily from their sources": "ROM-Hub-Plugins täglich aus ihren Quellen aktualisieren",
+  "Security": "Sicherheit",
+  "Reveal API key": "API-Schlüssel anzeigen",
+  "The clock": "Zeitplan",
+  "Import check (minutes)": "Importprüfung (Minuten)",
+  "Wanted search (hours)": "Suche nach Fehlenden (Stunden)",
+  "RSS sync (minutes)": "RSS-Synchronisierung (Minuten)",
+  "List sync (hours)": "Listensynchronisierung (Stunden)"
 }

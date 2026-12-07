@@ -102,6 +102,24 @@ def test_a_program_that_will_not_start_is_reported(tmp_path):
     assert st["exit_code"] is None and "Could not start" in st["output"][-1]
 
 
+def test_471_epic_and_battlenet_prefill_and_reconcile(tmp_path):
+    epic = _program(tmp_path, "EpicPrefill")
+    bnet = _program(tmp_path, "BattleNetPrefill")
+    assert lancache.command(epic, "all", provider="epic") == [str(epic), "prefill", "--no-ansi", "--all"]
+    assert lancache.command(bnet, "selected", provider="battlenet") == [str(bnet), "prefill", "--no-ansi"]
+    with pytest.raises(ValueError, match="named EpicPrefill"):
+        lancache.validate_program(str(bnet), provider="epic")
+
+    rec = lancache.reconcile_cached_games(
+        ["Hollow Knight", "Cyberpunk 2077", "Celeste"],
+        ["[INFO] Hollow Knight - Already up to date", "[INFO] Celeste - Downloaded"],
+    )
+    assert rec["total"] == 3
+    assert rec["cached_count"] == 2
+    assert rec["pending_count"] == 1
+    assert rec["pending"] == ["Cyberpunk 2077"]
+
+
 def test_settings_validate(tmp_path):
     from romarr.store import Store
     store = Store(str(tmp_path / "romarr.json"))

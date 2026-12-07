@@ -3066,6 +3066,7 @@ RENDER.library=async()=>{
     const bits=[];
     if(x.status) bits.push(`<span class="pill">${esc(x.status)}</span>`);
     if(x.rating) bits.push(`<span class="pill">★ ${x.rating}</span>`);
+    if(x.status) bits.push(`<span class="pill" data-ttb-title="${esc(g.name||'')}" hidden></span>`);
     return bits.length?`<div style="margin-top:2px">${bits.join(' ')}</div>`:'';
   };
   const grid=`<div class="grid" id="lib-grid">${items.map((g,i)=>`<div class="tile"
@@ -3125,6 +3126,28 @@ RENDER.library=async()=>{
     const open=()=>{const g=items[Number(t.dataset.shelf)];go(gameHref(g.platform_slug||g.platform,g.id,g.name,g.source||"",g.library_id||"").slice(1));};
     t.onclick=open;t.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}};
   });
+  // Hydrate backlog tiles with cached IGDB normal time-to-beat (#488) using a bounded worker queue.
+  const ttbEls=[...p.querySelectorAll('[data-ttb-title]')];
+  if(ttbEls.length){
+    const fmtTtb=s=>s?(s>=3600?`${Math.round(s/360)/10}h`:`${Math.round(s/60)}m`):'';
+    let idx=0;
+    const worker=async()=>{
+      while(idx<ttbEls.length){
+        const el=ttbEls[idx++];
+        if(!current()||!el.isConnected)return;
+        const title=el.dataset.ttbTitle;
+        if(!title)continue;
+        const r=await j('/api/v1/game/time-to-beat?title='+encodeURIComponent(title)).catch(()=>null);
+        if(!current()||!el.isConnected||!r||!r.found)continue;
+        const secs=r.normally||r.hastily||0;
+        if(!secs)continue;
+        el.textContent='⏱ '+fmtTtb(secs);
+        el.title='Normal time to beat (IGDB)';
+        el.hidden=false;
+      }
+    };
+    Promise.all(Array.from({length:Math.min(6,ttbEls.length)},worker)).catch(()=>{});
+  }
 };
 
 function bindLibraryChips(p){
@@ -3565,6 +3588,10 @@ RENDER.game=async()=>{
     ${cover?`<img src="${esc(cover)}" alt="${esc(d.title)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
+    ${d.title?`<p class="help" id="game-mods">Trending mods:
+      <a href="https://www.nexusmods.com/search/?gsearch=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">Nexus Mods ↗</a> ·
+      <a href="https://gamebanana.com/search?_sSearchString=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">GameBanana ↗</a> ·
+      <a href="https://www.moddb.com/mods?filter=t&kw=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">ModDB ↗</a></p>`:''}
     ${offlineNote?`<p class="help" role="status">${esc(offlineNote)}</p>`:''}
     ${d.link_notice?`<p class="help" role="status" id="game-link-notice">${esc(d.link_notice)}</p>`:''}
     <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
@@ -8335,7 +8362,9 @@ function wireLancachePrefill(){
   const ver=pageVersion;
   const show=st=>{
     if(activePage!=='general'||pageVersion!==ver) return false;
-    $('#g-prefillmsg').textContent=lancacheRunText(st);
+    const rec=st&&st.reconcile&&st.reconcile.total
+      ?` (${st.reconcile.cached_count}/${st.reconcile.total} PC games cached)` : '';
+    $('#g-prefillmsg').textContent=lancacheRunText(st)+rec;
     const out=$('#g-prefillout');
     out.style.display=(st.output||[]).length?'block':'none';
     out.textContent=(st.output||[]).join('\n');
@@ -8347,8 +8376,9 @@ function wireLancachePrefill(){
     if(st&&show(st)&&st.running) setTimeout(poll,5000);
   };
   btn.onclick=async()=>{
+    const prov=$('#g-prefill-provider')?$('#g-prefill-provider').value:'steam';
     const r=await j('/api/v1/lancache/prefill',{method:'POST',
-      headers:{'content-type':'application/json'},body:'{}'}).catch(()=>({error:'Request failed'}));
+      headers:{'content-type':'application/json'},body:JSON.stringify({provider:prov})}).catch(()=>({error:'Request failed'}));
     if(r.error){toast(r.error);return;}
     poll();
   };
@@ -8391,37 +8421,37 @@ RENDER.general=async()=>{
        [['',esc(t('Follow the browser'))],...Object.entries(I18N.languages||{en:'English'}).map(([c,n])=>[esc(c),esc(n)])],
        SETTINGS.ui_language||'',
        esc(t('The language of this web UI. Pages not translated yet stay in English.')))
-  +chk('auto_import','Import completed downloads automatically',SETTINGS.auto_import)
-  +chk('update_check','Check github.com daily for a newer ROMarr',
+  +chk('auto_import',esc(t('Import completed downloads automatically')),SETTINGS.auto_import)
+  +chk('update_check',esc(t('Check github.com daily for a newer ROMarr')),
        SETTINGS.update_check)
   +chk('auto_update','Apply updates automatically (git installs only; waits until nothing is downloading, then restarts ROMarr)',
        SETTINGS.auto_update)
   +(SETTINGS.update_channel_managed
-    ?'<div class="field"><label>Update channel</label><p>'
+    ?'<div class="field"><label>'+esc(t('Update channel'))+'</label><p>'
       +esc(updateChannelName(SETTINGS.update_channel))+'</p><p class="help">Follows the installed build.</p></div>'
-    :sel('update_channel','Update channel',
+    :sel('update_channel',esc(t('Update channel')),
      [['stable','Stable — published releases'], ['rc','RC — release candidates'],
       ['beta','Beta — testing builds'], ['alpha','Alpha — early previews'],
       ['nightly','Nightly — latest commit on main']],
      SETTINGS.update_channel||'stable',
      'Stable follows published releases. RC, Beta and Alpha include more stable releases too and require manual application. Nightly follows main by exact revision. PR previews are separate, explicit choices under System → Updates.'))
-  +chk('auto_update_plugins','Update ROM Hub plugins daily from their sources',
+  +chk('auto_update_plugins',esc(t('Update ROM Hub plugins daily from their sources')),
        SETTINGS.auto_update_plugins)
-  +`<h3 style="margin-top:18px">Security</h3>
+  +`<h3 style="margin-top:18px">${esc(t('Security'))}</h3>
     <div class="row" style="gap:8px;align-items:center;margin:8px 0">
-      <button class="btn ghost" id="g-key" type="button">Reveal API key</button>
+      <button class="btn ghost" id="g-key" type="button">${esc(t('Reveal API key'))}</button>
       <code id="g-keyout" style="font-size:12px;color:var(--dim)"></code></div>`
   +`<details class="adv"><summary>Advanced: Scheduler intervals (The clock)</summary>
-    <h3 style="margin-top:12px">The clock</h3>
+    <h3 style="margin-top:12px">${esc(t('The clock'))}</h3>
     <p class="help">How often the scheduled jobs run. Zero turns a job off;
       changes apply at the next tick, no restart.</p>`
-  +fld('auto_import_interval_minutes','Import check (minutes)',
+  +fld('auto_import_interval_minutes',esc(t('Import check (minutes)')),
        SETTINGS.auto_import_interval_minutes,'number')
-  +fld('search_missing_interval_hours','Wanted search (hours)',
+  +fld('search_missing_interval_hours',esc(t('Wanted search (hours)')),
        SETTINGS.search_missing_interval_hours,'number')
-  +fld('rss_sync_interval_minutes','RSS sync (minutes)',
+  +fld('rss_sync_interval_minutes',esc(t('RSS sync (minutes)')),
        SETTINGS.rss_sync_interval_minutes,'number')
-  +fld('list_sync_interval_hours','List sync (hours)',
+  +fld('list_sync_interval_hours',esc(t('List sync (hours)')),
        SETTINGS.list_sync_interval_hours,'number')
   +fld('max_queue','Max queue size (in-flight limit, 50–50,000)',
        SETTINGS.max_queue??500,'number')
@@ -8514,16 +8544,26 @@ RENDER.general=async()=>{
       in to Steam once yourself; ROMarr never sees that login. Leave the path blank to keep this off.</p>`
   +fld('lancache_steam_prefill','Path to SteamPrefill',SETTINGS.lancache_steam_prefill||'',
        'text','placeholder="/opt/SteamPrefill/SteamPrefill"')
+  +fld('lancache_epic_prefill','Path to EpicPrefill (optional)',SETTINGS.lancache_epic_prefill||'',
+       'text','placeholder="/opt/EpicPrefill/EpicPrefill"')
+  +fld('lancache_battlenet_prefill','Path to BattleNetPrefill (optional)',SETTINGS.lancache_battlenet_prefill||'',
+       'text','placeholder="/opt/BattleNetPrefill/BattleNetPrefill"')
+  +fld('lancache_prefill_interval_hours','Schedule interval (hours, 0 = manual)',
+       SETTINGS.lancache_prefill_interval_hours??0,'number')
   +sel('lancache_prefill_mode','What to prefill',
-       [['selected','Only the games picked with SteamPrefill select-apps'],
-        ['recent','Those, plus games played or bought in the last two weeks'],
-        ['all','Every game you own on Steam']],
+       [['selected','Only the games picked with select-apps'],
+        ['recent','Those, plus games played or bought in the last two weeks (Steam)'],
+        ['all','Every owned game']],
        SETTINGS.lancache_prefill_mode||'selected')
-  +sel('lancache_prefill_os','Download for',
+  +sel('lancache_prefill_os','Download for (Steam)',
        [['windows','Windows'],['linux','Linux'],['macos','macOS']],
        SETTINGS.lancache_prefill_os||'windows')
-  +`<div class="row"><button class="btn ghost" type="button" id="g-prefill">Prefill now</button>
-     <span id="g-prefillmsg" class="help" style="margin:0"></span></div>
+  +`<div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+      <select id="g-prefill-provider" aria-label="LanCache provider" style="width:auto">
+        <option value="steam">Steam</option><option value="epic">Epic</option><option value="battlenet">Battle.net</option>
+      </select>
+      <button class="btn ghost" type="button" id="g-prefill">Prefill now</button>
+      <span id="g-prefillmsg" class="help" style="margin:0"></span></div>
     <pre id="g-prefillout" style="display:none;max-height:260px;overflow:auto"></pre></details>`,
   ()=>{
     wireLancachePrefill();
