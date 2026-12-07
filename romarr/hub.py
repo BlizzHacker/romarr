@@ -1461,15 +1461,68 @@ DEFAULT_IGIR_PROFILE = {
     "prefer_verified": True,
     "prefer_good": True,
     "prefer_regions": ["USA", "WORLD", "EUR", "JPN"],
-    "prefer_languages": ["EN", "JA"],
+    "prefer_languages": ["EN"],
+    "strict_regions": False,
+    "strict_languages": False,
+    "filter_regions": [],
+    "filter_languages": [],
     "no_demos": True,
     "no_prototypes": True,
     "no_betas": True,
+    "no_unlicensed": False,
+    "no_bios": False,
+    "prefer_hardlinks": False,
     "dry_run": True,
 }
 
+_IGIR_REGION_MAP = {
+    "usa": "USA", "us": "USA", "world": "WORLD",
+    "europe": "EUR", "eur": "EUR", "eu": "EUR",
+    "japan": "JPN", "jpn": "JPN", "jp": "JPN",
+    "australia": "AUS", "aus": "AUS", "uk": "UK",
+    "united kingdom": "UK", "canada": "CAN", "can": "CAN",
+    "france": "FRA", "germany": "GER", "spain": "SPA",
+    "italy": "ITA", "korea": "KOR", "china": "CHN",
+    "taiwan": "TWN", "brazil": "BRA", "asia": "ASI",
+}
 
-def igir_status() -> dict:
+
+def igir_profile_from_settings(settings: dict | None = None) -> dict:
+    """Derive Igir defaults from ROMarr's saved Settings instead of hard-coded lists."""
+    profile = dict(DEFAULT_IGIR_PROFILE)
+    if not isinstance(settings, dict):
+        return profile
+    raw_regions = settings.get("preferred_regions")
+    if isinstance(raw_regions, (list, tuple)) and raw_regions:
+        mapped = []
+        for r in raw_regions:
+            token = str(r or "").strip()
+            if not token:
+                continue
+            code = _IGIR_REGION_MAP.get(token.lower(), token.upper())
+            if code not in mapped:
+                mapped.append(code)
+        if mapped:
+            profile["prefer_regions"] = mapped
+    raw_langs = settings.get("preferred_languages")
+    if isinstance(raw_langs, str):
+        raw_langs = [c for c in raw_langs.split(",") if c.strip()]
+    if isinstance(raw_langs, (list, tuple)) and raw_langs:
+        langs = list(dict.fromkeys(str(c).strip().upper() for c in raw_langs if str(c).strip()))
+        if langs:
+            profile["prefer_languages"] = langs
+    dat_path = str(settings.get("dat_path") or "").strip()
+    if dat_path:
+        profile["dat_dirs"] = [dat_path]
+    if settings.get("prefer_hardlinks"):
+        profile["prefer_hardlinks"] = True
+        profile["commands"] = ["link", "extract", "test", "report"]
+    if str(settings.get("region_mode") or "").lower() == "strict":
+        profile["strict_regions"] = True
+    return profile
+
+
+def igir_status(settings: dict | None = None) -> dict:
     """Identify the bundled or locally installed executable and its version."""
     import re
     import shutil
@@ -1493,8 +1546,8 @@ def igir_status() -> dict:
         "target_version": IGIR_VERSION,
         "release_url": IGIR_RELEASE_URL,
         "install_cmd": f"npm install -g igir@{IGIR_VERSION}",
-        "default_profile": DEFAULT_IGIR_PROFILE,
-        "command_preview": " ".join(build_igir_command(DEFAULT_IGIR_PROFILE)),
+        "default_profile": igir_profile_from_settings(settings),
+        "command_preview": " ".join(build_igir_command(igir_profile_from_settings(settings))),
     }
 
 
@@ -1508,6 +1561,8 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
     cmds = [c for c in (merged.get("commands") or ["copy", "test", "report"]) if c in allowed_cmds]
     if not cmds:
         cmds = ["test", "report"]
+    if merged.get("prefer_hardlinks") and "copy" in cmds and "link" not in cmds:
+        cmds = ["link" if c == "copy" else c for c in cmds]
     if merged.get("dry_run"):
         cmds = [c for c in cmds if c in ("test", "report")] or ["test", "report"]
 
@@ -1537,12 +1592,28 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
         if langs:
             args.extend(["--prefer-language", ",".join(langs)])
 
+    filter_regions = [str(r).strip().upper() for r in (merged.get("filter_regions") or []) if str(r).strip()]
+    if not filter_regions and merged.get("strict_regions"):
+        filter_regions = [str(r).strip().upper() for r in (merged.get("prefer_regions") or []) if str(r).strip()]
+    if filter_regions:
+        args.extend(["--filter-region", ",".join(filter_regions)])
+
+    filter_langs = [str(l).strip().upper() for l in (merged.get("filter_languages") or []) if str(l).strip()]
+    if not filter_langs and merged.get("strict_languages"):
+        filter_langs = [str(l).strip().upper() for l in (merged.get("prefer_languages") or []) if str(l).strip()]
+    if filter_langs:
+        args.extend(["--filter-language", ",".join(filter_langs)])
+
     if merged.get("no_demos", True):
         args.append("--no-demo")
     if merged.get("no_prototypes", True):
         args.append("--no-prototype")
     if merged.get("no_betas", True):
         args.append("--no-beta")
+    if merged.get("no_unlicensed", False):
+        args.append("--no-unlicensed")
+    if merged.get("no_bios", False):
+        args.append("--no-bios")
 
     return args
 

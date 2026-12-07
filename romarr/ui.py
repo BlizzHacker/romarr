@@ -2322,10 +2322,16 @@ RENDER.hub=async()=>{
       +'<div class="field"><label>Output Template (--output)</label><input id="igir-out" value="/library/roms/{romm}"></div>'
       +'<div class="field"><label>DAT Directory (--dat)</label><input id="igir-dat" value="/config/dats"></div>'
       +'<div class="field"><label>1G1R Region Priority (--prefer-region)</label><input id="igir-reg" value="USA,WORLD,EUR,JPN"></div>'
+      +'<div class="field"><label>Preferred Languages (--prefer-language)</label><input id="igir-lang" value="EN"></div>'
+      +'</div>'
+      +'<div class="row" style="margin-top:6px;gap:14px;flex-wrap:wrap">'
+      +'<label class="check"><input type="checkbox" id="igir-strict"><span>Strict: only these regions &amp; languages (--filter-region / --filter-language)</span></label>'
+      +'<label class="check"><input type="checkbox" id="igir-clean"><span>Exclude unlicensed &amp; BIOS (--no-unlicensed --no-bios)</span></label>'
+      +'<label class="check"><input type="checkbox" id="igir-link"><span>Hardlink instead of copy (link)</span></label>'
       +'</div>'
       +'<div class="row" style="margin-top:8px">'
-      +'<button class="btn" id="igir-dry">Preview Igir command</button>'
-      +'<button class="btn ghost" id="igir-run">Run 1G1R sort (copy + extract + test)</button>'
+      +'<button class="btn" id="igir-dry">Dry-run preview (test + report)</button>'
+      +'<button class="btn ghost" id="igir-run">Run 1G1R sort</button>'
       +'<button class="btn ghost" id="igir-portal">Library & Devices</button>'
       +'<button class="btn ghost" id="igir-eco">RomM Ecosystem & Console Feeds</button>'
       +'<a class="btn ghost" href="https://github.com/emmercm/igir/releases/tag/v5.8.1" target="_blank" rel="noopener">Igir v5.8.1 Docs</a>'
@@ -2393,19 +2399,39 @@ RENDER.hub=async()=>{
     };
     if($('#igir-portal')) $('#igir-portal').onclick=()=>go('portal');
     if($('#igir-eco')) $('#igir-eco').onclick=()=>go('ecosystem');
-    const runIgirJob=async(preview)=>{
+    fetch('/api/v1/hub/igir').then(r=>r.json()).then(st=>{
+      const prof=st&&st.default_profile;
+      if(!prof||!$('#igir-reg'))return;
+      if(Array.isArray(prof.prefer_regions)&&prof.prefer_regions.length)$('#igir-reg').value=prof.prefer_regions.join(',');
+      if(Array.isArray(prof.prefer_languages))$('#igir-lang').value=prof.prefer_languages.join(',');
+      if(Array.isArray(prof.dat_dirs)&&prof.dat_dirs[0])$('#igir-dat').value=prof.dat_dirs[0];
+      if($('#igir-strict'))$('#igir-strict').checked=Boolean(prof.strict_regions||prof.strict_languages);
+      if($('#igir-link'))$('#igir-link').checked=Boolean(prof.prefer_hardlinks);
+    }).catch(()=>{});
+    const runIgirJob=async(dryRun)=>{
       const box=$('#igir-msg');
-      box.textContent=preview?'Building Igir command…':'Running Igir 1G1R sort…';
+      box.textContent=dryRun?'Running Igir dry-run preview (test + report)…':'Running Igir 1G1R sort…';
+      const regs=$('#igir-reg').value.split(',').map(s=>s.trim()).filter(Boolean);
+      const langs=$('#igir-lang')?$('#igir-lang').value.split(',').map(s=>s.trim()).filter(Boolean):[];
+      const strict=Boolean($('#igir-strict')&&$('#igir-strict').checked);
+      const clean=Boolean($('#igir-clean')&&$('#igir-clean').checked);
+      const link=Boolean($('#igir-link')&&$('#igir-link').checked);
       const payload={
         input_dirs:[$('#igir-in').value.trim()],
         output_dir:$('#igir-out').value.trim(),
         dat_dirs:[$('#igir-dat').value.trim()],
-        prefer_regions:$('#igir-reg').value.split(',').map(s=>s.trim()).filter(Boolean),
+        prefer_regions:regs,
+        prefer_languages:langs,
+        strict_regions:strict,
+        strict_languages:strict&&langs.length>0,
+        no_unlicensed:clean,
+        no_bios:clean,
+        prefer_hardlinks:link,
         single_1g1r:true,
         prefer_verified:true,
         prefer_good:true,
-        dry_run:false,
-        preview_only:preview
+        dry_run:dryRun,
+        preview_only:false
       };
       try{
         const r=await fetch('/api/v1/hub/igir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});

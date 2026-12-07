@@ -13429,7 +13429,7 @@ def make_handler(service: ROMarr):
                 result = plugin_dashboard.detail(slug)
                 return self._json(200 if result.get("ok") else 404, result)
             if route.path == "/api/v1/hub/igir":
-                return self._json(200, hub.igir_status())
+                return self._json(200, hub.igir_status(settings=service.store.settings))
             if route.path == "/api/v1/hub/exo2romm":
                 return self._json(200, hub.exo2romm_status())
             if route.path == "/api/v1/hub/compressatorium":
@@ -14588,7 +14588,10 @@ def make_handler(service: ROMarr):
                 result = fn(slug)
                 return self._json(200 if result.get("ok") else 500, result)
             if route.path == "/api/v1/hub/igir":
-                res = hub.run_igir(body if isinstance(body, dict) else {})
+                cfg = hub.igir_profile_from_settings(service.store.settings)
+                if isinstance(body, dict):
+                    cfg.update({k: v for k, v in body.items() if v is not None})
+                res = hub.run_igir(cfg)
                 return self._json(200 if res.get("ok") else 400, res)
             if route.path == "/api/v1/hub/exo2romm":
                 res = hub.run_exo2romm(body if isinstance(body, dict) else {},

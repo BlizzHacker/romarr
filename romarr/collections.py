@@ -308,10 +308,33 @@ def _region_rank(name: str, order: tuple[str, ...]) -> int:
     return min((order.index(r) for r in found if r in order), default=len(order))
 
 
-def _language_rank(game: Game, lang_order: tuple[str, ...]) -> int:
+_ENGLISH_DEFAULT_REGIONS = frozenset({
+    "usa", "world", "uk", "united kingdom", "australia", "aus",
+    "canada", "new zealand", "ireland",
+})
+
+
+def _effective_languages(game: Game, *, infer_from_region: bool = False) -> tuple[str, ...]:
+    """Return known language codes for `game`.
+
+    When a DAT carries no authoritative `<language>` metadata (e.g. standard
+    No-Intro Logiqx DATs) and a title has no explicit `(En,Fr)` tag, treat
+    untagged English-default regions (`USA`, `World`, `UK`, `Australia`,
+    `Canada`, `New Zealand`, `Ireland`) as English per No-Intro conventions.
+    """
+    langs = game_languages(game)
+    if langs or not infer_from_region:
+        return langs
+    from .dat import _regions_in
+    if any(r in _ENGLISH_DEFAULT_REGIONS for r in _regions_in(game.name)):
+        return ("en",)
+    return ()
+
+
+def _language_rank(game: Game, lang_order: tuple[str, ...], *, infer_from_region: bool = False) -> int:
     if not lang_order:
         return 0
-    langs = game_languages(game)
+    langs = _effective_languages(game, infer_from_region=infer_from_region)
     return min((lang_order.index(l) for l in langs if l in lang_order),
                default=len(lang_order))
 
@@ -450,6 +473,8 @@ def _plan_language_group(
     order: tuple[str, ...],
     pref_langs: tuple[str, ...],
     plan: Plan,
+    *,
+    infer_from_region: bool = False,
 ) -> None:
     """Resolve one 1G1R group when `policy.preferred_languages` is active."""
     strict = policy.region_mode == "strict"
@@ -469,8 +494,8 @@ def _plan_language_group(
         return
 
     pref_set = set(pref_langs)
-    eligible = [g for g in wanted_real if set(game_languages(g)) & pref_set]
-    unknown = [g for g in wanted_real if not game_languages(g)]
+    eligible = [g for g in wanted_real if set(_effective_languages(g, infer_from_region=infer_from_region)) & pref_set]
+    unknown = [g for g in wanted_real if not _effective_languages(g, infer_from_region=infer_from_region)]
 
     if eligible:
         pool = ([g for g in eligible if _region_rank(g.name, order) < len(order)]
@@ -490,7 +515,7 @@ def _plan_language_group(
         winner = min(
             pool,
             key=lambda g: (
-                _language_rank(g, pref_langs),
+                _language_rank(g, pref_langs, infer_from_region=infer_from_region),
                 _region_rank(g.name, order),
                 int(_is_variant(g.name)),
                 0 if not g.cloneof else 1,
@@ -604,11 +629,13 @@ def build_plan(dat: Dat, present: dict[str, str], policy: Policy) -> Plan:
         if (policy.one_game_one_rom and not pref_langs) else {}
     )
     order = tuple(r.lower() for r in policy.regions)
+    infer_from_region = not any(g.languages for g in dat.games.values())
 
     for parent, members in sorted(groups.items()):
         if policy.one_game_one_rom and pref_langs:
             _plan_language_group(
-                dat, parent, members, present, policy, order, pref_langs, plan)
+                dat, parent, members, present, policy, order, pref_langs, plan,
+                infer_from_region=infer_from_region)
             continue
         if policy.one_game_one_rom:
             winner = next((g for g in members if g.name in chosen), None)
