@@ -185,6 +185,19 @@ If you run the container with `--user`, rootless Docker, Podman userns, or
 Kubernetes `runAsUser`, PUID/PGID are ignored and logged as ignored — there is
 nothing to drop to and no authority to chown with.
 
+### Kubernetes (Helm)
+
+A chart lives in [`packaging/helm/romarr`](../packaging/helm/romarr/README.md):
+one pod with a `Recreate` strategy, a Service on port 6868, a claim for
+`/config` that survives `helm uninstall`, and optional claims for the library
+and the completed-downloads folder.
+
+```sh
+helm install romarr ./packaging/helm/romarr \
+  --set persistence.library.enabled=true \
+  --set persistence.library.existingClaim=games
+```
+
 ### Running behind Gluetun (`network_mode: "service:gluetun"`)
 
 When routing ROMarr through a Gluetun VPN container, keep three rules in mind to avoid **"The connection was reset"** (`ERR_CONNECTION_RESET`) in your browser:

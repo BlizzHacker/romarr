@@ -1,0 +1,87 @@
+# Default values for the ROMarr chart.
+
+image:
+  repository: ghcr.io/blizzhacker/romarr
+  # Empty uses the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# ROMarr keeps one writable state directory, so it runs as a single replica.
+# The Deployment uses the Recreate strategy so two pods never share /config.
+replicaCount: 1
+
+# Environment for the container. PUID/PGID are the owner the entrypoint drops
+# to and chowns /config for. They are ignored (and logged as ignored) when
+# podSecurityContext.runAsUser is set, because there is nothing to drop to.
+env:
+  TZ: Etc/UTC
+  PUID: "1000"
+  PGID: "1000"
+  UMASK: "002"
+  LIBRARY_PATH: /roms
+
+# Extra environment from existing Secrets or ConfigMaps, for example an API
+# key: [{secretRef: {name: romarr-secrets}}]
+envFrom: []
+
+service:
+  type: ClusterIP
+  port: 6868
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: romarr.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+persistence:
+  # /config: settings, the database and the API key. Back this up.
+  config:
+    enabled: true
+    existingClaim: ""
+    storageClass: ""
+    accessMode: ReadWriteOnce
+    size: 2Gi
+  # The game library ROMarr files into. Usually an existing claim on your NAS.
+  library:
+    enabled: false
+    existingClaim: ""
+    mountPath: /roms
+  # The download client's completed folder, at the same path the client
+  # reports, so ROMarr can import from it.
+  downloads:
+    enabled: false
+    existingClaim: ""
+    mountPath: /downloads
+
+# Any further volumes and mounts, as in a Pod spec.
+extraVolumes: []
+extraVolumeMounts: []
+
+podAnnotations: {}
+podLabels: {}
+# Empty by default: the entrypoint starts as root only to chown /config and
+# then drops to PUID/PGID. Set runAsUser/runAsGroup/fsGroup here to run
+# without root at all.
+podSecurityContext: {}
+securityContext: {}
+
+resources: {}
+#  requests:
+#    cpu: 100m
+#    memory: 256Mi
+#  limits:
+#    memory: 1Gi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
