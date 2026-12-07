@@ -1,6 +1,6 @@
 """Notifications, and the one thing they say that others cannot.
 
-Eight providers is a table, not eight clients -- almost every one is an HTTP
+Nine providers is a table, not nine clients -- almost every one is an HTTP
 POST with a differently-shaped body. The tests that matter are the ones about
 the *message*: Radarr tells you it grabbed something, and ROMarr can tell you
 what it weighed, because the scorer already explained itself.
@@ -41,7 +41,7 @@ def conn(kind, **kw):
 
 @pytest.mark.parametrize("kind", sorted(NOTIFIERS))
 def test_every_provider_sends_something(kind, sent):
-    Notifier([conn(kind, token="t", chat_id="1", user="u")]).send(
+    Notifier([conn(kind, token="t", chat_id="1", user="u", channel="1")]).send(
         Message(ON_GRAB, "Chrono Trigger (USA)"))
     assert len(sent) == 1, f"{kind} sent nothing"
     assert sent[0]["url"], kind
@@ -308,3 +308,34 @@ def test_import_failure_digest_counts_reasons_and_preserves_single_message():
     assert message.title == "3 import failures in one scan"
     assert "2 × already present" in message.body
     assert "1 × could not read source" in message.body
+
+
+# --- Notifiarr (competitor gap map #9) ---------------------------------------
+
+def test_notifiarr_posts_a_passthrough_embed(sent):
+    Notifier([{"type": "notifiarr", "name": "n", "token": "abc-123",
+               "channel": "735481457153277994"}]).send(
+        Message(ON_IMPORT, "Imported Chrono Trigger", body="Verified against No-Intro",
+                reasons=("+50 good dump",), platform="snes"))
+    assert sent[0]["url"] == notify.NOTIFIARR_URL + "abc-123"
+    payload = json.loads(sent[0]["data"])
+    assert payload["notification"]["name"] == "ROMarr"
+    discord = payload["discord"]
+    assert discord["ids"]["channel"] == 735481457153277994
+    assert discord["color"] == notify.NOTIFIARR_COLOURS[ON_IMPORT]
+    assert discord["text"]["title"] == "Imported Chrono Trigger"
+    titles = [f["title"] for f in discord["text"]["fields"]]
+    assert titles == ["Platform", "Why"]
+
+
+@pytest.mark.parametrize("cfg", [{"token": "", "channel": "1"},
+                                 {"token": "k", "channel": ""},
+                                 {"token": "k", "channel": "#games"}])
+def test_notifiarr_refuses_without_key_or_numeric_channel(sent, cfg):
+    assert notify._notifiarr(cfg, Message(ON_GRAB, "X")) is False
+    assert sent == []
+    assert "Notifiarr needs" in notify._last.reason
+
+
+def test_notifiarr_key_never_reaches_a_log_line():
+    assert "abc" not in notify._safe(notify.NOTIFIARR_URL + "abc")
