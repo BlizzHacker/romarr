@@ -9973,18 +9973,6 @@ class ROMarr:
                 if token:
                     headers["Authorization"] = f"Bearer {token}"
                 verdict = nightly.compare_main_revision(running, github_metadata.request_response, headers)
-                with self._lock:
-                    active = self._effective_update_channel(self.store.settings)
-                if (active != channel or running != nightly.running_main_revision(
-                        get_build_info(VERSION), selfupdate.detect(),
-                        startup_git_revision=self._nightly_git_start_revision)):
-                    self._record_update_check(
-                        "unknown", "channel_or_build_changed_during_check",
-                        checked_channel=channel, checked_revision=running)
-                    return {"ok": True, "state": "unknown",
-                            "reason": "channel_or_build_changed_during_check",
-                            "indeterminate": True, "update_available": False,
-                            "message": "build or channel changed during the Nightly check; no action taken"}
                 state, reason = verdict["state"], verdict["reason"]
                 if verdict.get("error"):
                     log.warning("Nightly update check failed: %s (%s)", verdict["error"], reason)
@@ -9998,6 +9986,18 @@ class ROMarr:
                             running, github_metadata.request_response, headers)
                     latest_date = latest_date or installed_date
                     installed_date = installed_date or latest_date
+                with self._lock:
+                    active = self._effective_update_channel(self.store.settings)
+                if (active != channel or running != nightly.running_main_revision(
+                        get_build_info(VERSION), selfupdate.detect(),
+                        startup_git_revision=self._nightly_git_start_revision)):
+                    self._record_update_check(
+                        "unknown", "channel_or_build_changed_during_check",
+                        checked_channel=channel, checked_revision=running)
+                    return {"ok": True, "state": "unknown",
+                            "reason": "channel_or_build_changed_during_check",
+                            "indeterminate": True, "update_available": False,
+                            "message": "build or channel changed during the Nightly check; no action taken"}
                 self._record_update_check(
                     state, reason, checked_channel=channel,
                     checked_revision=running,
@@ -10169,8 +10169,6 @@ class ROMarr:
         if not self._update_check_lock.acquire(blocking=False):
             raise ValueError("An update check is already in progress.")
         try:
-            with self._lock:
-                self._lxc_update_offer = None
             if lxc_update.reserved() is not False:
                 raise ValueError("An LXC update is running or its status cannot be verified.")
             checked_tag = None

@@ -27,6 +27,7 @@ _CATALOGUE_STALE_SECONDS = 86400
 _catalogue = None
 _catalogue_retry_at = 0.0
 _catalogue_retry_seconds = 60
+_catalogue_rate_limited = False
 
 
 def _github_failure(path, repository, reason, response=None):
@@ -179,7 +180,7 @@ def releases(channel="stable"):
 
 def browse_releases(channel="stable"):
     """Share one catalogue for browsing. Install and check paths use live releases."""
-    global _catalogue, _catalogue_retry_at, _catalogue_retry_seconds
+    global _catalogue, _catalogue_retry_at, _catalogue_retry_seconds, _catalogue_rate_limited
     if channel not in RANK:
         raise ValueError("Choose stable, rc, beta or alpha for release tags")
 
@@ -204,9 +205,12 @@ def browse_releases(channel="stable"):
         snapshot = _catalogue
         if usable(snapshot, _CATALOGUE_FRESH_SECONDS):
             return for_channel(snapshot)
-        if time.monotonic() < _catalogue_retry_at:
+        retry_after = _catalogue_retry_at - time.monotonic()
+        if retry_after > 0:
             if usable(snapshot, _CATALOGUE_STALE_SECONDS):
                 return for_channel(snapshot, stale=True)
+            if _catalogue_rate_limited:
+                raise github_metadata.GitHubMetadataRateLimited(retry_after)
             raise GitHubMetadataError()
         try:
             rows = releases("alpha")
@@ -217,6 +221,7 @@ def browse_releases(channel="stable"):
         except GitHubMetadataError as error:
             delay = max(_catalogue_retry_seconds, getattr(error, "retry_after", 0))
             _catalogue_retry_at = time.monotonic() + delay
+            _catalogue_rate_limited = isinstance(error, github_metadata.GitHubMetadataRateLimited)
             _catalogue_retry_seconds = min(900, 2 * _catalogue_retry_seconds)
             if usable(snapshot, _CATALOGUE_STALE_SECONDS):
                 return for_channel(snapshot, stale=True)
@@ -224,6 +229,7 @@ def browse_releases(channel="stable"):
         _catalogue = (time.monotonic(), rows)
         _catalogue_retry_at = 0.0
         _catalogue_retry_seconds = 60
+        _catalogue_rate_limited = False
         return for_channel(_catalogue)
     finally:
         _CATALOGUE_LOCK.release()

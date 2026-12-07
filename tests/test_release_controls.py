@@ -1,5 +1,5 @@
 """Channel ranking and owner-confirmed PR metadata boundaries."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 import json
 import threading
 import time
@@ -39,6 +39,7 @@ def catalogue_clock(monkeypatch):
     monkeypatch.setattr(controls, "_catalogue", None)
     monkeypatch.setattr(controls, "_catalogue_retry_at", 0.0)
     monkeypatch.setattr(controls, "_catalogue_retry_seconds", 60)
+    monkeypatch.setattr(controls, "_catalogue_rate_limited", False)
     return clock
 
 
@@ -61,9 +62,17 @@ def test_browsing_reuses_one_catalogue_but_install_lookup_stays_live(monkeypatch
 
 
 def test_concurrent_cold_browsers_share_one_upstream_fetch(monkeypatch, catalogue_clock):
-    entered = threading.Event()
-    release = threading.Event()
+    entered, release, contending = threading.Event(), threading.Event(), threading.Event()
+    lock = threading.Lock()
     calls = []
+
+    def acquire(*args, **kwargs):
+        if lock.locked():
+            contending.set()
+        return lock.acquire(*args, **kwargs)
+
+    monkeypatch.setattr(controls, "_CATALOGUE_LOCK",
+                        SimpleNamespace(acquire=acquire, release=lock.release))
     def read(path):
         calls.append(path)
         entered.set()
@@ -74,9 +83,29 @@ def test_concurrent_cold_browsers_share_one_upstream_fetch(monkeypatch, catalogu
         first = pool.submit(controls.browse_releases, "alpha")
         assert entered.wait(3)
         second = pool.submit(controls.browse_releases, "stable")
-        release.set()
+        try:
+            assert contending.wait(3)
+        finally:
+            release.set()
         assert first.result(4) == second.result(4)
     assert len(calls) == 1
+
+
+def test_cold_catalogue_preserves_rate_limit_and_remaining_wait(monkeypatch, catalogue_clock):
+    calls = []
+
+    def read(channel):
+        calls.append(channel)
+        raise controls.github_metadata.GitHubMetadataRateLimited(90)
+
+    monkeypatch.setattr(controls, "releases", read)
+    with pytest.raises(controls.github_metadata.GitHubMetadataRateLimited):
+        controls.browse_releases()
+    catalogue_clock.monotonic += 45
+    with pytest.raises(controls.github_metadata.GitHubMetadataRateLimited) as error:
+        controls.browse_releases()
+    assert error.value.retry_after == 45
+    assert calls == ["alpha"]
 
 
 def test_browse_uses_stale_catalogue_and_backs_off_after_failures(monkeypatch, catalogue_clock):
@@ -162,9 +191,15 @@ def test_deadline_releases_caller_but_keeps_the_in_flight_slot(monkeypatch):
         assert release.wait(5)
         return {}
 
+    class StartedFuture(Future):
+        def result(self, timeout=None):
+            assert entered.wait(3)
+            return super().result(timeout=timeout)
+
     monkeypatch.setattr(controls.github_metadata, "_android_runtime", lambda: True)
     monkeypatch.setattr(controls.github_metadata, "_FETCH_SLOT", slot)
     monkeypatch.setattr(controls.github_metadata, "_fetch_response", read)
+    monkeypatch.setattr(controls.github_metadata, "Future", StartedFuture)
     try:
         with pytest.raises(controls.GitHubMetadataError):
             controls._get("/commits/main", deadline=time.monotonic() + 0.2)

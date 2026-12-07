@@ -66,16 +66,16 @@ def test_plugin_update_job_is_off_until_asked_and_toggles_live(tmp_path, monkeyp
 def test_scheduled_plugin_check_retries_after_contention(tmp_path, monkeypatch):
     """A busy plugin lock does not consume the daily interval."""
     monkeypatch.setattr("romarr.scheduler.Scheduler.start", lambda self: None)
-    results = iter([
-        {"ok": False, "busy": True, "message": "Another plugin operation is already running."},
-        {"ok": True, "message": "Plugin update check complete."},
-    ])
+    busy = {"ok": False, "busy": True, "message": "Another plugin operation is already running."}
+    results = iter([busy, busy, {"ok": True, "message": "Plugin update check complete."}])
     monkeypatch.setattr("romarr.app.hub.check_plugin_updates", lambda: next(results))
     scheduler = svc(tmp_path).scheduler
     job = next(job for job in scheduler._jobs if job.name == "PluginUpdateCheck")
 
+    monkeypatch.setattr(scheduler, "_due", lambda candidate: candidate is job)
     scheduler._run_scheduled(job)
-    assert job.last_run == ""
+    assert job.last_result == busy["message"]
+    assert job._last_started is None
 
     blocked = scheduler.run_now("PluginUpdateCheck")
     assert blocked["last_result"] == "Another plugin operation is already running."

@@ -7,6 +7,7 @@ rather than assume its Git revision, release tag, or repository.
 from __future__ import annotations
 
 import re
+from datetime import datetime
 
 from .version import is_unknown
 
@@ -72,8 +73,15 @@ def get_build_info(running_version: object) -> dict[str, object]:
         return unknown
 
     stamp = raw.get("romarr_source_committed_at")
-    commit_time = ({"source_committed_at": stamp} if isinstance(stamp, str)
-                   and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})", stamp) else {})
+    commit_time = {}
+    if isinstance(stamp, str) and re.fullmatch(
+            r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)", stamp):
+        try:
+            datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+        except ValueError:
+            pass
+        else:
+            commit_time["source_committed_at"] = stamp
     return {
         **commit_time,
         "type": kind,

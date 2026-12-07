@@ -946,7 +946,7 @@ def _update_actions(setup: str, exercise: str, payload: dict, *, timer=None, exp
       const attrs=new Map([['aria-controls','up-pr-details-'+number]]);
       const button={dataset:{prNumber:String(number)},disabled:false,
         setAttribute:(k,v)=>attrs.set(k,v),getAttribute:k=>attrs.get(k)};
-      button.closest=()=>button;
+      button.closest=selector=>selector==='button[data-pr-number]'?button:null;
       prButtons.set(number,button);
       $('#up-pr-details-'+number).querySelector=()=>({append(){}});
     }
@@ -3079,9 +3079,11 @@ return {first,second:channel.value,reads};
 
 
 def test_poll_recovery_clears_warning_but_keeps_previous_command_result():
-    """An idle read clears only the dedicated poll message."""
+    """An idle interval read clears only the dedicated poll message."""
     result = _update_actions("""
-let ready=false;
+let ready=false, tick;
+const window={setInterval(callback){tick=callback;return 1;},clearInterval(){}};
+const document={hidden:false};
 const j=async()=>({...data,worker_reserved:ready?false:null});
 """, """
 $('#up-msg').innerHTML='Previous command result';
@@ -3090,11 +3092,11 @@ timers.shift()();
 await new Promise(resolve=>setImmediate(resolve));
 const warning=$('#up-poll-msg').innerHTML;
 ready=true;
-await startStatusRead();
+tick();
 await new Promise(resolve=>setImmediate(resolve));
 return {warning,after:$('#up-poll-msg').innerHTML,command:$('#up-msg').innerHTML,
   retry:!!$('#up-status-retry')};
-""", _payload(worker_reserved=None),
+""", _payload(worker_reserved=None, settings={"update_check":False}),
         timer="let now=Date.now();Date.now=()=>now;const timers=[];const setTimeout=cb=>timers.push(cb);")
     assert '<h2 class="update-action-error">Update Status Unavailable</h2>' in result["warning"]
     assert result["after"] == "" and result["command"] == "Previous command result"
@@ -4390,9 +4392,27 @@ return {message:$('#up-pr-inspection-message').innerHTML,
     assert not got["result"] and got["enabled"]
 
 @pytest.mark.parametrize("rate_limited", [False, True])
-def test_release_catalogue_loads_on_picker_open_and_errors_only_on_browse(rate_limited):
+@pytest.mark.parametrize("browser_picker", [False, True])
+def test_release_catalogue_loads_on_picker_open_and_errors_only_on_browse(rate_limited, browser_picker):
     got = _update_actions("""
 const requests=[];
+const document={addEventListener(){},removeEventListener(){},activeElement:null};
+const window={addEventListener(){},removeEventListener(){}};
+const HTMLElement=data.browser_picker?class{
+  static [Symbol.hasInstance](element){
+    if(element!==controls['#up-channel'])return false;
+    element.selectedOptions=[];
+    element.options=[];
+    element.getAttribute=name=>element[name];
+    root.querySelector=()=>null;
+    $('#up-release-picker').closest=()=>null;
+    $('#up-release-trigger').removeAttribute=()=>{};
+    const options=$('#up-release-options');
+    options.hidden=true;
+    options.contains=()=>false;
+    return true;
+  }
+}:undefined;
 const j=async url=>{
   if(url.startsWith('/api/v1/update/releases')){
     requests.push(url);
@@ -4407,9 +4427,9 @@ const j=async url=>{
 """, """
 $('#up-advanced-card').events.updateadvancedshown?.();
 const channel=$('#up-channel');
-const openPicker=channel.events.pointerdown;
+const openPicker=data.browser_picker?$('#up-release-trigger').onclick:channel.events.pointerdown;
 channel.value='stable';
-channel.options=['stable','rc','beta','alpha','nightly'].map(value=>({value}));
+channel.options=['stable','rc','beta','alpha','nightly'].map(value=>({value,textContent:value}));
 Object.defineProperty(channel,'selectedOptions',{
   get:()=>channel.options.filter(option=>option.value===channel.value),
 });
@@ -4424,13 +4444,32 @@ if(!data.rate_limited){
 }
 await click('#up-releases');
 return {before,openingMessage,afterPicker,pickerMessage,requests,result:$('#up-release-message').innerHTML};
-""", _payload(rate_limited=rate_limited))
+""", _payload(rate_limited=rate_limited, browser_picker=browser_picker))
     assert got["before"] == []
     assert not got["openingMessage"] and not got["pickerMessage"]
     assert got["afterPicker"] == ["/api/v1/update/releases?channel=alpha"]
     assert got["requests"] == ["/api/v1/update/releases?channel=alpha",
                                "/api/v1/update/releases?channel=stable"]
     assert ("GitHub rate limit · Retry in 11 min" in got["result"]) is rate_limited
+
+
+def test_failed_release_refresh_keeps_the_last_rendered_results():
+    got = _update_actions("""
+let calls=0;
+const j=async url=>{
+  if(!url.startsWith('/api/v1/update/releases'))return data;
+  if(++calls===2)return {error:'GitHub rate limit'};
+  return {items:[{stage:'stable',tag:'v1.21.7',published:'2026-12-06'}]};
+};
+""", """
+$('#up-channel').value='stable';
+await click('#up-releases');
+const before=$('#up-release-list').innerHTML;
+await click('#up-releases');
+return {before,after:$('#up-release-list').innerHTML,message:$('#up-release-message').innerHTML};
+""", _payload())
+    assert "v1.21.7" in got["before"] and got["after"] == got["before"]
+    assert "GitHub rate limit" in got["message"]
 
 
 def test_status_refresh_updates_nightly_release_controls():
@@ -4604,7 +4643,8 @@ return {initial,checked,checkOnly,focused,finished,newer,writes,message};
 
 
 @pytest.mark.parametrize("confirm_update", [False, True])
-def test_plugin_metadata_failure_allows_explicit_install(confirm_update):
+@pytest.mark.parametrize("failure", ["row", "request", "mixed"])
+def test_plugin_metadata_failure_allows_explicit_install(confirm_update, failure):
     """Check Now stays read-only and the fallback needs its own confirmation."""
     got = _update_actions("""
 let status='current';
@@ -4616,13 +4656,17 @@ const j=async(url,options)=>{
     const name=JSON.parse(options.body).name;
     writes.push(name);
     if(name==='PluginUpdateCheck'){
+      if(data.failure==='request')return {ok:false};
       status='failed';
       return {ok:true};
     }
     status='current';
     return {ok:true,updated:[],unchanged:['example']};
   }
-  return {...data,plugins:{example:{...data.plugins.example,update_check:{status,last_success:1}}}};
+  const plugins={example:{...data.plugins.example,update_check:{status,last_success:1}}};
+  if(data.failure==='mixed')plugins.other={source:'other',
+    update_check:{status:status==='failed'?'available':'current',last_success:1}};
+  return {...data,plugins};
 };
 """, """
 const initiallyHidden=!root.innerHTML.includes('id="up-plugins-fallback"');
@@ -4631,16 +4675,17 @@ const checked=$('#up-plugin-panel').innerHTML.includes('id="up-plugins">Check No
 const offered=$('#up-plugin-panel').innerHTML.includes('id="up-plugins-fallback"');
 const afterCheck=writes.slice();
 if(offered)await click('#up-plugins-fallback');
+else if(!checked)await click('#up-plugins');
 return {initiallyHidden,checked,offered,afterCheck,writes,prompts,
   stillOffered:$('#up-plugin-panel').innerHTML.includes('id="up-plugins-fallback"')};
 """, _payload(plugins={"example":{"source":"fixture"}},worker_reserved=False,
-              confirm_update=confirm_update,settings={"update_check":False}))
+              confirm_update=confirm_update,failure=failure,settings={"update_check":False}))
     assert got == {
-        "initiallyHidden": True, "checked": True, "offered": True,
+        "initiallyHidden": True, "checked": failure != "mixed", "offered": failure != "mixed",
         "afterCheck": ["PluginUpdateCheck"],
         "writes": ["PluginUpdateCheck", "PluginUpdate"] if confirm_update else ["PluginUpdateCheck"],
         "prompts": ["Some plugin checks failed. Reinstall all plugins from their recorded sources?"],
-        "stillOffered": not confirm_update,
+        "stillOffered": not confirm_update and failure != "mixed",
     }
 
 

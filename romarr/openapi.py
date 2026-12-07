@@ -823,6 +823,22 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     paths["/api/v1/arcade-punks/grab"]["post"]["responses"]["400"] = {
         "description": "The link is not one ROMarr accepts, no client can take it, or the client refused it.",
     }
+    pull_requests = paths["/api/v1/update/prs"]["get"]
+    pull_requests["parameters"] = [
+        {"name": "page", "in": "query", "required": False,
+         "schema": {"type": "integer", "default": 1, "minimum": 1, "maximum": 999999}}]
+    pull_requests["responses"]["200"] = {
+        "description": "A page of open pull requests.",
+        "content": {"application/json": {"schema": {
+            "type": "object",
+            "required": ["items", "next_page"],
+            "properties": {
+                "items": {"type": "array", "items": {"type": "object"}},
+                "next_page": {"type": ["integer", "null"],
+                              "description": "Page to request next, or null at the end."},
+            },
+        }}},
+    }
     preview_responses = paths["/api/v1/update/pr-preview/check"]["get"]["responses"]
     preview_responses["409"] = {"description": "The installed build has no comparable pull request ref."}
     preview_responses["502"] = {"description": "GitHub did not return usable pull request metadata."}

@@ -10637,10 +10637,8 @@ RENDER.update=async()=>{
       &&(status==='available'||status==='unavailable'&&plugin.source)
       &&retainedPluginResult(name,plugin)?.tone!=='current';
   });
-  const pluginCanUpdateAfterFailure=data=>Object.entries(data.plugins||{}).some(([name,plugin])=>
-    plugin.update_check?.status==='failed'&&plugin.source
-    &&checkedPluginObservations.get(name)===pluginObservation(plugin)
-    &&retainedPluginResult(name,plugin)?.tone!=='current');
+  const pluginCanUpdateAfterFailure=data=>Object.values(data.plugins||{}).some(plugin=>plugin.source)
+    &&view.pluginCheckFailure?.inventory===pluginCheckInventory(data);
   const updateDetailsButton=(label,attributes)=>'<button type="button" class="btn ghost" aria-label="'+esc(label)+'" '+attributes+'>Details</button>';
   const pluginMarkup=data=>{
     const plugins=Object.entries(data.plugins||{});
@@ -11272,6 +11270,7 @@ RENDER.update=async()=>{
                 requestId='';
               }
               if(!requestId&&!status.check_status?.in_progress){
+                if(!installTimeRemaining(record))break;
                 requestId=newRequestId();
                 requestStartedAt=Date.now();
                 saveInstallRecord({...record,requestId,requestStartedAt,retries});
@@ -11487,8 +11486,10 @@ RENDER.update=async()=>{
       if(currentUpdate())flushPluginRefresh();
     }
   };
-  const pluginCheckInventory=()=>JSON.stringify(Object.entries(d.plugins||{})
-    .map(([name,plugin])=>[name,pluginObservation(plugin)]).sort());
+  function pluginCheckInventory(data=d){
+    return JSON.stringify(Object.entries(data.plugins||{})
+      .map(([name,plugin])=>[name,pluginObservation(plugin)]).sort());
+  }
   const syncPluginCheckFailure=()=>{
     const failure=view.pluginCheckFailure;
     if(!failure)return;
@@ -11711,8 +11712,8 @@ RENDER.update=async()=>{
     };
     const runPluginAction=async(button,afterFailedCheck=false)=>{
       if(!currentUpdate()||pluginBlocked()||checkingPlugins)return;
-      if(afterFailedCheck&&(!pluginCanUpdateAfterFailure(d)||pluginCanUpdate(d)
-        ||!globalThis.confirm('Some plugin checks failed. Reinstall all plugins from their recorded sources?')))return;
+      const checkFailed=pluginCanUpdateAfterFailure(d);
+      if(afterFailedCheck&&(!checkFailed||pluginCanUpdate(d)))return;
       const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
       if(!afterFailedCheck&&!pluginCanUpdate(d)){
         const started=performance.now();
@@ -11751,6 +11752,7 @@ RENDER.update=async()=>{
         }
         return;
       }
+      if(checkFailed&&!globalThis.confirm('Some plugin checks failed. Reinstall all plugins from their recorded sources?'))return;
       checkedPlugins={...d.plugins};
       updatingPlugins=true;
       button.disabled=true;
@@ -11766,6 +11768,7 @@ RENDER.update=async()=>{
         pluginInventoryGeneration++;
         await refreshPlugins();
         if(!currentUpdate())return;
+        if(result.ok===true)view.pluginCheckFailure=null;
         const failed=result.failed||{};
         const batchBlocked=result.busy||result.ok===false&&!Object.keys(failed).length
           &&!Array.isArray(result.updated)&&!Array.isArray(result.unchanged);
@@ -12510,8 +12513,8 @@ RENDER.update=async()=>{
         ||(availableReleaseChannels!==null&&!availableReleaseChannels.has(channel))
         ||pendingReleaseRequest===releaseRequest)return;
     const action=beginGitHubAction();
-    resetReleaseList();
-    const generation=releaseRequest;
+    const generation=++releaseRequest;
+    releaseSay('');
     const isCurrent=()=>currentUpdate()&&generation===releaseRequest&&channel===channelSelect.value;
     pendingReleaseRequest=generation;
     syncReleaseControl();
@@ -12519,6 +12522,9 @@ RENDER.update=async()=>{
       const result=await updateRequest('/api/v1/update/releases?channel='+encodeURIComponent(channel));
       if(!isCurrent())return;
       if(result.error)throw Error(result.error);
+      view.releaseChannel=channel;
+      view.releaseDetails.clear();
+      view.releaseOffset=releaseOffset=0;
       view.releaseRows=releaseRows=result.items||[];
       view.releaseRowsStale=result.stale===true;
       renderReleasePage();
@@ -13221,7 +13227,8 @@ JS += r"""
     const updateAdvanced=document.getElementById('up-advanced-card');
     const updateToggle=document.getElementById('up-advanced-toggle');
     if(updateAdvanced&&updateToggle){
-      updateToggle.textContent=adv?'Hide Advanced':'Show Advanced';
+      const label=adv?'Hide Advanced':'Show Advanced';
+      if(updateToggle.textContent!==label)updateToggle.textContent=label;
       updateToggle.setAttribute('aria-expanded',String(adv));
       if(updateAdvanced.hidden===adv){
         if(!adv&&updateAdvanced.contains(document.activeElement))updateToggle.focus();

@@ -40,6 +40,20 @@ def test_valid_release_contains_exact_tag_and_revision(monkeypatch):
     assert info["source_revision"] == SHA
 
 
+@pytest.mark.parametrize("stamp,valid", [
+    ("2026-13-03T25:00:00Z", False),
+    ("2026-02-29T10:00:00Z", False),
+    ("2026-12-03T12:00:00+01:99", False),
+    ("2026-12-03T12:00:00Z", True),
+    ("2026-12-03T12:00:00-08:00", True),
+])
+def test_build_source_timestamp_checks_calendar_and_clock(monkeypatch, stamp, valid):
+    monkeypatch.setattr(build_info, "_generated",
+                        lambda: {**generated(), "romarr_source_committed_at": stamp})
+    info = build_info.get_build_info("1.8.1")
+    assert info.get("source_committed_at") == (stamp if valid else None)
+
+
 def test_development_provenance_does_not_invent_release_version(monkeypatch):
     """A development commit does not establish an official release version."""
     monkeypatch.setattr(build_info, "_generated", lambda: generated())
