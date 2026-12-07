@@ -4355,6 +4355,67 @@ RENDER.peers=async()=>{
         <button class="btn ghost" id="p-seed">Read them again now</button>
       </div>
       <div id="p-seedout"></div></div>
+    <div class="card" id="np-suite-card">
+      <h3>Netplay &amp; Friends Invitations (All Platforms &amp; Modes)</h3>
+      <p class="help">Invite friends to play together across RetroArch, Fightcade, Dolphin, PPSSPP, Wolf/Moonlight, Parsec, RomM/JellyEmu Web, or LAN/Revival servers â€” with shareable RSVP links, SHA-1 dump proof, and one-click Discord cards.</p>
+      <div class="panels" style="margin-top:8px">
+        <div class="field"><label>Game Title</label><input id="np-game" placeholder="e.g. Super Smash Bros. Melee"></div>
+        <div class="field"><label>Platform</label><input id="np-plat" placeholder="e.g. gamecube, snes, arcade, ps2"></div>
+        <div class="field"><label>Session Type</label>
+          <select id="np-type">
+            <option value="retroarch">RetroArch Netplay</option>
+            <option value="fightcade">Fightcade (GGPO Rollback)</option>
+            <option value="dolphin">Dolphin Netplay (GC / Wii)</option>
+            <option value="ppsspp">PPSSPP Ad-Hoc (PSP)</option>
+            <option value="wolf_moonlight">Wolf / Moonlight / Sunshine Stream</option>
+            <option value="parsec">Parsec Co-op</option>
+            <option value="web_session">RomM / JellyEmu Web Session</option>
+            <option value="custom_lan">Custom / LAN / Revival (XLink Kai, Insignia, Pretendo)</option>
+          </select>
+        </div>
+        <div class="field"><label>Room Code / Lobby / Host:Port</label><input id="np-room" placeholder="Room code, lobby, or IP:Port"></div>
+        <div class="field"><label>Join URL (optional)</label><input id="np-url" placeholder="https://parsec.app/g/... or RomM/JellyEmu URL"></div>
+        <div class="field"><label>Core / Emulator (optional)</label><input id="np-core" placeholder="e.g. snes9x, fbneo, dolphin"></div>
+        <div class="field"><label>Discord Voice / Community Link (optional)</label><input id="np-discord" placeholder="https://discord.gg/..."></div>
+        <div class="field"><label>Max Players &amp; Expiry (hours)</label>
+          <div class="row" style="gap:6px"><input id="np-max" type="number" min="2" max="32" value="4" style="width:80px"><input id="np-ttl" type="number" min="1" max="168" value="8" style="width:90px"></div>
+        </div>
+      </div>
+      <div class="field" style="margin-top:6px"><label>Note for Friends (optional)</label><input id="np-note" placeholder="Region/version notes, voice channel, start time..."></div>
+      <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+        <button type="button" class="btn" id="np-create">Create &amp; Share Invite</button>
+        <button type="button" class="btn ghost" id="np-find-discord">Find Discord for this Game</button>
+      </div>
+      <div id="np-create-msg" style="margin-top:8px"></div>
+      <div id="np-invites-list" style="margin-top:12px"><div class="dim">Loading invitationsâ€¦</div></div>
+    </div>
+    <div class="card" id="dd-card">
+      <h3>Discover Discords (Game &amp; Library Community Finder)</h3>
+      <p class="help">Powered by the <code>discover-discords</code> ROM Hub plugin â€” find active netplay, emulator, franchise, modding, speedrun, and achievement Discords for any game or your entire library.</p>
+      <div class="panels" style="margin-top:8px">
+        <div class="field"><label>Game or Keyword</label><input id="dd-game" placeholder="e.g. Street Fighter III, Zelda, Halo 2"></div>
+        <div class="field"><label>Platform (optional)</label><input id="dd-plat" placeholder="e.g. arcade, gamecube, xbox, snes"></div>
+        <div class="field"><label>Category</label>
+          <select id="dd-cat">
+            <option value="">All Categories</option>
+            <option value="netplay">Netplay &amp; Co-op</option>
+            <option value="franchise">Game &amp; Franchise</option>
+            <option value="emulator">Emulators</option>
+            <option value="platform">Platforms &amp; Handhelds</option>
+            <option value="modding">Modding &amp; ROM Hacks</option>
+            <option value="speedrun">Speedrunning</option>
+            <option value="achievements">Achievements</option>
+            <option value="community">Ecosystem &amp; General</option>
+          </select>
+        </div>
+      </div>
+      <div class="row" style="gap:10px;margin-top:8px;flex-wrap:wrap;align-items:center">
+        <label class="check"><input type="checkbox" id="dd-netplay"><span>Netplay / Multiplayer only</span></label>
+        <button type="button" class="btn" id="dd-search">Find Discords</button>
+        <button type="button" class="btn ghost" id="dd-library">Match My Library</button>
+      </div>
+      <div id="dd-results" style="margin-top:12px"><div class="dim">Loading Discover Discordsâ€¦</div></div>
+    </div>
     ${list.length?`<div class="card"><h3>Your friends</h3>
       <table><thead><tr><th>Name</th><th>You share (scope)</th><th>You allow (access)</th>
         <th>State</th><th></th></tr></thead><tbody>
@@ -4843,6 +4904,144 @@ async function friendShelf(peerId, opts){
       }
     };
   });
+  const loadInvites=async()=>{
+    const box=$('#np-invites-list');
+    if(!box) return;
+    const res=await j('/api/v1/netplay/invites').catch(()=>({ok:false,invites:[]}));
+    const invs=(res&&res.invites)||[];
+    if(!invs.length){
+      box.innerHTML='<div class="dim">No invitations yet. Create one above to invite friends!</div>';
+      return;
+    }
+    box.innerHTML=invs.map(inv=>{
+      const fullUrl=location.origin+(inv.invite_path||'');
+      const roster=(inv.rsvps||[]).map(r=>`<span class="pill">${esc(r.player)}: ${esc(r.status)}</span>`).join(' ');
+      return `<div class="panel" style="margin-bottom:8px">
+        <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div><b>${esc(inv.game)}</b> <span class="pill">${esc(inv.session_short||inv.session_type)}</span>
+            ${inv.platform?`<span class="pill">${esc(inv.platform)}</span>`:''}
+            <span class="pill">${esc(inv.status)}</span>
+            ${inv.direction==='incoming'?'<span class="pill">Incoming from Friend</span>':''}</div>
+          <div class="dim">${inv.going_count||0}/${inv.max_players||4} players Â· Host: ${esc(inv.host_name||'Host')}</div>
+        </div>
+        <div class="dim" style="margin-top:4px">${esc(inv.join_instructions||'')}</div>
+        ${inv.sha1?`<div class="dim" style="font-size:11.5px">SHA-1: <code>${esc(inv.sha1)}</code></div>`:''}
+        ${inv.discord_url?`<div style="margin-top:4px"><a href="${esc(inv.discord_url)}" target="_blank" rel="noopener">Discord Server</a></div>`:''}
+        <div style="margin-top:6px">${roster||'<span class="dim">No RSVPs yet</span>'}</div>
+        <div class="row" style="gap:6px;margin-top:8px;flex-wrap:wrap">
+          <button type="button" class="mini accent" data-np-copy-link="${esc(fullUrl)}">Copy Invite Link</button>
+          <button type="button" class="mini" data-np-copy-discord="${esc(inv.discord_message||'')}">Copy Discord Card</button>
+          <button type="button" class="mini" data-np-rsvp="${esc(inv.id)}" data-np-rsvp-st="in_lobby">I'm in Lobby</button>
+          <button type="button" class="mini" data-np-status="${esc(inv.id)}" data-np-st="${inv.status==='live'?'closed':'live'}">${inv.status==='live'?'Close Session':'Mark Live'}</button>
+          <button type="button" class="mini" data-np-del="${esc(inv.id)}">Delete</button>
+        </div>
+      </div>`;
+    }).join('');
+    box.querySelectorAll('[data-np-copy-link]').forEach(btn=>btn.onclick=async()=>{
+      try{await navigator.clipboard.writeText(btn.dataset.npCopyLink);toast('Invite link copied!');}catch{toast(btn.dataset.npCopyLink);}
+    });
+    box.querySelectorAll('[data-np-copy-discord]').forEach(btn=>btn.onclick=async()=>{
+      try{await navigator.clipboard.writeText(btn.dataset.npCopyDiscord);toast('Discord invite card copied!');}catch{toast('Copied');}
+    });
+    box.querySelectorAll('[data-np-rsvp]').forEach(btn=>btn.onclick=async()=>{
+      await j('/api/v1/netplay/invites/'+encodeURIComponent(btn.dataset.npRsvp)+'/rsvp',{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({status:btn.dataset.npRsvpSt})}).catch(()=>null);
+      loadInvites();
+    });
+    box.querySelectorAll('[data-np-status]').forEach(btn=>btn.onclick=async()=>{
+      await j('/api/v1/netplay/invites/'+encodeURIComponent(btn.dataset.npStatus)+'/status',{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({status:btn.dataset.npSt})}).catch(()=>null);
+      loadInvites();
+    });
+    box.querySelectorAll('[data-np-del]').forEach(btn=>btn.onclick=async()=>{
+      await j('/api/v1/netplay/invites/'+encodeURIComponent(btn.dataset.npDel),{method:'DELETE'}).catch(()=>null);
+      loadInvites();
+    });
+  };
+  const runDiscoverDiscords=async(mode)=>{
+    const box=$('#dd-results');
+    if(!box) return;
+    box.innerHTML='<div class="dim">Searching Discordsâ€¦</div>';
+    const qs=new URLSearchParams();
+    if(mode==='library') qs.set('mode','library');
+    else{
+      const g=$('#dd-game')?.value.trim()||'';
+      const pl=$('#dd-plat')?.value.trim()||'';
+      const cat=$('#dd-cat')?.value||'';
+      if(g) qs.set('game',g);
+      if(pl) qs.set('platform',pl);
+      if(cat) qs.set('category',cat);
+      if($('#dd-netplay')?.checked) qs.set('netplay_only','1');
+    }
+    const res=await j('/api/v1/discords/discover?'+qs.toString()).catch(()=>({ok:false}));
+    if(res&&res.installed===false){
+      box.innerHTML=`<div class="panel panel-warn"><b>Discover Discords plugin not installed yet.</b>
+        <div style="margin-top:6px"><button type="button" class="mini accent" id="dd-install-btn">Install Discover Discords from ROM Hub</button></div></div>`;
+      const ib=$('#dd-install-btn');
+      if(ib) ib.onclick=async()=>{
+        ib.disabled=true; ib.textContent='Installingâ€¦';
+        const ir=await j('/api/v1/hub/install',{method:'POST',headers:{'content-type':'application/json'},
+          body:JSON.stringify({url:res.install_url})}).catch(()=>({ok:false}));
+        if(ir&&ir.ok){toast('Discover Discords installed!');runDiscoverDiscords(mode);}
+        else{ib.disabled=false;ib.textContent='Install Discover Discords from ROM Hub';toast((ir&&ir.error)||'Install failed');}
+      };
+      return;
+    }
+    const items=(res&&res.results)||[];
+    if(!items.length){
+      box.innerHTML='<div class="dim">No matching Discord communities found. Try clearing filters.</div>';
+      return;
+    }
+    box.innerHTML=`<div class="dim" style="margin-bottom:8px">Showing ${items.length} community(s)${res.games_analyzed?` matched against ${res.games_analyzed} library games`:''}</div>`
+      +items.map(c=>`<div class="panel" style="margin-bottom:8px">
+        <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <div><b>${esc(c.name)}</b> <span class="pill">${esc(c.category||'community')}</span>${c.netplay?' <span class="pill">Netplay</span>':''}</div>
+          <div class="row" style="gap:6px">
+            <a class="mini accent" href="${esc(c.url)}" target="_blank" rel="noopener">Open Discord</a>
+            <button type="button" class="mini" data-dd-use="${esc(c.url)}">Use in Invite</button>
+          </div>
+        </div>
+        <div class="dim" style="margin-top:4px">${esc(c.description||'')}</div>
+        ${(c.match_reasons||[]).length?`<div class="dim" style="font-size:11.5px;margin-top:3px">Why: ${esc(c.match_reasons.join(' Â· '))}</div>`:''}
+      </div>`).join('');
+    box.querySelectorAll('[data-dd-use]').forEach(btn=>btn.onclick=()=>{
+      if($('#np-discord')){$('#np-discord').value=btn.dataset.ddUse;toast('Discord link added to invite form!');}
+    });
+  };
+  if($('#np-create')) $('#np-create').onclick=async()=>{
+    const msg=$('#np-create-msg');
+    const game=$('#np-game')?.value.trim()||'';
+    if(!game){msg.innerHTML='<div class="panel panel-warn">Enter a game title first.</div>';return;}
+    const res=await j('/api/v1/netplay/invites',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({
+        game,
+        platform:$('#np-plat')?.value.trim()||'',
+        session_type:$('#np-type')?.value||'retroarch',
+        room_code:$('#np-room')?.value.trim()||'',
+        join_url:$('#np-url')?.value.trim()||'',
+        core:$('#np-core')?.value.trim()||'',
+        discord_url:$('#np-discord')?.value.trim()||'',
+        max_players:Number($('#np-max')?.value||4),
+        expires_in_hours:Number($('#np-ttl')?.value||8),
+        note:$('#np-note')?.value.trim()||'',
+      })}).catch(()=>({ok:false,error:'Request failed'}));
+    if(res&&res.ok){
+      msg.innerHTML='<div class="panel">Invite created! Share the link or Discord card below.</div>';
+      loadInvites();
+    }else{
+      msg.innerHTML=`<div class="panel panel-warn">${esc((res&&res.error)||'Could not create invite')}</div>`;
+    }
+  };
+  if($('#np-find-discord')) $('#np-find-discord').onclick=()=>{
+    if($('#dd-game')&&$('#np-game')) $('#dd-game').value=$('#np-game').value;
+    if($('#dd-plat')&&$('#np-plat')) $('#dd-plat').value=$('#np-plat').value;
+    runDiscoverDiscords('search');
+    $('#dd-card')?.scrollIntoView({behavior:'smooth'});
+  };
+  if($('#dd-search')) $('#dd-search').onclick=()=>runDiscoverDiscords('search');
+  if($('#dd-library')) $('#dd-library').onclick=()=>runDiscoverDiscords('library');
+  loadInvites();
+  runDiscoverDiscords('search');
 }
 
 //: Netplay never reports a bare success. Each verdict says what was compared

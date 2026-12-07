@@ -1223,6 +1223,8 @@ class ROMarr:
             Path(e.get("ROMARR_DATA", "/opt/romarr/romarr.json"))
             .with_name("romarr-hashes.json"))
         self.hashes.load()
+        from .netplay_invites import NetplayInviteStore
+        self.netplay_invites = NetplayInviteStore(Path(self.store.path).parent / "netplay_invites.json")
         if len(self.hashes):
             log.info("hash index: %d dump(s) known to netplay", len(self.hashes))
 
@@ -12134,7 +12136,7 @@ def make_handler(service: ROMarr):
                       # operator's session. Open to the session gate and
                       # closed to anyone without a valid peer token.
                       "/api/v1/peer/accept", "/api/v1/peer/shelf",
-                      "/api/v1/peer/netplay")
+                      "/api/v1/peer/netplay", "/api/v1/peer/netplay/invite")
 
         def _send_session(self, token: str, payload: dict):
             """Answer with a session cookie set (login and first-run setup)."""
@@ -12347,6 +12349,8 @@ def make_handler(service: ROMarr):
                     or path in ("/favicon.ico", "/favicon.svg", "/manifest.webmanifest",
                                 "/service-worker.js", "/app-icon-192.png", "/app-icon-512.png")
                     or is_portal_asset(path)
+                    or path.startswith("/netplay/invite/")
+                    or path.startswith("/api/v1/netplay/public/")
                     or self._authorised()):
                 return self._guard(handler)
             self._drain()
@@ -13430,6 +13434,54 @@ def make_handler(service: ROMarr):
                 return self._json(200 if result.get("ok") else 404, result)
             if route.path == "/api/v1/hub/igir":
                 return self._json(200, hub.igir_status(settings=service.store.settings))
+            if route.path.startswith("/netplay/invite/"):
+                from .netplay_invites import render_public_invite_html
+                token = route.path[len("/netplay/invite/"):].strip("/")
+                inv = service.netplay_invites.get_by_token(token)
+                if inv is None:
+                    return self._send(404, b"<!doctype html><meta charset='utf-8'><title>Invite not found</title><body style='background:#0d1117;color:#e6edf3;font:16px system-ui;padding:40px'><h2>Invitation not found or expired</h2></body>", "text/html; charset=utf-8")
+                return self._send(200, render_public_invite_html(inv).encode("utf-8"), "text/html; charset=utf-8")
+            if route.path == "/api/v1/netplay/types":
+                from .netplay_invites import SESSION_TYPES
+                return self._json(200, {"ok": True, "types": list(SESSION_TYPES)})
+            if route.path == "/api/v1/netplay/invites":
+                host_hdr = self.headers.get("Host") or ""
+                proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip()
+                base_url = f"{proto}://{host_hdr}" if host_hdr else ""
+                items = service.netplay_invites.list_invites(
+                    status=(query.get("status") or [""])[0],
+                    session_type=(query.get("session_type") or [""])[0],
+                    platform=(query.get("platform") or [""])[0],
+                    include_expired=(query.get("include_expired") or ["1"])[0] not in ("0", "false"),
+                    base_url=base_url,
+                )
+                return self._json(200, {"ok": True, "invites": items, "count": len(items)})
+            if route.path == "/api/v1/discords/discover":
+                from .netplay_invites import query_discover_discords_plugin
+                mode = (query.get("mode") or ["search"])[0]
+                lib_games = None
+                if mode == "library":
+                    cached = service._library_cache[0] if getattr(service, "_library_cache", None) else []
+                    lib_games = [
+                        {"name": getattr(g, "name", "") or (g.get("name", "") if isinstance(g, dict) else ""),
+                         "platform": getattr(g, "platform", "") or (g.get("platform", "") if isinstance(g, dict) else "")}
+                        for g in (cached or [])[:5000]
+                    ]
+                try:
+                    lim = int((query.get("limit") or ["12"])[0] or 12)
+                except ValueError:
+                    lim = 12
+                return self._json(200, query_discover_discords_plugin(
+                    hub_home=hub.HOME,
+                    game=(query.get("game") or [""])[0],
+                    platform=(query.get("platform") or [""])[0],
+                    query=(query.get("q") or [""])[0],
+                    category=(query.get("category") or [""])[0],
+                    netplay_only=(query.get("netplay_only") or [""])[0].lower() in ("1", "true", "yes"),
+                    mode=mode,
+                    library_games=lib_games,
+                    limit=lim,
+                ))
             if route.path == "/api/v1/hub/exo2romm":
                 return self._json(200, hub.exo2romm_status())
             if route.path == "/api/v1/hub/compressatorium":
@@ -14185,6 +14237,96 @@ def make_handler(service: ROMarr):
                     str(body.get("peer_id") or ""),
                     str(body.get("title") or ""),
                     str(body.get("platform") or "")))
+            if route.path == "/api/v1/peer/netplay/invite":
+                peer, why = service._peer_caller(self.headers)
+                if peer is None:
+                    return self._json(403, {"ok": False, "error": why})
+                try:
+                    inv = service.netplay_invites.receive_peer_invite(peer.name, body if isinstance(body, dict) else {})
+                    return self._json(200, {"ok": True, "invite": inv})
+                except ValueError as exc:
+                    return self._json(400, {"ok": False, "error": str(exc)})
+            if route.path.startswith("/api/v1/netplay/public/") and route.path.endswith("/rsvp"):
+                token = route.path[len("/api/v1/netplay/public/"):-len("/rsvp")].strip("/")
+                try:
+                    inv = service.netplay_invites.rsvp(
+                        token,
+                        player_name=str(body.get("player_name") or ""),
+                        status=str(body.get("status") or "going"),
+                        note=str(body.get("note") or ""),
+                        by_token=True,
+                    )
+                    return self._json(200, {"ok": True, "invite": inv})
+                except KeyError:
+                    return self._json(404, {"ok": False, "error": "Invitation not found"})
+                except ValueError as exc:
+                    return self._json(400, {"ok": False, "error": str(exc)})
+            if route.path == "/api/v1/netplay/invites":
+                host_hdr = self.headers.get("Host") or ""
+                proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip()
+                base_url = f"{proto}://{host_hdr}" if host_hdr else ""
+                try:
+                    game_title = str(body.get("game") or "").strip()
+                    plat = str(body.get("platform") or "").strip()
+                    sha1 = str(body.get("sha1") or "").strip()
+                    if not sha1 and game_title:
+                        hx = service.hashes.for_game(game_title, plat)
+                        if hx is not None:
+                            sha1 = hx.sha1
+                    target_peers = body.get("target_peers") or []
+                    if not isinstance(target_peers, list):
+                        target_peers = []
+                    inv = service.netplay_invites.create_invite(
+                        game=game_title,
+                        session_type=str(body.get("session_type") or "retroarch"),
+                        platform=plat,
+                        host_name=str(body.get("host_name") or service.federation.name or "Host"),
+                        room_code=str(body.get("room_code") or ""),
+                        host_address=str(body.get("host_address") or ""),
+                        join_url=str(body.get("join_url") or ""),
+                        core=str(body.get("core") or ""),
+                        sha1=sha1,
+                        discord_url=str(body.get("discord_url") or ""),
+                        max_players=body.get("max_players", 4),
+                        expires_in_hours=body.get("expires_in_hours", 8),
+                        scheduled_for=str(body.get("scheduled_for") or ""),
+                        target_peers=target_peers,
+                        note=str(body.get("note") or ""),
+                        base_url=base_url,
+                    )
+                except ValueError as exc:
+                    return self._json(400, {"ok": False, "error": str(exc)})
+                delivered = []
+                for pid in target_peers:
+                    peer_obj, _ = service._friend(str(pid))
+                    if peer_obj is not None and getattr(peer_obj, "kind", "") != "romm":
+                        resp_p, _ = service._call_friend(peer_obj, "POST", "/api/v1/peer/netplay/invite", inv)
+                        if resp_p and resp_p.get("ok"):
+                            delivered.append(peer_obj.name)
+                return self._json(200, {"ok": True, "invite": inv, "delivered_to": delivered})
+            if route.path.startswith("/api/v1/netplay/invites/") and route.path.endswith("/rsvp"):
+                inv_id = route.path[len("/api/v1/netplay/invites/"):-len("/rsvp")].strip("/")
+                try:
+                    inv = service.netplay_invites.rsvp(
+                        inv_id,
+                        player_name=str(body.get("player_name") or service.federation.name or "Player"),
+                        status=str(body.get("status") or "going"),
+                        note=str(body.get("note") or ""),
+                    )
+                    return self._json(200, {"ok": True, "invite": inv})
+                except KeyError:
+                    return self._json(404, {"ok": False, "error": "Invitation not found"})
+                except ValueError as exc:
+                    return self._json(400, {"ok": False, "error": str(exc)})
+            if route.path.startswith("/api/v1/netplay/invites/") and route.path.endswith("/status"):
+                inv_id = route.path[len("/api/v1/netplay/invites/"):-len("/status")].strip("/")
+                try:
+                    inv = service.netplay_invites.update_status(inv_id, str(body.get("status") or ""))
+                    return self._json(200, {"ok": True, "invite": inv})
+                except KeyError:
+                    return self._json(404, {"ok": False, "error": "Invitation not found"})
+                except ValueError as exc:
+                    return self._json(400, {"ok": False, "error": str(exc)})
             if route.path == "/api/v1/friends/fetch":
                 return self._json(200, service.friend_fetch(
                     str(body.get("peer_id") or ""),
@@ -15075,6 +15217,10 @@ def make_handler(service: ROMarr):
                 from . import chat_agent
                 chat_agent.clear_history(service, chat_agent.user_key(self._chat_identity()))
                 return self._json(200, {"ok": True})
+            if route.path.startswith("/api/v1/netplay/invites/"):
+                inv_id = route.path[len("/api/v1/netplay/invites/"):].strip("/")
+                deleted = service.netplay_invites.delete_invite(inv_id)
+                return self._json(200 if deleted else 404, {"ok": deleted})
             if route.path == "/api/v1/portal/proxy":
                 length = int(self.headers.get("Content-Length") or 0)
                 raw_body = self.rfile.read(min(length, 25 * 1024 * 1024)) if length > 0 else b""
