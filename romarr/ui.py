@@ -1414,6 +1414,26 @@ const $=s=>document.querySelector(s);
 const j=(u,o)=>fetch(u,o).then(r=>r.json());
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// Translations (romarr/i18n.py). A string is its own key, so t() hands
+// back the English text when no translation exists.
+let I18N={language:'en',languages:{en:'English'},strings:{}};
+const t=s=>(I18N.strings&&I18N.strings[s])||s;
+function applyI18n(root=document){
+  for(const el of root.querySelectorAll('.navgroup .group-title, .navlinks .nav .lbl, [data-i18n]')){
+    const key=el.dataset.i18nKey||el.textContent;
+    el.dataset.i18nKey=key;
+    el.textContent=t(key);
+  }
+  for(const el of root.querySelectorAll('[data-i18n-placeholder]'))
+    el.placeholder=t(el.dataset.i18nPlaceholder);
+  document.documentElement.lang=I18N.language||'en';
+}
+async function loadI18n(lang=''){
+  try{
+    I18N=await j('/api/v1/i18n'+(lang?'?lang='+encodeURIComponent(lang):''));
+  }catch(_){return;}
+  applyI18n();
+}
 // Library counts here run to six figures; grouped, they are readable at a
 // glance instead of a digit-counting exercise.
 const fmt=n=>Number(n||0).toLocaleString();
@@ -1751,7 +1771,7 @@ function go(pageSpec){
     collections:'Collections \u2014 full sets and 1G1R',
     getstarted:'Get Started',setup:'Setup Guide',reports:'Reports & Help',
     hub:'ROM Hub — Plugins',emulators:'Emulator Hub',portal:'Library & Devices',assistant:'Chat Agent',cloud:'Cloud & File Hosts',agents:'AI Agents (MCP)'};
-  $('#top h1').textContent=titles[page]||'ROMarr';
+  $('#top h1').textContent=t(titles[page]||'ROMarr');
   $('#search').classList.toggle('hide', page !== 'library');
   (RENDER[page]||RENDER.library)();
 }
@@ -7328,7 +7348,7 @@ async function editItem(kind, item, afterSave){
 function settingsPage(title, help, body, after){
   $('#page').innerHTML=`<div class="card"><h3>${title}</h3>
     <p class="help">${help}</p>${body}
-    <button class="btn" id="s-save">Save</button></div>`;
+    <button class="btn" id="s-save">${esc(t('Save'))}</button></div>`;
   if(after) after();
   $('#s-save').onclick=async()=>{
     const patch={};
@@ -7352,8 +7372,10 @@ function settingsPage(title, help, body, after){
     const saved=await j('/api/v1/config',{method:'PUT',
       headers:{'content-type':'application/json'},body:JSON.stringify(patch)});
     if(saved.error){toast(saved.error);return;}
+    const relang=(SETTINGS.ui_language||'')!==(saved.ui_language||'');
     SETTINGS=saved;
-    toast('Saved');
+    if(relang) await loadI18n();
+    toast(t('Saved'));
   };
 }
 const fld=(k,label,val,type='text',extra='')=>`<div class="field"><label>${label}</label>
@@ -8290,6 +8312,10 @@ RENDER.general=async()=>{
        Each grab goes to a client that accepts its protocol.</div></div>
    <div class="field"><label>RomM</label>
      <input type="text" value="${esc(SETTINGS._romm_url||'')}" disabled></div>`
+  +sel('ui_language',esc(t('Language')),
+       [['',esc(t('Follow the browser'))],...Object.entries(I18N.languages||{en:'English'}).map(([c,n])=>[esc(c),esc(n)])],
+       SETTINGS.ui_language||'',
+       esc(t('The language of this web UI. Pages not translated yet stay in English.')))
   +chk('auto_import','Import completed downloads automatically',SETTINGS.auto_import)
   +chk('update_check','Check github.com daily for a newer ROMarr',
        SETTINGS.update_check)
@@ -13560,6 +13586,7 @@ async function refreshCounts(){
     j('/api/platforms').catch(()=>[]), j('/api/v1/config').catch(()=>({})),
     j('/api/v1/setup/status').catch(()=>({}))]);
   PLATFORMS.sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base',numeric:true}));
+  await loadI18n();
   go(location.hash.slice(1)||(setupState.suggested?'setup':'library'));
   refreshCounts(); setInterval(refreshCounts,15000);
 })();
@@ -14289,7 +14316,7 @@ def page() -> str:
 <div id="main">
   <div id="top"><label id="sidebar-menu-native" for="sidebar-native-toggle">☰</label>
   <button id="sidebar-menu" type="button" aria-label="Open navigation"
-    aria-controls="rail" aria-expanded="false">☰</button><h1>Games</h1><button id="cmd-trigger" class="btn ghost" type="button" title="Quick jump or search any game">Quick Launch <kbd>⌘K</kbd></button><button id="ui-mode-toggle" class="btn ghost" type="button" aria-pressed="false" title="Toggle Simple / Advanced view">Simple view</button><button id="install-app" class="btn ghost" type="button" hidden>Install app</button><input id="search" aria-label="Filter current page" placeholder="Filter…" autocomplete="off"></div>
+    aria-controls="rail" aria-expanded="false">☰</button><h1>Games</h1><button id="cmd-trigger" class="btn ghost" type="button" title="Quick jump or search any game">Quick Launch <kbd>⌘K</kbd></button><button id="ui-mode-toggle" class="btn ghost" type="button" aria-pressed="false" title="Toggle Simple / Advanced view">Simple view</button><button id="install-app" class="btn ghost" type="button" hidden>Install app</button><input id="search" aria-label="Filter current page" placeholder="Filter…" data-i18n-placeholder="Filter…" autocomplete="off"></div>
   <div class="page" id="page"{update_method}></div>
 </div>
 <div id="chat-dock-fab-wrap"><button id="chat-dock-fab" type="button" aria-label="Open AI Assistant" title="Open ROMarr AI Assistant (drag to move)">✦ AI Chat</button><button id="chat-dock-fab-hide" type="button" aria-label="Hide AI Chat button" title="Hide AI Chat button (restore in Appearance or Quick Launch)">×</button></div>

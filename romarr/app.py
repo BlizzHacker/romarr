@@ -69,7 +69,7 @@ from .backlog import BacklogStore, pc_intel_links
 from .scene_feed import SceneFeed
 from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
-from . import discover_saved, gamevault, release_classifier, update_retention
+from . import discover_saved, gamevault, i18n, release_classifier, update_retention
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
@@ -12756,6 +12756,11 @@ def make_handler(service: ROMarr):
                 return self._json(200, service.lookup(term, (query.get("platform") or [""])[0]))
             if route.path == "/api/v1/game/time-to-beat":
                 return self._json(200, service.time_to_beat((query.get("title") or [""])[0]))
+            if route.path == "/api/v1/i18n":
+                return self._json(200, i18n.payload(
+                    (query.get("lang") or [""])[0],
+                    service.store.settings.get(i18n.SETTING_KEY, ""),
+                    self.headers.get("Accept-Language", "")))
             if route.path == "/api/v1/game/detail":
                 return self._json(200, service.game_detail(
                     (query.get("platform") or [""])[0],

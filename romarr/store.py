@@ -370,6 +370,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # "<solid|block>:<level>", level 1-22. An .xci is always sent as block.
     "nsz_compression": "block:18",
     "keep_update_versions": 0,      # update_retention.py: 0 keeps every update
+    "ui_language": "",              # i18n.py: "" follows the browser
     "game_package_folders": True,   # RomM libraries: base/update/DLC in <Title>/, update/, dlc/
     "retain_downloads_after_import": True,
     "overwrite_existing": False,
@@ -1176,6 +1177,13 @@ class Store:
             patch = dict(patch, plugin_hosts=", ".join(parse_hosts(patch["plugin_hosts"])))
         if "max_queue" in patch:
             patch = dict(patch, max_queue=self.parse_max_queue(patch["max_queue"]))
+        if "ui_language" in patch:
+            from . import i18n
+            value = str(patch["ui_language"] or "").strip().lower()
+            if not i18n.valid_setting(value):
+                raise ValueError("ui_language must be one of: "
+                                 + ", ".join(i18n.languages()) + " (or empty)")
+            patch = dict(patch, ui_language=value)
         if "keep_update_versions" in patch:
             from .update_retention import parse_keep
             patch = dict(patch, keep_update_versions=parse_keep(patch["keep_update_versions"]))
