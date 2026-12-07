@@ -87,6 +87,15 @@
   </keywords>
 
   <releases>
+    <release version="1.22.2" date="2026-12-07">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.22.2</url>
+      <description>
+        <ul>
+          <li>Redesigned System -&gt; Update Page (#454) — Thanks to @TenchiMisaki for the full System -&gt; Update redesign, including channel release browsing, PR inspection, safer plugin update confirmation guards, and rate-limit cooldown messaging.</li>
+          <li>Backlog Roulette, Library Doctor &amp; Revision Upgrades Web UI (#440) — Wired the new library management tools directly into the web interface.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.22.0" date="2026-12-06">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.22.0</url>
       <description>
