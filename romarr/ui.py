@@ -2335,7 +2335,7 @@ RENDER.hub=async()=>{
       +'<div class="dim" style="font-size:12px;margin:4px 0 8px">If a full ROMarr server feels like a bit much, you’re always welcome to use our standalone search &amp; organizer plugin directly inside qBittorrent — no ROMarr server required.</div>'
       +'<div class="row" style="gap:6px">'
       +'<a class="mini" href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">View Plugin ↗</a>'
-      +'<button class="mini" type="button" id="hub-copy-qbit-plugin">Copy 1-Click Install URL</button></div></div>'
+      +'<button class="mini" type="button" id="hub-copy-qbit-plugin">Copy Search Plugin URL</button></div></div>'
       +'<div class="panel"><b>Cartridge Player</b>'
       +'<div class="dim" style="font-size:12px;margin:4px 0 8px">Install and launch Cartridge on a Windows host, or use browser/streaming routes in Library &amp; Devices.</div>'
       +'<div class="row" style="gap:6px">'+(hs.cartridge?.can_auto_install&&!hs.cartridge?.installed
@@ -2432,8 +2432,8 @@ RENDER.hub=async()=>{
     const copyQbit=$('#hub-copy-qbit-plugin');
     if(copyQbit)copyQbit.onclick=async()=>{
       const url='https://raw.githubusercontent.com/BlizzHacker/romarr-qbittorrent-plugin/main/romarr_games.py';
-      try{await navigator.clipboard.writeText(url);toast('Copied qBittorrent plugin URL — paste in qBittorrent → Search plugins → Web link');}
-      catch(_){window.prompt('Copy qBittorrent 1-click plugin URL:',url);}
+      try{await navigator.clipboard.writeText(url);if(!current()||!copyQbit.isConnected)return;toast('Copied qBittorrent search plugin URL — paste in qBittorrent → Search plugins → Web link');}
+      catch(_){if(!current()||!copyQbit.isConnected)return;window.prompt('Copy qBittorrent search plugin URL:',url);}
     };
     const cartridge=$('#hub-install-cartridge');
     if(cartridge)cartridge.onclick=async()=>{
