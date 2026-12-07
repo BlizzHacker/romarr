@@ -2253,65 +2253,46 @@ RENDER.hub=async()=>{
     const visibleStarters=starters.filter(([slug])=>
       items.some(x=>x.slug===slug)||(hs.searchable_plugins||[]).includes(slug)
     );
-    const starterBar=visibleStarters.length?'<div class="proof-bar" style="margin-top:12px"><div class="row" style="justify-content:space-between;align-items:center">'
-      +'<b>Recommended Zero-Key Starter Sources</b><span class="help" style="margin:0">One click to install or open — no API key required</span></div>'
-      +'<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">'
+    const starterBar=visibleStarters.length?'<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft)">'
+      +'<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">'
+      +'<span style="font-size:11.5px;font-weight:600;color:var(--fg-2)">Zero-Key Starter Sources</span>'
+      +'<span class="dim" style="font-size:11px">One-click install, no API key needed</span></div>'
+      +'<div class="row" style="flex-wrap:wrap;gap:6px">'
       +visibleStarters.map(([slug,label,hint])=>{
         const found=items.find(x=>x.slug===slug);
         const isInst=found?found.installed:(hs.searchable_plugins||[]).includes(slug);
         const isEn=found?found.enabled:(hs.searchable_plugins||[]).includes(slug);
-        return '<div class="proof-pill'+(isInst&&isEn?' ok':'')+'" title="'+esc(hint)+'">'
-          +'<span><b>'+esc(label)+'</b></span>'
+        return '<div class="proof-pill'+(isInst&&isEn?' ok':'')+'" title="'+esc(hint)+'" style="padding:4px 8px">'
+          +'<span style="font-size:12px"><b>'+esc(label)+'</b></span>'
           +(found?.broken?repairAction(found):isInst
-            ?'<span class="pill" style="background:var(--ok);color:#08210d">'+(isEn?'Ready':'Installed')+'</span>'
-              +'<button type="button" class="mini" data-open="'+esc(slug)+'">Open</button>'
-            :'<button type="button" class="mini accent" data-act="install" data-slug="'+esc(slug)+'">Install</button>')
+            ?'<span class="pill imported" style="font-size:10.5px;padding:1px 7px">'+(isEn?'Ready':'Installed')+'</span>'
+              +'<button type="button" class="mini" data-open="'+esc(slug)+'" style="margin-left:2px;padding:2px 8px">Open</button>'
+            :'<button type="button" class="mini accent" data-act="install" data-slug="'+esc(slug)+'" style="margin-left:2px;padding:2px 8px">Install</button>')
           +'</div>';
       }).join('')+'</div></div>':'';
 
     const bot=hs.discord_bot;
-    const botCard=bot?'<div class="card"><h3>Discord bot</h3>'
-      +'<p class="help" role="status">'+esc(bot.detail)+'</p>'
-      +'<p>Search the library, submit Wishlist requests and check progress with <code>/romarr</code>.</p>'
-      +(bot.ai?'<p class="help">AI chat is enabled for the configured Discord role.</p>':'')
-      +(bot.webhook&&bot.webhook.state!=='disabled'?'<p class="help">Activity webhook · '+esc(bot.webhook.detail)+'</p>'
-        :bot.notifications&&bot.state==='ready'?'<p class="help">'+(bot.notification_channel_available
-        ?'GG Requestz and import activity goes to the configured channel.'
-        :'The configured activity channel is unavailable to the bot.')+'</p>':'')
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/romarr/blob/main/docs/DISCORD.md" target="_blank" rel="noopener">Discord setup</a></div>':'';
+    const botCard=bot?'<div class="panel"><b>Discord bot</b>'
+      +'<div class="help" role="status" style="margin:4px 0 6px">'+esc(bot.detail)+'</div>'
+      +'<div class="dim" style="font-size:12px;margin-bottom:8px">Search library, submit Wishlist requests and check progress with <code>/romarr</code>.'
+      +(bot.ai?' AI chat enabled.':'')
+      +(bot.webhook&&bot.webhook.state!=='disabled'?' Webhook: '+esc(bot.webhook.detail)+'.':'')+'</div>'
+      +'<a class="mini" href="https://github.com/BlizzHacker/romarr/blob/main/docs/DISCORD.md" target="_blank" rel="noopener">Discord setup</a></div>':'';
 
-    p.innerHTML='<div class="card"><h3>From finding a game to playing it</h3>'
-      +'<p>ROM Hub adds sources. ROMarr handles requests, verification, and imports into your chosen library. '
-      +'Cartridge plays your library on supported devices. Yarr.It publishes the games you choose to share.</p>'
-      +'<div class="row"><a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub/tree/master/catalog" '
-      +'target="_blank" rel="noopener noreferrer">Browse ROM Hub plugins</a>'
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/romarr/releases" '
-      +'target="_blank" rel="noopener noreferrer">View ROMarr releases</a>'
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/romarr/releases/tag/v1.8.0" '
-      +'target="_blank" rel="noopener noreferrer">Download Cartridge for Windows</a>'
-      +'<a class="btn ghost" href="https://yarrit.com/games.html" '
-      +'target="_blank" rel="noopener noreferrer">See the live Yarr.It catalog</a></div></div>'
-      +'<div class="card"><h3>Add game, mod, guide, bot &amp; repo sources with ROM Hub</h3>'
-      +'<p>ROM Hub brings ROMs, <b>game mods</b> (CurseForge, ModDB, Nexus Mods, Modrinth, Thunderstore, GameBanana), <b>guides &amp; FAQs</b> (GameFAQs, StrategyWiki, Game Manuals), <b>video tutorials</b> (YouTube), and <b>open-source games &amp; bots</b> (GitHub) into ROMarr. Pick a source below, install it, and enable it.</p>'
-      +'<p class="help">To download files through Interactive Search, add a ROM Hub download client and choose a writable download folder. Eight of the eleven new community plugins require zero API keys.</p>'
-      +'<div class="row"><button class="btn" id="hub-connect">Set up ROM Hub downloads</button>'
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub" target="_blank" rel="noopener">Install ROM Hub and view setup help</a>'
-      +'<button class="btn ghost" id="hub-search">Open Interactive Search</button></div>'
+    p.innerHTML='<div class="card">'
+      +'<div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">'
+      +'<div><h3 style="margin:0">ROM Hub &mdash; Plugins &amp; Sources</h3>'
+      +'<p class="help" style="margin:4px 0 0">Install game, mod, guide, and community plugins. ROMarr verifies and imports into your library.</p></div>'
+      +'<div class="row" style="gap:8px;flex-wrap:wrap">'
+      +'<button class="btn" id="hub-connect">Set up downloads</button>'
+      +'<button class="btn ghost" id="hub-search">Interactive Search</button>'
+      +'<a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub" target="_blank" rel="noopener">Docs</a>'
+      +'</div></div>'
       +starterBar+'</div>'
-      +'<div class="card"><h3>Cartridge Player</h3><p>Install and launch Cartridge on a Windows ROMarr host. '
-      +'For browser play or streaming, see the routes available for your library.</p>'
-      +'<div class="row">'+(hs.cartridge?.can_auto_install&&!hs.cartridge?.installed
-        ?'<button class="btn" type="button" id="hub-install-cartridge">Install Cartridge</button>' : '')
-      +'<a class="btn ghost" href="#emulators">Open Emulator Hub</a>'
-      +'<a class="btn ghost" href="#portal">Library &amp; Devices</a></div>'
-      +'<p class="help" id="hub-cartridge-result" role="status"></p></div>'
-      +'<div class="card"><h3>Set up your own Vimm’s Lair–style game site</h3>'
-      +'<p>Run your own game streaming and download site with Yarr.It, and connect ROMarr from the server side. '
-      +'Keep the ROMarr admin interface on a private network. You can also connect Yarr.It to Radarr, Sonarr, and other supported services.</p>'
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#install-it-linux-or-macos" target="_blank" rel="noopener noreferrer">Install Yarr.It ↗</a>'
-      +'<a class="btn ghost" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#publish-a-game-site-with-romarr" target="_blank" rel="noopener noreferrer">Connect ROMarr to Yarr.It ↗</a></div>'
-      +botCard+acqNote+browserNote+'<div class="card"><h3>Plugins'
-      +'<span class="help" style="margin-left:10px">'+items.length+' of '+(d.total||0)+'</span></h3>'
+      +acqNote+browserNote
+      +'<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">'
+      +'<h3 style="margin:0">Plugin Catalog <span class="pill" style="margin-left:6px">'+items.length+' of '+(d.total||0)+'</span></h3>'
+      +'</div>'
       +pluginSources(d)
       +(d.runtime===false?'<div class="panel-note" role="status">'+esc(d.notice||'This build cannot run ROM Hub plugins.')+'</div>':'')
       +'<div class="cat-bar">'
@@ -2327,6 +2308,29 @@ RENDER.hub=async()=>{
         :'<div class="empty-cat"><b>Nothing matches</b>'
          +'Try a different search, or add your own plugin below.</div>')
       +'</div></div>'
+
+      +'<details class="disclosure"><summary>Ecosystem, Cartridge Player, Yarr.It &amp; Discord Bot</summary>'
+      +'<div class="panels" style="margin-top:8px">'
+      +'<div class="panel"><b>Cartridge Player</b>'
+      +'<div class="dim" style="font-size:12px;margin:4px 0 8px">Install and launch Cartridge on a Windows host, or use browser/streaming routes in Library &amp; Devices.</div>'
+      +'<div class="row" style="gap:6px">'+(hs.cartridge?.can_auto_install&&!hs.cartridge?.installed
+        ?'<button class="mini accent" type="button" id="hub-install-cartridge">Install Cartridge</button>' : '')
+      +'<a class="mini" href="#emulators">Emulator Hub</a>'
+      +'<a class="mini" href="#portal">Library &amp; Devices</a></div>'
+      +'<p class="help" id="hub-cartridge-result" role="status" style="margin:6px 0 0"></p></div>'
+      +'<div class="panel"><b>Yarr.It Game Site</b>'
+      +'<div class="dim" style="font-size:12px;margin:4px 0 8px">Self-host a Vimm’s Lair–style game portal backed by ROMarr. Keep ROMarr admin on a private network.</div>'
+      +'<div class="row" style="gap:6px">'
+      +'<a class="mini" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#install-it-linux-or-macos" target="_blank" rel="noopener noreferrer">Install Yarr.It ↗</a>'
+      +'<a class="mini" href="https://github.com/BlizzHacker/yarr-it/blob/feat/universal-source-layer/stream/SELFHOSTING.md#publish-a-game-site-with-romarr" target="_blank" rel="noopener noreferrer">Connect ROMarr ↗</a>'
+      +'<a class="mini" href="https://yarrit.com/games.html" target="_blank" rel="noopener noreferrer">Live Catalog ↗</a></div></div>'
+      +'<div class="panel"><b>From finding a game to playing it</b>'
+      +'<div class="dim" style="font-size:12px;margin:4px 0 8px">ROM Hub adds sources. ROMarr handles requests, verification, and imports. Cartridge &amp; RomM play your library.</div>'
+      +'<div class="row" style="gap:6px">'
+      +'<a class="mini" href="https://github.com/BlizzHacker/rom-hub/tree/master/catalog" target="_blank" rel="noopener noreferrer">ROM Hub Catalog</a>'
+      +'<a class="mini" href="https://github.com/BlizzHacker/romarr/releases" target="_blank" rel="noopener noreferrer">ROMarr Releases</a>'
+      +'<a class="mini" href="https://github.com/BlizzHacker/romarr/releases/tag/v1.8.0" target="_blank" rel="noopener noreferrer">Cartridge Windows</a></div></div>'
+      +botCard+'</div></details>'
 
       +'<details class="adv"><summary>Advanced: Power tools, custom repositories &amp; sandbox status (Igir 1G1R, eXo2romm, custom git plugins)</summary>'
       +sandboxNote+solverNote
@@ -10421,18 +10425,21 @@ RENDER.health=async()=>{
       esc(x.label)}${x.destructive?' (asks first)':''}</button>`).join(' ')}
       <span class="help fix-result" style="margin-left:8px"></span></div></div>`;
   const b=r.backup||{};
-  $('#page').innerHTML=`<div class="card"><h3>Health</h3>
-    <p><span class="dot ${r.status==='ok'?'up':'down'}"></span> <b>${esc(r.summary)}</b></p>
-    <p class="help">Checked ${r.checks_run} areas in ${esc(r.took_seconds)} s.
-      Settings backup: ${b.exists?esc(age(b.age_seconds)):'none yet'}.</p>
-    <button class="btn" id="health-recheck">Check again</button>
-    <button class="btn ghost" data-fix="create-backup">Back up settings</button>
-    <a class="btn ghost" href="/api/v1/health/support-bundle" download>Download support bundle</a>
-    <span class="help fix-result" style="margin-left:8px"></span>
-    <p class="help" style="margin-top:12px">The support bundle holds this report, the
-      status, settings, tasks, queue and recent logs. Passwords, API keys, tokens,
-      credentials inside URLs, e-mail addresses and personal folder names are replaced
-      by placeholders. Read it before you share it.</p></div>
+  $('#page').innerHTML=`<div class="card">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">
+      <div><h3 style="margin:0">System Health</h3>
+        <div style="margin-top:4px"><span class="dot ${r.status==='ok'?'up':'down'}"></span> <b>${esc(r.summary)}</b>
+        <span class="dim" style="font-size:12px;margin-left:8px">Checked ${r.checks_run} areas in ${esc(r.took_seconds)} s &middot; Backup: ${b.exists?esc(age(b.age_seconds)):'none yet'}</span></div></div>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <button class="btn" id="health-recheck">Check again</button>
+        <button class="btn ghost" data-fix="create-backup">Back up settings</button>
+        <a class="btn ghost" href="/api/v1/health/support-bundle" download>Support bundle</a>
+      </div>
+    </div>
+    <span class="help fix-result"></span>
+    <details class="disclosure" style="margin:8px 0 0"><summary>What is in the support bundle?</summary>
+      <p class="help" style="margin:0">Includes this report, status, settings, tasks, queue and recent logs. Passwords, API keys, tokens, credentials inside URLs, e-mail addresses and personal folder names are redacted automatically. Review before sharing.</p>
+    </details></div>
     ${r.findings.length?r.findings.map(item).join(''):
       '<div class="card"><p>Nothing needs attention.</p></div>'}
     <div class="card"><h3>Library Doctor &amp; Revision Upgrades</h3>

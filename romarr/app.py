@@ -10676,7 +10676,8 @@ class ROMarr:
         from urllib.parse import urlsplit
 
         targets = self._portal_targets()
-        wanted = str(url or "").strip() or self.active_portal_url()
+        explicit_url = str(url or "").strip()
+        wanted = explicit_url or self.active_portal_url()
         sub_path = str(path or "").strip()
         if not sub_path and wanted:
             parts = urlsplit(wanted)
@@ -10685,6 +10686,27 @@ class ROMarr:
                 sub_path = f"{sub_path}?{parts.query}"
         if not sub_path.startswith("/"):
             sub_path = "/" + sub_path
+        # Disambiguate subpath requests when both RomM (/assets/...) and
+        # Jellyfin/JellyEmu (/web/..., /System/..., etc.) are configured.
+        if not explicit_url and targets:
+            _jf_prefixes = (
+                "/web/", "/web", "/System/", "/Users/", "/Branding/",
+                "/Items/", "/Library/", "/DisplayPreferences/", "/Sessions/",
+                "/Devices/", "/Plugins/", "/Playback/", "/Videos/",
+                "/Audio/", "/Images/", "/jellyemu/",
+            )
+            if sub_path.startswith(_jf_prefixes):
+                for _orig, _meta in targets.items():
+                    if str(_meta.get("type") or "").lower() == "jellyemu":
+                        wanted = _orig
+                        break
+            elif sub_path.startswith("/assets/"):
+                _cur_meta = targets.get(wanted.rstrip("/"), {})
+                if str(_cur_meta.get("type") or "").lower() == "jellyemu":
+                    for _orig, _meta in targets.items():
+                        if str(_meta.get("type") or "").lower() != "jellyemu":
+                            wanted = _orig
+                            break
 
         # Standalone ROMarr local emulation & Argosy fallback response when no external library is configured
         if not wanted or not targets:
@@ -10748,7 +10770,8 @@ class ROMarr:
         if origin not in targets:
             return 403, "application/json", b'{"error":"not a configured library origin"}'
 
-        self._active_portal_url = origin
+        if explicit_url:
+            self._active_portal_url = origin
         creds = targets[origin]
         sub_path = str(path or "").strip()
         if not sub_path:
@@ -10831,16 +10854,29 @@ class ROMarr:
             ctype = response.headers.get("Content-Type") or "application/octet-stream"
             if "text/html" in ctype.lower() and method.upper() == "GET":
                 raw = response.content[:10 * 1024 * 1024]
-                raw = self._inject_portal_shim(raw, origin, sub_path)
-                ctype = "text/html; charset=utf-8"
-            else:
-                raw = response.content[:500 * 1024 * 1024]
-            if response.status_code == 200 and ctype.lower().startswith("text/html"):
                 final_path = urlsplit(str(getattr(response, "url", "") or "")).path
-                if final_path.startswith("/web/") or final_path == "/web":
+                is_jf_web = final_path.startswith("/web/") or final_path == "/web"
+                effective_path = final_path if is_jf_web else sub_path
+                raw = self._inject_portal_shim(raw, origin, effective_path)
+                ctype = "text/html; charset=utf-8"
+                if response.status_code == 200 and is_jf_web:
+                    import re as _re
                     html_text = raw.decode("utf-8", errors="replace")
+                    # Strip no-referrer and embedded manifest.json so assets keep
+                    # same-origin routing and forward-auth proxies don't CORS-block.
+                    html_text = _re.sub(
+                        r'<meta\s+name=["\']referrer["\'][^>]*>',
+                        "",
+                        html_text,
+                        flags=_re.IGNORECASE,
+                    )
+                    html_text = _re.sub(
+                        r'<link\s+rel=["\']manifest["\'][^>]*>',
+                        "",
+                        html_text,
+                        flags=_re.IGNORECASE,
+                    )
                     if "<base " not in html_text.lower():
-                        import re as _re
                         html_text = _re.sub(
                             r"(<head\b[^>]*>)",
                             r'\1<base href="/web/">',
@@ -10848,7 +10884,9 @@ class ROMarr:
                             count=1,
                             flags=_re.IGNORECASE,
                         )
-                        raw = html_text.encode("utf-8")
+                    raw = html_text.encode("utf-8")
+            else:
+                raw = response.content[:500 * 1024 * 1024]
             return ProxyResponse(response.status_code, ctype, raw, dict(response.headers))
 
     def _auto_import_summary(self) -> str:
@@ -13608,6 +13646,7 @@ def make_handler(service: ROMarr):
             # RomM uses these headers on its standalone emulator pages to
             # make SharedArrayBuffer available for threaded cores.
             if code == 200 and ctype.startswith("text/html"):
+                self.send_header("Cache-Control", "no-store")
                 for name, value in (("Cross-Origin-Opener-Policy", "same-origin"),
                                     ("Cross-Origin-Embedder-Policy", "require-corp")):
                     if resp_headers.get(name) == value:
