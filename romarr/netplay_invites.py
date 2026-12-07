@@ -520,6 +520,7 @@ def _find_discover_discords_dir(hub_home: Path | str | None = None) -> Path | No
             eb / "plugins" / "rom-hub-discover-discords",
         ])
     for root in (
+        Path.home() / ".rom-hub" / "plugins",
         Path.home() / ".config" / "rom-hub" / "plugins",
         Path("/config/rom-hub/plugins"),
         Path("/var/lib/romarr/rom-hub/plugins"),
@@ -642,6 +643,7 @@ def _find_game_communities_dir(hub_home: Path | str | None = None) -> Path | Non
         eb = Path(env_home)
         candidates.extend([eb / "plugins" / "game-communities", eb / "plugins" / "rom-hub-game-communities"])
     for root in (
+        Path.home() / ".rom-hub" / "plugins",
         Path.home() / ".config" / "rom-hub" / "plugins",
         Path("/config/rom-hub/plugins"),
         Path("/var/lib/romarr/rom-hub/plugins"),
@@ -747,6 +749,7 @@ def _find_game_trailers_dir(hub_home: Path | str | None = None) -> Path | None:
         eb = Path(env_home)
         candidates.extend([eb / "plugins" / "game-trailers", eb / "plugins" / "rom-hub-game-trailers"])
     for root in (
+        Path.home() / ".rom-hub" / "plugins",
         Path.home() / ".config" / "rom-hub" / "plugins",
         Path("/config/rom-hub/plugins"),
         Path("/var/lib/romarr/rom-hub/plugins"),
