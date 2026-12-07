@@ -11,22 +11,12 @@ Find games, verify ROMs, and import them into your library.
 [![Tests and images](https://github.com/BlizzHacker/romarr/actions/workflows/docker.yml/badge.svg)](https://github.com/BlizzHacker/romarr/actions/workflows/docker.yml)
 [![Release](https://img.shields.io/github/v/release/BlizzHacker/romarr)](https://github.com/BlizzHacker/romarr/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/BlizzHacker/romarr/total)](https://github.com/BlizzHacker/romarr/releases)
-[![GHCR](https://img.shields.io/badge/ghcr.io-blizzhacker%2Fromarr-2496ED?logo=docker&logoColor=white)](https://github.com/BlizzHacker/romarr/pkgs/container/romarr)
-[![CodeQL](https://github.com/BlizzHacker/romarr/actions/workflows/dynamic/github-code-scanning/codeql/badge.svg)](https://github.com/BlizzHacker/romarr/security/code-scanning)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/BlizzHacker/romarr/badge)](https://scorecard.dev/viewer/?uri=github.com/BlizzHacker/romarr)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join_ROMarr-5865F2?logo=discord&logoColor=white)](https://discord.gg/ywNFceuAd)
-[![Open Collective](https://opencollective.com/romarr/tiers/badge.svg)](https://opencollective.com/romarr)
-[![GG Requestz](https://img.shields.io/badge/Companion-GG_Requestz-8A2BE2?logo=gamepad&logoColor=white)](https://github.com/XTREEMMAK/ggrequestz)
-[![RomM Ecosystem](https://img.shields.io/badge/Ecosystem-RomM-blue?logo=gamepad&logoColor=white)](https://github.com/rommapp/romm)
-[![r/romm](https://img.shields.io/badge/Reddit-r%2Fromm-FF4500?logo=reddit&logoColor=white)](https://www.reddit.com/r/romm)
-[![r/arr](https://img.shields.io/badge/Reddit-r%2Farr-FF4500?logo=reddit&logoColor=white)](https://www.reddit.com/r/arr)
-[![Android Beta](https://img.shields.io/badge/Google_Play-Android_Beta-brightgreen?logo=googleplay&logoColor=white)](https://groups.google.com/g/romarr-testers)
-[![Android APK](https://img.shields.io/badge/Android-Direct_APK-3DDC84?logo=android&logoColor=white)](https://github.com/BlizzHacker/romarr/releases)
-[![Argosy Compatible](https://img.shields.io/badge/Frontend-Argosy_Launcher-purple?logo=android&logoColor=white)](https://github.com/rommapp/argosy-launcher)
-[![Unraid Community Apps](https://img.shields.io/badge/Unraid-Community_Apps-orange?logo=unraid&logoColor=white)](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr)
-[![Microsoft Store](https://img.shields.io/badge/Microsoft_Store-Windows_App-0078D4?logo=windows&logoColor=white)](https://github.com/BlizzHacker/romarr/releases)
-[![Submit Package](https://img.shields.io/badge/Package_Submissions-Submit_ROMarr-purple?logo=github&logoColor=white)](docs/SUBMISSIONS.md)
+
+**If ROMarr saves you time, [give it a ⭐ on GitHub](https://github.com/BlizzHacker/romarr/stargazers).** Stars are how other self-hosters find it.
+
+![ROMarr tour: Games, Interactive Search, Wanted, Plugins and Friends](docs/img/tour/tour.gif)
 
 **[Install](#install)** · **[First setup](docs/GETTING-STARTED.md)** · **[Discord](https://discord.gg/ywNFceuAd)** · **[Open Collective](https://opencollective.com/romarr)** · **[GG Requestz](https://github.com/XTREEMMAK/ggrequestz)** · **[RomM](https://github.com/rommapp/romm)** · **[r/romm](https://www.reddit.com/r/romm)** · **[r/arr](https://www.reddit.com/r/arr)** · **[Android App & APK](docs/ANDROID.md)** · **[Unraid App](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr)** · **[Plugins](docs/PLUGINS.md)** · **[Roadmap](ROADMAP.md)** · **[Releases](https://github.com/BlizzHacker/romarr/releases)** · **[Submit Package](docs/SUBMISSIONS.md)** · **[Privacy](docs/PRIVACY.md)**
 
@@ -62,8 +52,6 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/BlizzHacker/romarr/main/
 More choices, Docker Compose and first-run steps are under [Install](#install) below.
 
 ## A quick look
-
-![ROMarr tour: Games, Interactive Search, Wanted, Plugins and Friends](docs/img/tour/tour.gif)
 
 | Games | Interactive Search | Wanted |
 |---|---|---|
@@ -304,6 +292,31 @@ You can use Cartridge alongside your existing setup or keep using your favorite 
 | Test evidence and known validation gaps | [Proof notes](docs/PROOF.md) — dated records, not a guarantee for every integration |
 
 If something fails, [open an issue](https://github.com/BlizzHacker/romarr/issues/new) with your ROMarr version, install method, the action you tried, and the relevant error or log. Remove passwords, API keys and webhook URLs. Existing-install settings are changed in the UI; most connection environment variables only seed the first run.
+
+## Works with
+
+Packages, frontends, communities and the rest of the ecosystem around ROMarr.
+
+| |
+|---|
+| [![GHCR](https://img.shields.io/badge/ghcr.io-blizzhacker%2Fromarr-2496ED?logo=docker&logoColor=white)](https://github.com/BlizzHacker/romarr/pkgs/container/romarr) |
+| [![CodeQL](https://github.com/BlizzHacker/romarr/actions/workflows/dynamic/github-code-scanning/codeql/badge.svg)](https://github.com/BlizzHacker/romarr/security/code-scanning) |
+| [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) |
+| [![Open Collective](https://opencollective.com/romarr/tiers/badge.svg)](https://opencollective.com/romarr) |
+| [![GG Requestz](https://img.shields.io/badge/Companion-GG_Requestz-8A2BE2?logo=gamepad&logoColor=white)](https://github.com/XTREEMMAK/ggrequestz) |
+| [![RomM Ecosystem](https://img.shields.io/badge/Ecosystem-RomM-blue?logo=gamepad&logoColor=white)](https://github.com/rommapp/romm) |
+| [![r/romm](https://img.shields.io/badge/Reddit-r%2Fromm-FF4500?logo=reddit&logoColor=white)](https://www.reddit.com/r/romm) |
+| [![r/arr](https://img.shields.io/badge/Reddit-r%2Farr-FF4500?logo=reddit&logoColor=white)](https://www.reddit.com/r/arr) |
+| [![Android Beta](https://img.shields.io/badge/Google_Play-Android_Beta-brightgreen?logo=googleplay&logoColor=white)](https://groups.google.com/g/romarr-testers) |
+| [![Android APK](https://img.shields.io/badge/Android-Direct_APK-3DDC84?logo=android&logoColor=white)](https://github.com/BlizzHacker/romarr/releases) |
+| [![Argosy Compatible](https://img.shields.io/badge/Frontend-Argosy_Launcher-purple?logo=android&logoColor=white)](https://github.com/rommapp/argosy-launcher) |
+| [![Unraid Community Apps](https://img.shields.io/badge/Unraid-Community_Apps-orange?logo=unraid&logoColor=white)](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr) |
+| [![Microsoft Store](https://img.shields.io/badge/Microsoft_Store-Windows_App-0078D4?logo=windows&logoColor=white)](https://github.com/BlizzHacker/romarr/releases) |
+| [![Submit Package](https://img.shields.io/badge/Package_Submissions-Submit_ROMarr-purple?logo=github&logoColor=white)](docs/SUBMISSIONS.md) |
+
+## Star history
+
+[![Star History Chart](https://api.star-history.com/svg?repos=BlizzHacker/romarr&type=Date)](https://star-history.com/#BlizzHacker/romarr&Date)
 
 ## Contribute
 
