@@ -10876,6 +10876,12 @@ class ROMarr:
                         html_text,
                         flags=_re.IGNORECASE,
                     )
+                    html_text = _re.sub(
+                        r'<script\b[^>]*serviceworker\.js[^>]*>\s*</script>',
+                        "",
+                        html_text,
+                        flags=_re.IGNORECASE,
+                    )
                     if "<base " not in html_text.lower():
                         html_text = _re.sub(
                             r"(<head\b[^>]*>)",
@@ -11865,7 +11871,7 @@ def has_unsafe_path_segments(path: str) -> bool:
 
 def is_portal_asset(path: str) -> bool:
     """Whether `path` is a static asset or manifest requested by the embedded portal shell."""
-    if path.startswith(("/assets/", "/_next/", "/static/", "/emulatorjs/")):
+    if path.startswith(("/assets/", "/_next/", "/static/", "/emulatorjs/", "/web/")):
         return True
     if path in ("/site.webmanifest", "/manifest.webmanifest", "/manifest.json",
                 "/apple-touch-icon.png", "/safari-pinned-tab.svg",
