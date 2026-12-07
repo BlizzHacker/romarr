@@ -4450,7 +4450,7 @@ RENDER.peers=async()=>{
           <option value="achievements">Achievements</option>
           <option value="community">Ecosystem &amp; General</option>
         </select>
-        <button type="button" class="btn" id="dd-search">Find Discords</button>
+        <button type="button" class="btn" id="dd-search">Search</button>
         <button type="button" class="btn ghost" id="dd-library">Match Library</button>
       </div>
       <label class="check" style="margin:8px 0 0;font-size:12px"><input type="checkbox" id="dd-netplay"><span>Netplay / Multiplayer only</span></label>
@@ -5286,7 +5286,7 @@ RENDER.portal=async()=>{
       const canProxy=isConfiguredOrigin(currentUrl);
       const effectiveProxy=useProxy&&canProxy;
       const frameSrc=currentUrl
-        ? (effectiveProxy ? ('/api/v1/portal/proxy?url='+encodeURIComponent(currentUrl)) : currentUrl)
+        ? (effectiveProxy ? ('/api/v1/portal/proxy?url='+encodeURIComponent(currentUrl)+'&_v='+viewGen) : currentUrl)
         : '';
       const popOutHref=effectiveProxy?frameSrc:(activeSrv?(activeSrv.public_url||activeSrv.url):currentUrl);
 

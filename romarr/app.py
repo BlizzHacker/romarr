@@ -10895,6 +10895,15 @@ class ROMarr:
                             count=1,
                             flags=_re.IGNORECASE,
                         )
+                    # Rewrite relative Jellyfin script/stylesheet paths to explicit
+                    # root-relative /web/... paths so preload scanners and proxies
+                    # never resolve them against /api/v1/portal/.
+                    html_text = _re.sub(
+                        r'(<(?:script|link)\b[^>]*?\s(?:src|href)=["\'])(?!(?:https?:|//|/|data:))([^"\']+["\'])',
+                        r'\1/web/\2',
+                        html_text,
+                        flags=_re.IGNORECASE,
+                    )
                     raw = html_text.encode("utf-8")
                 elif response.status_code == 200 and "/_app/" in raw.decode("utf-8", errors="replace"):
                     import re as _re
@@ -10907,7 +10916,8 @@ class ROMarr:
                             count=1,
                             flags=_re.IGNORECASE,
                         )
-                        raw = html_text.encode("utf-8")
+                    html_text = html_text.replace('"./_app/', '"/_app/').replace("'./_app/", "'/_app/")
+                    raw = html_text.encode("utf-8")
             else:
                 raw = response.content[:500 * 1024 * 1024]
             return ProxyResponse(response.status_code, ctype, raw, dict(response.headers))
