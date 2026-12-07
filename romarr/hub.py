@@ -1323,18 +1323,18 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
 
     if merged.get("single_1g1r", True):
         args.append("--single")
-    if merged.get("prefer_verified", True):
-        args.append("--prefer-verified")
-    if merged.get("prefer_good", True):
-        args.append("--prefer-good")
+        if merged.get("prefer_verified", True):
+            args.append("--prefer-verified")
+        if merged.get("prefer_good", True):
+            args.append("--prefer-good")
 
-    regions = [str(r).strip().upper() for r in (merged.get("prefer_regions") or []) if str(r).strip()]
-    if regions:
-        args.extend(["--prefer-region", ",".join(regions)])
+        regions = [str(r).strip().upper() for r in (merged.get("prefer_regions") or []) if str(r).strip()]
+        if regions:
+            args.extend(["--prefer-region", ",".join(regions)])
 
-    langs = [str(l).strip().upper() for l in (merged.get("prefer_languages") or []) if str(l).strip()]
-    if langs:
-        args.extend(["--prefer-language", ",".join(langs)])
+        langs = [str(l).strip().upper() for l in (merged.get("prefer_languages") or []) if str(l).strip()]
+        if langs:
+            args.extend(["--prefer-language", ",".join(langs)])
 
     if merged.get("no_demos", True):
         args.append("--no-demo")

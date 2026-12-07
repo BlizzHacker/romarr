@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
-from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match, hash_bytes, hash_stream
+from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match, cartridge_hashes, hash_bytes, hash_stream, lookup_hash_variants
 from .platforms import Platform, resolve, romm_fs_slug
 from .nested_zip import (MAX_OUTER_ZIP_MEMBERS, NestedZipIndex, StagingBudget,
                          check_zip_central_directory)
@@ -391,6 +391,11 @@ class _Source:
         data = self.read(name)
         return None if data is None else hash_bytes(data, suffix=suffix)
 
+    def hash_variants(self, name: str, suffix: str = "") -> tuple[dict, ...]:
+        """Return all DAT hash variants (e.g. headerless + headered) in one pass."""
+        h = self.hash(name, suffix)
+        return (h,) if h is not None else ()
+
 
 class _ZipSource(_Source):
     def __init__(self, path: Path):
@@ -454,6 +459,11 @@ class _ZipSource(_Source):
         """Hash one member as it decompresses, a chunk at a time."""
         with self._reader() as archive, archive.open(name) as src:
             return hash_stream(src, suffix=suffix)
+
+    def hash_variants(self, name, suffix=""):
+        """Hash one member into all DAT variants in a single streaming read."""
+        with self._reader() as archive, archive.open(name) as src:
+            return cartridge_hashes(src, suffix)
 
 
 #: bsdtar treats every member argument as a shell-style glob: `[` opens a
@@ -533,7 +543,12 @@ class _BsdtarSource(_Source):
     STALL_TIMEOUT = 600
 
     def hash(self, name, suffix=""):
-        """Hash one member as `bsdtar` streams it out of the archive.
+        """Hash one member as `bsdtar` streams it out of the archive."""
+        variants = self.hash_variants(name, suffix)
+        return variants[0] if variants else None
+
+    def hash_variants(self, name, suffix=""):
+        """Hash one member into all DAT variants as `bsdtar` streams it out.
 
         A watchdog kills `bsdtar` if it produces nothing for `STALL_TIMEOUT`
         seconds; the stall surfaces as `TimeoutError`, which `verify_set`
@@ -573,7 +588,7 @@ class _BsdtarSource(_Source):
             guard.start()
             exited_after_eof = False
             try:
-                hashes = hash_stream(_Progress(), suffix=suffix)
+                hashes = cartridge_hashes(_Progress(), suffix)
                 try:
                     # EOF only means stdout closed. Keep the child bounded too:
                     # a broken helper can close stdout and then hang forever.
@@ -785,6 +800,15 @@ class _PathSource(_Source):
         except OSError:
             return None
 
+    def hash_variants(self, name, suffix=""):
+        """Hash the file into all DAT variants in one read; () if unreadable."""
+        target = self.path if self.path.is_file() else self.path / name
+        try:
+            with open(target, "rb") as handle:
+                return cartridge_hashes(handle, suffix)
+        except OSError:
+            return ()
+
     def copy(self, name, destination):
         source = self.path if self.path.is_file() else self.path / name
         # The source belongs to the download client.  Copy its bytes, not its
@@ -954,6 +978,11 @@ class _NestedZipSource(_Source):
         source, leaf = self._member_source(name)
         return source.hash(leaf.member, suffix) if source else None
 
+    def hash_variants(self, name, suffix=""):
+        """Reuse streamed ZIP variant hashing; never materialize a disc image."""
+        source, leaf = self._member_source(name)
+        return source.hash_variants(leaf.member, suffix) if source else ()
+
     def copy(self, name, destination):
         """Copy one selected leaf without changing its original download."""
         source, leaf = self._member_source(name)
@@ -1058,6 +1087,13 @@ class _DirectorySource(_PathSource):
             return None
         source, member = self.members[name]
         return super().hash(member, suffix) if source is self else source.hash(member, suffix)
+
+    def hash_variants(self, name, suffix=""):
+        """Hash variants through the owning source so large members can be streamed."""
+        if name not in self.members:
+            return ()
+        source, member = self.members[name]
+        return super().hash_variants(member, suffix) if source is self else source.hash_variants(member, suffix)
 
     def copy(self, name, destination):
         """Extract archive members and record that they cannot be hardlinked."""
@@ -1401,12 +1437,13 @@ def verify_set(source, members, dats) -> Match:
     for member in members:
         suffix = Path(member.replace("\\", "/")).suffix
         try:
-            hashes = source.hash(member, suffix)
+            variants = source.hash_variants(member, suffix)
         except Exception:
             return Match(UNKNOWN, detail=f"could not read {member!r} to verify")
-        if hashes is None:
+        if not variants:
             return Match(UNKNOWN, detail=f"could not read {member!r} to verify")
-        verdicts.append(dats.lookup(**hashes))
+        match, _ = lookup_hash_variants(dats, variants)
+        verdicts.append(match)
 
     if not verdicts:
         return Match(UNKNOWN)
@@ -1773,6 +1810,23 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                 if attach is not None:
                     destination = attach / destination.name
                     attached[destination] = target_dir
+            elif platform.archive_is_the_rom and Path(chosen.primary).suffix.lower() == ".chd":
+                # MAME and RomM require arcade CHDs inside a folder named after their
+                # set beside `<set>.zip` (e.g. `arcade/area51/area51.chd`).
+                primary_path = Path(chosen.primary.replace("\\", "/"))
+                set_folder = ""
+                if len(primary_path.parts) >= 2 and primary_path.parent.name not in ("", ".", ".."):
+                    set_folder = primary_path.parent.name
+                else:
+                    src_dir = download.parent if download.is_file() else download
+                    cand = src_dir.name
+                    if cand and cand not in (".", "..") and (
+                        (src_dir / f"{cand}.zip").exists()
+                        or (target_dir / f"{cand}.zip").exists()
+                    ):
+                        set_folder = cand
+                if set_folder:
+                    destination = target_dir / set_folder / destination.name
         destination_keys = {Path(str(destination).casefold())}
         if not chosen.is_multi_file and bundle_routes is not None:
             destination_keys.add(Path(str(destination.parent.resolve() / destination.name).casefold()))

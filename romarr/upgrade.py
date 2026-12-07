@@ -146,7 +146,7 @@ _IGNORE_SUFFIXES = (
 )
 
 
-def scan(directory, platforms, dats=None, *, limit: int = 2000, offset: int = 0) -> ScanResult:
+def scan(directory, platforms, dats=None, *, limit: int = 2000, offset: int = 0, dat_platform=None) -> ScanResult:
     """Find importable files under a directory.
 
     Radarr calls this Manual Import and it exists for the same reason here:
@@ -239,16 +239,22 @@ def scan(directory, platforms, dats=None, *, limit: int = 2000, offset: int = 0)
                 platform=platform.slug, reason=reason,
             )
             if dats is not None:
-                from .dat import hash_file
+                from .dat import file_hash_variants, lookup_hash_variants
 
                 try:
-                    match = dats.lookup(**hash_file(path))
+                    match, _ = lookup_hash_variants(dats, file_hash_variants(path))
                     candidate.verdict = match.status
                     candidate.game = match.game
                     # A DAT match is a stronger statement than either guess above,
-                    # and it names the actual game rather than the file.
-                    if match.status == VERIFIED and match.game:
-                        candidate.reason = f"verified in a DAT as {match.game}"
+                    # and it names the actual game (and platform) rather than guessing
+                    # from an ambiguous extension.
+                    if match.status == VERIFIED:
+                        if dat_platform is not None and match.dat:
+                            resolved_slug = dat_platform(match.dat)
+                            if resolved_slug:
+                                candidate.platform = resolved_slug
+                        if match.game:
+                            candidate.reason = f"verified in a DAT as {match.game}"
                 except OSError as exc:
                     log.warning("could not hash %s: %s", path, exc)
                     if len(result.warnings) < max_warnings:
