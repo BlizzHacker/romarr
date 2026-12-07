@@ -169,7 +169,7 @@ jobs:
             --clobber --repo "$GITHUB_REPOSITORY"
           echo "${IMAGE_NAME}:${IMAGE_TAG} -> ${DIGEST}" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       # The check that the claims in docs/SUPPLY-CHAIN.md hold for this very
       # image: signed by docker.yml of this repository, from a release tag, and
