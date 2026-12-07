@@ -788,13 +788,143 @@ def _check_update_path(service, _probes) -> list[dict]:
     return out
 
 
+# --- orphaned folders ---------------------------------------------------------
+
+# Names every OS, NAS and sync tool drops into a share; never a platform.
+_SYSTEM_DIRS = {"lost+found", "$recycle.bin", "system volume information",
+                "#recycle", "#snapshot", "@eadir", "@recycle", "@tmp", ".trash",
+                "recycle bin", "bios", "saves", "states", "screenshots"}
+ORPHAN_LIST_LIMIT = 10
+ORPHAN_SCAN_LIMIT = 2000
+STALE_STAGING_SECONDS = 6 * 3600
+
+
+def _known_platform_folders(service, cfg: dict) -> set[str]:
+    """Folder names in a library root that ROMarr maps to a platform."""
+    from .platforms import PLATFORMS, romm_fs_slug
+    names = set()
+    for plat in PLATFORMS:
+        names.add(plat.slug.lower())
+        names.add(romm_fs_slug(plat.slug).lower())
+    try:
+        custom = service.platform_folders(cfg) or {}
+    except Exception:  # noqa: BLE001 - a broken override must not hide the rest
+        custom = {}
+    names.update(str(v).strip().strip("/").lower() for v in custom.values() if v)
+    return names
+
+
+def _listing(path: Path, limit: int) -> list[os.DirEntry]:
+    """Up to `limit` directory entries, or none when the folder cannot be read."""
+    out = []
+    try:
+        with os.scandir(path) as it:
+            for entry in it:
+                out.append(entry)
+                if len(out) >= limit:
+                    break
+    except OSError:
+        return []
+    return out
+
+
+def orphan_folders(service, *, now: float | None = None) -> dict:
+    """Folders in the libraries that nothing in ROMarr owns.
+
+    Two kinds, both read-only and bounded to two directory levels:
+
+    * `unmapped`: a top-level folder of a library that names no platform,
+      neither by slug, RomM folder name, platform name or alias, nor by a
+      `platform_folders` override. Games in it are never scanned, matched or
+      upgraded, and RomM shows them under an unknown platform or not at all.
+    * `staging`: an import's private `.romarr-import-*` folder left behind in a
+      platform folder by a crash or a killed container, older than six hours.
+      It holds bytes that were never published.
+    """
+    from .platforms import resolve
+    now = time.time() if now is None else now
+    unmapped: list[dict] = []
+    staging: list[dict] = []
+    for cfg, _backend in getattr(service, "game_libraries", []) or []:
+        try:
+            root = Path(service.library_root(cfg))
+        except Exception:  # noqa: BLE001
+            continue
+        if not root.is_dir():
+            continue
+        known = _known_platform_folders(service, cfg)
+        for entry in _listing(root, ORPHAN_SCAN_LIMIT):
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            name = entry.name
+            low = name.lower()
+            if low.startswith(".") or low in _SYSTEM_DIRS:
+                continue
+            if low in known or resolve(name) is not None:
+                for sub in (Path(entry.path), Path(entry.path) / "roms"):
+                    for child in _listing(sub, ORPHAN_SCAN_LIMIT):
+                        if not child.name.startswith(".romarr-import-"):
+                            continue
+                        try:
+                            age = now - child.stat(follow_symlinks=False).st_mtime
+                        except OSError:
+                            continue
+                        if age >= STALE_STAGING_SECONDS:
+                            staging.append({"path": str(Path(child.path)),
+                                            "hours": int(age // 3600)})
+                continue
+            unmapped.append({"path": str(Path(entry.path)), "name": name})
+    unmapped.sort(key=lambda r: r["path"].lower())
+    staging.sort(key=lambda r: r["path"].lower())
+    return {"unmapped": unmapped, "staging": staging}
+
+
+def _check_orphans(service, _probes) -> list[dict]:
+    """Report unmapped library folders and abandoned import staging folders."""
+    found = orphan_folders(service)
+    out = []
+    unmapped, staging = found["unmapped"], found["staging"]
+    if unmapped:
+        shown = unmapped[:ORPHAN_LIST_LIMIT]
+        more = len(unmapped) - len(shown)
+        detail = "\n".join(r["path"] for r in shown) + (f"\n... and {more} more" if more else "")
+        out.append(finding(
+            "orphans:unmapped", "libraries", "warning",
+            f"{len(unmapped)} library folder{'s' if len(unmapped) != 1 else ''} "
+            "match no platform",
+            "These top-level folders do not name a platform ROMarr knows, so the games "
+            "in them are never scanned, verified or upgraded, and RomM may not show them.",
+            "Rename each folder to its platform (for example `snes`), or map it under "
+            "Platform folder overrides under Settings → Media Management.",
+            detail=detail))
+    if staging:
+        shown = staging[:ORPHAN_LIST_LIMIT]
+        more = len(staging) - len(shown)
+        detail = "\n".join(f"{r['path']} ({r['hours']} h old)" for r in shown) + (
+            f"\n... and {more} more" if more else "")
+        out.append(finding(
+            "orphans:staging", "disk", "warning",
+            f"{len(staging)} interrupted import{'s' if len(staging) != 1 else ''} "
+            "left files behind",
+            "An import stages files in a hidden `.romarr-import-` folder and removes it "
+            "when it finishes. These were left by an import that was stopped partway, "
+            "so they hold space and were never added to the library.",
+            "Delete the listed folders once no import is running. Nothing in them was "
+            "published to the library.",
+            detail=detail))
+    return out
+
+
 CHECKS = (
     ("clients", _check_clients), ("libraries", _check_libraries),
     ("search", _check_search_sources), ("services", _check_other_services),
     ("metadata", _check_metadata), ("tools", _check_tools),
     ("plugins", _check_plugins), ("jobs", _check_jobs), ("queue", _check_queue),
     ("disk", _check_disk_and_permissions), ("config", _check_config),
-    ("update", _check_update_path),
+    ("update", _check_update_path), ("orphans", _check_orphans),
 )
 
 
