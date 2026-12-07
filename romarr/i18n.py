@@ -22,31 +22,34 @@ LOCALE_DIR = Path(__file__).with_name("locales")
 _CODE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,8})?$")
 
 
-@lru_cache(maxsize=None)
-def _load(code: str) -> dict:
-    path = LOCALE_DIR / f"{code}.json"
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError(f"{path.name}: expected an object")
-    return data
+@lru_cache(maxsize=1)
+def _catalogs() -> dict[str, dict]:
+    """Every language file, read once. Paths come from the folder listing,
+    never from a request."""
+    out = {}
+    for path in sorted(LOCALE_DIR.glob("*.json")):
+        code = path.stem.lower()
+        if not _CODE.match(code) or code == DEFAULT:
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError(f"{path.name}: expected an object")
+        out[code] = data
+    return out
 
 
 def languages() -> dict[str, str]:
     """{code: name in that language}, English first."""
     out = {DEFAULT: "English"}
-    for path in sorted(LOCALE_DIR.glob("*.json")):
-        code = path.stem.lower()
-        if _CODE.match(code) and code != DEFAULT:
-            out[code] = str(_load(code).get("_language") or code)
+    for code, data in _catalogs().items():
+        out[code] = str(data.get("_language") or code)
     return out
 
 
 def strings(code: str) -> dict[str, str]:
     """The translated strings of one language; empty for English."""
-    code = str(code or "").lower()
-    if code == DEFAULT or code not in languages():
-        return {}
-    return {k: v for k, v in _load(code).items()
+    data = _catalogs().get(str(code or "").lower(), {})
+    return {k: v for k, v in data.items()
             if not k.startswith("_") and isinstance(v, str) and v.strip()}
 
 
