@@ -1365,6 +1365,10 @@ class ROMarr:
             "HashIndex", "Read ROM hashes from the library for netplay",
             lambda: 86400 if self.store.settings.get("hash_index", True) else 0,
             lambda: self.start_hash_seed(quiet=True).get("detail", ""))
+        self.scheduler.add(
+            "LanCachePrefill", "Prefill configured LanCache providers",
+            _hours(lancache.SCHEDULE_KEY),
+            self._scheduled_lancache_prefill)
         self.scheduler.start()
 
         # The scheduler does not fire a daily job until a day has passed, so
@@ -4654,6 +4658,20 @@ class ROMarr:
                 if (plat := resolve(row.get("name", ""))) is not None
                 and plat.slug == slug]
 
+    def _scheduled_lancache_prefill(self) -> str:
+        """Run the first configured LanCache provider when scheduled; skip if busy."""
+        s = self.store.settings
+        for prov in lancache.PROVIDERS:
+            if s.get(lancache.PROVIDER_KEYS[prov]):
+                try:
+                    self.start_lancache_prefill(provider=prov)
+                    return f"Started LanCache prefill ({prov})"
+                except RuntimeError:
+                    return "LanCache prefill already running"
+                except ValueError as err:
+                    return f"LanCache prefill skipped: {err}"
+        return "No LanCache prefill provider configured"
+
     def lancache_prefill_status(self) -> dict:
         s = self.store.settings
         st = self.lancache_prefill.status()
@@ -4661,11 +4679,14 @@ class ROMarr:
             prov: bool(s.get(key))
             for prov, key in lancache.PROVIDER_KEYS.items()
         }
+        library, _, _ = self._library_cache
         owned_pc = [
-            g.name for g in self.store.list_games()
-            if str(getattr(g, "platform", "") or "").lower() in ("win", "pc", "windows", "linux")
+            g.name for g in (library or [])
+            if self._is_local(g)
+            and self._slug_of(g).casefold() in ("win", "pc", "windows", "linux")
         ]
-        reconcile = lancache.reconcile_cached_games(owned_pc, st.get("output") or [])
+        completed_lines = st.get("completed_lines") or st.get("output") or []
+        reconcile = lancache.reconcile_cached_games(owned_pc, completed_lines)
         return {"configured": any(providers.values()),
                 "providers": providers,
                 "interval_hours": int(s.get(lancache.SCHEDULE_KEY, 0) or 0),

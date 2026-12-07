@@ -1211,10 +1211,20 @@ class Store:
                     validate_program(path, prov)
                 patch = dict(patch, **{key: path})
         if "lancache_prefill_interval_hours" in patch:
-            try:
-                hrs = int(patch["lancache_prefill_interval_hours"] or 0)
-            except (TypeError, ValueError) as exc:
-                raise ValueError("lancache_prefill_interval_hours must be an integer") from exc
+            raw_hrs = patch["lancache_prefill_interval_hours"]
+            if raw_hrs in (None, ""):
+                hrs = 0
+            elif isinstance(raw_hrs, bool):
+                raise ValueError("lancache_prefill_interval_hours must be an integer")
+            elif isinstance(raw_hrs, float):
+                if not raw_hrs.is_integer():
+                    raise ValueError("lancache_prefill_interval_hours must be a whole integer")
+                hrs = int(raw_hrs)
+            else:
+                try:
+                    hrs = int(str(raw_hrs).strip())
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("lancache_prefill_interval_hours must be an integer") from exc
             if hrs < 0 or hrs > 168:
                 raise ValueError("lancache_prefill_interval_hours must be between 0 and 168")
             patch = dict(patch, lancache_prefill_interval_hours=hrs)

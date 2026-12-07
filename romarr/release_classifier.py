@@ -147,6 +147,9 @@ update|Super.Smash.Bros.Ultimate.[01006A800016E800][v131072].Update.NSP
 update|Cyberpunk.2077.Patch.2.13-GOG
 update|No.Mans.Sky.Update.v5.11-RUNE
 update|Elden.Ring.Regulation.Update.v1.14-RUNE
+update|Divinity.Original.Sin.2.Definitive.Edition.Update.v3-GOG
+update|Skyrim.Anniversary.Edition.Update.v1.6.1170-CODEX
+update|Resident.Evil.4.Gold.Edition.Update.v1.05-EMPRESS
 dlc|Super.Smash.Bros.Ultimate.Fighters.Pass.DLC.Pack.NSP
 dlc|Monster.Hunter.Rise.Sunbreak.Expansion.DLC-EMPRESS
 dlc|Street.Fighter.6.Character.Pass.DLC-RUNE

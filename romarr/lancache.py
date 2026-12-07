@@ -100,9 +100,25 @@ def command(program: Path, mode: str = "selected", system: str = "windows",
     return argv
 
 
+_COMPLETED_LINE = re.compile(
+    r"^(?:\[[^\]]+\]\s*)*(.+?)\s*(?:-|—|:)\s*(?:already up to date|downloaded|up to date|prefilled)\b",
+    re.I,
+)
+
+
+def extract_completed_title(line: str) -> str:
+    """Extract the completed game title from a successful prefill log line, or ''."""
+    m = _COMPLETED_LINE.search(str(line or "").strip())
+    return m.group(1).strip() if m else ""
+
+
 def reconcile_cached_games(owned_titles: list[str], output_lines: list[str]) -> dict:
-    """Reconcile owned PC titles against the latest prefill output lines."""
-    haystack = "\n".join(str(line or "") for line in (output_lines or [])).casefold()
+    """Reconcile owned PC titles against completed prefill records."""
+    completed: set[str] = set()
+    for line in output_lines or []:
+        t = extract_completed_title(line)
+        if t:
+            completed.add(t.casefold())
     cached: list[str] = []
     pending: list[str] = []
     seen: set[str] = set()
@@ -112,7 +128,7 @@ def reconcile_cached_games(owned_titles: list[str], output_lines: list[str]) -> 
         if not title or key in seen:
             continue
         seen.add(key)
-        if haystack and key in haystack:
+        if key in completed:
             cached.append(title)
         else:
             pending.append(title)
@@ -133,11 +149,15 @@ class PrefillRunner:
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self.state = {"running": False, "started": 0.0, "finished": 0.0,
-                      "exit_code": None, "command": [], "output": []}
+                      "exit_code": None, "command": [], "output": [], "completed_lines": []}
 
     def status(self) -> dict:
         with self._lock:
-            return dict(self.state, output=list(self.state["output"]))
+            return dict(
+                self.state,
+                output=list(self.state["output"]),
+                completed_lines=list(self.state.get("completed_lines", [])),
+            )
 
     def start(self, path: str, mode: str, system: str = "windows", *,
               dry_run: bool = False, provider: str = "steam") -> dict:
@@ -149,7 +169,7 @@ class PrefillRunner:
             if self.state["running"]:
                 raise RuntimeError("A prefill is already running")
             self.state = {"running": True, "provider": prov, "started": time.time(), "finished": 0.0,
-                          "exit_code": None, "command": argv, "output": []}
+                          "exit_code": None, "command": argv, "output": [], "completed_lines": []}
             self._thread = threading.Thread(target=self._run, args=(argv,),
                                             name="lancache-prefill", daemon=True)
             self._thread.start()
@@ -157,15 +177,20 @@ class PrefillRunner:
 
     def _run(self, argv: list[str]) -> None:
         tail: deque[str] = deque(maxlen=TAIL_LINES)
+        completed_lines: list[str] = []
         code = None
         try:
             proc = self._popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                stdin=subprocess.DEVNULL, text=True, errors="replace")
             deadline = time.monotonic() + TIMEOUT_SECONDS
             for line in proc.stdout:
-                tail.append(line.rstrip()[:500])
+                clean = line.rstrip()[:500]
+                tail.append(clean)
+                if extract_completed_title(clean) and len(completed_lines) < 5000:
+                    completed_lines.append(clean)
                 with self._lock:
                     self.state["output"] = list(tail)
+                    self.state["completed_lines"] = list(completed_lines)
                 if time.monotonic() > deadline:
                     proc.kill()
                     tail.append("Stopped: the prefill ran longer than six hours")
@@ -175,7 +200,8 @@ class PrefillRunner:
             tail.append(f"Could not start SteamPrefill: {err}")
         with self._lock:
             self.state.update(running=False, finished=time.time(),
-                              exit_code=code, output=list(tail))
+                              exit_code=code, output=list(tail),
+                              completed_lines=list(completed_lines))
 
     def join(self, timeout: float | None = None) -> None:
         if self._thread:

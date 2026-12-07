@@ -3126,21 +3126,27 @@ RENDER.library=async()=>{
     const open=()=>{const g=items[Number(t.dataset.shelf)];go(gameHref(g.platform_slug||g.platform,g.id,g.name,g.source||"",g.library_id||"").slice(1));};
     t.onclick=open;t.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}};
   });
-  // Hydrate backlog tiles with cached IGDB normal time-to-beat (#488).
-  const ttbEls=[...p.querySelectorAll('[data-ttb-title]')].slice(0,24);
+  // Hydrate backlog tiles with cached IGDB normal time-to-beat (#488) using a bounded worker queue.
+  const ttbEls=[...p.querySelectorAll('[data-ttb-title]')];
   if(ttbEls.length){
     const fmtTtb=s=>s?(s>=3600?`${Math.round(s/360)/10}h`:`${Math.round(s/60)}m`):'';
-    Promise.all(ttbEls.map(async el=>{
-      const title=el.dataset.ttbTitle;
-      if(!title)return;
-      const r=await j('/api/v1/game/time-to-beat?title='+encodeURIComponent(title)).catch(()=>null);
-      if(!current()||!el.isConnected||!r||!r.found)return;
-      const secs=r.normally||r.hastily||0;
-      if(!secs)return;
-      el.textContent='⏱ '+fmtTtb(secs);
-      el.title='Normal time to beat (IGDB)';
-      el.hidden=false;
-    })).catch(()=>{});
+    let idx=0;
+    const worker=async()=>{
+      while(idx<ttbEls.length){
+        const el=ttbEls[idx++];
+        if(!current()||!el.isConnected)return;
+        const title=el.dataset.ttbTitle;
+        if(!title)continue;
+        const r=await j('/api/v1/game/time-to-beat?title='+encodeURIComponent(title)).catch(()=>null);
+        if(!current()||!el.isConnected||!r||!r.found)continue;
+        const secs=r.normally||r.hastily||0;
+        if(!secs)continue;
+        el.textContent='⏱ '+fmtTtb(secs);
+        el.title='Normal time to beat (IGDB)';
+        el.hidden=false;
+      }
+    };
+    Promise.all(Array.from({length:Math.min(6,ttbEls.length)},worker)).catch(()=>{});
   }
 };
 
