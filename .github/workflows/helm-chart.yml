@@ -1,0 +1,98 @@
+name: helm-chart
+
+# Lints and packages the Helm chart in packaging/helm/romarr on every change,
+# and on a published release pushes it to oci://ghcr.io/blizzhacker/charts so
+# Artifact Hub (and `helm install oci://...`) can find it.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag, for example v1.24.0
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - "packaging/helm/**"
+      - ".github/workflows/helm-chart.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-chart-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Pinned Helm, downloaded and checked against its published SHA-256.
+  HELM_VERSION: v4.3.3
+  HELM_SHA256: 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+  CHART_DIR: packaging/helm/romarr
+  CHART_REPO: oci://ghcr.io/blizzhacker/charts
+
+jobs:
+  chart:
+    name: lint, package and publish the chart
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The packaging PR lands the chart's appVersion on main after the tag,
+          # so a release reads the chart from main, as nas-packages does.
+          ref: ${{ github.event_name == 'pull_request' && github.sha || github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install Helm
+        run: |
+          set -eu
+          curl -fsSL -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          echo "${HELM_SHA256}  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP"
+          install -m 755 "$RUNNER_TEMP/linux-amd64/helm" /usr/local/bin/helm
+          helm version
+
+      - name: Wait for the chart to name the release
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -eu
+          app() { sed -n 's/^appVersion: "\(.*\)"$/\1/p' "$CHART_DIR/Chart.yaml"; }
+          deadline=$(( $(date +%s) + 3600 ))
+          until [ "v$(app)" = "$TAG" ]; do
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::Chart appVersion $(app) does not match $TAG; merge the packaging PR, then re-run"
+              exit 1
+            fi
+            echo "waiting for the packaging PR to set appVersion for $TAG"
+            sleep 60
+            git fetch -q --depth 1 origin "refs/heads/$DEFAULT_BRANCH"
+            git checkout -q --detach FETCH_HEAD
+          done
+
+      - name: Lint and package
+        id: package
+        run: |
+          set -eu
+          helm lint "$CHART_DIR"
+          helm package "$CHART_DIR" --destination "$RUNNER_TEMP/chart"
+          echo "file=$(ls "$RUNNER_TEMP"/chart/*.tgz)" >> "$GITHUB_OUTPUT"
+
+      - name: Publish to GHCR
+        if: ${{ github.event_name != 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          FILE: ${{ steps.package.outputs.file }}
+        run: |
+          set -eu
+          printf '%s' "$GH_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
+          helm push "$FILE" "$CHART_REPO"
+          echo "Published $(basename "$FILE") to $CHART_REPO" >> "$GITHUB_STEP_SUMMARY"

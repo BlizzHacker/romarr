@@ -4,6 +4,16 @@ Installs ROMarr on Kubernetes: one pod, a Service on port 6868, a
 PersistentVolumeClaim for `/config`, and optional mounts for your game library
 and your download client's completed folder.
 
+Each release publishes the chart to GHCR as an OCI chart:
+
+```sh
+helm install romarr oci://ghcr.io/blizzhacker/charts/romarr \
+  --set persistence.library.enabled=true \
+  --set persistence.library.existingClaim=games
+```
+
+From a checkout of this repository:
+
 ```sh
 helm install romarr ./packaging/helm/romarr \
   --set persistence.library.enabled=true \
