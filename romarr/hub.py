@@ -1991,12 +1991,20 @@ def parse_igir_report_csv(csv_path: Path, limit: int = 100) -> dict:
     }
 
 
-def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
-    """Execute Igir v5.8.1 or return the planned 1G1R command line."""
+def run_igir(cfg: dict | None = None, timeout: int | None = None) -> dict:
+    """Execute Igir with the configured timeout, or preview the command."""
     import shlex
     import subprocess
     import tempfile
     import uuid
+
+    if timeout is None:
+        try:
+            timeout = int(os.environ.get("ROMARR_IGIR_TIMEOUT", "600"))
+        except ValueError:
+            timeout = 600
+        if timeout <= 0:
+            timeout = 600
 
     effective_cfg = dict(cfg) if isinstance(cfg, dict) else {}
     archive_fallback = False
@@ -2080,7 +2088,7 @@ def run_igir(cfg: dict | None = None, timeout: int = 600) -> dict:
             res["report"] = report_data
         return res
     except subprocess.TimeoutExpired:
-        return {"ok": False, "command": cmd_str, "error": "igir timed out", "out": ""}
+        return {"ok": False, "command": cmd_str, "error": f"Igir timed out after {timeout} seconds", "out": ""}
     except Exception as exc:
         return {"ok": False, "command": cmd_str, "error": str(exc), "out": ""}
 

@@ -10959,9 +10959,9 @@ RENDER.health=async()=>{
         <button class="btn" id="health-recheck">Check again</button>
         <button class="btn ghost" data-fix="create-backup">Back up settings</button>
         <a class="btn ghost" href="/api/v1/health/support-bundle" download>Support bundle</a>
+        <span class="help fix-result" role="status"></span>
       </div>
     </div>
-    <span class="help fix-result"></span>
     <details class="disclosure" style="margin:8px 0 0"><summary>What is in the support bundle?</summary>
       <p class="help" style="margin:0">Includes this report, status, settings, tasks, queue and recent logs. Passwords, API keys, tokens, credentials inside URLs, e-mail addresses and personal folder names are redacted automatically. Review before sharing.</p>
     </details></div>
