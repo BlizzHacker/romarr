@@ -22,6 +22,7 @@ jobs:
       pull-requests: read
     env:
       CI_EVIDENCE_PR: ${{ github.event.pull_request.number || '' }}
+      CI_EVIDENCE_PUBLIC_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id }}
       CI_EVIDENCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,6 +38,14 @@ jobs:
         # Hash-pinned: every package and file hash is in locks/ci.txt
         # (regenerate with scripts/lock-requirements.sh).
         run: pip install --require-hashes -r locks/ci.txt
+
+      - name: Install archive test tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libarchive-tools unar
+          command -v bsdtar
+          command -v unar
+          command -v lsar
 
       - name: Prepare private test evidence
         run: |
