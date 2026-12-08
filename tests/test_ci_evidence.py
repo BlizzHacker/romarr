@@ -138,6 +138,25 @@ def test_official_base_identity_and_full_sha_are_required():
         ci.live("../../188", "", fetch=lambda _: data)
 
 
+@pytest.mark.parametrize(("public_pr", "path", "authorization"), [
+    ("true", "pulls/188", None),
+    ("false", "pulls/188", "Bearer test-token"),
+    ("true", "commits/refs/heads/main", "Bearer test-token"),
+])
+def test_metadata_api_uses_anonymous_access_only_for_public_fork_prs(
+        monkeypatch, public_pr, path, authorization):
+    monkeypatch.setenv("GH_TOKEN", "test-token")
+    monkeypatch.setenv("CI_EVIDENCE_PUBLIC_PR", public_pr)
+
+    def fetch(request, *, timeout):
+        assert request.full_url == f"https://api.github.com/repos/{ci.REPOSITORY}/{path}"
+        assert request.get_header("Authorization") == authorization
+        return BytesIO(b'{"state":"open"}')
+
+    monkeypatch.setattr(ci, "urlopen", fetch)
+    assert ci.api(path) == {"state": "open"}
+
+
 def test_metadata_api_retries_server_errors_only(monkeypatch):
     """A successful retry still returns live metadata for source verification."""
     responses = iter((503, 502, 200))
