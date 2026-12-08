@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.22.2
+PackageVersion: 1.24.0
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,9 +29,13 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Redesigned System -> Update Page (#454) — Thanks to @TenchiMisaki for the full System -> Update redesign, including channel release browsing, PR inspection, safer plugin update confirmation guards, and rate-limit cooldown messaging.
-  - Backlog Roulette, Library Doctor & Revision Upgrades Web UI (#440) — Wired the new library management tools directly into the web interface.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.22.2
+  - A cartridge download that doesn't match a loaded DAT is no longer imported silently. It is refused, or marked unverified in History and the queue, and the import_require_verified setting controls which.
+  - A grab that lands while a sweep is running is no longer lost from the queue.
+  - Collections and Library Doctor keep cartridges apart when they differ only inside a parenthetical, such as "4 Games on One Game Pak (Nicktoons)" and "(Racing)".
+  - An owned revision now counts as present in 1G1R plans, so "Request missing" no longer queues an older dump.
+  - English No-Intro dumps tagged En-US or En-GB are kept instead of being dropped as UNUSED.
+  - Exact No-Intro re-release names that carry another console as provenance, such as (Switch) or (Wii U Virtual Console), can now be grabbed without an override.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.24.0
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
