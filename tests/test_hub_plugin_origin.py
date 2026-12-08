@@ -784,3 +784,31 @@ def test_bare_ref_migrates_pinned_to_the_installed_commit(monkeypatch, tmp_path,
     else:
         assert status == "failed"
         assert not installs and "homebrew" in result["failed"] and "pinned" not in result
+
+
+
+def test_a_failed_bare_ref_migration_is_not_reported_as_pinned(monkeypatch, tmp_path):
+    """A pin is claimed only after the install and the inventory check succeed."""
+    from romarr import github_metadata
+
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    original = "https://github.com/BlizzHacker/rom-hub-homebrew"
+    api = "https://git.romarr.app/api/v1/repos/romarr/rom-hub-homebrew"
+    installed, revision = "a" * 40, "b" * 40
+    state = {"homebrew": {"source": original, "ref": "main", "commit": installed, "enabled": False}}
+    (tmp_path / "state.json").write_text(hub._json.dumps(state))
+
+    def read_metadata(url, *, params, deadline):
+        if url == f"{api}/compare/{revision}...{installed}":
+            return {"total_commits": 0, "commits": []}
+        return {"total_commits": 1, "commits": [{"sha": revision}]}
+
+    monkeypatch.setattr(hub, "_verify_forge_plugin_revision", lambda *a, **kw: revision)
+    monkeypatch.setattr(github_metadata, "read_public_https_json", read_metadata)
+    monkeypatch.setattr(hub, "_installed_slugs", lambda registry: {})
+    monkeypatch.setattr(hub, "_import", lambda: (None, None))
+    monkeypatch.setattr(hub, "_run_cli", lambda *a, **kw: {"ok": False, "err": "install failed", "out": ""})
+
+    result = hub.update_plugins()
+    assert "homebrew" in result["failed"]
+    assert "pinned" not in result and "fixed commit" not in result["message"]

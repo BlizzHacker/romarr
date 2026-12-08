@@ -1129,13 +1129,15 @@ def _update_plugins() -> dict:
                 continue
         ref = info["ref"]
         original_ref = info.get("original_ref")
+        pin_note = ""
         if replacement and _bare_ref(ref):
             # A bare name could have been a tag on the retired repository, so
             # it never advances: the plugin moves at the commit it runs today.
             original_ref, ref = ref, info["commit"].lower()
             revision = ref
-            pinned[slug] = (f"now pinned to {ref[:12]} instead of following "
-                            f"'{original_ref}'; reinstall it from the catalogue to follow a branch")
+            # Reported only once the install and the inventory check succeed.
+            pin_note = (f"now pinned to {ref[:12]} instead of following "
+                        f"'{original_ref}'; reinstall it from the catalogue to follow a branch")
         args = ["plugin", "install", replacement or info["source"]]
         if ref:
             args += ["--ref", ref]
@@ -1164,6 +1166,8 @@ def _update_plugins() -> dict:
             continue
         if replacement:
             migrated[slug] = installed
+            if pin_note:
+                pinned[slug] = pin_note
         if before == after:
             unchanged.append(slug)
         else:
