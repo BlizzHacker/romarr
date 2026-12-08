@@ -89,3 +89,33 @@ def test_excluded_beta_sibling_does_not_satisfy_winner(dat):
 def test_worse_region_sibling_does_not_satisfy_winner(dat):
     row = build_plan(dat, {PARENT: "verified"}, Policy(regions=("usa", "europe"))).titles[0]
     assert (row.name, row.status) == (WINNER, "missing")
+
+
+def _lang_dat(names_and_clone):
+    """A DAT from (name, cloneof) pairs."""
+    games = "".join(f'<game name="{n}"' + (f' cloneof="{c}"' if c else "") + "/>"
+                    for n, c in names_and_clone)
+    return parse_dat(f"<datafile><header><name>Test</name></header>{games}</datafile>")
+
+
+def test_owned_french_only_clone_does_not_satisfy_an_english_row():
+    parent = "Game (Japan) (En)"
+    english = "Game (USA) (En)"
+    french = "Game (USA) (Fr)"
+    dat = _lang_dat([(parent, ""), (english, parent), (french, parent)])
+    policy = Policy(regions=("usa",), preferred_languages=("en",))
+    row = next(r for r in build_plan(dat, {french: "verified"}, policy).titles
+               if not r.is_translation)
+    assert (row.name, row.status) == (english, "missing")
+
+
+def test_owned_translation_does_not_satisfy_the_original_row():
+    original = "Game (Japan) (En)"
+    trans = "Game (USA) (En) (T-En)"
+    dat = _lang_dat([(original, ""), (trans, original)])
+    policy = Policy(regions=("usa", "japan"), preferred_languages=("en",),
+                    translation_policy="keep_both")
+    plan = build_plan(dat, {trans: "verified"}, policy)
+    originals = [r for r in plan.titles if not r.is_translation]
+    assert originals and all(r.name != trans for r in originals)
+    assert any(r.status == "missing" for r in originals)
