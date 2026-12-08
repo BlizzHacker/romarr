@@ -357,6 +357,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # historical fallback); "strict" treats the list as an allowlist.
     "region_mode": "prefer",
     "rename_on_import": True,
+    # Refuse a completed download on a cartridge platform when a DAT for that
+    # platform is loaded and the bytes match none of it (#505). Disc sets and
+    # arcade romsets keep importing unverified, where exact matching is not
+    # always possible; platforms with no DAT loaded are never gated.
+    "import_require_verified": True,
     "prefer_hardlinks": False,
     "switch_attach_extras": True,   # file Switch updates/DLC in <game>/update|dlc
     # Compress each imported Switch .nsp to .nsz through the

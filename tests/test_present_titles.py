@@ -298,3 +298,16 @@ def test_nds_zip_preview_matches_trimmed_rom_with_documentation(tmp_path):
     assert result["counts"]["have"] == 1
     assert result["counts"]["verified"] == 0
     assert result["titles"][0]["status"] == PRESENT_UNKNOWN
+
+
+def test_an_unverified_import_note_is_not_a_verified_presence(tmp_path):
+    """"— unverified: not in any loaded DAT" contains the word verified (#505)."""
+    from romarr.store import Event
+
+    service, library = service_with(tmp_path)
+    platform = library / "nes"
+    platform.mkdir()
+    (platform / "Contra (USA).nes").write_text("x")
+    service.store.record(Event(kind="imported", game="Contra (USA)", platform="nes",
+                               detail="/x/y (copy)  — unverified: not in any loaded DAT"))
+    assert service._present_titles("nes")["Contra (USA)"] == PRESENT_UNKNOWN

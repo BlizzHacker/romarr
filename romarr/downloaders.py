@@ -36,6 +36,7 @@ import secrets
 import tempfile
 import threading
 import time
+import uuid
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -4213,7 +4214,178 @@ class SiteConfig:
     max_active: int = 1
 
 
-class SiteDownloader:
+#: One lock per ledger file, shared by every client object that points at it.
+#: Settings rebuild clients, so two instances can name the same directory; a
+#: per-instance lock would not stop them overwriting each other (#510).
+_LEDGER_LOCKS: dict[str, threading.Lock] = {}
+_LEDGER_LOCKS_GUARD = threading.Lock()
+#: Ledger rows a sweep has taken out to fetch, so an overlapping sweep does
+#: not fetch the same job again while the first is still downloading it.
+_LEDGER_IN_FLIGHT: set[tuple] = set()
+
+
+def _ledger_key(row: dict) -> tuple:
+    """A row's identity across re-reads: its id, or url+time for old ledgers."""
+    if row.get("id"):
+        return ("id", str(row["id"]))
+    return ("url", str(row.get("url") or ""), str(row.get("at") or ""))
+
+
+class _LedgerClient:
+    """The on-disk job ledger shared by the Direct HTTP and ROM Hub lanes.
+
+    Every read-modify-write of the ledger happens under one lock per file.
+    A sweep takes its jobs out under the lock, fetches them outside it (a
+    fetch can take minutes), then re-reads and writes back only the rows it
+    touched, so a grab accepted during the fetch survives the write (#510).
+    """
+
+    LEDGER = ""
+    _LEDGER_LABEL = "download"
+
+    def _ledger_path(self) -> Path:
+        return Path(self._config.save_path) / self.LEDGER
+
+    def _ledger_lock(self) -> threading.Lock:
+        """The process-wide lock for this ledger file."""
+        try:
+            key = str(self._ledger_path().resolve())
+        except OSError:
+            key = str(self._ledger_path())
+        with _LEDGER_LOCKS_GUARD:
+            return _LEDGER_LOCKS.setdefault(key, threading.Lock())
+
+    def _read(self) -> list[dict]:
+        try:
+            rows = json.loads(self._ledger_path().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if not isinstance(rows, list):
+            return []
+        return [r for r in rows if isinstance(r, dict)]
+
+    def _write(self, rows: list[dict]) -> bool:
+        """Replace the ledger atomically. False (and a warning) if it failed."""
+        path = self._ledger_path()
+        partial = path.with_name(path.name + ".partial")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            partial.write_text(json.dumps(rows, indent=1), encoding="utf-8")
+            partial.replace(path)
+        except OSError as err:
+            log.warning("could not record the %s download queue: %s",
+                        self._LEDGER_LABEL, err)
+            return False
+        return True
+
+    def _append_job(self, url: str, row: dict) -> bool:
+        """Record a job unless the same URL is already queued or done.
+
+        Returns False when the ledger could not be written, so the grab fails
+        where the operator can see it instead of leaving a queue row with no
+        job behind it (#510).
+        """
+        with self._ledger_lock():
+            rows = self._read()
+            if any(r.get("url") == url and r.get("state") in ("pending", "done")
+                   for r in rows):
+                # Already queued or already here: the caller got what it asked for.
+                return True
+            row.setdefault("id", uuid.uuid4().hex)
+            rows.append(row)
+            return self._write(rows)
+
+    def active_downloads(self) -> list[dict]:
+        """Jobs still waiting their turn or being fetched, as active downloads.
+
+        This lane fetches `max_active` files per sweep, one by default, so a
+        job can wait hours behind others with nothing wrong. Without this the
+        stalled-download sweep saw a queued job as neither active nor
+        complete, called it stalled three hours after the grab, and
+        blocklisted a release that had simply not been reached yet.
+        """
+        return [{"name": str(r.get("name") or ""), "state": "queued",
+                 "worker_active": True, "progress": 0.0}
+                for r in self._read() if r.get("state") == "pending"]
+
+    def _merge(self, updates: dict[tuple, dict]) -> list[dict]:
+        """Apply `updates` to the current ledger by row identity, under the lock."""
+        with self._ledger_lock():
+            rows = self._read()
+            changed = False
+            for row in rows:
+                new = updates.get(_ledger_key(row))
+                if new is not None:
+                    row.update(new)
+                    changed = True
+            if changed:
+                self._write(rows)
+            return rows
+
+    def completed(self, *, fetch=True) -> list[dict]:
+        """Fetch what is pending, then report everything already here.
+
+        Reports rather than pops: the importer sweeps repeatedly and decides
+        for itself what it has already taken, exactly as it does with a
+        torrent that stays in qBittorrent after finishing.
+        """
+        if not self.configured:
+            return []
+        picked: list[dict] = []
+        with self._ledger_lock():
+            rows = self._read()
+            if fetch:
+                for row in rows:
+                    if len(picked) >= self._config.max_active:
+                        break
+                    key = _ledger_key(row)
+                    if row.get("state") != "pending" or key in _LEDGER_IN_FLIGHT:
+                        continue
+                    _LEDGER_IN_FLIGHT.add(key)
+                    picked.append(dict(row))
+        if picked:
+            updates: dict[tuple, dict] = {}
+            try:
+                for job in picked:
+                    self._run(job)
+                    updates[_ledger_key(job)] = {
+                        k: job[k] for k in ("state", "detail", "file") if k in job}
+            finally:
+                try:
+                    rows = self._merge(updates)
+                finally:
+                    with self._ledger_lock():
+                        for job in picked:
+                            _LEDGER_IN_FLIGHT.discard(_ledger_key(job))
+        out = []
+        vanished: dict[tuple, dict] = {}
+        for row in rows:
+            if row.get("state") != "done" or not row.get("file"):
+                continue
+            path = Path(row["file"])
+            if not path.exists():
+                # Done, but the staged file is gone before import: say so on
+                # the row rather than letting it drop out of reporting (#225).
+                log.warning("%s: staged file for %r disappeared before import",
+                            getattr(self, "name", "download"), row.get("name") or path.name)
+                vanished[_ledger_key(row)] = {
+                    "state": "failed",
+                    "detail": "the downloaded file disappeared before it was imported"}
+                continue
+            out.append({
+                "name": row.get("name") or path.name,
+                "content_path": str(path),
+                "save_path": str(path.parent),
+                "state": "done",
+            })
+        if vanished and fetch:
+            # Only the import sweep persists this; a queue preview
+            # (fetch=False) never writes the ledger.
+            self._merge(vanished)
+        return out
+
+
+class SiteDownloader(_LedgerClient):
     """A ROM site as a download client.
 
     Shaped like every other client here -- configured / reachable / add /
@@ -4309,25 +4481,7 @@ class SiteDownloader:
             return False, f"browser support is missing: {err}"
         return browser.availability(self._config.base_url)
 
-    # -- the ledger --------------------------------------------------------
-
-    def _ledger_path(self) -> Path:
-        return Path(self._config.save_path) / self.LEDGER
-
-    def _read(self) -> list[dict]:
-        try:
-            rows = json.loads(self._ledger_path().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
-        return [r for r in rows if isinstance(r, dict)]
-
-    def _write(self, rows: list[dict]) -> None:
-        try:
-            path = self._ledger_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(rows, indent=1), encoding="utf-8")
-        except OSError as err:
-            log.warning("could not record the site download queue: %s", err)
+    _LEDGER_LABEL = "site"
 
     # -- the client interface ----------------------------------------------
 
@@ -4349,13 +4503,7 @@ class SiteDownloader:
             log.warning("site downloader was handed a %s link, not an HTTP one",
                         str(url).split(":", 1)[0] or "blank")
             return False
-        rows = self._read()
-        if any(r.get("url") == url and r.get("state") in ("pending", "done")
-               for r in rows):
-            # Already queued or already here. Both mean the caller got what
-            # it asked for, so both are a success.
-            return True
-        rows.append({
+        return self._append_job(url, {
             "url": url,
             "source": str(source or ""),
             "name": name,
@@ -4365,70 +4513,6 @@ class SiteDownloader:
             "file": "",
             "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         })
-        self._write(rows)
-        return True
-
-    def active_downloads(self) -> list[dict]:
-        """Jobs still waiting their turn or being fetched, as active downloads.
-
-        This lane fetches `max_active` files per sweep, one by default, so a
-        job can wait hours behind others with nothing wrong. Without this the
-        stalled-download sweep saw a queued job as neither active nor
-        complete, called it stalled three hours after the grab, and
-        blocklisted a release that had simply not been reached yet.
-        """
-        return [{"name": str(r.get("name") or ""), "state": "queued",
-                 "worker_active": True, "progress": 0.0}
-                for r in self._read() if r.get("state") == "pending"]
-
-    def completed(self, *, fetch=True) -> list[dict]:
-        """Fetch what is pending, then report everything already here.
-
-        Reports rather than pops: the importer sweeps repeatedly and decides
-        for itself what it has already taken, exactly as it does with a
-        torrent that stays in qBittorrent after finishing.
-        """
-        if not self.configured:
-            return []
-        rows = self._read()
-        fetched = 0
-        for row in rows:
-            if not fetch:
-                break
-            if row.get("state") != "pending":
-                continue
-            if fetched >= self._config.max_active:
-                break
-            fetched += 1
-            self._run(row)
-        if fetched:
-            self._write(rows)
-        out = []
-        vanished = False
-        for row in rows:
-            if row.get("state") != "done" or not row.get("file"):
-                continue
-            path = Path(row["file"])
-            if not path.exists():
-                # Done, but the staged file is gone before import: say so on
-                # the row rather than letting it drop out of reporting (#225).
-                log.warning("%s: staged file for %r disappeared before import",
-                            getattr(self, "name", "download"), row.get("name") or path.name)
-                row.update(state="failed", detail="the downloaded file disappeared before it was imported")
-                vanished = True
-                continue
-            out.append({
-                "name": row.get("name") or path.name,
-                "content_path": str(path),
-                "save_path": str(path.parent),
-                "state": "done",
-            })
-        if vanished and fetch:
-            # Only the import sweep persists this. A queue preview
-            # (fetch=False) never writes the ledger, so it cannot race add()
-            # and overwrite a job accepted in the meantime.
-            self._write(rows)
-        return out
 
     def _run(self, row: dict) -> None:
         """Fetch one job, in place, recording why if it did not work."""
@@ -4579,7 +4663,7 @@ class HubConfig:
     max_active: int = 1
 
 
-class HubDownloader:
+class HubDownloader(_LedgerClient):
     """ROM Hub plugins as a download client.
 
     The lane that makes an enabled plugin part of acquisition instead of a
@@ -4642,25 +4726,7 @@ class HubDownloader:
                       + ", ".join(plugins)
         return True
 
-    # -- the ledger (same shape as the site lane's) --------------------------
-
-    def _ledger_path(self) -> Path:
-        return Path(self._config.save_path) / self.LEDGER
-
-    def _read(self) -> list[dict]:
-        try:
-            rows = json.loads(self._ledger_path().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
-        return [r for r in rows if isinstance(r, dict)]
-
-    def _write(self, rows: list[dict]) -> None:
-        try:
-            path = self._ledger_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps(rows, indent=1), encoding="utf-8")
-        except OSError as err:
-            log.warning("could not record the hub download queue: %s", err)
+    _LEDGER_LABEL = "hub"
 
     def add(self, url: str, *, save_path: str | None = None,
             name: str = "") -> bool:
@@ -4677,11 +4743,7 @@ class HubDownloader:
         except ValueError as err:
             log.warning("refusing an undecodable hub release: %s", err)
             return False
-        rows = self._read()
-        if any(r.get("url") == url and r.get("state") in ("pending", "done")
-               for r in rows):
-            return True
-        rows.append({
+        return self._append_job(url, {
             "url": url,
             "name": name,
             "save_path": save_path or self._config.save_path,
@@ -4690,65 +4752,6 @@ class HubDownloader:
             "file": "",
             "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         })
-        self._write(rows)
-        return True
-
-    def active_downloads(self) -> list[dict]:
-        """Jobs still waiting their turn or being fetched, as active downloads.
-
-        This lane fetches `max_active` files per sweep, one by default, so a
-        job can wait hours behind others with nothing wrong. Without this the
-        stalled-download sweep saw a queued job as neither active nor
-        complete, called it stalled three hours after the grab, and
-        blocklisted a release that had simply not been reached yet.
-        """
-        return [{"name": str(r.get("name") or ""), "state": "queued",
-                 "worker_active": True, "progress": 0.0}
-                for r in self._read() if r.get("state") == "pending"]
-
-    def completed(self, *, fetch=True) -> list[dict]:
-        """Fetch what is pending, then report everything already here."""
-        if not self.configured:
-            return []
-        rows = self._read()
-        fetched = 0
-        for row in rows:
-            if not fetch:
-                break
-            if row.get("state") != "pending":
-                continue
-            if fetched >= self._config.max_active:
-                break
-            fetched += 1
-            self._run(row)
-        if fetched:
-            self._write(rows)
-        out = []
-        vanished = False
-        for row in rows:
-            if row.get("state") != "done" or not row.get("file"):
-                continue
-            path = Path(row["file"])
-            if not path.exists():
-                # Done, but the staged file is gone before import: say so on
-                # the row rather than letting it drop out of reporting (#225).
-                log.warning("%s: staged file for %r disappeared before import",
-                            getattr(self, "name", "download"), row.get("name") or path.name)
-                row.update(state="failed", detail="the downloaded file disappeared before it was imported")
-                vanished = True
-                continue
-            out.append({
-                "name": row.get("name") or path.name,
-                "content_path": str(path),
-                "save_path": str(path.parent),
-                "state": "done",
-            })
-        if vanished and fetch:
-            # Only the import sweep persists this. A queue preview
-            # (fetch=False) never writes the ledger, so it cannot race add()
-            # and overwrite a job accepted in the meantime.
-            self._write(rows)
-        return out
 
     def _run(self, row: dict) -> None:
         """Fetch one hub job through its plugin, recording why if it failed."""
