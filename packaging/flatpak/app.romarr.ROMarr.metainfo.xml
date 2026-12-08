@@ -87,6 +87,17 @@
   </keywords>
 
   <releases>
+    <release version="1.24.1" date="2026-12-08">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.24.1</url>
+      <description>
+        <ul>
+          <li>Saved plugin sources follow plugins that moved off GitHub to the ROM Hub forges. Check Now and Update All verify the new history before moving anything (thanks @TenchiMisaki, #514).</li>
+          <li>A plugin saved with a bare name such as main never jumps ahead during that move. It stays on the commit it runs today, and the update result says it now tracks a fixed commit.</li>
+          <li>The Helm chart is published to oci://ghcr.io/blizzhacker/charts/romarr with every release.</li>
+          <li>The release supply-chain check waits for the image signature instead of racing it.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.24.0" date="2026-12-08">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.24.0</url>
       <description>

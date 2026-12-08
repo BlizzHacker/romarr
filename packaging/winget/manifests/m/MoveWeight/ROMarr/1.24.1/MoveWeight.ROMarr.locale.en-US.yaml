@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.24.0
+PackageVersion: 1.24.1
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,13 +29,11 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - A cartridge download that doesn't match a loaded DAT is no longer imported silently. It is refused, or marked unverified in History and the queue, and the import_require_verified setting controls which.
-  - A grab that lands while a sweep is running is no longer lost from the queue.
-  - Collections and Library Doctor keep cartridges apart when they differ only inside a parenthetical, such as "4 Games on One Game Pak (Nicktoons)" and "(Racing)".
-  - An owned revision now counts as present in 1G1R plans, so "Request missing" no longer queues an older dump.
-  - English No-Intro dumps tagged En-US or En-GB are kept instead of being dropped as UNUSED.
-  - Exact No-Intro re-release names that carry another console as provenance, such as (Switch) or (Wii U Virtual Console), can now be grabbed without an override.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.24.0
+  - Saved plugin sources follow plugins that moved off GitHub to the ROM Hub forges. Check Now and Update All verify the new history before moving anything (thanks @TenchiMisaki, #514).
+  - A plugin saved with a bare name such as main never jumps ahead during that move. It stays on the commit it runs today, and the update result says it now tracks a fixed commit.
+  - The Helm chart is published to oci://ghcr.io/blizzhacker/charts/romarr with every release.
+  - The release supply-chain check waits for the image signature instead of racing it.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.24.1
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
