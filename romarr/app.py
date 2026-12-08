@@ -503,6 +503,21 @@ class ProxyResponse(tuple):
         return instance
 
 
+
+def _verification_note(verdict) -> str:
+    """" — unverified: ..." for an import the DAT did not confirm, else "".
+
+    Carried on the History event and the queue row so an unverified import
+    is visible as state, not only in a notification body (#505).
+    """
+    status = getattr(verdict, "status", "")
+    if status == "verified" or not status:
+        return ""
+    if status == "bad-dump":
+        return " — bad dump per the loaded DAT"
+    return " — unverified: not in any loaded DAT"
+
+
 class ROMarr:
     """The service. Holds config, clients, and the in-flight queue."""
 
@@ -6564,6 +6579,21 @@ class ROMarr:
                         "Redump directory, or add one under Settings.")
         return names[0], ""
 
+    def _require_verified_import(self, platform) -> bool:
+        """Whether a completed download for `platform` must verify to import.
+
+        Only on cartridge platforms (not arcade romsets), only when the
+        operator has the gate on, and only when a DAT for that platform is
+        actually loaded, because then the DAT is authoritative and a hash miss
+        means the wrong bytes arrived (#505).
+        """
+        if platform is None or not bool(self.store.settings.get("import_require_verified", True)):
+            return False
+        if platform.is_disc or getattr(platform, "media", "") == "digital" \
+                or getattr(platform, "archive_is_the_rom", False):
+            return False
+        return self._dat_entry_for(platform) is not None
+
     def _dat_entry_for(self, platform):
         """A name lookup over the DATs loaded for `platform`, or None (#506).
 
@@ -11914,6 +11944,7 @@ class ROMarr:
                 outcomes = import_rom(
                     path, platform, self.library_root(target_cfg),
                     dats=self.dats,
+                    require_verified=self._require_verified_import(platform),
                     disc_client=self._disc_match_client(platform.slug),
                     rename=bool(self.store.settings.get("rename_on_import", True)),
                     prefer_hardlinks=bool(self.store.settings.get("prefer_hardlinks", False)),
@@ -11993,6 +12024,7 @@ class ROMarr:
             fulfils_base = not (queue_item and queue_item.import_intent.get("existing_game"))
             req_id = getattr(queue_item, "external_request_id", "") if queue_item is not None else ""
             imported_assets = tuple(str(o.destination) for o in outcomes if o.ok and getattr(o, "destination", None))
+            dat_loaded = self._dat_entry_for(platform) is not None
             for outcome in outcomes:
                 if outcome.ok:
                     if outcome.sha1:
@@ -12002,10 +12034,12 @@ class ROMarr:
                     if (platform.slug == "switch" and self.store.settings.get("compress_switch_imports")
                             and (queue_item is None or all_ok)):
                         compression_candidates.append((outcome.destination, platform.slug, game_title, target_cfg))
+                    unverified = _verification_note(outcome.verification) if dat_loaded else ""
                     self.store.record(Event(kind="imported", game=game_title,
                                             platform=platform.slug, release=name,
                                             library=label,
-                                            detail=f"{outcome.destination} ({outcome.import_method or 'copy'}) {outcome.fallback_reason}"))
+                                            detail=(f"{outcome.destination} ({outcome.import_method or 'copy'}) "
+                                                    f"{outcome.fallback_reason}{unverified}")))
                     if all_ok and fulfils_base:
                         notify(imported(game_title, platform.slug, outcome.verification,
                                         external_request_id=req_id, assets=imported_assets))
@@ -12019,6 +12053,11 @@ class ROMarr:
                 # Marked so the scheduled sweep never re-attempts it; the
                 # Tasks page button clears failure marks to retry.
                 queue_item.state = "imported" if all_ok else "import-failed"
+                if all_ok and dat_loaded:
+                    notes = {_verification_note(o.verification).strip(" —")
+                             for o in outcomes if o.ok} - {""}
+                    if notes:
+                        queue_item.detail = "; ".join(sorted(notes))
             if all_ok and queue_item is not None:
                 # If this was a partial collection grab (e.g. MiNERVA selective grab with qbit-tag:),
                 # clean up the partial collection torrent and its files from the client so it does not
@@ -12092,7 +12131,8 @@ class ROMarr:
                                     platform.slug, exc_info=True)
             results.append({"name": name, "ok": all_ok,
                             "reason": "" if all_ok else next((str(o.reason) for o in outcomes if not o.ok), ""),
-                            "library": label, "transfers": [{"method": o.import_method, "fallback_reason": o.fallback_reason} for o in outcomes if o.ok]})
+                            "library": label, "transfers": [{"method": o.import_method, "fallback_reason": o.fallback_reason} for o in outcomes if o.ok],
+                            "verification": [getattr(o.verification, "status", "unknown") for o in outcomes]})
         # Save the import paths before a worker can replace their files. A
         # partial queue-backed import publishes no paths, so it waits for retry.
         try:
