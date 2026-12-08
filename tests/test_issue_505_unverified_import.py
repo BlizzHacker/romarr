@@ -126,3 +126,19 @@ def test_mapping_a_dat_to_a_platform_refreshes_the_name_cache(tmp_path):
     assert lookup is not None and lookup("Galaxian (World)")
     svc.store.update_settings({"dat_catalog_platforms": {}})
     assert svc._dat_entry_for(nes) is None
+
+
+def test_the_name_set_uses_the_cached_mapping_snapshot(tmp_path, monkeypatch):
+    """A mapping edit during a build cannot mix two mappings into one set."""
+    svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json"), "ROMARR_API_KEY": "k"},
+                 defer_dats=True)
+    index = DatIndex()
+    index.add(parse_dat('<datafile><header><name>My Custom Pack</name></header>'
+                        '<game name="Galaxian (World)"/></datafile>'))
+    svc.dats = index
+    svc.store.update_settings({"dat_path": str(tmp_path)})
+    svc.store.update_settings({"dat_catalog_platforms": {"My Custom Pack": "nes"}})
+    # The live per-DAT lookup is never consulted while the set is built.
+    monkeypatch.setattr(svc, "_dat_platform", lambda name: "snes")
+    lookup = svc._dat_entry_for(by_slug("nes"))
+    assert lookup is not None and lookup("Galaxian (World)")

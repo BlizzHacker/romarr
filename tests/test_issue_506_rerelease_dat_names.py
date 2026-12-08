@@ -71,3 +71,12 @@ def test_a_neutral_archive_keeps_the_exemption():
     verdict = judge(rel(JAJAMARU + ".zip"), "Ninja JaJaMaru - Operation Milky Way",
                     by_slug("nes"), dat_entry=entry)
     assert verdict.points > 0, verdict.verdict
+
+
+def test_a_foreign_container_never_borrows_the_wanted_title_marker():
+    """Asking for the "(Switch)" No-Intro name on NES never admits a .nca file."""
+    nes = by_slug("nes")
+    foreign = judge(rel(JAJAMARU + ".nca"), JAJAMARU, nes)
+    assert foreign.verdict.startswith("names another platform"), foreign.verdict
+    native = judge(rel(JAJAMARU + ".nes"), JAJAMARU, nes)
+    assert native.points > 0, native.verdict

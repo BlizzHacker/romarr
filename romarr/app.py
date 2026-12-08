@@ -6617,10 +6617,14 @@ class ROMarr:
             self._dat_entry_cache = cache
         names = cache[1].get(slug)
         if names is None:
+            from .collections import platform_for_dat
+            # The snapshot the cache is tagged with, never the live setting:
+            # a catalog edit mid-build must not mix two mappings.
+            snapshot = dict(mapping) or None
             names = frozenset(
                 name.casefold()
                 for dat in getattr(dats, "dats", ())
-                if self._dat_platform(dat.name) == slug
+                if platform_for_dat(dat.name, snapshot) == slug
                 for name in dat.games)
             cache[1][slug] = names
         if not names:

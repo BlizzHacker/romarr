@@ -949,6 +949,22 @@ _TITLE_EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,5}$")
 _NEUTRAL_CONTAINERS = frozenset({".zip", ".7z", ".rar"})
 
 
+def _foreign_container(title: str, platform: Platform | None) -> bool:
+    """True when `title` ends in another platform's ROM or container extension.
+
+    `.nsp` or `.nca` on an NES search is a Switch file whatever its name
+    says. The platform's own extensions and neutral archives never count.
+    """
+    if platform is None or not title:
+        return False
+    found = _TITLE_EXTENSION.search(title.strip())
+    if found is None:
+        return False
+    ext = found.group(0).lower()
+    return (ext not in platform.extensions and ext not in _NEUTRAL_CONTAINERS
+            and ext in all_extensions())
+
+
 def _is_dat_entry(title: str, dat_entry, platform: Platform | None = None) -> bool:
     """True when `title` (or it without a file extension) is a DAT entry.
 
@@ -958,12 +974,8 @@ def _is_dat_entry(title: str, dat_entry, platform: Platform | None = None) -> bo
     """
     if dat_entry is None or not title:
         return False
-    found = _TITLE_EXTENSION.search(title.strip())
-    if found is not None and platform is not None:
-        ext = found.group(0).lower()
-        if (ext not in platform.extensions and ext not in _NEUTRAL_CONTAINERS
-                and ext in all_extensions()):
-            return False
+    if _foreign_container(title, platform):
+        return False
     try:
         return bool(dat_entry(title)
                     or dat_entry(_TITLE_EXTENSION.sub("", title.strip())))
@@ -1178,7 +1190,10 @@ def judge(release: Release, wanted: str,
         # being asked for, exactly as the compilation rule treats it (#328):
         # searching "... (Ninja JaJaMaru Retro Collection) (Switch)" on NES
         # asks for that No-Intro entry, not for a Switch game (#506).
-        asked = f" {_normalise_marker((wanted or '').lower())} "
+        # A foreign container never borrows the asked title's markers: a
+        # "(Switch).nca" on NES is a Switch file, so the marker still refuses.
+        asked = ("  " if _foreign_container(release.title, platform)
+                 else f" {_normalise_marker((wanted or '').lower())} ")
         combined = sorted(
             own_norms | set(foreign_by_norm),
             key=lambda norm: (len(norm), norm in own_norms),
