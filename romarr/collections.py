@@ -608,6 +608,58 @@ def _plan_language_group(
     plan.language_omitted += 1
 
 
+def _use_owned_sibling(
+    row: Title, members: list[Game], present: dict[str, str],
+    policy: Policy, order: tuple[str, ...],
+    pref_langs: tuple[str, ...] = (), *, infer_from_region: bool = False,
+) -> None:
+    """Let an owned revision of the winner satisfy a missing 1G1R row (#501).
+
+    Only a sibling the policy wants and that ranks no worse by region counts,
+    so owning the Europe dump never satisfies a USA row. A translation never
+    stands in for an original, and with preferred languages set a sibling must
+    be as eligible as the winner: an English row is not satisfied by an owned
+    French-only clone, exactly as `_plan_language_group` would choose.
+    """
+    if row.status != MISSING or row.is_translation:
+        return
+    ranks = {PRESENT_VERIFIED: 0, PRESENT_UNKNOWN: 1, PRESENT_BAD: 2}
+    best = _region_rank(row.name, order)
+    pref_set = set(pref_langs)
+    winner = next((g for g in members if g.name == row.name), None)
+
+    def langs(game: Game) -> set[str]:
+        """The languages the planner would read for `game`."""
+        return set(_effective_languages(game, infer_from_region=infer_from_region))
+
+    winner_eligible = bool(pref_set and winner is not None and langs(winner) & pref_set)
+
+    def language_ok(game: Game) -> bool:
+        """Whether `game` is as eligible by language as the winner."""
+        if not pref_set:
+            return True
+        found = langs(game)
+        if winner_eligible:
+            return bool(found & pref_set)
+        return bool(found & pref_set) or not found
+
+    owned = [(ranks[present[g.name]], g.name) for g in members
+             if g.name != row.name and present.get(g.name) in ranks
+             and not is_translation(g.name)
+             and policy.wants(g.name)[0]
+             and _region_rank(g.name, order) <= best
+             and language_ok(g)]
+    if not owned:
+        return
+    _, name = min(owned)
+    row.discarded = [(n, why) for n, why in row.discarded if n != name]
+    row.discarded.append((row.name, f"owned dump of this game is {name}"))
+    row.name = name
+    row.status = present[name]
+    row.outside_preference = _region_rank(name, order) >= len(order)
+    row.chosen_because += f"; owned: {name}"
+
+
 def build_plan(dat: Dat, present: dict[str, str], policy: Policy) -> Plan:
     """Compare a DAT against what is on the shelf.
 
@@ -760,6 +812,10 @@ def build_plan(dat: Dat, present: dict[str, str], policy: Policy) -> Plan:
                     chosen_because="every dump kept (1G1R off)",
                     outside_preference=outside,
                 ))
+    if policy.one_game_one_rom:
+        for row in plan.titles:
+            _use_owned_sibling(row, groups[row.parent], present, policy, order,
+                               pref_langs, infer_from_region=infer_from_region)
     return plan
 
 

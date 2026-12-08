@@ -58,10 +58,13 @@ def read(path):
 
 
 def api(path):
-    """Read official repository metadata using a token only in metadata steps."""
+    """Read live official repository metadata using the appropriate credential."""
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "ROMarr-CI-evidence"}
+    # Public fork PRs can read this endpoint without an Actions token.
+    public_pr = (os.environ.get("CI_EVIDENCE_PUBLIC_PR") == "true"
+                 and re.fullmatch(r"pulls/[1-9][0-9]{0,6}", path))
     token = os.environ.get("GH_TOKEN")
-    if token:
+    if token and not public_pr:
         headers["Authorization"] = "Bearer " + token
     request = Request("https://api.github.com/repos/" + REPOSITORY + "/" + path, headers=headers)
     for attempt, delay in enumerate((2, 4, 0), start=1):

@@ -53,10 +53,20 @@ class ReleaseQuality:
 
 
 def normalize_base_title(name: str) -> str:
-    """Strip extension and parenthetical/bracket tags in linear O(n) time."""
-    raw = str(name or "").strip()[:512][:512]
+    """Strip extension and parenthetical/bracket tags in linear O(n) time.
+
+    A parenthetical before the region group is part of the title and is
+    kept, using the same rule as `dat.base_title`, so Library Doctor and
+    Collections agree on what one game is (#509).
+    """
+    from .dat import title_end
+    raw = str(name or "").strip()[:512]
     dot = raw.rfind(".")
     stem = raw[:dot] if (dot > 0 and 1 <= len(raw) - dot - 1 <= 5 and raw[dot + 1:].isalnum()) else raw
+    end = title_end(stem)
+    prefix = ""
+    if end > 0:
+        prefix, stem = " ".join(stem[:end].split()).lower(), stem[end:]
     out: list[str] = []
     depth = 0
     for ch in stem:
@@ -67,7 +77,8 @@ def normalize_base_title(name: str) -> str:
                 depth -= 1
         elif depth == 0:
             out.append(ch)
-    return " ".join("".join(out).split()).lower()
+    rest = " ".join("".join(out).split()).lower()
+    return " ".join(part for part in (prefix, rest) if part)
 
 
 def classify_release(name: str) -> ReleaseQuality:

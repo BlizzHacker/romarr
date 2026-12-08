@@ -941,10 +941,52 @@ def usenet_age_refusal(release: Release, profile) -> str:
     return ""
 
 
+#: A trailing file extension on a release title, as a direct listing names it.
+_TITLE_EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,5}$")
+
+
+#: Archive wrappers any platform's ROM can arrive in.
+_NEUTRAL_CONTAINERS = frozenset({".zip", ".7z", ".rar"})
+
+
+def _foreign_container(title: str, platform: Platform | None) -> bool:
+    """True when `title` ends in another platform's ROM or container extension.
+
+    `.nsp` or `.nca` on an NES search is a Switch file whatever its name
+    says. The platform's own extensions and neutral archives never count.
+    """
+    if platform is None or not title:
+        return False
+    found = _TITLE_EXTENSION.search(title.strip())
+    if found is None:
+        return False
+    ext = found.group(0).lower()
+    return (ext not in platform.extensions and ext not in _NEUTRAL_CONTAINERS
+            and ext in all_extensions())
+
+
+def _is_dat_entry(title: str, dat_entry, platform: Platform | None = None) -> bool:
+    """True when `title` (or it without a file extension) is a DAT entry.
+
+    A title ending in another platform's ROM or container extension
+    (`.nsp` on an NES search) never counts: the name may be right, but the
+    file is for a different console (#506 review).
+    """
+    if dat_entry is None or not title:
+        return False
+    if _foreign_container(title, platform):
+        return False
+    try:
+        return bool(dat_entry(title)
+                    or dat_entry(_TITLE_EXTENSION.sub("", title.strip())))
+    except Exception:  # noqa: BLE001 -- a lookup failure must never decide a grab
+        return False
+
+
 def judge(release: Release, wanted: str,
           platform: Platform | None = None, *,
           profile=None, blocklist=None, parts=None,
-          preferred_group: str = "") -> Judgement:
+          preferred_group: str = "", dat_entry=None) -> Judgement:
     """Rank a release and record why. Higher is better; negative means no.
 
     `profile` and `blocklist` are operator policy and are applied before any
@@ -960,6 +1002,12 @@ def judge(release: Release, wanted: str,
     `preferred_group` is the release group the operator favours for this game.
     A release naming it scores PREFERRED_GROUP_BONUS more and is not docked
     for being credited to a group. It ranks; it never rescues a refusal.
+
+    `dat_entry`, when given, answers whether a name is an exact entry in a
+    DAT loaded for `platform`. A release that is one is not refused for
+    naming another system: No-Intro files re-release dumps under the
+    original console with a trailing "(Switch)" or "(Wii U Virtual
+    Console)", and the DAT is the authority imports verify against (#506).
     """
     content_refusal = collection_content_refusal(release)
     if content_refusal:
@@ -1123,7 +1171,7 @@ def judge(release: Release, wanted: str,
     # their own tokens while longer foreign names (e.g. "nintendo switch 2"
     # during a Switch search, or "nintendo 64" during an NES search) still trip
     # before shorter own aliases.
-    if platform is not None:
+    if platform is not None and not _is_dat_entry(release.title, dat_entry, platform):
         own_raw = {platform.slug, platform.name, *platform.aliases,
                    *platform.native_markers}
         own_norms = {
@@ -1138,6 +1186,14 @@ def judge(release: Release, wanted: str,
                 foreign_by_norm[norm] = marker
 
         remaining = f" {_normalise_marker(lowered)} "
+        # A marker the requested title carries itself is part of the name
+        # being asked for, exactly as the compilation rule treats it (#328):
+        # searching "... (Ninja JaJaMaru Retro Collection) (Switch)" on NES
+        # asks for that No-Intro entry, not for a Switch game (#506).
+        # A foreign container never borrows the asked title's markers: a
+        # "(Switch).nca" on NES is a Switch file, so the marker still refuses.
+        asked = ("  " if _foreign_container(release.title, platform)
+                 else f" {_normalise_marker((wanted or '').lower())} ")
         combined = sorted(
             own_norms | set(foreign_by_norm),
             key=lambda norm: (len(norm), norm in own_norms),
@@ -1146,7 +1202,7 @@ def judge(release: Release, wanted: str,
         for norm in combined:
             if f" {norm} " not in remaining:
                 continue
-            if norm in own_norms:
+            if norm in own_norms or f" {norm} " in asked:
                 remaining = re.sub(rf" {re.escape(norm)}(?= )", "", remaining)
                 continue
             return Judgement(-300,
@@ -1198,8 +1254,11 @@ def judge(release: Release, wanted: str,
         # "Halo: The Master Chief Collection" is one game, and every release
         # of it says "collection" (#328).
         wanted_lowered = (wanted or "").lower()
+        # An exact DAT entry is one game by the DAT's own authority, even when
+        # No-Intro names the re-release it was dumped from (#506).
+        in_dat = _is_dat_entry(release.title, dat_entry, platform)
         for marker in COMPILATION_MARKERS:
-            if marker in native_projects or _mentions(wanted_lowered, marker):
+            if in_dat or marker in native_projects or _mentions(wanted_lowered, marker):
                 continue
             if _mentions(lowered, marker):
                 return Judgement(
@@ -1453,10 +1512,12 @@ def _size_floor(platform: Platform) -> int:
 
 
 def score(release: Release, wanted: str, platform: Platform | None = None,
-          *, profile=None, blocklist=None, parts=None, preferred_group: str = "") -> int:
+          *, profile=None, blocklist=None, parts=None, preferred_group: str = "",
+          dat_entry=None) -> int:
     """Rank a release. Higher is better; negative means "do not take this"."""
     return judge(release, wanted, platform, profile=profile, blocklist=blocklist,
-                 parts=parts, preferred_group=preferred_group).points
+                 parts=parts, preferred_group=preferred_group,
+                 dat_entry=dat_entry).points
 
 
 def explain(release: Release, wanted: str,
@@ -1486,11 +1547,12 @@ def protocol_rank(release: Release, profile) -> int:
 def best_release(releases: list[Release], wanted: str,
                  platform: Platform | None = None, *,
                  profile=None, blocklist=None, parts=None,
-                 preferred_group: str = "") -> Release | None:
+                 preferred_group: str = "", dat_entry=None) -> Release | None:
     """The highest-scoring usable release, or None if nothing qualifies."""
     ranked = [(judge(r, wanted, platform, profile=profile,
                      blocklist=blocklist, parts=parts,
-                     preferred_group=preferred_group).points, r) for r in releases]
+                     preferred_group=preferred_group,
+                     dat_entry=dat_entry).points, r) for r in releases]
     ranked = [(s, r) for s, r in ranked if s > 0]
     if not ranked:
         return None

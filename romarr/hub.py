@@ -1609,9 +1609,13 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
     if filter_regions:
         args.extend(["--filter-region", ",".join(filter_regions)])
 
+    # "Strict: only these languages" deliberately does NOT become
+    # --filter-language. Igir derives a game's languages per name and drops
+    # regional tags inside a list, so "(En-US,En-GB,Fr,De,Es,It)" reads as
+    # French/German/Spanish/Italian and a USA English dump is filtered out of
+    # the DAT (#507). Strict mode keeps --filter-region plus
+    # --prefer-language; only an explicit filter_languages list is a hard gate.
     filter_langs = [str(l).strip().upper() for l in (merged.get("filter_languages") or []) if str(l).strip()]
-    if not filter_langs and merged.get("strict_languages"):
-        filter_langs = [str(l).strip().upper() for l in (merged.get("prefer_languages") or []) if str(l).strip()]
     if filter_langs:
         args.extend(["--filter-language", ",".join(filter_langs)])
 

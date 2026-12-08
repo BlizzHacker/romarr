@@ -83,12 +83,21 @@ _LANG_ALIASES = {
 
 _TWO_LETTER_LANGS = frozenset(_LANG_ALIASES.values())
 _PAREN_GROUP = re.compile(r"\(([^)]+)\)")
+#: One No-Intro language token: "en", or with a regional subtag "en-us" (#507).
+_LANG_TAG = re.compile(r"[a-z]{2}(?:-[a-z]{2})?")
 
 
 def normalise_lang(code: str) -> str:
     """Normalise a language code or name to its two-letter form."""
     c = (code or "").strip().lower()
-    return _LANG_ALIASES.get(c, c)
+    if c in _LANG_ALIASES:
+        return _LANG_ALIASES[c]
+    # A regional subtag ("En-US", "en_GB", "pt-BR") names the same language
+    # for matching purposes; No-Intro writes "(En-US,En-GB,Fr)" (#507).
+    head, sep, _tail = c.replace("_", "-").partition("-")
+    if sep and head:
+        return _LANG_ALIASES.get(head, head)
+    return c
 
 
 def parse_dat_languages(raw: str) -> tuple[str, ...]:
@@ -110,19 +119,18 @@ def game_languages(game: Game) -> tuple[str, ...]:
     """Return known language codes for `game`, or `()` when unknown.
 
     Authoritative DAT `language` metadata wins; otherwise, explicit No-Intro
-    language tags like `(En,Fr,De)` in the title are accepted without guessing
+    language tags like `(En,Fr,De)` or `(En-US,En-GB,Fr)` in the title are
+    accepted (regional subtags fold to the language) without guessing
     language from region names like `(USA)` or `(Japan)`.
     """
     if game.languages:
         return game.languages
     for group in _PAREN_GROUP.findall(game.name or ""):
         parts = [p.strip().lower() for p in re.split(r"[,/]+", group) if p.strip()]
-        if (
-            parts
-            and all(len(p) == 2 and p.isascii() and p.isalpha() for p in parts)
-            and any(p in _TWO_LETTER_LANGS for p in parts)
-        ):
-            return tuple(dict.fromkeys(parts))
+        if parts and all(_LANG_TAG.fullmatch(p) for p in parts):
+            codes = [normalise_lang(p) for p in parts]
+            if any(c in _TWO_LETTER_LANGS for c in codes):
+                return tuple(dict.fromkeys(codes))
     return ()
 
 
@@ -366,6 +374,33 @@ _SEPARATE_ITEM = re.compile(
 
 _BRACKETED = re.compile(r"\s*[\(\[]([^\)\]]*)[\)\]]")
 
+#: Region words No-Intro and Redump put in a name's first tag group.
+NAMING_REGIONS = frozenset({
+    "usa", "europe", "japan", "world", "asia", "korea", "brazil", "australia",
+    "germany", "france", "spain", "italy", "netherlands", "sweden", "china",
+    "taiwan", "hong kong", "canada", "russia", "scandinavia", "uk",
+    "united kingdom", "mexico", "argentina", "india", "greece", "portugal",
+    "poland", "denmark", "norway", "finland", "belgium", "austria",
+    "switzerland", "new zealand", "south africa", "latin america", "unknown",
+})
+
+_ROUND_GROUP = re.compile(r"\(([^()]*)\)")
+
+
+def title_end(name: str) -> int:
+    """Where the title of a No-Intro style name ends, or -1 if it has no region.
+
+    The naming convention is `Title (Region) (Languages) (tags...)`, so a
+    parenthetical *before* the first all-region group is part of the title:
+    "4 Games on One Game Pak (Nicktoons) (USA)" and "(Racing) (USA)" are two
+    cartridges, not two tags (#509).
+    """
+    for match in _ROUND_GROUP.finditer(name or ""):
+        parts = [p.strip().lower() for p in match.group(1).split(",")]
+        if parts and all(p in NAMING_REGIONS for p in parts):
+            return match.start()
+    return -1
+
 
 def base_title(name: str) -> str:
     """A DAT name reduced to the game it is a dump of.
@@ -374,15 +409,20 @@ def base_title(name: str) -> str:
     DAT with no clone data can still be collapsed. Disc and side markers are
     kept, because "Resident Evil 4 (USA) (Disc 1)" and "(Disc 2)" are two
     things you need rather than two versions of one thing -- collapsing them
-    would report a complete set as missing half of it.
+    would report a complete set as missing half of it. A parenthetical before
+    the region group is part of the title and is kept (see `title_end`).
     """
+    name = name or ""
+    end = title_end(name)
+    title, tags = (name[:end], name[end:]) if end > 0 else ("", name)
     kept = []
-    for group in _BRACKETED.findall(name or ""):
+    for group in _BRACKETED.findall(tags):
         for part in group.split(","):
             part = part.strip()
             if part and _SEPARATE_ITEM.match(part):
                 kept.append(part)
-    stripped = _BRACKETED.sub("", name or "").strip(" -")
+    stripped = (" ".join(title.split()) if title
+                else _BRACKETED.sub("", tags).strip(" -"))
     return " ".join([stripped] + [f"({k})" for k in kept]).strip()
 
 

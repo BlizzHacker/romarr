@@ -77,8 +77,10 @@ def test_459_igir_profile_uses_saved_settings_and_emits_strict_and_clean_flags()
     assert "link" in cmd and "copy" not in cmd
     assert "--filter-region" in cmd
     assert cmd[cmd.index("--filter-region") + 1] == "USA,WORLD,EUR,AUS,UK"
-    assert "--filter-language" in cmd
-    assert cmd[cmd.index("--filter-language") + 1] == "EN"
+    # Strict languages rank with --prefer-language, never Igir's hard
+    # --filter-language gate, which drops "(En-US,En-GB,Fr,...)" names (#507).
+    assert "--filter-language" not in cmd
+    assert cmd[cmd.index("--prefer-language") + 1] == "EN"
     assert "--no-unlicensed" in cmd
     assert "--no-bios" in cmd
 

@@ -503,6 +503,21 @@ class ProxyResponse(tuple):
         return instance
 
 
+
+def _verification_note(verdict) -> str:
+    """" — unverified: ..." for an import the DAT did not confirm, else "".
+
+    Carried on the History event and the queue row so an unverified import
+    is visible as state, not only in a notification body (#505).
+    """
+    status = getattr(verdict, "status", "")
+    if status == "verified" or not status:
+        return ""
+    if status == "bad-dump":
+        return " — bad dump per the loaded DAT"
+    return " — unverified: not in any loaded DAT"
+
+
 class ROMarr:
     """The service. Holds config, clients, and the in-flight queue."""
 
@@ -2869,12 +2884,14 @@ class ROMarr:
         asked = self._request_parts(game, platform)
         favoured = self._preferred_group(game, platform)
         profile = self.profile_for(platform)
+        dat_entry = self._dat_entry_for(platform)
         pick = best_release(releases, game, platform,
                            profile=profile, blocklist=self.blocklist,
-                           parts=asked, preferred_group=favoured)
+                           parts=asked, preferred_group=favoured,
+                           dat_entry=dat_entry)
         scored = sorted(
             ((score(r, game, platform, profile=profile, parts=asked,
-                    preferred_group=favoured), r)
+                    preferred_group=favoured, dat_entry=dat_entry), r)
              for r in releases),
             key=lambda pair: (pair[0] <= 0, protocol_rank(pair[1], profile), -pair[0]))
         # Which indexers actually contributed, and how many of their results
@@ -3201,7 +3218,8 @@ class ROMarr:
         releases = self._search_releases(game, platform)
         pick = best_release(releases, game, platform,
                            profile=self.profile_for(platform), blocklist=self.blocklist,
-                           parts=asked, preferred_group=self._preferred_group(game, platform))
+                           parts=asked, preferred_group=self._preferred_group(game, platform),
+                           dat_entry=self._dat_entry_for(platform))
         if pick is None:
             item = QueueItem(game, platform.slug, "", 0, "failed",
                              f"no usable release among {len(releases)} result(s)",
@@ -3523,7 +3541,8 @@ class ROMarr:
                 reasons = judge(pick, game, resolve(platform_slug),
                                 profile=self.profile_for(platform_slug), parts=asked,
                                 preferred_group=self.store.preferred_group(
-                                    game, platform_slug)).why()
+                                    game, platform_slug),
+                                dat_entry=self._dat_entry_for(resolve(platform_slug))).why()
             except Exception:
                 reasons = ()
             self.notify(grabbed(pick.title, platform_slug,
@@ -3652,7 +3671,8 @@ class ROMarr:
             judged.append((judge(r, game, inferred,
                                  profile=plat_prof, blocklist=self.blocklist,
                                  parts=parts_for[slug],
-                                 preferred_group=group_for[slug]), r,
+                                 preferred_group=group_for[slug],
+                                 dat_entry=self._dat_entry_for(inferred)), r,
                            protocol_rank(r, plat_prof)))
         judged.sort(key=lambda row: (not row[0].accepted, row[2], -row[0].points, row[1].size))
 
@@ -6031,7 +6051,9 @@ class ROMarr:
                     or (slug and event.platform != slug)):
                 continue
             detail = (event.detail or "").lower()
-            if "verified" in detail:
+            # "— unverified: not in any loaded DAT" (#505) contains "verified";
+            # it is an unknown dump, never a verified one.
+            if "verified" in detail and "unverified" not in detail:
                 verdicts[name_key(event.game)] = PRESENT_VERIFIED
             elif "bad-dump" in detail or "bad dump" in detail:
                 verdicts[name_key(event.game)] = PRESENT_BAD
@@ -6558,6 +6580,56 @@ class ROMarr:
             return "", ("no DAT loaded. Point DAT_PATH at a No-Intro or "
                         "Redump directory, or add one under Settings.")
         return names[0], ""
+
+    def _require_verified_import(self, platform) -> bool:
+        """Whether a completed download for `platform` must verify to import.
+
+        Only on cartridge platforms (not arcade romsets), only when the
+        operator has the gate on, and only when a DAT for that platform is
+        actually loaded, because then the DAT is authoritative and a hash miss
+        means the wrong bytes arrived (#505).
+        """
+        if platform is None or not bool(self.store.settings.get("import_require_verified", True)):
+            return False
+        if platform.is_disc or getattr(platform, "media", "") == "digital" \
+                or getattr(platform, "archive_is_the_rom", False):
+            return False
+        return self._dat_entry_for(platform) is not None
+
+    def _dat_entry_for(self, platform):
+        """A name lookup over the DATs loaded for `platform`, or None (#506).
+
+        `judge` uses it to accept a release whose title is an exact DAT entry
+        even when the name carries another console as provenance, e.g.
+        "... (Ninja JaJaMaru Retro Collection) (Switch)" in the NES DAT. The
+        name set is built once per loaded index and platform.
+        """
+        slug = getattr(platform, "slug", "") or ""
+        dats = getattr(self, "dats", None)
+        if not slug or dats is None:
+            return None
+        catalog = self.store.settings.get("dat_catalog_platforms")
+        mapping = tuple(sorted(catalog.items())) if isinstance(catalog, dict) else ()
+        cache = getattr(self, "_dat_entry_cache", None)
+        if cache is None or cache[0] is not dats or cache[2] != mapping:
+            # One tuple assignment: a reader sees the old cache or the new one.
+            cache = (dats, {}, mapping)
+            self._dat_entry_cache = cache
+        names = cache[1].get(slug)
+        if names is None:
+            from .collections import platform_for_dat
+            # The snapshot the cache is tagged with, never the live setting:
+            # a catalog edit mid-build must not mix two mappings.
+            snapshot = dict(mapping) or None
+            names = frozenset(
+                name.casefold()
+                for dat in getattr(dats, "dats", ())
+                if platform_for_dat(dat.name, snapshot) == slug
+                for name in dat.games)
+            cache[1][slug] = names
+        if not names:
+            return None
+        return lambda title: str(title or "").strip().casefold() in names
 
     def _dat_platform(self, dat_name: str) -> str:
         """The platform slug a DAT most likely covers, or "" (a UI default)."""
@@ -9884,7 +9956,8 @@ class ROMarr:
                                profile=self.profile_for(platform), blocklist=self.blocklist,
                                parts=(self._request_parts(item.game, platform, item.parts)
                                       if item.parts else None),
-                               preferred_group=item.preferred_group or "")
+                               preferred_group=item.preferred_group or "",
+                               dat_entry=self._dat_entry_for(platform))
             if pick is None or not pick.download_url:
                 continue
             result = self._automatic_grab(pick, item.game, platform.slug)
@@ -11880,6 +11953,7 @@ class ROMarr:
                 outcomes = import_rom(
                     path, platform, self.library_root(target_cfg),
                     dats=self.dats,
+                    require_verified=self._require_verified_import(platform),
                     disc_client=self._disc_match_client(platform.slug),
                     rename=bool(self.store.settings.get("rename_on_import", True)),
                     prefer_hardlinks=bool(self.store.settings.get("prefer_hardlinks", False)),
@@ -11959,6 +12033,7 @@ class ROMarr:
             fulfils_base = not (queue_item and queue_item.import_intent.get("existing_game"))
             req_id = getattr(queue_item, "external_request_id", "") if queue_item is not None else ""
             imported_assets = tuple(str(o.destination) for o in outcomes if o.ok and getattr(o, "destination", None))
+            dat_loaded = self._dat_entry_for(platform) is not None
             for outcome in outcomes:
                 if outcome.ok:
                     if outcome.sha1:
@@ -11968,10 +12043,12 @@ class ROMarr:
                     if (platform.slug == "switch" and self.store.settings.get("compress_switch_imports")
                             and (queue_item is None or all_ok)):
                         compression_candidates.append((outcome.destination, platform.slug, game_title, target_cfg))
+                    unverified = _verification_note(outcome.verification) if dat_loaded else ""
                     self.store.record(Event(kind="imported", game=game_title,
                                             platform=platform.slug, release=name,
                                             library=label,
-                                            detail=f"{outcome.destination} ({outcome.import_method or 'copy'}) {outcome.fallback_reason}"))
+                                            detail=(f"{outcome.destination} ({outcome.import_method or 'copy'}) "
+                                                    f"{outcome.fallback_reason}{unverified}")))
                     if all_ok and fulfils_base:
                         notify(imported(game_title, platform.slug, outcome.verification,
                                         external_request_id=req_id, assets=imported_assets))
@@ -11985,6 +12062,11 @@ class ROMarr:
                 # Marked so the scheduled sweep never re-attempts it; the
                 # Tasks page button clears failure marks to retry.
                 queue_item.state = "imported" if all_ok else "import-failed"
+                if all_ok and dat_loaded:
+                    notes = {_verification_note(o.verification).strip(" —")
+                             for o in outcomes if o.ok} - {""}
+                    if notes:
+                        queue_item.detail = "; ".join(sorted(notes))
             if all_ok and queue_item is not None:
                 # If this was a partial collection grab (e.g. MiNERVA selective grab with qbit-tag:),
                 # clean up the partial collection torrent and its files from the client so it does not
@@ -12058,7 +12140,8 @@ class ROMarr:
                                     platform.slug, exc_info=True)
             results.append({"name": name, "ok": all_ok,
                             "reason": "" if all_ok else next((str(o.reason) for o in outcomes if not o.ok), ""),
-                            "library": label, "transfers": [{"method": o.import_method, "fallback_reason": o.fallback_reason} for o in outcomes if o.ok]})
+                            "library": label, "transfers": [{"method": o.import_method, "fallback_reason": o.fallback_reason} for o in outcomes if o.ok],
+                            "verification": [getattr(o.verification, "status", "unknown") for o in outcomes]})
         # Save the import paths before a worker can replace their files. A
         # partial queue-backed import publishes no paths, so it waits for retry.
         try:
