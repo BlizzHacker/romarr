@@ -2143,6 +2143,67 @@ return {batchTimeout,blocked,message,writes,unlocked:!$('#up-plugins').disabled}
     assert "Couldn’t confirm the plugin update." in result["message"]
 
 
+def test_plugin_update_recovers_its_receipt_after_the_reply_is_lost():
+    result = _update_actions("""
+const document={activeElement:null};
+let requestId='',published=false;
+const updated={source:'https://git.romarr.app/romarr/rom-hub-homebrew',ref:'v1',commit:'a'.repeat(40)};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    throw Error('Reply lost');
+  }
+  if(!published)return {...data,plugin_update_pending:!!requestId};
+  return {...data,plugin_update_pending:false,plugins:{homebrew:updated},
+    plugin_update_result:{request_id:requestId,result:{ok:true,updated:[],unchanged:['homebrew'],
+      migrated:{homebrew:updated}}}};
+};
+""", """
+await click('#up-plugins');
+published=true;
+await startStatusRead();
+await new Promise(resolve=>setImmediate(resolve));
+return {requestId,html:$('#up-plugin-panel').innerHTML,message:$('#up-plugin-msg').innerHTML};
+""", _payload(plugins={"homebrew":{"source":"https://github.com/BlizzHacker/rom-hub-homebrew",
+                                     "ref":"v1","commit":"a"*40}},plugin_update_pending=False),
+      plugin_update=True)
+    assert len(result["requestId"]) == 32
+    assert "Up to Date" in result["html"] and "Result unconfirmed" not in result["html"]
+    assert result["message"] == ""
+
+
+def test_plugin_update_keeps_its_older_receipt_when_the_post_fails():
+    result = _update_actions("""
+const document={activeElement:null};
+let requestId='', published=false, rejectPost;
+const moved={source:'https://git.romarr.app/romarr/rom-hub-homebrew',ref:'v1',commit:'a'.repeat(40)};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    requestId=JSON.parse(options.body).request_id;
+    return new Promise((_,reject)=>{rejectPost=reject;});
+  }
+  if(!published)return {...data,plugin_update_pending:false};
+  return {...data,plugin_update_pending:false,plugins:{homebrew:moved},
+    plugin_update_result:{request_id:'f'.repeat(32),result:{ok:false}},
+    plugin_update_receipts:{[requestId]:{request_id:requestId,
+      result:{ok:true,updated:[],unchanged:['homebrew'],migrated:{homebrew:moved}}}}};
+};
+""", """
+const post=click('#up-plugins');
+await new Promise(resolve=>setImmediate(resolve));
+published=true;
+await startStatusRead();
+await new Promise(resolve=>setImmediate(resolve));
+rejectPost(Error('Reply lost after receipt arrived'));
+await post;
+return {html:$('#up-plugin-panel').innerHTML,message:$('#up-plugin-msg').innerHTML};
+""", _payload(plugins={"homebrew":{"source":"https://github.com/BlizzHacker/rom-hub-homebrew",
+                                   "ref":"v1","commit":"a"*40}}, plugin_update_pending=False,
+              worker_reserved=False, settings={"update_check":False}), plugin_update=True)
+    assert "Up to Date" in result["html"] and "Result unconfirmed" not in result["html"]
+    assert result["message"] == ""
+
+
 def test_check_now_recovers_without_a_status_refresh_button():
     """The automatic status read unlocks Check Now without another user action."""
     result = _update_actions("""
@@ -4596,7 +4657,7 @@ return {checks,retry:!!$('#up-status-retry'),stale:!inventory.hidden,note:invent
     assert "could not be refreshed" in got["note"]
 
 
-@pytest.mark.parametrize("check_status", ["available", "unavailable"])
+@pytest.mark.parametrize("check_status", ["available", "source_moved", "unavailable"])
 def test_plugin_card_uses_one_control_to_check_then_update(check_status):
     """A check never installs, and only the same control starts an available update."""
     got = _update_actions("""
@@ -4623,6 +4684,9 @@ const initial=root.innerHTML.includes('id="up-plugins">Check Now</button>');
 $('#up-plugins').focus();
 await click('#up-plugins');
 const checked=$('#up-plugin-panel').innerHTML.includes('class="btn" id="up-plugins">Update Plugins</button>');
+const visibleStatus=$('#up-plugin-panel').innerHTML;
+const showedMove=visibleStatus.includes('Source moved</span>');
+const showedCurrent=visibleStatus.includes('Up to Date</span>');
 const message=$('#up-plugin-msg').innerHTML;
 const checkOnly=writes.length===1;
 const focused=document.activeElement===$('#up-plugins');
@@ -4632,14 +4696,55 @@ availability='available';
 lastSuccess++;
 await pollUpdateStatus(true);
 const newer=$('#up-plugin-panel').innerHTML.includes('id="up-plugins">Update Plugins</button>');
-return {initial,checked,checkOnly,focused,finished,newer,writes,message};
+return {initial,checked,showedMove,showedCurrent,checkOnly,focused,finished,newer,writes,message};
 """, _payload(plugins={"example":{"source":"fixture"}},worker_reserved=False,
               plugin_check_result=check_status, settings={"update_check": False}), expose_poll=True)
     warning = got.pop("message")
-    if check_status == "available":
+    if check_status in ("available", "source_moved"):
         assert warning == ""
-    assert got == {"initial": True, "checked": True, "checkOnly": True, "focused": True,
+    assert got == {"initial": True, "checked": True, "showedMove": False,
+                   "showedCurrent": check_status == "source_moved",
+                   "checkOnly": True, "focused": True,
                    "finished": True, "newer": False, "writes": ["PluginUpdateCheck", "PluginUpdate"]}
+
+
+@pytest.mark.parametrize("updated", [False, True])
+@pytest.mark.parametrize("matches_receipt", [False, True])
+def test_plugin_source_migration_displays_only_its_verified_result(updated, matches_receipt):
+    got = _update_actions("""
+const document={activeElement:null,body:{}};
+let checked=false,installed=false,inventoryChanged=false;
+const source='https://git.romarr.app/romarr/rom-hub-homebrew';
+const commit=(data.updated?'b':'a').repeat(40);
+const migrated={source,ref:'main',commit};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    const name=JSON.parse(options.body).name;
+    if(name==='PluginUpdateCheck'){checked=true;return {ok:true};}
+    installed=true;
+    return {ok:true,[data.updated?'updated':'unchanged']:['homebrew'],migrated:{homebrew:migrated}};
+  }
+  const plugin=installed?{...migrated,commit:data.matchesReceipt&&!inventoryChanged?commit:'c'.repeat(40),
+    version:data.updated?'2.0.0':'1.0.0'}:{...data.plugins.homebrew,
+    update_check:{status:checked?(data.updated?'available':'source_moved'):'current',last_success:checked?2:1}};
+  return {...data,plugins:{homebrew:plugin}};
+};
+""", """
+await click('#up-plugins');
+await click('#up-plugins');
+const rendered=$('#up-plugin-panel').innerHTML;
+inventoryChanged=true;
+await pollUpdateStatus(true);
+const afterChange=$('#up-plugin-panel').innerHTML;
+return {rendered,afterChange};
+""", _payload(plugins={"homebrew": {
+        "source": "https://github.com/BlizzHacker/rom-hub-homebrew",
+        "ref": "main", "commit": "a"*40, "version": "1.0.0",
+    }}, worker_reserved=False, plugin_update_pending=False, settings={"update_check": False},
+        updated=updated, matchesReceipt=matches_receipt), expose_poll=True)
+    status = "Updated from 1.0.0" if updated else "Up to Date"
+    assert (status in got["rendered"]) is matches_receipt
+    assert status not in got["afterChange"]
 
 
 @pytest.mark.parametrize("confirm_update", [False, True])
@@ -4689,7 +4794,10 @@ return {initiallyHidden,checked,offered,afterCheck,writes,prompts,
     }
 
 
-@pytest.mark.parametrize("status,label", [("current", "Up to Date"), ("available", "Update available")])
+@pytest.mark.parametrize("status,label", [
+    ("current", "Up to Date"), ("available", "Update available"),
+    ("failed", "Check failed"), ("unavailable", "Check failed"),
+])
 def test_plugin_check_publishes_row_status_after_feedback_hold(status, label):
     """A fast response must not reveal row results while the check is still showing."""
     got = _update_actions("""

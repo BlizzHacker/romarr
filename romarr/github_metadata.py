@@ -1,7 +1,7 @@
 """Bounded REST metadata transport for GitHub and public HTTPS reads."""
 
 from collections import OrderedDict
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 from contextvars import ContextVar, copy_context
 import hashlib
 import json
@@ -341,30 +341,35 @@ def _open_response(session, url, deadline, headers, validator=None):
 
 
 def _resolve_before(host, port, deadline):
-    """Wait for at most one native DNS lookup, without tying up the request slot."""
+    """Share a native DNS lookup and wait for other hosts within the caller’s deadline."""
     global _resolving
-    with _RESOLVER_LOCK:
-        key = (host, port)
-        if _resolving is not None and not _resolving[1].done():
-            active_key, future = _resolving
-            if active_key != key:
-                raise OSError("GitHub metadata DNS lookup is still pending")
-        else:
-            future = Future()
+    key = (host, port)
+    while time.monotonic() < deadline:
+        with _RESOLVER_LOCK:
+            if _resolving is None or _resolving[1].done():
+                future = Future()
 
-            def resolve():
+                def resolve(result):
+                    try:
+                        result.set_result(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
+                    except OSError as error:
+                        result.set_exception(error)
+
+                _resolving = key, future
                 try:
-                    future.set_result(socket.getaddrinfo(host, port, type=socket.SOCK_STREAM))
-                except OSError as error:
-                    future.set_exception(error)
-
-            _resolving = key, future
-            try:
-                threading.Thread(target=resolve, name="romarr-github-dns", daemon=True).start()
-            except RuntimeError:
-                _resolving = None
-                raise
-    return future.result(timeout=max(0, deadline - time.monotonic()))
+                    threading.Thread(target=resolve, args=(future,), name="romarr-github-dns", daemon=True).start()
+                except RuntimeError:
+                    _resolving = None
+                    raise
+            active_key, future = _resolving
+        remaining = max(0, deadline - time.monotonic())
+        if active_key == key:
+            return future.result(timeout=remaining)
+        # Only completion matters here. A DNS error for the other host
+        # must not stop this host from attempting its own lookup.
+        if not wait((future,), timeout=remaining).done:
+            break
+    raise TimeoutError("GitHub metadata DNS deadline exceeded")
 
 
 class _DeadlineAdapter(requests.adapters.HTTPAdapter):

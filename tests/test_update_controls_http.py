@@ -317,6 +317,80 @@ def test_update_check_command_accepts_only_a_well_formed_correlation_id(endpoint
     assert captured == [{"manual": True, "request_id": request_id}, {"manual": True}]
 
 
+def test_plugin_update_command_keeps_receipt_in_update_status(endpoint, monkeypatch):
+    from romarr import hub, selfupdate
+
+    result = {"ok": True, "updated": [], "unchanged": ["homebrew"]}
+    monkeypatch.setattr(hub, "_plugin_update_receipts", {})
+    monkeypatch.setattr(hub, "_PLUGIN_RECEIPT_LIMIT", 2)
+    monkeypatch.setattr(lxc_update, "supported", lambda _path: False)
+    monkeypatch.setattr(selfupdate, "worker_reserved", lambda _env: False)
+    monkeypatch.setattr(hub, "_update_plugins", lambda: result)
+    url = endpoint + "/api/v1/command"
+    headers = {"X-Api-Key": "test-update-owner"}
+    request_id = "b" * 32
+    response = requests.post(url, headers=headers, timeout=5,
+                             json={"name": "PluginUpdate", "request_id": "invalid"})
+    assert response.status_code == 400
+    response = requests.post(url, headers=headers, timeout=5,
+                             json={"name": "PluginUpdate", "request_id": request_id})
+    assert response.json() == result
+    status = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert status["plugin_update_result"] == {"request_id": request_id, "result": result}
+    assert status["plugin_update_receipts"] == {request_id: status["plugin_update_result"]}
+    second_id, third_id = "c" * 32, "d" * 32
+    requests.post(url, headers=headers, timeout=5,
+                  json={"name": "PluginUpdate", "request_id": second_id}).raise_for_status()
+    assert hub.update_plugins() == result
+    status = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert set(status["plugin_update_receipts"]) == {request_id, second_id}
+    requests.post(url, headers=headers, timeout=5,
+                  json={"name": "PluginUpdate", "request_id": third_id}).raise_for_status()
+    status = requests.get(endpoint + "/api/v1/update", headers=headers, timeout=5).json()
+    assert set(status["plugin_update_receipts"]) == {second_id, third_id}
+    assert status["plugin_update_pending"] is False
+
+
+@pytest.mark.parametrize("request_id", ["e" * 32, None], ids=["manual", "scheduled"])
+def test_update_status_detects_plugin_batch_completed_during_inventory(endpoint, monkeypatch, request_id):
+    """A poll that overlaps a whole batch must retain its receipt and require a fresh inventory read."""
+    from romarr import hub
+
+    result = {"ok": True, "updated": ["homebrew"], "failed": {}}
+    old_inventory = {"homebrew": {"commit": "a" * 40}}
+    new_inventory = {"homebrew": {"commit": "b" * 40}}
+    inventories = iter([old_inventory, new_inventory])
+
+    def read_inventory():
+        inventory = next(inventories)
+        if inventory is old_inventory:
+            assert hub.update_plugins(request_id=request_id) == result
+            assert not hub.plugin_update_pending()
+        return inventory
+
+    monkeypatch.setattr(hub, "_plugin_update_receipts", {})
+    monkeypatch.setattr(hub, "_update_plugins", lambda: result)
+    monkeypatch.setattr(hub, "installed_plugin_details", read_inventory)
+    url = endpoint + "/api/v1/update"
+    headers = {"X-Api-Key": "test-update-owner"}
+    receipt = {"request_id": request_id, "result": result} if request_id else None
+
+    response = requests.get(url, headers=headers, timeout=5)
+    response.raise_for_status()
+    status = response.json()
+    assert status["plugin_update_pending"] is True
+    assert status["plugin_update_result"] == receipt
+    assert status["plugins"] == old_inventory
+
+    response = requests.get(url, headers=headers, timeout=5)
+    response.raise_for_status()
+    status = response.json()
+    assert status["plugin_update_pending"] is False
+    assert status["plugin_update_result"] == receipt
+    assert status["plugin_update_receipts"] == ({request_id: receipt} if request_id else {})
+    assert status["plugins"] == new_inventory
+
+
 @pytest.mark.parametrize(("daily_checks", "auto_apply", "auto_plugins"), list(product([True, False], repeat=3)))
 def test_update_summary_reads_preferences_saved_by_general(
         endpoint, daily_checks, auto_apply, auto_plugins, monkeypatch):
