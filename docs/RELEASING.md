@@ -140,6 +140,9 @@ package as **private**, and there is no API to change that. So after the first p
 open https://github.com/users/BlizzHacker/packages/container/package/charts%2Fromarr,
 go to **Package settings → Danger zone → Change visibility** and choose **Public**.
 Until then, anonymous `helm install oci://...` fails. Later pushes keep the visibility.
+These two statements come from GitHub's documentation ("Configuring a package's access
+control and visibility", checked 2026-12-08). They are not yet verified on this
+package; the first release that runs this workflow will confirm them.
 Artifact Hub lists the chart once the repository is added there as kind **Helm charts**
 with that OCI URL.
 
