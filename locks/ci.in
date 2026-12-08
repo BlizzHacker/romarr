@@ -5,4 +5,4 @@
 -r ../requirements-discord.txt
 pytest
 mcp==1.30.0
-rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/24a9a4d363949e8a09f4d695ebd09598b1133dbc.tar.gz
+rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz

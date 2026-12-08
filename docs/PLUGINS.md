@@ -129,7 +129,7 @@ Install Git using your operating system's package manager. Then install the host
 ```bash
 # Proxmox installation path; change it for your own source checkout.
 /opt/romarr/.venv/bin/python -m pip install \
-  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/24a9a4d363949e8a09f4d695ebd09598b1133dbc.tar.gz"
+  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"
 ```
 
 **Upgrading an existing install:** every Hub revision reports version 0.1.0, so pip says
@@ -138,7 +138,7 @@ restart ROMarr so it loads the new module:
 
 ```bash
 /opt/romarr/.venv/bin/python -m pip install --force-reinstall --no-deps \
-  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/24a9a4d363949e8a09f4d695ebd09598b1133dbc.tar.gz"
+  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"
 ```
 
 For a checkout using `.venv`, use `.venv/bin/python` instead. Installing into system Python or another virtual environment will not make the package available to ROMarr. Refresh the Plugins page after installing; restart ROMarr after a package upgrade if it has already loaded an older module.
@@ -146,13 +146,13 @@ For a checkout using `.venv`, use `.venv/bin/python` instead. Installing into sy
 For the advanced [Windows source helper](INSTALL.md#windows-source-install), run from the repository directory:
 
 ```powershell
-.\.venv-windows\Scripts\python.exe -m pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/24a9a4d363949e8a09f4d695ebd09598b1133dbc.tar.gz"
+.\.venv-windows\Scripts\python.exe -m pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"
 ```
 
 To upgrade an existing Windows install, add `--force-reinstall --no-deps`, then restart ROMarr:
 
 ```powershell
-.\.venv-windows\Scripts\python.exe -m pip install --force-reinstall --no-deps "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/24a9a4d363949e8a09f4d695ebd09598b1133dbc.tar.gz"
+.\.venv-windows\Scripts\python.exe -m pip install --force-reinstall --no-deps "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"
 ```
 
 Use your chosen virtual-environment path if you changed `-VenvDirectory`. Git must be on `PATH` when installing plugin repositories. The Hub page reports the lack of Linux sandbox support on Windows; do not assume it is confined there.
