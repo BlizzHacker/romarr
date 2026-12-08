@@ -608,6 +608,33 @@ def _plan_language_group(
     plan.language_omitted += 1
 
 
+def _use_owned_sibling(
+    row: Title, members: list[Game], present: dict[str, str],
+    policy: Policy, order: tuple[str, ...],
+) -> None:
+    """Let an owned revision of the winner satisfy a missing 1G1R row.
+
+    Only a sibling the policy wants and that ranks no worse by region counts,
+    so owning the Europe dump never satisfies a USA row.
+    """
+    if row.status != MISSING or row.is_translation:
+        return
+    ranks = {PRESENT_VERIFIED: 0, PRESENT_UNKNOWN: 1, PRESENT_BAD: 2}
+    best = _region_rank(row.name, order)
+    owned = [(ranks[present[g.name]], g.name) for g in members
+             if g.name != row.name and present.get(g.name) in ranks
+             and policy.wants(g.name)[0]
+             and _region_rank(g.name, order) <= best]
+    if not owned:
+        return
+    _, name = min(owned)
+    row.discarded = [(n, why) for n, why in row.discarded if n != name]
+    row.discarded.append((row.name, f"owned dump of this game is {name}"))
+    row.name = name
+    row.status = present[name]
+    row.chosen_because += f"; owned: {name}"
+
+
 def build_plan(dat: Dat, present: dict[str, str], policy: Policy) -> Plan:
     """Compare a DAT against what is on the shelf.
 
@@ -760,6 +787,9 @@ def build_plan(dat: Dat, present: dict[str, str], policy: Policy) -> Plan:
                     chosen_because="every dump kept (1G1R off)",
                     outside_preference=outside,
                 ))
+    if policy.one_game_one_rom:
+        for row in plan.titles:
+            _use_owned_sibling(row, groups[row.parent], present, policy, order)
     return plan
 
 
