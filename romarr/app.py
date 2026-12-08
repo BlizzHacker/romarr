@@ -2869,12 +2869,14 @@ class ROMarr:
         asked = self._request_parts(game, platform)
         favoured = self._preferred_group(game, platform)
         profile = self.profile_for(platform)
+        dat_entry = self._dat_entry_for(platform)
         pick = best_release(releases, game, platform,
                            profile=profile, blocklist=self.blocklist,
-                           parts=asked, preferred_group=favoured)
+                           parts=asked, preferred_group=favoured,
+                           dat_entry=dat_entry)
         scored = sorted(
             ((score(r, game, platform, profile=profile, parts=asked,
-                    preferred_group=favoured), r)
+                    preferred_group=favoured, dat_entry=dat_entry), r)
              for r in releases),
             key=lambda pair: (pair[0] <= 0, protocol_rank(pair[1], profile), -pair[0]))
         # Which indexers actually contributed, and how many of their results
@@ -3201,7 +3203,8 @@ class ROMarr:
         releases = self._search_releases(game, platform)
         pick = best_release(releases, game, platform,
                            profile=self.profile_for(platform), blocklist=self.blocklist,
-                           parts=asked, preferred_group=self._preferred_group(game, platform))
+                           parts=asked, preferred_group=self._preferred_group(game, platform),
+                           dat_entry=self._dat_entry_for(platform))
         if pick is None:
             item = QueueItem(game, platform.slug, "", 0, "failed",
                              f"no usable release among {len(releases)} result(s)",
@@ -3523,7 +3526,8 @@ class ROMarr:
                 reasons = judge(pick, game, resolve(platform_slug),
                                 profile=self.profile_for(platform_slug), parts=asked,
                                 preferred_group=self.store.preferred_group(
-                                    game, platform_slug)).why()
+                                    game, platform_slug),
+                                dat_entry=self._dat_entry_for(resolve(platform_slug))).why()
             except Exception:
                 reasons = ()
             self.notify(grabbed(pick.title, platform_slug,
@@ -3652,7 +3656,8 @@ class ROMarr:
             judged.append((judge(r, game, inferred,
                                  profile=plat_prof, blocklist=self.blocklist,
                                  parts=parts_for[slug],
-                                 preferred_group=group_for[slug]), r,
+                                 preferred_group=group_for[slug],
+                                 dat_entry=self._dat_entry_for(inferred)), r,
                            protocol_rank(r, plat_prof)))
         judged.sort(key=lambda row: (not row[0].accepted, row[2], -row[0].points, row[1].size))
 
@@ -6558,6 +6563,34 @@ class ROMarr:
             return "", ("no DAT loaded. Point DAT_PATH at a No-Intro or "
                         "Redump directory, or add one under Settings.")
         return names[0], ""
+
+    def _dat_entry_for(self, platform):
+        """A name lookup over the DATs loaded for `platform`, or None (#506).
+
+        `judge` uses it to accept a release whose title is an exact DAT entry
+        even when the name carries another console as provenance, e.g.
+        "... (Ninja JaJaMaru Retro Collection) (Switch)" in the NES DAT. The
+        name set is built once per loaded index and platform.
+        """
+        slug = getattr(platform, "slug", "") or ""
+        dats = getattr(self, "dats", None)
+        if not slug or dats is None:
+            return None
+        cache = getattr(self, "_dat_entry_cache", None)
+        if cache is None or cache[0] is not dats:
+            cache = (dats, {})
+            self._dat_entry_cache = cache
+        names = cache[1].get(slug)
+        if names is None:
+            names = frozenset(
+                name.casefold()
+                for dat in getattr(dats, "dats", ())
+                if self._dat_platform(dat.name) == slug
+                for name in dat.games)
+            cache[1][slug] = names
+        if not names:
+            return None
+        return lambda title: str(title or "").strip().casefold() in names
 
     def _dat_platform(self, dat_name: str) -> str:
         """The platform slug a DAT most likely covers, or "" (a UI default)."""
@@ -9884,7 +9917,8 @@ class ROMarr:
                                profile=self.profile_for(platform), blocklist=self.blocklist,
                                parts=(self._request_parts(item.game, platform, item.parts)
                                       if item.parts else None),
-                               preferred_group=item.preferred_group or "")
+                               preferred_group=item.preferred_group or "",
+                               dat_entry=self._dat_entry_for(platform))
             if pick is None or not pick.download_url:
                 continue
             result = self._automatic_grab(pick, item.game, platform.slug)
