@@ -2371,7 +2371,7 @@ RENDER.hub=async()=>{
       +'<select id="igir-rev"><option value="newer" selected>Newest revision (recommended)</option><option value="older">Oldest revision</option><option value="">No preference (DAT order)</option></select></div>'
       +'</div>'
       +'<div class="row" style="margin-top:6px;gap:14px;flex-wrap:wrap">'
-      +'<label class="check"><input type="checkbox" id="igir-strict"><span>Strict: only these regions &amp; languages (--filter-region / --filter-language)</span></label>'
+      +'<label class="check"><input type="checkbox" id="igir-strict"><span>Strict: only these regions (--filter-region); languages are ranked, not filtered, so regional tags like En-US are kept</span></label>'
       +'<label class="check"><input type="checkbox" id="igir-retail" checked><span>Prefer retail releases (--prefer-retail)</span></label>'
       +'<label class="check"><input type="checkbox" id="igir-clean"><span>Exclude unlicensed &amp; BIOS (--no-unlicensed --no-bios)</span></label>'
       +'<label class="check"><input type="checkbox" id="igir-link"><span>Hardlink instead of copy (unarchived files only; archives fall back to copy + extract)</span></label>'

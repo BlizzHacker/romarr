@@ -83,12 +83,21 @@ _LANG_ALIASES = {
 
 _TWO_LETTER_LANGS = frozenset(_LANG_ALIASES.values())
 _PAREN_GROUP = re.compile(r"\(([^)]+)\)")
+#: One No-Intro language token: "en", or with a regional subtag "en-us" (#507).
+_LANG_TAG = re.compile(r"[a-z]{2}(?:-[a-z]{2})?")
 
 
 def normalise_lang(code: str) -> str:
     """Normalise a language code or name to its two-letter form."""
     c = (code or "").strip().lower()
-    return _LANG_ALIASES.get(c, c)
+    if c in _LANG_ALIASES:
+        return _LANG_ALIASES[c]
+    # A regional subtag ("En-US", "en_GB", "pt-BR") names the same language
+    # for matching purposes; No-Intro writes "(En-US,En-GB,Fr)" (#507).
+    head, sep, _tail = c.replace("_", "-").partition("-")
+    if sep and head:
+        return _LANG_ALIASES.get(head, head)
+    return c
 
 
 def parse_dat_languages(raw: str) -> tuple[str, ...]:
@@ -110,19 +119,18 @@ def game_languages(game: Game) -> tuple[str, ...]:
     """Return known language codes for `game`, or `()` when unknown.
 
     Authoritative DAT `language` metadata wins; otherwise, explicit No-Intro
-    language tags like `(En,Fr,De)` in the title are accepted without guessing
+    language tags like `(En,Fr,De)` or `(En-US,En-GB,Fr)` in the title are
+    accepted (regional subtags fold to the language) without guessing
     language from region names like `(USA)` or `(Japan)`.
     """
     if game.languages:
         return game.languages
     for group in _PAREN_GROUP.findall(game.name or ""):
         parts = [p.strip().lower() for p in re.split(r"[,/]+", group) if p.strip()]
-        if (
-            parts
-            and all(len(p) == 2 and p.isascii() and p.isalpha() for p in parts)
-            and any(p in _TWO_LETTER_LANGS for p in parts)
-        ):
-            return tuple(dict.fromkeys(parts))
+        if parts and all(_LANG_TAG.fullmatch(p) for p in parts):
+            codes = [normalise_lang(p) for p in parts]
+            if any(c in _TWO_LETTER_LANGS for c in codes):
+                return tuple(dict.fromkeys(codes))
     return ()
 
 
