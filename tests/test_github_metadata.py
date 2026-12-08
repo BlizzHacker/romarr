@@ -1,6 +1,6 @@
 """Regression coverage for authenticated revalidation and shared cooldowns."""
 
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 import json
 import sys
 from threading import Event, Thread
@@ -593,6 +593,60 @@ def test_embedded_dns_timeout_does_not_hold_request_slot(monkeypatch):
         if started.is_set():
             assert complete.wait(1)
 
+
+
+@pytest.mark.parametrize("first_fails", [False, True])
+def test_overlapping_dns_for_two_forges_waits_for_the_resolver(monkeypatch, first_fails):
+    """A second forge uses the same resolver slot after the first completes."""
+    first = "git.romarr.app"
+    second = "git.moveweight.com"
+    started, waiting, release = Event(), Event(), Event()
+    calls = []
+    monkeypatch.setattr(github_metadata, "_resolving", None)
+
+    def resolve(host, port, *, type):
+        calls.append((host, port))
+        if host == first:
+            started.set()
+            if not release.wait(3):
+                raise OSError("DNS fixture did not release the first host")
+            if first_fails:
+                raise OSError("first host did not resolve")
+        return [host]
+
+    def wait_for_slot(futures, *, timeout):
+        waiting.set()
+        return wait(futures, timeout=timeout)
+
+    monkeypatch.setattr(github_metadata.socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(github_metadata, "wait", wait_for_slot)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        deadline = time.monotonic() + 4
+        primary = pool.submit(github_metadata._resolve_before, first, 443, deadline)
+        try:
+            assert started.wait(1)
+            secondary = pool.submit(github_metadata._resolve_before, second, 443, deadline)
+            assert waiting.wait(1)
+            assert calls == [(first, 443)]
+        finally:
+            release.set()
+        if first_fails:
+            with pytest.raises(OSError, match="first host did not resolve"):
+                primary.result(timeout=1)
+        else:
+            assert primary.result(timeout=1) == [first]
+        assert secondary.result(timeout=1) == [second]
+    assert calls == [(first, 443), (second, 443)]
+
+
+def test_second_dns_host_respects_its_deadline_without_starting_a_lookup(monkeypatch):
+    active = Future()
+    monkeypatch.setattr(github_metadata, "_resolving", (("git.romarr.app", 443), active))
+    monkeypatch.setattr(github_metadata.socket, "getaddrinfo",
+                        lambda *_a, **_kw: pytest.fail("Started a second native DNS lookup"))
+    with pytest.raises(TimeoutError, match="DNS deadline exceeded"):
+        github_metadata._resolve_before("git.moveweight.com", 443, time.monotonic() + 0.05)
+    assert not active.done()
 
 
 def test_cached_response_reuses_the_original_utf8_bytes(monkeypatch):

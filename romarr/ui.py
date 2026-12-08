@@ -11355,13 +11355,25 @@ RENDER.update=async()=>{
     return autoApplyDetail(settings,install);
   };
   let pluginResults=new Map(), checkedPlugins={}, checkingPlugins=false, updatingPlugins=false;
+  let pendingPluginReceipt=null, pluginUpdatePostPending=false;
+  const recoverPluginReceipt=data=>{
+    if(!pendingPluginReceipt||pluginUpdatePostPending||data.plugin_update_pending)return false;
+    const receipt=data.plugin_update_receipts?.[pendingPluginReceipt]||data.plugin_update_result;
+    if(receipt?.request_id!==pendingPluginReceipt)return false;
+    pendingPluginReceipt=null;
+    applyPluginBatchResult(receipt.result);
+    say('',false,'#up-plugin-msg');
+    return true;
+  };
   let checkedPluginObservations=view.checkedPluginObservations||new Map();
   const expandedPlugins=view.expandedPlugins;
+  const failedPluginCheckStatus={text:'Check failed',tone:'warning',icon:'⚠'};
   const persistedPluginStatus={
     current:{text:'Up to Date',tone:'current',icon:'✓'},
     available:{text:'Update available',tone:'available',icon:'↑'},
-    failed:{text:'Check failed',tone:'warning',icon:'⚠'},
-    unavailable:{text:'Check unavailable',tone:'info',icon:''},
+    source_moved:{text:'Up to Date',tone:'current',icon:'✓'},
+    failed:failedPluginCheckStatus,
+    unavailable:failedPluginCheckStatus,
   };
   const pluginDetailsMarkup=(plugin)=>{
     const repository=/^https:\/\/github\.com\/([a-z0-9_-]+\/[a-z0-9_.-]+)\/?$/i.exec(plugin.source||'');
@@ -11386,12 +11398,23 @@ RENDER.update=async()=>{
   const pluginIdentity=plugin=>JSON.stringify([plugin?.source,plugin?.ref,plugin?.commit,plugin?.version]);
   const retainedPluginResult=(name,plugin)=>{
     const result=pluginResults.get(name);
+    const moved=result?.migrated;
+    if(moved&&(pluginInventoryStale||moved.source!==plugin.source
+        ||moved.ref!==plugin.ref||moved.commit!==plugin.commit))return {
+      text:'Result unconfirmed',tone:'warning',icon:'⚠',
+    };
     if(result?.updatedFrom){
       const before=result.updatedFrom;
       if(pluginInventoryStale||pluginIdentity(before)===pluginIdentity(plugin)
-          ||before.source!==plugin.source||before.ref!==plugin.ref)return undefined;
+          ||!moved&&(before.source!==plugin.source||before.ref!==plugin.ref))return undefined;
       const acknowledged={text:before.version&&plugin.version&&before.version!==plugin.version
         ?'Updated from '+before.version:'Updated',tone:'current',icon:'✓',identity:pluginIdentity(plugin)};
+      pluginResults.set(name,acknowledged);
+      return acknowledged;
+    }
+    if(moved){
+      const acknowledged={text:result.text,tone:result.tone,icon:result.icon,
+        identity:pluginIdentity(plugin),observation:pluginObservation(plugin)};
       pluginResults.set(name,acknowledged);
       return acknowledged;
     }
@@ -11402,7 +11425,7 @@ RENDER.update=async()=>{
   const pluginCanUpdate=data=>Object.entries(data.plugins||{}).some(([name,plugin])=>{
     const status=plugin.update_check?.status;
     return checkedPluginObservations.get(name)===pluginObservation(plugin)
-      &&(status==='available'||status==='unavailable'&&plugin.source)
+      &&(status==='available'||status==='source_moved'||status==='unavailable'&&plugin.source)
       &&retainedPluginResult(name,plugin)?.tone!=='current';
   });
   const pluginCanUpdateAfterFailure=data=>Object.values(data.plugins||{}).some(plugin=>plugin.source)
@@ -11878,6 +11901,7 @@ RENDER.update=async()=>{
       if(d.plugin_update_pending===false)pluginStatusUnverified=false;
       pluginInventoryStale=false;
       if(pendingPluginCheck&&!checkingPlugins)recordPluginCheck();
+      recoverPluginReceipt(d);
     }
     if(!pluginStatusUnverified&&!pluginInventoryStale&&d.plugin_update_pending!==true)pluginPollWarning=false;
     legacyCheckReady=d.worker_reserved===undefined;
@@ -12280,8 +12304,8 @@ RENDER.update=async()=>{
     if(statuses.includes('failed'))recordPluginCheckFailure();
     else{
       view.pluginCheckFailure=null;
-      if(statuses.some(status=>status!=='current')&&!statuses.includes('available'))
-        say('Plugin check incomplete.',false,'#up-plugin-msg','info');
+      if(statuses.some(status=>!['current','available','source_moved'].includes(status)))
+        say('Check failed',true,'#up-plugin-msg');
     }
   }
   function syncAdvancedActions(){
@@ -12461,6 +12485,30 @@ RENDER.update=async()=>{
       .map(selector=>$(selector)).find(action=>action&&!action.disabled);
     if(target&&target!==document.activeElement)target.focus({preventScroll:true});
   }
+  const applyPluginBatchResult=result=>{
+    if(result.ok===true)view.pluginCheckFailure=null;
+    const failed=result.failed||{};
+    const batchBlocked=result.busy||result.ok===false&&!Object.keys(failed).length
+      &&!Array.isArray(result.updated)&&!Array.isArray(result.unchanged);
+    pluginResults=new Map(Object.keys(checkedPlugins).map(name=>{
+      if(batchBlocked)return [name,{text:'—',tone:'info',icon:''}];
+      if(Object.hasOwn(failed,name))return [name,{
+        text:checkedPlugins[name]?.source?'Update failed':'No update source',tone:'warning',icon:'⚠',
+        identity:pluginIdentity(checkedPlugins[name])}];
+      const migrated=Object.hasOwn(result.migrated||{},name)?result.migrated[name]:undefined;
+      const observation=pluginObservation(d.plugins?.[name]);
+      if(result.updated?.includes(name)){
+        return [name,{updatedFrom:checkedPlugins[name],migrated}];
+      }
+      if(result.unchanged?.includes(name))return [name,{text:'Up to Date',tone:'current',icon:'✓',migrated,observation,
+        identity:pluginIdentity(checkedPlugins[name])}];
+      return [name,{text:'Result unconfirmed',tone:'warning',icon:'⚠'}];
+    }));
+    if(batchBlocked){
+      pluginResults=new Map();
+      if(!result.busy)say('Couldn’t start plugin updates.',true,'#up-plugin-msg');
+    }
+  };
   function bindPlugins(){
     const button=$('#up-plugins');
     if(!button)return;
@@ -12530,42 +12578,27 @@ RENDER.update=async()=>{
       renderPlugins(d);
       try{
         // The server updates plugins sequentially. Bound client wait while leaving time for a batch.
-        const result=await cmd('PluginUpdate',null,300000);
+        pendingPluginReceipt=newRequestId();
+        pluginUpdatePostPending=true;
+        const result=await cmd('PluginUpdate',null,300000,pendingPluginReceipt);
+        pluginUpdatePostPending=false;
         if(!currentUpdate())return;
+        pendingPluginReceipt=null;
         pluginInventoryStale=true;
         pluginInventoryGeneration++;
         await refreshPlugins();
         if(!currentUpdate())return;
-        if(result.ok===true)view.pluginCheckFailure=null;
-        const failed=result.failed||{};
-        const batchBlocked=result.busy||result.ok===false&&!Object.keys(failed).length
-          &&!Array.isArray(result.updated)&&!Array.isArray(result.unchanged);
-        pluginResults=new Map(Object.keys(checkedPlugins).map(name=>{
-          if(batchBlocked)return [name,{text:'—',tone:'info',icon:''}];
-          if(Object.hasOwn(failed,name))return [name,{
-            text:checkedPlugins[name]?.source?'Update failed':'No update source',tone:'warning',icon:'⚠',
-            identity:pluginIdentity(checkedPlugins[name])}];
-          const observation=pluginObservation(d.plugins?.[name]);
-          if(result.updated?.includes(name)){
-            return [name,{updatedFrom:checkedPlugins[name]}];
-          }
-          if(result.unchanged?.includes(name))return [name,{text:'Up to Date',tone:'current',icon:'✓',observation,
-            identity:pluginIdentity(checkedPlugins[name])}];
-          return [name,{text:'Result unconfirmed',tone:'warning',icon:'⚠'}];
-        }));
-        if(batchBlocked){
-          pluginResults=new Map();
-          if(!result.busy)say('Couldn’t start plugin updates.',true,'#up-plugin-msg');
-        }
+        applyPluginBatchResult(result);
       }catch(error){
-        if(currentUpdate()){
+        pluginUpdatePostPending=false;
+        if(currentUpdate()&&!recoverPluginReceipt(d)){
           pluginStatusUnverified=true;
           pluginInventoryStale=true;
           pluginInventoryGeneration++;
-          if(actionPending())pluginRefreshPending=true;
-          else await refresh(false,5000);
           pluginResults=new Map(Object.keys(checkedPlugins).map(name=>[name,{text:'Result unconfirmed',tone:'warning',icon:'⚠'}]));
           say('Couldn’t confirm the plugin update.',true,'#up-plugin-msg');
+          if(actionPending())pluginRefreshPending=true;
+          else await refresh(false,5000);
         }
       }finally{
         updatingPlugins=false;
