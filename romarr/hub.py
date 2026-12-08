@@ -829,8 +829,23 @@ def _verify_forge_plugin_revision(host, repository, ref, *, deadline):
     return revision
 
 
+def _bare_ref(ref) -> bool:
+    """A saved ref that is neither refs/heads/, refs/tags/ nor a commit SHA.
+
+    The retired repository could have meant a branch or a tag by it, so a
+    migration never lets it advance: it is pinned to the installed commit.
+    """
+    return bool(ref) and not str(ref).startswith(("refs/heads/", "refs/tags/")) \
+        and not re.fullmatch(r"[0-9a-fA-F]{40}", str(ref))
+
+
 def _verify_plugin_move(target, installed, revision, *, deadline):
-    """Allow a saved branch to advance only when it retains the installed commit."""
+    """Allow a saved branch to advance only when it retains the installed commit.
+
+    A bare legacy ref (`main`, `v1.0`) is checked for ancestry only: the
+    replacement must still contain the installed commit. The caller then
+    pins the plugin to that commit rather than advancing it.
+    """
     from urllib.parse import quote
     from .github_metadata import read_public_https_json
 
@@ -840,9 +855,10 @@ def _verify_plugin_move(target, installed, revision, *, deadline):
     if revision == installed:
         return True
     api = f"https://{host}/api/v1/repos/{repository}"
-    if ref:
-        # State stores bare tags and branches the same way. A matching
-        # branch on the replacement forge cannot prove what the old ref was.
+    if ref and not _bare_ref(ref):
+        # A tag on the replacement forge cannot prove what the old tag was.
+        # A bare name (state stores bare tags and branches the same way) is
+        # checked for ancestry below and then pinned, never advanced.
         if not ref.startswith("refs/heads/"):
             return False
         branch = ref.removeprefix("refs/heads/")
@@ -950,6 +966,9 @@ def _check_plugin_updates() -> dict:
                     return "failed", "the replacement history or saved ref could not be verified"
             except (OSError, ValueError) as exc:
                 return error_status(exc, "replacement history lookup failed")
+            if _bare_ref(target[2]):
+                # Migration keeps the installed commit; nothing newer is offered.
+                return "source_moved", None
         if revision != installed:
             return "available", None
         return ("source_moved" if moved else "current"), None
@@ -1078,7 +1097,8 @@ def _update_plugins() -> dict:
     """Re-install every plugin from its recorded source, pulling the latest.
 
     A plugin pinned to a ref updates within that ref (a branch moves, a tag
-    does not). A migration pins an ambiguous ref to the verified SHA. A plugin
+    does not). A migration pins an ambiguous (bare) ref to the installed
+    commit, keeps the old name as `original_ref`, and reports it in `pinned`. A plugin
     installed from a catalog slug updates when its catalog does. Uses the
     Hub's own install path, so staging, state.json
     and the manifest check are the Hub's -- nothing here reaches around them.
@@ -1090,7 +1110,7 @@ def _update_plugins() -> dict:
         return {"ok": True, "updated": [], "failed": {},
                 "message": "no installed plugins"}
     updated, unchanged, unverified, failed = [], [], [], {}
-    migrated = {}
+    migrated, pinned = {}, {}
     for slug, info in sorted(sources.items()):
         if not info["source"]:
             failed[slug] = "no recorded source -- installed by hand?"
@@ -1109,10 +1129,13 @@ def _update_plugins() -> dict:
                 continue
         ref = info["ref"]
         original_ref = info.get("original_ref")
-        if replacement and ref and not (ref.startswith(("refs/heads/", "refs/tags/"))
-                                        or re.fullmatch(r"[0-9a-fA-F]{40}", ref)):
-            # A bare name could have been a tag on the retired repository.
-            original_ref, ref = ref, revision
+        if replacement and _bare_ref(ref):
+            # A bare name could have been a tag on the retired repository, so
+            # it never advances: the plugin moves at the commit it runs today.
+            original_ref, ref = ref, info["commit"].lower()
+            revision = ref
+            pinned[slug] = (f"now pinned to {ref[:12]} instead of following "
+                            f"'{original_ref}'; reinstall it from the catalogue to follow a branch")
         args = ["plugin", "install", replacement or info["source"]]
         if ref:
             args += ["--ref", ref]
@@ -1149,6 +1172,9 @@ def _update_plugins() -> dict:
         message = f"Updated {len(updated)}, failed {len(failed)}."
         if migrated:
             message += f" Migrated {len(migrated)} plugin source(s)."
+        if pinned:
+            message += (f" {len(pinned)} now track a fixed commit instead of a branch name: "
+                        + ", ".join(sorted(pinned)) + ".")
     elif not unverified:
         message = "No plugin updates found."
     else:
@@ -1159,6 +1185,8 @@ def _update_plugins() -> dict:
               "unverified": unverified, "failed": failed, "message": message}
     if migrated:
         result["migrated"] = migrated
+    if pinned:
+        result["pinned"] = pinned
     return result
 
 

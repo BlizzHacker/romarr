@@ -359,8 +359,9 @@ def test_migrated_plugin_preserves_saved_pin(monkeypatch, tmp_path, slug, ref, o
     from romarr import github_metadata
 
     def no_branch(url, *, params, deadline):
-        assert url == f"https://git.romarr.app/api/v1/repos/romarr/rom-hub-{slug}/branches/{ref}"
-        raise ValueError("tag is not a branch")
+        """A bare saved ref is checked by ancestry only; model a diverged history."""
+        assert "/compare/" in url, url
+        return {"total_commits": 1, "commits": [{"sha": "c" * 40}]}
 
     monkeypatch.setattr(github_metadata, "read_public_https_json", no_branch)
     monkeypatch.setattr(hub, "_verify_forge_plugin_revision", forge)
@@ -396,7 +397,7 @@ def test_migrated_plugin_preserves_saved_pin(monkeypatch, tmp_path, slug, ref, o
 
 
 @pytest.mark.parametrize("ref,history", [
-    (None, "forward"), ("main", "forward"), ("v1.0", "forward"),
+    (None, "forward"),
     ("refs/heads/release/next", "forward"), ("refs/heads/main", "diverged"),
     ("refs/heads/2026", "forward"), (None, "diverged"), (None, "disconnected"),
     ("refs/tags/v1.0", "forward"), ("a" * 40, "forward"),
@@ -728,3 +729,58 @@ def test_bad_registry_is_reported(tmp_path, monkeypatch, caplog):
 
     assert "could not read the installed plugin registry" in hub.plugins()["notice"]
     assert "could not read the plugin registry" in caplog.text
+
+
+
+@pytest.mark.parametrize("ref", ["main", "v1.0"])
+@pytest.mark.parametrize("history", ["forward", "diverged"])
+def test_bare_ref_migrates_pinned_to_the_installed_commit(monkeypatch, tmp_path, ref, history):
+    """A bare legacy ref never advances past the installed commit, and the result says so."""
+    from romarr import github_metadata
+
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    original = "https://github.com/BlizzHacker/rom-hub-homebrew"
+    replacement = "https://git.romarr.app/romarr/rom-hub-homebrew"
+    api = "https://git.romarr.app/api/v1/repos/romarr/rom-hub-homebrew"
+    installed, revision = "a" * 40, "b" * 40
+    state = {"homebrew": {"source": original, "ref": ref, "commit": installed, "enabled": False}}
+    state_file = tmp_path / "state.json"
+    state_file.write_text(hub._json.dumps(state))
+    installs = []
+
+    def read_metadata(url, *, params, deadline):
+        assert "/branches/" not in url, "a bare ref must not be read as a branch"
+        if url == f"{api}/compare/{revision}...{installed}":
+            count = int(history == "diverged")
+            return {"total_commits": count, "commits": [{"sha": installed}] if count else []}
+        if url == f"{api}/compare/{installed}...{revision}":
+            return {"total_commits": 1, "commits": [{"sha": revision}]}
+        pytest.fail(f"Unexpected metadata lookup: {url}")
+
+    def install(*args, verified_install, original_ref):
+        assert verified_install == ("homebrew", installed, installed)
+        assert original_ref == ref
+        installs.append(args)
+        state["homebrew"].update(source=replacement, ref=installed, romarr_original_ref=ref)
+        state_file.write_text(hub._json.dumps(state))
+        return {"ok": True}
+
+    monkeypatch.setattr(hub, "_verify_forge_plugin_revision", lambda *a, **kw: revision)
+    monkeypatch.setattr(github_metadata, "read_public_https_json", read_metadata)
+    monkeypatch.setattr(hub, "_installed_slugs", lambda registry: {})
+    monkeypatch.setattr(hub, "_import", lambda: (None, None))
+    monkeypatch.setattr(hub, "_run_cli", install)
+
+    assert hub.check_plugin_updates()["ok"]
+    status = hub.installed_plugin_details()["homebrew"]["update_check"]["status"]
+    result = hub.update_plugins()
+    if history == "forward":
+        assert status == "source_moved"
+        assert installs == [("plugin", "install", replacement, "--ref", installed)]
+        assert result["ok"] and result["unchanged"] == ["homebrew"]
+        assert "pinned to aaaaaaaaaaaa" in result["pinned"]["homebrew"]
+        assert f"'{ref}'" in result["pinned"]["homebrew"]
+        assert "fixed commit instead of a branch name: homebrew" in result["message"]
+    else:
+        assert status == "failed"
+        assert not installs and "homebrew" in result["failed"] and "pinned" not in result
