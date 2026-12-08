@@ -87,6 +87,18 @@
   </keywords>
 
   <releases>
+    <release version="1.24.2" date="2026-12-08">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.24.2</url>
+      <description>
+        <ul>
+          <li>ROM Hub upgrades refresh untouched default settings and preserve choices operators changed.</li>
+          <li>RecompLauncher 1.0.1 adds PC recompilation metadata, with a snapshot fallback when its live catalog is unavailable.</li>
+          <li>Hasheous 0.2.2 recognizes machine names without manufacturer prefixes, including Nintendo 64 entries.</li>
+          <li>Download Clients, Hosters, Indexers, and Usenet 0.1.1 restore working listings.</li>
+          <li>The optional plugin catalogs link to the published tags and omit three documentation-only entries.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.24.1" date="2026-12-08">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.24.1</url>
       <description>
