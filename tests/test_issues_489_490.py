@@ -111,3 +111,28 @@ def test_490_ui_exposes_revision_and_retail_controls():
     html = page()
     assert "igir-rev" in html
     assert "igir-retail" in html
+
+
+def test_igir_timeout_defaults_and_can_be_set_by_operator(monkeypatch):
+    """The production subprocess uses seconds from the environment or an explicit override."""
+    import subprocess
+
+    timeouts = []
+
+    def expire(*args, timeout, **kwargs):
+        timeouts.append(timeout)
+        raise subprocess.TimeoutExpired(args[0], timeout)
+
+    monkeypatch.setattr(hub, "igir_status", lambda: {"available": True, "binary": "igir"})
+    monkeypatch.setattr(subprocess, "run", expire)
+    cfg = {"commands": ["copy"]}
+    monkeypatch.delenv("ROMARR_IGIR_TIMEOUT", raising=False)
+    assert not hub.run_igir(cfg)["ok"]
+    monkeypatch.setenv("ROMARR_IGIR_TIMEOUT", "7200")
+    assert hub.run_igir(cfg)["error"] == "Igir timed out after 7200 seconds"
+    assert not hub.run_igir(cfg, timeout=90)["ok"]
+    for invalid in ("oops", "0", "-10"):
+        monkeypatch.setenv("ROMARR_IGIR_TIMEOUT", invalid)
+        assert not hub.run_igir(cfg)["ok"]
+
+    assert timeouts == [600, 7200, 90, 600, 600, 600]

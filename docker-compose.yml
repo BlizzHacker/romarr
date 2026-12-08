@@ -49,6 +49,9 @@ services:
       # proxy as the authority and verifies requests came through it. See
       # .env.example for the full set of forward-auth variables.
 
+      # Igir may need more time to verify large collections.
+      ROMARR_IGIR_TIMEOUT: ${ROMARR_IGIR_TIMEOUT:-600}
+
       # Optional exact chat provider URLs approved by the deployment.
       ROMARR_CHAT_OLLAMA_URLS: ${ROMARR_CHAT_OLLAMA_URLS:-}
       ROMARR_CHAT_OPENAI_URLS: ${ROMARR_CHAT_OPENAI_URLS:-}

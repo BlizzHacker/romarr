@@ -26,9 +26,11 @@ def _slice() -> str:
     return source[source.index(START):source.index(END)]
 
 
-def render(report: dict) -> str:
+def render(report: dict, *, click_backup: bool = False) -> str:
+    """Run the real Health renderer and optionally click its backup control."""
     harness = """
 const REPORT = %s;
+const CLICK_BACKUP = %s;
 let pageVersion = 1, activePage = 'health';
 const RENDER = {};
 const page = {innerHTML: ''};
@@ -36,12 +38,32 @@ const recheck = {};
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g,
   c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const $ = sel => sel === '#page' ? page : (sel === '#health-recheck' ? recheck : null);
-const j = async () => REPORT;
-const document = {querySelectorAll: () => []};
+const progress = {textContent: ''};
+const backup = {dataset: {fix: 'create-backup'}, disabled: false,
+  parentElement: {querySelector: sel => {
+    const button = page.innerHTML.indexOf('data-fix="create-backup"');
+    const end = page.innerHTML.indexOf('</div>', button);
+    return sel === '.fix-result' && page.innerHTML.slice(button, end).includes('fix-result')
+      ? progress : null;
+  }}};
+const calls = [];
+const j = async (url, options) => {
+  if (!options) return REPORT;
+  calls.push({url, method: options.method, body: JSON.parse(options.body)});
+  return {ok: true, message: 'Settings backup created.'};
+};
+const document = {querySelectorAll: () => CLICK_BACKUP ? [backup] : []};
 const window = {confirm: () => true};
 %s
-RENDER.health().then(() => { console.log(page.innerHTML); });
-""" % (json.dumps(report), _slice())
+RENDER.health().then(async () => {
+  if (!CLICK_BACKUP) {
+    console.log(page.innerHTML);
+    return;
+  }
+  await backup.onclick();
+  console.log(JSON.stringify({calls, message: progress.textContent, disabled: backup.disabled}));
+});
+""" % (json.dumps(report), json.dumps(click_backup), _slice())
     done = subprocess.run(["node", "-e", harness], capture_output=True, text=True,
                           timeout=30)
     assert done.returncode == 0, done.stderr
@@ -88,3 +110,17 @@ def test_report_text_is_escaped_not_injected():
 def test_an_unreadable_report_shows_a_warning_instead_of_a_blank_page():
     html = render({"error": "boom"})
     assert "Could not read the health report" in html
+
+
+
+def test_health_header_backup_sends_request_and_displays_result():
+    result = json.loads(render(REPORT, click_backup=True))
+    assert result == {
+        "calls": [{
+            "url": "/api/v1/health/fix",
+            "method": "POST",
+            "body": {"id": "create-backup", "confirm": False},
+        }],
+        "message": "Settings backup created.",
+        "disabled": False,
+    }
