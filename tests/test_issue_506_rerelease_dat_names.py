@@ -46,3 +46,28 @@ def test_a_failing_lookup_never_decides_the_grab():
         raise RuntimeError("gone")
     verdict = judge(rel(UFOURIA), "Ufouria - The Saga", by_slug("nes"), dat_entry=broken)
     assert verdict.verdict.startswith("names another platform")
+
+
+def test_exact_ranking_over_a_frozen_candidate_set():
+    """The re-release dump wins over a foreign container and a compilation."""
+    from romarr.selection import best_release
+    names = {JAJAMARU.casefold()}
+    entry = lambda title: title.casefold() in names
+    nes = by_slug("nes")
+    wanted = "Ninja JaJaMaru - Operation Milky Way"
+    dump = rel(JAJAMARU + ".nes")
+    foreign = rel(JAJAMARU + ".nsp")
+    compilation = rel("Ninja JaJaMaru - Operation Milky Way + Ninja JaJaMaru-kun "
+                      "(USA) (Ninja JaJaMaru Retro Collection) (Switch)")
+    for candidates in ((dump, foreign, compilation), (compilation, foreign, dump)):
+        assert best_release(list(candidates), wanted, nes, dat_entry=entry) is dump
+    assert judge(foreign, wanted, nes, dat_entry=entry).points <= 0
+    assert judge(compilation, wanted, nes, dat_entry=entry).points <= 0
+
+
+def test_a_neutral_archive_keeps_the_exemption():
+    names = {JAJAMARU.casefold()}
+    entry = lambda title: title.casefold() in names
+    verdict = judge(rel(JAJAMARU + ".zip"), "Ninja JaJaMaru - Operation Milky Way",
+                    by_slug("nes"), dat_entry=entry)
+    assert verdict.points > 0, verdict.verdict

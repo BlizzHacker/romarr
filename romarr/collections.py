@@ -656,6 +656,7 @@ def _use_owned_sibling(
     row.discarded.append((row.name, f"owned dump of this game is {name}"))
     row.name = name
     row.status = present[name]
+    row.outside_preference = _region_rank(name, order) >= len(order)
     row.chosen_because += f"; owned: {name}"
 
 

@@ -6051,7 +6051,9 @@ class ROMarr:
                     or (slug and event.platform != slug)):
                 continue
             detail = (event.detail or "").lower()
-            if "verified" in detail:
+            # "— unverified: not in any loaded DAT" (#505) contains "verified";
+            # it is an unknown dump, never a verified one.
+            if "verified" in detail and "unverified" not in detail:
                 verdicts[name_key(event.game)] = PRESENT_VERIFIED
             elif "bad-dump" in detail or "bad dump" in detail:
                 verdicts[name_key(event.game)] = PRESENT_BAD
@@ -6606,9 +6608,12 @@ class ROMarr:
         dats = getattr(self, "dats", None)
         if not slug or dats is None:
             return None
+        catalog = self.store.settings.get("dat_catalog_platforms")
+        mapping = tuple(sorted(catalog.items())) if isinstance(catalog, dict) else ()
         cache = getattr(self, "_dat_entry_cache", None)
-        if cache is None or cache[0] is not dats:
-            cache = (dats, {})
+        if cache is None or cache[0] is not dats or cache[2] != mapping:
+            # One tuple assignment: a reader sees the old cache or the new one.
+            cache = (dats, {}, mapping)
             self._dat_entry_cache = cache
         names = cache[1].get(slug)
         if names is None:

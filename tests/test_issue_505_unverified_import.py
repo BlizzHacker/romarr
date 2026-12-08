@@ -108,3 +108,21 @@ def test_verification_note_wording():
     assert _verification_note(Match("verified")) == ""
     assert "bad dump" in _verification_note(Match("bad-dump"))
     assert "unverified" in _verification_note(Match("unknown"))
+
+
+def test_mapping_a_dat_to_a_platform_refreshes_the_name_cache(tmp_path):
+    """A mapping-only settings change takes effect without a DAT reload."""
+    svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json"), "ROMARR_API_KEY": "k"},
+                 defer_dats=True)
+    index = DatIndex()
+    index.add(parse_dat('<datafile><header><name>My Custom Pack</name></header>'
+                        '<game name="Galaxian (World)"/></datafile>'))
+    svc.dats = index
+    nes = by_slug("nes")
+    assert svc._dat_entry_for(nes) is None
+    svc.store.update_settings({"dat_path": str(tmp_path)})
+    svc.store.update_settings({"dat_catalog_platforms": {"My Custom Pack": "nes"}})
+    lookup = svc._dat_entry_for(nes)
+    assert lookup is not None and lookup("Galaxian (World)")
+    svc.store.update_settings({"dat_catalog_platforms": {}})
+    assert svc._dat_entry_for(nes) is None

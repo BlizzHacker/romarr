@@ -119,3 +119,11 @@ def test_owned_translation_does_not_satisfy_the_original_row():
     originals = [r for r in plan.titles if not r.is_translation]
     assert originals and all(r.name != trans for r in originals)
     assert any(r.status == "missing" for r in originals)
+
+
+def test_owned_sibling_recomputes_outside_preference(dat):
+    """A Europe parent wins on French; the owned USA revision is inside regions."""
+    policy = Policy(regions=("usa", "world"), preferred_languages=("fr", "en"))
+    row = build_plan(dat, {REV2: "verified"}, policy).titles[0]
+    assert (row.name, row.status) == (REV2, "verified")
+    assert row.outside_preference is False

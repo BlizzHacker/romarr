@@ -945,10 +945,25 @@ def usenet_age_refusal(release: Release, profile) -> str:
 _TITLE_EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,5}$")
 
 
-def _is_dat_entry(title: str, dat_entry) -> bool:
-    """True when `title` (or it without a file extension) is a DAT entry."""
+#: Archive wrappers any platform's ROM can arrive in.
+_NEUTRAL_CONTAINERS = frozenset({".zip", ".7z", ".rar"})
+
+
+def _is_dat_entry(title: str, dat_entry, platform: Platform | None = None) -> bool:
+    """True when `title` (or it without a file extension) is a DAT entry.
+
+    A title ending in another platform's ROM or container extension
+    (`.nsp` on an NES search) never counts: the name may be right, but the
+    file is for a different console (#506 review).
+    """
     if dat_entry is None or not title:
         return False
+    found = _TITLE_EXTENSION.search(title.strip())
+    if found is not None and platform is not None:
+        ext = found.group(0).lower()
+        if (ext not in platform.extensions and ext not in _NEUTRAL_CONTAINERS
+                and ext in all_extensions()):
+            return False
     try:
         return bool(dat_entry(title)
                     or dat_entry(_TITLE_EXTENSION.sub("", title.strip())))
@@ -1144,7 +1159,7 @@ def judge(release: Release, wanted: str,
     # their own tokens while longer foreign names (e.g. "nintendo switch 2"
     # during a Switch search, or "nintendo 64" during an NES search) still trip
     # before shorter own aliases.
-    if platform is not None and not _is_dat_entry(release.title, dat_entry):
+    if platform is not None and not _is_dat_entry(release.title, dat_entry, platform):
         own_raw = {platform.slug, platform.name, *platform.aliases,
                    *platform.native_markers}
         own_norms = {
@@ -1226,7 +1241,7 @@ def judge(release: Release, wanted: str,
         wanted_lowered = (wanted or "").lower()
         # An exact DAT entry is one game by the DAT's own authority, even when
         # No-Intro names the re-release it was dumped from (#506).
-        in_dat = _is_dat_entry(release.title, dat_entry)
+        in_dat = _is_dat_entry(release.title, dat_entry, platform)
         for marker in COMPILATION_MARKERS:
             if in_dat or marker in native_projects or _mentions(wanted_lowered, marker):
                 continue
