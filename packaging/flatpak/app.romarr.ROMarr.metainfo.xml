@@ -87,6 +87,19 @@
   </keywords>
 
   <releases>
+    <release version="1.24.0" date="2026-12-08">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.24.0</url>
+      <description>
+        <ul>
+          <li>A cartridge download that doesn't match a loaded DAT is no longer imported silently. It is refused, or marked unverified in History and the queue, and the import_require_verified setting controls which.</li>
+          <li>A grab that lands while a sweep is running is no longer lost from the queue.</li>
+          <li>Collections and Library Doctor keep cartridges apart when they differ only inside a parenthetical, such as "4 Games on One Game Pak (Nicktoons)" and "(Racing)".</li>
+          <li>An owned revision now counts as present in 1G1R plans, so "Request missing" no longer queues an older dump.</li>
+          <li>English No-Intro dumps tagged En-US or En-GB are kept instead of being dropped as UNUSED.</li>
+          <li>Exact No-Intro re-release names that carry another console as provenance, such as (Switch) or (Wii U Virtual Console), can now be grabbed without an override.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.22.2" date="2026-12-07">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.22.2</url>
       <description>
