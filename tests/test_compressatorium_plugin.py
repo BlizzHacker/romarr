@@ -338,7 +338,8 @@ def test_a_missing_registered_bundled_plugin_repairs_without_losing_settings(hom
     shutil.rmtree(reg.plugins_dir / cp.SLUG)
 
     assert cp.preinstall(home=home, env=env) == "repaired"
-    assert reg.get(cp.SLUG).config == {"sentinel": "saved"}
+    # Repair retains operator values and fills in any missing manifest defaults.
+    assert reg.get(cp.SLUG).config == {"sentinel": "saved", "url": ""}
 
     reg.set_enabled(cp.SLUG, False)
     shutil.rmtree(reg.plugins_dir / cp.SLUG)
