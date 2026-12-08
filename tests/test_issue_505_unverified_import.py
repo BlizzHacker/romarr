@@ -87,14 +87,14 @@ def test_unverified_cartridge_download_is_refused(service):
 
 
 def test_verified_download_still_imports(service):
-    svc, lib, tmp = service
+    svc, _lib, tmp = service
     item, results = _sweep(svc, tmp, GOOD)
     assert item.state == "imported", results
     assert results[0]["verification"] == ["verified"]
 
 
 def test_with_the_gate_off_the_import_says_it_is_unverified(service):
-    svc, lib, tmp = service
+    svc, _lib, tmp = service
     svc.store.update_settings({"import_require_verified": False})
     item, results = _sweep(svc, tmp, WRONG)
     assert item.state == "imported", results

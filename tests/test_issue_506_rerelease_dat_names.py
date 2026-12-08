@@ -16,7 +16,7 @@ def rel(title):
 
 def test_dat_entry_is_accepted_despite_a_provenance_platform():
     names = {JAJAMARU.casefold(), UFOURIA.casefold()}
-    entry = lambda title: title.casefold() in names  # noqa: E731
+    entry = lambda title: title.casefold() in names
     nes = by_slug("nes")
     for title, wanted in ((JAJAMARU, "Ninja JaJaMaru - Operation Milky Way"),
                           (JAJAMARU + ".nes", "Ninja JaJaMaru - Operation Milky Way"),
@@ -32,7 +32,7 @@ def test_marker_the_wanted_title_carries_is_not_a_refusal():
 
 def test_a_real_switch_release_is_still_refused():
     nes = by_slug("nes")
-    entry = lambda title: False  # noqa: E731
+    entry = lambda title: False
     verdict = judge(rel("Ninja JaJaMaru - Operation Milky Way (Switch) NSP"),
                     "Ninja JaJaMaru - Operation Milky Way", nes, dat_entry=entry)
     assert verdict.verdict.startswith("names another platform")

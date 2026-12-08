@@ -952,7 +952,7 @@ def _is_dat_entry(title: str, dat_entry) -> bool:
     try:
         return bool(dat_entry(title)
                     or dat_entry(_TITLE_EXTENSION.sub("", title.strip())))
-    except Exception:   # a lookup failure must never decide a grab
+    except Exception:  # noqa: BLE001 -- a lookup failure must never decide a grab
         return False
 
 
