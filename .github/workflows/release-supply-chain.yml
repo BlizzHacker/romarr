@@ -182,11 +182,23 @@ jobs:
         run: |
           set -eu
           ref="${IMAGE_NAME}@${DIGEST}"
-          cosign verify "$ref" \
-            --certificate-identity-regexp '^https://github\.com/BlizzHacker/romarr/\.github/workflows/docker\.yml@refs/tags/v[0-9]' \
-            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null \
+          # docker.yml pushes the image first and signs it moments later, so a
+          # release can reach this step in that gap (v1.24.0 did). Retry for up
+          # to 15 minutes before calling a signature missing.
+          signed() {
+            cosign verify "$ref" \
+              --certificate-identity-regexp '^https://github\.com/BlizzHacker/romarr/\.github/workflows/docker\.yml@refs/tags/v[0-9]' \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null 2>&1
+          }
+          attested() { gh attestation verify "oci://$ref" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; }
+          for attempt in $(seq 1 30); do
+            signed && attested && break
+            echo "waiting for docker.yml to sign and attest $ref ($attempt/30)"
+            sleep 30
+          done
+          signed \
             || { echo "::error::$ref has no cosign signature from docker.yml on a release tag"; exit 1; }
-          gh attestation verify "oci://$ref" --repo "$GITHUB_REPOSITORY" > /dev/null \
+          attested \
             || { echo "::error::$ref has no build-provenance attestation"; exit 1; }
           echo "signature and provenance verified for $ref" >> "$GITHUB_STEP_SUMMARY"
 
