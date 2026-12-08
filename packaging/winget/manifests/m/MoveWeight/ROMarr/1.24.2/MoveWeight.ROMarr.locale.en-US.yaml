@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.24.1
+PackageVersion: 1.24.2
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,11 +29,12 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Saved plugin sources follow plugins that moved off GitHub to the ROM Hub forges. Check Now and Update All verify the new history before moving anything (thanks @TenchiMisaki, #514).
-  - A plugin saved with a bare name such as main never jumps ahead during that move. It stays on the commit it runs today, and the update result says it now tracks a fixed commit.
-  - The Helm chart is published to oci://ghcr.io/blizzhacker/charts/romarr with every release.
-  - The release supply-chain check waits for the image signature instead of racing it.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.24.1
+  - ROM Hub upgrades refresh untouched default settings and preserve choices operators changed.
+  - RecompLauncher 1.0.1 adds PC recompilation metadata, with a snapshot fallback when its live catalog is unavailable.
+  - Hasheous 0.2.2 recognizes machine names without manufacturer prefixes, including Nintendo 64 entries.
+  - Download Clients, Hosters, Indexers, and Usenet 0.1.1 restore working listings.
+  - The optional plugin catalogs link to the published tags and omit three documentation-only entries.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.24.2
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md

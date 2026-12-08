@@ -3,10 +3,10 @@ name: romarr
 description: The *arr for games. Request a title and ROMarr searches your indexers through Prowlarr, grabs the best release and files it into RomM, Gaseous, Retrom or a plain folder tree.
 type: application
 # The chart's own version. Bump it on any change to this folder.
-version: 0.1.2
+version: 0.1.3
 # The ROMarr release this chart installs by default; kept in step with the
 # other store packages by tests/test_packaging.py.
-appVersion: "1.24.1"
+appVersion: "1.24.2"
 home: https://romarr.app
 icon: https://raw.githubusercontent.com/BlizzHacker/romarr/main/website/assets/romarr-icon-512.png
 sources:
