@@ -1184,7 +1184,7 @@ def _update_plugins(verified_offers=None) -> dict:
             else:
                 stale[name] = "The verified update offer changed. Check again."
         if stale:
-            return {"ok": False, "updated": [], "failed": stale,
+            return {"ok": False, "offer_rejected": True, "updated": [], "failed": stale,
                     "message": "The verified update offers changed. Check again."}
         sources = selected
     if not sources:

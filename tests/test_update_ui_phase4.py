@@ -4710,6 +4710,46 @@ return {reads,updated:afterInstall.includes('Updated from 0.2.0'),
     assert got == {"reads": 3 if refreshes else 1, "updated": refreshes, "current": refreshes}
 
 
+@pytest.mark.parametrize("reply_lost", [False, True])
+def test_stale_plugin_offer_rejects_the_whole_batch(reply_lost):
+    """Show the batch rejection when the command or its saved receipt reports it."""
+    got = _update_actions("""
+let request=null, publishReceipt=false;
+const rejection={ok:false,offer_rejected:true,updated:[],
+  failed:{stale:'The verified update offer changed. Check again.'},
+  message:'The verified update offers changed. Check again.'};
+const j=async(url,options)=>{
+  if(url==='/api/v1/command'){
+    request=JSON.parse(options.body);
+    if(data.reply_lost)throw Error('Reply lost');
+    return rejection;
+  }
+  return {...data,plugin_update_pending:false,
+    plugin_update_result:publishReceipt?{request_id:request.request_id,result:rejection}:null};
+};
+""", """
+await click('#up-plugins');
+if(data.reply_lost){
+  publishReceipt=true;
+  await startStatusRead();
+  await new Promise(resolve=>setImmediate(resolve));
+}
+const html=$('#up-plugin-panel').innerHTML;
+return {target:request.target,message:$('#up-plugin-msg').innerHTML,
+  unconfirmed:html.includes('Result unconfirmed'),failed:html.includes('Update failed'),
+  retry:html.includes('id="up-plugins">Check Now</button>')};
+""", _payload(plugins={
+        "stale":{"source":"stale-source","commit":"a"*40,"update_check":{"status":"available","offered_revision":"b"*40}},
+        "ready":{"source":"ready-source","commit":"a"*40,"update_check":{"status":"available","offered_revision":"c"*40}},
+    }, reply_lost=reply_lost, worker_reserved=False, plugin_update_pending=False,
+       settings={"update_check":False}))
+    assert "No plugins were installed. The verified update offers changed. Check again." in got.pop("message")
+    assert got == {
+        "target": {"stale": "b"*40, "ready": "c"*40},
+        "unconfirmed": False, "failed": False, "retry": True,
+    }
+
+
 def test_a_second_batch_keeps_the_previous_plugin_failure():
     got = _update_actions("""
 let offerSecond=false,installed=false;

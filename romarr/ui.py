@@ -12494,7 +12494,8 @@ RENDER.update=async()=>{
   const applyPluginBatchResult=result=>{
     if(result.ok===true)view.pluginCheckFailure=null;
     const failed=result.failed||{};
-    const batchBlocked=result.busy||result.ok===false&&!Object.keys(failed).length
+    const offerRejected=result.offer_rejected===true;
+    const batchBlocked=offerRejected||result.busy||result.ok===false&&!Object.keys(failed).length
       &&!Array.isArray(result.updated)&&!Array.isArray(result.unchanged);
     for(const name of Object.keys(checkedPlugins)){
       if(batchBlocked){
@@ -12516,7 +12517,8 @@ RENDER.update=async()=>{
         identity:pluginIdentity(checkedPlugins[name])};
       return {text:'Result unconfirmed',tone:'warning',icon:'⚠'};
     }
-    if(batchBlocked&&!result.busy)say('Couldn’t start plugin updates.',true,'#up-plugin-msg');
+    if(offerRejected)say('No plugins were installed. '+result.message,true,'#up-plugin-msg');
+    else if(batchBlocked&&!result.busy)say('Couldn’t start plugin updates.',true,'#up-plugin-msg');
   };
   function bindPlugins(){
     const button=$('#up-plugins');

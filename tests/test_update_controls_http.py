@@ -382,7 +382,14 @@ def test_verified_plugin_update_skips_plugins_without_matching_offers(endpoint, 
             "name": "ApplyPluginUpdates", "request_id": "a" * 32, "target": target,
         })
         response.raise_for_status()
-        assert not response.json()["ok"]
+        rejected = response.json()
+        assert rejected == {
+            "ok": False,
+            "offer_rejected": True,
+            "updated": [],
+            "failed": {selection[-1]: "The verified update offer changed. Check again."},
+            "message": "The verified update offers changed. Check again.",
+        }
     assert not calls
 
     # The page has revision B while a later check replaces it with C.
