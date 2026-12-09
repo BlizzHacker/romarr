@@ -162,7 +162,18 @@ def test_twins_inside_a_cartridge_collection_folder_are_one_game(tmp_path):
     assert sorted(g.file_name for g in lib.games()) == ["Contra.nes", "Metroid.nes"]
 
 
-def test_a_capped_read_still_stops_early_on_loose_roms(tmp_path):
+def test_a_capped_read_still_stops_early_on_loose_roms(tmp_path, monkeypatch):
     """Archives wait for the end of their folder; loose ROMs must not."""
     lib = library(tmp_path, *[f"snes/Game {i}.sfc" for i in range(30)])
+    read = []
+    real = FolderLibrary._directory_entries
+
+    def counted(directory):
+        for entry in real(directory):
+            if entry.name.endswith(".sfc"):
+                read.append(entry.name)
+            yield entry
+
+    monkeypatch.setattr(FolderLibrary, "_directory_entries", staticmethod(counted))
     assert len(lib.games(limit=5)) == 5
+    assert len(read) < 30

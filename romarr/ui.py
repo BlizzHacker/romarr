@@ -8138,7 +8138,10 @@ RENDER.clients=async()=>{
 };
 
 RENDER.libraries=async()=>{
+  const version=pageVersion;
   const d=await j('/api/v1/library');
+  // A late answer must not paint Libraries over the page the user moved to.
+  if(activePage!=='libraries'||pageVersion!==version) return;
   // Answering is not the same as usable. A RomM whose credentials had
   // expired answered its heartbeat and rejected every read, so this said
   // "connected" while nothing could be read out of it.
@@ -8152,8 +8155,8 @@ RENDER.libraries=async()=>{
   const catchAll=l=>l.catches_rest!==undefined?l.catches_rest:l.is_default;
   const rules=l=>(l.platforms&&l.platforms.length)
     ? l.platforms.map(p=>`<span class="pill">${esc(p)}</span>`).join(' ')
-      +(catchAll(l)?' <span style="color:var(--dim)">+ every other platform</span>':'')
-    : (catchAll(l)?'<span style="color:var(--dim)">any platform</span>'
+      +(catchAll(l)?' <span style="color:var(--dim)">+ unmatched platforms</span>':'')
+    : (catchAll(l)?'<span style="color:var(--dim)">unmatched platforms</span>'
                    :'<span style="color:var(--warn)" title="Platforms without a rule go to the fallback library: the one marked Default, or the first listed when none is marked">nothing routes here &mdash; add platforms or tick Default</span>');
   const noDefault=d.items.length>1&&!d.items.some(l=>l.is_default);
   const unmounted=d.items.filter(l=>l.ok&&!l.path_exists);
