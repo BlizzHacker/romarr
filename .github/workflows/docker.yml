@@ -39,6 +39,10 @@ jobs:
         # (regenerate with scripts/lock-requirements.sh).
         run: pip install --require-hashes -r locks/ci.txt
 
+      - name: Release versions only move forward
+        # Google Play refuses a reused versionCode, so a version bump without a
+        # versionCode bump must not reach main.
+        run: python3 scripts/release/release_cli.py check-bump
       - name: Install archive test tools
         run: |
           sudo apt-get update

@@ -15,6 +15,11 @@ for name in "$@"; do
 done
 
 out=${GITHUB_OUTPUT:-/dev/null}
+if ((${#missing[@]})) && [ "${STORE_SECRETS_REQUIRED:-}" = true ]; then
+  # Once a channel is set up, a missing secret means it was removed or renamed,
+  # and a green run that silently published nothing is the worst outcome.
+  die "$channel is required (STORE_SECRETS_REQUIRED) but secret(s) are not set: ${missing[*]}."
+fi
 if ((${#missing[@]})); then
   notice "$channel skipped" "$channel was NOT published: secret(s) not set: ${missing[*]}. See docs/RELEASING.md."
   summary "- **$channel**: skipped, nothing published. Missing: ${missing[*]} (docs/RELEASING.md)."

@@ -343,6 +343,7 @@ jobs:
           ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
           ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
           ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
+          STORE_SECRETS_REQUIRED: ${{ vars.STORE_SECRETS_REQUIRED }}
         run: |
           scripts/release/require_secrets.sh "Google Play" PLAY_SERVICE_ACCOUNT_JSON ANDROID_UPLOAD_KEYSTORE_BASE64 \
             ANDROID_UPLOAD_KEYSTORE_PASSWORD ANDROID_UPLOAD_KEY_ALIAS ANDROID_UPLOAD_KEY_PASSWORD
@@ -421,6 +422,7 @@ jobs:
           AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
           AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
           SELLER_ID: ${{ secrets.SELLER_ID }}
+          STORE_SECRETS_REQUIRED: ${{ vars.STORE_SECRETS_REQUIRED }}
         run: |
           scripts/release/require_secrets.sh "Microsoft Store" AZURE_AD_TENANT_ID AZURE_AD_APPLICATION_CLIENT_ID \
             AZURE_AD_APPLICATION_SECRET SELLER_ID
@@ -536,3 +538,30 @@ jobs:
             echo "A job that skipped itself for missing secrets reports success; its step summary says so."
           } >> "$GITHUB_STEP_SUMMARY"
           if jq -e '[.[] | select(.result == "failure")] | length > 0' <<<"$RESULTS" > /dev/null; then exit 1; fi
+
+  alert:
+    name: alert
+    needs: [validate, packaging-pr, render-packaging, android-build, play, msstore, winget, homebrew]
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the alert issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULTS: ${{ toJSON(needs) }}
+          TITLE: "Release pipeline failed"
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          failed=$(jq -r '[to_entries[] | select(.value.result == "failure") | .key] | join(", ")' <<<"$RESULTS")
+          issue=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$failed" ]; then
+            body="Failed: $failed. Run: $RUN_URL"
+            if [ -n "$issue" ]; then gh issue comment "$issue" --body "$body"
+            else gh issue create --title "$TITLE" --body "$body ROMarr did not reach every store or package manager. The run's step summary says why."; fi
+          elif [ -n "$issue" ]; then
+            gh issue close "$issue" --comment "Fixed: $RUN_URL succeeded."
+          fi
