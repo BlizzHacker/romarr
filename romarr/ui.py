@@ -8404,8 +8404,8 @@ RENDER.indexers=async()=>{
 // Settings > General > LanCache prefill (romarr/lancache.py). Save the path
 // first; the button runs what is saved, never what is typed but unsaved.
 function lancacheRunText(st){
-  if(!st||!st.configured) return 'Set the path to SteamPrefill and save first.';
-  if(st.running) return 'Prefilling…';
+  if(!st||!st.configured) return 'Set the path to a prefill program and save first.';
+  if(st.running) return 'Prefilling…'+((st.queue||[]).length?' ('+st.queue.length+' more after this)':'');
   if(st.exit_code===0) return 'Last prefill finished.';
   if(st.exit_code!=null) return 'Last prefill stopped with exit code '+st.exit_code+'.';
   if((st.output||[]).length) return 'Last prefill could not finish.';
@@ -8435,6 +8435,16 @@ function wireLancachePrefill(){
       headers:{'content-type':'application/json'},body:JSON.stringify({provider:prov})}).catch(()=>({error:'Request failed'}));
     if(r.error){toast(r.error);return;}
     poll();
+  };
+  const check=$('#g-lccheck');
+  if(check) check.onclick=async()=>{
+    check.disabled=true;
+    const r=await j('/api/v1/lancache/check').catch(()=>({ok:false,message:'Request failed'}));
+    check.disabled=false;
+    if(activePage!=='general'||pageVersion!==ver) return;
+    const msg=$('#g-lccheckmsg');
+    msg.textContent=(r.ok?'✓ ':'⚠ ')+(r.message||'');
+    msg.style.color=r.ok?'':'var(--warn)';
   };
   poll();
 }
@@ -8593,9 +8603,11 @@ RENDER.general=async()=>{
        restriction to work — Authentik needs it in the scope mapping.</div></div></details>`
   +`<details class="card" style="margin-top:12px"><summary><b>LanCache prefill</b></summary>
     <p class="help">If you run <a href="https://lancache.net" target="_blank" rel="noopener noreferrer">LanCache</a>,
-      ROMarr can run SteamPrefill to download your Steam games through it ahead of time,
-      so the next real download comes from your network. Install SteamPrefill and sign it
-      in to Steam once yourself; ROMarr never sees that login. Leave the path blank to keep this off.</p>`
+      ROMarr can run SteamPrefill, EpicPrefill and BattleNetPrefill to download your games
+      through it ahead of time, so the next real download comes from your network. Install
+      each tool and sign it in once yourself; ROMarr never sees those logins. A scheduled
+      run goes through every tool with a path, one after another, and each only downloads
+      what is new or not cached yet. Leave a path blank to keep that tool off.</p>`
   +fld('lancache_steam_prefill','Path to SteamPrefill',SETTINGS.lancache_steam_prefill||'',
        'text','placeholder="/opt/SteamPrefill/SteamPrefill"')
   +fld('lancache_epic_prefill','Path to EpicPrefill (optional)',SETTINGS.lancache_epic_prefill||'',
@@ -8609,15 +8621,20 @@ RENDER.general=async()=>{
         ['recent','Those, plus games played or bought in the last two weeks (Steam)'],
         ['all','Every owned game']],
        SETTINGS.lancache_prefill_mode||'selected')
+  +fld('lancache_address','LanCache server address (for the check)',SETTINGS.lancache_address||'',
+       'text','placeholder="192.168.1.20"')
   +sel('lancache_prefill_os','Download for (Steam)',
        [['windows','Windows'],['linux','Linux'],['macos','macOS']],
        SETTINGS.lancache_prefill_os||'windows')
   +`<div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
       <select id="g-prefill-provider" aria-label="LanCache provider" style="width:auto">
-        <option value="steam">Steam</option><option value="epic">Epic</option><option value="battlenet">Battle.net</option>
+        <option value="all">Every configured tool</option><option value="steam">Steam</option><option value="epic">Epic</option><option value="battlenet">Battle.net</option>
       </select>
       <button class="btn ghost" type="button" id="g-prefill">Prefill now</button>
       <span id="g-prefillmsg" class="help" style="margin:0"></span></div>
+    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+      <button class="btn ghost" type="button" id="g-lccheck">Check the cache is used</button>
+      <span id="g-lccheckmsg" class="help" style="margin:0"></span></div>
     <pre id="g-prefillout" style="display:none;max-height:260px;overflow:auto"></pre></details>`,
   ()=>{
     wireLancachePrefill();

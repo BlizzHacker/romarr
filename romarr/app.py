@@ -4681,19 +4681,24 @@ class ROMarr:
                 if (plat := resolve(row.get("name", ""))) is not None
                 and plat.slug == slug]
 
-    def _scheduled_lancache_prefill(self) -> str:
-        """Run the first configured LanCache provider when scheduled; skip if busy."""
+    def _lancache_jobs(self) -> list[tuple[str, str]]:
         s = self.store.settings
-        for prov in lancache.PROVIDERS:
-            if s.get(lancache.PROVIDER_KEYS[prov]):
-                try:
-                    self.start_lancache_prefill(provider=prov)
-                    return f"Started LanCache prefill ({prov})"
-                except RuntimeError:
-                    return "LanCache prefill already running"
-                except ValueError as err:
-                    return f"LanCache prefill skipped: {err}"
-        return "No LanCache prefill provider configured"
+        return [(prov, s.get(lancache.PROVIDER_KEYS[prov]))
+                for prov in lancache.PROVIDERS if s.get(lancache.PROVIDER_KEYS[prov])]
+
+    def _scheduled_lancache_prefill(self) -> str:
+        """Run every configured LanCache prefill program, one after another."""
+        try:
+            out = self.start_lancache_prefill(provider="all")
+        except RuntimeError:
+            return "LanCache prefill already running"
+        except ValueError as err:
+            return f"LanCache prefill skipped: {err}"
+        return "Started LanCache prefill (" + ", ".join(out.get("providers", [])) + ")"
+
+    def lancache_check(self) -> dict:
+        """Whether Steam on this network would use the LanCache (a DNS check)."""
+        return lancache.check_dns(self.store.settings.get(lancache.ADDRESS_KEY, ""))
 
     def lancache_prefill_status(self) -> dict:
         s = self.store.settings
@@ -4715,19 +4720,23 @@ class ROMarr:
                 "interval_hours": int(s.get(lancache.SCHEDULE_KEY, 0) or 0),
                 "mode": s.get(lancache.MODE_KEY, "selected"),
                 "os": s.get(lancache.OS_KEY, "windows"),
+                "address": s.get(lancache.ADDRESS_KEY, ""),
                 "reconcile": reconcile,
                 **st}
 
     def start_lancache_prefill(self, *, dry_run: bool = False, provider: str = "steam") -> dict:
-        """Run SteamPrefill, EpicPrefill or BattleNetPrefill in the background."""
+        """Run SteamPrefill, EpicPrefill or BattleNetPrefill in the background,
+        or with provider "all", every configured one in turn."""
         s = self.store.settings
+        mode = s.get(lancache.MODE_KEY, "selected")
+        system = s.get(lancache.OS_KEY, "windows")
+        if str(provider or "").strip().lower() == "all":
+            return self.lancache_prefill.start_many(self._lancache_jobs(), mode, system,
+                                                    dry_run=dry_run)
         prov = lancache.parse_provider(provider)
         key = lancache.PROVIDER_KEYS[prov]
-        return self.lancache_prefill.start(s.get(key, ""),
-                                           s.get(lancache.MODE_KEY, "selected"),
-                                           s.get(lancache.OS_KEY, "windows"),
-                                           dry_run=dry_run,
-                                           provider=prov)
+        return self.lancache_prefill.start(s.get(key, ""), mode, system,
+                                           dry_run=dry_run, provider=prov)
 
     def time_to_beat(self, title: str) -> dict:
         """IGDB's time-to-beat for a game page, cached; never raises."""
@@ -12931,6 +12940,8 @@ def make_handler(service: ROMarr):
                 return self._json(200, service.time_to_beat((query.get("title") or [""])[0]))
             if route.path == "/api/v1/lancache/prefill":
                 return self._json(200, service.lancache_prefill_status())
+            if route.path == "/api/v1/lancache/check":
+                return self._json(200, service.lancache_check())
             if route.path == "/api/v1/i18n":
                 return self._json(200, i18n.payload(
                     (query.get("lang") or [""])[0],

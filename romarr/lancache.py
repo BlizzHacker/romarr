@@ -1,10 +1,15 @@
-"""Fill a LanCache with your Steam games ahead of time, with SteamPrefill.
+"""Fill a LanCache with your games ahead of time, with tpill90's prefill tools.
 
 LanCache (lancache.net) caches game downloads on your network. SteamPrefill
 downloads games through it so the next real download comes from the cache.
-ROMarr does not download anything itself here: it runs the SteamPrefill
-program you installed, with its documented ``prefill`` options, and keeps
-the end of its output.
+ROMarr does not download anything itself here: it runs the SteamPrefill,
+EpicPrefill or BattleNetPrefill program you installed, with its documented
+``prefill`` options, and keeps the end of its output. A scheduled run goes
+through every configured program, one after another.
+
+``check_dns`` is the documented way to see whether clients will use the
+cache at all: Steam looks up ``lancache.steamcontent.com`` and uses the
+cache at the address it resolves to.
 
 Off until ``lancache_steam_prefill`` names the program. Only a file named
 SteamPrefill (or SteamPrefill.exe) runs, never a shell, and never two runs
@@ -29,6 +34,8 @@ BATTLENET_PATH_KEY = "lancache_battlenet_prefill"
 MODE_KEY = "lancache_prefill_mode"
 OS_KEY = "lancache_prefill_os"
 SCHEDULE_KEY = "lancache_prefill_interval_hours"
+ADDRESS_KEY = "lancache_address"
+STEAM_DISCOVERY_HOST = "lancache.steamcontent.com"
 PROVIDERS = ("steam", "epic", "battlenet")
 PROVIDER_KEYS = {
     "steam": PATH_KEY,
@@ -142,7 +149,7 @@ def reconcile_cached_games(owned_titles: list[str], output_lines: list[str]) -> 
 
 
 class PrefillRunner:
-    """One background SteamPrefill run at a time, with the end of its output."""
+    """One background prefill run at a time, with the end of its output."""
 
     def __init__(self, popen=subprocess.Popen):
         self._popen = popen
@@ -165,20 +172,65 @@ class PrefillRunner:
         argv = command(validate_program(path, prov), mode, system, prov)
         if dry_run:
             return {"ok": True, "dry_run": True, "provider": prov, "command": argv}
+        self._launch([(prov, argv)])
+        return {"ok": True, "started": True, "provider": prov, "command": argv}
+
+    def start_many(self, jobs: list[tuple[str, str]], mode: str, system: str = "windows", *,
+                   dry_run: bool = False) -> dict:
+        """Run several prefill programs one after another, as one run.
+
+        `jobs` is [(provider, path)]. Every program is checked before any
+        starts, so a bad path fails the whole run up front.
+        """
+        planned = []
+        for provider, path in jobs:
+            prov = parse_provider(provider)
+            planned.append((prov, command(validate_program(path, prov), mode, system, prov)))
+        if not planned:
+            raise ValueError("Set the path to SteamPrefill, EpicPrefill or BattleNetPrefill first")
+        out = {"ok": True, "providers": [p for p, _ in planned],
+               "commands": [argv for _, argv in planned]}
+        if dry_run:
+            return dict(out, dry_run=True)
+        self._launch(planned)
+        return dict(out, started=True)
+
+    def _launch(self, planned: list[tuple[str, list[str]]]) -> None:
         with self._lock:
             if self.state["running"]:
                 raise RuntimeError("A prefill is already running")
+            prov, argv = planned[0]
             self.state = {"running": True, "provider": prov, "started": time.time(), "finished": 0.0,
-                          "exit_code": None, "command": argv, "output": [], "completed_lines": []}
-            self._thread = threading.Thread(target=self._run, args=(argv,),
+                          "exit_code": None, "command": argv, "output": [], "completed_lines": [],
+                          "queue": [p for p, _ in planned[1:]], "results": []}
+            self._thread = threading.Thread(target=self._run_all, args=(planned,),
                                             name="lancache-prefill", daemon=True)
             self._thread.start()
-        return {"ok": True, "started": True, "provider": prov, "command": argv}
 
-    def _run(self, argv: list[str]) -> None:
+    def _run_all(self, planned: list[tuple[str, list[str]]]) -> None:
         tail: deque[str] = deque(maxlen=TAIL_LINES)
         completed_lines: list[str] = []
+        results = []
+        worst = 0
+        for i, (prov, argv) in enumerate(planned):
+            with self._lock:
+                self.state.update(provider=prov, command=argv,
+                                  queue=[p for p, _ in planned[i + 1:]])
+            if len(planned) > 1:
+                tail.append(f"== {_PROVIDER_NAMES[prov][0]} ==")
+            code = self._run(argv, tail, completed_lines)
+            results.append({"provider": prov, "exit_code": code})
+            if code != 0:
+                worst = code if code is not None else (worst or -1)
+        with self._lock:
+            self.state.update(running=False, finished=time.time(), queue=[],
+                              exit_code=worst if len(planned) > 1 else results[0]["exit_code"],
+                              results=results, output=list(tail),
+                              completed_lines=list(completed_lines))
+
+    def _run(self, argv: list[str], tail: deque, completed_lines: list[str]):
         code = None
+        name = Path(argv[0]).name
         try:
             proc = self._popen(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                stdin=subprocess.DEVNULL, text=True, errors="replace")
@@ -197,12 +249,65 @@ class PrefillRunner:
                     break
             code = proc.wait()
         except OSError as err:
-            tail.append(f"Could not start SteamPrefill: {err}")
-        with self._lock:
-            self.state.update(running=False, finished=time.time(),
-                              exit_code=code, output=list(tail),
-                              completed_lines=list(completed_lines))
+            tail.append(f"Could not start {name}: {err}")
+        return code
 
     def join(self, timeout: float | None = None) -> None:
         if self._thread:
             self._thread.join(timeout)
+
+
+
+def parse_address(value) -> str:
+    """The LanCache server's IP address, or "" for none."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    import ipaddress
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        raise ValueError("lancache_address must be the LanCache server's IP address") from None
+
+
+def check_dns(address: str = "", resolve=None) -> dict:
+    """Whether Steam on this network would find the cache.
+
+    Steam looks up ``lancache.steamcontent.com``; LanCache's DNS answers it
+    with the cache's address. With `address` set, the check passes only when
+    the name resolves to it; without, it passes when it resolves to a
+    private address at all.
+    """
+    import ipaddress
+    import socket
+    if resolve is None:
+        def resolve(host):
+            return sorted({info[4][0] for info in socket.getaddrinfo(host, 80, proto=socket.IPPROTO_TCP)})
+    want = parse_address(address)
+    try:
+        found = list(resolve(STEAM_DISCOVERY_HOST))
+    except OSError as err:
+        return {"ok": False, "host": STEAM_DISCOVERY_HOST, "addresses": [], "expected": want,
+                "message": f"{STEAM_DISCOVERY_HOST} does not resolve here ({err}). "
+                           "Steam will download without the cache."}
+    private = [a for a in found if _is_private(ipaddress, a)]
+    if want:
+        ok = want in found
+        message = (f"{STEAM_DISCOVERY_HOST} points at your LanCache ({want})." if ok else
+                   f"{STEAM_DISCOVERY_HOST} resolves to {', '.join(found) or 'nothing'}, "
+                   f"not your LanCache at {want}. Point your DNS at LanCache's DNS.")
+    else:
+        ok = bool(private)
+        message = (f"{STEAM_DISCOVERY_HOST} points at {', '.join(private)} on your network."
+                   if ok else
+                   f"{STEAM_DISCOVERY_HOST} resolves to {', '.join(found) or 'nothing'}, "
+                   "which is not on your network, so Steam will skip the cache.")
+    return {"ok": ok, "host": STEAM_DISCOVERY_HOST, "addresses": found,
+            "expected": want, "message": message}
+
+
+def _is_private(ipaddress, value: str) -> bool:
+    try:
+        return ipaddress.ip_address(value).is_private
+    except ValueError:
+        return False

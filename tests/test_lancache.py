@@ -146,6 +146,65 @@ def test_status_text():
              {"configured": True}]
     src = JS[start:end] + f"process.stdout.write(JSON.stringify({json.dumps(cases)}.map(lancacheRunText)));"
     out = json.loads(subprocess.run([node, "-e", src], capture_output=True, text=True, check=True).stdout)
-    assert out == ["Set the path to SteamPrefill and save first.", "Prefilling…",
+    assert out == ["Set the path to a prefill program and save first.", "Prefilling…",
                    "Last prefill finished.", "Last prefill stopped with exit code 3.",
                    "Last prefill could not finish.", "Not run yet."]
+
+
+def test_start_many_runs_every_tool_in_turn(tmp_path):
+    seen = []
+
+    def popen(argv, **kw):
+        seen.append(argv[0])
+        return _Proc([f"{os.path.basename(argv[0])} done"], code=0 if "Epic" not in argv[0] else 2)
+
+    steam, epic = _program(tmp_path), _program(tmp_path, "EpicPrefill")
+    runner = lancache.PrefillRunner(popen=popen)
+    out = runner.start_many([("steam", str(steam)), ("epic", str(epic))], "all")
+    assert out["providers"] == ["steam", "epic"]
+    runner.join(5)
+    st = runner.status()
+    assert seen == [str(steam), str(epic)]
+    assert [r["exit_code"] for r in st["results"]] == [0, 2]
+    assert st["exit_code"] == 2, "one failed tool fails the run"
+    assert "== EpicPrefill ==" in st["output"]
+
+
+def test_start_many_checks_every_path_first(tmp_path):
+    runner = lancache.PrefillRunner(popen=lambda *a, **k: pytest.fail("ran"))
+    with pytest.raises(ValueError, match="named EpicPrefill"):
+        runner.start_many([("steam", str(_program(tmp_path))),
+                           ("epic", str(_program(tmp_path, "rm")))], "all")
+    with pytest.raises(ValueError, match="first"):
+        runner.start_many([], "all")
+    dry = runner.start_many([("battlenet", str(_program(tmp_path, "BattleNetPrefill")))],
+                            "selected", dry_run=True)
+    assert dry["dry_run"] and dry["commands"][0][1:] == ["prefill", "--no-ansi"]
+
+
+@pytest.mark.parametrize("address,found,ok", [
+    ("10.0.0.5", ["10.0.0.5"], True),
+    ("10.0.0.5", ["10.0.0.9"], False),
+    ("", ["192.168.1.20"], True),
+    ("", ["23.40.1.2"], False),
+])
+def test_dns_check(address, found, ok):
+    out = lancache.check_dns(address, resolve=lambda host: found)
+    assert out["host"] == "lancache.steamcontent.com"
+    assert out["ok"] is ok and out["addresses"] == found
+
+
+def test_dns_check_when_the_name_does_not_resolve():
+    def resolve(host):
+        raise OSError("no such host")
+    out = lancache.check_dns("", resolve=resolve)
+    assert out["ok"] is False and "does not resolve" in out["message"]
+
+
+def test_address_setting_must_be_an_ip(tmp_path):
+    from romarr.store import Store
+    store = Store(str(tmp_path / "romarr.json"))
+    store.update_settings({"lancache_address": " 192.168.1.20 "})
+    assert store.settings["lancache_address"] == "192.168.1.20"
+    with pytest.raises(ValueError):
+        store.update_settings({"lancache_address": "lancache.local"})

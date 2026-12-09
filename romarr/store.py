@@ -382,6 +382,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "lancache_prefill_interval_hours": 0,  # 0 = manual only
     "lancache_prefill_mode": "selected",
     "lancache_prefill_os": "windows",
+    "lancache_address": "",   # lancache.py: the cache's IP, for the DNS check; "" = any private address
     "game_package_folders": True,   # RomM libraries: base/update/DLC in <Title>/, update/, dlc/
     "retain_downloads_after_import": True,
     "overwrite_existing": False,
@@ -1215,6 +1216,9 @@ class Store:
                     from .lancache import validate_program
                     validate_program(path, prov)
                 patch = dict(patch, **{key: path})
+        if "lancache_address" in patch:
+            from .lancache import parse_address
+            patch = dict(patch, lancache_address=parse_address(patch["lancache_address"]))
         if "lancache_prefill_interval_hours" in patch:
             raw_hrs = patch["lancache_prefill_interval_hours"]
             if raw_hrs in (None, ""):

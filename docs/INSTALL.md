@@ -1044,5 +1044,18 @@ can run it, sign it in to Steam once yourself, then set its path under
 Settings > General > LanCache prefill and press **Prefill now**. "What to
 prefill" picks the games: only the ones chosen with `SteamPrefill
 select-apps`, those plus games played or bought in the last two weeks
-(`--recent --recently-purchased`), or every owned game (`--all`). Epic and
-Battle.net prefill are not wired up yet.
+(`--recent --recently-purchased`), or every owned game (`--all`).
+
+[EpicPrefill](https://tpill90.github.io/epic-lancache-prefill/) and
+[BattleNetPrefill](https://tpill90.github.io/battlenet-lancache-prefill/) work
+the same way: set their paths too, and sign each in once yourself. They take
+`select-apps` or `--all`; the two-week option is Steam's only. Each tool only
+downloads what is new or not cached yet, so a repeat run is quick.
+
+Set **Schedule interval** to run every tool with a path, one after another,
+every so many hours (0 keeps it manual). **Prefill now** runs one tool or all
+of them. **Check the cache is used** looks up `lancache.steamcontent.com`, the
+name Steam uses to find a LanCache, and says whether it points at the address
+you set (or, with none set, at an address on your network). If it does not,
+point your DNS at LanCache's DNS; [diagnostics.lancache.net](http://diagnostics.lancache.net)
+checks the rest of the setup.
