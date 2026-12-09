@@ -8,6 +8,25 @@ import pytest
 from romarr import hub
 
 
+def test_manual_install_and_update_share_the_plugin_guard(monkeypatch):
+    """A manual install and a plugin update cannot both reach the registry."""
+    calls = []
+
+    def install(*args):
+        calls.append(args)
+        assert hub.update_plugins()["busy"] is True
+        return {"ok": True}
+
+    monkeypatch.setattr(hub, "_run_cli", install)
+    with hub.plugin_update_guard() as acquired:
+        assert acquired
+        assert hub.install("fixture")["busy"] is True
+        assert not calls
+
+    assert hub.install("fixture")["ok"] is True
+    assert calls == [("plugin", "install", "fixture")]
+
+
 def entry(slug):
     return {"slug": slug, "name": slug.title(), "capabilities": ["search"]}
 
@@ -100,7 +119,10 @@ def test_update_inventory_uses_installed_manifest_versions(monkeypatch, tmp_path
     }
 
 
-def test_plugin_check_deduplicates_and_keeps_last_verified_status(monkeypatch, tmp_path):
+@pytest.mark.parametrize(("reason", "status"), [("lookup_failed", "failed"),
+                                             ("deadline_exceeded", "unavailable")])
+def test_plugin_check_deduplicates_and_keeps_last_verified_status(monkeypatch, tmp_path, reason, status):
+    """A failed or expired lookup keeps the last verified status and clears the offer."""
     from romarr import release_controls
 
     monkeypatch.setattr(hub, "HOME", tmp_path)
@@ -118,7 +140,7 @@ def test_plugin_check_deduplicates_and_keeps_last_verified_status(monkeypatch, t
         assert deadline > hub.time.monotonic()
         calls.append((path, repository))
         if len(calls) > 1:
-            raise release_controls.GitHubMetadataError()
+            raise release_controls.GitHubMetadataError(reason)
         return {"sha": installed}
 
     monkeypatch.setattr(release_controls, "_get", github)
@@ -132,9 +154,10 @@ def test_plugin_check_deduplicates_and_keeps_last_verified_status(monkeypatch, t
     second_pass = hub.installed_plugin_details()
     assert len(calls) == 2
     assert second_pass["one"]["update_check"] == {
-        **first_pass["one"]["update_check"], "status": "failed",
+        **first_pass["one"]["update_check"], "status": status,
     }
     assert second_pass["two"]["update_check"]["last_success_status"] == "available"
+    assert "offered_revision" not in hub._plugin_check_results()["two"]
     (tmp_path / "state.json").write_text(hub._json.dumps({"one": {**first, "ref": "next"}}))
     assert "update_check" not in hub.installed_plugin_details()["one"]
 
@@ -242,6 +265,35 @@ def test_plugin_metadata_does_not_probe_unrecognized_hosts(monkeypatch, tmp_path
     assert hub.installed_plugin_details()["private"]["update_check"]["status"] == "unavailable"
 
 
+@pytest.mark.parametrize("catalogue_result", ["exception", "partial", "stale", "complete"])
+def test_plugin_catalogue_failure_preserves_only_matching_remote_eligibility(monkeypatch, tmp_path, catalogue_result):
+    """A failed lookup is distinct from confirmation that a source is unsupported."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    info = {"source": "legacy-slug", "ref": None, "commit": "a" * 40}
+    (tmp_path / "state.json").write_text(hub._json.dumps({"known": info, "changed": info}))
+    (tmp_path / "update-checks.json").write_text(hub._json.dumps({
+        "known": {"installed": hub._plugin_identity(info), "status": "failed"},
+        "changed": {"installed": "old-identity", "remote_source": True},
+    }))
+
+    def load_all(_home):
+        if catalogue_result == "exception":
+            raise OSError("catalogue offline")
+        return SimpleNamespace(entries=[], complete=catalogue_result != "partial",
+                               stale=[object()] if catalogue_result == "stale" else [])
+
+    monkeypatch.setattr(hub, "_import", lambda: (SimpleNamespace(load_all=load_all), None))
+    monkeypatch.setattr(hub, "_installed_slugs", lambda _registry: {})
+    assert hub.check_plugin_updates()["ok"]
+    inventory, catalogue_check_available = hub._remote_plugin_inventory()
+    assert catalogue_check_available
+    assert set(inventory) == (set() if catalogue_result == "complete" else {"known"})
+    if inventory:
+        assert inventory["known"]["update_check"]["status"] == "unavailable"
+
+
 def test_plugin_check_compares_forge_revision_without_installing(monkeypatch, tmp_path):
     """Check direct and catalogue forge sources once and preserve verified results on failure."""
     from types import SimpleNamespace
@@ -290,6 +342,7 @@ def test_plugin_check_compares_forge_revision_without_installing(monkeypatch, tm
     checks = hub.installed_plugin_details()
     assert checks["one"]["update_check"]["status"] == "current"
     assert checks["two"]["update_check"]["status"] == "available"
+    assert hub._plugin_check_results()["two"]["offered_revision"] == revision
     assert calls == [("https://git.romarr.app/api/v1/repos/romarr/rom-hub-if-archive/commits",
                       {"limit": 1, "sha": ref})]
 

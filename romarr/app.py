@@ -10512,7 +10512,7 @@ class ROMarr:
             raise RetryJobSoon(result["message"])
         return result["message"]
 
-    def update_plugins(self, *, request_id=None) -> dict:
+    def update_plugins(self, *, request_id=None, verified_offers=None) -> dict:
         """Admit plugin writes only when no ROMarr worker can restart the service."""
         from . import lxc_update, selfupdate
 
@@ -10520,6 +10520,9 @@ class ROMarr:
             return (lxc_update.reserved() if lxc_update.supported(self.store.path)
                     else selfupdate.worker_reserved(selfupdate.detect()))
 
+        if verified_offers is not None:
+            return hub.update_plugins(updater_reserved=updater_reserved, request_id=request_id,
+                                      verified_offers=verified_offers)
         if request_id:
             return hub.update_plugins(updater_reserved=updater_reserved, request_id=request_id)
         return hub.update_plugins(updater_reserved=updater_reserved)
@@ -10704,7 +10707,7 @@ class ROMarr:
             preview_check = (receipt.get("result") if isinstance(receipt, dict)
                              and receipt.get("build") == self._preview_build_identity(build) else None)
         lxc_result, lxc_attempt = lxc_update.last_result() if lxc_switch else ("", "")
-        plugin_update_pending, plugin_receipts, plugins = hub.plugin_update_status()
+        plugin_update_pending, plugin_receipts, plugins, catalogue_check_available = hub.plugin_update_status()
         return {
             "running_version": VERSION,
             "preview": release_controls.active_preview(env),
@@ -10738,6 +10741,8 @@ class ROMarr:
                 "auto_update_plugins": bool(
                     self.store.settings.get("auto_update_plugins", False)),
             },
+            "plugin_update_supported": hub.plugin_update_supported(),
+            "plugin_catalogue_check_available": catalogue_check_available,
             "plugin_update_pending": plugin_update_pending,
             "plugin_update_result": plugin_receipts[next(reversed(plugin_receipts))] if plugin_receipts else None,
             "plugin_update_receipts": plugin_receipts,
@@ -15778,6 +15783,16 @@ def make_handler(service: ROMarr):
                     if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
                         return self._json(400, {"error": "Invalid update check request ID"})
                     return self._json(200, service.check_update(manual=True, request_id=request_id))
+                if name == "ApplyPluginUpdates":
+                    request_id, offers = body.get("request_id"), body.get("target")
+                    if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
+                        return self._json(400, {"error": "Invalid plugin update request ID"})
+                    if (not isinstance(offers, dict) or not offers
+                            or any(not name or not isinstance(revision, str)
+                                   or not re.fullmatch(r"[0-9a-f]{40}", revision)
+                                   for name, revision in offers.items())):
+                        return self._json(400, {"error": "Invalid verified plugin targets"})
+                    return self._json(200, service.update_plugins(request_id=request_id, verified_offers=offers))
                 if name == "PluginUpdate" and "request_id" in body:
                     request_id = body["request_id"]
                     if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):

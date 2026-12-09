@@ -26,6 +26,14 @@ The top of the Plugins page reports whether plugins can run confined on your hos
 
 A new ROMarr installs these source plugins on its first start, alongside the Compressatorium and Mister Download Manager plugins: **Archive.org**, **Homebrew** (gbdev), **libretro content**, **ScummVM freeware** and **Universal-DB**. Each was checked against its live source before it was added. They are installed once; disable any of them on the **ROM Hub** page and ROMarr leaves it disabled.
 
+## Check for plugin updates
+
+On installations that support plugin updates, open **System → Update** to check
+installed plugins with a supported remote source. Use **Check Now** to retry a
+failed check. **Update Plugins** appears when ROMarr verifies a different revision
+or a move to a supported repository. Local-only plugins stay under
+**Hub → Plugins**.
+
 ## Install and use a searchable plugin
 
 1. Open **Hub → Plugins**.

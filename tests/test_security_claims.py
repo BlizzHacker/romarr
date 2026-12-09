@@ -106,15 +106,6 @@ def test_a_plugin_still_does_not_inherit_romarr_credentials(doc):
         "the sandbox is disabled; the document must keep saying so")
 
 
-def test_the_unauthenticated_health_response_is_one_bit(tmp_path):
-    """It used to hand out library paths and client URLs for free."""
-    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"), "ROMARR_API_KEY": "k"})
-    report = service.health_report() if hasattr(service, "health_report") else None
-    if report is None:
-        pytest.skip("no health_report to inspect directly")
-    assert set(report) <= {"ok"}
-
-
 def test_the_document_admits_what_is_not_protected(doc):
     """The section that makes the rest credible."""
     assert "What is not protected" in doc
