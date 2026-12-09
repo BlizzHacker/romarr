@@ -87,6 +87,19 @@
   </keywords>
 
   <releases>
+    <release version="1.24.4" date="2026-12-09">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.24.4</url>
+      <description>
+        <ul>
+          <li>Release validation. Update tests now run correctly from a tagged checkout. This patch carries forward the Apple clients and Igir improvements from 1.24.3 through the full package and store pipeline.</li>
+          <li>iPhone, iPad and Mac clients. Native clients for an existing ROMarr server add saved connections, native dialogs and downloads. GitHub Actions builds and tests the Apple apps. App Store Connect credentials are required for signed TestFlight distribution.</li>
+          <li>Faster repeat Igir runs. Igir can reuse its hash cache across dry runs and incremental imports. Set ROMARR_IGIR_TIMEOUT for larger jobs or ROMARR_IGIR_CACHE to move or disable the cache.</li>
+          <li>Health page backups. Back up settings now sends the request and reports the outcome directly in the Health header.</li>
+          <li>Store delivery. Stable releases run the existing Google Play Alpha and Microsoft Store publishing jobs. A scheduled check reports access and submission problems.</li>
+          <li>Optional RecompLauncher Bridge 1.1.0. The Wanted push works on ROMarr 1.24.2 and later. Its opt-in watcher syncs saved, favorite and installed recomps. See the plugin release.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.24.2" date="2026-12-08">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.24.2</url>
       <description>
