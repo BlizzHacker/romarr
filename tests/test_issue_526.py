@@ -8,7 +8,7 @@ output again.
 from __future__ import annotations
 
 import subprocess
-import threading
+import sys
 from pathlib import Path
 
 from romarr import hub
@@ -67,24 +67,31 @@ def test_526_a_dry_run_and_the_real_run_share_one_cache(tmp_path, monkeypatch):
 
 
 def test_526_a_concurrent_run_uses_its_own_cache_instead_of_waiting(tmp_path, monkeypatch):
-    """Two Igir processes writing one cache file would corrupt it; the second
-    run gets a throwaway cache rather than blocking for hours behind the first."""
+    """A second ROMarr process falls back while the shared cache is locked."""
     calls = _fake_igir(tmp_path, monkeypatch)
-    assert hub._IGIR_CACHE_LOCK.acquire(blocking=False)
-    try:
-        assert hub.run_igir(_cfg(tmp_path))["ok"]
-    finally:
-        hub._IGIR_CACHE_LOCK.release()
-    cache = Path(_arg(calls[0], "--cache-path"))
-    assert cache != (tmp_path / "hub-home").resolve() / "igir-cache.json"
-    assert not cache.exists()
-
-
-def test_526_the_lock_is_released_after_a_run(tmp_path, monkeypatch):
-    _fake_igir(tmp_path, monkeypatch)
-    hub.run_igir(_cfg(tmp_path))
-    assert hub._IGIR_CACHE_LOCK.acquire(blocking=False)
-    hub._IGIR_CACHE_LOCK.release()
+    code = (
+        "import sys; from romarr import hub; "
+        "from pathlib import Path; hub.HOME = Path(sys.argv[1]); "
+        "with_lock = hub._igir_cache_path(sys.argv[2]); "
+        "print(with_lock.__enter__(), flush=True); sys.stdin.read(); "
+        "with_lock.__exit__(None, None, None)"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", code, str(hub.HOME), str(tmp_path)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    ) as holder:
+        persistent = hub.HOME / "igir-cache.json"
+        try:
+            assert Path(holder.stdout.readline().strip()) == persistent
+            assert hub.run_igir(_cfg(tmp_path))["ok"]
+            cache = Path(_arg(calls[0], "--cache-path"))
+            assert cache != persistent
+            assert not cache.exists()
+        finally:
+            holder.stdin.close()
+        assert holder.wait(timeout=10) == 0
+    assert hub.run_igir(_cfg(tmp_path))["ok"]
+    assert Path(_arg(calls[-1], "--cache-path")) == persistent
 
 
 def test_526_the_lock_is_released_when_igir_times_out(tmp_path, monkeypatch):
@@ -95,8 +102,8 @@ def test_526_the_lock_is_released_when_igir_times_out(tmp_path, monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", boom)
     assert not hub.run_igir(_cfg(tmp_path))["ok"]
-    assert hub._IGIR_CACHE_LOCK.acquire(blocking=False)
-    hub._IGIR_CACHE_LOCK.release()
+    with hub._igir_cache_path(str(tmp_path)) as cache:
+        assert cache == hub.HOME / "igir-cache.json"
 
 
 def test_526_the_operator_can_move_or_disable_the_cache(tmp_path, monkeypatch):
@@ -109,7 +116,3 @@ def test_526_the_operator_can_move_or_disable_the_cache(tmp_path, monkeypatch):
     monkeypatch.setenv("ROMARR_IGIR_CACHE", "off")
     hub.run_igir(_cfg(tmp_path))
     assert not Path(_arg(calls[-1], "--cache-path")).exists()
-
-
-def test_526_the_cache_lock_is_a_real_lock():
-    assert isinstance(hub._IGIR_CACHE_LOCK, type(threading.Lock()))
