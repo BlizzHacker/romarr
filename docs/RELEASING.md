@@ -1,29 +1,33 @@
 # Releasing ROMarr
 
-One tag publishes every channel. After a release `vX.Y.Z` exists on GitHub,
-`.github/workflows/release-pipeline.yml` does the rest, and the steps that
-promote a build to people wait for one approval.
+Publishing a stable GitHub release starts the package and store workflows.
+Configured channels submit through the `release` environment. Store review,
+certification, and public rollout follow each store's process.
 
 ## What you do
 
 1. Open the **release PR**: raise `versionCode` and `versionName` in
    `desktop/android/app/build.gradle` and `<Version>` in
-   `desktop/windows/ROMarr.Desktop.csproj`. Merge it.
+   `desktop/windows/ROMarr.Desktop.csproj`. Update the README when an install
+   path, a supported platform, or a feature it describes changes. Merge the PR.
 2. Publish the release on the merge commit (use its full SHA, a short one is rejected):
 
    ```bash
-   gh release create vX.Y.Z --target <full-sha> --title "ROMarr X.Y.Z" --notes-file notes.md
+   gh release create vX.Y.Z --target <full-sha> --title "ROMarr X.Y.Z" --notes-file notes.md --generate-notes
    ```
 
-   Start the notes with `## New in ROMarr X.Y` and a bullet list. The same bullets
-   become the Google Play changelog, the winget release notes and the Flatpak
-   release entry; text after the next heading is ignored.
+   Start with `## New in ROMarr X.Y.Z` and bullets covering user-visible changes
+   and platform availability. Those bullets also supply the store and package
+   changelogs. GitHub appends the merged PRs, and the README's latest-release
+   link follows each stable release automatically.
 3. Merge the **packaging PR** that the pipeline opens (below). `nas-packages` waits
    up to 60 minutes after the release for it.
-4. Open the `release-pipeline` run, choose **Review deployments**, and approve
-   `release`. Google Play, the Microsoft Store, winget and the Homebrew tap start together.
+4. Check the `release-pipeline` run for store and package submission results.
+   If the repository uses a reviewer gate, approve the `release` deployment.
 
 ## What runs, and when
+
+Jobs using the release environment wait for a reviewer only when that environment has reviewers configured.
 
 | Job | Starts | Needs |
 |---|---|---|
@@ -31,9 +35,9 @@ promote a build to people wait for one approval.
 | `packaging-pr` | at once | Rewrites all store and NAS packages for the tag and opens the PR. Every repeated checksum is checked against the release before the PR exists: source tarball (Flatpak, Homebrew, Synology), image digest (Umbrel, TrueNAS), `SHA256SUMS.txt` (winget). |
 | `render-packaging` | at once | Waits up to 60 minutes for that PR to merge, then verifies the merged files, including that the ZIP really contains `ROMarr-X.Y.Z-win-x64/ROMarr.exe`. |
 | `android-build` | at once | Builds the App Bundle from the tag with no signing key present, and checks its package, `versionName` and `versionCode`. |
-| `play` | after approval | Signs with the upload key, uploads to the closed track with `fastlane supply`. |
-| `msstore` | after approval | Downloads the MSIX, checks it against `SHA256SUMS.txt`, submits it with Microsoft's `msstore` CLI. |
-| `winget` | after approval | Opens the new-version PR on `microsoft/winget-pkgs` with `komac`. |
+| `play` | after validation | Signs with the upload key, uploads to the closed track with `fastlane supply`. |
+| `msstore` | after validation | Downloads the MSIX, checks it against `SHA256SUMS.txt`, submits it with Microsoft's `msstore` CLI. |
+| `winget` | after packaging | Opens the new-version PR on `microsoft/winget-pkgs` with `komac`. |
 | `homebrew` | after approval | Pushes the merged `packaging/homebrew` formula to `BlizzHacker/homebrew-romarr`. |
 | `apple.yml` → `app-store` | after approval | Its own workflow, on every published non-prerelease release. Archives the iPhone/iPad and Mac apps on GitHub's `macos-26` runner (Xcode 26), signs them with Xcode's cloud-managed certificates and uploads both to App Store Connect. They land in TestFlight. |
 
@@ -42,15 +46,15 @@ Nothing in the pipeline uploads to, replaces or deletes a GitHub release asset.
 
 ## One-time setup (the owner does this)
 
-Nothing below can be done by CI or an assistant: each step needs the owner's
-sign-in. Add secrets under **Settings > Environments > release > Environment secrets**
+Grant access in the relevant store, then add secrets under
+**Settings > Environments > release > Environment secrets**
 unless a row says repository secret.
 
 ### 1. The `release` environment
 
 Settings > Environments > **release**:
 
-- **Required reviewers**: add yourself. This is the promotion gate.
+- **Required reviewers**: leave empty for unattended publishing. Add reviewers if you want to approve each release.
 - **Deployment branches and tags**: *Selected*, then add the branch `main` and the tag pattern `v*`.
 
 ### 2. Secrets and variables
@@ -82,8 +86,8 @@ Settings > Environments > **release**:
 | `MS_STORE_ROLLOUT_PERCENT` | variable | Optional gradual package rollout, 1 to 99. |
 | `RELEASE_PACKAGING_AUTOMERGE` | variable | Optional. `true` asks GitHub to merge the packaging PR when its checks pass. Off by default; the repository must allow auto-merge. |
 
-A job whose secrets are missing prints which ones, writes the same line to its
-summary, and ends green. Nothing is published for that channel.
+Set `STORE_SECRETS_REQUIRED=true` so missing Google Play or Microsoft Store credentials
+fail the job. The scheduled store health workflow checks access and reports failures.
 
 ### 3. Google Play
 
