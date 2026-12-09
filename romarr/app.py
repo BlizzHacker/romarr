@@ -69,7 +69,7 @@ from .backlog import BacklogStore, pc_intel_links
 from .scene_feed import SceneFeed
 from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
-from . import discover_saved, gamevault, i18n, lancache, release_classifier, update_retention
+from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, update_retention
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
@@ -893,6 +893,7 @@ class ROMarr:
         # xREL.to scene release dates for Discover, fetched on demand and cached.
         self.scene_feed = SceneFeed()
         self.time_to_beat_cache = TimeToBeat()
+        self.trending_mods_cache = nexus_mods.TrendingMods(VERSION)
         self.lancache_prefill = lancache.PrefillRunner()
 
         # Where ROMs are filed. LIBRARY_PATH is the name that matches a
@@ -2360,8 +2361,9 @@ class ROMarr:
         # is a naming convention, not a boundary, and `_romm_url` proves the
         # convention is not a reliable one to filter on.
         out["github_token_set"] = bool(str(out.get("_github_token") or "").strip())
+        out["nexus_mods_api_key_set"] = bool(str(out.get(nexus_mods.SETTING_KEY) or "").strip())
         for secret in ("_api_key", "_password_hash", "_peers",
-                       "_oidc_client_secret", "_github_token"):
+                       "_oidc_client_secret", "_github_token", nexus_mods.SETTING_KEY):
             out.pop(secret, None)
         # Everything else that carries a credential, by the same masking the
         # dedicated endpoints already use. The dedicated endpoints masked these;
@@ -4737,6 +4739,11 @@ class ROMarr:
         key = lancache.PROVIDER_KEYS[prov]
         return self.lancache_prefill.start(s.get(key, ""), mode, system,
                                            dry_run=dry_run, provider=prov)
+
+    def trending_mods(self, title: str) -> dict:
+        """Nexus Mods' trending mods for a game page, cached; never raises."""
+        return self.trending_mods_cache.get(
+            self.store.settings.get(nexus_mods.SETTING_KEY, ""), title)
 
     def time_to_beat(self, title: str) -> dict:
         """IGDB's time-to-beat for a game page, cached; never raises."""
@@ -12936,6 +12943,8 @@ def make_handler(service: ROMarr):
                 if not term or len(term) > 200:
                     return self._json(400, {"error": "q is required"})
                 return self._json(200, service.lookup(term, (query.get("platform") or [""])[0]))
+            if route.path == "/api/v1/game/trending-mods":
+                return self._json(200, service.trending_mods((query.get("title") or [""])[0]))
             if route.path == "/api/v1/game/time-to-beat":
                 return self._json(200, service.time_to_beat((query.get("title") or [""])[0]))
             if route.path == "/api/v1/lancache/prefill":
@@ -15959,6 +15968,11 @@ def make_handler(service: ROMarr):
                     body["_github_token"] = ""
                 elif "_github_token" in body and body["_github_token"] in ("", "********"):
                     body.pop("_github_token")
+                # And for the Nexus Mods key.
+                if body.pop("clear_nexus_mods_api_key", False):
+                    body[nexus_mods.SETTING_KEY] = ""
+                elif body.get(nexus_mods.SETTING_KEY, None) in ("", "********"):
+                    body.pop(nexus_mods.SETTING_KEY, None)
                 # Serialize public settings writes with the updater launch.
                 try:
                     with service._lock:

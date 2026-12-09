@@ -382,6 +382,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "lancache_prefill_interval_hours": 0,  # 0 = manual only
     "lancache_prefill_mode": "selected",
     "lancache_prefill_os": "windows",
+    "nexus_mods_api_key": "",  # nexus_mods.py: the user's own key; "" turns trending mods off
     "lancache_address": "",   # lancache.py: the cache's IP, for the DNS check; "" = any private address
     "game_package_folders": True,   # RomM libraries: base/update/DLC in <Title>/, update/, dlc/
     "retain_downloads_after_import": True,
@@ -1216,6 +1217,11 @@ class Store:
                     from .lancache import validate_program
                     validate_program(path, prov)
                 patch = dict(patch, **{key: path})
+        if "nexus_mods_api_key" in patch:
+            key = str(patch["nexus_mods_api_key"] or "").strip()
+            if len(key) > 512 or any(c.isspace() or not c.isprintable() for c in key):
+                raise ValueError("nexus_mods_api_key must be the API key from your Nexus Mods account")
+            patch = dict(patch, nexus_mods_api_key=key)
         if "lancache_address" in patch:
             from .lancache import parse_address
             patch = dict(patch, lancache_address=parse_address(patch["lancache_address"]))

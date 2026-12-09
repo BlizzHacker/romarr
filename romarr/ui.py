@@ -3641,10 +3641,10 @@ RENDER.game=async()=>{
     ${cover?`<img src="${esc(cover)}" alt="${esc(d.title)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
-    ${d.title?`<p class="help" id="game-mods">Trending mods:
+    ${d.title?`<div id="game-mods"><p class="help">Mods:
       <a href="https://www.nexusmods.com/search/?gsearch=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">Nexus Mods ↗</a> ·
       <a href="https://gamebanana.com/search?_sSearchString=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">GameBanana ↗</a> ·
-      <a href="https://www.moddb.com/mods?filter=t&kw=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">ModDB ↗</a></p>`:''}
+      <a href="https://www.moddb.com/mods?filter=t&kw=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">ModDB ↗</a></p></div>`:''}
     ${offlineNote?`<p class="help" role="status">${esc(offlineNote)}</p>`:''}
     ${d.link_notice?`<p class="help" role="status" id="game-link-notice">${esc(d.link_notice)}</p>`:''}
     <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
@@ -3661,6 +3661,7 @@ RENDER.game=async()=>{
   wireOtherPlatforms(d,current);
   if(d.title)gameJournal(d,current);
   if(d.title)gameTimeToBeat(d,current);
+  if(d.title)gameTrendingMods(d,current);
   const romm=$('#game-romm');
   if(romm){const url=gameDetailURL(d.romm_url);if(url)romm.href=url;else romm.remove();}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
@@ -3722,6 +3723,25 @@ async function gameTimeToBeat(d,current){
   if(!parts.length)return;
   el.textContent=`Time to beat: ${parts.join(' · ')} (IGDB${r.count?`, ${r.count} players`:''})`;
   el.hidden=false;
+}
+// Nexus Mods' trending mods for the game, after the page, when the user set
+// their own Nexus Mods key. Without one the search links stay as they are.
+function trendingModsHtml(r){
+  if(!r||!Array.isArray(r.mods)||!r.mods.length) return '';
+  const rows=r.mods.map(m=>`<li><a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">${esc(m.name)}</a>`
+    +(m.author?` <span class="help">by ${esc(m.author)}</span>`:'')
+    +(m.endorsements?` <span class="help">· ${esc(m.endorsements)} endorsements</span>`:'')
+    +(m.summary?`<div class="help">${esc(m.summary)}</div>`:'')+`</li>`).join('');
+  return `<h3>Trending mods</h3><ol style="margin:4px 0 6px 18px;padding:0">${rows}</ol>`
+    +(r.page?`<p class="help"><a href="${esc(r.page)}" target="_blank" rel="noopener noreferrer">More on Nexus Mods ↗</a></p>`:'');
+}
+async function gameTrendingMods(d,current){
+  const r=await j('/api/v1/game/trending-mods?title='+encodeURIComponent(d.title)).catch(()=>null);
+  const box=$('#game-mods');
+  if(!current()||!box||!r||!r.configured)return;
+  if(r.error){box.insertAdjacentHTML('beforeend',`<p class="help">${esc(r.error)}</p>`);return;}
+  const html=trendingModsHtml(r);
+  if(html) box.insertAdjacentHTML('afterbegin',html);
 }
 // Play journal and screenshots: dated sessions with a length and a note,
 // and the user's own screenshots. Keyed like the backlog, by platform and
@@ -8546,6 +8566,13 @@ RENDER.general=async()=>{
        Plugins install from GitHub, GitLab, Codeberg, sourcehut, Bitbucket,
        git.moveweight.com, git.romarr.app, git.blizzhackers.net and git.blizzhackers.com. Add the host of your own git forge here, comma separated.
        Only https sources are accepted.</div></div>`
+  +`<div class="field"><label>Nexus Mods API key (trending mods)</label>
+     <input type="password" data-k="nexus_mods_api_key" autocomplete="new-password" maxlength="512"
+       placeholder="${SETTINGS.nexus_mods_api_key_set?'Saved. Leave blank to keep it':'Not set'}">
+     <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
+       Shows the mods trending on Nexus Mods on each PC game's page. Copy your personal
+       API key from nexusmods.com &rarr; Site preferences &rarr; API Keys. It is sent only
+       to api.nexusmods.com, only when you open a game page, and never shown again.</div></div>`
   +`<div class="field"><label>GitHub token for ROM Hub plugins</label>
      <input type="password" data-k="_github_token" autocomplete="new-password" maxlength="255"
        placeholder="${SETTINGS.github_token_set?'Saved. Leave blank to keep it':'Not set'}">
