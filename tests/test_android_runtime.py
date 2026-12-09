@@ -58,3 +58,19 @@ def test_android_app_shows_the_web_ui_dialogs_and_file_pickers():
     assert "answered.compareAndSet(false, true)" in dialogs
     assert "setOnDismissListener" in dialogs
     assert "FileChooserParams.parseResult(result, data)" in dialogs
+
+
+def test_android_beta_links_use_the_self_serve_closed_test():
+    """Every in-app beta link must reach the Google Group plus closed-test opt-in.
+
+    The internal-testing track only admits email addresses added by hand in
+    Play Console, so linking to it makes every new tester wait for an invite.
+    """
+    root = Path(__file__).resolve().parents[1]
+    ui = (root / "romarr" / "ui.py").read_text(encoding="utf-8")
+    site = (root / "website" / "index.html").read_text(encoding="utf-8")
+    opt_in = "https://play.google.com/apps/testing/org.romarr.android"
+    assert "apps/internaltest" not in ui
+    assert "apps/internaltest" not in site
+    assert ui.count(opt_in) >= 2
+    assert opt_in in site
