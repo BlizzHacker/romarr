@@ -40,6 +40,17 @@ msstore apps get "$PRODUCT_ID" > /dev/null || die "The Azure AD app cannot read 
 
 current=$(msstore submission get "$PRODUCT_ID" 2> /dev/null || true)
 if grep -qF "ROMarr-$VERSION-win-x64" <<<"$current"; then
+  # A draft that holds this MSIX but was never committed is not "already there":
+  # nothing reaches certification until it is committed.
+  if grep -qiE '"status"[[:space:]]*:[[:space:]]*"PendingCommit"' <<<"$current"; then
+    if is_dry_run; then
+      summary "- **Microsoft Store**: dry run. An uncommitted draft already holds $VERSION; a real run commits it."
+      exit 0
+    fi
+    msstore submission publish "$PRODUCT_ID"
+    summary "- **Microsoft Store**: committed the existing $VERSION draft for certification."
+    exit 0
+  fi
   notice "Microsoft Store already has it" "A submission for $VERSION already exists; nothing was changed."
   summary "- **Microsoft Store**: a submission for $VERSION already exists; left alone."
   exit 0
