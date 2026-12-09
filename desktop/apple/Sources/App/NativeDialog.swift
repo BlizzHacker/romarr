@@ -13,11 +13,9 @@ import AppKit
 enum NativeDialog {
     static func alert(_ message: String, title: String, from view: WKWebView) async {
         #if os(iOS)
-        guard let presenter = presenter(for: view) else { return }
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            let sheet = UIAlertController(title: title, message: message, preferredStyle: .alert)
-            sheet.addAction(UIAlertAction(title: "OK", style: .default) { _ in done.resume() })
-            presenter.present(sheet, animated: true)
+        let sheet = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        await present(sheet, from: view, cancelled: ()) { finish in
+            sheet.addAction(UIAlertAction(title: "OK", style: .default) { _ in finish(()) })
         }
         #else
         let sheet = panel(title: title, message: message, buttons: ["OK"])
@@ -27,12 +25,10 @@ enum NativeDialog {
 
     static func confirm(_ message: String, title: String, from view: WKWebView) async -> Bool {
         #if os(iOS)
-        guard let presenter = presenter(for: view) else { return false }
-        return await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
-            let sheet = UIAlertController(title: title, message: message, preferredStyle: .alert)
-            sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in done.resume(returning: false) })
-            sheet.addAction(UIAlertAction(title: "OK", style: .default) { _ in done.resume(returning: true) })
-            presenter.present(sheet, animated: true)
+        let sheet = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        return await present(sheet, from: view, cancelled: false) { finish in
+            sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in finish(false) })
+            sheet.addAction(UIAlertAction(title: "OK", style: .default) { _ in finish(true) })
         }
         #else
         let sheet = panel(title: title, message: message, buttons: ["OK", "Cancel"])
@@ -42,15 +38,13 @@ enum NativeDialog {
 
     static func prompt(_ message: String, defaultText: String?, title: String, from view: WKWebView) async -> String? {
         #if os(iOS)
-        guard let presenter = presenter(for: view) else { return nil }
-        return await withCheckedContinuation { (done: CheckedContinuation<String?, Never>) in
-            let sheet = UIAlertController(title: title, message: message, preferredStyle: .alert)
-            sheet.addTextField { $0.text = defaultText }
-            sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in done.resume(returning: nil) })
+        let sheet = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        sheet.addTextField { $0.text = defaultText }
+        return await present(sheet, from: view, cancelled: nil as String?) { finish in
+            sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in finish(nil) })
             sheet.addAction(UIAlertAction(title: "OK", style: .default) { [weak sheet] _ in
-                done.resume(returning: sheet?.textFields?.first?.text ?? "")
+                finish(sheet?.textFields?.first?.text ?? "")
             })
-            presenter.present(sheet, animated: true)
         }
         #else
         let sheet = panel(title: title, message: message, buttons: ["OK", "Cancel"])
@@ -68,11 +62,36 @@ enum NativeDialog {
     }
 
     #if os(iOS)
-    /// The front-most view controller of the web view's window.
+    /// The front-most controller, provided its window and presentation are stable.
     static func presenter(for view: UIView) -> UIViewController? {
-        var top = view.window?.rootViewController
-        while let next = top?.presentedViewController { top = next }
+        guard let window = view.window, var top = window.rootViewController else { return nil }
+        while let next = top.presentedViewController {
+            guard !top.isBeingDismissed, !next.isBeingDismissed, !next.isBeingPresented else { return nil }
+            top = next
+        }
+        guard top.viewIfLoaded?.window === window, !top.isBeingDismissed, !top.isBeingPresented else {
+            return nil
+        }
         return top
+    }
+
+    /// Reply once even when UIKit declines to present a dialog.
+    private static func present<T>(_ sheet: UIAlertController, from view: WKWebView, cancelled: T,
+                                   actions: (@escaping (T) -> Void) -> Void) async -> T {
+        guard let presenter = presenter(for: view) else { return cancelled }
+        return await withCheckedContinuation { continuation in
+            var pending: CheckedContinuation<T, Never>? = continuation
+            let finish: (T) -> Void = { value in
+                guard let reply = pending else { return }
+                pending = nil
+                reply.resume(returning: value)
+            }
+            actions(finish)
+            presenter.present(sheet, animated: true)
+            if sheet.presentingViewController == nil {
+                finish(cancelled)
+            }
+        }
     }
     #else
     private static func panel(title: String, message: String, buttons: [String]) -> NSAlert {
