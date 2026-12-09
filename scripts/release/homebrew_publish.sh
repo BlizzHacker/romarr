@@ -20,9 +20,9 @@ fi
 [ "$(tag_version "$formula")" = "$VERSION" ] || die "The formula names $(tag_version "$formula"), the release is $VERSION."
 
 work="${RUNNER_TEMP:-/tmp}/tap"
-auth=$(printf 'x-access-token:%s' "$TAP_TOKEN" | base64 -w0)
-echo "::add-mask::$auth"
-git -c "http.extraheader=AUTHORIZATION: basic $auth" clone -q --depth 1 "${TAP_URL:-https://github.com/$tap.git}" "$work"
+# The public tap can be read without a publishing credential.
+export GIT_TERMINAL_PROMPT=0
+git clone -q --depth 1 "${TAP_URL:-https://github.com/$tap.git}" "$work"
 
 published="$work/Formula/romarr.rb"
 if [ -f "$published" ]; then
@@ -49,5 +49,8 @@ if is_dry_run; then
 fi
 git -C "$work" -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
   commit -q -m "romarr $VERSION"
-git -C "$work" -c "http.extraheader=AUTHORIZATION: basic $auth" push -q origin HEAD
+auth=$(printf 'x-access-token:%s' "${TAP_TOKEN:?A tap token is required to publish}" | base64 -w0)
+echo "::add-mask::$auth"
+git -C "$work" -c "http.extraheader=AUTHORIZATION: basic $auth" push -q origin HEAD ||
+  die "Homebrew push failed. Verify HOMEBREW_TAP_TOKEN has write access to $tap and retry."
 summary "- **Homebrew tap**: $tap moved to $VERSION."

@@ -317,11 +317,25 @@ def formula_file(tmp_path, version):
 
 
 @needs_bash
-def test_homebrew_dry_run_shows_the_change_and_pushes_nothing(tmp_path, tap):
-    run("homebrew_publish.sh", str(formula_file(tmp_path, "1.1.0")), tmp_path=tmp_path, TAP_TOKEN="t", TAP_URL=str(tap),
-        VERSION="1.1.0", DRY_RUN="true")
+def test_homebrew_dry_run_shows_the_change_without_a_token(tmp_path, tap, monkeypatch):
+    monkeypatch.delenv("TAP_TOKEN", raising=False)
+    done = run("homebrew_publish.sh", str(formula_file(tmp_path, "1.1.0")), tmp_path=tmp_path,
+               TAP_URL=str(tap), VERSION="1.1.0", DRY_RUN="true")
+    assert "::add-mask::" not in done.stdout
     assert "dry run" in (tmp_path / "summary").read_text()
     assert "v1.0.0" in git(tap, "show", "main:Formula/romarr.rb").stdout
+
+
+def test_homebrew_workflow_rehearses_without_publishing_credentials():
+    homebrew = jobs()["homebrew"]
+    assert "if: needs.validate.outputs.dry_run != 'true'" in homebrew
+    assert homebrew.count("if: needs.validate.outputs.dry_run == 'true' || steps.cfg.outputs.configured == 'true'") == 2
+    assert "TAP_TOKEN: ${{ needs.validate.outputs.dry_run != 'true' && secrets.HOMEBREW_TAP_TOKEN || '' }}" in homebrew
+
+
+def test_release_rehearsals_do_not_open_or_close_publishing_incidents():
+    alert = jobs()["alert"]
+    assert "(github.event_name != 'workflow_dispatch' || !inputs.dry_run)" in alert.split("steps:", 1)[0]
 
 
 @needs_bash

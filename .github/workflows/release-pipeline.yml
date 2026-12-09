@@ -496,18 +496,19 @@ jobs:
           persist-credentials: false
       - name: Check configuration
         id: cfg
+        if: needs.validate.outputs.dry_run != 'true'
         env:
-          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ needs.validate.outputs.dry_run != 'true' && secrets.HOMEBREW_TAP_TOKEN || '' }}
         run: scripts/release/require_secrets.sh "Homebrew tap" HOMEBREW_TAP_TOKEN
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: steps.cfg.outputs.configured == 'true'
+        if: needs.validate.outputs.dry_run == 'true' || steps.cfg.outputs.configured == 'true'
         with:
           name: packaging-render
           path: render
       - name: Update BlizzHacker/homebrew-romarr
-        if: steps.cfg.outputs.configured == 'true'
+        if: needs.validate.outputs.dry_run == 'true' || steps.cfg.outputs.configured == 'true'
         env:
-          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_TOKEN: ${{ needs.validate.outputs.dry_run != 'true' && secrets.HOMEBREW_TAP_TOKEN || '' }}
           DRY_RUN: ${{ needs.validate.outputs.dry_run }}
           VERSION: ${{ needs.validate.outputs.version }}
         run: scripts/release/homebrew_publish.sh render/homebrew/Formula/romarr.rb
@@ -545,7 +546,7 @@ jobs:
   alert:
     name: alert
     needs: [validate, packaging-pr, render-packaging, android-build, play, msstore, winget, homebrew]
-    if: always() && github.event_name != 'pull_request'
+    if: always() && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || !inputs.dry_run)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
