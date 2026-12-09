@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.24.4
+PackageVersion: 1.24.5
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,13 +29,9 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Release validation. Update tests now run correctly from a tagged checkout. This patch carries forward the Apple clients and Igir improvements from 1.24.3 through the full package and store pipeline.
-  - iPhone, iPad and Mac clients. Native clients for an existing ROMarr server add saved connections, native dialogs and downloads. GitHub Actions builds and tests the Apple apps. App Store Connect credentials are required for signed TestFlight distribution.
-  - Faster repeat Igir runs. Igir can reuse its hash cache across dry runs and incremental imports. Set ROMARR_IGIR_TIMEOUT for larger jobs or ROMARR_IGIR_CACHE to move or disable the cache.
-  - Health page backups. Back up settings now sends the request and reports the outcome directly in the Health header.
-  - Store delivery. Stable releases run the existing Google Play Alpha and Microsoft Store publishing jobs. A scheduled check reports access and submission problems.
-  - Optional RecompLauncher Bridge 1.1.0. The Wanted push works on ROMarr 1.24.2 and later. Its opt-in watcher syncs saved, favorite and installed recomps. See the plugin release.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.24.4
+  - Android app: confirmations work again. Actions that ask "are you sure?" now show their dialog in the Android app instead of doing nothing, and alerts, prompts and file pickers work too. Thanks to the user who reported it.
+  - Safer plugin updates. System → Update shows ROM Hub plugin updates only where this install can apply them, and Update Plugins installs only the revisions ROMarr verified. If an offer changed since the check, your installed plugins stay as they are and ROMarr asks you to check again (thanks @TenchiMisaki).
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.24.5
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md

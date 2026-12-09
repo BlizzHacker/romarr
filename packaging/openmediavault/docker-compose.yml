@@ -15,7 +15,7 @@
 
 services:
   romarr:
-    image: ghcr.io/blizzhacker/romarr:1.24.4
+    image: ghcr.io/blizzhacker/romarr:1.24.5
     container_name: romarr
     restart: unless-stopped
     ports:
