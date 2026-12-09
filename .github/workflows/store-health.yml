@@ -1,0 +1,116 @@
+name: store-health
+
+# Every week, prove both stores will accept the next release: credentials,
+# permissions, no website-made Store draft in the way, and the Partner Center
+# key not about to expire. Publishes nothing. Failures open an issue.
+
+on:
+  schedule:
+    - cron: "17 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MSSTORE_VERSION: "0.4.4"
+  MSSTORE_SHA256: 8c1283643530afede36d935c532e252dd69240d30432775794ad1598bce3c162
+  MSSTORE_WIN_SHA256: d288a324541dc68244a683eb5b6445e9239bb47d1e6acf5cca4d1476017f1447
+  PLAY_PACKAGE: org.romarr.android
+  DEFAULT_MS_STORE_PRODUCT_ID: 9PN1VX549NSW
+
+jobs:
+  msstore:
+    name: Microsoft Store
+    runs-on: windows-latest
+    timeout-minutes: 20
+    # Shares the release environment's secrets. It has no required reviewers on
+    # purpose (stores update without a click); adding some would also hold this check.
+    environment: release
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      configured: ${{ steps.cfg.outputs.configured }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check configuration
+        id: cfg
+        env:
+          AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          SELLER_ID: ${{ secrets.SELLER_ID }}
+          STORE_SECRETS_REQUIRED: ${{ vars.STORE_SECRETS_REQUIRED }}
+        run: |
+          scripts/release/require_secrets.sh "Microsoft Store health" AZURE_AD_TENANT_ID \
+            AZURE_AD_APPLICATION_CLIENT_ID AZURE_AD_APPLICATION_SECRET SELLER_ID
+      - name: Credentials, open drafts and key expiry
+        if: steps.cfg.outputs.configured == 'true'
+        env:
+          AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          SELLER_ID: ${{ secrets.SELLER_ID }}
+          PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID || env.DEFAULT_MS_STORE_PRODUCT_ID }}
+          MS_STORE_KEY_EXPIRES: ${{ vars.MS_STORE_KEY_EXPIRES }}
+        run: scripts/release/store_health.sh
+
+  play:
+    name: Google Play
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    # Google allows one open edit per account and app: a health edit opened while
+    # fastlane uploads would invalidate the upload. Same group as the release's Play job.
+    concurrency:
+      group: google-play-edit-org.romarr.android
+      cancel-in-progress: false
+    outputs:
+      configured: ${{ steps.cfg.outputs.configured }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check configuration
+        id: cfg
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          STORE_SECRETS_REQUIRED: ${{ vars.STORE_SECRETS_REQUIRED }}
+        run: scripts/release/require_secrets.sh "Google Play health" PLAY_SERVICE_ACCOUNT_JSON
+      - name: Service account can edit the app
+        if: steps.cfg.outputs.configured == 'true'
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          PLAY_TRACK: ${{ vars.PLAY_TRACK }}
+        run: python3 scripts/release/play_health.py
+
+  alert:
+    name: alert
+    needs: [msstore, play]
+    if: always() && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open, update or close the alert issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULTS: ${{ toJSON(needs) }}
+          TITLE: "Store publishing health check failed"
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          failed=$(jq -r '[to_entries[] | select(.value.result == "failure") | .key] | join(", ")' <<<"$RESULTS")
+          issue=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$failed" ]; then
+            body="Failed: $failed. Run: $RUN_URL"
+            if [ -n "$issue" ]; then gh issue comment "$issue" --body "$body"
+            else gh issue create --title "$TITLE" --body "$body The next release would not reach that store. The run's step summary says why."; fi
+          elif [ -n "$issue" ] && jq -e '[.msstore, .play] | all(.result == "success" and .outputs.configured == "true")' <<<"$RESULTS" > /dev/null; then
+            # A cancelled, skipped or unconfigured check verified nothing.
+            gh issue close "$issue" --comment "Fixed: $RUN_URL verified both stores."
+          fi

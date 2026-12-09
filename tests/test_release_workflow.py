@@ -102,7 +102,7 @@ def test_shell_helpers_are_strict_executable_and_lf(script):
     path = SCRIPTS / script
     data = path.read_bytes()
     assert b"\r" not in data
-    if script != "lib.sh":
+    if script not in ("lib.sh", "msstore_lib.sh"):  # sourced libraries, not entry points
         assert b"set -euo pipefail" in data
         assert path.stat().st_mode & stat.S_IXUSR, f"{script} must be executable"
 
@@ -405,8 +405,9 @@ def test_the_store_job_runs_where_the_cli_can_keep_its_credential():
     assert re.search(r"defaults:\n\s+run:\n\s+shell: bash", job)
     text = WORKFLOW.read_text(encoding="utf-8")
     assert re.search(r"^  MSSTORE_WIN_SHA256: [0-9a-f]{64}$", text, flags=re.M)
-    script = (SCRIPTS / "msstore_publish.sh").read_text(encoding="utf-8")
+    script = (SCRIPTS / "msstore_lib.sh").read_text(encoding="utf-8")
     assert "MSStoreCLI-win-x64.zip" in script and "MSSTORE_WIN_SHA256" in script
+    assert "msstore_lib.sh" in (SCRIPTS / "msstore_publish.sh").read_text(encoding="utf-8")
 
 
 def test_fastlane_is_on_path_after_it_is_installed():
@@ -486,3 +487,176 @@ def test_a_new_version_is_published(tmp_path, fake_msstore):
     run("msstore_publish.sh", "ROMarr.msix", tmp_path=tmp_path, DRY_RUN="false",
         MSSTORE_SUBMISSION=DRAFT.replace("1.2.3", "1.2.2"), **fake_msstore)
     assert "msstore publish ROMarr.msix --appId 9PN1VX549NSW" in (tmp_path / "msstore.log").read_text()
+
+
+# --- guards that keep the stores publishing every release ------------------
+
+import sys as _sys
+
+_sys.path.insert(0, str(SCRIPTS))
+import rel_versions as _versions  # noqa: E402
+
+CSPROJ_T = "<Project><PropertyGroup><Version>{}</Version></PropertyGroup></Project>"
+GRADLE_T = ("versionCode Integer.parseInt(System.getenv('ROMARR_ANDROID_VERSION_CODE') ?: '{code}')\n"
+            "versionName (System.getenv('ROMARR_ANDROID_VERSION') ?: '{name}')\n")
+
+
+def _forward(name, code, project=None, latest="v1.24.2", latest_code=34):
+    return _versions.check_forward(CSPROJ_T.format(project or name), GRADLE_T.format(name=name, code=code),
+                                   latest, GRADLE_T.format(name=latest[1:], code=latest_code))
+
+
+def test_a_version_bump_needs_a_versioncode_bump():
+    problems = _forward("1.24.3", 34)
+    assert problems and "set it to 35 or higher" in problems[0]
+    assert _forward("1.24.3", 35) == []
+
+
+def test_the_version_cannot_go_backwards_or_disagree():
+    assert any("older than the latest release" in p for p in _forward("1.24.1", 35))
+    assert any("<Version> is 1.24.4" in p for p in _forward("1.24.3", 35, project="1.24.4"))
+
+
+def test_an_unchanged_version_passes():
+    assert _forward("1.24.2", 34) == []
+
+
+def test_the_latest_stable_tag_ignores_prereleases():
+    assert _versions.latest_stable_tag(["v1.24.2", "v1.25.0-rc.1", "v1.9.9", "nightly"]) == "v1.24.2"
+
+
+def test_ci_refuses_a_forgotten_versioncode_bump():
+    text = (ROOT / ".github/workflows/docker.yml").read_text(encoding="utf-8")
+    assert "release_cli.py check-bump" in text.split("\n  image:", 1)[0]
+
+
+@needs_bash
+def test_a_required_channel_with_a_missing_secret_fails(tmp_path):
+    done = run("require_secrets.sh", "Google Play", "PLAY_SERVICE_ACCOUNT_JSON", tmp_path=tmp_path, check=False,
+               STORE_SECRETS_REQUIRED="true")
+    assert done.returncode != 0 and "PLAY_SERVICE_ACCOUNT_JSON" in done.stderr
+    skipped = run("require_secrets.sh", "Google Play", "PLAY_SERVICE_ACCOUNT_JSON", tmp_path=tmp_path)
+    assert skipped.returncode == 0 and "configured=false" in (tmp_path / "out").read_text()
+
+
+def test_the_store_jobs_read_the_required_switch():
+    for name in ("play", "msstore"):
+        assert "STORE_SECRETS_REQUIRED: ${{ vars.STORE_SECRETS_REQUIRED }}" in jobs()[name]
+
+
+WEBSITE_DRAFT = ("Ingestion API can only update, delete, and commit submissions that are created through "
+                 "the API. Please delete the current in-progress submission")
+
+
+@needs_bash
+def test_a_website_made_draft_fails_with_what_to_click(tmp_path, fake_msstore):
+    bin_dir = Path(fake_msstore["PATH"].split(os.pathsep)[0])
+    (bin_dir / "msstore").write_text(FAKE_MSSTORE.replace(
+        "exit 0", '[ "$1 $2" = "submission publish" ] && { echo "$MSSTORE_FAIL"; exit 1; }\nexit 0'))
+    done = run("msstore_publish.sh", "ROMarr.msix", tmp_path=tmp_path, check=False, DRY_RUN="false",
+               MSSTORE_SUBMISSION=DRAFT, MSSTORE_FAIL=WEBSITE_DRAFT, **fake_msstore)
+    assert done.returncode != 0
+    assert "Partner Center website" in done.stderr and "Submit for certification" in done.stderr
+
+
+@needs_bash
+def test_the_weekly_check_flags_a_waiting_draft(tmp_path, fake_msstore):
+    done = run("store_health.sh", tmp_path=tmp_path, check=False, MSSTORE_SUBMISSION=DRAFT, **fake_msstore)
+    assert done.returncode != 0 and "uncommitted Store submission" in done.stderr
+
+
+@needs_bash
+def test_the_weekly_check_warns_before_the_key_expires(tmp_path, fake_msstore):
+    import datetime
+
+    soon = (datetime.date.today() + datetime.timedelta(days=10)).isoformat()
+    done = run("store_health.sh", tmp_path=tmp_path, check=False, MSSTORE_SUBMISSION=COMMITTED,
+               MS_STORE_KEY_EXPIRES=soon, **fake_msstore)
+    assert done.returncode != 0 and "expires in" in done.stderr
+    later = (datetime.date.today() + datetime.timedelta(days=400)).isoformat()
+    ok = run("store_health.sh", tmp_path=tmp_path, MSSTORE_SUBMISSION=COMMITTED, MS_STORE_KEY_EXPIRES=later,
+             **fake_msstore)
+    assert "no stray draft" in ok.stdout
+
+
+def _workflow_jobs(path):
+    text = (ROOT / path).read_text(encoding="utf-8")
+    body = text.split("\njobs:\n", 1)[1]
+    parts = re.split(r"^  ([a-z][a-z0-9-]*):\n", body, flags=re.M)
+    return text, dict(zip(parts[1::2], parts[2::2]))
+
+
+@pytest.mark.parametrize(("path", "watched"), [
+    (".github/workflows/release-pipeline.yml", ("play", "msstore", "winget", "homebrew")),
+    (".github/workflows/store-health.yml", ("msstore", "play")),
+])
+def test_a_failure_opens_an_issue_and_a_fix_closes_it(path, watched):
+    _, found = _workflow_jobs(path)
+    alert = found["alert"]
+    assert "issues: write" in alert and "if: always() && github.event_name != 'pull_request'" in alert
+    for name in watched:
+        assert name in alert.split("needs:", 1)[1].split("\n", 1)[0]
+    assert "gh issue create" in alert and "gh issue close" in alert
+
+
+def test_the_health_check_runs_weekly_with_the_release_secrets():
+    text, found = _workflow_jobs(".github/workflows/store-health.yml")
+    assert re.search(r"schedule:\n\s+- cron:", text)
+    assert "runs-on: windows-latest" in found["msstore"]
+    for name in ("msstore", "play"):
+        assert "environment: release" in found[name]
+    uses = re.findall(r"^\s*(?:- )?uses:\s*(\S+)", text, flags=re.M)
+    assert uses and all(re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u) for u in uses)
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl is required")
+def test_the_play_health_check_signs_a_valid_jwt(tmp_path):
+    import base64
+    import importlib.util
+    import json
+
+    key = tmp_path / "k.pem"
+    subprocess.run(["openssl", "genrsa", "-out", str(key), "2048"], check=True, capture_output=True)
+    spec = importlib.util.spec_from_file_location("play_health", SCRIPTS / "play_health.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    token = module.assertion({"private_key_id": "kid1", "client_email": "a@b.iam.gserviceaccount.com",
+                              "private_key": key.read_text()}, 1_700_000_000)
+    header, claims, signature = token.split(".")
+    pad = lambda s: s + "=" * (-len(s) % 4)  # noqa: E731
+    assert json.loads(base64.urlsafe_b64decode(pad(header)))["kid"] == "kid1"
+    assert json.loads(base64.urlsafe_b64decode(pad(claims)))["scope"].endswith("/androidpublisher")
+    assert len(base64.urlsafe_b64decode(pad(signature))) == 256
+
+
+
+def test_a_prerelease_of_a_released_version_is_backwards():
+    assert any("older than the latest release" in p for p in _forward("1.24.2-rc.1", 35))
+    assert _forward("1.24.3-rc.1", 35) == []
+
+
+def test_alerts_close_only_on_proof():
+    _, release = _workflow_jobs(".github/workflows/release-pipeline.yml")
+    assert '"$DRY_RUN" != true' in release["alert"] and '"$SKIP" != true' in release["alert"]
+    assert 'all(.result == "success")' in release["alert"]
+    _, health = _workflow_jobs(".github/workflows/store-health.yml")
+    assert '.outputs.configured == "true"' in health["alert"]
+    for name in ("msstore", "play"):
+        assert "require_secrets.sh" in health[name] and "configured: ${{ steps.cfg.outputs.configured }}" in health[name]
+
+
+def test_play_edits_never_overlap():
+    _, release = _workflow_jobs(".github/workflows/release-pipeline.yml")
+    _, health = _workflow_jobs(".github/workflows/store-health.yml")
+    for job in (release["play"], health["play"]):
+        assert "group: google-play-edit-org.romarr.android" in job and "cancel-in-progress: false" in job
+
+
+@needs_bash
+def test_a_failed_draft_lookup_is_not_healthy(tmp_path, fake_msstore):
+    bin_dir = Path(fake_msstore["PATH"].split(os.pathsep)[0])
+    (bin_dir / "msstore").write_text(FAKE_MSSTORE.replace(
+        "exit 0", '[ "$1 $2" = "submission get" ] && { echo "Error while retrieving submission."; exit 1; }\nexit 0'))
+    done = run("store_health.sh", tmp_path=tmp_path, check=False, MSSTORE_SUBMISSION=COMMITTED, **fake_msstore)
+    assert done.returncode != 0 and "open drafts were not checked" in done.stderr
+    assert "Error while retrieving submission." in done.stderr
