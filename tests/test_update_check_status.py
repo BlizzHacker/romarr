@@ -10,12 +10,15 @@ import requests
 from romarr import github_metadata, nightly, selfupdate
 from romarr.app import ROMarr
 from romarr.scheduler import RetryJobSoon, Scheduler
+from romarr.version import UNKNOWN_VERSION
 
 
 @pytest.fixture(autouse=True)
-def _disable_scheduler(monkeypatch):
-    """Keep each test service from spawning a long-lived daily scheduler."""
+def _service_defaults(monkeypatch):
+    """Run disposable services without a scheduler or an inherited release channel."""
     monkeypatch.setattr(Scheduler, "start", lambda self: None)
+    monkeypatch.setattr("romarr.app.INSTALLED_VERSION", UNKNOWN_VERSION)
+    monkeypatch.setattr(nightly, "git_checkout_revision", lambda env: "")
 
 
 def _svc(tmp_path):

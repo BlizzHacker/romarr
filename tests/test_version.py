@@ -37,6 +37,7 @@ def test_unknown_when_nothing_knows(monkeypatch):
     monkeypatch.setattr(version, "_from_metadata", lambda: "")
     monkeypatch.setattr(version, "_from_file", lambda: "")
     monkeypatch.setattr(version, "_from_env", lambda: "")
+    monkeypatch.setattr(version, "_from_git", lambda: "")
     assert version.derive_version() == version.UNKNOWN_VERSION
 
 
