@@ -431,3 +431,5 @@ def test_the_platforms_help_no_longer_promises_any_platform():
     field = next(f for f in _COMMON_LIBRARY_FIELDS if f["name"] == "platforms")
     assert "any platform" not in field["help"]
     assert "Default" in field["help"]
+    # The first-enabled fallback is a real case (test above), so say it.
+    assert "first enabled library when none is marked" in field["help"]

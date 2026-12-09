@@ -152,3 +152,17 @@ def test_an_archive_with_no_unpacked_twin_still_counts(tmp_path):
 def test_twins_in_different_folders_are_both_listed(tmp_path):
     lib = library(tmp_path, "nes/Contra.zip", "famicom/Contra.nes")
     assert lib.count() == 2
+
+
+def test_twins_inside_a_cartridge_collection_folder_are_one_game(tmp_path):
+    """A region folder of loose cartridges is listed file by file; the
+    leftover zip there is no more a second game than at the top level."""
+    lib = library(tmp_path, "nes/USA/Contra.zip", "nes/USA/Contra.nes",
+                  "nes/USA/Metroid.nes")
+    assert sorted(g.file_name for g in lib.games()) == ["Contra.nes", "Metroid.nes"]
+
+
+def test_a_capped_read_still_stops_early_on_loose_roms(tmp_path):
+    """Archives wait for the end of their folder; loose ROMs must not."""
+    lib = library(tmp_path, *[f"snes/Game {i}.sfc" for i in range(30)])
+    assert len(lib.games(limit=5)) == 5

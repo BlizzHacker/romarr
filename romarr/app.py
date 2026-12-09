@@ -2122,9 +2122,12 @@ class ROMarr:
         # default, else the first enabled one (`route_library`). Reported so
         # the page can say where unmatched platforms really go, instead of
         # reading "is_default" alone and calling the fallback library unused.
-        fallback = route_library([c for c, _ in self.game_libraries], "")
+        # One snapshot for both, so a reload between them cannot leave the
+        # page with rows whose fallback library is no longer among them.
+        libraries = list(self.game_libraries)
+        fallback = route_library([c for c, _ in libraries], "")
         fallback_id = fallback.get("id") if fallback else None
-        for cfg, backend in self.game_libraries:
+        for cfg, backend in libraries:
             root = self.library_root(cfg)
             name = cfg.get("name") or getattr(backend, "name", "")
             detail = self._library_reasons.get(str(cfg.get("id") or name), "")

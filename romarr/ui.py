@@ -8154,7 +8154,7 @@ RENDER.libraries=async()=>{
     ? l.platforms.map(p=>`<span class="pill">${esc(p)}</span>`).join(' ')
       +(catchAll(l)?' <span style="color:var(--dim)">+ every other platform</span>':'')
     : (catchAll(l)?'<span style="color:var(--dim)">any platform</span>'
-                   :'<span style="color:var(--warn)" title="Another library is the default, so every platform without a rule goes there">nothing routes here &mdash; add platforms or tick Default</span>');
+                   :'<span style="color:var(--warn)" title="Platforms without a rule go to the fallback library: the one marked Default, or the first listed when none is marked">nothing routes here &mdash; add platforms or tick Default</span>');
   const noDefault=d.items.length>1&&!d.items.some(l=>l.is_default);
   const unmounted=d.items.filter(l=>l.ok&&!l.path_exists);
   $('#page').innerHTML=`<div class="card">
