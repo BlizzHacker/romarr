@@ -12,7 +12,7 @@ registry on disk (`$ROM_HUB_HOME`). ROMarr never edits it directly.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import dataclasses
 import hashlib
 import logging
@@ -1991,6 +1991,36 @@ def parse_igir_report_csv(csv_path: Path, limit: int = 100) -> dict:
     }
 
 
+@contextmanager
+def _igir_cache_path(scratch: str):
+    """Hold a per-cache, cross-process lock while Igir uses the persistent cache."""
+    cache = Path(scratch) / "cache.json"
+    configured = os.environ.get("ROMARR_IGIR_CACHE", "").strip()
+    with ExitStack() as stack:
+        if configured.casefold() != "off":
+            try:
+                persistent = (Path(configured).expanduser().resolve() if configured
+                              else HOME.resolve() / "igir-cache.json")
+                persistent.parent.mkdir(parents=True, exist_ok=True)
+                # Igir may replace the cache. Keep the lock on a stable sidecar
+                # and let the operating system release it when this handle closes.
+                lock = stack.enter_context(persistent.with_name(persistent.name + ".lock").open("a+b"))
+                if os.name == "nt":
+                    import msvcrt
+
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                pass  # A busy or unwritable location can use a scratch cache.
+            else:
+                cache = persistent
+        yield cache
+
+
 def run_igir(cfg: dict | None = None, timeout: int | None = None) -> dict:
     """Execute Igir with the configured timeout, or preview the command."""
     import shlex
@@ -2060,11 +2090,11 @@ def run_igir(cfg: dict | None = None, timeout: int | None = None) -> dict:
         if "report" in commands:
             reports.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="romarr-igir-") as scratch:
-            proc = subprocess.run(
-                [status["binary"], *cmd[1:], "--cache-path", str(Path(scratch) / "cache.json"),
-                 "--temp-dir", scratch],
-                capture_output=True, text=True, timeout=timeout, env=_host_env(),
-            )
+            with _igir_cache_path(scratch) as cache:
+                proc = subprocess.run(
+                    [status["binary"], *cmd[1:], "--cache-path", str(cache), "--temp-dir", scratch],
+                    capture_output=True, text=True, timeout=timeout, env=_host_env(),
+                )
         report_data = None
         if "report" in commands and reports.is_dir():
             matches = sorted(

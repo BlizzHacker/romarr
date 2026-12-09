@@ -51,6 +51,7 @@ services:
 
       # Igir may need more time to verify large collections.
       ROMARR_IGIR_TIMEOUT: ${ROMARR_IGIR_TIMEOUT:-600}
+      ROMARR_IGIR_CACHE: ${ROMARR_IGIR_CACHE:-}
 
       # Optional exact chat provider URLs approved by the deployment.
       ROMARR_CHAT_OLLAMA_URLS: ${ROMARR_CHAT_OLLAMA_URLS:-}
