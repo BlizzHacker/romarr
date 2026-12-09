@@ -8,7 +8,7 @@ final class DownloadNameTests: XCTestCase {
 
     func testDropsFolderPartsWithEitherSlash() {
         XCTAssertEqual(DownloadName.safe("../../etc/passwd"), "passwd")
-        XCTAssertEqual(DownloadName.safe("..\..\Windows\win.ini"), "win.ini")
+        XCTAssertEqual(DownloadName.safe(#"..\..\Windows\win.ini"#), "win.ini")
         XCTAssertEqual(DownloadName.safe("/tmp/backup.json"), "backup.json")
     }
 
