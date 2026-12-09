@@ -3674,7 +3674,10 @@ class ROMarr:
                                  preferred_group=group_for[slug],
                                  dat_entry=self._dat_entry_for(inferred)), r,
                            protocol_rank(r, plat_prof)))
-        judged.sort(key=lambda row: (not row[0].accepted, row[2], -row[0].points, row[1].size))
+        want_kind = release_classifier.wanted_kind(game)
+        judged.sort(key=lambda row: (not row[0].accepted, row[2], -row[0].points,
+                                     release_classifier.tie_rank(row[1].title, want_kind),
+                                     row[1].size))
 
         key = f"{game}|{platform.slug if platform else ''}"
         held = {}
@@ -3700,8 +3703,8 @@ class ROMarr:
                 "torrent_file_path": getattr(r, "torrent_file_path", ""),
                 # Base game, update, DLC or a combined pack, where games have them.
                 "package": package_class(r, game, inferred),
-                # A second opinion from an offline model, shown and never
-                # scored: the rules above decide.
+                # A second opinion from an offline model. It is never
+                # scored; it only orders releases the rules scored the same.
                 "kind": release_classifier.classify(r.title),
                 "score": verdict.points,
                 "accepted": verdict.accepted,

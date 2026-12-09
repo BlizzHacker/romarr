@@ -71,3 +71,48 @@ def test_ui_shows_a_pill_only_when_sure_and_not_the_game():
     assert _pill(None) == ""
     assert "Update?" in _pill({"label": "update", "confidence": 0.9})
     assert "does not change the score" in _pill({"label": "demo", "confidence": 0.7})
+
+
+def test_corpus_has_grown_past_two_hundred_titles():
+    assert len(rc._rows()) >= 200
+
+
+def test_tie_rank_needs_high_confidence():
+    assert rc.tie_rank("Elden.Ring.Update.v1.12.3-RUNE") == 1
+    assert rc.tie_rank("Elden.Ring-RUNE") == 0
+    assert rc.tie_rank("Some Title") == 0, "an unsure model never reorders"
+    assert rc.tie_rank("Elden.Ring.Shadow.of.the.Erdtree.DLC-RUNE", "dlc") == 0
+
+
+def test_wanted_kind_reads_the_title_that_was_asked_for():
+    assert rc.wanted_kind("Elden Ring") == "game"
+    assert rc.wanted_kind("Elden Ring Shadow of the Erdtree DLC") == "dlc"
+
+
+def _rel(title, size=1000):
+    from romarr.selection import Release
+    return Release(title=title, size=size, download_url="magnet:?xt=urn:btih:" + "a" * 40,
+                   seeders=10, categories=(), indexer="x", protocol="torrent")
+
+
+def test_best_release_breaks_only_equal_scores_by_kind(monkeypatch):
+    from romarr import selection
+
+    class Verdict:
+        def __init__(self, points):
+            self.points = points
+
+    scores = {}
+    monkeypatch.setattr(selection, "judge", lambda r, *a, **k: Verdict(scores[r.title]))
+    game = _rel("Hollow.Knight-GOG", size=900)
+    update = _rel("Hollow.Knight.Update.v1.5.78-GOG", size=100)
+    # Equal scores: the smaller update would win on size; the classifier
+    # puts the game first.
+    scores.update({game.title: 50, update.title: 50})
+    assert selection.best_release([update, game], "Hollow Knight") is game
+    # A higher score always wins, whatever the classifier thinks.
+    scores.update({game.title: 49})
+    assert selection.best_release([update, game], "Hollow Knight") is update
+    # Asked for the update itself, the update wins the tie.
+    scores.update({game.title: 50})
+    assert selection.best_release([game, update], "Hollow Knight Update") is update
