@@ -351,14 +351,131 @@ def test_plugin_update_command_keeps_receipt_in_update_status(endpoint, monkeypa
     assert status["plugin_update_pending"] is False
 
 
+def test_verified_plugin_update_skips_plugins_without_matching_offers(endpoint, monkeypatch, tmp_path):
+    """The Update page command applies only selected, still-verified plugin offers."""
+    from romarr import hub, selfupdate
+
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    monkeypatch.setattr(lxc_update, "supported", lambda _path: False)
+    monkeypatch.setattr(selfupdate, "worker_reserved", lambda _env: False)
+    sources = {name: {"source": f"https://github.com/example/{name}", "ref": None, "commit": "a" * 40}
+               for name in ("ready", "failed", "stale")}
+    (tmp_path / "state.json").write_text(hub._json.dumps(sources))
+    (tmp_path / "update-checks.json").write_text(hub._json.dumps({
+        name: {"installed": hub._plugin_identity(info) if name != "stale" else "old-identity",
+               "status": "failed" if name == "failed" else "available",
+               "last_success": 1, "last_success_status": "available", "offered_revision": "b" * 40}
+        for name, info in sources.items()
+    }))
+    calls = []
+
+    def install(*args, verified_install):
+        calls.append((args, verified_install))
+        return {"ok": True}
+
+    monkeypatch.setattr(hub, "_run_cli", install)
+    url = endpoint + "/api/v1/command"
+    headers = {"X-Api-Key": "test-update-owner"}
+    for selection in (["ready", "failed"], ["ready", "stale"]):
+        target = dict.fromkeys(selection, "b" * 40)
+        response = requests.post(url, headers=headers, timeout=5, json={
+            "name": "ApplyPluginUpdates", "request_id": "a" * 32, "target": target,
+        })
+        response.raise_for_status()
+        assert not response.json()["ok"]
+    assert not calls
+
+    # The page has revision B while a later check replaces it with C.
+    check_path = tmp_path / "update-checks.json"
+    checks = hub._json.loads(check_path.read_text())
+    checks["ready"]["offered_revision"] = "c" * 40
+    check_path.write_text(hub._json.dumps(checks))
+    url_status = endpoint + "/api/v1/update"
+    current = requests.get(url_status, headers=headers, timeout=5).json()
+    assert current["plugins"]["ready"]["update_check"]["offered_revision"] == "c" * 40
+    stale = requests.post(url, headers=headers, timeout=5, json={
+        "name": "ApplyPluginUpdates", "request_id": "b" * 32, "target": {"ready": "b" * 40},
+    })
+    assert stale.status_code == 200
+    assert not stale.json()["ok"]
+    assert not calls
+    applied = requests.post(url, headers=headers, timeout=5, json={
+        "name": "ApplyPluginUpdates", "request_id": "c" * 32, "target": {"ready": "c" * 40},
+    })
+    assert applied.status_code == 200 and applied.json()["ok"]
+    assert calls == [(("plugin", "install", "https://github.com/example/ready"),
+                      ("ready", "c" * 40, "c" * 40))]
+
+
+@pytest.mark.parametrize(("runtime_available", "confined", "supported"), [
+    (False, True, False), (True, False, False), (True, True, True),
+])
+def test_update_status_reports_plugin_installer_capability(
+        endpoint, monkeypatch, runtime_available, confined, supported):
+    """Expose whether the runtime can install plugins under its confinement policy."""
+    from romarr import hub
+
+    monkeypatch.setattr(hub, "available", lambda: runtime_available)
+    monkeypatch.setattr(hub, "_confinement_possible", lambda: True)
+    monkeypatch.setattr(hub, "sandbox_state", lambda: (confined, "fixture"))
+    monkeypatch.delenv("ROMARR_ALLOW_UNSANDBOXED_PLUGINS", raising=False)
+    response = requests.get(endpoint + "/api/v1/update",
+                            headers={"X-Api-Key": "test-update-owner"}, timeout=5)
+    response.raise_for_status()
+    assert response.json()["plugin_update_supported"] is supported
+
+
+def test_update_status_lists_only_supported_remote_plugins(endpoint, monkeypatch):
+    """Keep remote failures and known moves visible without listing local installs."""
+    from romarr import hub
+
+    def plugin(source, status):
+        return {"source": source, "ref": None, "commit": "a" * 40,
+                "update_check": {"status": status}}
+
+    installed = {
+        "remote": plugin("https://git.romarr.app/romarr/example", "failed"),
+        "igir": plugin("https://github.com:443/BlizzHacker/rom-hub-igir", "unavailable"),
+        "local": plugin("/config/rom-hub/bundled-sources/local", "unavailable"),
+        "unknown": plugin("https://example.invalid/owner/plugin", "unavailable"),
+        "catalogue": plugin("legacy-catalogue-slug", "unavailable"),
+        "stale": plugin("changed-catalogue-slug", "failed"),
+    }
+    saved_checks = {
+        "catalogue": {"installed": hub._plugin_identity(installed["catalogue"]), "remote_source": True},
+        "stale": {"installed": "old-identity", "remote_source": True},
+    }
+    monkeypatch.setattr(hub, "installed_plugin_details", lambda: installed)
+    monkeypatch.setattr(hub, "_plugin_check_results", lambda: saved_checks)
+
+    for _ in range(2):
+        response = requests.get(endpoint + "/api/v1/update",
+                                headers={"X-Api-Key": "test-update-owner"}, timeout=5)
+        response.raise_for_status()
+        assert response.json()["plugins"] == {
+            key: installed[key] for key in ("remote", "igir", "catalogue")
+        }
+    assert "local" in installed
+
+    # A catalogue-only install with no verified source yet can still run Check Now.
+    monkeypatch.setattr(hub, "installed_plugin_details", lambda: {"catalogue": installed["catalogue"]})
+    monkeypatch.setattr(hub, "_plugin_check_results", lambda: {})
+    response = requests.get(endpoint + "/api/v1/update",
+                            headers={"X-Api-Key": "test-update-owner"}, timeout=5)
+    assert response.status_code == 200
+    assert response.json()["plugins"] == {}
+    assert response.json()["plugin_catalogue_check_available"] is True
+
+
 @pytest.mark.parametrize("request_id", ["e" * 32, None], ids=["manual", "scheduled"])
 def test_update_status_detects_plugin_batch_completed_during_inventory(endpoint, monkeypatch, request_id):
     """A poll that overlaps a whole batch must retain its receipt and require a fresh inventory read."""
     from romarr import hub
 
     result = {"ok": True, "updated": ["homebrew"], "failed": {}}
-    old_inventory = {"homebrew": {"commit": "a" * 40}}
-    new_inventory = {"homebrew": {"commit": "b" * 40}}
+    source = {"source": "https://git.romarr.app/romarr/rom-hub-homebrew", "ref": None}
+    old_inventory = {"homebrew": {**source, "commit": "a" * 40}}
+    new_inventory = {"homebrew": {**source, "commit": "b" * 40}}
     inventories = iter([old_inventory, new_inventory])
 
     def read_inventory():

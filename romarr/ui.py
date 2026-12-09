@@ -848,7 +848,6 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-pr-details summary{cursor:pointer}
 .update-plugin-header{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px}
 .update-plugin-header .update-check-row{margin-inline-start:auto}
-.update-plugin-header .update-check-row:has(#up-plugins-fallback){flex-wrap:wrap}
 .update-plugin-header #up-plugin-status-slot{text-align:end}
 #up-plugin-progress:empty{display:none}
 .update-plugin-header h3{margin:0;min-width:0}
@@ -11361,11 +11360,11 @@ RENDER.update=async()=>{
     const receipt=data.plugin_update_receipts?.[pendingPluginReceipt]||data.plugin_update_result;
     if(receipt?.request_id!==pendingPluginReceipt)return false;
     pendingPluginReceipt=null;
-    applyPluginBatchResult(receipt.result);
     say('',false,'#up-plugin-msg');
+    applyPluginBatchResult(receipt.result);
     return true;
   };
-  let checkedPluginObservations=view.checkedPluginObservations||new Map();
+  const attemptedPluginObservations=view.attemptedPluginObservations??=new Map();
   const expandedPlugins=view.expandedPlugins;
   const failedPluginCheckStatus={text:'Check failed',tone:'warning',icon:'⚠'};
   const persistedPluginStatus={
@@ -11393,11 +11392,18 @@ RENDER.update=async()=>{
   };
   const pluginObservation=plugin=>JSON.stringify([
     plugin?.source,plugin?.ref,plugin?.commit,plugin?.version,
-    plugin?.update_check?.status,plugin?.update_check?.last_success,
+    plugin?.update_check?.status,plugin?.update_check?.last_success,plugin?.update_check?.offered_revision,
   ]);
   const pluginIdentity=plugin=>JSON.stringify([plugin?.source,plugin?.ref,plugin?.commit,plugin?.version]);
+  const pluginOfferIsActionable=(name,plugin)=>['available','source_moved'].includes(plugin.update_check?.status)
+    &&/^[0-9a-f]{40}$/.test(plugin.update_check?.offered_revision||'')
+    &&attemptedPluginObservations.get(name)!==pluginObservation(plugin);
   const retainedPluginResult=(name,plugin)=>{
     const result=pluginResults.get(name);
+    if((result?.updatedFrom||result?.tone==='current')&&pluginOfferIsActionable(name,plugin)){
+      pluginResults.delete(name);
+      return undefined;
+    }
     const moved=result?.migrated;
     if(moved&&(pluginInventoryStale||moved.source!==plugin.source
         ||moved.ref!==plugin.ref||moved.commit!==plugin.commit))return {
@@ -11408,7 +11414,8 @@ RENDER.update=async()=>{
       if(pluginInventoryStale||pluginIdentity(before)===pluginIdentity(plugin)
           ||!moved&&(before.source!==plugin.source||before.ref!==plugin.ref))return undefined;
       const acknowledged={text:before.version&&plugin.version&&before.version!==plugin.version
-        ?'Updated from '+before.version:'Updated',tone:'current',icon:'✓',identity:pluginIdentity(plugin)};
+        ?'Updated from '+before.version:'Updated',tone:'current',icon:'✓',
+        identity:pluginIdentity(plugin),observation:pluginObservation(plugin)};
       pluginResults.set(name,acknowledged);
       return acknowledged;
     }
@@ -11422,29 +11429,22 @@ RENDER.update=async()=>{
     return !plugin.update_check||result?.observation===undefined||result.observation===pluginObservation(plugin)
       ?result:undefined;
   };
-  const pluginCanUpdate=data=>Object.entries(data.plugins||{}).some(([name,plugin])=>{
-    const status=plugin.update_check?.status;
-    return checkedPluginObservations.get(name)===pluginObservation(plugin)
-      &&(status==='available'||status==='source_moved'||status==='unavailable'&&plugin.source)
-      &&retainedPluginResult(name,plugin)?.tone!=='current';
-  });
-  const pluginCanUpdateAfterFailure=data=>Object.values(data.plugins||{}).some(plugin=>plugin.source)
-    &&view.pluginCheckFailure?.inventory===pluginCheckInventory(data);
+  const pluginUpdatesSupported=data=>data.plugin_update_supported!==false;
+  const pluginUpdateTargets=data=>pluginUpdatesSupported(data)
+    ?Object.entries(data.plugins||{}).filter(([name,plugin])=>pluginOfferIsActionable(name,plugin)):[];
   const updateDetailsButton=(label,attributes)=>'<button type="button" class="btn ghost" aria-label="'+esc(label)+'" '+attributes+'>Details</button>';
   const pluginMarkup=data=>{
+    if(!pluginUpdatesSupported(data))return '';
     const plugins=Object.entries(data.plugins||{});
-    if(!plugins.length)return '';
-    const canUpdate=!checkingPlugins&&pluginCanUpdate(data);
-    const canRetryInstall=!checkingPlugins&&!canUpdate&&pluginCanUpdateAfterFailure(data);
+    if(!plugins.length&&!data.plugin_catalogue_check_available)return '';
+    const canUpdate=!checkingPlugins&&pluginUpdateTargets(data).length>0;
     return '<section class="card update-plugins" aria-labelledby="up-plugin-heading">'
       +'<div class="update-plugin-header"><h3 id="up-plugin-heading">ROM Hub Plugins</h3>'
       +'<div class="update-check-row"><div id="up-plugin-status-slot"></div>'
-      +(plugins.length?'<span id="up-plugin-progress" role="status"></span>'
-        +'<button class="btn'+(canUpdate?'':' ghost')+'" id="up-plugins">'+(canUpdate?'Update Plugins':'Check Now')
-        +'</button>':'')
-      +(canRetryInstall?'<button class="btn ghost" id="up-plugins-fallback" type="button">Update Plugins</button>':'')
-      +'</div></div>'
-      +'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table role="table"><thead><tr>'
+      +'<span id="up-plugin-progress" role="status"></span>'
+      +'<button class="btn'+(canUpdate?'':' ghost')+'" id="up-plugins">'+(canUpdate?'Update Plugins':'Check Now')
+      +'</button></div></div>'
+      +(plugins.length?'<div class="update-plugin-table" role="region" tabindex="0" aria-label="Installed plugin details"><table role="table"><thead><tr>'
       +'<th scope="col">Plugin</th><th scope="col">Installed version</th><th scope="col" class="update-plugin-status-heading"><span>Status</span></th><th scope="col">Details</th></tr></thead><tbody>'
       +plugins.map(([name,plugin],index)=>{
         const busy=updatingPlugins||data.plugin_update_pending===true;
@@ -11463,7 +11463,7 @@ RENDER.update=async()=>{
           +'<div class="update-plugin-details-box" id="'+id+'"'+(expanded?'':' hidden')+'>'
           +pluginDetailsMarkup(plugin)+'</div></td></tr>';
       }).join('')
-      +'</tbody></table></div></section>';
+      +'</tbody></table></div>':'')+'</section>';
   };
   let settingsMarkup='';
   const checkIndicatorMarkup=state=>{
@@ -11632,9 +11632,10 @@ RENDER.update=async()=>{
         :settings.update_check===false?'Use Check Now to check manually.':'Schedule could not be verified.')
       +'<tr><th scope="row">Install ROMarr updates automatically</th>'+cell(badge(auto)+mobilePause,autoDetail)
       +'<tr><th scope="row">Installed channel</th>'+cell(esc(installedChannel),installedChannelDetail)
-      +'<tr><th scope="row">Update ROM Hub plugins automatically</th>'+cell(badge(hasPlugins?boolLabel(settings.auto_update_plugins):'N/A'),hasPlugins
-        ?(settings.auto_update_plugins===true?'Updates installed plugins while ROMarr is running.'
-        :settings.auto_update_plugins===false?'Use Update Plugins to update manually.':'Schedule could not be verified.'): 'No ROM Hub plugins are installed.')
+      +'<tr><th scope="row">Update ROM Hub plugins automatically</th>'+cell(badge(hasPlugins&&pluginUpdatesSupported(data)?boolLabel(settings.auto_update_plugins):'N/A'),
+        !pluginUpdatesSupported(data)?'Plugin updates are unavailable on this installation.'
+        :hasPlugins?(settings.auto_update_plugins===true?'Updates installed plugins while ROMarr is running.'
+        :settings.auto_update_plugins===false?'Use Update Plugins to update manually.':'Schedule could not be verified.'):data.plugin_catalogue_check_available?'Use Check Now to verify catalogue sources.':'No ROM Hub plugins have a supported update source.')
       +'</tbody></table></section>';
     if(installationMarkup!==settingsMarkup){
       $('#up-settings-card').innerHTML=installationMarkup;
@@ -11716,9 +11717,10 @@ RENDER.update=async()=>{
        +(packageGuide?guideLink(installDocs+packageGuide[3]):upgradeGuide)
        +'</section>'
       :'')
+    +'<div id="up-plugin-section"'+(pluginUpdatesSupported(d)?'':' hidden')+'>'
     +'<div id="up-plugin-panel">'+pluginMarkup(d)+'</div><div id="up-plugin-msg" role="status" aria-live="polite"></div>'
     +'<div id="up-plugin-detached-result" role="status" aria-live="polite"></div>'
-    +'<p id="up-plugin-inventory-note" class="help" role="status" hidden></p>'
+    +'<p id="up-plugin-inventory-note" class="help" role="status" hidden></p></div>'
     +'<div id="up-update-log"></div>';
   const gitHubFailure='Update check failed';
   let gitHubFailureTarget='', gitHubAction=0, showingPluginCheckFailure=false;
@@ -11791,7 +11793,7 @@ RENDER.update=async()=>{
   };
   const cmd=(name,target,timeout,requestId)=>updateRequest('/api/v1/command',
     {method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify(requestId?{name,request_id:requestId}:target?{name,target}:{name})},timeout);
+      body:JSON.stringify({name,...(requestId?{request_id:requestId}:{}),...(target?{target}:{})})},timeout);
   const newRequestId=()=>Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
     byte=>byte.toString(16).padStart(2,'0')).join('');
   const workerStatusUnverified=()=>workerStatusBlocks(d)&&(verifiedWorkerLog===null||d.update_log!==verifiedWorkerLog);
@@ -11866,6 +11868,15 @@ RENDER.update=async()=>{
     if(submittedChannel===savedChannel){
       submittedChannel=null;
       if(channelSelect.value===savedChannel)channelEdited=false;
+    }
+    if(background&&!updatingPlugins&&!pendingPluginReceipt&&data.plugin_update_pending!==true){
+      for(const [name,plugin] of Object.entries(data.plugins||{})){
+        const before=d.plugins?.[name];
+        if(!plugin.update_check&&before?.commit&&plugin.commit&&before.commit!==plugin.commit
+            &&before.source===plugin.source&&before.ref===plugin.ref){
+          pluginResults.set(name,{updatedFrom:before});
+        }
+      }
     }
     d=data;
     if(!browseOnly()&&!channelSavePending&&!channelEdited&&channelSelect.value!==savedChannel){
@@ -12298,8 +12309,7 @@ RENDER.update=async()=>{
   };
   function recordPluginCheck(){
     pendingPluginCheck=false;
-    view.checkedPluginObservations=checkedPluginObservations=new Map(Object.entries(d.plugins||{})
-      .map(([name,plugin])=>[name,pluginObservation(plugin)]));
+    attemptedPluginObservations.clear();
     const statuses=Object.values(d.plugins||{}).map(plugin=>plugin.update_check?.status);
     if(statuses.includes('failed'))recordPluginCheckFailure();
     else{
@@ -12441,6 +12451,7 @@ RENDER.update=async()=>{
     window.addEventListener('hashchange',stopPluginLayout);
   }
   function renderPlugins(data){
+    $('#up-plugin-section').hidden=!pluginUpdatesSupported(data);
     const panel=$('#up-plugin-panel'), markup=pluginMarkup(data);
     const detachedResults=Array.from(pluginResults).filter(([name,result])=>
       result.tone==='warning'&&!Object.hasOwn(data.plugins||{},name));
@@ -12454,13 +12465,11 @@ RENDER.update=async()=>{
       'Installed plugin revisions could not be refreshed.':'';
     if(markup!==pluginPanelMarkup){
       const focused=typeof document==='undefined'?null:document.activeElement;
-      const primary=$('#up-plugins'), fallback=$('#up-plugins-fallback');
-      const focusSelector=focused&&focused===fallback?'#up-plugins-fallback'
-        :focused&&focused===primary?'#up-plugins':'';
+      const restoreFocus=focused&&focused===$('#up-plugins');
       panel.after?.($('#up-plugin-msg'));
       panel.innerHTML=pluginPanelMarkup=markup;
       positionPluginStatus();
-      if(focusSelector)($(focusSelector)||$('#up-plugins'))?.focus?.({preventScroll:true});
+      if(restoreFocus)$('#up-plugins')?.focus?.({preventScroll:true});
     }
     syncPluginCheckFailure();
     alignPluginStatuses();
@@ -12474,10 +12483,7 @@ RENDER.update=async()=>{
     const indicator=busy?checkIndicatorMarkup('checking')
       +'<span class="update-check-status-text">'+(checkingPlugins?'Checking plugin updates':'Update in progress')+'</span>':'';
     if(progress&&progress.innerHTML!==indicator)progress.innerHTML=indicator;
-    const fallback=$('#up-plugins-fallback');
-    const disabled=pluginBlocked()||checkingPlugins;
-    if(button)button.disabled=disabled;
-    if(fallback)fallback.disabled=disabled;
+    if(button)button.disabled=pluginBlocked()||checkingPlugins;
   }
   function restorePluginFocus(button,focused){
     if(focused!==document.body&&focused!==button)return;
@@ -12490,24 +12496,27 @@ RENDER.update=async()=>{
     const failed=result.failed||{};
     const batchBlocked=result.busy||result.ok===false&&!Object.keys(failed).length
       &&!Array.isArray(result.updated)&&!Array.isArray(result.unchanged);
-    pluginResults=new Map(Object.keys(checkedPlugins).map(name=>{
-      if(batchBlocked)return [name,{text:'—',tone:'info',icon:''}];
-      if(Object.hasOwn(failed,name))return [name,{
+    for(const name of Object.keys(checkedPlugins)){
+      if(batchBlocked){
+        pluginResults.delete(name);
+        continue;
+      }
+      pluginResults.set(name,pluginBatchResult(name));
+    }
+    function pluginBatchResult(name){
+      if(Object.hasOwn(failed,name))return {
         text:checkedPlugins[name]?.source?'Update failed':'No update source',tone:'warning',icon:'⚠',
-        identity:pluginIdentity(checkedPlugins[name])}];
+        identity:pluginIdentity(checkedPlugins[name]),observation:pluginObservation(checkedPlugins[name])};
       const migrated=Object.hasOwn(result.migrated||{},name)?result.migrated[name]:undefined;
       const observation=pluginObservation(d.plugins?.[name]);
       if(result.updated?.includes(name)){
-        return [name,{updatedFrom:checkedPlugins[name],migrated}];
+        return {updatedFrom:checkedPlugins[name],migrated};
       }
-      if(result.unchanged?.includes(name))return [name,{text:'Up to Date',tone:'current',icon:'✓',migrated,observation,
-        identity:pluginIdentity(checkedPlugins[name])}];
-      return [name,{text:'Result unconfirmed',tone:'warning',icon:'⚠'}];
-    }));
-    if(batchBlocked){
-      pluginResults=new Map();
-      if(!result.busy)say('Couldn’t start plugin updates.',true,'#up-plugin-msg');
+      if(result.unchanged?.includes(name))return {text:'Up to Date',tone:'current',icon:'✓',migrated,observation,
+        identity:pluginIdentity(checkedPlugins[name])};
+      return {text:'Result unconfirmed',tone:'warning',icon:'⚠'};
     }
+    if(batchBlocked&&!result.busy)say('Couldn’t start plugin updates.',true,'#up-plugin-msg');
   };
   function bindPlugins(){
     const button=$('#up-plugins');
@@ -12526,12 +12535,11 @@ RENDER.update=async()=>{
       alignPluginStatuses();
       pluginPanelMarkup=pluginMarkup(d);
     };
-    const runPluginAction=async(button,afterFailedCheck=false)=>{
-      if(!currentUpdate()||pluginBlocked()||checkingPlugins)return;
-      const checkFailed=pluginCanUpdateAfterFailure(d);
-      if(afterFailedCheck&&(!checkFailed||pluginCanUpdate(d)))return;
+    button.onclick=async()=>{
+      if(!currentUpdate()||!pluginUpdatesSupported(d)||pluginBlocked()||checkingPlugins)return;
       const restoreFocus=typeof document!=='undefined'&&document.activeElement===button;
-      if(!afterFailedCheck&&!pluginCanUpdate(d)){
+      const targets=pluginUpdateTargets(d);
+      if(!targets.length){
         const started=performance.now();
         checkingPlugins=true;
         renderPlugins(d);
@@ -12568,8 +12576,8 @@ RENDER.update=async()=>{
         }
         return;
       }
-      if(checkFailed&&!globalThis.confirm('Some plugin checks failed. Reinstall all plugins from their recorded sources?'))return;
-      checkedPlugins={...d.plugins};
+      checkedPlugins=Object.fromEntries(targets);
+      for(const [name,plugin] of targets)attemptedPluginObservations.set(name,pluginObservation(plugin));
       updatingPlugins=true;
       button.disabled=true;
       renderSummary(d);
@@ -12580,7 +12588,8 @@ RENDER.update=async()=>{
         // The server updates plugins sequentially. Bound client wait while leaving time for a batch.
         pendingPluginReceipt=newRequestId();
         pluginUpdatePostPending=true;
-        const result=await cmd('PluginUpdate',null,300000,pendingPluginReceipt);
+        const offers=Object.fromEntries(targets.map(([name,plugin])=>[name,plugin.update_check.offered_revision]));
+        const result=await cmd('ApplyPluginUpdates',offers,300000,pendingPluginReceipt);
         pluginUpdatePostPending=false;
         if(!currentUpdate())return;
         pendingPluginReceipt=null;
@@ -12595,7 +12604,8 @@ RENDER.update=async()=>{
           pluginStatusUnverified=true;
           pluginInventoryStale=true;
           pluginInventoryGeneration++;
-          pluginResults=new Map(Object.keys(checkedPlugins).map(name=>[name,{text:'Result unconfirmed',tone:'warning',icon:'⚠'}]));
+          for(const name of Object.keys(checkedPlugins))
+            pluginResults.set(name,{text:'Result unconfirmed',tone:'warning',icon:'⚠'});
           say('Couldn’t confirm the plugin update.',true,'#up-plugin-msg');
           if(actionPending())pluginRefreshPending=true;
           else await refresh(false,5000);
@@ -12612,9 +12622,6 @@ RENDER.update=async()=>{
         }
       }
     };
-    button.onclick=()=>runPluginAction(button);
-    const fallback=$('#up-plugins-fallback');
-    if(fallback)fallback.onclick=()=>runPluginAction(fallback,true);
   }
   renderSummary(d);
   bindCheck();
@@ -13629,7 +13636,9 @@ RENDER.update=async()=>{
     const timer=window.setInterval(()=>{
       if(!currentUpdate()){window.clearInterval(timer);return;}
       if(document.hidden||actionPending()||polling)return;
-      if(d.settings?.update_check===true||waitingForCheck())
+      const hasPluginStatus=pluginUpdatesSupported(d)
+        &&(Object.keys(d.plugins||{}).length>0||d.plugin_catalogue_check_available);
+      if(d.settings?.update_check===true||hasPluginStatus||waitingForCheck())
         void refresh(true,5000,!RENDER.update.deferredChannelCheck);
     },60000);
   }
