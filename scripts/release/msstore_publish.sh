@@ -17,9 +17,20 @@ fi
 
 tool="$RUNNER_TEMP/msstore"
 mkdir -p "$tool"
-fetch_pinned "https://github.com/microsoft/msstore-cli/releases/download/v$MSSTORE_VERSION/MSStoreCLI-linux-x64.tar.gz" \
-  "$MSSTORE_SHA256" "$tool.tar.gz"
-tar -xzf "$tool.tar.gz" -C "$tool"
+base="https://github.com/microsoft/msstore-cli/releases/download/v$MSSTORE_VERSION"
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*)
+    # The release workflow runs this job on Windows: the CLI keeps its credential in
+    # Windows Credential Manager. On a Linux runner it needs a secret service.
+    [ -n "${MSSTORE_WIN_SHA256:-}" ] || die "MSSTORE_WIN_SHA256 is not set."
+    fetch_pinned "$base/MSStoreCLI-win-x64.zip" "$MSSTORE_WIN_SHA256" "$tool.zip"
+    unzip -q -o "$tool.zip" -d "$tool"
+    ;;
+  *)
+    fetch_pinned "$base/MSStoreCLI-linux-x64.tar.gz" "$MSSTORE_SHA256" "$tool.tar.gz"
+    tar -xzf "$tool.tar.gz" -C "$tool"
+    ;;
+esac
 export PATH="$tool:$PATH" DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 
 msstore reconfigure --tenantId "$AZURE_AD_TENANT_ID" --sellerId "$SELLER_ID" \

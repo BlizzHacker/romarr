@@ -395,3 +395,24 @@ def test_the_bundle_is_signed_and_the_wrong_upload_key_is_refused(tmp_path):
     assert subprocess.run(["jarsigner", "-verify", str(tmp_path / "signed.aab")], capture_output=True, text=True
                           ).stdout.count("jar verified") == 1
     assert fingerprint.replace(":", "").lower() in (tmp_path / "summary").read_text()
+
+
+def test_the_store_job_runs_where_the_cli_can_keep_its_credential():
+    """On Linux `msstore reconfigure` validated the key and then died writing it:
+    "The name org.freedesktop.secrets was not provided by any .service files"."""
+    job = jobs()["msstore"]
+    assert "runs-on: windows-latest" in job
+    assert re.search(r"defaults:\n\s+run:\n\s+shell: bash", job)
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert re.search(r"^  MSSTORE_WIN_SHA256: [0-9a-f]{64}$", text, flags=re.M)
+    script = (SCRIPTS / "msstore_publish.sh").read_text(encoding="utf-8")
+    assert "MSStoreCLI-win-x64.zip" in script and "MSSTORE_WIN_SHA256" in script
+
+
+def test_fastlane_is_on_path_after_it_is_installed():
+    """`gem install` succeeded and the upload step still failed with
+    "fastlane: command not found"."""
+    job = jobs()["play"]
+    install = next(block for block in run_blocks(job) if "gem install fastlane" in block)
+    assert "--user-install" in install
+    assert "GITHUB_PATH" in install and "Gem.user_dir" in install
