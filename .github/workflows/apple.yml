@@ -1,0 +1,84 @@
+name: Apple apps (iOS and macOS)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/apple/**'
+      - 'scripts/apple/**'
+      - '.github/workflows/apple.yml'
+  pull_request:
+    paths:
+      - 'desktop/apple/**'
+      - 'scripts/apple/**'
+      - 'scripts/release/lib.sh'
+      - 'scripts/release/require_secrets.sh'
+      - '.github/workflows/apple.yml'
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Upload this version to App Store Connect, e.g. 1.24.2. Leave empty to build and test only.'
+        required: false
+        type: string
+
+concurrency:
+  group: apple-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'release' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test (no signing)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Show the toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+      - name: Generate the Xcode project
+        run: scripts/apple/generate.sh
+      - name: Unit tests on the Mac
+        run: scripts/apple/build.sh test
+      - name: Release builds for iPhone, iPad and Mac
+        run: scripts/apple/build.sh unsigned
+
+  app-store:
+    name: Upload to App Store Connect (TestFlight)
+    needs: build
+    if: github.event_name != 'pull_request' && ((github.event_name == 'release' && !github.event.release.prerelease) || inputs.version != '')
+    runs-on: macos-26
+    timeout-minutes: 60
+    # Promotion gate: the same reviewed environment as the other store channels (docs/RELEASING.md).
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check configuration
+        id: cfg
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          scripts/release/require_secrets.sh "App Store" APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID \
+            APP_STORE_CONNECT_KEY_P8 APPLE_TEAM_ID
+      - name: Archive, sign and upload
+        if: steps.cfg.outputs.configured == 'true'
+        env:
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: scripts/apple/upload.sh
