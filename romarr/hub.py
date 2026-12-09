@@ -712,6 +712,7 @@ def installed_plugin_details() -> dict:
 
 
 _plugin_update_lock = threading.Lock()
+_IGIR_CACHE_LOCK = threading.Lock()
 _plugin_batch_state_lock = threading.Lock()
 _plugin_batch_running = False
 _plugin_batch_generation = 0
@@ -2060,11 +2061,27 @@ def run_igir(cfg: dict | None = None, timeout: int | None = None) -> dict:
         if "report" in commands:
             reports.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="romarr-igir-") as scratch:
-            proc = subprocess.run(
-                [status["binary"], *cmd[1:], "--cache-path", str(Path(scratch) / "cache.json"),
-                 "--temp-dir", scratch],
-                capture_output=True, text=True, timeout=timeout, env=_host_env(),
-            )
+            cache = Path(scratch) / "cache.json"
+            configured_cache = os.environ.get("ROMARR_IGIR_CACHE", "").strip()
+            owns_cache = (configured_cache.casefold() != "off"
+                          and _IGIR_CACHE_LOCK.acquire(blocking=False))
+            try:
+                if owns_cache:
+                    persistent = (Path(configured_cache).expanduser().resolve() if configured_cache
+                                  else HOME.resolve() / "igir-cache.json")
+                    try:
+                        persistent.parent.mkdir(parents=True, exist_ok=True)
+                    except OSError:
+                        pass  # A read-only cache location still permits a scratch-backed run.
+                    else:
+                        cache = persistent
+                proc = subprocess.run(
+                    [status["binary"], *cmd[1:], "--cache-path", str(cache), "--temp-dir", scratch],
+                    capture_output=True, text=True, timeout=timeout, env=_host_env(),
+                )
+            finally:
+                if owns_cache:
+                    _IGIR_CACHE_LOCK.release()
         report_data = None
         if "report" in commands and reports.is_dir():
             matches = sorted(
