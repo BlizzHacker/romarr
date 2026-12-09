@@ -1,0 +1,108 @@
+# XcodeGen spec for the native ROMarr apps on iPhone, iPad and Mac.
+# scripts/apple/generate.sh turns it into ROMarr.xcodeproj; the project itself is not committed.
+name: ROMarr
+options:
+  bundleIdPrefix: org.romarr
+  createIntermediateGroups: true
+  deploymentTarget:
+    iOS: "17.0"
+    macOS: "14.0"
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SWIFT_VERSION: "5.0"
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+targets:
+  ROMarr-iOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Resources
+    settings:
+      base:
+        PRODUCT_NAME: ROMarr
+        PRODUCT_BUNDLE_IDENTIFIER: org.romarr.app
+        TARGETED_DEVICE_FAMILY: "1,2"
+    info:
+      path: Generated/iOS-Info.plist
+      properties:
+        CFBundleDisplayName: ROMarr
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        LSApplicationCategoryType: public.app-category.utilities
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+  ROMarr-macOS:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+      - path: Resources
+    settings:
+      base:
+        PRODUCT_NAME: ROMarr
+        PRODUCT_BUNDLE_IDENTIFIER: org.romarr.app
+        ENABLE_HARDENED_RUNTIME: YES
+    info:
+      path: Generated/macOS-Info.plist
+      properties:
+        CFBundleDisplayName: ROMarr
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        LSApplicationCategoryType: public.app-category.utilities
+        NSHumanReadableCopyright: Copyright © 2026 MOVE WEIGHT. MIT License.
+    entitlements:
+      path: Generated/macOS.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.files.user-selected.read-write: true
+  ROMarrTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Sources/Model
+      - path: Tests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.romarr.app.tests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  ROMarr-iOS:
+    build:
+      targets:
+        ROMarr-iOS: all
+    archive:
+      config: Release
+  ROMarr-macOS:
+    build:
+      targets:
+        ROMarr-macOS: all
+    archive:
+      config: Release
+  ROMarrTests:
+    build:
+      targets:
+        ROMarrTests: [test]
+    test:
+      targets:
+        - ROMarrTests

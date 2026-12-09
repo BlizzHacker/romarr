@@ -1,29 +1,33 @@
 # Releasing ROMarr
 
-One tag publishes every channel. After a release `vX.Y.Z` exists on GitHub,
-`.github/workflows/release-pipeline.yml` does the rest, and the steps that
-promote a build to people wait for one approval.
+Publishing a stable GitHub release starts the package and store workflows.
+Configured channels submit through the `release` environment. Store review,
+certification, and public rollout follow each store's process.
 
 ## What you do
 
 1. Open the **release PR**: raise `versionCode` and `versionName` in
    `desktop/android/app/build.gradle` and `<Version>` in
-   `desktop/windows/ROMarr.Desktop.csproj`. Merge it.
+   `desktop/windows/ROMarr.Desktop.csproj`. Update the README when an install
+   path, a supported platform, or a feature it describes changes. Merge the PR.
 2. Publish the release on the merge commit (use its full SHA, a short one is rejected):
 
    ```bash
-   gh release create vX.Y.Z --target <full-sha> --title "ROMarr X.Y.Z" --notes-file notes.md
+   gh release create vX.Y.Z --target <full-sha> --title "ROMarr X.Y.Z" --notes-file notes.md --generate-notes
    ```
 
-   Start the notes with `## New in ROMarr X.Y` and a bullet list. The same bullets
-   become the Google Play changelog, the winget release notes and the Flatpak
-   release entry; text after the next heading is ignored.
+   Start with `## New in ROMarr X.Y.Z` and bullets covering user-visible changes
+   and platform availability. Those bullets also supply the store and package
+   changelogs. GitHub appends the merged PRs, and the README's latest-release
+   link follows each stable release automatically.
 3. Merge the **packaging PR** that the pipeline opens (below). `nas-packages` waits
    up to 60 minutes after the release for it.
-4. Open the `release-pipeline` run, choose **Review deployments**, and approve
-   `release`. Google Play, the Microsoft Store, winget and the Homebrew tap start together.
+4. Check the `release-pipeline` run for store and package submission results.
+   If the repository uses a reviewer gate, approve the `release` deployment.
 
 ## What runs, and when
+
+Jobs using the release environment wait for a reviewer only when that environment has reviewers configured.
 
 | Job | Starts | Needs |
 |---|---|---|
@@ -31,25 +35,26 @@ promote a build to people wait for one approval.
 | `packaging-pr` | at once | Rewrites all store and NAS packages for the tag and opens the PR. Every repeated checksum is checked against the release before the PR exists: source tarball (Flatpak, Homebrew, Synology), image digest (Umbrel, TrueNAS), `SHA256SUMS.txt` (winget). |
 | `render-packaging` | at once | Waits up to 60 minutes for that PR to merge, then verifies the merged files, including that the ZIP really contains `ROMarr-X.Y.Z-win-x64/ROMarr.exe`. |
 | `android-build` | at once | Builds the App Bundle from the tag with no signing key present, and checks its package, `versionName` and `versionCode`. |
-| `play` | after approval | Signs with the upload key, uploads to the closed track with `fastlane supply`. |
-| `msstore` | after approval | Downloads the MSIX, checks it against `SHA256SUMS.txt`, submits it with Microsoft's `msstore` CLI. |
-| `winget` | after approval | Opens the new-version PR on `microsoft/winget-pkgs` with `komac`. |
+| `play` | after validation | Signs with the upload key, uploads to the closed track with `fastlane supply`. |
+| `msstore` | after validation | Downloads the MSIX, checks it against `SHA256SUMS.txt`, submits it with Microsoft's `msstore` CLI. |
+| `winget` | after packaging | Opens the new-version PR on `microsoft/winget-pkgs` with `komac`. |
 | `homebrew` | after approval | Pushes the merged `packaging/homebrew` formula to `BlizzHacker/homebrew-romarr`. |
+| `apple.yml` → `app-store` | after approval | Its own workflow, on every published non-prerelease release. Archives the iPhone/iPad and Mac apps on GitHub's `macos-26` runner (Xcode 26), signs them with Xcode's cloud-managed certificates and uploads both to App Store Connect. They land in TestFlight. |
 
 A prerelease tag (`-alpha.N`, `-beta.N`, `-rc.N`) validates and then stops.
 Nothing in the pipeline uploads to, replaces or deletes a GitHub release asset.
 
 ## One-time setup (the owner does this)
 
-Nothing below can be done by CI or an assistant: each step needs the owner's
-sign-in. Add secrets under **Settings > Environments > release > Environment secrets**
+Grant access in the relevant store, then add secrets under
+**Settings > Environments > release > Environment secrets**
 unless a row says repository secret.
 
 ### 1. The `release` environment
 
 Settings > Environments > **release**:
 
-- **Required reviewers**: add yourself. This is the promotion gate.
+- **Required reviewers**: leave empty for unattended publishing. Add reviewers if you want to approve each release.
 - **Deployment branches and tags**: *Selected*, then add the branch `main` and the tag pattern `v*`.
 
 ### 2. Secrets and variables
@@ -68,6 +73,10 @@ Settings > Environments > **release**:
 | `SELLER_ID` | environment secret | Partner Center seller ID. |
 | `WINGET_PAT` | environment secret | **Classic** token, scope `public_repo`, from the account that owns the `winget-pkgs` fork. Fine-grained tokens cannot open a PR on someone else's repository. |
 | `HOMEBREW_TAP_TOKEN` | environment secret | Fine-grained token on `BlizzHacker/homebrew-romarr` only: Contents, read and write. |
+| `APP_STORE_CONNECT_KEY_ID` | environment secret | Key ID of an App Store Connect API key with the **Admin** role (step 7). |
+| `APP_STORE_CONNECT_ISSUER_ID` | environment secret | The issuer ID shown above the key list. |
+| `APP_STORE_CONNECT_KEY_P8` | environment secret | The whole downloaded `AuthKey_<KEY_ID>.p8` file (its text, or base64 on one line). Apple lets you download it once. |
+| `APPLE_TEAM_ID` | environment secret | The 10-character team ID under Membership details at developer.apple.com/account. |
 | `PLAY_TRACK` | variable | Track to publish to. Default `alpha`, the closed test track. |
 | `PLAY_RELEASE_STATUS` | variable | `completed` (default), `draft`, `halted` or `inProgress`. |
 | `PLAY_ROLLOUT` | variable | Optional staged rollout fraction such as `0.1`. Google Play allows it on `production` only; the job refuses it anywhere else. |
@@ -77,8 +86,8 @@ Settings > Environments > **release**:
 | `MS_STORE_ROLLOUT_PERCENT` | variable | Optional gradual package rollout, 1 to 99. |
 | `RELEASE_PACKAGING_AUTOMERGE` | variable | Optional. `true` asks GitHub to merge the packaging PR when its checks pass. Off by default; the repository must allow auto-merge. |
 
-A job whose secrets are missing prints which ones, writes the same line to its
-summary, and ends green. Nothing is published for that channel.
+Set `STORE_SECRETS_REQUIRED=true` so missing Google Play or Microsoft Store credentials
+fail the job. The scheduled store health workflow checks access and reports failures.
 
 ### 3. Google Play
 
@@ -145,6 +154,30 @@ control and visibility", checked 2026-12-08). They are not yet verified on this
 package; the first release that runs this workflow will confirm them.
 Artifact Hub lists the chart once the repository is added there as kind **Helm charts**
 with that OCI URL.
+
+### 7. Apple App Store and Mac App Store
+
+The apps live in `desktop/apple/` ([BUILDING.md](../desktop/apple/BUILDING.md)). No Mac
+is needed: GitHub's `macos-26` runners build them, free for this public repository.
+App Store Connect has accepted only Xcode 26 builds since 28 April 2026.
+
+1. Join the [Apple Developer Program](https://developer.apple.com/programs/enroll/)
+   (99 USD a year). Enrolling as an individual shows your legal name as the seller;
+   an organization needs a D-U-N-S number. Approval can take up to 48 hours.
+2. At [App Store Connect](https://appstoreconnect.apple.com) > **Apps** > **+** >
+   **New App**: platforms **iOS** and **macOS**, name **ROMarr**, bundle ID
+   **org.romarr.app** (register it first under Certificates, Identifiers & Profiles >
+   Identifiers if the list is empty), SKU `romarr`.
+3. **Users and Access** > **Integrations** > **App Store Connect API** > **Team Keys** > **+**:
+   name it `ROMarr CI`, access **Admin** (Admin lets Xcode create the distribution
+   certificates and profiles itself, so there is nothing else to export). Download the
+   `.p8` and note the key ID and issuer ID. Add the four secrets above.
+4. Run **Apple apps (iOS and macOS)** from the Actions tab with a version such as
+   `1.24.2`, or publish a release. Approve `release`. Both builds appear under
+   **TestFlight** after Apple's processing (usually under an hour).
+5. Before the first App Review: fill in the listing, screenshots, privacy answers
+   (the app collects no data) and, under **App Review Information**, a ROMarr server
+   address with a demo login. Reviewers cannot test a self-hosted client without one.
 
 ## Rehearsing (dry runs)
 
@@ -222,6 +255,7 @@ Every stable release reaches Google Play and the Microsoft Store from this pipel
 ## What stays manual
 
 - Store listings, screenshots and Play's content and data-safety forms.
+- App Store Connect: the app record, listing, screenshots, privacy answers, the reviewer demo server, and pressing **Submit for Review**.
 - Moving Play from closed testing to production (Play's 12 testers for 14 days rule applies).
 - Merging the packaging PR (CodeRabbit and the required checks still apply), unless you opt into `RELEASE_PACKAGING_AUTOMERGE`.
 - The Android preview APK attached to the GitHub release, and updating your own servers.
