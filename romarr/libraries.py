@@ -1206,6 +1206,22 @@ class FolderLibrary:
                 return -1
         return max(files, key=lambda f: (size(f), str(f)))
 
+    def _unpacked_stems(self, files) -> set[str]:
+        """Names (casefolded, no extension) of the loose non-archive ROMs here."""
+        return {f.stem.casefold() for f in files
+                if f.suffix.lower() not in self.ARCHIVES}
+
+    def _is_unpacked_archive(self, path: Path, unpacked: set[str]) -> bool:
+        """Whether this loose archive sits beside the ROM it was unpacked to.
+
+        `Game.zip` next to `Game.nes` is one game, not two. The archive is
+        left over from a download client or an in-library extraction, and
+        listing both put the same game on the Library page twice. An archive
+        with no unpacked twin is still a game (arcade sets ship as zips).
+        """
+        return (path.suffix.lower() in self.ARCHIVES
+                and path.stem.casefold() in unpacked)
+
     def _games(self, exts: set[str], failures: list):
         """Every `(game, launch file)` under the root, breadth-first and unsorted.
 
@@ -1215,9 +1231,12 @@ class FolderLibrary:
         depth = len(self._root.parts)
         pending = deque([self._root])
         while pending:
-            for path, is_dir in self._scan_dir(pending.popleft(), exts, failures):
+            entries = list(self._scan_dir(pending.popleft(), exts, failures))
+            unpacked = self._unpacked_stems(p for p, is_dir in entries if not is_dir)
+            for path, is_dir in entries:
                 if not is_dir:
-                    yield path, path
+                    if not self._is_unpacked_archive(path, unpacked):
+                        yield path, path
                 elif not self._is_game_dir(path.parts[depth:]):
                     pending.append(path)
                 elif files := self._game_files(path, exts, failures):
@@ -1420,9 +1439,13 @@ _COMMON_LIBRARY_FIELDS = [
            help="RomM's Structure A or B, for this server. Empty follows the "
                 "Media Management default."),
     _FIELD("is_default", "Default", "bool", False,
-           help="Requests with no matching platform rule are filed here"),
+           help="Every platform without its own rule is filed here. Tick it "
+                "on the library that should get everything else."),
     _FIELD("platforms", "Platforms", "list",
-           help="Route only these platforms here. Empty means any platform."),
+           help="Platforms that always go to this library. Left empty, this "
+                "library only gets imports when it is the Default (or the only "
+                "library), so with another library marked Default nothing "
+                "routes here."),
 ]
 
 LIBRARY_TYPES = {
