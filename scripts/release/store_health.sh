@@ -13,6 +13,8 @@ msstore_ready
 # `submission get` returns the pending draft, or the last published submission
 # when there is none, so a non-zero exit is always a real error.
 if ! current=$(store submission get "$PRODUCT_ID"); then
+  printf '%s
+' "$current" >&2
   die "Could not read the submissions of $PRODUCT_ID, so open drafts were not checked. The output above says why."
 fi
 if store_has_open_draft "$current"; then

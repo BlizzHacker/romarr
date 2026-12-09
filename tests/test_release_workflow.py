@@ -659,3 +659,4 @@ def test_a_failed_draft_lookup_is_not_healthy(tmp_path, fake_msstore):
         "exit 0", '[ "$1 $2" = "submission get" ] && { echo "Error while retrieving submission."; exit 1; }\nexit 0'))
     done = run("store_health.sh", tmp_path=tmp_path, check=False, MSSTORE_SUBMISSION=COMMITTED, **fake_msstore)
     assert done.returncode != 0 and "open drafts were not checked" in done.stderr
+    assert "Error while retrieving submission." in done.stderr
