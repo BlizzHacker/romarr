@@ -118,3 +118,53 @@ def check_versions(root: Path, version: str, previous_gradle: str | None = None)
     if problems:
         raise ReleaseError("Version mismatch:\n  - " + "\n  - ".join(problems))
     return {"version": version, "version_code": code}
+
+
+def latest_stable_tag(tags: list[str]) -> str | None:
+    """The newest stable vX.Y.Z tag, or None."""
+    stable = []
+    for tag in tags:
+        try:
+            parts = parse_tag(tag)
+        except ReleaseError:
+            continue
+        if not parts["prerelease"]:
+            stable.append((parts["core"], tag))
+    return max(stable)[1] if stable else None
+
+
+def check_forward(csproj_text: str, gradle_text: str, latest_tag: str | None,
+                  latest_gradle: str | None) -> list[str]:
+    """Problems that would make the next release fail at Google Play, caught at PR time.
+
+    The desktop and Android versions must agree, must not go backwards, and a
+    new version must carry a versionCode above the latest stable release's,
+    because Play refuses a versionCode it has seen before.
+    """
+    problems = []
+    project = csproj_version(csproj_text)
+    name, code = gradle_defaults(gradle_text)
+    if name is None or code is None:
+        return [f"{GRADLE} has no default versionName/versionCode the pipeline can read"]
+    if project != name:
+        problems.append(f"{CSPROJ} <Version> is {project} but {GRADLE} versionName is {name}")
+    if latest_tag is None or latest_gradle is None:
+        return problems
+    latest_version = latest_tag[1:]
+    _, latest_code = gradle_defaults(latest_gradle)
+    try:
+        current = parse_tag("v" + name)
+    except ReleaseError as error:
+        return problems + [str(error)]
+    current_core = current["core"]
+    latest_core = parse_tag(latest_tag)["core"]
+    if current_core < latest_core or (current["prerelease"] and current_core == latest_core):
+        # A prerelease sorts below its own stable release: 1.24.2-rc.1 after 1.24.2 is backwards.
+        problems.append(f"versionName {name} is older than the latest release {latest_version}")
+    elif name != latest_version and latest_code is not None and code <= latest_code:
+        problems.append(
+            f"versionName moved to {name} but versionCode is still {code}; "
+            f"{latest_version} shipped {latest_code}, so set it to {latest_code + 1} or higher")
+    elif latest_code is not None and code < latest_code:
+        problems.append(f"versionCode {code} is below {latest_version}'s {latest_code}")
+    return problems

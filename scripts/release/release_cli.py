@@ -202,6 +202,31 @@ def cmd_notes(args) -> None:
     print(text)
 
 
+def remote_tags(root: Path) -> list[str]:
+    """v* tags on origin, without needing them in a shallow checkout."""
+    run = subprocess.run(["git", "-C", str(root), "ls-remote", "--tags", "--refs", "origin", "v*"],
+                         capture_output=True, text=True)
+    if run.returncode != 0:
+        raise ReleaseError(f"cannot list release tags on origin: {run.stderr.strip()}")
+    return [line.split("refs/tags/", 1)[1] for line in run.stdout.splitlines() if "refs/tags/" in line]
+
+
+def cmd_check_bump(args) -> None:
+    root = Path(args.root).resolve()
+    latest = rel_versions.latest_stable_tag(remote_tags(root))
+    latest_gradle = None
+    if latest:
+        subprocess.run(["git", "-C", str(root), "fetch", "-q", "--depth", "1", "origin",
+                        f"refs/tags/{latest}:refs/tags/{latest}"], check=True)
+        latest_gradle = rel_versions.git_show(root, latest, rel_versions.GRADLE)
+    problems = rel_versions.check_forward(rel_versions.read(root, rel_versions.CSPROJ),
+                                          rel_versions.read(root, rel_versions.GRADLE), latest, latest_gradle)
+    if problems:
+        raise ReleaseError("The next release would be refused by Google Play:\n  - " + "\n  - ".join(problems))
+    name, code = rel_versions.gradle_defaults(rel_versions.read(root, rel_versions.GRADLE))
+    print(f"PASS: {name} (versionCode {code}) moves forward from {latest or 'no release'}.")
+
+
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(description=__doc__)
     sub = top.add_subparsers(dest="command", required=True)
@@ -221,6 +246,9 @@ def parser() -> argparse.ArgumentParser:
     add("prepare", cmd_prepare, ("--release-dir", {"required": True}),
         ("--wait-minutes", {"type": float, "default": 0}), ("--branch", {"default": ""}),
         ("--render", {"action": "store_true"}), ("--check-zip", {"action": "store_true"}))
+    check = sub.add_parser("check-bump")
+    check.add_argument("--root", default=".")
+    check.set_defaults(handler=cmd_check_bump)
     notes = sub.add_parser("notes")
     notes.add_argument("--release-dir", required=True)
     notes.add_argument("--version", required=True)
