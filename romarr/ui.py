@@ -8170,8 +8170,9 @@ RENDER.libraries=async()=>{
       so &ldquo;N64 goes to Retrom&rdquo; is one row here rather than a second
       ROMarr. Each server needs its own path, as <b>ROMarr</b> sees it.</p>
     <p class="help">After an import, <b>ROMarr</b> asks the library it filed into
-      to rescan that platform (RomM, Retrom and Jellyfin; folder libraries are
-      read straight from disk). Turn it off under Media Management &rarr;
+      to rescan: RomM rescans that platform, Retrom updates its whole library,
+      and Jellyfin refreshes its configured library, or everything when none is
+      set. Folder libraries are read straight from disk. Turn it off under Media Management &rarr;
       &ldquo;Tell your library server to rescan after an import&rdquo;.</p>
     ${noDefault?`<p class="help" style="color:var(--warn)">
       No library is marked default, so anything without a matching platform rule
