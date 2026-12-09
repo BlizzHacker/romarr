@@ -17,9 +17,20 @@ fi
 
 tool="$RUNNER_TEMP/msstore"
 mkdir -p "$tool"
-fetch_pinned "https://github.com/microsoft/msstore-cli/releases/download/v$MSSTORE_VERSION/MSStoreCLI-linux-x64.tar.gz" \
-  "$MSSTORE_SHA256" "$tool.tar.gz"
-tar -xzf "$tool.tar.gz" -C "$tool"
+base="https://github.com/microsoft/msstore-cli/releases/download/v$MSSTORE_VERSION"
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*)
+    # The release workflow runs this job on Windows: the CLI keeps its credential in
+    # Windows Credential Manager. On a Linux runner it needs a secret service.
+    [ -n "${MSSTORE_WIN_SHA256:-}" ] || die "MSSTORE_WIN_SHA256 is not set."
+    fetch_pinned "$base/MSStoreCLI-win-x64.zip" "$MSSTORE_WIN_SHA256" "$tool.zip"
+    unzip -q -o "$tool.zip" -d "$tool"
+    ;;
+  *)
+    fetch_pinned "$base/MSStoreCLI-linux-x64.tar.gz" "$MSSTORE_SHA256" "$tool.tar.gz"
+    tar -xzf "$tool.tar.gz" -C "$tool"
+    ;;
+esac
 export PATH="$tool:$PATH" DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
 
 msstore reconfigure --tenantId "$AZURE_AD_TENANT_ID" --sellerId "$SELLER_ID" \
@@ -29,6 +40,17 @@ msstore apps get "$PRODUCT_ID" > /dev/null || die "The Azure AD app cannot read 
 
 current=$(msstore submission get "$PRODUCT_ID" 2> /dev/null || true)
 if grep -qF "ROMarr-$VERSION-win-x64" <<<"$current"; then
+  # A draft that holds this MSIX but was never committed is not "already there":
+  # nothing reaches certification until it is committed.
+  if grep -qiE '"status"[[:space:]]*:[[:space:]]*"PendingCommit"' <<<"$current"; then
+    if is_dry_run; then
+      summary "- **Microsoft Store**: dry run. An uncommitted draft already holds $VERSION; a real run commits it."
+      exit 0
+    fi
+    msstore submission publish "$PRODUCT_ID"
+    summary "- **Microsoft Store**: committed the existing $VERSION draft for certification."
+    exit 0
+  fi
   notice "Microsoft Store already has it" "A submission for $VERSION already exists; nothing was changed."
   summary "- **Microsoft Store**: a submission for $VERSION already exists; left alone."
   exit 0

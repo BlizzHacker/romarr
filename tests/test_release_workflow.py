@@ -395,3 +395,94 @@ def test_the_bundle_is_signed_and_the_wrong_upload_key_is_refused(tmp_path):
     assert subprocess.run(["jarsigner", "-verify", str(tmp_path / "signed.aab")], capture_output=True, text=True
                           ).stdout.count("jar verified") == 1
     assert fingerprint.replace(":", "").lower() in (tmp_path / "summary").read_text()
+
+
+def test_the_store_job_runs_where_the_cli_can_keep_its_credential():
+    """On Linux `msstore reconfigure` validated the key and then died writing it:
+    "The name org.freedesktop.secrets was not provided by any .service files"."""
+    job = jobs()["msstore"]
+    assert "runs-on: windows-latest" in job
+    assert re.search(r"defaults:\n\s+run:\n\s+shell: bash", job)
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert re.search(r"^  MSSTORE_WIN_SHA256: [0-9a-f]{64}$", text, flags=re.M)
+    script = (SCRIPTS / "msstore_publish.sh").read_text(encoding="utf-8")
+    assert "MSStoreCLI-win-x64.zip" in script and "MSSTORE_WIN_SHA256" in script
+
+
+def test_fastlane_is_on_path_after_it_is_installed():
+    """`gem install` succeeded and the upload step still failed with
+    "fastlane: command not found"."""
+    job = jobs()["play"]
+    install = next(block for block in run_blocks(job) if "gem install fastlane" in block)
+    assert "--user-install" in install
+    assert "GITHUB_PATH" in install and "Gem.user_dir" in install
+
+
+FAKE_MSSTORE = """#!/usr/bin/env bash
+echo "msstore $*" >> "$MSSTORE_LOG"
+case "$1 $2" in
+  "submission get") printf '%s' "$MSSTORE_SUBMISSION" ;;
+esac
+exit 0
+"""
+
+
+@pytest.fixture
+def fake_msstore(tmp_path):
+    """msstore plus the download tools msstore_publish.sh runs first, all offline."""
+    bin_dir = tmp_path / "msstore-bin"
+    bin_dir.mkdir()
+    tools = {
+        "msstore": FAKE_MSSTORE,
+        "curl": "#!/usr/bin/env bash\nwhile [ $# -gt 1 ]; do [ \"$1\" = -o ] && : > \"$2\"; shift; done\n",
+        "sha256sum": "#!/usr/bin/env bash\ncat > /dev/null\n",
+        "tar": "#!/usr/bin/env bash\nexit 0\n",
+    }
+    for name, body in tools.items():
+        tool = bin_dir / name
+        tool.write_text(body)
+        tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
+    (tmp_path / "ROMarr.msix").write_text("msix")
+    (tmp_path / "runner-temp").mkdir()
+    return {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "MSSTORE_LOG": str(tmp_path / "msstore.log"),
+            "RUNNER_TEMP": str(tmp_path / "runner-temp"), "PRODUCT_ID": "9PN1VX549NSW", "VERSION": "1.2.3",
+            "MSSTORE_VERSION": "0.4.4", "MSSTORE_SHA256": "0" * 64, "AZURE_AD_TENANT_ID": "t",
+            "AZURE_AD_APPLICATION_CLIENT_ID": "c", "AZURE_AD_APPLICATION_SECRET": "s", "SELLER_ID": "1"}
+
+
+DRAFT = '{"id": "1", "status": "PendingCommit", "applicationPackages": [{"fileName": "ROMarr-1.2.3-win-x64-unsigned.msix"}]}'
+COMMITTED = DRAFT.replace("PendingCommit", "CommitStarted")
+
+
+@needs_bash
+def test_an_uncommitted_draft_with_this_version_is_committed(tmp_path, fake_msstore):
+    """The 1.24.2 draft sat at PendingCommit; the old check called it done and skipped it."""
+    run("msstore_publish.sh", "ROMarr.msix", tmp_path=tmp_path, DRY_RUN="false", MSSTORE_SUBMISSION=DRAFT,
+        **fake_msstore)
+    log = (tmp_path / "msstore.log").read_text()
+    assert "msstore submission publish 9PN1VX549NSW" in log
+    assert "msstore publish" not in log.replace("msstore submission publish", "")
+
+
+@needs_bash
+def test_a_dry_run_only_reports_the_uncommitted_draft(tmp_path, fake_msstore):
+    run("msstore_publish.sh", "ROMarr.msix", tmp_path=tmp_path, DRY_RUN="true", MSSTORE_SUBMISSION=DRAFT,
+        **fake_msstore)
+    assert "submission publish" not in (tmp_path / "msstore.log").read_text()
+    assert "uncommitted draft" in (tmp_path / "summary").read_text()
+
+
+@needs_bash
+def test_a_committed_submission_for_this_version_is_left_alone(tmp_path, fake_msstore):
+    run("msstore_publish.sh", "ROMarr.msix", tmp_path=tmp_path, DRY_RUN="false", MSSTORE_SUBMISSION=COMMITTED,
+        **fake_msstore)
+    log = (tmp_path / "msstore.log").read_text()
+    assert "submission publish" not in log and "msstore publish" not in log
+    assert "left alone" in (tmp_path / "summary").read_text()
+
+
+@needs_bash
+def test_a_new_version_is_published(tmp_path, fake_msstore):
+    run("msstore_publish.sh", "ROMarr.msix", tmp_path=tmp_path, DRY_RUN="false",
+        MSSTORE_SUBMISSION=DRAFT.replace("1.2.3", "1.2.2"), **fake_msstore)
+    assert "msstore publish ROMarr.msix --appId 9PN1VX549NSW" in (tmp_path / "msstore.log").read_text()

@@ -51,6 +51,7 @@ env:
   KOMAC_SHA256: b03b020eec98acfb0b53e284a6e21815b884be33de6785b97e7a120f0e748966
   MSSTORE_VERSION: "0.4.4"
   MSSTORE_SHA256: 8c1283643530afede36d935c532e252dd69240d30432775794ad1598bce3c162
+  MSSTORE_WIN_SHA256: d288a324541dc68244a683eb5b6445e9239bb47d1e6acf5cca4d1476017f1447
   PLAY_PACKAGE: org.romarr.android
   DEFAULT_MS_STORE_PRODUCT_ID: 9PN1VX549NSW
 
@@ -374,7 +375,11 @@ jobs:
             --out "play/android/en-US/changelogs/$VERSION_CODE.txt"
       - name: Install fastlane
         if: steps.cfg.outputs.configured == 'true'
-        run: gem install fastlane --version "$FASTLANE_VERSION" --no-document
+        run: |
+          gem install fastlane --version "$FASTLANE_VERSION" --no-document --user-install
+          # A user install lands outside PATH; without this, the next step fails with
+          # "fastlane: command not found".
+          echo "$(ruby -e 'print Gem.user_dir')/bin" >> "$GITHUB_PATH"
       - name: Upload to Google Play
         if: steps.cfg.outputs.configured == 'true'
         env:
@@ -395,9 +400,15 @@ jobs:
     name: Microsoft Store
     needs: [validate]
     if: github.event_name != 'pull_request' && needs.validate.outputs.skip != 'true'
-    runs-on: ubuntu-latest
+    # Windows, not Linux: `msstore reconfigure` stores the credential in the OS
+    # credential store, and on Linux that is a freedesktop secret service that a
+    # hosted runner does not run ("org.freedesktop.secrets was not provided").
+    runs-on: windows-latest
     timeout-minutes: 45
     environment: release
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
