@@ -87,6 +87,15 @@
   </keywords>
 
   <releases>
+    <release version="1.24.5" date="2026-12-09">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.24.5</url>
+      <description>
+        <ul>
+          <li>Android app: confirmations work again. Actions that ask "are you sure?" now show their dialog in the Android app instead of doing nothing, and alerts, prompts and file pickers work too. Thanks to the user who reported it.</li>
+          <li>Safer plugin updates. System → Update shows ROM Hub plugin updates only where this install can apply them, and Update Plugins installs only the revisions ROMarr verified. If an offer changed since the check, your installed plugins stay as they are and ROMarr asks you to check again (thanks @TenchiMisaki).</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.24.4" date="2026-12-09">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.24.4</url>
       <description>
