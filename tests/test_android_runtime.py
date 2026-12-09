@@ -1,3 +1,4 @@
+from pathlib import Path
 """Packaged Android must not offer desktop process installers or self-updates."""
 import pytest
 from romarr import browser, hub, mdm, selfupdate
@@ -38,3 +39,22 @@ def test_android_browser_reports_actual_missing_capability(monkeypatch):
     monkeypatch.setenv("ROMARR_ANDROID", "1")
     with pytest.raises(browser.Unavailable, match="Android"):
         browser._playwright()
+
+
+
+def test_android_app_shows_the_web_ui_dialogs_and_file_pickers():
+    """Without a WebChromeClient, WebView drops confirm()/alert()/prompt() and
+    confirm() returns false, so every "are you sure?" button did nothing in the
+    APK while the same page worked in a browser. File inputs never opened."""
+    root = Path(__file__).resolve().parents[1] / "desktop/android/app/src/main/java/org/romarr/android"
+    activity = (root / "MainActivity.java").read_text(encoding="utf-8")
+    dialogs = (root / "WebDialogs.java").read_text(encoding="utf-8")
+    assert "web.setWebChromeClient(dialogs = new WebDialogs(" in activity
+    assert "dialogs.onActivityResult(request,result,data)" in activity
+    assert "dialogs.cancelPending()" in activity
+    for hook in ("onJsAlert", "onJsConfirm", "onJsPrompt", "onJsBeforeUnload", "onShowFileChooser"):
+        assert f"public boolean {hook}(" in dialogs
+    # Every dialog resolves exactly once, and a dismissal never leaves the page waiting.
+    assert "answered.compareAndSet(false, true)" in dialogs
+    assert "setOnDismissListener" in dialogs
+    assert "FileChooserParams.parseResult(result, data)" in dialogs

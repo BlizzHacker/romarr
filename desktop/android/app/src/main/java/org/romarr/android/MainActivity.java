@@ -18,6 +18,7 @@ import org.json.JSONArray;
 public final class MainActivity extends androidx.activity.ComponentActivity {
  private WebView web;
  private WebViewClient navigationClient;
+ private WebDialogs dialogs;
  private TextView status;
  private LinearLayout toolbar;
  private ImageButton actions;
@@ -91,6 +92,12 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
     h.cancel(); message("TLS certificate rejected. Use a trusted server certificate.");
    }
   });
+  // Without a WebChromeClient the page's confirm()/alert()/prompt() are dropped and
+  // file inputs never open: "are you sure?" buttons looked dead in the app.
+  web.setWebChromeClient(dialogs = new WebDialogs(this, new WebDialogs.Host() {
+   @Override public boolean alive() { return !destroyed && !isFinishing(); }
+   @Override public void startFileChooser(Intent intent,int request) { startActivityForResult(intent,request); }
+  }));
   layout.addView(web,new LinearLayout.LayoutParams(-1,0,1)); setContentView(layout);
   androidx.core.view.WindowInsetsControllerCompat systemBars=new androidx.core.view.WindowInsetsControllerCompat(getWindow(),layout);
   systemBars.setAppearanceLightStatusBars(false);systemBars.setAppearanceLightNavigationBars(false);
@@ -297,6 +304,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  }
  @Override protected void onActivityResult(int request,int result,Intent data) {
   super.onActivityResult(request,result,data);
+  if (dialogs!=null && dialogs.onActivityResult(request,result,data)) return;
   if ((request!=10 && request!=11) || result!=RESULT_OK || data==null || data.getData()==null) return;
   Uri uri=data.getData();
   worker.execute(() -> {
@@ -347,5 +355,5 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   catch (Exception e) { message("Could not share this local file."); }
  }
  private void message(String text) { if (!destroyed) new AlertDialog.Builder(this).setMessage(text).setPositiveButton("OK",null).show(); }
- @Override protected void onDestroy() { destroyed=true; clearSignIn(); web.stopLoading(); web.destroy(); worker.shutdown(); super.onDestroy(); }
+ @Override protected void onDestroy() { destroyed=true; if (dialogs!=null) dialogs.cancelPending(); clearSignIn(); web.stopLoading(); web.destroy(); worker.shutdown(); super.onDestroy(); }
 }
