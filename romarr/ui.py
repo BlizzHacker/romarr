@@ -1597,21 +1597,75 @@ function toast(msg){
 // back the English text when no translation exists.
 let I18N={language:'en',languages:{en:'English'},strings:{}};
 const t=s=>(I18N.strings&&I18N.strings[s])||s;
-function applyI18n(root=document){
-  for(const el of root.querySelectorAll('.navgroup .group-title, .navlinks .nav .lbl, [data-i18n]')){
-    const key=el.dataset.i18nKey||el.textContent;
-    el.dataset.i18nKey=key;
-    el.textContent=t(key);
+// Pages render English. Rather than wrap every template string, the
+// translator swaps UI text whose whole value is a catalog key: the direct
+// text of buttons, labels, headings, table headers, options, help lines,
+// empty states and toasts, plus placeholder, title and aria-label. Data
+// (table cells, tiles, game names) is never matched, and anything inside
+// [data-no-i18n] is left alone. The English is remembered, so switching
+// language, or back to English, re-translates in place.
+const I18N_TEXT='button,label,th,h1,h2,h3,h4,h5,summary,option,optgroup,legend,.help,.hint,.empty,.toast,.pill,.btn,.tab,.navgroup .group-title,.navlinks .nav .lbl,[data-i18n]';
+const I18N_ATTRS=['placeholder','title','aria-label'];
+let I18N_SEEN=false;
+function i18nNode(n){
+  const raw=n.nodeValue;
+  if(n.__i18nOut!==raw){n.__i18nEn=raw.trim(); if(!n.__i18nEn) return;}
+  const en=n.__i18nEn, out=t(en);
+  if(out===en&&n.__i18nOut===undefined) return;
+  const next=raw.replace(raw.trim(),out);
+  n.__i18nOut=next;
+  if(next!==raw) n.nodeValue=next;
+}
+function i18nEl(el){
+  if(el.closest('[data-no-i18n]')) return;
+  if(el.matches(I18N_TEXT))
+    for(const n of el.childNodes) if(n.nodeType===3) i18nNode(n);
+  for(const a of I18N_ATTRS){
+    if(!el.hasAttribute(a)) continue;
+    const memo=el.__i18nAttr||(el.__i18nAttr={}), cur=el.getAttribute(a);
+    if(!memo[a]||memo[a].out!==cur) memo[a]={en:cur.trim()};
+    const next=t(memo[a].en);
+    memo[a].out=next;
+    if(next!==cur) el.setAttribute(a,next);
   }
-  for(const el of root.querySelectorAll('[data-i18n-placeholder]'))
-    el.placeholder=t(el.dataset.i18nPlaceholder);
+  if(el.dataset.i18nPlaceholder) el.placeholder=t(el.dataset.i18nPlaceholder);
+}
+const I18N_QUERY=I18N_TEXT+','+I18N_ATTRS.map(a=>'['+a+']').join(',')+',[data-i18n-placeholder]';
+function applyI18n(root=document){
+  if(!I18N_SEEN&&!Object.keys(I18N.strings||{}).length) return;
+  I18N_SEEN=true;
+  const top=root.nodeType===1?root:document.body;
+  if(!top) return;
+  if(top.matches&&top.matches(I18N_QUERY)) i18nEl(top);
+  for(const el of top.querySelectorAll(I18N_QUERY)) i18nEl(el);
   document.documentElement.lang=I18N.language||'en';
+}
+let I18N_OBSERVER;
+function watchI18n(){
+  if(I18N_OBSERVER||typeof MutationObserver==='undefined'||!document.body) return;
+  I18N_OBSERVER=new MutationObserver(list=>{
+    if(!I18N_SEEN) return;
+    for(const m of list){
+      if(m.type==='characterData'){
+        const p=m.target.parentElement;
+        if(p&&p.matches(I18N_TEXT)&&!p.closest('[data-no-i18n]')) i18nNode(m.target);
+        continue;
+      }
+      for(const n of m.addedNodes){
+        if(n.nodeType===1) applyI18n(n);
+        else if(n.nodeType===3&&n.parentElement) i18nEl(n.parentElement);
+      }
+    }
+  });
+  I18N_OBSERVER.observe(document.body,{childList:true,subtree:true,characterData:true});
 }
 async function loadI18n(lang=''){
   try{
     I18N=await j('/api/v1/i18n'+(lang?'?lang='+encodeURIComponent(lang):''));
   }catch(_){return;}
+  document.documentElement.lang=I18N.language||'en';
   applyI18n();
+  watchI18n();
 }
 function sidebarSyncNav(page){
   const current = [...document.querySelectorAll('.nav[data-page]')]
