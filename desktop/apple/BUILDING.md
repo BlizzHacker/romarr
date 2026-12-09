@@ -10,7 +10,11 @@ cookie store.
 - Pages from another site that want the whole window (a sign-in provider such
   as Authentik) ask first: allow it inside ROMarr, open it in the browser, or
   cancel. An approval lasts until you switch servers.
-- Plain HTTP, `mailto:` and other links open outside the app.
+- A link you tap that is plain HTTP, `mailto:` or another scheme opens outside the app.
+  The same kinds of navigation started by a page script, and `data:` pages, are blocked.
+- Downloads (backups, exports) are saved as files: a save panel on the Mac, the share
+  sheet ("Save to Files") on iPhone and iPad. `alert()`, `confirm()` and `prompt()`
+  show native dialogs, and file inputs open a picker on the Mac.
 - One bundle ID, `org.romarr.app`, for both apps, so iOS and macOS share one
   App Store listing (universal purchase).
 
@@ -36,7 +40,8 @@ The Xcode project is generated from `project.yml`; edit that, not the project.
 
 ## Releasing
 
-A published GitHub release (or a manual run with a version) archives both apps,
+A published GitHub release that is not a prerelease (or a manual run with a
+version) archives both apps,
 signs them with Xcode's cloud-managed certificates through an App Store Connect
 API key, and uploads them. They appear in TestFlight once Apple has processed
 them. One-time setup is in [docs/RELEASING.md](../../docs/RELEASING.md#7-apple-app-store-and-mac-app-store).

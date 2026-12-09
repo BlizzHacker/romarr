@@ -104,6 +104,9 @@ def test_both_apps_share_one_bundle_id_for_universal_purchase():
     assert "ITSAppUsesNonExemptEncryption: false" in spec
     assert "com.apple.security.app-sandbox: true" in spec
     assert "com.apple.security.network.client: true" in spec
+    # Save and open panels need it inside the sandbox; nothing broader is granted.
+    assert "com.apple.security.files.user-selected.read-write: true" in spec
+    assert spec.count("com.apple.security.") == 3
 
 
 def test_privacy_manifest_declares_the_user_defaults_reason():

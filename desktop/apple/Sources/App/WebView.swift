@@ -33,6 +33,7 @@ struct WebView {
         view.uiDelegate = context.coordinator
         view.allowsBackForwardNavigationGestures = true
         model.webView = view
+        context.coordinator.downloads.webView = view
         view.load(URLRequest(url: model.server))
         return view
     }
@@ -40,8 +41,13 @@ struct WebView {
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
         let model: BrowserModel
+        let downloads = DownloadSaver()
 
-        init(model: BrowserModel) { self.model = model }
+        init(model: BrowserModel) {
+            self.model = model
+            super.init()
+            downloads.onProblem = { [weak model] text in model?.problem = text }
+        }
 
         // The async form avoids a near-miss on the completion handler's concurrency attributes,
         // which would leave the method unbound and every navigation unchecked.
@@ -51,7 +57,8 @@ struct WebView {
             let userInitiated = navigationAction.navigationType == .linkActivated
             switch model.policy.decide(url, isMainFrame: mainFrame, userInitiated: userInitiated) {
             case .allow:
-                return .allow
+                // `<a download>` (the backup buttons) must become a file, not a page.
+                return navigationAction.shouldPerformDownload ? .download : .allow
             case .askSignIn:
                 model.pendingSignIn = url
                 return .cancel
@@ -62,6 +69,56 @@ struct WebView {
                 return .cancel
             }
         }
+
+        /// Responses the web view cannot show, or that the server marks as attachments, are saved as files.
+        func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
+            if !navigationResponse.canShowMIMEType { return .download }
+            if let http = navigationResponse.response as? HTTPURLResponse,
+               let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),
+               disposition.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("attachment") {
+                return .download
+            }
+            return .allow
+        }
+
+        func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+            download.delegate = downloads
+        }
+
+        func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+            download.delegate = downloads
+        }
+
+        // WebKit answers "cancel" to every dialog whose delegate is missing, which would
+        // silently stop each ROMarr action that asks `confirm()` first.
+        func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo) async {
+            await NativeDialog.alert(message, title: NativeDialog.title(for: frame), from: webView)
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                     initiatedByFrame frame: WKFrameInfo) async -> Bool {
+            await NativeDialog.confirm(message, title: NativeDialog.title(for: frame), from: webView)
+        }
+
+        func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String,
+                     defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
+            await NativeDialog.prompt(prompt, defaultText: defaultText, title: NativeDialog.title(for: frame), from: webView)
+        }
+
+        #if os(macOS)
+        /// `<input type=file>` on the Mac (backup restore, screenshots). iOS shows its own picker.
+        func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+                     initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
+            let panel = NSOpenPanel()
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = parameters.allowsDirectories
+            panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+            let answer: NSApplication.ModalResponse
+            if let window = webView.window { answer = await panel.beginSheetModal(for: window) } else { answer = panel.runModal() }
+            return answer == .OK ? panel.urls : nil
+        }
+        #endif
 
         /// Links that ask for a new window open in the system browser instead.
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
