@@ -18,6 +18,7 @@ def _service_defaults(monkeypatch):
     """Run disposable services without a scheduler or an inherited release channel."""
     monkeypatch.setattr(Scheduler, "start", lambda self: None)
     monkeypatch.setattr("romarr.app.INSTALLED_VERSION", UNKNOWN_VERSION)
+    monkeypatch.setattr(nightly, "git_checkout_revision", lambda env: "")
 
 
 def _svc(tmp_path):
