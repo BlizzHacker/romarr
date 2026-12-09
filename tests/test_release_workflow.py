@@ -627,3 +627,35 @@ def test_the_play_health_check_signs_a_valid_jwt(tmp_path):
     assert json.loads(base64.urlsafe_b64decode(pad(header)))["kid"] == "kid1"
     assert json.loads(base64.urlsafe_b64decode(pad(claims)))["scope"].endswith("/androidpublisher")
     assert len(base64.urlsafe_b64decode(pad(signature))) == 256
+
+
+
+def test_a_prerelease_of_a_released_version_is_backwards():
+    assert any("older than the latest release" in p for p in _forward("1.24.2-rc.1", 35))
+    assert _forward("1.24.3-rc.1", 35) == []
+
+
+def test_alerts_close_only_on_proof():
+    _, release = _workflow_jobs(".github/workflows/release-pipeline.yml")
+    assert '"$DRY_RUN" != true' in release["alert"] and '"$SKIP" != true' in release["alert"]
+    assert 'all(.result == "success")' in release["alert"]
+    _, health = _workflow_jobs(".github/workflows/store-health.yml")
+    assert '.outputs.configured == "true"' in health["alert"]
+    for name in ("msstore", "play"):
+        assert "require_secrets.sh" in health[name] and "configured: ${{ steps.cfg.outputs.configured }}" in health[name]
+
+
+def test_play_edits_never_overlap():
+    _, release = _workflow_jobs(".github/workflows/release-pipeline.yml")
+    _, health = _workflow_jobs(".github/workflows/store-health.yml")
+    for job in (release["play"], health["play"]):
+        assert "group: google-play-edit-org.romarr.android" in job and "cancel-in-progress: false" in job
+
+
+@needs_bash
+def test_a_failed_draft_lookup_is_not_healthy(tmp_path, fake_msstore):
+    bin_dir = Path(fake_msstore["PATH"].split(os.pathsep)[0])
+    (bin_dir / "msstore").write_text(FAKE_MSSTORE.replace(
+        "exit 0", '[ "$1 $2" = "submission get" ] && { echo "Error while retrieving submission."; exit 1; }\nexit 0'))
+    done = run("store_health.sh", tmp_path=tmp_path, check=False, MSSTORE_SUBMISSION=COMMITTED, **fake_msstore)
+    assert done.returncode != 0 and "open drafts were not checked" in done.stderr

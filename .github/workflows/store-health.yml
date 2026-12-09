@@ -24,15 +24,31 @@ jobs:
     name: Microsoft Store
     runs-on: windows-latest
     timeout-minutes: 20
+    # Shares the release environment's secrets. It has no required reviewers on
+    # purpose (stores update without a click); adding some would also hold this check.
     environment: release
     defaults:
       run:
         shell: bash
+    outputs:
+      configured: ${{ steps.cfg.outputs.configured }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check configuration
+        id: cfg
+        env:
+          AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          SELLER_ID: ${{ secrets.SELLER_ID }}
+          STORE_SECRETS_REQUIRED: ${{ vars.STORE_SECRETS_REQUIRED }}
+        run: |
+          scripts/release/require_secrets.sh "Microsoft Store health" AZURE_AD_TENANT_ID \
+            AZURE_AD_APPLICATION_CLIENT_ID AZURE_AD_APPLICATION_SECRET SELLER_ID
       - name: Credentials, open drafts and key expiry
+        if: steps.cfg.outputs.configured == 'true'
         env:
           AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
           AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
@@ -47,11 +63,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: release
+    # Google allows one open edit per account and app: a health edit opened while
+    # fastlane uploads would invalidate the upload. Same group as the release's Play job.
+    concurrency:
+      group: google-play-edit-org.romarr.android
+      cancel-in-progress: false
+    outputs:
+      configured: ${{ steps.cfg.outputs.configured }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check configuration
+        id: cfg
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
+          STORE_SECRETS_REQUIRED: ${{ vars.STORE_SECRETS_REQUIRED }}
+        run: scripts/release/require_secrets.sh "Google Play health" PLAY_SERVICE_ACCOUNT_JSON
       - name: Service account can edit the app
+        if: steps.cfg.outputs.configured == 'true'
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
           PLAY_TRACK: ${{ vars.PLAY_TRACK }}
@@ -80,6 +110,7 @@ jobs:
             body="Failed: $failed. Run: $RUN_URL"
             if [ -n "$issue" ]; then gh issue comment "$issue" --body "$body"
             else gh issue create --title "$TITLE" --body "$body The next release would not reach that store. The run's step summary says why."; fi
-          elif [ -n "$issue" ]; then
-            gh issue close "$issue" --comment "Fixed: $RUN_URL succeeded."
+          elif [ -n "$issue" ] && jq -e '[.msstore, .play] | all(.result == "success" and .outputs.configured == "true")' <<<"$RESULTS" > /dev/null; then
+            # A cancelled, skipped or unconfigured check verified nothing.
+            gh issue close "$issue" --comment "Fixed: $RUN_URL verified both stores."
           fi

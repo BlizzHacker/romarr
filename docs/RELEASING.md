@@ -206,7 +206,7 @@ Every stable release reaches Google Play and the Microsoft Store from this pipel
 - **Missing secrets fail.** With the `release` environment variable `STORE_SECRETS_REQUIRED=true`, a store whose secret disappears fails the run instead of skipping quietly.
 - **Website-made Store drafts.** The Store API can only commit or delete submissions the API created. Never start a submission in the Partner Center website. If one exists, the Store job stops and says exactly what to click.
 - **Alerts.** Any failed publishing job opens a `Release pipeline failed` issue, and the next successful run closes it.
-- **Weekly health check.** `store-health.yml` runs every Monday. It proves both stores' credentials, checks for a stray Store draft, and warns 30 days before the Partner Center key expires (`MS_STORE_KEY_EXPIRES`, YYYY-MM-DD). Failures open a `Store publishing health check failed` issue.
+- **Weekly health check.** `store-health.yml` runs every Monday. It proves both stores' credentials, checks for a stray Store draft, and warns 30 days before the Partner Center key expires (`MS_STORE_KEY_EXPIRES`, YYYY-MM-DD). Failures open a `Store publishing health check failed` issue. It uses the `release` environment's secrets, so adding required reviewers to that environment would also hold the weekly check (and every store update) until someone approves.
 
 ## If something fails
 

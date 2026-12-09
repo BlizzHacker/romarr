@@ -153,11 +153,13 @@ def check_forward(csproj_text: str, gradle_text: str, latest_tag: str | None,
     latest_version = latest_tag[1:]
     _, latest_code = gradle_defaults(latest_gradle)
     try:
-        current_core = parse_tag("v" + name)["core"]
+        current = parse_tag("v" + name)
     except ReleaseError as error:
         return problems + [str(error)]
+    current_core = current["core"]
     latest_core = parse_tag(latest_tag)["core"]
-    if current_core < latest_core:
+    if current_core < latest_core or (current["prerelease"] and current_core == latest_core):
+        # A prerelease sorts below its own stable release: 1.24.2-rc.1 after 1.24.2 is backwards.
         problems.append(f"versionName {name} is older than the latest release {latest_version}")
     elif name != latest_version and latest_code is not None and code <= latest_code:
         problems.append(

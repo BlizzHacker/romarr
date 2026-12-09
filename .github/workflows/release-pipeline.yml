@@ -330,6 +330,9 @@ jobs:
     timeout-minutes: 30
     # Promotion gate: add required reviewers to this environment (docs/RELEASING.md).
     environment: release
+    concurrency:
+      group: google-play-edit-org.romarr.android
+      cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -554,6 +557,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RESULTS: ${{ toJSON(needs) }}
           TITLE: "Release pipeline failed"
+          DRY_RUN: ${{ needs.validate.outputs.dry_run }}
+          SKIP: ${{ needs.validate.outputs.skip }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           failed=$(jq -r '[to_entries[] | select(.value.result == "failure") | .key] | join(", ")' <<<"$RESULTS")
@@ -562,6 +567,9 @@ jobs:
             body="Failed: $failed. Run: $RUN_URL"
             if [ -n "$issue" ]; then gh issue comment "$issue" --body "$body"
             else gh issue create --title "$TITLE" --body "$body ROMarr did not reach every store or package manager. The run's step summary says why."; fi
-          elif [ -n "$issue" ]; then
-            gh issue close "$issue" --comment "Fixed: $RUN_URL succeeded."
+          elif [ -n "$issue" ] && [ "$DRY_RUN" != true ] && [ "$SKIP" != true ] &&
+            jq -e '[.play, .msstore, .winget, .homebrew] | all(.result == "success")' <<<"$RESULTS" > /dev/null; then
+            # Only a real stable release that published everywhere proves the fix. A dry
+            # run or a prerelease publishes nothing, so it must not close the alert.
+            gh issue close "$issue" --comment "Fixed: $RUN_URL published to every channel."
           fi

@@ -10,7 +10,11 @@ set -euo pipefail
 . "$(dirname "$0")/msstore_lib.sh"
 
 msstore_ready
-current=$(store submission get "$PRODUCT_ID" 2> /dev/null || true)
+# `submission get` returns the pending draft, or the last published submission
+# when there is none, so a non-zero exit is always a real error.
+if ! current=$(store submission get "$PRODUCT_ID"); then
+  die "Could not read the submissions of $PRODUCT_ID, so open drafts were not checked. The output above says why."
+fi
 if store_has_open_draft "$current"; then
   die "Product $PRODUCT_ID has an uncommitted Store submission. Unless a release is running right now, it was started in the Partner Center website and will block the next release: submit or delete it at https://partner.microsoft.com/dashboard/products/$PRODUCT_ID/overview."
 fi
