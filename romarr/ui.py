@@ -8211,6 +8211,49 @@ RENDER.clients=async()=>{
   });
 };
 
+/* Box art and metadata for a folder library (#542). The preview reads the
+   disk only, so opening it costs no provider quota; Apply starts the run. */
+async function scrapePost(body){
+  const r=await fetch('/api/v1/library/scrape',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(d.error||('HTTP '+r.status));
+  return d;
+}
+async function scrapePreview(id){
+  const box=$('#l-scrape'); if(!box) return;
+  box.innerHTML='<div class="card"><p class="help">Checking which games have no media&hellip;</p></div>';
+  let d;
+  try{ d=await scrapePost({library:id}); }
+  catch(e){ box.innerHTML=`<div class="card"><p class="panel-note panel-warn">${esc(e.message)}</p></div>`; return; }
+  const rows=(d.items||[]).slice(0,50).map(x=>`<tr><td>${esc(x.title)}</td>
+    <td style="color:var(--dim)">${esc(x.system)}</td><td>${(x.missing||[]).map(k=>`<span class="pill">${esc(k)}</span>`).join(' ')}</td></tr>`).join('');
+  box.innerHTML=`<div class="card"><h3>Scrape media: ${esc(d.library)}</h3>
+    <p class="help">${esc(d.style_label)}${d.media_root?` &mdash; ${esc(d.media_root)}`:''}.
+      ${d.missing} of ${d.games} games have no ${esc((d.kinds||[]).join(', '))}.
+      Existing media and gamelist fields are never replaced.</p>
+    ${d.can_identify?'':`<p class="panel-note panel-warn">No metadata provider can name games yet. Add one under Settings, Metadata.</p>`}
+    ${rows?`<table><thead><tr><th>Game</th><th>System</th><th>Missing</th></tr></thead><tbody>${rows}</tbody></table>`:''}
+    ${d.missing>50?`<p class="help">and ${d.missing-50} more.</p>`:''}
+    ${d.missing&&d.can_identify?`<div class="row"><button class="btn sp" id="l-scrape-go">Scrape ${Math.min(d.missing,d.limit)} games</button>
+      <span class="help" style="margin:0">One game at a time. A run stops when ScreenScraper says the daily quota is spent.</span></div>`:''}
+    <div id="l-scrape-state"></div></div>`;
+  const go=$('#l-scrape-go');
+  if(go) go.onclick=async()=>{
+    go.disabled=true;
+    try{ await scrapePost({library:id,apply:true}); scrapeWatch(); }
+    catch(e){ go.disabled=false; toast(e.message); }
+  };
+}
+async function scrapeWatch(){
+  const el=$('#l-scrape-state'); if(!el) return;
+  const s=await j('/api/v1/library/scrape/status').catch(()=>({state:'idle'}));
+  el.innerHTML=`<p class="help">${esc(s.state)}: ${s.done||0} of ${s.total||0} games asked,
+    ${s.found||0} found, ${s.saved||0} images saved, ${s.gamelist_fields||0} gamelist fields filled.
+    ${s.detail?esc(s.detail):''}</p>`;
+  if(s.state==='running') setTimeout(scrapeWatch,2000);
+}
+
 RENDER.libraries=async()=>{
   const version=pageVersion;
   const d=await j('/api/v1/library');
@@ -8265,11 +8308,12 @@ RENDER.libraries=async()=>{
         <td style="color:var(--dim)">${esc(l.path||'—')}</td>
         <td>${rules(l)}</td>
         <td>${state(l)}</td>
-        <td><div class="rowact"><button class="btn ghost" data-lshell="${esc(l.url||'')}" data-lname="${esc(l.name||'')}">Open in Shell</button> <button data-ledit="${i}">Edit</button></div></td>
+        <td><div class="rowact">${['folder','retrobat'].includes(String(l.type||'').toLowerCase())?`<button class="btn ghost" data-lscrape="${esc(l.id||'')}">Scrape media</button> `:''}<button class="btn ghost" data-lshell="${esc(l.url||'')}" data-lname="${esc(l.name||'')}">Open in Shell</button> <button data-ledit="${i}">Edit</button></div></td>
         </tr>`).join('')}</tbody></table>`
     :'<div class="empty">No library yet. Add one, or nothing can be imported.</div>'}
-  </div>`;
+  </div><div id="l-scrape"></div>`;
   $('#l-add').onclick=()=>addItem('library');
+  document.querySelectorAll('[data-lscrape]').forEach(b=>b.onclick=()=>scrapePreview(b.dataset.lscrape));
   document.querySelectorAll('[data-lshell]').forEach(b=>b.onclick=()=>{
     window._portalTargetUrl=b.dataset.lshell||'';
     window._portalTargetName=b.dataset.lname||'';

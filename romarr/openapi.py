@@ -560,6 +560,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/library/schema": ("GET", "Library backend types and their fields."),
     "/api/v1/library/config": ("GET", "One library's stored configuration."),
     "/api/v1/library/test": ("POST", "Test one library server."),
+    "/api/v1/library/scrape": ("POST", "Box art and metadata for a Folder or RetroBat library (`library` = its id). Without `apply` it previews from disk and spends no provider quota; with `apply` it starts a background run (`limit` games, default 200) that never overwrites existing media or gamelist fields."),
+    "/api/v1/library/scrape/status": ("GET", "Progress of the current or last media scrape."),
     "/api/v1/backlog": ("GET", "List play-status backlog entries and counts."),
     "/api/v1/backlog/roulette": ("GET", "Spin Backlog Roulette to pick a random unplayed game from the library."),
     "/api/v1/pc-intel": ("GET", "Zero-key ProtonDB and PCGamingWiki lookup links for a game title."),

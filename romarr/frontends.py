@@ -237,10 +237,13 @@ def to_gamelist(rows: list[dict]) -> str:
         game = ET.SubElement(root, "game")
         ET.SubElement(game, "path").text = f"./{name.lstrip('./')}"
         ET.SubElement(game, "name").text = str(row.get("title") or name)
-        if row.get("desc"):
-            ET.SubElement(game, "desc").text = str(row["desc"])
-        if row.get("region"):
-            ET.SubElement(game, "region").text = str(row["region"])
+        # Optional elements, in EmulationStation's own order. Media paths
+        # are only written when a row carries them (a scraped folder
+        # library, #542); ES-DE finds its media by file name instead.
+        for tag in ("desc", "image", "thumbnail", "marquee", "releasedate",
+                    "developer", "genre", "region"):
+            if row.get(tag):
+                ET.SubElement(game, tag).text = str(row[tag])
     return _pretty(root)
 
 

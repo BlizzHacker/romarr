@@ -70,6 +70,7 @@ from .scene_feed import SceneFeed
 from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
 from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, update_retention
+from . import retro_metadata, scrape_media
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
@@ -502,6 +503,19 @@ class ProxyResponse(tuple):
         instance.headers = headers or {}
         return instance
 
+
+
+def _identity_row(info) -> dict:
+    """A provider's GameInfo as the identity stored beside a game (#247, #542)."""
+    return {
+        "title": info.title, "summary": info.summary,
+        "released": info.released, "rating": info.rating,
+        "genres": list(info.genres), "cover_url": info.cover_url,
+        "developer": info.developer, "screenshot_url": info.screenshot_url,
+        "marquee_url": info.marquee_url,
+        "source": info.source, "matched_by": info.matched_by,
+        "identified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
 
 
 def _verification_note(verdict) -> str:
@@ -5945,7 +5959,8 @@ class ROMarr:
             forced = force and status == BAD_DUMP
             self._index_hash(verdict, platform.slug, source.stem,
                              outcome.destination, sha1=outcome.sha1)
-            self._identify_after_import(verdict, platform.slug, source.stem)
+            self._identify_after_import(verdict, platform.slug, source.stem,
+                                        outcome.destination, target_cfg)
             self.store.record(Event(
                 kind="imported", game=source.stem, platform=platform.slug,
                 release=source.name, library=label,
@@ -7323,7 +7338,132 @@ class ROMarr:
             "cover_url": info.cover_url,
             "source": info.source,
             "matched_by": info.matched_by,
+            "developer": info.developer,
+            "screenshot_url": info.screenshot_url,
+            "marquee_url": info.marquee_url,
         }
+
+    # --- media for folder libraries (#542) ---------------------------------
+
+    def _scrape_library_cfg(self, library_id: str) -> dict:
+        cfg = next((dict(c) for c, _ in self.game_libraries
+                    if str(c.get("id") or "") == str(library_id or "")), None)
+        if cfg is None:
+            raise ValueError("no enabled library with that id")
+        if str(cfg.get("type") or "").lower() not in ("folder", "retrobat"):
+            raise ValueError("media scraping is for Folder and RetroBat libraries; "
+                             "library servers scrape their own art")
+        return cfg
+
+    def _scrape_style(self, cfg: dict, override: str = "") -> str:
+        style = str(override or "").strip().lower() or scrape_media.style_for(cfg)
+        if not style:
+            style = "legacy" if str(cfg.get("type") or "").lower() == "retrobat" else "es-de"
+        if style not in scrape_media.STYLES:
+            raise ValueError(f"style must be one of {', '.join(scrape_media.STYLES)}")
+        return style
+
+    def _scrape_rows(self, cfg: dict, platform: str = "") -> list[dict]:
+        key = str(cfg.get("id") or "")
+        return [row for row in self.frontend_rows(platform)
+                if row.get("library_key") == key and row.get("path")]
+
+    def _stored_identity(self, platform: str, *names: str) -> dict:
+        for name in names:
+            if name:
+                identity = (self.store.game_meta(platform, name) or {}).get("identity") or {}
+                if identity.get("title") or identity.get("cover_url"):
+                    return identity
+        return {}
+
+    def _scrape_one(self, cfg: dict, rom: Path, identity: dict) -> None:
+        """Save media for one imported ROM from an identity already fetched."""
+        style = scrape_media.style_for(cfg)
+        root = scrape_media.media_root(cfg, self.library_root(cfg))
+        item = {"path": str(rom), "title": identity.get("title") or rom.stem}
+        try:
+            scrape_media.run([item], lambda _item: identity, style=style,
+                             kinds=scrape_media.kinds_for(cfg), root=root, pause=0)
+        except Exception:                          # noqa: BLE001 - enhancement only
+            log.debug("media for %s could not be saved", rom, exc_info=True)
+
+    def scrape_library_preview(self, library_id: str, *, platform: str = "",
+                               style: str = "") -> dict:
+        """What a scrape would fetch, read from disk only: no provider quota."""
+        cfg = self._scrape_library_cfg(library_id)
+        style = self._scrape_style(cfg, style)
+        root = scrape_media.media_root(cfg, self.library_root(cfg))
+        rows = self._scrape_rows(cfg, platform)
+        items = scrape_media.plan(rows, style, scrape_media.kinds_for(cfg), root=root)
+        with self._metadata_lock:
+            metadata = self.metadata
+        return {"library": cfg.get("name") or library_id, "style": style,
+                "style_label": scrape_media.STYLES[style],
+                "kinds": list(scrape_media.kinds_for(cfg)),
+                "media_root": str(root) if style == "es-de" else "",
+                "games": len(rows), "missing": len(items),
+                "can_identify": bool(metadata is not None and metadata.can_identify()),
+                "limit": scrape_media.DEFAULT_LIMIT, "items": items[:200]}
+
+    def scrape_library_start(self, library_id: str, *, platform: str = "",
+                             style: str = "", limit: int = 0) -> dict:
+        """Fetch media for the games a preview lists, in the background.
+
+        One run at a time, one provider lookup at a time, at most `limit`
+        games per run, stopping when ScreenScraper says the quota is spent.
+        A game already identified (at import, by hash) costs no lookup.
+        """
+        cfg = self._scrape_library_cfg(library_id)
+        style = self._scrape_style(cfg, style)
+        limit = max(1, min(int(limit or scrape_media.DEFAULT_LIMIT), 2000))
+        root = scrape_media.media_root(cfg, self.library_root(cfg))
+        kinds = scrape_media.kinds_for(cfg)
+        items = scrape_media.plan(self._scrape_rows(cfg, platform), style, kinds,
+                                  root=root)[:limit]
+        with self._metadata_lock:
+            metadata = self.metadata
+        with self._lock:
+            current = getattr(self, "_scrape_run", None)
+            if current is not None and current.state == "running":
+                raise RuntimeError("a media scrape is already running")
+            state = self._scrape_run = scrape_media.Run(
+                library=str(cfg.get("name") or library_id), style=style)
+            state.total = len(items)
+
+        def identify(item: dict) -> dict:
+            # The quota check after each game reads this game's lookup only.
+            retro_metadata.reset_screenscraper_status()
+            rom = Path(item["path"])
+            stored = self._stored_identity(item.get("platform") or "", rom.stem,
+                                           str(item.get("title") or ""))
+            if stored:
+                return stored
+            if metadata is None or not metadata.can_identify():
+                return {}
+            info = metadata.identify(filename=rom.name, platform=item.get("platform") or "")
+            if not info.found:
+                return {}
+            identity = _identity_row(info)
+            self.store.set_game_identity(item.get("platform") or "", rom.stem, identity)
+            return identity
+
+        def job():
+            try:
+                scrape_media.run(items, identify, style=style, kinds=kinds, root=root,
+                                 run_state=state,
+                                 quota_spent=lambda: retro_metadata.screenscraper_status()
+                                 == retro_metadata.QUOTA)
+            except Exception as exc:               # noqa: BLE001 - reported, not raised
+                state.state, state.detail = "failed", str(exc)
+                state.finished = time.time()
+                log.warning("media scrape failed", exc_info=True)
+
+        threading.Thread(target=job, name="romarr-scrape-media", daemon=True).start()
+        return state.as_dict()
+
+    def scrape_library_status(self) -> dict:
+        state = getattr(self, "_scrape_run", None)
+        return state.as_dict() if state is not None else {"state": "idle"}
 
     def frontend_rows(self, platform: str = "") -> list[dict]:
         """Export the full cached library with filenames supplied by its backend."""
@@ -7354,10 +7494,16 @@ class ROMarr:
                     self.library_root(cfg), slug, layout=self.library_layout(cfg),
                     platform_folders=self.platform_folders(cfg)) if slug else self.library_root(cfg)
             path = game.local_path or str(directories[key] / game.file_name)
-            rows.append({"id": game.id, "title": game.name, "platform": slug,
-                         "library_key": str(cfg.get("id") or game.source or "local"),
-                         "filename": game.file_name, "path": path,
-                         "region": ", ".join(game.regions)})
+            row = {"id": game.id, "title": game.name, "platform": slug,
+                   "library_key": str(cfg.get("id") or game.source or "local"),
+                   "filename": game.file_name, "path": path,
+                   "region": ", ".join(game.regions)}
+            # What a provider said about the game travels into an exported
+            # gamelist.xml too (#542): description, date, developer, genre.
+            identity = self._stored_identity(slug, Path(game.file_name).stem, game.name)
+            row.update(scrape_media.gamelist_fields(identity))
+            row.pop("name", None)
+            rows.append(row)
         return rows
 
     def metrics(self) -> str:
@@ -8345,7 +8491,8 @@ class ROMarr:
         roots.extend(self.library_root(cfg) for cfg, _ in self.game_libraries)
         return {"hash_index": index, "duplicate_roots": tuple(dict.fromkeys(roots))}
 
-    def _identify_after_import(self, verdict, platform: str, game: str) -> None:
+    def _identify_after_import(self, verdict, platform: str, game: str,
+                               destination=None, library_cfg: dict | None = None) -> None:
         """Name a verified import from its hashes, in the background (#247).
 
         The import has already verified the file against a DAT, so it holds
@@ -8370,13 +8517,12 @@ class ROMarr:
                 info = metadata.identify(verification=verdict, platform=platform)
                 if not info.found:
                     return
-                self.store.set_game_identity(platform, game, {
-                    "title": info.title, "summary": info.summary,
-                    "released": info.released, "rating": info.rating,
-                    "genres": list(info.genres), "cover_url": info.cover_url,
-                    "source": info.source, "matched_by": info.matched_by,
-                    "identified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                })
+                identity = _identity_row(info)
+                self.store.set_game_identity(platform, game, identity)
+                # A folder library that scrapes media gets this game's art
+                # now, from the answer just paid for (#542).
+                if destination and scrape_media.style_for(library_cfg or {}):
+                    self._scrape_one(library_cfg, Path(destination), identity)
             except Exception:                      # noqa: BLE001 - enhancement only
                 log.debug("metadata for %s could not be fetched", game, exc_info=True)
 
@@ -12080,7 +12226,8 @@ class ROMarr:
                     if outcome.sha1:
                         self._index_hash(outcome.verification, platform.slug, game_title,
                                          outcome.destination, sha1=outcome.sha1)
-                        self._identify_after_import(outcome.verification, platform.slug, game_title)
+                        self._identify_after_import(outcome.verification, platform.slug, game_title,
+                                                    outcome.destination, target_cfg)
                     if (platform.slug == "switch" and self.store.settings.get("compress_switch_imports")
                             and (queue_item is None or all_ok)):
                         compression_candidates.append((outcome.destination, platform.slug, game_title, target_cfg))
@@ -13482,6 +13629,8 @@ def make_handler(service: ROMarr):
                 })
             if route.path == "/api/v1/library/schema":
                 return self._json(200, {"types": LIBRARY_TYPES})
+            if route.path == "/api/v1/library/scrape/status":
+                return self._json(200, service.scrape_library_status())
             if route.path == "/api/v1/backlog":
                 try:
                     data = service.backlog_store().list_entries(
@@ -15469,6 +15618,19 @@ def make_handler(service: ROMarr):
                     saved = service.store.put_item("libraries", incoming)
                     service.reload_libraries()
                 return self._json(200, redact_library(saved))
+            if route.path == "/api/v1/library/scrape":
+                library_id = str(body.get("library") or "")
+                options = {"platform": str(body.get("platform") or ""),
+                           "style": str(body.get("style") or "")}
+                try:
+                    if body.get("apply"):
+                        return self._json(200, service.scrape_library_start(
+                            library_id, limit=int(body.get("limit") or 0), **options))
+                    return self._json(200, service.scrape_library_preview(library_id, **options))
+                except (TypeError, ValueError) as err:
+                    return self._json(400, {"error": str(err)})
+                except RuntimeError as err:
+                    return self._json(409, {"error": str(err)})
             if route.path == "/api/v1/library/test":
                 existing = (service.store.get_item("libraries", body.get("id"))
                             if body.get("id") else None)

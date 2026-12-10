@@ -70,7 +70,7 @@ Quarantine is reversible storage; it is not permanent deletion. Keep the quarant
 
 For Gaseous, use the appropriate import directory or its background library scan. A reachable server and a successful file copy do not prove that its catalogue has refreshed; check the backend's task/scan result.
 
-The **folder** destination needs only a path. Frontends such as ES-DE, Batocera and EmuDeck still have their own expected directory names and emulator configuration. Check a small import before adopting a whole collection.
+The **folder** destination needs only a path. Frontends such as ES-DE, Batocera and EmuDeck still have their own expected directory names and emulator configuration. Check a small import before adopting a whole collection. A folder or RetroBat library can also get box art and gamelist metadata on disk; see [Box art for folder libraries](FOLDER-MEDIA.md).
 
 Genesis imports use the RomM filesystem slug `genesis`. Existing `genesis-slash-megadrive` folders are not moved automatically; keep an explicit mapping or plan a migration.
 
