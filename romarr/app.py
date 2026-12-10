@@ -5256,9 +5256,6 @@ class ROMarr:
                     for job in self._failed_jobs() if job.get("id")}
         now = datetime.now(timezone.utc)
         dead: list[QueueItem] = []
-        # A failure scoped to one file of a collection torrent blocks only
-        # that file, keyed by the row it retires.
-        scopes: dict[int, str] = {}
         with self._lock:
             rows = list(self.queue)
         for row in rows:
@@ -5274,7 +5271,7 @@ class ROMarr:
                     row.state = "failed"
                     row.release_fault = True
                     if failure.get("scope"):
-                        scopes[id(row)] = str(failure["scope"])
+                        row.failure_scope = str(failure["scope"])
                     row.detail = (f"{failure['client']} failed the download: "
                                   f"{failure['detail']}")
                 if row.state in ("failed", "import-failed") and row.release_fault:
@@ -5318,7 +5315,9 @@ class ROMarr:
         for row in dead:
             self._remove_dead_from_client(row)
             reason = row.detail or f"download {row.state}"
-            scope = scoped_path(scopes.get(id(row), ""))
+            # A failure scoped to one file of a collection torrent blocks
+            # only that file; the rest of the collection stays usable.
+            scope = scoped_path(getattr(row, "failure_scope", ""))
             block_as = f"{row.release_id}#{scope}" if scope else row.release_id
             self.block_id(block_as, title=row.release,
                           indexer=row.indexer, size=row.size,

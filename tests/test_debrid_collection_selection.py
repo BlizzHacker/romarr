@@ -287,3 +287,41 @@ def test_retiring_a_missing_file_blocks_that_file_not_the_collection(tmp_path):
     assert service.retire_dead_downloads()["blocklisted"] == 1
     [entry] = service.store.list_items("blocklist")
     assert entry["id"] == f"btih:{'a' * 40}#{scoped_path(WANTED)}"
+
+
+def test_real_debrid_retries_a_failed_removal(tmp_path, monkeypatch):
+    info = {"status": "waiting_files_selection", "files": [
+        {"id": 1, "path": "/Redump/Sony - PlayStation 3/Other Game (USA).zip"}]}
+    client = _rd(tmp_path, _Session(gets={"/torrents/info/RD1": info}))
+    client._remember("RD1", select=[client._selection_path(WANTED)])
+    outcomes = iter([False, True])
+    tries = []
+    monkeypatch.setattr(client, "_delete_torrent", lambda tid: tries.append(tid) or next(outcomes))
+    client._finished()
+    [entry] = client._ours()
+    assert entry.get("failed") and not entry.get("removed")
+    client._finished()
+    [entry] = client._ours()
+    assert entry.get("removed") and tries == ["RD1", "RD1"]
+    client._finished()
+    assert tries == ["RD1", "RD1"]
+
+
+def test_the_failure_scope_survives_a_restart_before_retirement(tmp_path):
+    from romarr.app import QueueItem, ROMarr
+    from romarr.profiles import scoped_path
+
+    first = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json")})
+    row = first.store.enqueue(QueueItem(
+        "Ratchet & Clank Future: A Crack in Time", "ps3", "Minerva_Myrient", 0, "failed",
+        release_id="btih:" + "a" * 40, download_id="torbox:7:abc", download_client="tb-1",
+        release_fault=True, file_selection_required=True))
+    row.failure_scope = scoped_path(WANTED)
+    first.store.save()
+
+    again = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json")})
+    again.clients = []
+    again.prowlarr = None
+    again.retire_dead_downloads()
+    [entry] = again.store.list_items("blocklist")
+    assert entry["id"] == f"btih:{'a' * 40}#{scoped_path(WANTED)}"

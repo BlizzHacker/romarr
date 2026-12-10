@@ -3253,12 +3253,13 @@ class RealDebrid(DebridClient):
         """Retire a job whose collection turned out not to hold its file.
 
         The failure is recorded first: a torrent removed before the ledger
-        said why would leave nothing to report. Until both succeed the
-        entry stays waiting, so the next sweep tries again.
+        said why would leave nothing to report. If recording fails the entry
+        stays waiting; if removal fails `_finished` tries it again.
         """
         if not super()._fail_selection(torrent_id, entry):
             return False
-        self._delete_torrent(torrent_id)
+        if self._delete_torrent(torrent_id):
+            self._update_entry(torrent_id, entry.get("select"), removed=True)
         return True
 
     def _finished(self) -> list[_DebridJob | tuple[str, list, str]]:
@@ -3272,6 +3273,8 @@ class RealDebrid(DebridClient):
             if self._is_hoster_entry(entry):
                 continue
             if isinstance(entry, dict) and entry.get("failed"):
+                if not entry.get("removed") and self._delete_torrent(self._entry_id(entry)):
+                    self._update_entry(self._entry_id(entry), entry.get("select"), removed=True)
                 continue
             torrent_id = self._entry_id(entry)
             info = self._get(f"/torrents/info/{torrent_id}")
