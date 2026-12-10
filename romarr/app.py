@@ -2118,7 +2118,16 @@ class ROMarr:
         hiding the row hides the answer.
         """
         out = []
-        for cfg, backend in self.game_libraries:
+        # The library that takes every platform no rule names: the one marked
+        # default, else the first enabled one (`route_library`). Reported so
+        # the page can say where unmatched platforms really go, instead of
+        # reading "is_default" alone and calling the fallback library unused.
+        # One snapshot for both, so a reload between them cannot leave the
+        # page with rows whose fallback library is no longer among them.
+        libraries = list(self.game_libraries)
+        fallback = route_library([c for c, _ in libraries], "")
+        fallback_id = fallback.get("id") if fallback else None
+        for cfg, backend in libraries:
             root = self.library_root(cfg)
             name = cfg.get("name") or getattr(backend, "name", "")
             detail = self._library_reasons.get(str(cfg.get("id") or name), "")
@@ -2131,6 +2140,7 @@ class ROMarr:
                 "path_exists": root.exists(),
                 "path_hint": self.path_hint(root),
                 "is_default": bool(cfg.get("is_default")),
+                "catches_rest": fallback is not None and cfg.get("id") == fallback_id,
                 "platforms": cfg.get("platforms") or [],
                 # Answering and usable are different questions, and conflating
                 # them is how a library with rejected credentials showed as OK

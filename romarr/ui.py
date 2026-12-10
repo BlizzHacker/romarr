@@ -8138,7 +8138,10 @@ RENDER.clients=async()=>{
 };
 
 RENDER.libraries=async()=>{
+  const version=pageVersion;
   const d=await j('/api/v1/library');
+  // A late answer must not paint Libraries over the page the user moved to.
+  if(activePage!=='libraries'||pageVersion!==version) return;
   // Answering is not the same as usable. A RomM whose credentials had
   // expired answered its heartbeat and rejected every read, so this said
   // "connected" while nothing could be read out of it.
@@ -8146,10 +8149,15 @@ RENDER.libraries=async()=>{
     :l.readable===false?'<span class="dot down"></span>cannot read'
     :!l.path_exists?'<span class="dot warn"></span>path missing'
     :'<span class="dot up"></span>connected';
+  // catches_rest is the server's answer (route_library): the default, or the
+  // first library when none is marked. Reading is_default alone called that
+  // first library unused while every import went to it.
+  const catchAll=l=>l.catches_rest!==undefined?l.catches_rest:l.is_default;
   const rules=l=>(l.platforms&&l.platforms.length)
     ? l.platforms.map(p=>`<span class="pill">${esc(p)}</span>`).join(' ')
-    : (l.is_default?'<span style="color:var(--dim)">any platform</span>'
-                   :'<span style="color:var(--warn)">nothing routes here</span>');
+      +(catchAll(l)?' <span style="color:var(--dim)">+ unmatched platforms</span>':'')
+    : (catchAll(l)?'<span style="color:var(--dim)">unmatched platforms</span>'
+                   :'<span style="color:var(--warn)" title="Platforms without a rule go to the fallback library: the one marked Default, or the first listed when none is marked">nothing routes here &mdash; add platforms or tick Default</span>');
   const noDefault=d.items.length>1&&!d.items.some(l=>l.is_default);
   const unmounted=d.items.filter(l=>l.ok&&!l.path_exists);
   $('#page').innerHTML=`<div class="card">
@@ -8161,6 +8169,11 @@ RENDER.libraries=async()=>{
       some platforms elsewhere &mdash; a platform rule wins over the default,
       so &ldquo;N64 goes to Retrom&rdquo; is one row here rather than a second
       ROMarr. Each server needs its own path, as <b>ROMarr</b> sees it.</p>
+    <p class="help">After an import, <b>ROMarr</b> asks the library it filed into
+      to rescan: RomM rescans that platform, Retrom updates its whole library,
+      and Jellyfin refreshes its configured library, or everything when none is
+      set. Folder libraries are read straight from disk. Turn it off under Media Management &rarr;
+      &ldquo;Tell your library server to rescan after an import&rdquo;.</p>
     ${noDefault?`<p class="help" style="color:var(--warn)">
       No library is marked default, so anything without a matching platform rule
       goes to the first one listed. Mark one to make that a decision.</p>`:''}
