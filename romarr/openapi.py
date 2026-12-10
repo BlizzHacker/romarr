@@ -343,7 +343,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/queue/action": ("POST", "Act on one queue row by index: retry "
                                      "re-runs the request, remove forgets it; resume-retained explicitly resumes an owned retained collection."),
     "/api/v1/queue/clear": ("POST", "Empty the queue, or only the rows in "
-                                    "{state} (e.g. failed)."),
+                                    "{state} (e.g. failed or imported)."),
     "/api/v1/backlog/journal": ("GET", "A game's play journal and screenshots (?title=&platform= or ?game_key=): dated sessions newest first, each with minutes and a note, and the screenshot list."),
     "/api/v1/backlog/journal/delete": ("POST", "Delete one play journal entry ({id})."),
     "/api/v1/backlog/screenshot": ("GET", "One uploaded screenshot's image (?id=), served with the type its bytes prove."),

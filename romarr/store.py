@@ -204,6 +204,10 @@ class QueueItem:
     # from the later of this and `at`, so a torrent that sat in the queue
     # past the timeout still gets the whole timeout to start once it leaves.
     waited_at: str = ""
+    # When this row finished importing, so finished rows can be cleared from
+    # the queue after a set time (#548). Empty on rows imported before this
+    # field existed; those age from `at`.
+    imported_at: str = ""
 
 
 @dataclass
@@ -470,6 +474,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # When on, retired/blocklisted failed downloads are removed from the
     # Activity queue automatically once logged to History and returned to Wanted.
     "auto_clear_failed_queue": True,
+    # Hours an imported row stays in the queue before it is cleared
+    # automatically (#548). 0 keeps imported rows until cleared by hand.
+    "auto_clear_imported_queue_hours": 0,
     # How long a grabbed download may sit without finishing before it counts
     # as stalled, in minutes. 0 disables stall detection entirely, leaving
     # only outright failures to be retired. Generous by default: a large disc
@@ -1193,6 +1200,15 @@ class Store:
             patch = dict(patch, plugin_hosts=", ".join(parse_hosts(patch["plugin_hosts"])))
         if "max_queue" in patch:
             patch = dict(patch, max_queue=self.parse_max_queue(patch["max_queue"]))
+        if "auto_clear_imported_queue_hours" in patch:
+            raw_hours = patch["auto_clear_imported_queue_hours"]
+            try:
+                hours = int(raw_hours if raw_hours not in (None, "") else 0)
+            except (TypeError, ValueError):
+                raise ValueError("auto_clear_imported_queue_hours must be a whole number of hours") from None
+            if not 0 <= hours <= 8760:
+                raise ValueError("auto_clear_imported_queue_hours must be between 0 and 8760")
+            patch = dict(patch, auto_clear_imported_queue_hours=hours)
         if "ui_language" in patch:
             from . import i18n
             value = str(patch["ui_language"] or "").strip().lower()

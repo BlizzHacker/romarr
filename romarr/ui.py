@@ -7183,10 +7183,12 @@ RENDER.queue=async()=>{
   const d=await j('/api/v1/queue');
   if((typeof activePage!=='undefined'&&activePage!=='queue')||(typeof pageVersion==='number'&&pageVersion!==ver)||(RENDER._qVer||0)!==qv) return;
   const failed=(d.items||[]).filter(i=>i.state==='failed').length;
+  const done=(d.items||[]).filter(i=>i.state==='imported').length;
   $('#page').innerHTML=`<div class="row" style="margin-bottom:12px">
       <button class="btn ghost" id="q-import">Import completed now</button>
       <button class="btn ghost" id="q-refresh">Refresh</button>
       ${failed?`<button class="btn ghost" id="q-clearfail">Clear ${failed} failed</button>`:''}
+      ${done?`<button class="btn ghost" id="q-cleardone">Clear ${done} imported</button>`:''}
       <span class="help" style="margin:0">${(d.items||[]).length}${d.max_queue?' / '+d.max_queue:(typeof SETTINGS!=='undefined'&&SETTINGS&&SETTINGS.max_queue?' / '+SETTINGS.max_queue:'')} in flight</span>
     </div>`+(d.items.length?`<table><thead><tr><th>Game</th>
     <th>Platform</th><th>Release</th><th>Seeders</th><th>State</th><th></th></tr></thead><tbody>
@@ -7221,6 +7223,15 @@ RENDER.queue=async()=>{
     await j('/api/v1/queue/clear',{method:'POST',
       headers:{'content-type':'application/json'},
       body:JSON.stringify({state:'failed'})});
+    go('queue'); refreshCounts();
+  };
+  const cd=$('#q-cleardone');
+  if(cd) cd.onclick=async()=>{
+    clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
+    RENDER._qVer=(RENDER._qVer||0)+1;
+    await j('/api/v1/queue/clear',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({state:'imported'})});
     go('queue'); refreshCounts();
   };
   const act=async(index,action)=>{
@@ -8598,6 +8609,8 @@ RENDER.general=async()=>{
        SETTINGS.max_queue??500,'number')
   +chk('auto_clear_failed_queue','Automatically remove retired failed downloads from Queue (logged to History & returned to Wanted)',
        SETTINGS.auto_clear_failed_queue!==false)
+  +fld('auto_clear_imported_queue_hours','Clear imported downloads from Queue after (hours, 0 = never)',
+       SETTINGS.auto_clear_imported_queue_hours??0,'number')
   +`</details>`
   +`<details class="adv"><summary>Advanced: Peering URL, FlareSolverr, custom plugin forges &amp; GitHub token</summary>
     <div class="field"><label>Your public URL (for Friends)</label>

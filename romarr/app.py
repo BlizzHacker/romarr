@@ -5252,7 +5252,39 @@ class ROMarr:
 
     def retire_dead_downloads(self) -> dict:
         with self._collection_lock:
+            self.clear_old_imported()
             return self._retire_dead_downloads()
+
+    def clear_old_imported(self, now: datetime | None = None) -> int:
+        """Drop imported rows older than the configured hours (#548).
+
+        Off at 0. An imported row is finished work: History keeps the
+        record, and a queue holding thousands of them is slow to load.
+        """
+        try:
+            hours = int(self.store.settings.get("auto_clear_imported_queue_hours") or 0)
+        except (TypeError, ValueError):
+            return 0
+        if hours <= 0:
+            return 0
+        now = now or datetime.now(timezone.utc)
+        cutoff = now.timestamp() - hours * 3600
+
+        def old(row) -> bool:
+            stamp = getattr(row, "imported_at", "") or row.at
+            try:
+                when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+            except ValueError:
+                return False
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            return when.timestamp() <= cutoff
+
+        with self._lock:
+            before = len(self.queue)
+            self.queue[:] = [q for q in self.queue if not (q.state == "imported" and old(q))]
+            removed = before - len(self.queue)
+        return removed
 
     def _retire_dead_downloads(self) -> dict:
         """Blocklist downloads that died, then grab the next best release.
@@ -12405,6 +12437,8 @@ class ROMarr:
                 # Marked so the scheduled sweep never re-attempts it; the
                 # Tasks page button clears failure marks to retry.
                 queue_item.state = "imported" if all_ok else "import-failed"
+                if all_ok:
+                    queue_item.imported_at = now_iso()
                 if all_ok and dat_loaded:
                     notes = {_verification_note(o.verification).strip(" —")
                              for o in outcomes if o.ok} - {""}
