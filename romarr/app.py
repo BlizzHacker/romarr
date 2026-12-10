@@ -11685,10 +11685,10 @@ class ROMarr:
                         est = entry.stat(follow_symlinks=False)
                         rel = os.path.relpath(entry.path, path)
                         marks.append((rel, est.st_size, est.st_mtime_ns))
+                        if len(marks) > ROMarr._DOWNLOAD_STAMP_MAX:
+                            return None
                         if entry.is_dir(follow_symlinks=False):
                             pending.append(Path(entry.path))
-                if len(marks) > ROMarr._DOWNLOAD_STAMP_MAX:
-                    return None
         except OSError:
             return None
         return tuple(sorted(marks))

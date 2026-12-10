@@ -187,3 +187,30 @@ def test_real_debrid_reports_a_late_mismatch_as_a_failed_job(tmp_path):
     assert "did not match" in failure["detail"]
     assert ("DELETE", RealDebrid.DEFAULT_URL + "/torrents/delete/RD1", None) in session.calls
     assert client._finished() == []
+
+
+def test_a_whole_torrent_job_is_kept_beside_a_selection_on_the_same_torrent(tmp_path):
+    session = _Session(posts={"/torrents/createtorrent": {"success": True, "data": {"torrent_id": 7}}},
+                       gets={"/torrents/mylist": LISTING})
+    client = _torbox(tmp_path, session)
+    assert client.add_magnet_selective(MAGNET, WANTED)
+    picked = client.last_job_id
+    assert client.add(MAGNET)
+    assert client.last_job_id == "torbox:7"
+    jobs = {job.job_id: job for job in client._finished()}
+    assert set(jobs) == {picked, "torbox:7"}
+    assert len(jobs["torbox:7"].links) == 2
+
+
+def test_torbox_reports_a_file_missing_from_a_finished_collection(tmp_path):
+    session = _Session(posts={"/torrents/createtorrent": {"success": True, "data": {"torrent_id": 7}}},
+                       gets={"/torrents/mylist": LISTING})
+    client = _torbox(tmp_path, session)
+    assert client.add_magnet_selective(MAGNET, WANTED)
+    good = client.last_job_id
+    assert client.add_magnet_selective(MAGNET, "./Redump/Sony - PlayStation 3/Not In Here (USA).zip")
+    missing = client.last_job_id
+    assert [job.job_id for job in client._finished()] == [good]
+    [failure] = client.failed_jobs()
+    assert failure["id"] == missing and failure["release_fault"] is True
+    assert [job.job_id for job in client._finished()] == [good]

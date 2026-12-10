@@ -2586,9 +2586,10 @@ class DebridClient:
         if cls._entry_id(entry) != str(item_id):
             return False
         wanted = [p for p in select or () if p]
-        if not wanted:
-            return True
-        return isinstance(entry, dict) and list(entry.get("select") or ()) == wanted
+        held = list(entry.get("select") or ()) if isinstance(entry, dict) else []
+        # A whole-torrent job and a one-file job on the same torrent are two
+        # different jobs, so an empty selection matches only an empty one.
+        return held == wanted
 
     def _update_entry(self, item_id, select, **fields) -> bool:
         """Add `fields` to the ledger entry for `item_id` and `select`."""
@@ -2633,6 +2634,23 @@ class DebridClient:
         """The comparable form of a collection row's file path, or ""."""
         from .clients import _normalise_torrent_path
         return _normalise_torrent_path(file_path)
+
+    def _failed_job_id(self, entry) -> str:
+        """The queue identity a failed ledger entry is reported under."""
+        return self._entry_id(entry)
+
+    def _fail_selection(self, item_id: str, entry) -> None:
+        """Mark a one-file job whose collection does not hold that file."""
+        detail = f"the selected collection path did not match a {self.name} file"
+        self._update_entry(item_id, entry.get("select"), failed=detail)
+
+    def failed_jobs(self) -> list[dict]:
+        """One-file jobs whose collection turned out not to hold the file."""
+        if not self.configured or not self.selects_collection_files:
+            return []
+        return [{"id": self._failed_job_id(entry), "name": self._entry_id(entry),
+                 "detail": str(entry["failed"]), "release_fault": True}
+                for entry in self._ours() if isinstance(entry, dict) and entry.get("failed")]
 
     @staticmethod
     def _selection_key(entry) -> str:
@@ -3230,17 +3248,8 @@ class RealDebrid(DebridClient):
 
     def _fail_selection(self, torrent_id: str, entry) -> None:
         """Retire a job whose collection turned out not to hold its file."""
-        detail = "the selected collection path did not match a Real-Debrid file"
         self._delete_torrent(torrent_id)
-        self._update_entry(torrent_id, entry.get("select"), failed=detail)
-
-    def failed_jobs(self) -> list[dict]:
-        """Selective jobs whose collection did not hold the wanted file."""
-        if not self.configured:
-            return []
-        return [{"id": self._entry_id(entry), "name": self._entry_id(entry),
-                 "detail": str(entry["failed"]), "release_fault": True}
-                for entry in self._ours() if isinstance(entry, dict) and entry.get("failed")]
+        super()._fail_selection(torrent_id, entry)
 
     def _finished(self) -> list[_DebridJob | tuple[str, list, str]]:
         """List completed Real-Debrid torrents from our ledger."""
@@ -3630,6 +3639,9 @@ class TorBox(DebridClient):
         self._submission.job_id = self._job_id(ident, extra)
         return True
 
+    def _failed_job_id(self, entry) -> str:
+        return self._job_id(self._entry_id(entry), entry)
+
     def _job_id(self, ident: str, entry) -> str:
         """Queue identity: one per selected file, since TorBox reuses the torrent id."""
         key = self._selection_key(entry)
@@ -3666,12 +3678,17 @@ class TorBox(DebridClient):
             if not isinstance(all_files, list) or not all_files:
                 continue
             for entry in entries:
+                if isinstance(entry, dict) and entry.get("failed"):
+                    continue
                 files = all_files
                 key = self._selection_key(entry)
                 if key:
                     files = [file for file in files if isinstance(file, dict)
                              and self._selected(entry, str(file.get("name") or ""))]
                     if not files:
+                        # Finished, and the collection does not hold the file:
+                        # it never will, so say so instead of waiting forever.
+                        self._fail_selection(ident, entry)
                         continue
                 links = [(ident, self._id(file.get("id")), file.get("short_name") or file.get("name") or "")
                          for file in files if isinstance(file, dict)]

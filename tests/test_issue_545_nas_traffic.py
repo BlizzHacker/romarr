@@ -139,3 +139,36 @@ def test_overlapping_cache_saves_publish_valid_json(tmp_path):
     rows = json.loads((tmp_path / "reconcile-hashes.json").read_text())
     assert len(rows) == 80
     assert not list(tmp_path.glob(".reconcile-hashes.json.*"))
+
+
+def test_a_huge_download_stops_listing_at_the_cap(tmp_path, monkeypatch):
+    s = _svc(tmp_path)
+    big = tmp_path / "dl" / "Big"
+    big.mkdir(parents=True)
+    for i in range(12):
+        (big / f"f{i}.bin").write_bytes(b"x")
+    monkeypatch.setattr(ROMarr, "_DOWNLOAD_STAMP_MAX", 5)
+    calls = []
+    import romarr.app as app_mod
+
+    original = app_mod.os.scandir
+
+    def counting(path):
+        it = original(path)
+
+        class Wrap:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                it.close()
+
+            def __iter__(self):
+                for entry in it:
+                    calls.append(entry.name)
+                    yield entry
+        return Wrap()
+
+    monkeypatch.setattr(app_mod.os, "scandir", counting)
+    assert s._download_stamp(big) is None
+    assert len(calls) <= 6
