@@ -94,9 +94,33 @@ def test_a_row_written_by_a_newer_romarr_does_not_stop_this_one_starting(tmp_pat
 def test_the_queue_is_capped_so_it_cannot_grow_without_bound(tmp_path):
     s = Store(tmp_path / "r.json")
     for n in range(Store.MAX_QUEUE + 25):
-        s.enqueue(QueueItem(f"Game {n}", "nes", f"Release {n}", 1, "grabbed"))
+        s.enqueue(QueueItem(f"Game {n}", "nes", f"Release {n}", 1, "imported"))
     assert len(s.queue) == Store.MAX_QUEUE
     assert s.queue[-1].game == f"Game {Store.MAX_QUEUE + 24}"
+
+
+def test_the_cap_never_drops_a_download_still_in_progress(tmp_path):
+    # Dropping a grabbed row left its finished download with nothing to
+    # import it: the "invisible backlog" once a collection set filled the queue.
+    s = Store(tmp_path / "r.json")
+    for n in range(Store.MAX_QUEUE + 25):
+        s.enqueue(QueueItem(f"Game {n}", "nes", f"Release {n}", 1, "grabbed"))
+    assert len(s.queue) == Store.MAX_QUEUE + 25
+    assert s.queue[0].game == "Game 0"
+    assert s.queue_room == 0
+
+
+def test_imported_rows_make_way_before_anything_in_progress(tmp_path):
+    s = Store(tmp_path / "r.json")
+    s.update_settings({"max_queue": 50})
+    for n in range(20):
+        s.enqueue(QueueItem(f"Done {n}", "nes", f"Done {n}", 1, "imported"))
+    for n in range(40):
+        s.enqueue(QueueItem(f"Active {n}", "nes", f"Active {n}", 1, "grabbed"))
+    assert len(s.queue) == 50
+    assert [q.game for q in s.queue if q.state == "grabbed"] == [f"Active {n}" for n in range(40)]
+    assert [q.game for q in s.queue if q.state == "imported"] == [f"Done {n}" for n in range(10, 20)]
+    assert s.queue_active == 40 and s.queue_room == 10
 
 
 def test_max_queue_is_configurable_and_persists(tmp_path):

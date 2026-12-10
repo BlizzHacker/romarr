@@ -89,7 +89,33 @@ def api(path):
         sleep(delay)
 
 
-def live(pr, ref, fetch=api):
+def rate_limited(error):
+    """Whether an API refusal is only the hourly quota being spent."""
+    return (isinstance(error, HTTPError) and error.code in (403, 429)
+            and error.headers is not None
+            and error.headers.get("X-RateLimit-Remaining") == "0")
+
+
+def ls_remote(ref):
+    """Resolve one branch or tag of the official repository over Git.
+
+    `git ls-remote` reads the same refs as the REST API but is not counted
+    against the workflow token's hourly API quota. When busy CI spends that
+    quota, a push to main still verifies its source instead of failing.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    output = subprocess.check_output(
+        ["git", "ls-remote", "--", "https://github.com/" + REPOSITORY, ref, ref + "^{}"],
+        env=env, stderr=subprocess.DEVNULL, text=True, timeout=30)
+    found = {}
+    for line in output.splitlines():
+        value, _, name = line.partition("\t")
+        found[name] = value
+    # An annotated tag points at a tag object; its peeled line is the commit.
+    return sha(found.get(ref + "^{}") or found[ref])
+
+
+def live(pr, ref, fetch=api, remote=ls_remote):
     """Resolve official base identity and immutable PR head/base, or one ref."""
     if pr:
         if not re.fullmatch(r"[1-9][0-9]{0,6}", pr):
@@ -101,7 +127,15 @@ def live(pr, ref, fetch=api):
         return {"head": sha(data["head"]["sha"]), "base": sha(data["base"]["sha"])}
     if not re.fullmatch(r"refs/(heads|tags)/[A-Za-z0-9._/-]+", ref) or ".." in ref:
         raise ValueError("invalid source ref")
-    commit = sha(fetch("commits/" + ref)["sha"])
+    try:
+        commit = sha(fetch("commits/" + ref)["sha"])
+    except HTTPError as error:
+        # Only a spent quota falls back, and only for a branch or tag: a pull
+        # request's open state and base identity still need the API.
+        if not rate_limited(error):
+            raise
+        print("CI metadata API quota spent; reading the ref over Git", file=sys.stderr)
+        commit = remote(ref)
     return {"head": commit, "base": commit}
 
 

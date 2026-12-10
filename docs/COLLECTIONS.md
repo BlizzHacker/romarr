@@ -79,6 +79,8 @@ Open **Collections** in the sidebar. The **How Collections works** panel at the 
 
 The pass interval is the `collection_batch_interval_minutes` setting (default 10, minimum 1). It appears as **Work through queued collection sets** on the **Tasks** page, and it only runs while a set has titles left.
 
+A set never pushes the Queue past its limit (`max_queue`, 500 by default, set on the Queue page). Each pass takes only as many titles as there is room for, and when the Queue is full the set waits and shows *waiting for room in the Queue (N of LIMIT downloads in progress)* under its bar in **Sets in progress**. It carries on by itself as downloads finish. The limit only ever trims failed and imported rows: a download still in progress is never dropped, so it is always imported when it finishes. Raise the limit if you want more running at once.
+
 ## Reading the plan
 
 The tiles at the top:

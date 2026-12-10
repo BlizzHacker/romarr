@@ -10564,7 +10564,8 @@ RENDER.collections=async()=>{
          +'<td style="min-width:150px"><div style="background:var(--bg);'
          +'border:1px solid var(--line);border-radius:4px;height:16px;overflow:hidden">'
          +'<div style="height:100%;width:'+x.percent+'%;background:var(--accent)"></div>'
-         +'</div><span class="help" style="margin:0">'+x.percent+'% — '+esc(BATCH_STATE[x.status]||x.status)+'</span></td>'
+         +'</div><span class="help" style="margin:0">'+x.percent+'% — '+esc(BATCH_STATE[x.status]||x.status)+'</span>'
+         +(x.waiting?'<div class="help" style="margin:0;color:var(--warn,#d9a23d)">'+esc(x.waiting)+'</div>':'')+'</td>'
          +'<td>'+x.done+'</td><td>'+x.failed
          +((x.failures||[]).length
            ?'<details><summary class="help" style="margin:0;cursor:pointer">why</summary>'

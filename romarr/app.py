@@ -6626,7 +6626,19 @@ class ROMarr:
             if guess:
                 batch.platform = guess
         batch.status = BATCH_RUNNING
-        for name in batch.take():
+        # A set never pushes the queue past its cap. Before, every pass
+        # grabbed its slice anyway and the cap evicted the oldest rows,
+        # including downloads still running, which then finished in the client
+        # with nothing left to import them. Now the set waits, and says so.
+        room = self.store.queue_room
+        if room <= 0:
+            batch.waiting = (f"waiting for room in the Queue ({self.store.queue_active} of "
+                             f"{self.store.queue_limit} downloads in progress)")
+            self.store.put_item("batches", batch.to_dict())
+            self.store.save()
+            return {**batch.progress(), "waited": True}
+        batch.waiting = ""
+        for name in batch.take(min(batch.per_pass, room)):
             if not resolve(batch.platform or ""):
                 batch.record(name, ok=False,
                              reason="this set has no platform; cancel it and "
@@ -6684,7 +6696,7 @@ class ROMarr:
     def collection_tick(self) -> dict:
         """One scheduled pass: the next slice of every set that is not paused."""
         from .collections import BATCH_PENDING, BATCH_RUNNING
-        stepped, requested, failed = 0, 0, 0
+        stepped, requested, failed, waiting = 0, 0, 0, 0
         for batch in list(self._batches().values()):
             if batch.status not in (BATCH_PENDING, BATCH_RUNNING) or not batch.queue:
                 continue
@@ -6692,10 +6704,16 @@ class ROMarr:
             after = self.collection_step(batch.id)
             if after.get("error") or after.get("paused"):
                 continue
+            if after.get("waited"):
+                waiting += 1
+                continue
             stepped += 1
             requested += max(0, int(after.get("done", 0)) - before_done)
             failed += max(0, int(after.get("failed", 0)) - before_failed)
         if not stepped:
+            if waiting:
+                return {"stepped": 0, "waiting": waiting,
+                        "message": f"{waiting} set(s) waiting for room in the Queue"}
             return {"stepped": 0, "message": "no collection set is queued"}
         return {"stepped": stepped, "requested": requested, "failed": failed,
                 "message": f"{stepped} set(s): {requested} requested, {failed} failed"}
