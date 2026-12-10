@@ -50,7 +50,8 @@ class _Session:
 
     def delete(self, url, **kwargs):
         self.calls.append(("DELETE", url, None))
-        return _Resp({}, 204)
+        status = self.deletes.pop(0) if getattr(self, "deletes", None) else 204
+        return _Resp({}, status)
 
 
 def _torbox(tmp_path, session):
@@ -325,3 +326,30 @@ def test_the_failure_scope_survives_a_restart_before_retirement(tmp_path):
     again.retire_dead_downloads()
     [entry] = again.store.list_items("blocklist")
     assert entry["id"] == f"btih:{'a' * 40}#{scoped_path(WANTED)}"
+
+
+def test_real_debrid_counts_a_torrent_already_gone_as_removed(tmp_path, monkeypatch):
+    info = {"status": "waiting_files_selection", "files": [
+        {"id": 1, "path": "/Redump/Sony - PlayStation 3/Other Game (USA).zip"}]}
+    session = _Session(gets={"/torrents/info/RD1": info})
+    session.deletes = [204, 404]
+    client = _rd(tmp_path, session)
+    client._remember("RD1", select=[client._selection_path(WANTED)])
+    real_update = client._update_entry
+    fail_once = iter([True, False])
+
+    def flaky(item_id, select, **fields):
+        if fields.get("removed") and next(fail_once, False):
+            return False
+        return real_update(item_id, select, **fields)
+
+    monkeypatch.setattr(client, "_update_entry", flaky)
+    client._finished()                       # deleted, but saving "removed" failed
+    [entry] = client._ours()
+    assert entry.get("failed") and not entry.get("removed")
+    client._finished()                       # Real-Debrid answers 404: already gone
+    [entry] = client._ours()
+    assert entry.get("removed")
+    deletes = [c for c in session.calls if c[0] == "DELETE"]
+    client._finished()
+    assert [c for c in session.calls if c[0] == "DELETE"] == deletes

@@ -3237,11 +3237,17 @@ class RealDebrid(DebridClient):
         return None if picked is None else True
 
     def _delete_torrent(self, torrent_id: str) -> bool:
-        """DELETE /torrents/delete/{id}; True once Real-Debrid confirms it."""
+        """DELETE /torrents/delete/{id}; True once the torrent is gone.
+
+        A 404 means Real-Debrid no longer has it, which is what removal was
+        for, so it counts as done rather than being retried every sweep.
+        """
         try:
             response = self._session.delete(
                 f"{self._config.base_url}/torrents/delete/{torrent_id}",
                 headers=self._headers(), timeout=self._request_timeout())
+            if response.status_code == 404:
+                return True
             response.raise_for_status()
             return True
         except requests.RequestException as err:
