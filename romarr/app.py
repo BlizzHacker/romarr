@@ -52,6 +52,7 @@ import pathlib
 import re
 import threading
 import subprocess
+import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field, replace
 from datetime import date, datetime, timezone
@@ -6142,6 +6143,7 @@ class ROMarr:
         return [d.name for d in self.dats.dats if d.name]
 
     _RECONCILE_CACHE_MAX = 50_000
+    _reconcile_save_lock = threading.Lock()
 
     def _reconcile_cache_path(self) -> Path | None:
         """Where the reconcile hashes outlive a restart: beside the state file."""
@@ -6189,17 +6191,31 @@ class ROMarr:
         if path is None:
             return
         cache, lock = self._reconcile_cache()
-        with lock:
-            rows = [[list(key), list(hashes)] for key, hashes in cache.items()]
-            self._reconcile_cache_dirty = False
-        tmp = path.with_name(path.name + ".tmp")
-        try:
-            tmp.write_text(json.dumps(rows), encoding="utf-8")
-            tmp.replace(path)
-        except (OSError, TypeError, ValueError) as err:
-            log.warning("could not save reconcile hashes: %s", err.__class__.__name__)
-            with suppress(OSError):
-                tmp.unlink(missing_ok=True)
+        # One writer at a time from snapshot to rename, each with its own
+        # temp file, so two reconciles never publish a half-written cache.
+        with self._reconcile_save_lock:
+            with lock:
+                if not getattr(self, "_reconcile_cache_dirty", False):
+                    return
+                rows = [[list(key), list(hashes)] for key, hashes in cache.items()]
+                self._reconcile_cache_dirty = False
+            tmp = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                        mode="w", encoding="utf-8", dir=path.parent,
+                        prefix=f".{path.name}.", suffix=".tmp", delete=False) as handle:
+                    tmp = Path(handle.name)
+                    json.dump(rows, handle)
+                tmp.replace(path)
+                tmp = None
+            except (OSError, TypeError, ValueError) as err:
+                log.warning("could not save reconcile hashes: %s", err.__class__.__name__)
+                with lock:
+                    self._reconcile_cache_dirty = True
+            finally:
+                if tmp is not None:
+                    with suppress(OSError):
+                        tmp.unlink(missing_ok=True)
 
     def _reconcile_file_hashes(self, path: Path, platform) -> tuple[dict, ...]:
         """Return streamed DAT hashes for every member of ``path``.
@@ -11654,20 +11670,37 @@ class ROMarr:
     def _download_stamp(path: Path) -> tuple | None:
         """A cheap mark that changes when a finished download's files do.
 
-        The path's own size and mtime, plus each top-level entry's: one
-        directory listing, never a read of the files themselves.
+        The size and mtime of the path and of every entry under it: directory
+        listings only, never a read of the files themselves. None, so the row
+        is always processed, when the tree is too big to list cheaply.
         """
         try:
             st = path.stat()
             marks = [("", st.st_size, st.st_mtime_ns)]
-            if path.is_dir():
-                with os.scandir(path) as entries:
+            pending = [path] if path.is_dir() else []
+            while pending:
+                folder = pending.pop()
+                with os.scandir(folder) as entries:
                     for entry in entries:
                         est = entry.stat(follow_symlinks=False)
-                        marks.append((entry.name, est.st_size, est.st_mtime_ns))
+                        rel = os.path.relpath(entry.path, path)
+                        marks.append((rel, est.st_size, est.st_mtime_ns))
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(Path(entry.path))
+                if len(marks) > ROMarr._DOWNLOAD_STAMP_MAX:
+                    return None
         except OSError:
             return None
         return tuple(sorted(marks))
+
+    _DOWNLOAD_STAMP_MAX = 5000
+
+    def _forget_review_stamp(self, queue_item, path: Path) -> None:
+        """Make the next sweep process this row again, as after a failed scan."""
+        stamps = getattr(self, "_review_stamps", None)
+        if stamps and queue_item is not None:
+            stamps.pop((queue_item.download_client, queue_item.download_id,
+                        queue_item.release, queue_item.game, str(path)), None)
 
     def _review_unchanged(self, queue_item, path: Path) -> bool:
         """Whether a row waiting for review can skip this sweep.
@@ -11975,6 +12008,8 @@ class ROMarr:
                 continue
             refused = self._virus_check(path, name, platform, queue_item, notify=notify)
             if refused is not None:
+                # A scan that could not run must be retried next sweep.
+                self._forget_review_stamp(queue_item, path)
                 if platform_inferred and queue_item is not None and queue_item.state == "import-failed":
                     queue_item.platform = platform.slug
                 results.append(refused)

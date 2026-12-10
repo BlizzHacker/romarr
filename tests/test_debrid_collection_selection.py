@@ -6,6 +6,8 @@ source requires qBittorrent or Standalone MDM CLI for exact file selection".
 
 import json
 
+import requests
+
 from romarr.downloaders import DebridConfig, RealDebrid, TorBox, TorBoxConfig
 
 MAGNET = "magnet:?xt=urn:btih:" + "a" * 40
@@ -23,7 +25,7 @@ class _Resp:
 
     def raise_for_status(self):
         if self.status_code >= 400:
-            raise RuntimeError(self.status_code)
+            raise requests.HTTPError(str(self.status_code))
 
 
 class _Session:
@@ -43,8 +45,12 @@ class _Session:
         self.calls.append(("POST", url, kwargs.get("data")))
         for suffix, body in self.posts.items():
             if url.endswith(suffix):
-                return _Resp(body)
+                return _Resp(body) if not isinstance(body, _Resp) else body
         return _Resp({})
+
+    def delete(self, url, **kwargs):
+        self.calls.append(("DELETE", url, None))
+        return _Resp({}, 204)
 
 
 def _torbox(tmp_path, session):
@@ -68,18 +74,54 @@ def test_torbox_fetches_only_the_selected_collection_file(tmp_path):
     client = _torbox(tmp_path, session)
     assert client.selects_collection_files
     assert client.add_magnet_selective(MAGNET, WANTED)
-    assert client.last_job_id == "torbox:7"
+    assert client.last_job_id.startswith("torbox:7:")
     [job] = client._finished()
     assert [link[1] for link in job.links] == ["1"]
+    assert job.job_id == client.last_job_id
 
 
-def test_torbox_adds_a_second_game_from_the_same_collection(tmp_path):
-    session = _Session(posts={"/torrents/createtorrent": {"success": True, "data": {"torrent_id": 7}}})
+OTHER = "./Redump/Sony - PlayStation 3/Other Game (USA).zip"
+LISTING = {"success": True, "data": [{
+    "id": 7, "name": "Minerva_Myrient", "hash": "a" * 40,
+    "download_finished": True, "download_present": True,
+    "files": [
+        {"id": 0, "name": "Minerva_Myrient/Redump/Sony - PlayStation 3/Other Game (USA).zip",
+         "short_name": "Other Game (USA).zip"},
+        {"id": 1, "name": "Minerva_Myrient/Redump/Sony - PlayStation 3/"
+                      "Ratchet & Clank Future - A Crack in Time (USA) (En,Fr,Es).zip",
+         "short_name": "Ratchet & Clank Future - A Crack in Time (USA) (En,Fr,Es).zip"},
+    ]}]}
+
+
+def test_torbox_gives_a_second_game_from_the_same_collection_its_own_job(tmp_path):
+    session = _Session(posts={"/torrents/createtorrent": {"success": True, "data": {"torrent_id": 7}}},
+                       gets={"/torrents/mylist": LISTING})
     client = _torbox(tmp_path, session)
     assert client.add_magnet_selective(MAGNET, WANTED)
-    assert client.add_magnet_selective(MAGNET, "./Redump/Sony - PlayStation 3/Other Game (USA).zip")
-    [entry] = client._ours()
-    assert len(entry["select"]) == 2
+    first = client.last_job_id
+    assert client.add_magnet_selective(MAGNET, OTHER)
+    second = client.last_job_id
+    assert first != second
+    assert len(client._ours()) == 2
+    jobs = {job.job_id: job for job in client._finished()}
+    assert set(jobs) == {first, second}
+    assert [link[1] for link in jobs[first].links] == ["1"]
+    assert [link[1] for link in jobs[second].links] == ["0"]
+    assert jobs[first].folder != jobs[second].folder
+
+
+def test_completion_finds_the_second_game_not_the_imported_first(tmp_path):
+    from types import SimpleNamespace
+
+    from romarr.downloaders import match_queue_item
+
+    first = SimpleNamespace(release_id="btih:" + "a" * 40, download_id="torbox:7:aaa",
+                            download_client="tb", release="Minerva_Myrient", state="imported")
+    second = SimpleNamespace(release_id="btih:" + "a" * 40, download_id="torbox:7:bbb",
+                             download_client="tb", release="Minerva_Myrient", state="grabbed")
+    row = {"name": "Minerva_Myrient", "hash": "a" * 40, "id": "torbox:7:bbb"}
+    assert match_queue_item([first, second], row, client_id="tb",
+                            client_protocol="torrent") is second
 
 
 def test_torbox_refuses_an_unsafe_collection_path(tmp_path):
@@ -113,5 +155,35 @@ def test_real_debrid_drops_a_torrent_without_the_wanted_file(tmp_path):
                                      base_url=RealDebrid.DEFAULT_URL), session=session)
     assert not client.add_magnet_selective(MAGNET, WANTED)
     assert "did not match" in client.last_error
-    assert any(c[1].endswith("/torrents/delete/RD1") for c in session.calls)
+    assert ("DELETE", RealDebrid.DEFAULT_URL + "/torrents/delete/RD1", None) in session.calls
     assert client._ours() == []
+
+
+def _rd(tmp_path, session):
+    return RealDebrid(DebridConfig(api_token="k", save_path=str(tmp_path),
+                                   base_url=RealDebrid.DEFAULT_URL), session=session)
+
+
+def test_real_debrid_keeps_retrying_when_select_files_fails(tmp_path):
+    info = {"status": "waiting_files_selection", "files": [
+        {"id": 2, "path": "/Redump/Sony - PlayStation 3/"
+                          "Ratchet & Clank Future - A Crack in Time (USA) (En,Fr,Es).zip"}]}
+    session = _Session(posts={"/torrents/selectFiles/RD1": _Resp({}, 503)},
+                       gets={"/torrents/info/RD1": info})
+    client = _rd(tmp_path, session)
+    entry = {"id": "RD1", "select": [client._selection_path(WANTED)]}
+    assert client._select_collection_file("RD1", entry) is None
+
+
+def test_real_debrid_reports_a_late_mismatch_as_a_failed_job(tmp_path):
+    info = {"status": "waiting_files_selection", "files": [
+        {"id": 1, "path": "/Redump/Sony - PlayStation 3/Other Game (USA).zip"}]}
+    session = _Session(gets={"/torrents/info/RD1": info})
+    client = _rd(tmp_path, session)
+    client._remember("RD1", select=[client._selection_path(WANTED)])
+    assert client._finished() == []
+    [failure] = client.failed_jobs()
+    assert failure["id"] == "RD1" and failure["release_fault"] is True
+    assert "did not match" in failure["detail"]
+    assert ("DELETE", RealDebrid.DEFAULT_URL + "/torrents/delete/RD1", None) in session.calls
+    assert client._finished() == []

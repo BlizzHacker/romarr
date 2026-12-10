@@ -2558,23 +2558,13 @@ class DebridClient:
                     entries = []
                 if not isinstance(entries, list):
                     raise ValueError("expected a debrid ledger list")
-                existing = next((i for i, entry in enumerate(entries)
-                                 if self._entry_id(entry) == str(item_id)), None)
-                if existing is not None:
-                    # A second game from the same collection torrent adds its
-                    # file to the selection; a job that already takes every
-                    # file (no "select") keeps taking every file.
-                    entry = entries[existing]
-                    wanted = [p for p in extra.get("select") or () if p]
-                    if not wanted or not isinstance(entry, dict) or "select" not in entry:
-                        return True
-                    merged = list(entry.get("select") or [])
-                    if all(p in merged for p in wanted):
-                        return True
-                    merged.extend(p for p in wanted if p not in merged)
-                    entries[existing] = {**entry, "select": merged}
-                else:
-                    entries.append({"id": str(item_id), **extra} if extra else str(item_id))
+                # A second game from the same collection torrent is a job of
+                # its own: same service id, its own selection, so it stages
+                # and completes under its own identity.
+                if any(self._entry_matches(entry, item_id, extra.get("select"))
+                       for entry in entries):
+                    return True
+                entries.append({"id": str(item_id), **extra} if extra else str(item_id))
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                                  prefix=".romarr-debrid-", delete=False) as handle:
@@ -2584,6 +2574,47 @@ class DebridClient:
                 return True
             except (OSError, ValueError) as err:
                 log.warning("could not record the %s item id: %s", self.name, type(err).__name__)
+                return False
+            finally:
+                if tmp is not None:
+                    with suppress(OSError):
+                        tmp.unlink(missing_ok=True)
+
+    @classmethod
+    def _entry_matches(cls, entry, item_id, select=None) -> bool:
+        """Whether ledger `entry` is the job for `item_id` and this selection."""
+        if cls._entry_id(entry) != str(item_id):
+            return False
+        wanted = [p for p in select or () if p]
+        if not wanted:
+            return True
+        return isinstance(entry, dict) and list(entry.get("select") or ()) == wanted
+
+    def _update_entry(self, item_id, select, **fields) -> bool:
+        """Add `fields` to the ledger entry for `item_id` and `select`."""
+        path = self._ledger_path()
+        tmp = None
+        with self._ledger_lock:
+            try:
+                entries = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(entries, list):
+                    raise ValueError("expected a debrid ledger list")
+                found = False
+                for i, entry in enumerate(entries):
+                    if self._entry_matches(entry, item_id, select):
+                        base = entry if isinstance(entry, dict) else {"id": str(entry)}
+                        entries[i] = {**base, **fields}
+                        found = True
+                if not found:
+                    return False
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                                 prefix=".romarr-debrid-", delete=False) as handle:
+                    tmp = Path(handle.name)
+                    json.dump(entries, handle)
+                tmp.replace(path)
+                return True
+            except (OSError, ValueError) as err:
+                log.warning("could not update the %s ledger: %s", self.name, type(err).__name__)
                 return False
             finally:
                 if tmp is not None:
@@ -2602,6 +2633,14 @@ class DebridClient:
         """The comparable form of a collection row's file path, or ""."""
         from .clients import _normalise_torrent_path
         return _normalise_torrent_path(file_path)
+
+    @staticmethod
+    def _selection_key(entry) -> str:
+        """A short stable key for a selective entry, or "" for a whole torrent."""
+        wanted = entry.get("select") if isinstance(entry, dict) else None
+        if not wanted:
+            return ""
+        return hashlib.sha1("\n".join(wanted).encode("utf-8")).hexdigest()[:12]
 
     @classmethod
     def _selected(cls, entry, path: str) -> bool:
@@ -3139,8 +3178,10 @@ class RealDebrid(DebridClient):
         else:
             outcome = None
         if outcome is False:
-            self._post(f"/torrents/delete/{torrent_id}")
             self.last_error = "the selected collection path did not match a Real-Debrid file"
+            if not any(self._entry_id(e) == torrent_id for e in self._ours()) \
+                    and not self._delete_torrent(torrent_id):
+                self.last_error += ", and ROMarr could not remove the torrent from Real-Debrid"
             return False
         if not self._remember(torrent_id, select=[wanted]):
             self.last_error = "Real-Debrid accepted the magnet, but ROMarr could not save its ID"
@@ -3157,16 +3198,49 @@ class RealDebrid(DebridClient):
         info = self._get(f"/torrents/info/{torrent_id}")
         if not isinstance(info, dict):
             return None
-        if info.get("status") != "waiting_files_selection":
-            return True if info.get("status") not in ("magnet_conversion", "queued") else None
         files = info.get("files") if isinstance(info.get("files"), list) else []
-        ids = [str(f.get("id")) for f in files if isinstance(f, dict)
-               and f.get("id") is not None
-               and self._selected(entry, str(f.get("path") or "").lstrip("/"))]
-        if not ids:
+        ours = [f for f in files if isinstance(f, dict) and f.get("id") is not None
+                and self._selected(entry, str(f.get("path") or "").lstrip("/"))]
+        if info.get("status") != "waiting_files_selection":
+            if info.get("status") in ("magnet_conversion", "queued"):
+                return None
+            # Already selected, as when Real-Debrid hands back a torrent it
+            # already holds: only good if our file is among the chosen ones.
+            if files and all("selected" in f for f in files if isinstance(f, dict)):
+                return any(f.get("selected") for f in ours)
+            return True
+        if not ours:
             return False
-        self._post(f"/torrents/selectFiles/{torrent_id}", {"files": ",".join(ids)})
-        return True
+        picked = self._post(f"/torrents/selectFiles/{torrent_id}",
+                            {"files": ",".join(str(f.get("id")) for f in ours)})
+        return None if picked is None else True
+
+    def _delete_torrent(self, torrent_id: str) -> bool:
+        """DELETE /torrents/delete/{id}; True once Real-Debrid confirms it."""
+        try:
+            response = self._session.delete(
+                f"{self._config.base_url}/torrents/delete/{torrent_id}",
+                headers=self._headers(), timeout=self._request_timeout())
+            response.raise_for_status()
+            return True
+        except requests.RequestException as err:
+            log.warning("%s could not remove torrent %s: %s", self.name, torrent_id,
+                        err.__class__.__name__)
+            return False
+
+    def _fail_selection(self, torrent_id: str, entry) -> None:
+        """Retire a job whose collection turned out not to hold its file."""
+        detail = "the selected collection path did not match a Real-Debrid file"
+        self._delete_torrent(torrent_id)
+        self._update_entry(torrent_id, entry.get("select"), failed=detail)
+
+    def failed_jobs(self) -> list[dict]:
+        """Selective jobs whose collection did not hold the wanted file."""
+        if not self.configured:
+            return []
+        return [{"id": self._entry_id(entry), "name": self._entry_id(entry),
+                 "detail": str(entry["failed"]), "release_fault": True}
+                for entry in self._ours() if isinstance(entry, dict) and entry.get("failed")]
 
     def _finished(self) -> list[_DebridJob | tuple[str, list, str]]:
         """List completed Real-Debrid torrents from our ledger."""
@@ -3178,12 +3252,15 @@ class RealDebrid(DebridClient):
                 break
             if self._is_hoster_entry(entry):
                 continue
+            if isinstance(entry, dict) and entry.get("failed"):
+                continue
             torrent_id = self._entry_id(entry)
             info = self._get(f"/torrents/info/{torrent_id}")
             if (info and info.get("status") == "waiting_files_selection"
                     and isinstance(entry, dict) and entry.get("select")):
                 # Recorded before Real-Debrid had listed the collection's files.
-                self._select_collection_file(torrent_id, entry)
+                if self._select_collection_file(torrent_id, entry) is False:
+                    self._fail_selection(torrent_id, entry)
                 continue
             if not info or info.get("status") != "downloaded":
                 continue
@@ -3550,12 +3627,19 @@ class TorBox(DebridClient):
         if not self._remember(ident, **extra):
             self._submission.error = "TorBox accepted the torrent, but ROMarr could not save its job ID."
             return False
-        self._submission.job_id = f"torbox:{ident}"
+        self._submission.job_id = self._job_id(ident, extra)
         return True
+
+    def _job_id(self, ident: str, entry) -> str:
+        """Queue identity: one per selected file, since TorBox reuses the torrent id."""
+        key = self._selection_key(entry)
+        return f"torbox:{ident}:{key}" if key else f"torbox:{ident}"
 
     def _owned_torrents(self):
         """Yield only ledger-owned torrents, paging past a large account's newest jobs."""
-        mine = {self._entry_id(entry): entry for entry in self._ours()}
+        mine: dict[str, list] = {}
+        for entry in self._ours():
+            mine.setdefault(self._entry_id(entry), []).append(entry)
         if not mine:
             return
         limit = 1000
@@ -3575,34 +3659,38 @@ class TorBox(DebridClient):
         """Return complete and present torrents whose file IDs can all be resolved."""
         out = []
         root = Path(self._config.save_path)
-        for ident, torrent, entry in self._owned_torrents():
+        for ident, torrent, entries in self._owned_torrents():
             if torrent.get("download_finished") is not True or torrent.get("download_present") is not True:
                 continue
-            files = torrent.get("files")
-            if not isinstance(files, list) or not files:
+            all_files = torrent.get("files")
+            if not isinstance(all_files, list) or not all_files:
                 continue
-            if isinstance(entry, dict) and entry.get("select"):
-                files = [file for file in files if isinstance(file, dict)
-                         and self._selected(entry, str(file.get("name") or ""))]
-                if not files:
+            for entry in entries:
+                files = all_files
+                key = self._selection_key(entry)
+                if key:
+                    files = [file for file in files if isinstance(file, dict)
+                             and self._selected(entry, str(file.get("name") or ""))]
+                    if not files:
+                        continue
+                links = [(ident, self._id(file.get("id")), file.get("short_name") or file.get("name") or "")
+                         for file in files if isinstance(file, dict)]
+                if len(links) != len(files) or any(not link[1] for link in links):
                     continue
-            links = [(ident, self._id(file.get("id")), file.get("short_name") or file.get("name") or "")
-                     for file in files if isinstance(file, dict)]
-            if len(links) != len(files) or any(not link[1] for link in links):
-                continue
-            name = str(torrent.get("name") or ident)
-            folder = (f"torbox-{ident}" if isinstance(entry, dict) and entry.get("staged_by_id")
-                      else self._job_folder_name(name, f"torbox-{ident}"))
-            try:
-                inside = (root / folder).resolve().is_relative_to(root.resolve())
-            except (OSError, RuntimeError):
-                continue
-            if not inside:
-                continue
-            info_hash = str(torrent.get("hash") or "").lower()
-            out.append(_DebridJob(name, links,
-                                  info_hash if re.fullmatch(r"[0-9a-f]{40}", info_hash) else "",
-                                  f"torbox:{ident}", folder))
+                name = str(torrent.get("name") or ident)
+                staged = f"torbox-{ident}-{key}" if key else f"torbox-{ident}"
+                folder = (staged if isinstance(entry, dict) and entry.get("staged_by_id")
+                          else self._job_folder_name(name, staged))
+                try:
+                    inside = (root / folder).resolve().is_relative_to(root.resolve())
+                except (OSError, RuntimeError):
+                    continue
+                if not inside:
+                    continue
+                info_hash = str(torrent.get("hash") or "").lower()
+                out.append(_DebridJob(name, links,
+                                      info_hash if re.fullmatch(r"[0-9a-f]{40}", info_hash) else "",
+                                      self._job_id(ident, entry), folder))
         return out
 
     def active_downloads(self) -> list[dict]:
@@ -5036,11 +5124,15 @@ def match_queue_item(queue, download: dict, *,
                  if reporting_id and str(getattr(item, "download_client", "") or "").strip() == reporting_id]
         legacy = [item for item in compatible
                   if not (reporting_id and str(getattr(item, "download_client", "") or "").strip() == reporting_id)]
+        # The job id first: several games picked out of one collection torrent
+        # share its hash, and only the job id tells them apart.
+        for pool in (exact, legacy):
+            for item in pool:
+                if job and item.download_id == job:
+                    return item
         for pool in (exact, legacy):
             for item in pool:
                 if found and item.release_id == f"btih:{found}":
-                    return item
-                if job and item.download_id == job:
                     return item
 
     def identity_conflicts(item):

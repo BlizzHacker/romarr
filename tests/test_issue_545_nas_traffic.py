@@ -80,3 +80,62 @@ def test_a_download_waiting_for_review_is_not_reread_every_sweep(tmp_path):
     assert s._review_unchanged(item, download) is False   # a change runs again
     item.import_intent = {"token": "x"}
     assert s._review_unchanged(item, download) is False   # an answer always runs
+
+
+def test_a_change_inside_a_nested_folder_reruns_the_review(tmp_path):
+    import os
+
+    s = _svc(tmp_path)
+    game = tmp_path / "dl" / "Bundle" / "Game"
+    game.mkdir(parents=True)
+    payload = game / "payload.sfc"
+    payload.write_bytes(BODY)
+    item = QueueItem("Bundle", "snes", "Bundle", 1, "import-review")
+    bundle = tmp_path / "dl" / "Bundle"
+    assert s._review_unchanged(item, bundle) is False
+    assert s._review_unchanged(item, bundle) is True
+    before = (bundle.stat().st_mtime_ns, game.stat().st_mtime_ns)
+    payload.write_bytes(BODY + b"changed")
+    os.utime(bundle, ns=(before[0], before[0]))
+    os.utime(game, ns=(before[1], before[1]))
+    assert s._review_unchanged(item, bundle) is False
+
+
+def test_a_failed_scan_is_retried_on_the_next_sweep(tmp_path):
+    s = _svc(tmp_path)
+    download = tmp_path / "dl" / "Bundle"
+    download.mkdir(parents=True)
+    (download / "game.sfc").write_bytes(BODY)
+    item = QueueItem("Bundle", "snes", "Bundle", 1, "import-review")
+    assert s._review_unchanged(item, download) is False
+    s._forget_review_stamp(item, download)
+    assert s._review_unchanged(item, download) is False
+
+
+def test_overlapping_cache_saves_publish_valid_json(tmp_path):
+    import json
+    import threading
+
+    s = _svc(tmp_path)
+    cache, lock = s._reconcile_cache()
+    errors = []
+
+    def save(n):
+        try:
+            for i in range(20):
+                with lock:
+                    cache[(f"/x/{n}-{i}", False, i, i, i)] = ({"sha1": "a" * 40},)
+                    s._reconcile_cache_dirty = True
+                s._save_reconcile_hashes()
+        except (OSError, ValueError) as err:  # pragma: no cover - the failure guarded
+            errors.append(err)
+
+    threads = [threading.Thread(target=save, args=(n,)) for n in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    rows = json.loads((tmp_path / "reconcile-hashes.json").read_text())
+    assert len(rows) == 80
+    assert not list(tmp_path.glob(".reconcile-hashes.json.*"))
