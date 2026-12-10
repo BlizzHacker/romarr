@@ -569,27 +569,47 @@ class Store:
         except ValueError:
             return self.MAX_QUEUE
 
-    def _trim_queue_locked(self, *, allow_active: bool = True) -> None:
+    #: Rows that are finished with; anything else is still being worked on.
+    TERMINAL_QUEUE_STATES = ("failed", "import-failed", "imported")
+
+    @property
+    def queue_active(self) -> int:
+        """Rows still downloading, waiting or awaiting import."""
+        with self._lock:
+            return sum(1 for q in self.queue if q.state not in self.TERMINAL_QUEUE_STATES)
+
+    @property
+    def queue_room(self) -> int:
+        """How many more downloads fit under the queue cap."""
+        return max(0, self.queue_limit - self.queue_active)
+
+    def _trim_queue_locked(self, *, allow_active: bool = False) -> None:
+        """Bring the queue down to the cap by dropping finished rows only.
+
+        Failed rows go first, then imported ones, oldest first. A row that is
+        still downloading is never dropped: it is the only record of which
+        game a finished download belongs to, and dropping it left finished
+        downloads in the client that nothing ever imported, an invisible
+        backlog once a large collection set filled the queue. Grabs that
+        respect the cap (collection sets) wait for room instead.
+        """
         limit = self.queue_limit
         excess = len(self.queue) - limit
         if excess <= 0:
             return
-        # Trim oldest failed rows first so stale failures never evict active downloads.
-        failed_states = {"failed", "import-failed"}
         drop_indices: set[int] = set()
-        for idx, row in enumerate(self.queue):
-            if len(drop_indices) >= excess:
-                break
-            if row.state in failed_states:
-                drop_indices.add(idx)
-        if allow_active and len(drop_indices) < excess:
-            for idx in range(len(self.queue)):
+        for states in (("failed", "import-failed"), ("imported",)):
+            for idx, row in enumerate(self.queue):
                 if len(drop_indices) >= excess:
                     break
-                if idx not in drop_indices:
+                if row.state in states:
                     drop_indices.add(idx)
         if drop_indices:
             self.queue = [row for idx, row in enumerate(self.queue) if idx not in drop_indices]
+        # Last resort so the file can never grow without bound: past the
+        # hard ceiling, the oldest rows go whatever their state.
+        if len(self.queue) > self.MAX_QUEUE_LIMIT:
+            self.queue = self.queue[-self.MAX_QUEUE_LIMIT:]
 
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -1282,7 +1302,7 @@ class Store:
                 if key in DEFAULT_SETTINGS:
                     self.settings[key] = mapping if key == "dat_catalog_platforms" else value
             if "max_queue" in patch:
-                self._trim_queue_locked(allow_active=False)
+                self._trim_queue_locked()
             out = dict(self.settings)
         self.save()
         return out

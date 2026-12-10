@@ -875,6 +875,9 @@ class Batch:
     #: whatever else the operator runs, and a set is not more important than
     #: their other traffic.
     per_pass: int = 5
+    #: Why the last pass requested nothing, when it waited (a full queue).
+    #: Shown on the set so a paused-looking set is never a silent backlog.
+    waiting: str = ""
 
     def progress(self) -> dict:
         total = len(self.queue) + len(self.done) + len(self.failed)
@@ -885,6 +888,7 @@ class Batch:
             "remaining": len(self.queue),
             "percent": round(100 * (len(self.done) + len(self.failed))
                              / total, 1) if total else 0.0,
+            "waiting": self.waiting,
         }
 
     def take(self, count: int | None = None) -> list[str]:
@@ -915,7 +919,7 @@ class Batch:
         return {"id": self.id, "platform": self.platform, "dat": self.dat,
                 "status": self.status, "queue": list(self.queue),
                 "done": list(self.done), "failed": dict(self.failed),
-                "per_pass": self.per_pass}
+                "per_pass": self.per_pass, "waiting": self.waiting}
 
     @classmethod
     def from_dict(cls, raw: dict) -> "Batch":
@@ -928,4 +932,5 @@ class Batch:
             done=list(raw.get("done") or []),
             failed=dict(raw.get("failed") or {}),
             per_pass=int(raw.get("per_pass") or 5),
+            waiting=str(raw.get("waiting") or ""),
         )
