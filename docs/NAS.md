@@ -233,6 +233,7 @@ Open the [official ROMarr store listing](https://ca.unraid.net/apps/romarr-04jsl
 - **Port.** 6868.
 - **Cloud folder mounts.** Add the `/dev/fuse` device and put `--cap-add SYS_ADMIN` in **Extra Parameters**.
 - **Updates.** The template follows `latest`. Use the Unraid Apps Action Center to update it when a newer image is available.
+- **Library over NFS from another machine.** Export a disk or pool path (`/mnt/diskN/roms` or `/mnt/cache/roms`), not the user share `/mnt/user/roms`. Unraid's user-share layer can change file IDs when ROMarr publishes an import with a hardlink, and NFS clients then get *Stale file handle* until they remount. Since 1.25.0 a leftover `.fuse_hidden*` or `.nfs*` file in a staging folder no longer marks a good import as failed.
 
 ## openmediavault
 
