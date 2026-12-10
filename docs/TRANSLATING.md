@@ -22,8 +22,11 @@ translation:
 
 ## What is translated
 
-German, Spanish, French, Portuguese, Japanese and Chinese ship with about 470
-strings each: the sidebar, page titles, buttons, form labels, table headers,
+Twenty-four languages ship, each with the same 476 strings: German, Spanish,
+French, Portuguese, Italian, Dutch, Danish, Swedish, Norwegian (Bokmål),
+Finnish, Polish, Czech, Hungarian, Romanian, Greek, Russian, Ukrainian,
+Turkish, Japanese, Chinese, Korean, Vietnamese, Indonesian and Hindi. They
+cover the sidebar, page titles, buttons, form labels, table headers,
 menus, help lines, empty states, toasts, and the placeholder, tooltip and
 screen-reader text of controls.
 

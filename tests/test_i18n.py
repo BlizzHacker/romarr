@@ -14,12 +14,23 @@ def test_german_is_offered_and_english_is_first():
     langs = i18n.languages()
     assert list(langs)[0] == "en"
     assert langs["de"] == "Deutsch"
-    for code in ("es", "fr", "pt", "ja", "zh"):
+    for code in ("es", "fr", "pt", "ja", "zh", "it", "nl", "pl", "ru", "uk",
+                 "ko", "tr", "sv", "cs", "id", "vi", "da", "fi", "nb", "hu",
+                 "ro", "el", "hi"):
         assert code in langs, code
 
 
+def test_every_language_file_has_every_shipped_string():
+    """Each catalog translates the same strings, so no language lags."""
+    keys = set(i18n.strings("de"))
+    for code in i18n.languages():
+        if code == "en":
+            continue
+        assert set(i18n.strings(code)) == keys, code
+
+
 def test_every_sidebar_label_has_a_german_string():
-    for code in ("de", "es", "fr", "pt", "ja", "zh"):
+    for code in [c for c in i18n.languages() if c != "en"]:
         catalog = i18n.strings(code)
         for group, items in NAV:
             assert group in catalog, (code, group)
@@ -50,7 +61,10 @@ def test_english_has_no_strings_and_unknown_languages_fall_back():
     ("de-DE,de;q=0.9,en;q=0.8", "de"),
     ("es-MX,es;q=0.9,en;q=0.8", "es"),
     ("en-US,de;q=0.5", "en"),
-    ("sv;q=1, de;q=0.3", "de"),
+    ("he;q=1, de;q=0.3", "de"),
+    ("sv;q=1, de;q=0.3", "sv"),
+    ("no-NO,no;q=0.9,en;q=0.5", "nb"),
+    ("ko-KR,ko;q=0.9", "ko"),
     ("fr;q=1, de;q=0.3", "fr"),
     ("de;q=0", "en"),
     ("", "en"),
