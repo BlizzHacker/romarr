@@ -12849,6 +12849,27 @@ def make_handler(service: ROMarr):
             code, payload = cloud_post(service, path, body)
             return self._json(code, payload)
 
+        def _handheld_post(self, path: str, length: int):
+            """POST to Handheld Sync or the built-in plugin switch: a bounded JSON body."""
+            from .handheld_routes import builtin_toggle
+            from .handheld_routes import post_route as handheld_post
+            # A pasted game list for the import tool can run to megabytes.
+            limit = 4 * 1024 * 1024 if path == "/api/v1/handheld/tools" else 65536
+            if length < 0 or length > limit:
+                self.close_connection = True
+                return self._json(413, {"error": "Handheld Sync request is too large"})
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except (ValueError, UnicodeDecodeError):
+                return self._json(400, {"error": "invalid json"})
+            if not isinstance(body, dict):
+                return self._json(400, {"error": "Send a JSON object"})
+            if path == "/api/v1/plugins/builtin/toggle":
+                code, payload = builtin_toggle(service, body)
+            else:
+                code, payload = handheld_post(service, path, body)
+            return self._json(code, payload)
+
         def _chat_post(self, path: str, length: int):
             """POST /api/v1/chat*: a bounded JSON body, then the chat agent."""
             from . import chat_agent
@@ -13201,6 +13222,14 @@ def make_handler(service: ROMarr):
                 from .cloud_routes import get as cloud_get
                 code, payload = cloud_get(service, route.path,
                                           {k: v[0] for k, v in query.items()})
+                return self._json(code, payload)
+            if route.path == "/api/v1/plugins/builtin":
+                from .handheld_routes import builtin_catalogue
+                return self._json(200, builtin_catalogue(service))
+            if route.path.startswith("/api/v1/handheld/"):
+                from .handheld_routes import get_route as handheld_get
+                code, payload = handheld_get(service, route.path,
+                                             {k: v[0] for k, v in query.items()})
                 return self._json(code, payload)
 
 
@@ -14570,6 +14599,9 @@ def make_handler(service: ROMarr):
                 return self._chat_post(route.path, length)
             if route.path.startswith("/api/v1/cloud/"):
                 return self._cloud_post(route.path, length)
+            if (route.path == "/api/v1/plugins/builtin/toggle"
+                    or route.path.startswith("/api/v1/handheld/")):
+                return self._handheld_post(route.path, length)
 
 
 

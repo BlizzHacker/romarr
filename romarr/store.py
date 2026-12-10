@@ -278,6 +278,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # The built-in chat agent (romarr/chat_agent.py): provider, model and a
     # masked API key. Written only through /api/v1/chat/config.
     "chat_agent": {},
+    # Built-in plugins (romarr/builtin_plugins.py): slug -> on/off. Written
+    # through /api/v1/plugins/builtin/toggle.
+    "builtin_plugins": {},
+    # Handheld Sync (romarr/handheld_sync.py): projections folder and an
+    # optional RomM address. Its passwords and tokens live in a 0600 file
+    # beside romarr.json, never here.
+    "handheld_sync": {},
     "soundtrack_sources": "zophar,archive",
     "music_library_root": "",
     # How a friend's server reaches this one, e.g. https://romarr.example.com.
