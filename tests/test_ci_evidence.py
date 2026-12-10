@@ -266,3 +266,56 @@ def test_windows_desktop_workflow_sanitizes_native_proof_artifact():
     assert "Get-Content -LiteralPath $evidence\n" not in text, "Raw smoke-proof JSON should not be dumped to workflow logs"
     assert "Get-ChildItem -LiteralPath $proof -Filter '*error*'" not in text, "Raw error/traceback dumps should not be spewed to workflow logs"
 
+
+
+def _quota_spent(request_url="https://api.github.com/x"):
+    headers = Message()
+    headers["X-RateLimit-Remaining"] = "0"
+    return HTTPError(request_url, 403, "rate limit", headers, None)
+
+
+def test_a_spent_quota_reads_a_branch_over_git():
+    """Busy CI spending the token's hourly quota must not fail a push to main."""
+    def fetch(path):
+        raise _quota_spent()
+
+    seen = []
+    target = ci.live("", "refs/heads/main", fetch=fetch,
+                     remote=lambda ref: seen.append(ref) or HEAD)
+    assert target == {"head": HEAD, "base": HEAD}
+    assert seen == ["refs/heads/main"]
+
+
+def test_a_spent_quota_never_falls_back_for_a_pull_request():
+    def fetch(path):
+        raise _quota_spent()
+
+    with pytest.raises(HTTPError):
+        ci.live("188", "", fetch=fetch, remote=lambda ref: HEAD)
+
+
+@pytest.mark.parametrize("code", [403, 404, 500])
+def test_other_api_errors_still_fail_closed(code):
+    def fetch(path):
+        raise HTTPError("https://api.github.com/x", code, "denied", Message(), None)
+
+    with pytest.raises(HTTPError):
+        ci.live("", "refs/heads/main", fetch=fetch, remote=lambda ref: HEAD)
+
+
+def test_ls_remote_prefers_the_peeled_commit_of_an_annotated_tag(monkeypatch):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        return f"{BASE}\trefs/tags/v1.25.0\n{HEAD}\trefs/tags/v1.25.0^{{}}\n"
+
+    monkeypatch.setattr(ci.subprocess, "check_output", run)
+    assert ci.ls_remote("refs/tags/v1.25.0") == HEAD
+    assert calls[0][:4] == ["git", "ls-remote", "--", "https://github.com/BlizzHacker/romarr"]
+
+
+def test_ls_remote_rejects_a_missing_ref(monkeypatch):
+    monkeypatch.setattr(ci.subprocess, "check_output", lambda *a, **k: "")
+    with pytest.raises(KeyError):
+        ci.ls_remote("refs/heads/main")
