@@ -437,6 +437,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # never resurrects a title that was acquired and fulfilled.
     "import_lists": [],
     "discover_saved_filters": [],   # see discover_saved.py
+    "custom_themes": [],            # see ui_themes.py
     "owned_devices": [],
     "list_sync_interval_hours": 6,
     # Download clients and indexers, each a list of stored configurations.

@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "light",
+  "name": "Light",
+  "author": "ROMarr",
+  "description": "ROMarr's own light mode: bright and crisp for daytime.",
+  "base": "light",
+  "radius": "default",
+  "colors": {
+    "bg": "#eef1f6",
+    "surface": "#ffffff",
+    "surface-2": "#f5f7fb",
+    "surface-3": "#e7ebf2",
+    "rail": "#ffffff",
+    "rail-2": "#eef1f7",
+    "line": "#dce2ec",
+    "line-soft": "#eaeef5",
+    "fg": "#161b24",
+    "fg-2": "#404859",
+    "dim": "#697083",
+    "ok": "#12a150",
+    "warn": "#b8760a",
+    "bad": "#d43b37",
+    "info": "#2b6fbd",
+    "art": "#e3e8f0",
+    "accent": "#f2a33c"
+  }
+}

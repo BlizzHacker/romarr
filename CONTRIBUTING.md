@@ -16,6 +16,9 @@ touching.
   never a public issue. See [`SECURITY.md`](SECURITY.md).
 - **Ask for help** on [Discord](https://discord.gg/ywNFceuAd); see
   [`SUPPORT.md`](SUPPORT.md) for what counts as an official build.
+- **Make a theme.** Build one under Settings → Themes, then share it through a
+  [theme submission](https://github.com/BlizzHacker/romarr/issues/new?template=theme_submission.yml)
+  or a pull request; see [`docs/THEMES.md`](docs/THEMES.md).
 - **Send a pull request.** For anything larger than a fix, open an issue first
   so the direction is agreed before you spend the time.
 

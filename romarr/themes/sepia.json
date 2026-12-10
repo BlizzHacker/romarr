@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "sepia",
+  "name": "Warm",
+  "author": "ROMarr",
+  "description": "Warm paper with almost no blue, for late nights.",
+  "base": "sepia",
+  "radius": "default",
+  "colors": {
+    "bg": "#e6dbcb",
+    "surface": "#f3ebde",
+    "surface-2": "#ece2d2",
+    "surface-3": "#dfd2bd",
+    "rail": "#e0d4c0",
+    "rail-2": "#d5c6ae",
+    "line": "#d2c3ab",
+    "line-soft": "#ded0ba",
+    "fg": "#3d362c",
+    "fg-2": "#5e5446",
+    "dim": "#8a7f6e",
+    "ok": "#4f8f56",
+    "warn": "#a8742a",
+    "bad": "#b5544c",
+    "info": "#4c7a9e",
+    "art": "#d9cbb4",
+    "accent": "#f2a33c"
+  }
+}
