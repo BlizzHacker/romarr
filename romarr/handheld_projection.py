@@ -523,7 +523,7 @@ def bios_destination(fw: dict, table: dict[str, str]) -> str | None:
 
 
 def _md5(path: Path) -> str:
-    digest = hashlib.md5()  # noqa: S324 - matching RomM's recorded checksum, not security
+    digest = hashlib.md5(usedforsecurity=False)  # matches RomM's recorded checksum
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1 << 20), b""):
             digest.update(chunk)
@@ -599,7 +599,7 @@ def apply_bios(plan: Plan, fetch: Callable[[dict], bytes], *,
         except Exception as exc:  # noqa: BLE001 - one file must not stop the rest
             errors.append(f"{dest}: {exc}")
             continue
-        digest = hashlib.md5(data).hexdigest()  # noqa: S324 - RomM's checksum
+        digest = hashlib.md5(data, usedforsecurity=False).hexdigest()  # RomM's checksum
         if fw.get("md5") and digest != fw["md5"]:
             errors.append(f"{dest}: MD5 {digest} does not match RomM's {fw['md5']}; not written")
             continue

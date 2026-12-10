@@ -25,9 +25,27 @@ from pathlib import Path
 from .handheld_projection import (ARCADE_PLATFORMS, arcade_source, membership,
                                   platform_keys, rom_source_path)
 
-_TAGS = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]")
-_DISC = re.compile(r"\((disc|disk|cd)\s*\d+[^)]*\)", re.I)
+_DISC = re.compile(r"\((?:disc|disk|cd)\s*\d[^)]*\)", re.I)
 _HACK = re.compile(r"[\(\[](t[-+ ]?[a-z]{2,3}[^\)\]]*|hack[^\)\]]*|translat[^\)\]]*)[\)\]]", re.I)
+
+
+def _strip_tags(name: str) -> str:
+    """Drop every "(...)" and "[...]" group and the spaces before it, in one pass."""
+    closer = [-1] * (len(name) + 1)
+    for index in range(len(name) - 1, -1, -1):
+        closer[index] = index if name[index] in ")]" else closer[index + 1]
+    out: list[str] = []
+    index = 0
+    while index < len(name):
+        end = closer[index + 1] if name[index] in "([" else -1
+        if end != -1:
+            while out and out[-1].isspace():
+                out.pop()
+            index = end + 1
+            continue
+        out.append(name[index])
+        index += 1
+    return "".join(out)
 _REV = re.compile(r"\((rev|v)\s*[\w.]+\)", re.I)
 _PAL_ONLY = {"europe", "eu", "eur", "pal", "uk", "germany", "france", "spain", "italy",
              "australia", "sweden", "netherlands", "scandinavia"}
@@ -54,7 +72,7 @@ def base_title(rom: dict) -> str:
     name = str(rom.get("fs_name_no_ext") or rom.get("fs_name") or rom.get("name") or "")
     if not rom.get("fs_name_no_ext"):
         name = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name)
-    return fold(_TAGS.sub("", name))
+    return fold(_strip_tags(name))
 
 
 def is_arcade(rom: dict) -> bool:
@@ -185,7 +203,35 @@ def build(expression: dict, roms: list[dict], collections: list[dict], *, mode: 
 
 # -- list import ----------------------------------------------------------------
 
-_LINE = re.compile(r"^\[(?P<where>[^\]]+)\]\s*(?P<file>.+?)(?:\s+\|\s*(?P<title>.*))?$")
+
+
+def _list_line(line: str) -> tuple[str, str, str] | None:
+    """Split "[platform/sub] file | title" into its parts; None when it isn't one."""
+    close = line.find("]")
+    if not line.startswith("[") or close < 2:
+        return None
+    where, rest = line[1:close], line[close + 1:].strip()
+    file, title = rest, ""
+    for index, char in enumerate(rest):
+        if char == "|" and index and rest[index - 1].isspace():
+            file, title = rest[:index].strip(), rest[index + 1:].strip()
+            break
+    return (where, file, title) if file else None
+
+
+def _cue_files(text: str) -> list[str]:
+    """The file names a cue sheet's FILE lines point at."""
+    names = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if len(line) < 6 or line[:4].upper() != "FILE" or not line[4].isspace():
+            continue
+        parts = line[4:].strip().rsplit(None, 1)
+        if len(parts) == 2 and parts[1].replace("_", "").isalnum():
+            name = parts[0].strip().removeprefix('"').removesuffix('"')
+            if name:
+                names.append(name)
+    return names
 
 
 def parse_list(text: str) -> tuple[list[dict], list[str]]:
@@ -208,14 +254,14 @@ def parse_list(text: str) -> tuple[list[dict], list[str]]:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        match = _LINE.match(line)
-        if not match:
+        parts = _list_line(line)
+        if parts is None:
             errors.append(f"line {number}: start it with [platform]")
             continue
-        where = match.group("where").strip().lower()
+        where = parts[0].strip().lower()
         platform, _, sub = where.partition("/")
-        entries.append({"platform": platform, "subfolder": sub, "file": match.group("file").strip(),
-                        "title": (match.group("title") or "").strip()})
+        entries.append({"platform": platform, "subfolder": sub, "file": parts[1],
+                        "title": parts[2]})
     return entries, errors
 
 
@@ -417,7 +463,7 @@ def audit_hygiene(roms: list[dict], *, library_root: Path | None, limit: int = 5
                 continue
             refs = ([ln.strip() for ln in text.splitlines() if ln.strip() and not ln.startswith("#")]
                     if sheet.suffix.lower() == ".m3u" else
-                    re.findall(r'^\s*FILE\s+"?(.+?)"?\s+\w+\s*$', text, re.M | re.I))
+                    _cue_files(text))
             gone = [r for r in refs if not (sheet.parent / r).exists()]
             if gone:
                 broken.append({"file": str(sheet.relative_to(library_root)), "missing": gone[:10]})

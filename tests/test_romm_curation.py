@@ -88,3 +88,14 @@ def test_audits(tmp_path):
     assert hygiene["unidentified"]["count"] == 1
     arcade = rc.audit_arcade(ROMS, "fbneo", "mame", library_root=None)
     assert arcade["both"] == 1 and not arcade["only_a"]
+
+
+def test_linear_parsers_match_the_old_patterns():
+    from romarr.romm_curation import _cue_files, _list_line, _strip_tags
+    assert _strip_tags("Sonic (USA) [!] (Rev 1)") == "Sonic"
+    assert _strip_tags("Half (open") == "Half (open"
+    assert _strip_tags("(" * 5000 + "x") == "(" * 5000 + "x"
+    assert _list_line("[snes/hacks] Mario.sfc | Super Mario") == ("snes/hacks", "Mario.sfc", "Super Mario")
+    assert _list_line("[snes] a|b") == ("snes", "a|b", "")
+    assert _list_line("[snes]") is None
+    assert _cue_files('FILE "Track 01.bin" BINARY\n  file t2.bin WAVE\nTRACK 01 AUDIO') == ["Track 01.bin", "t2.bin"]
