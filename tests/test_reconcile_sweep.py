@@ -277,6 +277,8 @@ def test_reconcile_caches_hashes_and_updates_on_dat_or_file_change(tmp_path, mon
         return real_hash(self, name, suffix=suffix)
 
     monkeypatch.setattr(lib._PathSource, "hash", spy_hash)
+    # The walk only runs while something on the platform is wanted (#545).
+    s.store.want("Unrelated Title", "snes")
 
     # First walk computes hashes once.
     res1 = s.reconcile_platform("snes")
@@ -287,7 +289,7 @@ def test_reconcile_caches_hashes_and_updates_on_dat_or_file_change(tmp_path, mon
     s.store.want("First: Game", "snes")
     res2 = s.reconcile_platform("snes")
     assert res2["count"] == 1
-    assert s.store.wanted == []
+    assert [w.game for w in s.store.wanted] == ["Unrelated Title"]
     assert len(hash_calls) == 1
 
     # Updating file bytes & mtime invalidates the cache entry and re-hashes.
@@ -313,7 +315,7 @@ def test_reconcile_caches_hashes_and_updates_on_dat_or_file_change(tmp_path, mon
     res4 = s.reconcile_platform("snes")
     assert res4["verified"] == 1
     assert res4["count"] == 1
-    assert s.store.wanted == []
+    assert [w.game for w in s.store.wanted] == ["Unrelated Title"]
     assert len(hash_calls) == 2
 
 

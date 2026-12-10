@@ -486,6 +486,28 @@ def release_id(release) -> str:
             f"{getattr(release, 'size', 0)}").lower()
 
 
+def blocklist_ids(release) -> tuple[str, ...]:
+    """Every blocklist identity that refuses `release`.
+
+    The release itself, and for one file picked out of a collection torrent
+    that file alone: a collection that turned out not to hold one game is
+    blocked for that game, not for every other game it does hold.
+    """
+    base = release_id(release)
+    path = (getattr(release, "torrent_file_path", "")
+            if getattr(release, "file_selection_required", False) else "")
+    scope = scoped_path(path)
+    return (base, f"{base}#{scope}") if scope else (base,)
+
+
+def scoped_path(path: str) -> str:
+    """The comparable form of a collection file path used in a scoped id."""
+    if not path:
+        return ""
+    from .clients import _normalise_torrent_path
+    return _normalise_torrent_path(path)
+
+
 class Blocklist:
     """Releases that must never be taken again, and why."""
 
@@ -542,11 +564,14 @@ class Blocklist:
         return self._entries.pop(str(entry_id), None) is not None
 
     def reason_for(self, release) -> str:
-        entry = self._entries.get(release_id(release))
-        return entry["reason"] if entry else ""
+        for ident in blocklist_ids(release):
+            entry = self._entries.get(ident)
+            if entry:
+                return entry["reason"]
+        return ""
 
     def __contains__(self, release) -> bool:
-        return release_id(release) in self._entries
+        return any(ident in self._entries for ident in blocklist_ids(release))
 
     def as_items(self) -> list[dict]:
         return sorted(self._entries.values(),
