@@ -1,0 +1,82 @@
+"""Issue #545: ROMarr flooded a NAS with reads and writes.
+
+Three repeat reads are gone: the post-import reconcile walked and hashed a
+whole platform folder even with nothing on that platform wanted, its hashes
+were forgotten at every restart, and a download waiting for review in Queue
+was previewed (and virus scanned) again every minute.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from xml.sax.saxutils import quoteattr
+
+from romarr.app import ROMarr
+from romarr.dat import DatIndex, parse_dat
+from romarr.store import QueueItem
+
+BODY = b"verified-rom-bytes-" + b"y" * 512
+
+
+def _dat(game_name: str) -> DatIndex:
+    xml = ("<datafile><header><name>Test</name></header>"
+           "<game name=%s><rom name=%s size=%s sha1=%s/></game></datafile>"
+           % (quoteattr(game_name), quoteattr(game_name + ".sfc"),
+              quoteattr(str(len(BODY))), quoteattr(hashlib.sha1(BODY).hexdigest())))
+    index = DatIndex()
+    index.add(parse_dat(xml))
+    return index
+
+
+def _svc(tmp_path) -> ROMarr:
+    s = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"),
+                "LIBRARY_KIND": "folder",
+                "LIBRARY_PATH": str(tmp_path / "roms")})
+    s.dats = _dat("Fantastic Night Dreams - Cotton (Japan)")
+    folder = tmp_path / "roms" / "snes"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "Cotton.smc").write_bytes(BODY)
+    return s
+
+
+def test_reconcile_reads_nothing_when_the_platform_has_no_wanted_titles(tmp_path, monkeypatch):
+    s = _svc(tmp_path)
+    hashed = []
+    monkeypatch.setattr(s, "_reconcile_file_hashes", lambda path, platform: hashed.append(path) or ())
+    result = s.reconcile_platform("snes")
+    assert result["count"] == 0 and result.get("skipped")
+    assert hashed == []
+
+
+def test_reconcile_hashes_survive_a_restart(tmp_path, monkeypatch):
+    s = _svc(tmp_path)
+    s.store.want("Some Other Game", "snes")
+    s.reconcile_platform("snes")
+    assert (tmp_path / "reconcile-hashes.json").is_file()
+
+    from romarr import library as lib
+
+    def forbid(*a, **k):
+        raise AssertionError("re-hashed an unchanged library file after restart")
+
+    again = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"),
+                    "LIBRARY_KIND": "folder",
+                    "LIBRARY_PATH": str(tmp_path / "roms")})
+    again.dats = s.dats
+    monkeypatch.setattr(lib, "_source_for", forbid)
+    again.store.want("Cotton - Fantastic Night Dreams", "snes")
+    assert again.reconcile_platform("snes")["count"] == 1
+
+
+def test_a_download_waiting_for_review_is_not_reread_every_sweep(tmp_path):
+    s = _svc(tmp_path)
+    download = tmp_path / "dl" / "Bundle"
+    download.mkdir(parents=True)
+    (download / "game.sfc").write_bytes(BODY)
+    item = QueueItem("Bundle", "snes", "Bundle", 1, "import-review")
+    assert s._review_unchanged(item, download) is False   # first look runs
+    assert s._review_unchanged(item, download) is True    # nothing moved
+    (download / "extra.sfc").write_bytes(b"new")
+    assert s._review_unchanged(item, download) is False   # a change runs again
+    item.import_intent = {"token": "x"}
+    assert s._review_unchanged(item, download) is False   # an answer always runs

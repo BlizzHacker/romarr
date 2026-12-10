@@ -311,7 +311,22 @@ def _region_rank(name: str, order: tuple[str, ...]) -> int:
 _ENGLISH_DEFAULT_REGIONS = frozenset({
     "usa", "world", "uk", "united kingdom", "australia", "aus",
     "canada", "new zealand", "ireland",
+    # No-Intro leaves the language tag off when a dump has the one language
+    # its region implies, and for Europe that is English: "ACME Animation
+    # Factory (Europe)" is English. Without this an untagged Europe dump read
+    # as "language unknown" and lost to the USA dump (Discord, Dec 2026).
+    "europe",
 })
+
+#: The language No-Intro implies for an untagged single-language dump from
+#: one of these regions, beside the English-default regions above.
+_REGION_DEFAULT_LANGUAGES = {
+    "germany": "de", "austria": "de", "france": "fr", "spain": "es",
+    "italy": "it", "netherlands": "nl", "sweden": "sv", "norway": "no",
+    "denmark": "da", "finland": "fi", "portugal": "pt", "brazil": "pt",
+    "russia": "ru", "poland": "pl", "japan": "ja", "korea": "ko",
+    "china": "zh", "taiwan": "zh", "hong kong": "zh",
+}
 
 
 def _effective_languages(game: Game, *, infer_from_region: bool = False) -> tuple[str, ...]:
@@ -326,9 +341,12 @@ def _effective_languages(game: Game, *, infer_from_region: bool = False) -> tupl
     if langs or not infer_from_region:
         return langs
     from .dat import _regions_in
-    if any(r in _ENGLISH_DEFAULT_REGIONS for r in _regions_in(game.name)):
-        return ("en",)
-    return ()
+    found: list[str] = []
+    for region in sorted(_regions_in(game.name)):
+        code = "en" if region in _ENGLISH_DEFAULT_REGIONS else _REGION_DEFAULT_LANGUAGES.get(region)
+        if code and code not in found:
+            found.append(code)
+    return tuple(found)
 
 
 def _language_rank(game: Game, lang_order: tuple[str, ...], *, infer_from_region: bool = False) -> int:
@@ -411,7 +429,8 @@ def _lang_label(name: str) -> str:
 
 def explain(dat: Dat, winner: Game, group: list[Game],
             regions: tuple[str, ...],
-            preferred_languages: tuple[str, ...] = ()) -> tuple[str, list[tuple[str, str]]]:
+            preferred_languages: tuple[str, ...] = (), *,
+            infer_from_region: bool = False) -> tuple[str, list[tuple[str, str]]]:
     """Why `winner` won, and why each of the others did not.
 
     Phrased from the same inputs `one_game_one_rom` ranks on -- optional
@@ -421,7 +440,7 @@ def explain(dat: Dat, winner: Game, group: list[Game],
     order = tuple(r.lower() for r in regions)
     lang_order = tuple(normalise_lang(l) for l in preferred_languages
                        if str(l).strip())
-    l_rank = _language_rank(winner, lang_order)
+    l_rank = _language_rank(winner, lang_order, infer_from_region=infer_from_region)
     rank = _region_rank(winner.name, order)
     parts: list[str] = []
     if lang_order and l_rank < len(lang_order):
@@ -443,7 +462,7 @@ def explain(dat: Dat, winner: Game, group: list[Game],
     for other in group:
         if other.name == winner.name:
             continue
-        other_l_rank = _language_rank(other, lang_order)
+        other_l_rank = _language_rank(other, lang_order, infer_from_region=infer_from_region)
         other_rank = _region_rank(other.name, order)
         if lang_order and other_l_rank > l_rank:
             why = ("language not in your preference"
@@ -458,6 +477,10 @@ def explain(dat: Dat, winner: Game, group: list[Game],
             why = "same region rank; retail dump preferred over debug/promo"
         elif other_rank == rank and not winner.cloneof and other.cloneof:
             why = "clone of the chosen dump, same region rank"
+        elif other_rank < rank:
+            # Never call a better region "the same": say what the winner had.
+            why = (f"region ranks higher ({order[other_rank].upper()}), but this set's "
+                   "filters or language preference rule it out")
         else:
             why = "same region rank; the chosen name sorts first"
         lost.append((other.name, why))
@@ -530,7 +553,8 @@ def _plan_language_group(
                 if not (strict and winner_outside):
                     because, lost = explain(
                         dat, winner, members, policy.regions,
-                        preferred_languages=pref_langs)
+                        preferred_languages=pref_langs,
+                        infer_from_region=infer_from_region)
                     plan.titles.append(Title(
                         name=winner.name, parent=parent,
                         status=present.get(winner.name, MISSING),
@@ -569,7 +593,8 @@ def _plan_language_group(
             return
         because, lost = explain(
             dat, winner, members, policy.regions,
-            preferred_languages=pref_langs)
+            preferred_languages=pref_langs,
+                        infer_from_region=infer_from_region)
         plan.titles.append(Title(
             name=winner.name, parent=parent,
             status=present.get(winner.name, MISSING),

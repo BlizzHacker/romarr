@@ -42,8 +42,8 @@ or a move to a supported repository. Local-only plugins stay under
 4. Open **Settings → Download Clients → Add** and choose **ROM Hub**. Set a writable save/staging directory as ROMarr sees it, such as `/downloads/rom-hub` in Docker. Test and save.
 5. Return to Plugins to see which sources are ready for search.
 
-MiNERVA Archive uses qBittorrent or Standalone BitTorrent (MDM in CLI mode)
-for exact-file selection. See [using MiNERVA to fill a set](COLLECTIONS.md#can-request-missing-use-minerva).
+MiNERVA Archive uses qBittorrent, Standalone BitTorrent (MDM in CLI mode),
+TorBox or Real-Debrid for exact-file selection. See [using MiNERVA to fill a set](COLLECTIONS.md#can-request-missing-use-minerva).
 6. Use **Interactive Search** with a title and platform. Plugin results can be grabbed through the ROM Hub client and then go through normal import and verification.
 
 A metadata-only plugin does not become a game search source. Other capabilities, including assets and cores, belong to ROM Hub and may require its CLI; installing them does not automatically configure an emulator or frontend. For a plugin marked **key needed**, follow that plugin's repository instructions for credentials/configuration.

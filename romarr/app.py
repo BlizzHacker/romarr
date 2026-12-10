@@ -40,7 +40,7 @@ import dataclasses
 import json
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from copy import copy, deepcopy
 import logging
 from typing import NamedTuple
@@ -2955,6 +2955,7 @@ class ROMarr:
         return pick_client("torrent", [
             client for client in self.clients
             if isinstance(client, QBittorrent) or getattr(client, "supports_selective", False)
+            or getattr(client, "selects_collection_files", False)
         ])
 
     def _minerva_search_ready(self, searchable: list[str]) -> bool:
@@ -3438,7 +3439,8 @@ class ROMarr:
         selected_file = str(getattr(pick, "torrent_file_path", "") or "")
         local_fetch = getattr(self.prowlarr, "is_prowlarr_download_url", None)
         supports_selective = isinstance(client, QBittorrent) or bool(
-            getattr(client, "supports_selective", False))
+            getattr(client, "supports_selective", False)
+            or getattr(client, "selects_collection_files", False))
         supports_torrent_file = isinstance(client, QBittorrent) or bool(
             getattr(client, "supports_torrent_file", False))
         if (isinstance(client, TorBox) and getattr(pick, "private", False)
@@ -3454,7 +3456,9 @@ class ROMarr:
             ok, download_id = False, ""
             release_fault = False
             failure_detail = (
-                "this collection source requires qBittorrent or Standalone MDM CLI for exact file selection")
+                f"{getattr(client, 'name', 'this download client')} cannot pick one file out of "
+                "a collection torrent; use qBittorrent, TorBox, Real-Debrid or Standalone MDM CLI "
+                "for this source")
         elif required_file:
             ok = client.add_magnet_selective(
                 pick.download_url, selected_file, owned_selections=self._retained_owners())
@@ -3963,8 +3967,11 @@ class ROMarr:
         path = map_remote_path(raw_queue_path, client_maps)
         try:
             members = None
-            if (getattr(item, "file_selection_required", False) or getattr(item, "selected_file", None)
-                    or "minerva" in item.indexer.lower()):
+            if ((getattr(item, "file_selection_required", False) or getattr(item, "selected_file", None)
+                    or "minerva" in item.indexer.lower())
+                    and not getattr(source_client, "selects_collection_files", False)):
+                # A debrid service hands back only the selected file, so its
+                # folder is read like any other download.
                 from .selective_import import selected_import_path
                 path = selected_import_path(item, torrent, source_client, client_maps)
             else:
@@ -6136,6 +6143,64 @@ class ROMarr:
 
     _RECONCILE_CACHE_MAX = 50_000
 
+    def _reconcile_cache_path(self) -> Path | None:
+        """Where the reconcile hashes outlive a restart: beside the state file."""
+        state = getattr(getattr(self, "store", None), "path", None)
+        return Path(state).with_name("reconcile-hashes.json") if state else None
+
+    def _reconcile_cache(self):
+        """The reconcile hash cache and its lock, loaded from disk once.
+
+        Kept only in memory, a restart made the first import on a platform
+        re-read and re-hash every file in that platform's folder, which over
+        a NAS is the whole shelf's worth of traffic (#545).
+        """
+        cache = getattr(self, "_reconcile_hash_cache", None)
+        lock = getattr(self, "_reconcile_cache_lock", None)
+        if cache is None or lock is None:
+            cache, lock = OrderedDict(), threading.Lock()
+            self._reconcile_hash_cache = cache
+            self._reconcile_cache_lock = lock
+        if getattr(self, "_reconcile_cache_loaded", False):
+            return cache, lock
+        self._reconcile_cache_loaded = True
+        self._reconcile_cache_dirty = False
+        path = self._reconcile_cache_path()
+        try:
+            rows = json.loads(path.read_text(encoding="utf-8")) if path else []
+        except (OSError, ValueError):
+            rows = []
+        with lock:
+            for row in rows[-self._RECONCILE_CACHE_MAX:] if isinstance(rows, list) else []:
+                try:
+                    key, hashes = row
+                    cache.setdefault(
+                        (str(key[0]), bool(key[1]), int(key[2]), int(key[3]), int(key[4])),
+                        tuple(dict(h) for h in hashes))
+                except (TypeError, ValueError, IndexError):
+                    continue
+        return cache, lock
+
+    def _save_reconcile_hashes(self) -> None:
+        """Write the reconcile hash cache when a walk added to it."""
+        if not getattr(self, "_reconcile_cache_dirty", False):
+            return
+        path = self._reconcile_cache_path()
+        if path is None:
+            return
+        cache, lock = self._reconcile_cache()
+        with lock:
+            rows = [[list(key), list(hashes)] for key, hashes in cache.items()]
+            self._reconcile_cache_dirty = False
+        tmp = path.with_name(path.name + ".tmp")
+        try:
+            tmp.write_text(json.dumps(rows), encoding="utf-8")
+            tmp.replace(path)
+        except (OSError, TypeError, ValueError) as err:
+            log.warning("could not save reconcile hashes: %s", err.__class__.__name__)
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
+
     def _reconcile_file_hashes(self, path: Path, platform) -> tuple[dict, ...]:
         """Return streamed DAT hashes for every member of ``path``.
 
@@ -6150,13 +6215,7 @@ class ROMarr:
         sig = (st.st_size, st.st_mtime_ns, st.st_ctime_ns)
         cache_key = (str(path), archive_as_rom, *sig)
 
-        cache = getattr(self, "_reconcile_hash_cache", None)
-        lock = getattr(self, "_reconcile_cache_lock", None)
-        if cache is None or lock is None:
-            cache = OrderedDict()
-            lock = threading.Lock()
-            self._reconcile_hash_cache = cache
-            self._reconcile_cache_lock = lock
+        cache, lock = self._reconcile_cache()
 
         with lock:
             cached = cache.get(cache_key)
@@ -6181,6 +6240,7 @@ class ROMarr:
             with lock:
                 cache[cache_key] = result
                 cache.move_to_end(cache_key)
+                self._reconcile_cache_dirty = True
                 while len(cache) > self._RECONCILE_CACHE_MAX:
                     cache.popitem(last=False)
         return result
@@ -6208,6 +6268,12 @@ class ROMarr:
         if self.dats is None or (hasattr(self.dats, "dats") and not self.dats.dats):
             return {"ok": True, "platform": platform_slug,
                     "verified": 0, "dropped": [], "count": 0}
+        # The walk exists to drop Wanted titles. With none left on this
+        # platform it can only read the whole platform folder for nothing,
+        # which on a NAS after every import was a flood of reads (#545).
+        if not any(w.platform == platform.slug for w in list(self.store.wanted)):
+            return {"ok": True, "platform": platform_slug, "verified": 0,
+                    "dropped": [], "count": 0, "skipped": "nothing wanted on this platform"}
 
         verified_titles: set[str] = set()
         for cfg, _ in self.game_libraries:
@@ -6227,6 +6293,7 @@ class ROMarr:
                 except Exception:  # noqa: BLE001 - one bad file must not stop it
                     continue
 
+        self._save_reconcile_hashes()
         dropped: list[list[str]] = []
         for w in list(self.store.wanted):
             if w.platform != platform_slug:
@@ -11583,6 +11650,46 @@ class ROMarr:
 
         return scan_staged
 
+    @staticmethod
+    def _download_stamp(path: Path) -> tuple | None:
+        """A cheap mark that changes when a finished download's files do.
+
+        The path's own size and mtime, plus each top-level entry's: one
+        directory listing, never a read of the files themselves.
+        """
+        try:
+            st = path.stat()
+            marks = [("", st.st_size, st.st_mtime_ns)]
+            if path.is_dir():
+                with os.scandir(path) as entries:
+                    for entry in entries:
+                        est = entry.stat(follow_symlinks=False)
+                        marks.append((entry.name, est.st_size, est.st_mtime_ns))
+        except OSError:
+            return None
+        return tuple(sorted(marks))
+
+    def _review_unchanged(self, queue_item, path: Path) -> bool:
+        """Whether a row waiting for review can skip this sweep.
+
+        True only for an import-review row with no review answer yet whose
+        download looks exactly as it did last sweep. The first sweep after a
+        change always runs, so a new file still gets a fresh preview.
+        """
+        if (queue_item is None or queue_item.state != "import-review"
+                or queue_item.import_intent):
+            return False
+        stamps = getattr(self, "_review_stamps", None)
+        if stamps is None:
+            stamps = self._review_stamps = {}
+        key = (queue_item.download_client, queue_item.download_id,
+               queue_item.release, queue_item.game, str(path))
+        stamp = self._download_stamp(path)
+        if stamp is not None and stamps.get(key) == stamp:
+            return True
+        stamps[key] = stamp
+        return False
+
     def _virus_check(self, path: Path, name: str, platform, queue_item, *,
                      notify=None) -> dict | None:
         """None when a finished download may be imported, else why not.
@@ -11835,7 +11942,8 @@ class ROMarr:
             if (queue_item is not None and (
                     queue_item.file_selection_required
                     or queue_item.selected_file
-                    or "minerva" in queue_item.indexer.lower())):
+                    or "minerva" in queue_item.indexer.lower())
+                    and not getattr(source_client, "selects_collection_files", False)):
                 try:
                     path = selected_import_path(
                         queue_item, torrent, source_client, client_maps)
@@ -11859,6 +11967,12 @@ class ROMarr:
                                             platform=platform.slug, detail=detail))
                     results.append({"name": name, "ok": False, "reason": detail})
                     continue
+            if self._review_unchanged(queue_item, path):
+                # Waiting on a person in Queue, and nothing on disk moved: the
+                # preview, virus scan and archive reads would only repeat the
+                # same answer every sweep, which over a NAS is the whole
+                # download read once a minute (#545).
+                continue
             refused = self._virus_check(path, name, platform, queue_item, notify=notify)
             if refused is not None:
                 if platform_inferred and queue_item is not None and queue_item.state == "import-failed":

@@ -54,7 +54,7 @@ The source picker lists only torrents that look like game sets: ROMarr's own cat
 
 If the torrent client is offline when you cancel, the batch stays in *restore needed*: reconnect the client, then use **Restore torrent priorities** in Collections. If ROMarr reports that the selection was changed outside it, restore the file selection in the client yourself before retrying.
 
-To grab an exact file directly from Search, use qBittorrent or Standalone BitTorrent (MDM). Search uses the first enabled torrent client, so put one of those first (or disable an earlier Transmission client) for exact-file grabs.
+To grab an exact file directly from Search, use qBittorrent, Standalone BitTorrent (MDM), TorBox or Real-Debrid. A collection row goes to the first enabled client that can pick one file, so a Transmission client earlier in the list does not block it. TorBox fetches the whole collection torrent on its own servers, or uses its cache, and ROMarr downloads only the chosen file. Real-Debrid downloads only the chosen file. A very large collection can still be refused by the debrid account's size limit; the queue row says so.
 
 ## Exact duplicates
 

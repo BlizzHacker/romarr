@@ -2558,9 +2558,23 @@ class DebridClient:
                     entries = []
                 if not isinstance(entries, list):
                     raise ValueError("expected a debrid ledger list")
-                if any(self._entry_id(entry) == str(item_id) for entry in entries):
-                    return True
-                entries.append({"id": str(item_id), **extra} if extra else str(item_id))
+                existing = next((i for i, entry in enumerate(entries)
+                                 if self._entry_id(entry) == str(item_id)), None)
+                if existing is not None:
+                    # A second game from the same collection torrent adds its
+                    # file to the selection; a job that already takes every
+                    # file (no "select") keeps taking every file.
+                    entry = entries[existing]
+                    wanted = [p for p in extra.get("select") or () if p]
+                    if not wanted or not isinstance(entry, dict) or "select" not in entry:
+                        return True
+                    merged = list(entry.get("select") or [])
+                    if all(p in merged for p in wanted):
+                        return True
+                    merged.extend(p for p in wanted if p not in merged)
+                    entries[existing] = {**entry, "select": merged}
+                else:
+                    entries.append({"id": str(item_id), **extra} if extra else str(item_id))
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                                  prefix=".romarr-debrid-", delete=False) as handle:
@@ -2575,6 +2589,35 @@ class DebridClient:
                 if tmp is not None:
                     with suppress(OSError):
                         tmp.unlink(missing_ok=True)
+
+    # -- one file out of a collection torrent --------------------------------
+
+    #: Whether this service can fetch one exact file out of a collection
+    #: torrent (MiNERVA). Not `supports_selective`, which means a local
+    #: client with its own per-file completion rows.
+    selects_collection_files = False
+
+    @staticmethod
+    def _selection_path(file_path: str) -> str:
+        """The comparable form of a collection row's file path, or ""."""
+        from .clients import _normalise_torrent_path
+        return _normalise_torrent_path(file_path)
+
+    @classmethod
+    def _selected(cls, entry, path: str) -> bool:
+        """Whether a file at `path` in the torrent is one this job asked for.
+
+        An entry with no "select" takes every file. The torrent's own top
+        folder may or may not lead the path, as with qBittorrent.
+        """
+        wanted = entry.get("select") if isinstance(entry, dict) else None
+        if not wanted:
+            return True
+        norm = cls._selection_path(path)
+        if not norm:
+            return False
+        tail = norm.split("/", 1)[1] if "/" in norm else ""
+        return norm in wanted or (bool(tail) and tail in wanted)
 
     # -- file-host links ----------------------------------------------------
 
@@ -3057,6 +3100,74 @@ class RealDebrid(DebridClient):
         self.last_job_id = str(torrent_id)
         return True
 
+    selects_collection_files = True
+    last_error = ""
+
+    def add_magnet_selective(self, magnet: str, selected_file: str, *,
+                             owned_selections=()) -> bool:
+        """Add a collection magnet and select only `selected_file` on Real-Debrid.
+
+        Real-Debrid downloads just the selected file, so nothing else in the
+        collection is fetched by the service or by ROMarr. When the file list
+        is not ready yet the job is recorded with its selection and the
+        completion sweep selects it once Real-Debrid lists the files.
+        """
+        del owned_selections
+        self.last_job_id = ""
+        self.last_error = ""
+        if not self.configured:
+            self.last_error = "Real-Debrid needs an API token and save path"
+            return False
+        wanted = self._selection_path(selected_file)
+        if not wanted:
+            self.last_error = "the source did not provide a safe relative file path"
+            return False
+        if not str(magnet or "").startswith("magnet:"):
+            self.last_error = "file selection requires a magnet link"
+            return False
+        body = self._post("/torrents/addMagnet", {"magnet": magnet})
+        torrent_id = str((body or {}).get("id") or "")
+        if not torrent_id:
+            self.last_error = "Real-Debrid did not accept the magnet"
+            return False
+        entry = {"id": torrent_id, "select": [wanted]}
+        for _ in range(5):
+            outcome = self._select_collection_file(torrent_id, entry)
+            if outcome is not None:
+                break
+            time.sleep(1)
+        else:
+            outcome = None
+        if outcome is False:
+            self._post(f"/torrents/delete/{torrent_id}")
+            self.last_error = "the selected collection path did not match a Real-Debrid file"
+            return False
+        if not self._remember(torrent_id, select=[wanted]):
+            self.last_error = "Real-Debrid accepted the magnet, but ROMarr could not save its ID"
+            return False
+        self.last_job_id = torrent_id
+        return True
+
+    def _select_collection_file(self, torrent_id: str, entry) -> bool | None:
+        """Select the entry's files on a torrent waiting for a selection.
+
+        True once selected, False when no file matches, None when Real-Debrid
+        has not listed the files yet.
+        """
+        info = self._get(f"/torrents/info/{torrent_id}")
+        if not isinstance(info, dict):
+            return None
+        if info.get("status") != "waiting_files_selection":
+            return True if info.get("status") not in ("magnet_conversion", "queued") else None
+        files = info.get("files") if isinstance(info.get("files"), list) else []
+        ids = [str(f.get("id")) for f in files if isinstance(f, dict)
+               and f.get("id") is not None
+               and self._selected(entry, str(f.get("path") or "").lstrip("/"))]
+        if not ids:
+            return False
+        self._post(f"/torrents/selectFiles/{torrent_id}", {"files": ",".join(ids)})
+        return True
+
     def _finished(self) -> list[_DebridJob | tuple[str, list, str]]:
         """List completed Real-Debrid torrents from our ledger."""
         out: list[_DebridJob | tuple[str, list, str]] = [
@@ -3069,6 +3180,11 @@ class RealDebrid(DebridClient):
                 continue
             torrent_id = self._entry_id(entry)
             info = self._get(f"/torrents/info/{torrent_id}")
+            if (info and info.get("status") == "waiting_files_selection"
+                    and isinstance(entry, dict) and entry.get("select")):
+                # Recorded before Real-Debrid had listed the collection's files.
+                self._select_collection_file(torrent_id, entry)
+                continue
             if not info or info.get("status") != "downloaded":
                 continue
             out.append(_DebridJob(
@@ -3370,7 +3486,29 @@ class TorBox(DebridClient):
             return False
         return self._submit({"file": ("romarr.torrent", torrent, "application/x-bittorrent")})
 
-    def _submit(self, files: dict) -> bool:
+    selects_collection_files = True
+
+    def add_magnet_selective(self, magnet: str, selected_file: str, *,
+                             owned_selections=()) -> bool:
+        """Send a collection magnet and fetch back only `selected_file`.
+
+        TorBox caches or downloads the whole torrent on its side; ROMarr then
+        downloads only the chosen file to the save path, so a MiNERVA row
+        costs one game of local disk and bandwidth, not the collection.
+        """
+        del owned_selections
+        self._submission.job_id = ""
+        self._submission.error = ""
+        wanted = self._selection_path(selected_file)
+        if not wanted:
+            self._submission.error = "the source did not provide a safe relative file path"
+            return False
+        if not str(magnet or "").lower().startswith("magnet:?"):
+            self._submission.error = "file selection requires a magnet link"
+            return False
+        return self._submit({"magnet": (None, magnet)}, select=wanted)
+
+    def _submit(self, files: dict, *, select: str = "") -> bool:
         """Submit one multipart request and record only TorBox-confirmed jobs."""
         if not self.configured:
             self._submission.error = "TorBox needs an API key and save path."
@@ -3406,7 +3544,10 @@ class TorBox(DebridClient):
         if not ident:
             self._submission.error = "TorBox confirmed the submission without a torrent ID."
             return False
-        if not self._remember(ident, staged_by_id=True):
+        extra = {"staged_by_id": True}
+        if select:
+            extra["select"] = [select]
+        if not self._remember(ident, **extra):
             self._submission.error = "TorBox accepted the torrent, but ROMarr could not save its job ID."
             return False
         self._submission.job_id = f"torbox:{ident}"
@@ -3440,6 +3581,11 @@ class TorBox(DebridClient):
             files = torrent.get("files")
             if not isinstance(files, list) or not files:
                 continue
+            if isinstance(entry, dict) and entry.get("select"):
+                files = [file for file in files if isinstance(file, dict)
+                         and self._selected(entry, str(file.get("name") or ""))]
+                if not files:
+                    continue
             links = [(ident, self._id(file.get("id")), file.get("short_name") or file.get("name") or "")
                      for file in files if isinstance(file, dict)]
             if len(links) != len(files) or any(not link[1] for link in links):
