@@ -343,13 +343,15 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/queue/action": ("POST", "Act on one queue row by index: retry "
                                      "re-runs the request, remove forgets it; resume-retained explicitly resumes an owned retained collection."),
     "/api/v1/queue/clear": ("POST", "Empty the queue, or only the rows in "
-                                    "{state} (e.g. failed)."),
+                                    "{state} (e.g. failed or imported)."),
     "/api/v1/backlog/journal": ("GET", "A game's play journal and screenshots (?title=&platform= or ?game_key=): dated sessions newest first, each with minutes and a note, and the screenshot list."),
     "/api/v1/backlog/journal/delete": ("POST", "Delete one play journal entry ({id})."),
     "/api/v1/backlog/screenshot": ("GET", "One uploaded screenshot's image (?id=), served with the type its bytes prove."),
     "/api/v1/backlog/screenshot/delete": ("POST", "Delete one uploaded screenshot ({id})."),
-    "/api/v1/lancache/prefill": ("GET", "LanCache prefill: whether SteamPrefill is set up, the mode and OS it runs with, and the last run (running, exit code, the end of its output)."),
+    "/api/v1/lancache/prefill": ("GET", "LanCache prefill: which prefill programs (SteamPrefill, EpicPrefill, BattleNetPrefill) are set up, the mode, OS and schedule they run with, and the last run (running, exit code, the end of its output)."),
+    "/api/v1/lancache/check": ("GET", "Whether Steam on this network would use the LanCache: resolves lancache.steamcontent.com and compares it with lancache_address (or any private address when that is blank)."),
     "/api/v1/i18n": ("GET", "The web UI's translated strings: the chosen language (?lang=, else the ui_language setting, else Accept-Language, else English), the languages ROMarr has and their strings, keyed by the English text."),
+    "/api/v1/game/trending-mods": ("GET", "The mods trending on Nexus Mods for a game (?title=), when nexus_mods_api_key is set: name, summary, author, endorsements and link for up to ten mods, and the game's trending page. Cached for six hours."),
     "/api/v1/game/time-to-beat": ("GET", "How long a game takes to beat (?title=), from IGDB when it is configured: seconds to finish hastily, normally and completely, and how many players reported. Cached for a week."),
     "/api/v1/discover/saved": ("GET", "Saved Discover filters: each has a name, mode (library or web), shelf, genre, platform, sort and search text. At most 20."),
     "/api/v1/discover/scene": ("GET", "Latest scene game and console releases from xREL.to (?limit=1-100, ?refresh=1), cached for 30 minutes. Each row has the release name, group, pre time, game title, platform when the name declares one, and whether the library already owns it."),
@@ -558,6 +560,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/library/schema": ("GET", "Library backend types and their fields."),
     "/api/v1/library/config": ("GET", "One library's stored configuration."),
     "/api/v1/library/test": ("POST", "Test one library server."),
+    "/api/v1/library/scrape": ("POST", "Box art and metadata for a Folder or RetroBat library (`library` = its id). Without `apply` it previews from disk and spends no provider quota; with `apply` it starts a background run (`limit` games, default 200) that never overwrites existing media or gamelist fields."),
+    "/api/v1/library/scrape/status": ("GET", "Progress of the current or last media scrape."),
     "/api/v1/backlog": ("GET", "List play-status backlog entries and counts."),
     "/api/v1/backlog/roulette": ("GET", "Spin Backlog Roulette to pick a random unplayed game from the library."),
     "/api/v1/pc-intel": ("GET", "Zero-key ProtonDB and PCGamingWiki lookup links for a game title."),
@@ -687,7 +691,7 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     paths["/api/v1/backlog/screenshot"].update(_operation(
         "/api/v1/backlog/screenshot", "POST", "Upload a screenshot for a game: {title, platform} or {game_key}, caption, and data as base64 PNG, JPEG, WebP or GIF of at most 8 MB."))
     paths["/api/v1/lancache/prefill"].update(_operation(
-        "/api/v1/lancache/prefill", "POST", "Start one SteamPrefill run in the background with the saved mode and OS ({dry_run: true} returns the command without running it). 400 when SteamPrefill is not set up, 409 while a run is going."))
+        "/api/v1/lancache/prefill", "POST", "Start a prefill run in the background with the saved mode and OS: {provider: steam|epic|battlenet|all}, where all runs every configured program in turn ({dry_run: true} returns the commands without running them). 400 when the program is not set up, 409 while a run is going."))
     paths["/api/v1/discover/saved"].update(_operation(
         "/api/v1/discover/saved", "POST", "Save a Discover filter under a name, replacing one of the same name ({name, filter}), or delete one ({name, delete: true}). Returns the new list."))
     paths["/api/v1/queue/import-plan"].update(_operation(

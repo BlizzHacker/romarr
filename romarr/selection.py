@@ -15,6 +15,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from . import release_classifier
 from .release_guards import demo_refusal, executable_refusal, release_age_minutes
 from .platforms import DISC, PLATFORMS, Platform, all_extensions, by_slug, resolve, same_machine
 from .game_packages import (BASE, DLC, PACKAGE_PLATFORMS, UPDATE, describe_parts,
@@ -1565,19 +1566,23 @@ def best_release(releases: list[Release], wanted: str,
     if getattr(profile, "preferred_protocol", "auto") in ("usenet", "torrent"):
         # A release without a download link cannot prevent a usable fallback.
         ranked = [(s, r) for s, r in ranked if r.download_url] or ranked
-    # Apply protocol preference, then score and size tie-breaks.
+    # Apply protocol preference, then score, then the classifier's view of
+    # what each release is, then size. The classifier only orders releases
+    # the rules scored the same.
+    want = release_classifier.wanted_kind(wanted)
+    kind = {id(r): release_classifier.tie_rank(r.title, want) for _, r in ranked}
     size_pref = (getattr(profile, "size_preference", "") or "auto").lower() if profile else "auto"
     if size_pref == "smaller":
-        ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0], pair[1].size))
+        ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0], kind[id(pair[1])], pair[1].size))
     elif size_pref == "larger":
-        ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0], -pair[1].size))
+        ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0], kind[id(pair[1])], -pair[1].size))
     elif size_pref == "none":
-        ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0],))
+        ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0], kind[id(pair[1])]))
     else:
         if platform is not None and platform.is_disc:
-            ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0], -pair[1].size))
+            ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0], kind[id(pair[1])], -pair[1].size))
         else:
-            ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0], pair[1].size))
+            ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0], kind[id(pair[1])], pair[1].size))
     return ranked[0][1]
 
 

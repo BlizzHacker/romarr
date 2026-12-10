@@ -16,8 +16,10 @@ Labels:
 - ``demo``: a demo, trial, beta or preview build;
 - ``extra``: a soundtrack, artbook, manual, trainer or save file.
 
-Selection does not read this yet. When the corpus grows enough to trust it,
-it can become a tie-breaker; until then it only explains.
+It never adds to a score. Selection reads it in one place only: between
+releases the rules scored exactly the same, it prefers the one whose kind
+matches what was asked for, when the model is at least ``TIE_CONFIDENCE``
+sure (``tie_rank``). A score difference always wins.
 """
 
 from __future__ import annotations
@@ -28,6 +30,9 @@ from collections import Counter
 
 LABELS = ("game", "update", "dlc", "crack", "demo", "extra")
 MIN_CONFIDENCE = 0.6
+# How sure the model must be before it may break a tie between two releases
+# the rules scored the same.
+TIE_CONFIDENCE = 0.8
 
 # Hand-labelled release titles, shaped like what indexers return. Each line
 # is "label|title". Add a misread title here with its right label.
@@ -169,6 +174,103 @@ extra|Hollow.Knight.Digital.Artbook.and.Wallpapers
 extra|Final.Fantasy.VII.Rebirth.Mini.Soundtrack.FLAC
 extra|Cyberpunk.2077.Official.Guide.PDF
 extra|Baldur.Gate.3.Save.Editor.Trainer
+game|Lies.of.P-RUNE
+game|Alan.Wake.2.Deluxe.Edition-RUNE
+game|Armored.Core.VI.Fires.of.Rubicon-RUNE
+game|Sea.of.Stars-GOG
+game|Balatro.v1.0.1-GOG
+game|Dave.the.Diver-TENOKE
+game|Pizza.Tower-GOG
+game|Hi-Fi.Rush-FLT
+game|Octopath.Traveler.II-RUNE
+game|Lethal.Company-P2P
+game|Manor.Lords.Early.Access-P2P
+game|Satisfactory-RUNE
+game|Prince.of.Persia.The.Lost.Crown-RUNE
+game|Dragons.Dogma.2-FitGirl.Repack
+game|Final.Fantasy.XVI.Complete.Edition-RUNE
+game|Silent.Hill.2.Remake-RUNE
+game|Star.Wars.Outlaws-RUNE
+game|Space.Marine.2-DODI.Repack
+game|Pokemon Scarlet [0100A3D008C5C000][v0] (XCI)
+game|Super Mario Bros Wonder [010015100B514000][v0] NSP
+game|Fire Emblem Engage [0100A6301214E000][v0] NSP
+game|Sonic Mania (Europe) NSP
+game|Castlevania Symphony of the Night (USA)
+game|Metal Gear Solid (USA) (Disc 2)
+game|Gran Turismo 2 (Europe) (En,Fr,De,Es,It)
+game|EarthBound (USA)
+game|Secret of Mana (Japan)
+game|Gears.of.War.4-CODEX
+game|Ori.and.the.Will.of.the.Wisps.Definitive.Edition-GOG
+game|Mass.Effect.Legendary.Edition-FitGirl.Repack
+update|Lies.of.P.Update.v1.5.0.0-RUNE
+update|Alan.Wake.2.Update.v1.2.8-RUNE
+update|Armored.Core.VI.Patch.v1.07-RUNE
+update|Balatro.Update.v1.0.1g-GOG
+update|Satisfactory.Update.v1.0.1.3-RUNE
+update|Dragons.Dogma.2.Update.v1.0.0.3-RUNE
+update|Pokemon Scarlet [0100A3D008C5C800][v393216] Update NSP
+update|Super Mario Bros Wonder [010015100B514800][v65536] Update
+update|Fire Emblem Engage Update 2.0.0 NSP
+update|Space.Marine.2.Patch.4.0-RUNE
+update|Final.Fantasy.XVI.Hotfix.v1.03-RUNE
+update|Halo.Infinite.Title.Update.TU9-XBOX
+update|Forza Horizon 5 Update 1.649 CUSA12345-patch
+update|Manor.Lords.Update.v0.8.024-P2P
+update|Star.Wars.Outlaws.Update.v1.4.0-RUNE
+update|Silent.Hill.2.Remake.Update.v1.06-RUNE
+update|Sonic.Frontiers.Update.v1.41-RUNE
+update|Gran Turismo 7 Update v1.53 PS5 patch
+dlc|Lies.of.P.Overture.DLC-RUNE
+dlc|Alan.Wake.2.Night.Springs.Expansion-RUNE
+dlc|Armored.Core.VI.Regulation.Pack.DLC
+dlc|Pokemon Scarlet The Hidden Treasure of Area Zero [0100A3D008C5D001] DLC NSP
+dlc|Fire Emblem Engage Expansion Pass [0100A6301214F001] DLC
+dlc|Final.Fantasy.XVI.The.Rising.Tide.DLC-RUNE
+dlc|Dragons.Dogma.2.Character.Pack.DLC-RUNE
+dlc|Space.Marine.2.Season.Pass.DLC
+dlc|Star.Wars.Outlaws.Wild.Card.DLC-RUNE
+dlc|Mass.Effect.Legendary.Edition.DLC.Bundle
+dlc|Forza.Horizon.5.Expansion.Bundle.DLC
+dlc|Mario Kart 8 Deluxe Booster Course Pass Wave 6 DLC
+dlc|Destiny.2.The.Final.Shape.Add-On
+dlc|Diablo.IV.Vessel.of.Hatred.Expansion-RUNE
+crack|Lies.of.P.Crack.Only-RUNE
+crack|Alan.Wake.2.Crackfix-RUNE
+crack|Dragons.Dogma.2.Crack.Fix-RUNE
+crack|Silent.Hill.2.Remake.Bypass.Crack.Only
+crack|Space.Marine.2.Online.Fix-ONLINE
+crack|Star.Wars.Outlaws.Steam.Emu.Fix
+crack|Satisfactory.Steamworks.Fix-ONLINE
+crack|Final.Fantasy.XVI.Crack.Only-RUNE
+crack|Armored.Core.VI.Online.Fix.Repair
+crack|Manor.Lords.Crackfix-P2P
+demo|Lies.of.P.Demo-RUNE
+demo|Armored.Core.VI.Network.Test
+demo|Dragons.Dogma.2.Character.Creator.Demo
+demo|Final.Fantasy.VII.Rebirth.Demo PS5
+demo|Pokemon Scarlet Trial NSP
+demo|Octopath.Traveler.II.Prologue.Demo-RUNE
+demo|Satisfactory.Experimental.Playtest.Build
+demo|Space.Marine.2.Closed.Beta.Test
+demo|Silent.Hill.2.Remake.Preview.Build
+demo|Sonic.Frontiers.Demo
+demo|Star.Wars.Outlaws.Open.Beta
+demo|Balatro.Demo-GOG
+extra|Lies.of.P.Original.Soundtrack.FLAC
+extra|Alan.Wake.2.Soundtrack.MP3
+extra|Armored.Core.VI.Artbook.PDF
+extra|Sea.of.Stars.OST.FLAC
+extra|Balatro.Soundtrack.FLAC
+extra|Satisfactory.Save.Game.Completed
+extra|Dragons.Dogma.2.Trainer.+30-FLiNG
+extra|Silent.Hill.2.Remake.Trainer.+18-FLiNG
+extra|Final.Fantasy.XVI.Cheat.Engine.Table
+extra|Pokemon Scarlet Official Strategy Guide PDF
+extra|Castlevania Symphony of the Night Manual (Scan)
+extra|Space.Marine.2.Digital.Artbook.and.Wallpapers
+extra|Mass.Effect.Legendary.Edition.Save.Editor
 """
 
 _TOKEN = re.compile(r"[a-z]+|\d+")
@@ -263,3 +365,23 @@ def classify(title: str) -> dict:
     scores = MODEL.scores(title)
     label = max(scores, key=lambda k: (scores[k], k == "game"))
     return {"label": label, "confidence": round(scores[label], 3)}
+
+
+def wanted_kind(wanted: str) -> str:
+    """What kind of release a wanted title asks for: ``game`` unless the
+    title itself plainly names an update, DLC, demo and so on."""
+    out = classify(wanted)
+    return out["label"] if out["confidence"] >= TIE_CONFIDENCE else "game"
+
+
+def tie_rank(title: str, want: str = "game") -> int:
+    """0 when a release looks like the kind that was asked for, else 1.
+
+    Only for ordering releases whose scores are equal: a release reads as
+    another kind only when the model is at least ``TIE_CONFIDENCE`` sure, so
+    an unsure model never reorders anything.
+    """
+    out = classify(title)
+    if out["confidence"] < TIE_CONFIDENCE:
+        return 0
+    return int(out["label"] != want)

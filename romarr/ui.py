@@ -1597,21 +1597,75 @@ function toast(msg){
 // back the English text when no translation exists.
 let I18N={language:'en',languages:{en:'English'},strings:{}};
 const t=s=>(I18N.strings&&I18N.strings[s])||s;
-function applyI18n(root=document){
-  for(const el of root.querySelectorAll('.navgroup .group-title, .navlinks .nav .lbl, [data-i18n]')){
-    const key=el.dataset.i18nKey||el.textContent;
-    el.dataset.i18nKey=key;
-    el.textContent=t(key);
+// Pages render English. Rather than wrap every template string, the
+// translator swaps UI text whose whole value is a catalog key: the direct
+// text of buttons, labels, headings, table headers, options, help lines,
+// empty states and toasts, plus placeholder, title and aria-label. Data
+// (table cells, tiles, game names) is never matched, and anything inside
+// [data-no-i18n] is left alone. The English is remembered, so switching
+// language, or back to English, re-translates in place.
+const I18N_TEXT='button,label,th,h1,h2,h3,h4,h5,summary,option,optgroup,legend,.help,.hint,.empty,.toast,.pill,.btn,.tab,.navgroup .group-title,.navlinks .nav .lbl,[data-i18n]';
+const I18N_ATTRS=['placeholder','title','aria-label'];
+let I18N_SEEN=false;
+function i18nNode(n){
+  const raw=n.nodeValue;
+  if(n.__i18nOut!==raw){n.__i18nEn=raw.trim(); if(!n.__i18nEn) return;}
+  const en=n.__i18nEn, out=t(en);
+  if(out===en&&n.__i18nOut===undefined) return;
+  const next=raw.replace(raw.trim(),out);
+  n.__i18nOut=next;
+  if(next!==raw) n.nodeValue=next;
+}
+function i18nEl(el){
+  if(el.closest('[data-no-i18n]')) return;
+  if(el.matches(I18N_TEXT))
+    for(const n of el.childNodes) if(n.nodeType===3) i18nNode(n);
+  for(const a of I18N_ATTRS){
+    if(!el.hasAttribute(a)) continue;
+    const memo=el.__i18nAttr||(el.__i18nAttr={}), cur=el.getAttribute(a);
+    if(!memo[a]||memo[a].out!==cur) memo[a]={en:cur.trim()};
+    const next=t(memo[a].en);
+    memo[a].out=next;
+    if(next!==cur) el.setAttribute(a,next);
   }
-  for(const el of root.querySelectorAll('[data-i18n-placeholder]'))
-    el.placeholder=t(el.dataset.i18nPlaceholder);
+  if(el.dataset.i18nPlaceholder) el.placeholder=t(el.dataset.i18nPlaceholder);
+}
+const I18N_QUERY=I18N_TEXT+','+I18N_ATTRS.map(a=>'['+a+']').join(',')+',[data-i18n-placeholder]';
+function applyI18n(root=document){
+  if(!I18N_SEEN&&!Object.keys(I18N.strings||{}).length) return;
+  I18N_SEEN=true;
+  const top=root.nodeType===1?root:document.body;
+  if(!top) return;
+  if(top.matches&&top.matches(I18N_QUERY)) i18nEl(top);
+  for(const el of top.querySelectorAll(I18N_QUERY)) i18nEl(el);
   document.documentElement.lang=I18N.language||'en';
+}
+let I18N_OBSERVER;
+function watchI18n(){
+  if(I18N_OBSERVER||typeof MutationObserver==='undefined'||!document.body) return;
+  I18N_OBSERVER=new MutationObserver(list=>{
+    if(!I18N_SEEN) return;
+    for(const m of list){
+      if(m.type==='characterData'){
+        const p=m.target.parentElement;
+        if(p&&p.matches(I18N_TEXT)&&!p.closest('[data-no-i18n]')) i18nNode(m.target);
+        continue;
+      }
+      for(const n of m.addedNodes){
+        if(n.nodeType===1) applyI18n(n);
+        else if(n.nodeType===3&&n.parentElement) i18nEl(n.parentElement);
+      }
+    }
+  });
+  I18N_OBSERVER.observe(document.body,{childList:true,subtree:true,characterData:true});
 }
 async function loadI18n(lang=''){
   try{
     I18N=await j('/api/v1/i18n'+(lang?'?lang='+encodeURIComponent(lang):''));
   }catch(_){return;}
+  document.documentElement.lang=I18N.language||'en';
   applyI18n();
+  watchI18n();
 }
 function sidebarSyncNav(page){
   const current = [...document.querySelectorAll('.nav[data-page]')]
@@ -3587,10 +3641,10 @@ RENDER.game=async()=>{
     ${cover?`<img src="${esc(cover)}" alt="${esc(d.title)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
-    ${d.title?`<p class="help" id="game-mods">Trending mods:
+    ${d.title?`<div id="game-mods"><p class="help">Mods:
       <a href="https://www.nexusmods.com/search/?gsearch=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">Nexus Mods ↗</a> ·
       <a href="https://gamebanana.com/search?_sSearchString=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">GameBanana ↗</a> ·
-      <a href="https://www.moddb.com/mods?filter=t&kw=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">ModDB ↗</a></p>`:''}
+      <a href="https://www.moddb.com/mods?filter=t&kw=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">ModDB ↗</a></p></div>`:''}
     ${offlineNote?`<p class="help" role="status">${esc(offlineNote)}</p>`:''}
     ${d.link_notice?`<p class="help" role="status" id="game-link-notice">${esc(d.link_notice)}</p>`:''}
     <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
@@ -3607,6 +3661,7 @@ RENDER.game=async()=>{
   wireOtherPlatforms(d,current);
   if(d.title)gameJournal(d,current);
   if(d.title)gameTimeToBeat(d,current);
+  if(d.title)gameTrendingMods(d,current);
   const romm=$('#game-romm');
   if(romm){const url=gameDetailURL(d.romm_url);if(url)romm.href=url;else romm.remove();}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
@@ -3668,6 +3723,25 @@ async function gameTimeToBeat(d,current){
   if(!parts.length)return;
   el.textContent=`Time to beat: ${parts.join(' · ')} (IGDB${r.count?`, ${r.count} players`:''})`;
   el.hidden=false;
+}
+// Nexus Mods' trending mods for the game, after the page, when the user set
+// their own Nexus Mods key. Without one the search links stay as they are.
+function trendingModsHtml(r){
+  if(!r||!Array.isArray(r.mods)||!r.mods.length) return '';
+  const rows=r.mods.map(m=>`<li><a href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">${esc(m.name)}</a>`
+    +(m.author?` <span class="help">by ${esc(m.author)}</span>`:'')
+    +(m.endorsements?` <span class="help">· ${esc(m.endorsements)} endorsements</span>`:'')
+    +(m.summary?`<div class="help">${esc(m.summary)}</div>`:'')+`</li>`).join('');
+  return `<h3>Trending mods</h3><ol style="margin:4px 0 6px 18px;padding:0">${rows}</ol>`
+    +(r.page?`<p class="help"><a href="${esc(r.page)}" target="_blank" rel="noopener noreferrer">More on Nexus Mods ↗</a></p>`:'');
+}
+async function gameTrendingMods(d,current){
+  const r=await j('/api/v1/game/trending-mods?title='+encodeURIComponent(d.title)).catch(()=>null);
+  const box=$('#game-mods');
+  if(!current()||!box||!r||!r.configured)return;
+  if(r.error){box.insertAdjacentHTML('beforeend',`<p class="help">${esc(r.error)}</p>`);return;}
+  const html=trendingModsHtml(r);
+  if(html) box.insertAdjacentHTML('afterbegin',html);
 }
 // Play journal and screenshots: dated sessions with a length and a note,
 // and the user's own screenshots. Keyed like the backlog, by platform and
@@ -7109,10 +7183,12 @@ RENDER.queue=async()=>{
   const d=await j('/api/v1/queue');
   if((typeof activePage!=='undefined'&&activePage!=='queue')||(typeof pageVersion==='number'&&pageVersion!==ver)||(RENDER._qVer||0)!==qv) return;
   const failed=(d.items||[]).filter(i=>i.state==='failed').length;
+  const done=(d.items||[]).filter(i=>i.state==='imported').length;
   $('#page').innerHTML=`<div class="row" style="margin-bottom:12px">
       <button class="btn ghost" id="q-import">Import completed now</button>
       <button class="btn ghost" id="q-refresh">Refresh</button>
       ${failed?`<button class="btn ghost" id="q-clearfail">Clear ${failed} failed</button>`:''}
+      ${done?`<button class="btn ghost" id="q-cleardone">Clear ${done} imported</button>`:''}
       <span class="help" style="margin:0">${(d.items||[]).length}${d.max_queue?' / '+d.max_queue:(typeof SETTINGS!=='undefined'&&SETTINGS&&SETTINGS.max_queue?' / '+SETTINGS.max_queue:'')} in flight</span>
     </div>`+(d.items.length?`<table><thead><tr><th>Game</th>
     <th>Platform</th><th>Release</th><th>Seeders</th><th>State</th><th></th></tr></thead><tbody>
@@ -7147,6 +7223,15 @@ RENDER.queue=async()=>{
     await j('/api/v1/queue/clear',{method:'POST',
       headers:{'content-type':'application/json'},
       body:JSON.stringify({state:'failed'})});
+    go('queue'); refreshCounts();
+  };
+  const cd=$('#q-cleardone');
+  if(cd) cd.onclick=async()=>{
+    clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
+    RENDER._qVer=(RENDER._qVer||0)+1;
+    await j('/api/v1/queue/clear',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({state:'imported'})});
     go('queue'); refreshCounts();
   };
   const act=async(index,action)=>{
@@ -8137,6 +8222,49 @@ RENDER.clients=async()=>{
   });
 };
 
+/* Box art and metadata for a folder library (#542). The preview reads the
+   disk only, so opening it costs no provider quota; Apply starts the run. */
+async function scrapePost(body){
+  const r=await fetch('/api/v1/library/scrape',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(d.error||('HTTP '+r.status));
+  return d;
+}
+async function scrapePreview(id){
+  const box=$('#l-scrape'); if(!box) return;
+  box.innerHTML='<div class="card"><p class="help">Checking which games have no media&hellip;</p></div>';
+  let d;
+  try{ d=await scrapePost({library:id}); }
+  catch(e){ box.innerHTML=`<div class="card"><p class="panel-note panel-warn">${esc(e.message)}</p></div>`; return; }
+  const rows=(d.items||[]).slice(0,50).map(x=>`<tr><td>${esc(x.title)}</td>
+    <td style="color:var(--dim)">${esc(x.system)}</td><td>${(x.missing||[]).map(k=>`<span class="pill">${esc(k)}</span>`).join(' ')}</td></tr>`).join('');
+  box.innerHTML=`<div class="card"><h3>Scrape media: ${esc(d.library)}</h3>
+    <p class="help">${esc(d.style_label)}${d.media_root?` &mdash; ${esc(d.media_root)}`:''}.
+      ${d.missing} of ${d.games} games have no ${esc((d.kinds||[]).join(', '))}.
+      Existing media and gamelist fields are never replaced.</p>
+    ${d.can_identify?'':`<p class="panel-note panel-warn">No metadata provider can name games yet. Add one under Settings, Metadata.</p>`}
+    ${rows?`<table><thead><tr><th>Game</th><th>System</th><th>Missing</th></tr></thead><tbody>${rows}</tbody></table>`:''}
+    ${d.missing>50?`<p class="help">and ${d.missing-50} more.</p>`:''}
+    ${d.missing&&d.can_identify?`<div class="row"><button class="btn sp" id="l-scrape-go">Scrape ${Math.min(d.missing,d.limit)} games</button>
+      <span class="help" style="margin:0">One game at a time. A run stops when ScreenScraper says the daily quota is spent.</span></div>`:''}
+    <div id="l-scrape-state"></div></div>`;
+  const go=$('#l-scrape-go');
+  if(go) go.onclick=async()=>{
+    go.disabled=true;
+    try{ await scrapePost({library:id,apply:true}); scrapeWatch(); }
+    catch(e){ go.disabled=false; toast(e.message); }
+  };
+}
+async function scrapeWatch(){
+  const el=$('#l-scrape-state'); if(!el) return;
+  const s=await j('/api/v1/library/scrape/status').catch(()=>({state:'idle'}));
+  el.innerHTML=`<p class="help">${esc(s.state)}: ${s.done||0} of ${s.total||0} games asked,
+    ${s.found||0} found, ${s.saved||0} images saved, ${s.gamelist_fields||0} gamelist fields filled.
+    ${s.detail?esc(s.detail):''}</p>`;
+  if(s.state==='running') setTimeout(scrapeWatch,2000);
+}
+
 RENDER.libraries=async()=>{
   const version=pageVersion;
   const d=await j('/api/v1/library');
@@ -8191,11 +8319,12 @@ RENDER.libraries=async()=>{
         <td style="color:var(--dim)">${esc(l.path||'—')}</td>
         <td>${rules(l)}</td>
         <td>${state(l)}</td>
-        <td><div class="rowact"><button class="btn ghost" data-lshell="${esc(l.url||'')}" data-lname="${esc(l.name||'')}">Open in Shell</button> <button data-ledit="${i}">Edit</button></div></td>
+        <td><div class="rowact">${['folder','retrobat'].includes(String(l.type||'').toLowerCase())?`<button class="btn ghost" data-lscrape="${esc(l.id||'')}">Scrape media</button> `:''}<button class="btn ghost" data-lshell="${esc(l.url||'')}" data-lname="${esc(l.name||'')}">Open in Shell</button> <button data-ledit="${i}">Edit</button></div></td>
         </tr>`).join('')}</tbody></table>`
     :'<div class="empty">No library yet. Add one, or nothing can be imported.</div>'}
-  </div>`;
+  </div><div id="l-scrape"></div>`;
   $('#l-add').onclick=()=>addItem('library');
+  document.querySelectorAll('[data-lscrape]').forEach(b=>b.onclick=()=>scrapePreview(b.dataset.lscrape));
   document.querySelectorAll('[data-lshell]').forEach(b=>b.onclick=()=>{
     window._portalTargetUrl=b.dataset.lshell||'';
     window._portalTargetName=b.dataset.lname||'';
@@ -8363,8 +8492,8 @@ RENDER.indexers=async()=>{
 // Settings > General > LanCache prefill (romarr/lancache.py). Save the path
 // first; the button runs what is saved, never what is typed but unsaved.
 function lancacheRunText(st){
-  if(!st||!st.configured) return 'Set the path to SteamPrefill and save first.';
-  if(st.running) return 'Prefilling…';
+  if(!st||!st.configured) return 'Set the path to a prefill program and save first.';
+  if(st.running) return 'Prefilling…'+((st.queue||[]).length?' ('+st.queue.length+' more after this)':'');
   if(st.exit_code===0) return 'Last prefill finished.';
   if(st.exit_code!=null) return 'Last prefill stopped with exit code '+st.exit_code+'.';
   if((st.output||[]).length) return 'Last prefill could not finish.';
@@ -8394,6 +8523,16 @@ function wireLancachePrefill(){
       headers:{'content-type':'application/json'},body:JSON.stringify({provider:prov})}).catch(()=>({error:'Request failed'}));
     if(r.error){toast(r.error);return;}
     poll();
+  };
+  const check=$('#g-lccheck');
+  if(check) check.onclick=async()=>{
+    check.disabled=true;
+    const r=await j('/api/v1/lancache/check').catch(()=>({ok:false,message:'Request failed'}));
+    check.disabled=false;
+    if(activePage!=='general'||pageVersion!==ver) return;
+    const msg=$('#g-lccheckmsg');
+    msg.textContent=(r.ok?'✓ ':'⚠ ')+(r.message||'');
+    msg.style.color=r.ok?'':'var(--warn)';
   };
   poll();
 }
@@ -8470,6 +8609,8 @@ RENDER.general=async()=>{
        SETTINGS.max_queue??500,'number')
   +chk('auto_clear_failed_queue','Automatically remove retired failed downloads from Queue (logged to History & returned to Wanted)',
        SETTINGS.auto_clear_failed_queue!==false)
+  +fld('auto_clear_imported_queue_hours','Clear imported downloads from Queue after (hours, 0 = never)',
+       SETTINGS.auto_clear_imported_queue_hours??0,'number')
   +`</details>`
   +`<details class="adv"><summary>Advanced: Peering URL, FlareSolverr, custom plugin forges &amp; GitHub token</summary>
     <div class="field"><label>Your public URL (for Friends)</label>
@@ -8495,6 +8636,13 @@ RENDER.general=async()=>{
        Plugins install from GitHub, GitLab, Codeberg, sourcehut, Bitbucket,
        git.moveweight.com, git.romarr.app, git.blizzhackers.net and git.blizzhackers.com. Add the host of your own git forge here, comma separated.
        Only https sources are accepted.</div></div>`
+  +`<div class="field"><label>Nexus Mods API key (trending mods)</label>
+     <input type="password" data-k="nexus_mods_api_key" autocomplete="new-password" maxlength="512"
+       placeholder="${SETTINGS.nexus_mods_api_key_set?'Saved. Leave blank to keep it':'Not set'}">
+     <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
+       Shows the mods trending on Nexus Mods on each PC game's page. Copy your personal
+       API key from nexusmods.com &rarr; Site preferences &rarr; API Keys. It is sent only
+       to api.nexusmods.com, only when you open a game page, and never shown again.</div></div>`
   +`<div class="field"><label>GitHub token for ROM Hub plugins</label>
      <input type="password" data-k="_github_token" autocomplete="new-password" maxlength="255"
        placeholder="${SETTINGS.github_token_set?'Saved. Leave blank to keep it':'Not set'}">
@@ -8552,9 +8700,11 @@ RENDER.general=async()=>{
        restriction to work — Authentik needs it in the scope mapping.</div></div></details>`
   +`<details class="card" style="margin-top:12px"><summary><b>LanCache prefill</b></summary>
     <p class="help">If you run <a href="https://lancache.net" target="_blank" rel="noopener noreferrer">LanCache</a>,
-      ROMarr can run SteamPrefill to download your Steam games through it ahead of time,
-      so the next real download comes from your network. Install SteamPrefill and sign it
-      in to Steam once yourself; ROMarr never sees that login. Leave the path blank to keep this off.</p>`
+      ROMarr can run SteamPrefill, EpicPrefill and BattleNetPrefill to download your games
+      through it ahead of time, so the next real download comes from your network. Install
+      each tool and sign it in once yourself; ROMarr never sees those logins. A scheduled
+      run goes through every tool with a path, one after another, and each only downloads
+      what is new or not cached yet. Leave a path blank to keep that tool off.</p>`
   +fld('lancache_steam_prefill','Path to SteamPrefill',SETTINGS.lancache_steam_prefill||'',
        'text','placeholder="/opt/SteamPrefill/SteamPrefill"')
   +fld('lancache_epic_prefill','Path to EpicPrefill (optional)',SETTINGS.lancache_epic_prefill||'',
@@ -8568,15 +8718,20 @@ RENDER.general=async()=>{
         ['recent','Those, plus games played or bought in the last two weeks (Steam)'],
         ['all','Every owned game']],
        SETTINGS.lancache_prefill_mode||'selected')
+  +fld('lancache_address','LanCache server address (for the check)',SETTINGS.lancache_address||'',
+       'text','placeholder="192.168.1.20"')
   +sel('lancache_prefill_os','Download for (Steam)',
        [['windows','Windows'],['linux','Linux'],['macos','macOS']],
        SETTINGS.lancache_prefill_os||'windows')
   +`<div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
       <select id="g-prefill-provider" aria-label="LanCache provider" style="width:auto">
-        <option value="steam">Steam</option><option value="epic">Epic</option><option value="battlenet">Battle.net</option>
+        <option value="all">Every configured tool</option><option value="steam">Steam</option><option value="epic">Epic</option><option value="battlenet">Battle.net</option>
       </select>
       <button class="btn ghost" type="button" id="g-prefill">Prefill now</button>
       <span id="g-prefillmsg" class="help" style="margin:0"></span></div>
+    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+      <button class="btn ghost" type="button" id="g-lccheck">Check the cache is used</button>
+      <span id="g-lccheckmsg" class="help" style="margin:0"></span></div>
     <pre id="g-prefillout" style="display:none;max-height:260px;overflow:auto"></pre></details>`,
   ()=>{
     wireLancachePrefill();

@@ -1581,6 +1581,63 @@ def platform_dir(library_root: Path, platform: "Platform | str", *,
     return base
 
 
+#: Names a network or FUSE filesystem gives a file that was unlinked while a
+#: server still holds it open: NFS "silly rename" (`.nfsXXXX`), Unraid's shfs
+#: and other FUSE layers (`.fuse_hidden*`), Samba (`.smbdelete*`). They vanish
+#: on their own once the server lets go (#547).
+RELEASING_PREFIXES = (".nfs", ".fuse_hidden", ".smbdelete")
+
+
+def only_releasing_files(folder: Path) -> bool:
+    """Whether `folder` holds something, and all of it is files the
+    filesystem is still releasing. An empty folder does not count: that is an
+    interrupted import, not a finished one."""
+    try:
+        names = [entry.name for entry in os.scandir(folder)]
+    except OSError:
+        return False
+    return bool(names) and all(name.startswith(RELEASING_PREFIXES) for name in names)
+
+
+def remove_staging(folder: Path, *, attempts: int = 5, delay: float = 0.2) -> bool:
+    """Remove an import's staging folder without ever raising.
+
+    Cleanup happens after the ROM is published, so a failure here must not
+    turn a good import into a failed one (#547). On NFS or an Unraid user
+    share the staged copy can linger for a moment under a hidden name after
+    the hardlink publishes it; a few short retries usually outlast that.
+    Returns whether the folder is gone.
+    """
+    folder = Path(folder)
+    for attempt in range(max(1, attempts)):
+        shutil.rmtree(folder, ignore_errors=True)
+        if not folder.exists():
+            return True
+        if attempt + 1 < attempts:
+            time.sleep(delay)
+    if only_releasing_files(folder):
+        log.warning("import staging folder %s still holds a file the filesystem is "
+                    "releasing; the import succeeded and the folder can be removed later",
+                    folder)
+    else:
+        log.warning("could not remove import staging folder %s", folder)
+    return False
+
+
+@contextlib.contextmanager
+def staging_dir(target_dir: Path):
+    """A private `.romarr-import-*` folder in `target_dir`, removed on exit.
+
+    Like `tempfile.TemporaryDirectory`, except that a cleanup failure is
+    logged rather than raised, so it cannot be mistaken for a failed import.
+    """
+    path = tempfile.mkdtemp(prefix=".romarr-import-", dir=target_dir)
+    try:
+        yield path
+    finally:
+        remove_staging(Path(path))
+
+
 def publish_staged(staged: Path, destination: Path, overwrite: bool) -> None:
     """Publish complete bytes; link gives atomic no-clobber on a shared filesystem."""
     if overwrite:
@@ -1884,7 +1941,7 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                 results.append(ImportResult(False, destination, _existing_destination(destination)))
                 continue
             try:
-                with tempfile.TemporaryDirectory(prefix=".romarr-import-", dir=target_dir) as staging:
+                with staging_dir(target_dir) as staging:
                     staged = Path(staging) / name
                     source.copy(chosen.primary, staged)
                     actual_size = staged.stat().st_size
@@ -1937,7 +1994,7 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
             continue
         target_dir.mkdir(parents=True, exist_ok=True)
         try:
-            with tempfile.TemporaryDirectory(prefix=".romarr-import-", dir=target_dir) as staging:
+            with staging_dir(target_dir) as staging:
                 staged_dir = Path(staging)
                 # Digital installers must retain their internal path layout,
                 # including subdirectories with data/configuration files.

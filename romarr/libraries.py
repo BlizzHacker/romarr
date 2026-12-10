@@ -1462,6 +1462,29 @@ _COMMON_LIBRARY_FIELDS = [
                 "library gets nothing unless it is that fallback library."),
 ]
 
+#: Box art and metadata on disk for a folder an EmulationStation frontend
+#: reads (#542). Off unless chosen: a frontend's media folder is somewhere
+#: people curate by hand, and nothing should appear in it unasked.
+_SCRAPE_FIELDS = [
+    _FIELD("scrape_media", "Scrape media", "select", "",
+           options=[["", "Off"],
+                    ["es-de", "ES-DE: downloaded_media and gamelists folders"],
+                    ["legacy", "EmulationStation, RetroBat or Batocera: images folder and gamelist.xml beside the ROMs"]],
+           help="After an import, save the cover from your metadata provider "
+                "(Settings, Metadata) where the frontend looks, and fill in "
+                "gamelist.xml. Existing media and gamelist fields are never "
+                "replaced. Scrape media on the Libraries page does the files "
+                "already there."),
+    _FIELD("scrape_screenshots", "Also screenshots", "bool", False,
+           help="ScreenScraper only. Each one is another download."),
+    _FIELD("scrape_marquees", "Also marquees (wheel logos)", "bool", False,
+           help="ScreenScraper only."),
+    _FIELD("media_path", "ES-DE media folder",
+           help="ES-DE's downloaded_media folder as ROMarr sees it. Empty uses "
+                "downloaded_media inside the library path; gamelists go in the "
+                "gamelists folder beside it."),
+]
+
 LIBRARY_TYPES = {
     "romm": {
         "label": "RomM",
@@ -1511,7 +1534,7 @@ LIBRARY_TYPES = {
         # No URL and no credentials: there is no server. Offering an address
         # field would invite somebody to fill it in and then wonder why nothing
         # connects.
-        "fields": [f for f in _COMMON_LIBRARY_FIELDS if f["name"] != "url"],
+        "fields": [f for f in _COMMON_LIBRARY_FIELDS if f["name"] != "url"] + _SCRAPE_FIELDS,
     },
     "retrobat": {
         "label": "RetroBat",
@@ -1519,7 +1542,8 @@ LIBRARY_TYPES = {
         "fields": [f if f["name"] != "path" else
                    {**f, "help": "RetroBat's roms folder as ROMarr sees it. "
                                  "Update the gamelist in RetroBat after importing."}
-                   for f in _COMMON_LIBRARY_FIELDS if f["name"] not in ("url", "layout")],
+                   for f in _COMMON_LIBRARY_FIELDS if f["name"] not in ("url", "layout")]
+                  + [f for f in _SCRAPE_FIELDS if f["name"] != "media_path"],
     },
     "gamevault": {
         "label": "GameVault",

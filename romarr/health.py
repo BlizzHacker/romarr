@@ -872,9 +872,19 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                             age = now - child.stat(follow_symlinks=False).st_mtime
                         except OSError:
                             continue
-                        if age >= STALE_STAGING_SECONDS:
-                            staging.append({"path": str(Path(child.path)),
-                                            "hours": int(age // 3600)})
+                        if age < STALE_STAGING_SECONDS:
+                            continue
+                        # A folder holding only `.nfs*` / `.fuse_hidden*`
+                        # leftovers is a finished import whose staged copy
+                        # the filesystem was still releasing (#547). Those
+                        # bytes were published, so remove it quietly rather
+                        # than report an interrupted import.
+                        from .library import only_releasing_files, remove_staging
+                        if (only_releasing_files(Path(child.path))
+                                and remove_staging(Path(child.path), attempts=1)):
+                            continue
+                        staging.append({"path": str(Path(child.path)),
+                                        "hours": int(age // 3600)})
                 continue
             unmapped.append({"path": str(Path(entry.path)), "name": name})
     unmapped.sort(key=lambda r: r["path"].lower())

@@ -20,12 +20,23 @@ translation:
 - The language is picked in this order: Settings > General > Language, then
   the browser's language, then English.
 
-## What is translated so far
+## What is translated
 
-The sidebar, the page titles, the language picker and the Save button. The
-rest of the UI is still English text in `romarr/ui.py`; moving a string to a
-translation means wrapping it in `t('...')` there and adding its key to each
-language file.
+Twenty-four languages ship, each with the same 476 strings: German, Spanish,
+French, Portuguese, Italian, Dutch, Danish, Swedish, Norwegian (Bokmål),
+Finnish, Polish, Czech, Hungarian, Romanian, Greek, Russian, Ukrainian,
+Turkish, Japanese, Chinese, Korean, Vietnamese, Indonesian and Hindi. They
+cover the sidebar, page titles, buttons, form labels, table headers,
+menus, help lines, empty states, toasts, and the placeholder, tooltip and
+screen-reader text of controls.
+
+Pages are written in English. The browser swaps any of those elements whose
+whole text is a key in the language file, as pages render, so adding a string
+needs no change to `romarr/ui.py`: add its exact English text as a key. Data
+such as game names, table cells and tiles is never matched, and anything
+inside an element marked `data-no-i18n` is left alone. A string built from
+pieces (a count, a name) is not translated until the page renders it as one
+whole string.
 
 ## Adding a language
 

@@ -70,7 +70,8 @@ from .backlog import BacklogStore, pc_intel_links
 from .scene_feed import SceneFeed
 from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
-from . import discover_saved, gamevault, i18n, lancache, release_classifier, update_retention
+from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, update_retention
+from . import retro_metadata, scrape_media
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
@@ -505,6 +506,19 @@ class ProxyResponse(tuple):
 
 
 
+def _identity_row(info) -> dict:
+    """A provider's GameInfo as the identity stored beside a game (#247, #542)."""
+    return {
+        "title": info.title, "summary": info.summary,
+        "released": info.released, "rating": info.rating,
+        "genres": list(info.genres), "cover_url": info.cover_url,
+        "developer": info.developer, "screenshot_url": info.screenshot_url,
+        "marquee_url": info.marquee_url,
+        "source": info.source, "matched_by": info.matched_by,
+        "identified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+
+
 def _verification_note(verdict) -> str:
     """" — unverified: ..." for an import the DAT did not confirm, else "".
 
@@ -894,6 +908,7 @@ class ROMarr:
         # xREL.to scene release dates for Discover, fetched on demand and cached.
         self.scene_feed = SceneFeed()
         self.time_to_beat_cache = TimeToBeat()
+        self.trending_mods_cache = nexus_mods.TrendingMods(VERSION)
         self.lancache_prefill = lancache.PrefillRunner()
 
         # Where ROMs are filed. LIBRARY_PATH is the name that matches a
@@ -2371,8 +2386,9 @@ class ROMarr:
         # is a naming convention, not a boundary, and `_romm_url` proves the
         # convention is not a reliable one to filter on.
         out["github_token_set"] = bool(str(out.get("_github_token") or "").strip())
+        out["nexus_mods_api_key_set"] = bool(str(out.get(nexus_mods.SETTING_KEY) or "").strip())
         for secret in ("_api_key", "_password_hash", "_peers",
-                       "_oidc_client_secret", "_github_token"):
+                       "_oidc_client_secret", "_github_token", nexus_mods.SETTING_KEY):
             out.pop(secret, None)
         # Everything else that carries a credential, by the same masking the
         # dedicated endpoints already use. The dedicated endpoints masked these;
@@ -3689,7 +3705,10 @@ class ROMarr:
                                  preferred_group=group_for[slug],
                                  dat_entry=self._dat_entry_for(inferred)), r,
                            protocol_rank(r, plat_prof)))
-        judged.sort(key=lambda row: (not row[0].accepted, row[2], -row[0].points, row[1].size))
+        want_kind = release_classifier.wanted_kind(game)
+        judged.sort(key=lambda row: (not row[0].accepted, row[2], -row[0].points,
+                                     release_classifier.tie_rank(row[1].title, want_kind),
+                                     row[1].size))
 
         key = f"{game}|{platform.slug if platform else ''}"
         held = {}
@@ -3715,8 +3734,8 @@ class ROMarr:
                 "torrent_file_path": getattr(r, "torrent_file_path", ""),
                 # Base game, update, DLC or a combined pack, where games have them.
                 "package": package_class(r, game, inferred),
-                # A second opinion from an offline model, shown and never
-                # scored: the rules above decide.
+                # A second opinion from an offline model. It is never
+                # scored; it only orders releases the rules scored the same.
                 "kind": release_classifier.classify(r.title),
                 "score": verdict.points,
                 "accepted": verdict.accepted,
@@ -4696,19 +4715,24 @@ class ROMarr:
                 if (plat := resolve(row.get("name", ""))) is not None
                 and plat.slug == slug]
 
-    def _scheduled_lancache_prefill(self) -> str:
-        """Run the first configured LanCache provider when scheduled; skip if busy."""
+    def _lancache_jobs(self) -> list[tuple[str, str]]:
         s = self.store.settings
-        for prov in lancache.PROVIDERS:
-            if s.get(lancache.PROVIDER_KEYS[prov]):
-                try:
-                    self.start_lancache_prefill(provider=prov)
-                    return f"Started LanCache prefill ({prov})"
-                except RuntimeError:
-                    return "LanCache prefill already running"
-                except ValueError as err:
-                    return f"LanCache prefill skipped: {err}"
-        return "No LanCache prefill provider configured"
+        return [(prov, s.get(lancache.PROVIDER_KEYS[prov]))
+                for prov in lancache.PROVIDERS if s.get(lancache.PROVIDER_KEYS[prov])]
+
+    def _scheduled_lancache_prefill(self) -> str:
+        """Run every configured LanCache prefill program, one after another."""
+        try:
+            out = self.start_lancache_prefill(provider="all")
+        except RuntimeError:
+            return "LanCache prefill already running"
+        except ValueError as err:
+            return f"LanCache prefill skipped: {err}"
+        return "Started LanCache prefill (" + ", ".join(out.get("providers", [])) + ")"
+
+    def lancache_check(self) -> dict:
+        """Whether Steam on this network would use the LanCache (a DNS check)."""
+        return lancache.check_dns(self.store.settings.get(lancache.ADDRESS_KEY, ""))
 
     def lancache_prefill_status(self) -> dict:
         s = self.store.settings
@@ -4730,19 +4754,28 @@ class ROMarr:
                 "interval_hours": int(s.get(lancache.SCHEDULE_KEY, 0) or 0),
                 "mode": s.get(lancache.MODE_KEY, "selected"),
                 "os": s.get(lancache.OS_KEY, "windows"),
+                "address": s.get(lancache.ADDRESS_KEY, ""),
                 "reconcile": reconcile,
                 **st}
 
     def start_lancache_prefill(self, *, dry_run: bool = False, provider: str = "steam") -> dict:
-        """Run SteamPrefill, EpicPrefill or BattleNetPrefill in the background."""
+        """Run SteamPrefill, EpicPrefill or BattleNetPrefill in the background,
+        or with provider "all", every configured one in turn."""
         s = self.store.settings
+        mode = s.get(lancache.MODE_KEY, "selected")
+        system = s.get(lancache.OS_KEY, "windows")
+        if str(provider or "").strip().lower() == "all":
+            return self.lancache_prefill.start_many(self._lancache_jobs(), mode, system,
+                                                    dry_run=dry_run)
         prov = lancache.parse_provider(provider)
         key = lancache.PROVIDER_KEYS[prov]
-        return self.lancache_prefill.start(s.get(key, ""),
-                                           s.get(lancache.MODE_KEY, "selected"),
-                                           s.get(lancache.OS_KEY, "windows"),
-                                           dry_run=dry_run,
-                                           provider=prov)
+        return self.lancache_prefill.start(s.get(key, ""), mode, system,
+                                           dry_run=dry_run, provider=prov)
+
+    def trending_mods(self, title: str) -> dict:
+        """Nexus Mods' trending mods for a game page, cached; never raises."""
+        return self.trending_mods_cache.get(
+            self.store.settings.get(nexus_mods.SETTING_KEY, ""), title)
 
     def time_to_beat(self, title: str) -> dict:
         """IGDB's time-to-beat for a game page, cached; never raises."""
@@ -5219,7 +5252,39 @@ class ROMarr:
 
     def retire_dead_downloads(self) -> dict:
         with self._collection_lock:
+            self.clear_old_imported()
             return self._retire_dead_downloads()
+
+    def clear_old_imported(self, now: datetime | None = None) -> int:
+        """Drop imported rows older than the configured hours (#548).
+
+        Off at 0. An imported row is finished work: History keeps the
+        record, and a queue holding thousands of them is slow to load.
+        """
+        try:
+            hours = int(self.store.settings.get("auto_clear_imported_queue_hours") or 0)
+        except (TypeError, ValueError):
+            return 0
+        if hours <= 0:
+            return 0
+        now = now or datetime.now(timezone.utc)
+        cutoff = now.timestamp() - hours * 3600
+
+        def old(row) -> bool:
+            stamp = getattr(row, "imported_at", "") or row.at
+            try:
+                when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+            except ValueError:
+                return False
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            return when.timestamp() <= cutoff
+
+        with self._lock:
+            before = len(self.queue)
+            self.queue[:] = [q for q in self.queue if not (q.state == "imported" and old(q))]
+            removed = before - len(self.queue)
+        return removed
 
     def _retire_dead_downloads(self) -> dict:
         """Blocklist downloads that died, then grab the next best release.
@@ -5940,7 +6005,8 @@ class ROMarr:
             forced = force and status == BAD_DUMP
             self._index_hash(verdict, platform.slug, source.stem,
                              outcome.destination, sha1=outcome.sha1)
-            self._identify_after_import(verdict, platform.slug, source.stem)
+            self._identify_after_import(verdict, platform.slug, source.stem,
+                                        outcome.destination, target_cfg)
             self.store.record(Event(
                 kind="imported", game=source.stem, platform=platform.slug,
                 release=source.name, library=label,
@@ -7393,7 +7459,132 @@ class ROMarr:
             "cover_url": info.cover_url,
             "source": info.source,
             "matched_by": info.matched_by,
+            "developer": info.developer,
+            "screenshot_url": info.screenshot_url,
+            "marquee_url": info.marquee_url,
         }
+
+    # --- media for folder libraries (#542) ---------------------------------
+
+    def _scrape_library_cfg(self, library_id: str) -> dict:
+        cfg = next((dict(c) for c, _ in self.game_libraries
+                    if str(c.get("id") or "") == str(library_id or "")), None)
+        if cfg is None:
+            raise ValueError("no enabled library with that id")
+        if str(cfg.get("type") or "").lower() not in ("folder", "retrobat"):
+            raise ValueError("media scraping is for Folder and RetroBat libraries; "
+                             "library servers scrape their own art")
+        return cfg
+
+    def _scrape_style(self, cfg: dict, override: str = "") -> str:
+        style = str(override or "").strip().lower() or scrape_media.style_for(cfg)
+        if not style:
+            style = "legacy" if str(cfg.get("type") or "").lower() == "retrobat" else "es-de"
+        if style not in scrape_media.STYLES:
+            raise ValueError(f"style must be one of {', '.join(scrape_media.STYLES)}")
+        return style
+
+    def _scrape_rows(self, cfg: dict, platform: str = "") -> list[dict]:
+        key = str(cfg.get("id") or "")
+        return [row for row in self.frontend_rows(platform)
+                if row.get("library_key") == key and row.get("path")]
+
+    def _stored_identity(self, platform: str, *names: str) -> dict:
+        for name in names:
+            if name:
+                identity = (self.store.game_meta(platform, name) or {}).get("identity") or {}
+                if identity.get("title") or identity.get("cover_url"):
+                    return identity
+        return {}
+
+    def _scrape_one(self, cfg: dict, rom: Path, identity: dict) -> None:
+        """Save media for one imported ROM from an identity already fetched."""
+        style = scrape_media.style_for(cfg)
+        root = scrape_media.media_root(cfg, self.library_root(cfg))
+        item = {"path": str(rom), "title": identity.get("title") or rom.stem}
+        try:
+            scrape_media.run([item], lambda _item: identity, style=style,
+                             kinds=scrape_media.kinds_for(cfg), root=root, pause=0)
+        except Exception:                          # noqa: BLE001 - enhancement only
+            log.debug("media for %s could not be saved", rom, exc_info=True)
+
+    def scrape_library_preview(self, library_id: str, *, platform: str = "",
+                               style: str = "") -> dict:
+        """What a scrape would fetch, read from disk only: no provider quota."""
+        cfg = self._scrape_library_cfg(library_id)
+        style = self._scrape_style(cfg, style)
+        root = scrape_media.media_root(cfg, self.library_root(cfg))
+        rows = self._scrape_rows(cfg, platform)
+        items = scrape_media.plan(rows, style, scrape_media.kinds_for(cfg), root=root)
+        with self._metadata_lock:
+            metadata = self.metadata
+        return {"library": cfg.get("name") or library_id, "style": style,
+                "style_label": scrape_media.STYLES[style],
+                "kinds": list(scrape_media.kinds_for(cfg)),
+                "media_root": str(root) if style == "es-de" else "",
+                "games": len(rows), "missing": len(items),
+                "can_identify": bool(metadata is not None and metadata.can_identify()),
+                "limit": scrape_media.DEFAULT_LIMIT, "items": items[:200]}
+
+    def scrape_library_start(self, library_id: str, *, platform: str = "",
+                             style: str = "", limit: int = 0) -> dict:
+        """Fetch media for the games a preview lists, in the background.
+
+        One run at a time, one provider lookup at a time, at most `limit`
+        games per run, stopping when ScreenScraper says the quota is spent.
+        A game already identified (at import, by hash) costs no lookup.
+        """
+        cfg = self._scrape_library_cfg(library_id)
+        style = self._scrape_style(cfg, style)
+        limit = max(1, min(int(limit or scrape_media.DEFAULT_LIMIT), 2000))
+        root = scrape_media.media_root(cfg, self.library_root(cfg))
+        kinds = scrape_media.kinds_for(cfg)
+        items = scrape_media.plan(self._scrape_rows(cfg, platform), style, kinds,
+                                  root=root)[:limit]
+        with self._metadata_lock:
+            metadata = self.metadata
+        with self._lock:
+            current = getattr(self, "_scrape_run", None)
+            if current is not None and current.state == "running":
+                raise RuntimeError("a media scrape is already running")
+            state = self._scrape_run = scrape_media.Run(
+                library=str(cfg.get("name") or library_id), style=style)
+            state.total = len(items)
+
+        def identify(item: dict) -> dict:
+            # The quota check after each game reads this game's lookup only.
+            retro_metadata.reset_screenscraper_status()
+            rom = Path(item["path"])
+            stored = self._stored_identity(item.get("platform") or "", rom.stem,
+                                           str(item.get("title") or ""))
+            if stored:
+                return stored
+            if metadata is None or not metadata.can_identify():
+                return {}
+            info = metadata.identify(filename=rom.name, platform=item.get("platform") or "")
+            if not info.found:
+                return {}
+            identity = _identity_row(info)
+            self.store.set_game_identity(item.get("platform") or "", rom.stem, identity)
+            return identity
+
+        def job():
+            try:
+                scrape_media.run(items, identify, style=style, kinds=kinds, root=root,
+                                 run_state=state,
+                                 quota_spent=lambda: retro_metadata.screenscraper_status()
+                                 == retro_metadata.QUOTA)
+            except Exception as exc:               # noqa: BLE001 - reported, not raised
+                state.state, state.detail = "failed", str(exc)
+                state.finished = time.time()
+                log.warning("media scrape failed", exc_info=True)
+
+        threading.Thread(target=job, name="romarr-scrape-media", daemon=True).start()
+        return state.as_dict()
+
+    def scrape_library_status(self) -> dict:
+        state = getattr(self, "_scrape_run", None)
+        return state.as_dict() if state is not None else {"state": "idle"}
 
     def frontend_rows(self, platform: str = "") -> list[dict]:
         """Export the full cached library with filenames supplied by its backend."""
@@ -7424,10 +7615,16 @@ class ROMarr:
                     self.library_root(cfg), slug, layout=self.library_layout(cfg),
                     platform_folders=self.platform_folders(cfg)) if slug else self.library_root(cfg)
             path = game.local_path or str(directories[key] / game.file_name)
-            rows.append({"id": game.id, "title": game.name, "platform": slug,
-                         "library_key": str(cfg.get("id") or game.source or "local"),
-                         "filename": game.file_name, "path": path,
-                         "region": ", ".join(game.regions)})
+            row = {"id": game.id, "title": game.name, "platform": slug,
+                   "library_key": str(cfg.get("id") or game.source or "local"),
+                   "filename": game.file_name, "path": path,
+                   "region": ", ".join(game.regions)}
+            # What a provider said about the game travels into an exported
+            # gamelist.xml too (#542): description, date, developer, genre.
+            identity = self._stored_identity(slug, Path(game.file_name).stem, game.name)
+            row.update(scrape_media.gamelist_fields(identity))
+            row.pop("name", None)
+            rows.append(row)
         return rows
 
     def metrics(self) -> str:
@@ -8415,7 +8612,8 @@ class ROMarr:
         roots.extend(self.library_root(cfg) for cfg, _ in self.game_libraries)
         return {"hash_index": index, "duplicate_roots": tuple(dict.fromkeys(roots))}
 
-    def _identify_after_import(self, verdict, platform: str, game: str) -> None:
+    def _identify_after_import(self, verdict, platform: str, game: str,
+                               destination=None, library_cfg: dict | None = None) -> None:
         """Name a verified import from its hashes, in the background (#247).
 
         The import has already verified the file against a DAT, so it holds
@@ -8440,13 +8638,12 @@ class ROMarr:
                 info = metadata.identify(verification=verdict, platform=platform)
                 if not info.found:
                     return
-                self.store.set_game_identity(platform, game, {
-                    "title": info.title, "summary": info.summary,
-                    "released": info.released, "rating": info.rating,
-                    "genres": list(info.genres), "cover_url": info.cover_url,
-                    "source": info.source, "matched_by": info.matched_by,
-                    "identified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                })
+                identity = _identity_row(info)
+                self.store.set_game_identity(platform, game, identity)
+                # A folder library that scrapes media gets this game's art
+                # now, from the answer just paid for (#542).
+                if destination and scrape_media.style_for(library_cfg or {}):
+                    self._scrape_one(library_cfg, Path(destination), identity)
             except Exception:                      # noqa: BLE001 - enhancement only
                 log.debug("metadata for %s could not be fetched", game, exc_info=True)
 
@@ -12216,7 +12413,8 @@ class ROMarr:
                     if outcome.sha1:
                         self._index_hash(outcome.verification, platform.slug, game_title,
                                          outcome.destination, sha1=outcome.sha1)
-                        self._identify_after_import(outcome.verification, platform.slug, game_title)
+                        self._identify_after_import(outcome.verification, platform.slug, game_title,
+                                                    outcome.destination, target_cfg)
                     if (platform.slug == "switch" and self.store.settings.get("compress_switch_imports")
                             and (queue_item is None or all_ok)):
                         compression_candidates.append((outcome.destination, platform.slug, game_title, target_cfg))
@@ -12239,6 +12437,8 @@ class ROMarr:
                 # Marked so the scheduled sweep never re-attempts it; the
                 # Tasks page button clears failure marks to retry.
                 queue_item.state = "imported" if all_ok else "import-failed"
+                if all_ok:
+                    queue_item.imported_at = now_iso()
                 if all_ok and dat_loaded:
                     notes = {_verification_note(o.verification).strip(" —")
                              for o in outcomes if o.ok} - {""}
@@ -13089,10 +13289,14 @@ def make_handler(service: ROMarr):
                 if not term or len(term) > 200:
                     return self._json(400, {"error": "q is required"})
                 return self._json(200, service.lookup(term, (query.get("platform") or [""])[0]))
+            if route.path == "/api/v1/game/trending-mods":
+                return self._json(200, service.trending_mods((query.get("title") or [""])[0]))
             if route.path == "/api/v1/game/time-to-beat":
                 return self._json(200, service.time_to_beat((query.get("title") or [""])[0]))
             if route.path == "/api/v1/lancache/prefill":
                 return self._json(200, service.lancache_prefill_status())
+            if route.path == "/api/v1/lancache/check":
+                return self._json(200, service.lancache_check())
             if route.path == "/api/v1/i18n":
                 return self._json(200, i18n.payload(
                     (query.get("lang") or [""])[0],
@@ -13614,6 +13818,8 @@ def make_handler(service: ROMarr):
                 })
             if route.path == "/api/v1/library/schema":
                 return self._json(200, {"types": LIBRARY_TYPES})
+            if route.path == "/api/v1/library/scrape/status":
+                return self._json(200, service.scrape_library_status())
             if route.path == "/api/v1/backlog":
                 try:
                     data = service.backlog_store().list_entries(
@@ -15601,6 +15807,19 @@ def make_handler(service: ROMarr):
                     saved = service.store.put_item("libraries", incoming)
                     service.reload_libraries()
                 return self._json(200, redact_library(saved))
+            if route.path == "/api/v1/library/scrape":
+                library_id = str(body.get("library") or "")
+                options = {"platform": str(body.get("platform") or ""),
+                           "style": str(body.get("style") or "")}
+                try:
+                    if body.get("apply"):
+                        return self._json(200, service.scrape_library_start(
+                            library_id, limit=int(body.get("limit") or 0), **options))
+                    return self._json(200, service.scrape_library_preview(library_id, **options))
+                except (TypeError, ValueError) as err:
+                    return self._json(400, {"error": str(err)})
+                except RuntimeError as err:
+                    return self._json(409, {"error": str(err)})
             if route.path == "/api/v1/library/test":
                 existing = (service.store.get_item("libraries", body.get("id"))
                             if body.get("id") else None)
@@ -16110,6 +16329,11 @@ def make_handler(service: ROMarr):
                     body["_github_token"] = ""
                 elif "_github_token" in body and body["_github_token"] in ("", "********"):
                     body.pop("_github_token")
+                # And for the Nexus Mods key.
+                if body.pop("clear_nexus_mods_api_key", False):
+                    body[nexus_mods.SETTING_KEY] = ""
+                elif body.get(nexus_mods.SETTING_KEY, None) in ("", "********"):
+                    body.pop(nexus_mods.SETTING_KEY, None)
                 # Serialize public settings writes with the updater launch.
                 try:
                     with service._lock:

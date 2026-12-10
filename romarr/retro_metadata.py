@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -172,11 +173,15 @@ def screenscraper_game(game: dict) -> GameInfo:
     except (TypeError, ValueError, AttributeError):
         rating = 0.0
     medias = game.get("medias")
+    developer = game.get("developpeur")
     return GameInfo(
         title=title, summary=summary, released=released,
         rating=rating, genres=tuple(genres),
         cover_url=media_url(medias, "box-2D") or media_url(medias, "ss"),
         source="ScreenScraper",
+        developer=str(developer.get("text") or "") if isinstance(developer, dict) else "",
+        screenshot_url=media_url(medias, "ss"),
+        marquee_url=media_url(medias, "wheel-hd") or media_url(medias, "wheel"),
     )
 
 
@@ -202,11 +207,27 @@ def screenscraper_url(cfg: dict, term: str, context: dict | None = None) -> str:
     return f"{SCREENSCRAPER_API}/jeuInfos.php?" + urllib.parse.urlencode(params)
 
 
+#: What ScreenScraper last answered, so a long run (scraping a whole folder
+#: library, #542) can stop when the quota is spent instead of asking again.
+_last_status = {"status": "", "at": 0.0}
+
+
+def screenscraper_status() -> str:
+    """ScreenScraper's last classified answer: ok, quota, auth, network or ""."""
+    return _last_status["status"]
+
+
+def reset_screenscraper_status() -> None:
+    """Forget the last answer, so the next check reads only the next lookup."""
+    _last_status.update(status="", at=0.0)
+
+
 def screenscraper(cfg: dict, term: str, context: dict | None = None) -> GameInfo:
     if not (cfg.get("dev_id") and cfg.get("dev_password")):
         return GameInfo()
     code, body = _fetch(screenscraper_url(cfg, term, context))
     status = classify_screenscraper(code, body)
+    _last_status.update(status=status, at=time.time())
     if status != OK:
         if status in (QUOTA, AUTH):
             log.warning("ScreenScraper refused the lookup: %s", status)

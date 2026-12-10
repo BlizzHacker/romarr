@@ -53,6 +53,11 @@ class GameInfo:
     genres: tuple[str, ...] = ()
     cover_url: str = ""
     source: str = ""
+    developer: str = ""
+    #: Extra media a folder frontend can show (#542). Only ScreenScraper
+    #: supplies them; every other provider leaves them empty.
+    screenshot_url: str = ""
+    marquee_url: str = ""
     #: How the lookup key was arrived at. Kept because "we matched a DAT name"
     #: and "we guessed from the filename" deserve different amounts of trust,
     #: and a UI that shows metadata without saying which is inviting somebody
