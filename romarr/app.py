@@ -120,7 +120,7 @@ from .notify import (NOTIFIERS, ON_BAD_DUMP, ON_FAILURE, Message, Notifier,
                      failed, grabbed, import_digest, imported,
                      FIELD_HELP, FIELD_LABELS, send_test,
                      update_available)
-from .profiles import Blocklist, ReleaseProfile, release_id
+from .profiles import Blocklist, ReleaseProfile, release_id, scoped_path
 from .upgrade import MANUAL_EXTENSIONS, is_upgrade, merge_tags, scan as scan_directory
 from .metadata import (Metadata, calendar as metadata_calendar,
                        igdb_catalog_config, igdb_catalog_platforms, igdb_catalog_search)
@@ -5256,6 +5256,9 @@ class ROMarr:
                     for job in self._failed_jobs() if job.get("id")}
         now = datetime.now(timezone.utc)
         dead: list[QueueItem] = []
+        # A failure scoped to one file of a collection torrent blocks only
+        # that file, keyed by the row it retires.
+        scopes: dict[int, str] = {}
         with self._lock:
             rows = list(self.queue)
         for row in rows:
@@ -5270,6 +5273,8 @@ class ROMarr:
                         and failure.get("release_fault")):
                     row.state = "failed"
                     row.release_fault = True
+                    if failure.get("scope"):
+                        scopes[id(row)] = str(failure["scope"])
                     row.detail = (f"{failure['client']} failed the download: "
                                   f"{failure['detail']}")
                 if row.state in ("failed", "import-failed") and row.release_fault:
@@ -5313,7 +5318,9 @@ class ROMarr:
         for row in dead:
             self._remove_dead_from_client(row)
             reason = row.detail or f"download {row.state}"
-            self.block_id(row.release_id, title=row.release,
+            scope = scoped_path(scopes.get(id(row), ""))
+            block_as = f"{row.release_id}#{scope}" if scope else row.release_id
+            self.block_id(block_as, title=row.release,
                           indexer=row.indexer, size=row.size,
                           reason=reason, game=row.game, platform=row.platform,
                           download_client=row.download_client,

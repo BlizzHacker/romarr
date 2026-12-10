@@ -214,3 +214,76 @@ def test_torbox_reports_a_file_missing_from_a_finished_collection(tmp_path):
     [failure] = client.failed_jobs()
     assert failure["id"] == missing and failure["release_fault"] is True
     assert [job.job_id for job in client._finished()] == [good]
+
+
+def test_a_missing_collection_file_blocks_only_that_file():
+    from romarr.profiles import Blocklist, scoped_path
+    from romarr.selection import Release
+
+    def row(path):
+        return Release("Minerva_Myrient", 20 << 30, 40, (1000,), MAGNET, "torrent",
+                       indexer="hub:minerva-archive", torrent_file_path=path,
+                       file_selection_required=True)
+
+    blocked = Blocklist()
+    blocked.add_entry(f"btih:{'a' * 40}#{scoped_path(WANTED)}", reason="not in the collection")
+    assert row(WANTED) in blocked
+    assert row(OTHER) not in blocked
+    assert blocked.reason_for(row(WANTED)) == "not in the collection"
+
+
+def test_real_debrid_keeps_the_torrent_until_the_failure_is_recorded(tmp_path, monkeypatch):
+    info = {"status": "waiting_files_selection", "files": [
+        {"id": 1, "path": "/Redump/Sony - PlayStation 3/Other Game (USA).zip"}]}
+    session = _Session(gets={"/torrents/info/RD1": info})
+    client = _rd(tmp_path, session)
+    client._remember("RD1", select=[client._selection_path(WANTED)])
+    monkeypatch.setattr(client, "_update_entry", lambda *a, **k: False)
+    client._finished()
+    assert not any(c[0] == "DELETE" for c in session.calls)
+
+
+def test_the_failed_job_names_its_file_for_the_blocklist(tmp_path):
+    info = {"status": "waiting_files_selection", "files": [
+        {"id": 1, "path": "/Redump/Sony - PlayStation 3/Other Game (USA).zip"}]}
+    client = _rd(tmp_path, _Session(gets={"/torrents/info/RD1": info}))
+    client._remember("RD1", select=[client._selection_path(WANTED)])
+    client._finished()
+    [failure] = client.failed_jobs()
+    assert failure["scope"] == client._selection_path(WANTED)
+
+
+def test_retiring_a_missing_file_blocks_that_file_not_the_collection(tmp_path):
+    from datetime import datetime, timezone
+
+    from romarr.app import QueueItem, ROMarr
+    from romarr.profiles import scoped_path
+
+    class FakeDebrid:
+        name = "TorBox"
+        protocol = "torrent"
+        configured = True
+        romarr_id = "tb-1"
+
+        def failed_jobs(self):
+            return [{"id": "torbox:7:abc", "name": "7", "release_fault": True,
+                     "detail": "the selected collection path did not match a TorBox file",
+                     "scope": scoped_path(WANTED)}]
+
+    class FakeProwlarr:
+        _config = type("C", (), {"base_url": "http://prowlarr", "api_key": "k"})()
+
+        def search(self, *a, **kw):
+            return []
+
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json")})
+    service.prowlarr = FakeProwlarr()
+    service.clients = [FakeDebrid()]
+    service.store.enqueue(QueueItem(
+        "Ratchet & Clank Future: A Crack in Time", "ps3", "Minerva_Myrient", 0, "grabbed",
+        at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        release_id="btih:" + "a" * 40, download_id="torbox:7:abc", download_client="tb-1",
+        file_selection_required=True))
+    assert service.retire_dead_downloads()["blocklisted"] == 1
+    [entry] = service.store.list_items("blocklist")
+    assert entry["id"] == f"btih:{'a' * 40}#{scoped_path(WANTED)}"

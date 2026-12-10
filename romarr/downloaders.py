@@ -2639,17 +2639,20 @@ class DebridClient:
         """The queue identity a failed ledger entry is reported under."""
         return self._entry_id(entry)
 
-    def _fail_selection(self, item_id: str, entry) -> None:
+    def _fail_selection(self, item_id: str, entry) -> bool:
         """Mark a one-file job whose collection does not hold that file."""
         detail = f"the selected collection path did not match a {self.name} file"
-        self._update_entry(item_id, entry.get("select"), failed=detail)
+        return self._update_entry(item_id, entry.get("select"), failed=detail)
 
     def failed_jobs(self) -> list[dict]:
         """One-file jobs whose collection turned out not to hold the file."""
         if not self.configured or not self.selects_collection_files:
             return []
+        # `scope` keeps the blocklist to this one file: the rest of the
+        # collection is still good for every other game it holds.
         return [{"id": self._failed_job_id(entry), "name": self._entry_id(entry),
-                 "detail": str(entry["failed"]), "release_fault": True}
+                 "detail": str(entry["failed"]), "release_fault": True,
+                 "scope": str((entry.get("select") or [""])[0])}
                 for entry in self._ours() if isinstance(entry, dict) and entry.get("failed")]
 
     @staticmethod
@@ -3246,10 +3249,17 @@ class RealDebrid(DebridClient):
                         err.__class__.__name__)
             return False
 
-    def _fail_selection(self, torrent_id: str, entry) -> None:
-        """Retire a job whose collection turned out not to hold its file."""
+    def _fail_selection(self, torrent_id: str, entry) -> bool:
+        """Retire a job whose collection turned out not to hold its file.
+
+        The failure is recorded first: a torrent removed before the ledger
+        said why would leave nothing to report. Until both succeed the
+        entry stays waiting, so the next sweep tries again.
+        """
+        if not super()._fail_selection(torrent_id, entry):
+            return False
         self._delete_torrent(torrent_id)
-        super()._fail_selection(torrent_id, entry)
+        return True
 
     def _finished(self) -> list[_DebridJob | tuple[str, list, str]]:
         """List completed Real-Debrid torrents from our ledger."""
