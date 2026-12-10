@@ -1206,6 +1206,28 @@ class FolderLibrary:
                 return -1
         return max(files, key=lambda f: (size(f), str(f)))
 
+    def _without_unpacked_archives(self, files: list[Path]) -> list[Path]:
+        """`files` minus archives that sit beside the ROM they unpacked to.
+
+        Twins are matched within one folder, so `nes/Contra.zip` and
+        `famicom/Contra.nes` are still two games.
+        """
+        unpacked = {(f.parent, f.stem.casefold()) for f in files
+                    if f.suffix.lower() not in self.ARCHIVES}
+        return [f for f in files if f.suffix.lower() not in self.ARCHIVES
+                or (f.parent, f.stem.casefold()) not in unpacked]
+
+    def _is_unpacked_archive(self, path: Path, unpacked: set[str]) -> bool:
+        """Whether this loose archive sits beside the ROM it was unpacked to.
+
+        `Game.zip` next to `Game.nes` is one game, not two. The archive is
+        left over from a download client or an in-library extraction, and
+        listing both put the same game on the Library page twice. An archive
+        with no unpacked twin is still a game (arcade sets ship as zips).
+        """
+        return (path.suffix.lower() in self.ARCHIVES
+                and path.stem.casefold() in unpacked)
+
     def _games(self, exts: set[str], failures: list):
         """Every `(game, launch file)` under the root, breadth-first and unsorted.
 
@@ -1215,16 +1237,27 @@ class FolderLibrary:
         depth = len(self._root.parts)
         pending = deque([self._root])
         while pending:
+            # Loose ROMs stream as they are found, so a capped read still stops
+            # early; archives wait for the end of the directory, when it is
+            # known whether each one sits beside the ROM it unpacked to.
+            unpacked: set[str] = set()
+            archives: list[Path] = []
             for path, is_dir in self._scan_dir(pending.popleft(), exts, failures):
                 if not is_dir:
+                    if path.suffix.lower() in self.ARCHIVES:
+                        archives.append(path)
+                        continue
+                    unpacked.add(path.stem.casefold())
                     yield path, path
                 elif not self._is_game_dir(path.parts[depth:]):
                     pending.append(path)
                 elif files := self._game_files(path, exts, failures):
                     if self._is_collection(path, files):
-                        yield from ((f, f) for f in files)
+                        yield from ((f, f) for f in self._without_unpacked_archives(files))
                     else:
                         yield path, self._launch_file(files)
+            yield from ((a, a) for a in archives
+                        if not self._is_unpacked_archive(a, unpacked))
 
     def _walk(self, limit: int):
         """Stream up to `limit` games; raise on any folder that could not be read."""
@@ -1420,9 +1453,13 @@ _COMMON_LIBRARY_FIELDS = [
            help="RomM's Structure A or B, for this server. Empty follows the "
                 "Media Management default."),
     _FIELD("is_default", "Default", "bool", False,
-           help="Requests with no matching platform rule are filed here"),
+           help="Every platform without its own rule is filed here. Tick it "
+                "on the library that should get everything else."),
     _FIELD("platforms", "Platforms", "list",
-           help="Route only these platforms here. Empty means any platform."),
+           help="Platforms that always go to this library. Every other "
+                "platform goes to the library marked Default, or to the first "
+                "enabled library when none is marked. So left empty, this "
+                "library gets nothing unless it is that fallback library."),
 ]
 
 LIBRARY_TYPES = {

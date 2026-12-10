@@ -131,3 +131,49 @@ def test_a_folder_library_needs_no_credentials_to_be_seeded(tmp_path):
     assert len(stored) == 1
     assert stored[0]["type"] == "folder"
     assert stored[0]["path"] == str(roms)
+
+
+def test_a_zip_beside_the_rom_it_unpacked_to_is_one_game(tmp_path):
+    """Discord report: one grab showed twice in a folder library, the zip
+    and the ROM extracted from it. The leftover archive is not a second game."""
+    lib = library(tmp_path, "nes/Contra (USA).zip", "nes/Contra (USA).nes",
+                  "snes/Chrono Trigger.7Z", "snes/chrono trigger.sfc")
+    assert lib.count() == 2
+    assert sorted(g.file_name for g in lib.games()) == [
+        "Contra (USA).nes", "chrono trigger.sfc"]
+
+
+def test_an_archive_with_no_unpacked_twin_still_counts(tmp_path):
+    """Arcade sets and zipped cartridges ship as archives; only a twin hides one."""
+    lib = library(tmp_path, "arcade/sf2.zip", "nes/Contra.zip", "nes/Metroid.nes")
+    assert lib.count() == 3
+
+
+def test_twins_in_different_folders_are_both_listed(tmp_path):
+    lib = library(tmp_path, "nes/Contra.zip", "famicom/Contra.nes")
+    assert lib.count() == 2
+
+
+def test_twins_inside_a_cartridge_collection_folder_are_one_game(tmp_path):
+    """A region folder of loose cartridges is listed file by file; the
+    leftover zip there is no more a second game than at the top level."""
+    lib = library(tmp_path, "nes/USA/Contra.zip", "nes/USA/Contra.nes",
+                  "nes/USA/Metroid.nes")
+    assert sorted(g.file_name for g in lib.games()) == ["Contra.nes", "Metroid.nes"]
+
+
+def test_a_capped_read_still_stops_early_on_loose_roms(tmp_path, monkeypatch):
+    """Archives wait for the end of their folder; loose ROMs must not."""
+    lib = library(tmp_path, *[f"snes/Game {i}.sfc" for i in range(30)])
+    read = []
+    real = FolderLibrary._directory_entries
+
+    def counted(directory):
+        for entry in real(directory):
+            if entry.name.endswith(".sfc"):
+                read.append(entry.name)
+            yield entry
+
+    monkeypatch.setattr(FolderLibrary, "_directory_entries", staticmethod(counted))
+    assert len(lib.games(limit=5)) == 5
+    assert len(read) < 30

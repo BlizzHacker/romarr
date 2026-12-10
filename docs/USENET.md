@@ -16,6 +16,18 @@ Open **Settings → Setup Guide**, choose **Find and download games**, then open
 
 Choose **Built-in Usenet** to enter your provider's NNTP hostname, TLS port, username and password directly. Pick a writable Save Path on the ROMarr host and use **Test** before saving.
 
+### Where Built-in Usenet saves
+
+The Save Path is a folder **inside ROMarr**, not on another machine, so it needs no remote path mapping. It starts as `/downloads/usenet`. With Docker, mount a host folder at `/downloads` and leave the Save Path alone:
+
+```yaml
+volumes:
+  - /srv/romarr/downloads:/downloads   # Built-in Usenet writes to /downloads/usenet
+  - /srv/roms:/roms                    # the library
+```
+
+Keep the downloads folder outside the library folder. ROMarr imports finished files from `/downloads/usenet` into the library and leaves the download where it was. Remote path mappings (**Settings → Media Management**, advanced) are only for a client that runs elsewhere, such as SABnzbd in its own container, and reports paths ROMarr sees under another name.
+
 If you already run SABnzbd or NZBGet, choose **Connect an existing client** instead. Configure the provider in that app, then connect ROMarr using that app's address and API credentials. Its Test checks that connection. Check the provider connection in the app too.
 
 The guide also offers standalone MDM torrents and direct HTTP, plus the ROM Hub client. MDM needs its engine installed from **Download Clients**. These are separate acquisition paths; they do not create a Usenet indexer.

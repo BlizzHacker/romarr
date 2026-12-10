@@ -396,3 +396,40 @@ def test_romm_test_library_warns_on_platform_binding_and_duplicate_folder_mismat
         assert res3 == {"ok": True, "path_ok": True, "message": "Connected"}
     finally:
         app_mod.build_library_from_config = orig_builder
+
+
+def test_status_names_the_library_that_takes_unmatched_platforms(tmp_path):
+    """Discord report: a RomM library with no platforms said "nothing routes
+    here". That is true while another library is the default, and the page has
+    to say which one really takes everything else, default ticked or not."""
+    (tmp_path / "folder").mkdir()
+    (tmp_path / "romm").mkdir()
+    s = svc(tmp_path)
+    for item in list(s.store.list_items("libraries")):
+        s.store.delete_item("libraries", item["id"])
+    s.store.put_item("libraries", {"type": "folder", "name": "Folder", "enable": True,
+                                   "path": str(tmp_path / "folder")})
+    s.store.put_item("libraries", {"type": "romm", "name": "RomM", "enable": True,
+                                   "url": "http://romm.example", "path": str(tmp_path / "romm")})
+    s.reload_libraries()
+    rows = {r["name"]: r for r in s.libraries_status()}
+    # Nothing marked default: the first enabled library takes every platform.
+    assert rows["Folder"]["catches_rest"] is True
+    assert rows["RomM"]["catches_rest"] is False
+
+    romm = next(i for i in s.store.list_items("libraries") if i["name"] == "RomM")
+    s.store.put_item("libraries", {**romm, "is_default": True})
+    s.reload_libraries()
+    rows = {r["name"]: r for r in s.libraries_status()}
+    assert rows["RomM"]["catches_rest"] is True
+    assert rows["Folder"]["catches_rest"] is False
+
+
+def test_the_platforms_help_no_longer_promises_any_platform():
+    """"Empty means any platform" was only true for the default library."""
+    from romarr.libraries import _COMMON_LIBRARY_FIELDS
+    field = next(f for f in _COMMON_LIBRARY_FIELDS if f["name"] == "platforms")
+    assert "any platform" not in field["help"]
+    assert "Default" in field["help"]
+    # The first-enabled fallback is a real case (test above), so say it.
+    assert "first enabled library when none is marked" in field["help"]
