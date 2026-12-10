@@ -1213,10 +1213,16 @@ def judge(release: Release, wanted: str,
     # for the importer to file, so the grab would succeed and the import
     # could not. Unless PC is the platform being asked for -- then a scene
     # or repack name is the normal shipping form, not a wrong turn.
+    #
+    # A marker the requested game's own name carries is that name, not a
+    # scene tag: "Ratchet & Clank Future: A Crack in Time" on PS3, "Rune
+    # Factory" on DS and "Darksiders" on Xbox 360 are console games. The
+    # release still counts as a crack when it says the word more often than
+    # the name does, as in "A Crack in Time (Crack Fixed)".
     digital = platform is not None and platform.media == "digital"
     if not digital:
         for marker in (_PC_RELEASE_MARKERS_PACKAGED if packaged else PC_RELEASE_MARKERS):
-            if _mentions(lowered, marker):
+            if _mentions_beyond_title(lowered, wanted, marker):
                 return Judgement(-300, verdict=f"a PC release ({marker})")
     else:
         repacker = next((g for g in _TRUSTED_REPACKERS if g in lowered), "")
@@ -1981,6 +1987,26 @@ def _has_extension(lowered: str, extensions: tuple[str, ...]) -> bool:
                 return True
             at = lowered.find(ext, at + 1)
     return False
+
+
+def _mention_count(haystack: str, marker: str) -> int:
+    """How many times `marker` appears in `haystack` as a whole word or phrase."""
+    norm_marker = _normalise_marker(marker)
+    if not norm_marker:
+        return 0
+    padded = f" {_normalise_marker(haystack)} "
+    return len(re.findall(rf"(?<= ){re.escape(norm_marker)}(?= )", padded))
+
+
+def _mentions_beyond_title(haystack: str, wanted: str | None, marker: str) -> bool:
+    """Whether `haystack` names `marker` more often than the asked title does.
+
+    A word that is part of the game's own name ("A Crack in Time", "Rune
+    Factory") says nothing about the release; one more mention than the
+    name holds is a tag the uploader added.
+    """
+    found = _mention_count(haystack, marker)
+    return found > 0 and found > _mention_count(wanted or "", marker)
 
 
 def _mentions(haystack: str, marker: str) -> bool:

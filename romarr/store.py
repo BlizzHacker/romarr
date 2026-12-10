@@ -190,6 +190,9 @@ class QueueItem:
     manual: bool = False
     file_selection_required: bool = False
     selected_file: dict = field(default_factory=dict)
+    # The one collection file a client said is missing, kept on the row so
+    # retiring it after a restart still blocks only that file.
+    failure_scope: str = ""
     retained_torrent_hash: str = ""
     import_preview: dict = field(default_factory=dict)
     import_intent: dict = field(default_factory=dict)

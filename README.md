@@ -257,12 +257,12 @@ The image includes archive tools. **ROM Hub is included on amd64/arm64; it is un
 
 ## What else is included?
 
-- Wanted lists and scheduled searches, with the reason shown when a release is rejected.
-- Prowlarr, Torznab/Newznab and torrent RSS sources; external or standalone download clients (including built-in NNTP Usenet and companion [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager) CLI/Remote BitTorrent—with exact single-file selection on release grabs—& multi-connection HTTP).
-- DAT collection comparison, region/1G1R selection, and staged acquisition from an existing qBittorrent set torrent.
+- Wanted lists and scheduled searches, with the reason shown when a release is rejected. A word in a game's own name, such as the "Crack" in *A Crack in Time*, no longer marks a console dump as a PC crack.
+- Prowlarr, Torznab/Newznab and torrent RSS sources; external or standalone download clients (including built-in NNTP Usenet and companion [Mister Download Manager](https://github.com/anefzaoui/misterdownloadmanager) CLI/Remote BitTorrent—with exact single-file selection on release grabs—& multi-connection HTTP). TorBox and Real-Debrid can also take one game out of a MiNERVA collection torrent.
+- DAT collection comparison, region/1G1R selection that follows your region order (an untagged Europe dump reads as English, as No-Intro names it), and staged acquisition from an existing qBittorrent set torrent.
 - Exact duplicate audit, quarantine and restore; a preview comes before any move.
 - Preview-first renaming for DAT-verified single files already in a library, with a saved restore journal.
-- Multiple library destinations, with the Libraries page showing which library takes every platform without its own rule; notifications, import lists and frontend exports. A zip left beside the ROM it unpacked to counts as one game in a folder library.
+- Multiple library destinations, with the Libraries page showing which library takes every platform without its own rule; notifications, import lists and frontend exports. A zip left beside the ROM it unpacked to counts as one game in a folder library. Libraries on a NAS see less traffic: ROMarr remembers file hashes across restarts, skips the after-import check when nothing on that platform is wanted, and leaves a download waiting for review alone until its files change.
 - Browse connected storefronts and ROMs, report devices, and find giveaways. [Owned games and launcher guide](docs/OWNED-GAMES.md).
 - Game pages, a wishlist that saves games without searching, and monitoring you can switch on or off later. [Monitoring guide](docs/MONITORING.md).
 - Game soundtracks found by title or picked from your music folder, uploaded into RomM's Jukebox with exact undo. [Soundtracks guide](docs/SOUNDTRACKS.md).

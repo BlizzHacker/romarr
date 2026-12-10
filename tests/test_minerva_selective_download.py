@@ -267,7 +267,8 @@ def test_minerva_grab_refuses_other_torrent_clients_without_fallback(tmp_path):
         file_selection_required=True)
     result = service.grab(release, "Chrono Trigger", "snes", manual=True)
     assert result["ok"] is False
-    assert "requires qBittorrent" in result["error"]
+    assert "cannot pick one file out of a collection torrent" in result["error"]
+    assert "TorBox" in result["error"]
     assert client.adds == 0
 
 
