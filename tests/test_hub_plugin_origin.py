@@ -63,7 +63,7 @@ def test_each_plugin_names_its_catalogue_and_the_totals_add_up(monkeypatch):
 
 
 def test_without_the_host_the_official_catalogue_is_read_only(monkeypatch):
-    """An install with no ROM Hub (armv7 Docker, Homebrew) can still browse."""
+    """An install with no ROM Hub (Homebrew, a bare source install) can still browse."""
     def missing():
         raise ImportError("No module named 'rom_hub'")
     monkeypatch.setattr(hub, "_import", missing)
