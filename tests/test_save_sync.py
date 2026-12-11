@@ -1148,6 +1148,28 @@ def test_each_romm_server_and_account_has_its_own_ledger():
         == RommRemote("http://a.test", lambda: "t", session=_FakeRomm(), account="wade").id
 
 
+def test_each_romm_api_token_is_its_own_account_and_never_kept():
+    def ledger_id(url, **who):
+        return RommRemote(url, lambda: "t", session=_FakeRomm(),
+                          account=save_sync.romm_account(**who)).id
+    # Two tokens, no user name: two accounts.
+    assert ledger_id("http://a.test", api_token="first-secret") \
+        != ledger_id("http://a.test", api_token="second-secret")
+    # The token decides even when a user name is typed beside it.
+    assert ledger_id("http://a.test", username="wade", api_token="first-secret") \
+        != ledger_id("http://a.test", username="wade", api_token="second-secret")
+    assert ledger_id("http://a.test", username="wade") \
+        != ledger_id("http://a.test", username="wade", api_token="first-secret")
+    assert "first-secret" not in save_sync.romm_account(api_token="first-secret")
+
+
+def test_romm_paths_that_differ_only_in_case_are_different_servers():
+    def ledger_id(url):
+        return RommRemote(url, lambda: "t", session=_FakeRomm(), account="user:wade").id
+    assert ledger_id("http://host.test/RomM") != ledger_id("http://host.test/romm")
+    assert ledger_id("HTTP://Host.Test/RomM/") == ledger_id("http://host.test/RomM")
+
+
 def test_romarrs_own_retroarch_setup_is_synced_where_it_saves(tmp_path):
     from romarr.app import ROMarr
     data = tmp_path / "data"
@@ -1191,3 +1213,38 @@ def test_a_refused_upload_does_not_wait_for_a_body_that_never_comes(pair, monkey
         answer = sock.recv(4096)
     assert b" 401 " in answer.split(b"\r\n", 1)[0]
     assert time.monotonic() - started < 4
+
+
+def test_a_refused_upload_sent_a_byte_at_a_time_does_not_hold_the_worker(pair, monkeypatch):
+    import socket
+    from urllib.parse import urlparse
+    from romarr import app as app_module
+    monkeypatch.setattr(app_module, "REFUSAL_DRAIN_SECONDS", 0.5)
+    target = urlparse(pair["b_url"])
+    request = (b"PUT /api/v1/peer/saves?path=saves/x.srm HTTP/1.1\r\nHost: x\r\n"
+               b"Content-Length: 1000\r\n\r\n")
+    stop = threading.Event()
+    with socket.create_connection((target.hostname, target.port), timeout=10) as sock:
+        sock.sendall(request)
+
+        def trickle():
+            # One byte well inside each wait, for far longer than the deadline.
+            end = time.monotonic() + 6
+            while not stop.is_set() and time.monotonic() < end:
+                try:
+                    sock.sendall(b"x")
+                except OSError:
+                    return
+                time.sleep(0.1)
+
+        sender = threading.Thread(target=trickle, daemon=True)
+        started = time.monotonic()
+        sender.start()
+        try:
+            answer = sock.recv(4096)
+            waited = time.monotonic() - started
+        finally:
+            stop.set()
+            sender.join(5)
+    assert b" 401 " in answer.split(b"\r\n", 1)[0]
+    assert waited < 3

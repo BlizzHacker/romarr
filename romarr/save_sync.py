@@ -47,6 +47,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable, Protocol
+from urllib.parse import urlsplit
 
 from .peer_transfer import safe_relative
 
@@ -1042,6 +1043,28 @@ def serve_put(folders: SaveFolders, path: str, data: bytes, *, mtime: float,
     return {"ok": True, "path": path, "sha256": sha256_bytes(data)}
 
 
+def _server_identity(base_url: str) -> str:
+    """A RomM address with the parts that never tell servers apart made alike:
+    the scheme and host are case-blind, the path is not."""
+    parts = urlsplit(str(base_url or "").strip())
+    path = parts.path.rstrip("/")
+    return f"{parts.scheme.lower()}://{parts.netloc.lower()}{path}"
+
+
+def romm_account(username: str = "", api_token: str = "") -> str:
+    """Which RomM account ROMarr signs in as, for naming its ledger.
+
+    An API token is used before the user name when both are set, so the token
+    decides: two tokens are two accounts, whatever user name is also typed.
+    Only a digest is kept, never the token. A token that is changed starts a
+    fresh comparison, which costs one pass of hashing and risks nothing.
+    """
+    if api_token:
+        return "token:" + hashlib.sha256(
+            b"romarr-save-sync\n" + str(api_token).encode()).hexdigest()
+    return "user:" + str(username or "")
+
+
 class RommRemote:
     """A RomM server's saves and states, for the account ROMarr signs in with.
 
@@ -1058,9 +1081,9 @@ class RommRemote:
         import requests
         self.base_url = str(base_url or "").rstrip("/")
         # One ledger per server and account, so switching RomM never reuses
-        # hashes remembered for another one.
+        # hashes remembered for another one. See :func:`romm_account`.
         self.id = "romm:" + hashlib.sha256(
-            f"{self.base_url.lower()}\n{account}".encode()).hexdigest()[:16]
+            f"{_server_identity(self.base_url)}\n{account}".encode()).hexdigest()[:16]
         self.label = "RomM"
         self._token = token
         self._session = session or requests.Session()
@@ -1326,5 +1349,5 @@ __all__ = [
     "RommRemote", "SaveConflict", "SaveFolders", "UNSUPPORTED_LIBRARIES", "game_stem",
     "is_rommable", "merge_reports", "plan", "read_limited", "safe_save_path", "serve_list",
     "serve_put",
-    "retroarch_config_folders", "retroarch_folders", "sync_once",
+    "retroarch_config_folders", "retroarch_folders", "romm_account", "sync_once",
 ]

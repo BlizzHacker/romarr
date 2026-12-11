@@ -118,8 +118,12 @@ unfinished copy.
 
 Each RomM server and account has its own record of what was last agreed,
 so switching to another RomM never reuses what was remembered for the old
-one (`test_each_romm_server_and_account_has_its_own_ledger`). The first
-pass with the new one compares every file again.
+one (`test_each_romm_server_and_account_has_its_own_ledger`). When an API
+token is set, the token names the account, since RomM signs ROMarr in with
+it before any user name; only a digest of it is kept
+(`test_each_romm_api_token_is_its_own_account_and_never_kept`). Addresses
+that differ only in the case of their path are different servers. The
+first pass with a new record compares every file again.
 
 RomM has no way to say "replace this save only if it is still the copy I
 saw". ROMarr reads RomM's copy again just before it uploads and refuses

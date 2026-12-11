@@ -10141,7 +10141,8 @@ class ROMarr:
         """The places this device syncs saves with, and notes on ones it cannot."""
         from functools import partial
         from .libraries import GaseousLibrary, RetromLibrary
-        from .save_sync import UNSUPPORTED_LIBRARIES, FolderRemote, PeerRemote, RommRemote
+        from .save_sync import (UNSUPPORTED_LIBRARIES, FolderRemote, PeerRemote, RommRemote,
+                                romm_account)
         settings = self.store.settings
         remotes: list = []
         notes: list[str] = []
@@ -10153,9 +10154,10 @@ class ROMarr:
             if romm is None:
                 notes.append("RomM is switched on for save sync, but no RomM library is set up.")
             else:
-                remotes.append(RommRemote(romm._config.base_url, romm.assets_token,
-                                          timeout=romm._config.timeout,
-                                          account=str(getattr(romm._config, "username", "") or "")))
+                remotes.append(RommRemote(
+                    romm._config.base_url, romm.assets_token, timeout=romm._config.timeout,
+                    account=romm_account(str(getattr(romm._config, "username", "") or ""),
+                                         str(getattr(romm._config, "api_token", "") or ""))))
         share = str(settings.get("save_sync_share_folder") or "").strip()
         if share:
             remotes.append(FolderRemote(Path(share)))
@@ -14434,13 +14436,26 @@ def make_handler(service: ROMarr):
 
             Reading what has arrived lets the sender see the refusal instead
             of a reset connection; a sender that declares a body and never
-            sends it no longer holds the worker. The connection then closes.
+            sends it no longer holds the worker, and neither does one that
+            sends it a byte at a time: the wait is one deadline for the whole
+            body, and each read takes at most one receive. The connection
+            then closes.
             """
+            deadline = time.monotonic() + REFUSAL_DRAIN_SECONDS
+            remaining = min(max(length, 0), self.DISCARD_CEILING)
+            reader = getattr(self.rfile, "read1", self.rfile.read)
             try:
-                self.connection.settimeout(REFUSAL_DRAIN_SECONDS)
-            except (AttributeError, OSError):
+                while remaining > 0:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    self.connection.settimeout(left)
+                    chunk = reader(min(65536, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except (AttributeError, ValueError, OSError):
                 pass
-            self._discard(length)
             self.close_connection = True
 
         def _authorised(self) -> bool:
