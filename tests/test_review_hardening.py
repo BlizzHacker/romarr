@@ -96,6 +96,7 @@ def test_library_rows_are_dropped_when_the_library_server_changes(tmp_path):
     assert "a game from server A" not in (svc._library_cache[0] or [])
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="seccomp is a Linux sandbox; Windows plugin workers never load it")
 def test_plugin_workers_can_import_a_user_site_seccomp_binding(tmp_path):
     pytest.importorskip("rom_hub.broker.host")
     user_site = tmp_path / "user-site"

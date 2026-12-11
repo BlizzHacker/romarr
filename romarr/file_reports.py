@@ -39,7 +39,7 @@ def issue_draft(title, body):
 
 
 def _move_no_replace(source, destination, *, source_dir_fd=None, destination_dir_fd=None):
-    """Atomically rename without replacement, anchored to pinned parents on Linux/Android."""
+    """Atomically rename without replacement, anchored to pinned parents on Linux, Android and macOS."""
     if sys.platform == "win32":
         _windows_move(source, destination, source_dir_fd, destination_dir_fd)
         return
@@ -60,6 +60,22 @@ def _move_no_replace(source, destination, *, source_dir_fd=None, destination_dir
                 raise OSError(errno.ENOSYS, "Non-overwriting move is unavailable")
             result = libc.syscall(ctypes.c_long(number), ctypes.c_int(args[0]), ctypes.c_char_p(args[1]),
                                   ctypes.c_int(args[2]), ctypes.c_char_p(args[3]), ctypes.c_uint(args[4]))
+        if result:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+        return
+    if sys.platform == "darwin":
+        # macOS has had the same primitive since 10.12: renameatx_np with
+        # RENAME_EXCL fails with EEXIST instead of replacing the destination.
+        # Its AT_FDCWD is -2, not Linux's -100.
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        fn = libc.renameatx_np
+        fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        fn.restype = ctypes.c_int
+        result = fn(source_dir_fd if source_dir_fd is not None else -2, os.fsencode(source),
+                    destination_dir_fd if destination_dir_fd is not None else -2,
+                    os.fsencode(destination), 0x00000004)
         if result:
             code = ctypes.get_errno()
             raise OSError(code, os.strerror(code))

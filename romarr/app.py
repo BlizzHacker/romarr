@@ -978,6 +978,8 @@ class ROMarr:
         # waiting out its interval. Created before reload_libraries, which sets
         # it.
         self._refresh_now = threading.Event()
+        #: Set by close(); ends the background count loop.
+        self._closed = threading.Event()
         self._started = time.monotonic()
 
         # History, Wanted and settings survive a restart. Without this a restart
@@ -1427,7 +1429,7 @@ class ROMarr:
         client becomes the reason nothing else can read either.
         """
         delay = 15
-        while True:
+        while not self._closed.is_set():
             if not self.game_libraries:
                 # Nothing configured. The shelf stays unknown rather than
                 # becoming an empty list, because "no library is set up" and
@@ -1698,6 +1700,26 @@ class ROMarr:
         """
         self._refresh_now.wait(seconds)
         self._refresh_now.clear()
+
+    def close(self) -> None:
+        """Stop this service's background threads.
+
+        The server runs one service for its whole life and never needs this,
+        but anything that builds services and drops them -- the test suite
+        builds thousands -- otherwise leaves two idle threads behind for each.
+        Linux tolerates that; macOS caps a process at a few thousand threads,
+        and past the cap every new service fails with "can't start new
+        thread". Safe to call more than once.
+        """
+        closed = getattr(self, "_closed", None)
+        if closed is not None:
+            closed.set()
+        refresh = getattr(self, "_refresh_now", None)
+        if refresh is not None:
+            refresh.set()
+        scheduler = getattr(self, "scheduler", None)
+        if scheduler is not None:
+            scheduler.stop()
 
     def _library_scan_status(self) -> tuple[dict, str]:
         """Expose scan progress without paths, credentials, or filesystem reads."""
@@ -12617,7 +12639,13 @@ class ROMarr:
                 folder = pending.pop()
                 with os.scandir(folder) as entries:
                     for entry in entries:
-                        est = entry.stat(follow_symlinks=False)
+                        # On Windows a listing reports each entry's size and
+                        # times from the parent folder's index, which NTFS
+                        # refreshes lazily, so two sweeps of an untouched tree
+                        # could disagree. A real stat there reads the entry
+                        # itself; elsewhere the listing's stat already is one.
+                        est = (os.lstat(entry.path) if os.name == "nt"
+                               else entry.stat(follow_symlinks=False))
                         rel = os.path.relpath(entry.path, path)
                         marks.append((rel, est.st_size, est.st_mtime_ns))
                         if len(marks) > ROMarr._DOWNLOAD_STAMP_MAX:

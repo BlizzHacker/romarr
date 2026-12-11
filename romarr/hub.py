@@ -136,7 +136,23 @@ def _wrap_download_transport(base_transport):
 
 # ROM Hub keeps its state (catalog cache, installed plugins) under this home.
 # ROMarr gives it a stable directory it owns so state survives restarts.
-HOME = Path(os.environ.get("ROM_HUB_HOME", "/opt/romarr/.rom-hub"))
+def _default_home() -> Path:
+    """Where ROM Hub keeps its state when nothing says otherwise.
+
+    /opt/romarr is the Linux convention (Docker, LXC, the systemd unit). A
+    source install on macOS cannot write there, so plugin installs failed with
+    "Permission denied: '/opt/romarr'". Off Linux, a ROM Hub folder beside
+    ROMarr's own data file is used instead, unless an older install already
+    keeps its plugins in the legacy place.
+    """
+    legacy = Path("/opt/romarr/.rom-hub")
+    data = os.environ.get("ROMARR_DATA", "").strip()
+    if sys.platform.startswith("linux") or not data or legacy.exists():
+        return legacy
+    return Path(data).expanduser().parent / "rom-hub"
+
+
+HOME = Path(os.environ.get("ROM_HUB_HOME") or _default_home())
 os.environ.setdefault("ROM_HUB_HOME", str(HOME))
 # ROM_HUB_ALLOW_UNSANDBOXED is deliberately NOT set here. It used to be pinned
 # to "1" at import time, before the Hub grew a seccomp sandbox -- which meant

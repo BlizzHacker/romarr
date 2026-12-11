@@ -246,7 +246,8 @@ def test_nsz_tool_needs_the_users_keys(tmp_path):
 
 def test_nsz_tool_command_line():
     command = switch_nsz.tool_command("nsz", "compress", Path("/l/G.nsp"), Path("/l/.w"), "/k/prod.keys", "solid:19")
-    assert command == ["nsz", "--keys", "/k/prod.keys", "-C", "-l", "19", "--solid", "-V", "-o", "/l/.w", "/l/G.nsp"]
+    assert command == ["nsz", "--keys", "/k/prod.keys", "-C", "-l", "19", "--solid", "-V", "-o",
+                       str(Path("/l/.w")), str(Path("/l/G.nsp"))]
     assert switch_nsz.tool_command("nsz", "decompress", Path("G.xcz"), Path("w"), "k")[3] == "-D"
 
 
@@ -354,6 +355,7 @@ def test_http_routes_convert_inside_the_switch_library_only(tmp_path):
         worker.join(timeout=5)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="resolves POSIX paths as a Mac would")
 def test_macos_system_libcrypto_is_never_loaded(monkeypatch):
     """dlopen of /usr/lib/libcrypto.dylib aborts the whole process on a Mac."""
     monkeypatch.setattr(switch_nsz.sys, "platform", "darwin")
