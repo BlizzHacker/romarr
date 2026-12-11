@@ -242,6 +242,7 @@ def verdicts(monkeypatch):
     def fake_scan(settings, env, target, session=None):
         target = Path(target)
         seen["targets"].append(target)
+        seen.setdefault("settings", []).append(dict(settings))
         unpacked = any(part.startswith(ru.STAGING_PREFIX) for part in target.parts)
         if unpacked and seen["verdict"] == "infected":
             return [Finding(str(target / "HollowQuest.exe"), "Win.Trojan.Fixture")], []
@@ -253,7 +254,7 @@ def verdicts(monkeypatch):
     return seen
 
 
-def _sweep(tmp_path, monkeypatch, *, data=b"idska32\x1a" + b"\0" * 64, **settings):
+def _sweep(tmp_path, monkeypatch, *, data=b"idska32\x1a" + b"\0" * 64, before=None, **settings):
     root = tmp_path / "roms"
     root.mkdir()
     service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"),
@@ -265,6 +266,8 @@ def _sweep(tmp_path, monkeypatch, *, data=b"idska32\x1a" + b"\0" * 64, **setting
                     release_id="btih:" + "e" * 40, indexer="hub:repacks")
     service.queue.append(row)
     service.clients = [FakeClient([{"name": NAME, "content_path": str(download)}])]
+    if before is not None:
+        before(service, row)
     results = service.import_finished(retry_failed=False)
     return service, root, row, results, download
 
@@ -334,6 +337,43 @@ def test_no_verdict_on_unpacked_files_waits(tmp_path, monkeypatch, verdicts):
     assert row.state == "grabbed", "the download waits for the next sweep"
     assert "waiting for a malware scan" in str(results)
     assert not (root / "win" / NAME).exists()
+
+
+@posix_only
+def test_turning_scanners_off_mid_unpack_still_scans(tmp_path, monkeypatch, verdicts):
+    real = ru.unpack
+    seen = {}
+
+    def unpack_then_switch_off(*args, **kwargs):
+        out = real(*args, **kwargs)
+        seen["service"].store.settings["clamav_enabled"] = False
+        return out
+
+    monkeypatch.setattr(ru, "unpack", unpack_then_switch_off)
+    _service, _root, row, results, _ = _sweep(
+        tmp_path, monkeypatch, unpack_pc_repacks=True,
+        before=lambda service, _row: seen.update(service=service), **SCANNER)
+    assert row.state == "imported", results
+    unpacked = [s for t, s in zip(verdicts["targets"], verdicts["settings"])
+                if ru.STAGING_PREFIX in str(t)]
+    assert unpacked and all(s.get("clamav_enabled") for s in unpacked)
+
+
+def test_a_download_confirmed_in_queue_keeps_its_installer_review(tmp_path, monkeypatch, verdicts):
+    def never(*args, **kwargs):
+        raise AssertionError("a reviewed download must not be unpacked")
+
+    monkeypatch.setattr(ru, "unpack", never)
+
+    def confirm(_service, row):
+        row.import_intent = {"token": "reviewed"}
+
+    service, root, _row, _, _ = _sweep(tmp_path, monkeypatch, unpack_pc_repacks=True,
+                                       before=confirm, **SCANNER)
+    assert not _unpack_events(service)
+    win = root / "win"
+    assert not (win.exists() and [p for p in win.iterdir()
+                                  if p.name.startswith(".romarr-import-unpack-")])
 
 
 def test_other_pc_releases_are_left_alone(tmp_path, monkeypatch, verdicts):

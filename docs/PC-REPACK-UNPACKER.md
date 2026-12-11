@@ -16,7 +16,7 @@ With **Settings → Media Management → Advanced: Antivirus & hash reputation s
 ## Safety
 
 - **The installer is never run.** Nothing in a download is executed on the ROMarr host. innoextract and bsdtar only read the files.
-- Each tool runs with a minimal environment, no input, a wall-clock timeout, and on Linux/macOS CPU, file-size and memory limits. On Linux, when [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`) is installed and allowed to create a sandbox, the tool also runs with no network and a read-only view of everything except its own work folder. Docker usually forbids that sandbox, so the other limits apply there.
+- Each tool runs with a minimal environment, no input, a wall-clock timeout, and on Linux/macOS CPU and file-size limits. A memory limit is also set where the system allows it; macOS often refuses it, and the tool then runs without one. On Linux, when [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`) is installed and allowed to create a sandbox, the tool also runs with no network and a read-only view of everything except its own work folder. Docker usually forbids that sandbox, so the other limits apply there.
 - The unpacker only runs when at least one malware scanner (ClamAV, Microsoft Defender, MoveWeight Manager or VirusTotal) is turned on.
 - The work folder lives in the platform's library folder, named `.romarr-import-unpack-…`, so the unpacked files can be hardlinked into place on the same disk. Health reports one left behind by a crash.
 
@@ -26,6 +26,8 @@ Most current FitGirl and DODI releases store their data as FreeArc archives pack
 
 The unpacker needs about twice the repack's size free beside the library.
 
+Unpacking runs inside the import sweep, so a large repack delays the sweep and other scheduled jobs until it finishes (each tool run is capped at six hours). A download you already confirmed in Queue is imported as the installer set you reviewed, without unpacking.
+
 ## Requirements
 
 - `innoextract` on `PATH`. The official Docker images ship it. On Debian/Ubuntu: `apt install innoextract`; Alpine: `apk add innoextract`; macOS: `brew install innoextract`; Windows: put `innoextract.exe` from its [releases](https://constexpr.org/innoextract/) on `PATH`.
@@ -34,7 +36,7 @@ The unpacker needs about twice the repack's size free beside the library.
 ## Platforms
 
 - **Linux and Docker:** supported. The official images ship `innoextract` and `bsdtar`; a source install needs both on `PATH`. When `bwrap` (bubblewrap) is installed, extraction also runs without network access.
-- **Windows:** supported with `innoextract.exe` on `PATH`. Resource limits come from the timeout and size checks only.
+- **Windows:** expected to work with `innoextract.exe` on `PATH`, but not yet tested there. Only the wall-clock timeout limits the tool; there are no CPU, file-size or memory limits.
 - **Android app:** the APK does not bundle `innoextract`, so repacks keep importing as the installer set there. Unpack them on a Linux, Docker or Windows ROMarr instead.
 
 ## Credits

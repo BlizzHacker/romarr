@@ -12675,9 +12675,16 @@ class ROMarr:
         found something in them (refused as the release's fault). See
         `repack_unpack` for how the unpack is done and what it cannot read.
         """
-        settings = self.store.settings
+        # One snapshot for the whole unpack: a settings change made while the
+        # tools run must not turn the scan below into a no-op.
+        with self.store._lock:
+            settings = dict(self.store.settings)
         if (not settings.get(repack_unpack.SETTING)
                 or getattr(platform, "media", "") != "digital" or not path.is_dir()):
+            return None, None
+        if queue_item is not None and queue_item.import_intent:
+            # The operator already confirmed what to import from the download
+            # in Queue; that review was of the installer set, so keep it.
             return None, None
         release = str(getattr(queue_item, "release", "") or "")
         who = repack_unpack.repacker(name, release, path.name,
@@ -12690,7 +12697,7 @@ class ROMarr:
             log.info("%s was not unpacked: %s", name, reason)
             self.store.record(Event(kind="unpack", game=game, platform=platform.slug,
                                     release=release or name,
-                                    detail=f"Not unpacked, imported as the installer: {reason}"))
+                                    detail=f"Not unpacked, so the installer set is imported instead: {reason}"))
             return None, None
 
         if not any(settings.get(key) for key in self._SCANNER_KEYS):
