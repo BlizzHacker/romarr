@@ -32,7 +32,7 @@ from .handheld_deploy import (EXCLUDE_TEMPLATES, DeployError, SecretStore, obscu
                               rclone_binary, rclone_version)
 from .handheld_deploy import run as deploy_run
 from .handheld_deploy import test as deploy_test
-from .handheld_profiles import PROFILES, MappingStore, safe_folder
+from .handheld_profiles import ALWAYS_PROTECTED, PROFILES, MappingStore, is_protected, safe_folder
 from .handheld_projection import (BIOS_MANIFEST, ROM_MANIFEST, Cancelled, ManifestError,
                                   apply_bios, apply_roms, arcade_sources, protected_path,
                                   homonyms, owned_temp_files, plan_bios, plan_roms,
@@ -232,6 +232,11 @@ class HandheldSync:
             platforms = data.get("platforms") or {}
             if platforms.get("mode", "all") not in ("all", "include", "exclude"):
                 raise SyncError("Platforms mode must be all, include or exclude")
+            disc_dir = str(data.get("disc_dir") or "").strip()
+            if disc_dir and (not safe_folder(disc_dir) or any(
+                    is_protected(part, ALWAYS_PROTECTED) for part in disc_dir.split("/"))):
+                raise SyncError("The disc folder must be a plain folder that is not a "
+                                "protected one such as saves or media")
         else:
             source = str(data.get("source") or "").strip()
             if not source or "/" in source or not safe_folder(source):
@@ -279,6 +284,9 @@ class HandheldSync:
         folder = self._preset_dir(kind)
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{data['name']}.json"
+        renaming = bool(previous) and previous != data["name"]
+        if renaming and path.exists():
+            raise SyncError(f"A preset named {data['name']} already exists; pick another name")
         fd, tmp_name = tempfile.mkstemp(dir=folder, prefix=".preset-", suffix=".tmp")
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -289,7 +297,6 @@ class HandheldSync:
             raise
         # The new password is stored before anything old is removed, so a
         # failed save never leaves the preset with no password at all.
-        renaming = bool(previous) and previous != data["name"]
         if new_secret:
             try:
                 self.secrets.set(f"{kind}:{data['name']}", obscured)

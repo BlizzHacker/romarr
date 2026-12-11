@@ -141,3 +141,16 @@ def test_a_tsv_title_that_runs_over_lines_round_trips():
     entries, errors = rc.parse_list(rc.export([rom], "tsv") + "gba\t\t\t\n")
     assert entries[0]["title"] == "First\nSecond"
     assert errors == ["line 4: needs a platform and a file or title"]
+
+
+def test_a_tsv_comment_with_a_quote_does_not_swallow_the_next_row():
+    text = 'platform\tfile\ttitle\n# note\t"\ngba\tMystery.gba\tMystery\n'
+    entries, errors = rc.parse_list(text)
+    assert [e["file"] for e in entries] == ["Mystery.gba"] and not errors
+
+
+def test_a_tsv_quote_that_never_closes_is_reported():
+    text = 'platform\tfile\ttitle\ngba\tA.gba\t"open\n' + "x\n" * 60 + "gba\tB.gba\tB\n"
+    entries, errors = rc.parse_list(text)
+    assert errors and errors[0] == "line 2: a quoted field is never closed"
+    assert entries[-1]["file"] == "B.gba"

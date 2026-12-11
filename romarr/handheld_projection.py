@@ -360,7 +360,8 @@ def plan_roms(roms: list[dict], collections: list[dict], *, library_root: Path,
     plan = Plan(target=target)
     layout = preset.get("multidisc") if preset.get("multidisc") in LAYOUTS else "folder"
     disc_dir = str(preset.get("disc_dir") or DEFAULT_DISC_DIR)
-    if not safe_folder(disc_dir):
+    if not safe_folder(disc_dir) or protected_path(f"x/{disc_dir}/x", protected):
+        plan.warnings.append(f"{disc_dir!r} cannot hold discs; using {DEFAULT_DISC_DIR!r}")
         disc_dir = DEFAULT_DISC_DIR
     arcade = preset.get("arcade") or {}
     priority = [str(s) for s in arcade.get("priority") or []]
@@ -394,9 +395,16 @@ def plan_roms(roms: list[dict], collections: list[dict], *, library_root: Path,
         # The layout can put files below the system folder (a game's own
         # folder, a fallback from flat), so every destination is checked.
         blocked = sorted(d for d in (*links, *texts) if protected_path(d, protected))
+        lost = {d for d in blocked if d in links}
         for dest in blocked:
             links.pop(dest, None)
             texts.pop(dest, None)
+        for dest, body in sorted(texts.items()):
+            # A playlist that names a disc that is not written goes too.
+            base = dest.rsplit("/", 1)[0]
+            if any(f"{base}/{entry}" in lost for entry in body.splitlines() if entry):
+                texts.pop(dest)
+                blocked.append(dest)
         if blocked:
             plan.warnings.append(f"{blocked[0]}" + (f" and {len(blocked) - 1} more"
                                  if len(blocked) > 1 else "")
@@ -620,6 +628,9 @@ def apply_roms(plan: Plan, *, cancel: threading.Event | None = None,
     _write_text(manifest_path, json.dumps({"version": 1, "files": files}, indent=1,
                                           sort_keys=True), stage, target)
     inventory = write_inventory(target, stage)
+    # A cancel that arrives while the manifest and inventory are written
+    # still means the build is not complete.
+    cancelled = cancelled or bool(cancel is not None and cancel.is_set())
     complete = not errors and not cancelled
     if complete:
         _write_text(built, "complete\n", stage, target)

@@ -447,3 +447,28 @@ def test_each_mapping_write_uses_its_own_temp_file(tmp_path, monkeypatch):
     store.save("roms-a", "gba\tGBA\n")
     assert len(set(seen)) == len(seen) and store.table("roms-a") == {"gba": "GBA"}
     assert not list((tmp_path / "mappings").glob("*.tmp"))
+
+
+def test_a_playlist_never_names_a_disc_in_a_protected_folder(tmp_path):
+    root = tmp_path / "lib"
+    game = root / "roms" / "psx" / "Game"
+    game.mkdir(parents=True)
+    for n in (1, 2):
+        (game / f"Game (Disc {n}).chd").write_text(str(n))
+    roms = [rom(1, "psx", "roms/psx", "Game", has_multiple_files=True)]
+    p = hp.plan_roms(roms, [], library_root=root, target=tmp_path / "out" / "Dev",
+                     mapping={"psx": "psx"}, preset={"multidisc": "m3u-root", "disc_dir": "media"},
+                     protected=[])
+    assert any("cannot hold discs" in w for w in p.warnings)
+    assert "psx/Game.m3u" in p.texts and all("/.discs/" in d for d in p.links)
+
+
+def test_a_cancel_during_the_last_writes_is_not_a_complete_build(library, tmp_path, monkeypatch):
+    import threading
+    target = tmp_path / "out" / "Dev"
+    stop = threading.Event()
+    real = hp.write_inventory
+    monkeypatch.setattr(hp, "write_inventory", lambda *a: (stop.set(), real(*a))[1])
+    result = hp.apply_roms(plan(library, tmp_path), cancel=stop)
+    assert result["cancelled"] and not result["complete"]
+    assert not (target / hp.BUILT_MARKER).exists()

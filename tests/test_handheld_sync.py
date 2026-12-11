@@ -131,6 +131,8 @@ def test_bad_presets_are_refused(svc):
     on(svc)
     bad = [("project-rom", {"name": "x", "mapping": "roms-nope"}),
            ("project-rom", {"name": "../x", "mapping": "roms-esde"}),
+           ("project-rom", {"name": "x", "mapping": "roms-batocera", "disc_dir": "media"}),
+           ("project-rom", {"name": "x", "mapping": "roms-batocera", "disc_dir": "../d"}),
            ("deploy-rom", {"name": "d", "source": "RG", "remote_path": "/roms",
                            "endpoints": {"lan": {"host": "-oProxyCommand=x"}}}),
            ("deploy-rom", {"name": "d", "source": "RG", "remote_path": "/roms", "endpoints": {}}),
@@ -355,3 +357,20 @@ def test_a_renamed_preset_keeps_its_old_password_if_the_new_one_cannot_be_saved(
     assert sync.secrets.get("deploy-rom:home") == "OBSCURED-one"
     assert sync.preset("deploy-rom", "home")
     assert not (sync._preset_dir("deploy-rom") / "away.json").exists()
+
+
+def test_a_preset_cannot_be_renamed_onto_another(svc, monkeypatch):
+    sync = on(svc)
+    monkeypatch.setattr(handheld_sync, "obscure", lambda p: "OBSCURED-" + p)
+    base = {"source": "RG35XX", "user": "root", "remote_path": "/userdata/roms",
+            "endpoints": {"lan": {"host": "10.0.0.5", "port": 22}}, "known_hosts": KEY}
+    for name, pw in (("home", "one"), ("away", "two")):
+        assert post(svc, "/api/v1/handheld/presets/save",
+                    {"kind": "deploy-rom", "preset": {**base, "name": name, "password": pw}})[0] == 200
+    code, body = post(svc, "/api/v1/handheld/presets/save",
+                      {"kind": "deploy-rom", "preset": {**base, "name": "away", "password": "three"},
+                       "previous_name": "home"})
+    assert code == 400 and "already exists" in body["error"]
+    assert sync.secrets.get("deploy-rom:away") == "OBSCURED-two"
+    assert sync.secrets.get("deploy-rom:home") == "OBSCURED-one"
+    assert sync.preset("deploy-rom", "away") and sync.preset("deploy-rom", "home")

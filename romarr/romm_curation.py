@@ -255,17 +255,14 @@ def parse_list(text: str) -> tuple[list[dict], list[str]]:
                if ln.strip() and not ln.lstrip().startswith("#")]
     first = records[0][1] if records else ""
     if "\t" in first and "platform" in [c.strip().lower() for c in first.split("\t")]:
-        # One reader over the rest of the text, so a quoted title that runs
-        # over several lines (export() writes those) stays one record; each
-        # error names the line the record starts on.
-        start = records[0][0]
-        reader = csv.reader(io.StringIO("\n".join(lines[start - 1:])), delimiter="\t")
-        header = [c.strip().lower() for c in next(reader)]
-        read = reader.line_num
-        for cells in reader:
-            number = start + read
-            read = reader.line_num
-            if not any(c.strip() for c in cells) or cells[0].lstrip().startswith("#"):
+        # Records are read one at a time, so a blank or comment line between
+        # records is skipped before it is parsed, while a quoted title that
+        # runs over several lines (export() writes those) stays one record.
+        # Each error names the line its record starts on.
+        header = [c.strip().lower() for c in next(csv.reader([first], delimiter="\t"))]
+        for number, cells in _tsv_records(lines, records[0][0]):
+            if cells is None:
+                errors.append(f"line {number}: a quoted field is never closed")
                 continue
             row = {name: (cells[i] if i < len(cells) else "").strip()
                    for i, name in enumerate(header)}
@@ -288,6 +285,37 @@ def parse_list(text: str) -> tuple[list[dict], list[str]]:
         entries.append({"platform": platform, "subfolder": sub, "file": parts[1],
                         "title": parts[2]})
     return entries, errors
+
+
+#: The most physical lines one quoted TSV record may span.
+TSV_RECORD_LINES = 50
+
+
+def _tsv_records(lines: list[str], header_line: int):
+    """(line number, cells) for each TSV record after the header line."""
+    buf: list[str] = []
+    start = 0
+    for number, line in enumerate(lines[header_line:], start=header_line + 1):
+        if not buf and (not line.strip() or line.lstrip().startswith("#")):
+            continue
+        if not buf:
+            start = number
+        buf.append(line)
+        text = "\n".join(buf)
+        try:
+            rows = list(csv.reader(io.StringIO(text), delimiter="\t", strict=True))
+        except csv.Error as exc:
+            if "end of data" in str(exc):
+                if len(buf) < TSV_RECORD_LINES:
+                    continue  # a quoted field is still open
+                yield start, None  # never closed: report it, read on from here
+                buf = []
+                continue
+            rows = list(csv.reader(io.StringIO(text), delimiter="\t"))
+        buf = []
+        yield start, (rows[0] if rows else [])
+    if buf:
+        yield start, None
 
 
 def match_list(entries: list[dict], roms: list[dict], *, strict: bool = False) -> dict:
