@@ -141,6 +141,11 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                             "nothing to play or download."),
     "/api/v1/release": ("GET", "Interactive search: scored candidates with the "
                                "reason for each score."),
+    "/api/v1/release/linked": ("GET", "Interactive search across your own library and "
+                                      "linked friends' libraries for ?game= (and "
+                                      "optional ?platform=), best first. Each row says "
+                                      "whether you already have it, can copy it from "
+                                      "the friend, or can only add it to Wanted."),
     "/api/v1/indexer/schema": ("GET", "The nine indexer types and their fields."),
     "/api/v1/metadata/schema": ("GET", "Metadata providers and their fields."),
     "/api/v1/metadata/lookup": ("GET", "Identify a file by ?filename=. Reports matched_by as "
