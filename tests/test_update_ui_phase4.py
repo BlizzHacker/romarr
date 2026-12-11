@@ -5081,6 +5081,40 @@ return {before,afterError,last,calls,returned:$('#up-pr-range').textContent};
     assert result["calls"] == [1, 2, 2] and result["returned"] == "26–30 of 31"
 
 
+
+@pytest.mark.parametrize("focus_target", ["body", "outside", "details"])
+def test_pr_pager_restores_focus_only_when_not_moved(focus_target):
+    """Keep keyboard focus on the pager unless the user has moved it."""
+    result = _update_actions("""
+const document={activeElement:null,body:{}};
+let complete;
+const j=async url=>{
+  if(url==='/api/v1/update/prs')return {items:data.rows,next_page:2};
+  if(url==='/api/v1/update/prs?page=2')return new Promise(resolve=>{complete=resolve;});
+  return data;
+};
+""", """
+await click('#up-pr-list');
+const next=$('#up-pr-older'), other=$('#up-advanced-toggle');
+const details=prButton(6);
+Object.defineProperty($('#up-pr-choices'),'innerHTML',{
+  set(){if(document.activeElement===details)document.activeElement=document.body;}
+});
+next.focus();
+const pending=click('#up-pr-older');
+while(!complete)await Promise.resolve();
+if(data.focus_target==='outside')other.focus();
+else document.activeElement=data.focus_target==='details'?details:document.body;
+complete({items:[{number:1,title:'Older PR'}]});
+await pending;
+const expected={body:$('#up-pr-newer'),outside:other,details:document.body};
+return {preserved:document.activeElement===expected[data.focus_target],
+  range:$('#up-pr-range').textContent};
+""", _payload(focus_target=focus_target, rows=[{"number": number, "title": f"Change {number}"}
+                                        for number in range(6, 1, -1)]))
+    assert result == {"preserved": True, "range": "6–6 of 6"}
+
+
 def test_rendered_pr_catalogue_row_supplies_the_inspected_number():
     result = _update_actions('''
 let inspected;
