@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from email.message import Message
 import importlib.util
+import json
 from io import BytesIO
 from pathlib import Path
 import subprocess
@@ -319,3 +320,50 @@ def test_ls_remote_rejects_a_missing_ref(monkeypatch):
     monkeypatch.setattr(ci.subprocess, "check_output", lambda *a, **k: "")
     with pytest.raises(KeyError):
         ci.ls_remote("refs/heads/main")
+
+
+class _Response:
+    """A minimal urlopen() response carrying a JSON body."""
+
+    def __init__(self, body):
+        self._body = json.dumps(body).encode()
+
+    def read(self, *args):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_a_spent_token_quota_retries_the_same_read_anonymously(monkeypatch):
+    seen = []
+
+    def urlopen(request, timeout):
+        seen.append(request.get_header("Authorization"))
+        if len(seen) == 1:
+            raise _quota_spent()
+        return _Response({"sha": HEAD})
+
+    monkeypatch.setenv("GH_TOKEN", "t0ken")
+    monkeypatch.setattr(ci, "urlopen", urlopen)
+    monkeypatch.setattr(ci, "sleep", lambda s: None)
+    assert ci.api("commits/refs/heads/main") == {"sha": HEAD}
+    assert seen == ["Bearer t0ken", None]
+
+
+def test_an_anonymous_quota_spent_too_still_fails_closed(monkeypatch):
+    calls = []
+
+    def urlopen(request, timeout):
+        calls.append(request.get_header("Authorization"))
+        raise _quota_spent()
+
+    monkeypatch.setenv("GH_TOKEN", "t0ken")
+    monkeypatch.setattr(ci, "urlopen", urlopen)
+    monkeypatch.setattr(ci, "sleep", lambda s: None)
+    with pytest.raises(HTTPError):
+        ci.api("pulls/188")
+    assert calls == ["Bearer t0ken", None]

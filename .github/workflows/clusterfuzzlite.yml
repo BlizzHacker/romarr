@@ -5,8 +5,14 @@ name: clusterfuzzlite
 # paths, and ZIP central directories. The targets are in fuzz/ and state the
 # contract each one checks.
 #
-#   pull request  Only when the parsers or the fuzz setup change; fuzzes the
-#                 changed code for 90 seconds ("code-change" mode).
+#   pull request  Only when a fuzzed parser or the fuzz setup changes; fuzzes
+#                 the changed code for 90 seconds ("code-change" mode).
+#                 Without a storage repository the action finds its corpus by
+#                 paging through every Actions artifact of the repository, which
+#                 spends thousands of API requests per run. Running it on every
+#                 PR that touched romarr/ exhausted the shared hourly token
+#                 quota and failed unrelated jobs, so it runs only when the code
+#                 the targets import changes.
 #   weekly        Fuzzes everything for 10 minutes ("batch" mode).
 #
 # Findings are uploaded to code scanning. The corpus is not persisted between
@@ -16,7 +22,16 @@ name: clusterfuzzlite
 on:
   pull_request:
     paths:
-      - "romarr/**"
+      # The modules the targets in fuzz/ import, and what they import.
+      - "romarr/dat.py"
+      - "romarr/dat_table.py"
+      - "romarr/nested_zip.py"
+      - "romarr/path_guard.py"
+      - "romarr/selection.py"
+      - "romarr/platforms.py"
+      - "romarr/release_classifier.py"
+      - "romarr/release_guards.py"
+      - "romarr/game_packages.py"
       - "fuzz/**"
       - ".clusterfuzzlite/**"
       - ".github/workflows/clusterfuzzlite.yml"
