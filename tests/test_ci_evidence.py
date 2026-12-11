@@ -348,6 +348,7 @@ def test_a_spent_token_quota_retries_the_same_read_anonymously(monkeypatch):
         return _Response({"sha": HEAD})
 
     monkeypatch.setenv("GH_TOKEN", "t0ken")
+    monkeypatch.setenv("CI_EVIDENCE_PUBLIC_PR", "false")
     monkeypatch.setattr(ci, "urlopen", urlopen)
     monkeypatch.setattr(ci, "sleep", lambda s: None)
     assert ci.api("commits/refs/heads/main") == {"sha": HEAD}
@@ -362,8 +363,29 @@ def test_an_anonymous_quota_spent_too_still_fails_closed(monkeypatch):
         raise _quota_spent()
 
     monkeypatch.setenv("GH_TOKEN", "t0ken")
+    monkeypatch.setenv("CI_EVIDENCE_PUBLIC_PR", "false")
     monkeypatch.setattr(ci, "urlopen", urlopen)
     monkeypatch.setattr(ci, "sleep", lambda s: None)
     with pytest.raises(HTTPError):
         ci.api("pulls/188")
     assert calls == ["Bearer t0ken", None]
+
+
+def test_a_quota_refusal_on_the_last_attempt_still_gets_an_anonymous_read(monkeypatch):
+    """After two 503s, the token quota refusal must not hide behind a URLError."""
+    calls = []
+
+    def urlopen(request, timeout):
+        calls.append(request.get_header("Authorization"))
+        if len(calls) <= 2:
+            raise HTTPError("https://api.github.com/x", 503, "busy", Message(), None)
+        raise _quota_spent()
+
+    monkeypatch.setenv("GH_TOKEN", "t0ken")
+    monkeypatch.setenv("CI_EVIDENCE_PUBLIC_PR", "false")
+    monkeypatch.setattr(ci, "urlopen", urlopen)
+    monkeypatch.setattr(ci, "sleep", lambda s: None)
+    with pytest.raises(HTTPError) as refused:
+        ci.api("commits/refs/heads/main")
+    assert refused.value.code == 403
+    assert calls == ["Bearer t0ken", "Bearer t0ken", "Bearer t0ken", None]

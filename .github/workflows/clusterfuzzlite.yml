@@ -22,16 +22,34 @@ name: clusterfuzzlite
 on:
   pull_request:
     paths:
-      # The modules the targets in fuzz/ import, and what they import.
+      # The modules the targets in fuzz/ import, and everything they import in turn
+      # (transitive closure, function-level imports included).
+      - "romarr/audit_archive.py"
+      - "romarr/chd_header.py"
+      - "romarr/clamav.py"
+      - "romarr/compressatorium.py"
       - "romarr/dat.py"
       - "romarr/dat_table.py"
+      - "romarr/file_reports.py"
+      - "romarr/game_packages.py"
+      - "romarr/hashes.py"
+      - "romarr/import_duplicates.py"
+      - "romarr/library.py"
+      - "romarr/library_rename.py"
       - "romarr/nested_zip.py"
       - "romarr/path_guard.py"
-      - "romarr/selection.py"
       - "romarr/platforms.py"
+      - "romarr/quarantine.py"
       - "romarr/release_classifier.py"
       - "romarr/release_guards.py"
-      - "romarr/game_packages.py"
+      - "romarr/request_evidence.py"
+      - "romarr/request_identity.py"
+      - "romarr/scanners.py"
+      - "romarr/selection.py"
+      - "romarr/switch_attach.py"
+      - "romarr/switch_report.py"
+      - "romarr/tar_archive.py"
+      - "romarr/titled.py"
       - "fuzz/**"
       - ".clusterfuzzlite/**"
       - ".github/workflows/clusterfuzzlite.yml"

@@ -68,7 +68,10 @@ def api(path):
         headers["Authorization"] = "Bearer " + token
     url = "https://api.github.com/repos/" + REPOSITORY + "/" + path
     request = Request(url, headers=headers)
-    for attempt, delay in enumerate((2, 4, 0), start=1):
+    delays = (2, 4, 0)
+    attempt = 0
+    while attempt < len(delays):
+        delay = delays[attempt]
         try:
             with urlopen(request, timeout=15) as response:
                 return json.load(response)
@@ -87,6 +90,9 @@ def api(path):
                           file=sys.stderr)
                     headers.pop("Authorization", None)
                     request = Request(url, headers=headers)
+                    # The anonymous read is its own attempt: it does not use up
+                    # one of the three, so a quota refusal on the last one still
+                    # gets the anonymous try and its HTTPError is what surfaces.
                     continue
             if not delay or error.code not in (500, 502, 503, 504):
                 raise
@@ -96,10 +102,10 @@ def api(path):
                     or int(retry_after) > delay):
                 raise
             error.close()
+        attempt += 1
         print(f"CI metadata API unavailable (attempt {attempt}/3); retrying in {delay}s",
               file=sys.stderr)
         sleep(delay)
-    # Reached only when the anonymous retry was the last attempt left.
     raise URLError("CI metadata API unavailable")
 
 
