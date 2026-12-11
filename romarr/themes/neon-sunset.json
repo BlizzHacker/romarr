@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "neon-sunset",
+  "name": "Neon Sunset",
+  "author": "ROMarr",
+  "description": "Synth-pop purple and hot pink over a glowing grid.",
+  "base": "dark",
+  "radius": "round",
+  "font": "rounded",
+  "style": "neon",
+  "texture": "grid",
+  "colors": {
+    "bg": "#1a0b2e",
+    "surface": "#241240",
+    "surface-2": "#2e1850",
+    "surface-3": "#3d2066",
+    "rail": "#12071f",
+    "rail-2": "#2a1548",
+    "line": "#4a2a78",
+    "line-soft": "#301a52",
+    "fg": "#fbeaff",
+    "fg-2": "#dcbcf2",
+    "dim": "#a98ac8",
+    "ok": "#4dffb4",
+    "warn": "#ffd166",
+    "bad": "#ff5a85",
+    "info": "#4dd2ff",
+    "art": "#0d0517",
+    "accent": "#ff3fa4"
+  }
+}
