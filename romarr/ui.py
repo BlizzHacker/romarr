@@ -351,6 +351,7 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
   border:1px solid var(--line);box-shadow:var(--edge)}
 .btn.ghost:hover:where(:not(:disabled)){background:var(--surface-2);border-color:var(--accent-line);
   filter:none}
+.btn.ghost.accent-label{color:var(--accent-text);font-weight:700}
 .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .card{background:var(--surface);border:1px solid var(--line);
   border-radius:var(--r-lg);padding:16px 18px;margin-bottom:14px;
@@ -698,9 +699,10 @@ html:not(.sidebar-ready):has(#fallback-accent-4:checked){--accent:#2dd4bf;}
 html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 /* System → Update */
 .update-overview{container-type:inline-size}
-.update-head{display:grid;grid-template-columns:minmax(0,1fr) max-content max-content;align-items:center;column-gap:8px}
-#up-advanced-toggle{grid-area:1/3;inline-size:8.5rem;white-space:nowrap;padding-inline:10px}
-#up-advanced-toggle[aria-expanded=true]{background:var(--surface-2);border-color:var(--accent-line);color:var(--accent-text)}
+:is(.update-head,.status-connections-head){display:grid;grid-template-columns:minmax(0,1fr) max-content max-content;align-items:center;column-gap:8px}
+:is(#up-advanced-toggle,#status-advanced-toggle){grid-area:1/3}
+:is(#up-advanced-toggle,#status-advanced-toggle){inline-size:8.5rem;white-space:nowrap;padding-inline:10px}
+:is(#up-advanced-toggle,#status-advanced-toggle)[aria-expanded=true]{background:var(--surface-2);border-color:var(--accent-line);color:var(--accent-text)}
 #up-check-indicator{display:flex;align-items:center;justify-content:center;width:1em}
 #up-check-indicator .update-check-icon[data-state="warning"]{color:var(--bad)}
 #up-msg p{margin:0;overflow-wrap:anywhere}
@@ -739,7 +741,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .update-install-dialog [data-switch-note]{margin:8px 0 0;overflow-wrap:anywhere}
 .update-install-actions{display:flex;justify-content:flex-end;gap:8px}
 .update-install-actions .btn{margin-top:12px}
-.update-head h2{margin:0;font-size:24px;line-height:1.2;overflow-wrap:anywhere}
+:is(.update-head,.status-connections-head) h2{margin:0;font-size:24px;line-height:1.2;overflow-wrap:anywhere}
 .card .update-head p.help{margin:6px 0 0;line-height:1.45}
 #up-update-actions{grid-column:1/-1}
 #up-update-heading{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px}
@@ -773,11 +775,17 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   .update-check-row .btn{padding-inline:12px}
 }
 @container (max-width:30rem){
-  .update-head{row-gap:8px}
-  .update-head>.update-heading-group{grid-column:1/-1}
+  :is(.update-head,.status-connections-head){row-gap:8px}
+  .update-head>.update-heading-group,.status-connections-head>h2{grid-column:1/-1}
   .update-head>.update-check-row,
   .update-head:has(#up-apply:not(:disabled),#update-heading[data-installing]) #up-update-actions{grid-area:2/2}
-  #up-advanced-toggle{grid-area:2/3}
+  :is(#up-advanced-toggle,#status-advanced-toggle){grid-area:2/3}
+}
+@container (max-width:18rem){
+  .update-head{grid-template-columns:minmax(0,1fr)}
+  .update-head>.update-check-row,
+  .update-head:has(#up-apply:not(:disabled),#update-heading[data-installing]) #up-update-actions{grid-area:2/1;justify-content:flex-end}
+  #up-advanced-toggle{grid-area:3/1;justify-self:end}
 }
 #up-update-actions:empty{display:none}
 #up-plugin-msg{position:relative}
@@ -800,11 +808,80 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 @media(prefers-reduced-motion:reduce){.update-check-icon[data-state="checking"]{animation:none}}
 #up-msg:empty:empty,#up-plugin-msg:empty,#up-advanced-message:empty{display:none}
 .update-action-error{color:var(--warn)}
-.update-comparison{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2)}
-.update-comparison>div{display:grid;align-content:start;gap:3px;padding:8px 12px;overflow-wrap:anywhere}
-.update-comparison>div+div{border-left:1px solid var(--line)}
-.update-comparison>div>span{font-size:11px;line-height:1.25;color:var(--fg-2)}
-.update-comparison strong{min-width:0;font-size:14px;line-height:1.25}
+:is(.update-comparison,.status-metrics,.status-playback-metrics){display:grid;grid-template-columns:repeat(4,minmax(0,1fr));margin-top:12px;border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2)}
+:is(.update-comparison,.status-metrics,.status-playback-metrics)>div{display:grid;align-content:start;gap:3px;padding:8px 12px;overflow-wrap:anywhere}
+:is(.update-comparison,.status-metrics,.status-playback-metrics)>div+div{border-left:1px solid var(--line)}
+:is(.update-comparison,.status-metrics,.status-playback-metrics)>div>span{font-size:11px;line-height:1.25;color:var(--fg-2)}
+:is(.update-comparison,.status-metrics,.status-playback-metrics) :is(strong,b){min-width:0;font-size:14px;line-height:1.25}
+
+/* System → Status */
+.status-overview h3,.status-connections h3{margin-bottom:8px}
+.status-overview .status-metrics{margin:8px 0}
+@media(min-width:621px){
+  .status-overview .status-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .status-metrics>div:nth-child(3n+1){border-left:0}
+  .status-metrics>div:nth-child(n+4){border-top:1px solid var(--line)}
+}
+.status-overview p.help{margin:0 0 8px}
+.status-overview p.help:last-child{margin-bottom:0}
+.status-connections{container-type:inline-size}
+.status-connections table{display:table;width:100%;table-layout:fixed}
+.status-connections td{padding:7px 8px;vertical-align:top;overflow-wrap:anywhere}
+.status-connections td:nth-child(1){width:32%}
+.status-connections td:nth-child(2){width:21%;white-space:nowrap;overflow-wrap:normal}
+@container(max-width:36rem){
+  .status-connections table,.status-connections tbody{display:block;width:100%}
+  .status-connections tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 8px;padding:6px 0}
+  .status-connections tr+tr{border-top:1px solid var(--line)}
+  .status-connections td:nth-child(n){width:auto;min-width:0;padding:0;border:0}
+  .status-connections td:nth-child(2){text-align:end}
+  .status-connections td:nth-child(3){grid-column:1/-1}
+}
+.status-connections-head{margin-bottom:8px}
+.status-advanced>.status-section{margin:0;border:0;
+  border-radius:0;background:transparent;box-shadow:none;overflow-wrap:anywhere}
+.status-section h4{margin:12px 0 6px}
+.status-platform-list{display:grid;gap:4px;margin:0;padding:0;list-style:none}
+.status-platform-list li{overflow-wrap:anywhere}
+.status-platform-list li span{color:var(--fg-2)}
+.status-section .status-pairing-heading{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+@media(max-width:480px) and (orientation:portrait){
+  .status-section .status-pairing-heading{margin-top:8px;padding-top:8px}
+}
+
+.status-section .status-playback-metrics{margin:0 0 8px}
+.status-section label+input{margin-bottom:8px}
+.status-section .testline:not(:empty){margin-top:8px}
+.status-section .row{flex-wrap:wrap;gap:8px}
+.status-section .testline:empty{display:none}
+.status-section .row :is(button,select,input){min-width:0;max-width:100%}
+.status-section .row button{white-space:normal}
+.status-action-group{display:grid}
+.status-action-group+.status-action-group{margin-top:12px}
+.status-action-group h4{margin:0 0 4px}
+.status-action-group>.row select{width:auto}
+.status-export-select:focus{border-color:var(--line);box-shadow:var(--edge)}
+.status-export-select:focus-visible{outline:1px solid var(--accent-line);outline-offset:2px}
+.btn.ghost.status-export-select[data-selection-complete]{background:var(--surface);border-color:var(--line);box-shadow:var(--edge);outline-color:var(--line)}
+.status-webhook-form{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:end;margin:0 0 10px}
+.status-webhook-form>div:first-child{flex:0 1 27rem;min-width:0;width:100%}
+.status-webhook-form label{display:block;margin:0 0 4px}
+.status-webhook-form #ggr-base{margin:0}
+
+
+@media(max-width:480px) and (orientation:portrait){
+  #page .status-connections,#page .status-overview{padding-block:10px;margin-bottom:8px}
+  .status-connections-head{margin-bottom:4px}
+  .status-connections p.help{margin-bottom:6px}
+  .status-connections td{padding-block:5px}
+  .status-overview .status-metrics{margin-block:6px}
+  .status-metrics>div{padding-block:5px}
+  .status-section h4{margin-block:8px 4px}
+  .status-section .row{row-gap:5px}
+  .status-section #ggr-base{margin:0 0 5px}
+  .status-section .row:has(#ggr-build){margin-bottom:6px}
+
+}
 .update-comparison.has-build-dates{grid-template-columns:repeat(4,minmax(0,1fr))}
 .update-comparison .update-build-revision{white-space:nowrap;font-size:.85em}
 .update-comparison .update-build-clock{white-space:nowrap}
@@ -814,7 +891,7 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
 .card p.update-install{margin:8px 0 0;padding-inline-start:13px;line-height:1.4;overflow-wrap:anywhere}
 #page p.help.update-install{font-size:12px}
 @media(max-width:370px){#page p.help.update-install{font-size:11px}}
-#page:has(>.update-overview){max-width:1200px}
+#page:has(>:is(.update-overview,.status-connections)){max-width:1200px}
 .update-installation-card{container-type:inline-size}
 @media(min-width:821px){.update-installation-card{padding-bottom:10px}}
 .update-settings{display:table;width:100%;table-layout:fixed}
@@ -835,12 +912,13 @@ html:not(.sidebar-ready):has(#fallback-accent-5:checked){--accent:#7bd88f;}
   .update-settings th,.update-settings td{padding-inline:.5rem}
   .update-settings tbody td:nth-child(2){color:var(--fg)}
 }
-#page .update-advanced{margin:0 0 16px;padding:0;background:var(--surface);border-color:var(--line)}
-#page .update-advanced[hidden]{display:none}
-#page .update-advanced>h3{margin:0;padding:13px 20px}
-.update-advanced-section{border-top:1px solid var(--line);padding:14px 20px}
-.update-advanced-section h3{margin-bottom:6px}
-.card .update-advanced-section p.help,.update-plugins>p.help{margin:0 0 10px}
+#page :is(.update-advanced,.status-advanced){margin:0 0 16px;padding:0;background:var(--surface);border-color:var(--line)}
+#page :is(.update-advanced,.status-advanced)[hidden]{display:none}
+#page :is(.update-advanced,.status-advanced)>h3{margin:0;padding:13px 20px}
+:is(.update-advanced-section,.status-advanced>.status-section){border-top:1px solid var(--line);padding:14px 20px}
+:is(.update-advanced-section,.status-section) h3{margin-bottom:6px}
+.card :is(.update-advanced-section,.status-section) p.help,.update-plugins>p.help{margin:0 0 10px}
+.card .status-section p.help{max-width:none;text-wrap:pretty}
 #up-advanced-message:not(:empty){margin:0 0 8px}
 #up-advanced-message p{margin:0}
 .update-release-pages{display:flex;align-items:center;justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:8px}
@@ -979,10 +1057,10 @@ body:has(#chat-dock-fab-wrap:not([hidden])) #page:has(.update-overview){
   .update-plugin-table td[data-label]::before{content:attr(data-label) ": ";color:var(--fg-2)}
 }
 @media(max-width:620px){
-  .update-comparison,.update-comparison.has-build-dates{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .update-comparison>div:nth-child(odd){border-left:0}
-  .update-comparison>div:nth-child(n+3){border-top:1px solid var(--line)}
-  #page .update-advanced>h3,.update-advanced-section{padding:12px 14px}
+  .update-comparison,.update-comparison.has-build-dates,.status-metrics,.status-playback-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+  :is(.update-comparison,.status-metrics,.status-playback-metrics)>div:nth-child(odd){border-left:0}
+  :is(.update-comparison,.status-metrics,.status-playback-metrics)>div:nth-child(n+3){border-top:1px solid var(--line)}
+  #page :is(.update-advanced,.status-advanced)>h3,.update-advanced-section{padding:12px 14px}
   .update-pr-table .update-plugin-details-cell{text-align:center}
 }
 """
@@ -1545,7 +1623,10 @@ def _nav_html() -> str:
 
 JS = r"""
 const $=s=>document.querySelector(s);
-const j=(u,o)=>fetch(u,o).then(r=>r.json());
+const j=(url,options,requireSuccess=false)=>fetch(url,options).then(response=>{
+  if(requireSuccess&&!response.ok)throw new Error('Request failed: HTTP '+response.status);
+  return response.json();
+});
 const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>
   ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 // Library counts here run to six figures; grouped, they are readable at a
@@ -7058,18 +7139,52 @@ const installedBuildIdentity=(build,runningVersion='',nightlyRevision='')=>{
     const type=build.type==='release'?'Release'
       :build.source_repository==='BlizzHacker/romarr'&&build.source_ref==='refs/heads/main'?'Nightly':'Development';
     const revision=type==='Release'?build.source_ref.replace(/^refs\/tags\//,''):build.source_revision.slice(0,8);
-    return {known,type,revision,label:type+' · '+revision};
+    return {known,type,revision,label:type+' · '+(type==='Release'?displayStableVersion(revision):revision)};
   }
   const revision=nightlyRevision?nightlyRevision.slice(0,8)
     :build?.version_known!==false&&runningVersion&&runningVersion!=='0.0.0+unknown'?runningVersion:'';
-  const label=nightlyRevision?'Nightly · '+revision:revision?revision+' · channel unverified':'Unverified';
+  const label=nightlyRevision?'Nightly · '+revision:revision?displayStableVersion(revision)+' · channel unverified':'Unverified';
   return {known,type:'Unknown',revision,label};
+};
+const updateChannels=[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']];
+const numericDate={year:'numeric',month:'numeric',day:'numeric'};
+const localDay=new Intl.DateTimeFormat(undefined,numericDate);
+const calendarDay=new Intl.DateTimeFormat(undefined,{...numericDate,timeZone:'UTC'});
+const useUsDateSeparators=localDay.resolvedOptions().locale==='en-US';
+const formatDay=(date,formatter=localDay)=>{
+  const formatted=formatter.format(date);
+  return useUsDateSeparators?formatted.replaceAll('/','-'):formatted;
+};
+const buildDate=(value,stamp)=>{
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return {label:'—',instant:null};
+  const date=_parseUtc(value+'T00:00:00Z');
+  if(!date||date.toISOString().slice(0,10)!==value)return {label:'—',instant:null};
+  const instant=typeof stamp==='string'&&stamp.startsWith(value+'T')?_parseUtc(stamp):null;
+  return {label:instant?formatDay(instant):formatDay(date,calendarDay),instant};
+};
+const publicationBuildDate=value=>buildDate(typeof value==='string'?value.slice(0,10):'',value);
+const installedBuildDate=(build,check)=>{
+  const checked=buildDate(check.installed_build_date,check.installed_build_at);
+  return checked.label==='—'
+    ?publicationBuildDate(hasUpdateBuildIdentity(build)?build.source_committed_at:''):checked;
 };
 const buildIdentityLine=(build,runningVersion)=>{
   const {known,type,label}=installedBuildIdentity(build,runningVersion);
   return '<p class="help">Build: <b>'+esc(label)+'</b>'
     +(known?' &middot; <code>'+esc(build.source_ref)+'</code>':'')
     +(type==='Release'?' &middot; <code>'+esc(build.source_revision.slice(0,8))+'</code>':'')+'</p>';
+};
+const statusVersionLabel=(build,runningVersion,installedChannel,check)=>{
+  const channel=updateChannels.find(([id])=>id===installedChannel)?.[1];
+  const {known,type,revision}=installedBuildIdentity(build,runningVersion);
+  const version=type==='Release'?displayStableVersion(revision)
+    :runningVersion&&runningVersion!=='0.0.0+unknown'&&build?.version_known!==false
+      ?displayStableVersion(runningVersion):'';
+  if(!channel)return version||'—';
+  const date=installedBuildDate(build,check).label;
+  const detail=installedChannel==='stable'?version
+    :date!=='—'?date:type==='Release'?version:known?build.source_revision.slice(0,8):'';
+  return channel+(detail?' · '+detail:'');
 };
 const autoApplyDetail=(settings,install)=>{
   const st=settings||{},kind=(install||{}).kind;
@@ -7118,6 +7233,17 @@ const statsUpdateMessage=(stats,update)=>{
     +esc(latest)+(nightly?' (Nightly revision)':'')+' is available; this install is running '
     +esc(running)+'. '+esc(action)+'</p></div>';
 };
+
+const advancedToggleMarkup=prefix=>'<button class="btn ghost" type="button" id="'+prefix
+  +'-advanced-toggle" aria-expanded="false" aria-controls="'+prefix+'-advanced-card">Show Advanced</button>';
+const bindAdvancedToggle=(prefix,isCurrent)=>{
+  $('#'+prefix+'-advanced-toggle').onclick=()=>{
+    if(!isCurrent()||typeof ROMTHEME==='undefined')return;
+    ROMTHEME.setUiMode(ROMTHEME.uiMode()==='advanced'?'simple':'advanced');
+  };
+};
+
+const displayStableVersion=version=>version.replace(/^v(?=\d)/i,'').replace(/^(\d+\.\d+)\.0$/,'$1');
 
 RENDER.stats=async()=>{
   const viewVersion=typeof pageVersion==='number'?pageVersion:null;
@@ -9416,122 +9542,114 @@ RENDER.general=async()=>{
 
 /* ---------------- system ---------------- */
 RENDER.status=async()=>{
+  if(typeof activePage==='string'&&activePage!=='status')return;
   const viewVersion=typeof pageVersion==='number'?pageVersion:null;
   const runId=RENDER._statusRunId=(RENDER._statusRunId||0)+1;
   const current=()=>runId===RENDER._statusRunId
     &&(typeof activePage!=='string'||activePage==='status')
     &&(viewVersion===null||pageVersion===viewVersion);
-  const h=await j('/api/v1/system/status');
+  const validStatus=data=>data&&typeof data.version==='string'&&!data.error;
+  $('#page').innerHTML='<div class="empty" role="status">Reading system status…</div>';
+  let h;
+  try{h=await j('/api/v1/system/status',undefined,true);}catch(_){}
+  if(!current())return;
+  if(!validStatus(h)){
+    $('#page').innerHTML='<section class="card update-heading-group"><h2 role="status">Couldn’t Load System Status</h2> <button class="btn ghost" id="status-retry">Try Again</button></section>';
+    $('#status-retry').onclick=()=>{if(current())RENDER.status();};
+    return;
+  }
   if(h.dats_loading){
     // Update only the DAT tiles: re-rendering the page would reset its forms.
     const poll=async()=>{
       if(!current()||!$('#status-dats'))return;
-      const s=await j('/api/v1/system/status').catch(()=>null);
+      const s=await j('/api/v1/system/status',undefined,true).catch(()=>null);
       if(!current()||!$('#status-dats'))return;
-      if(!s||s.dats_loading){setTimeout(poll,3000);return;}
+      if(!validStatus(s)||s.dats_loading){setTimeout(poll,3000);return;}
       $('#status-dats').innerHTML='<b>'+(s.dats||0)+'</b><span>DATs loaded</span>';
-      $('#status-dat-games').innerHTML='<b>'+(s.dat_games||0)+'</b><span>Known dumps</span>';
+      $('#status-dat-games').innerHTML='<b>'+(s.dat_games||0)+'</b><span>Games in DATs</span>';
     };
     setTimeout(poll,3000);
   }
   if(!current())return;
-  const row=(l,ok,extra='')=>`<tr><td>${l}</td>
-    <td><span class="dot ${ok?'up':'down'}"></span>${ok?'OK':'Not available'}</td>
-    <td style="color:var(--dim)">${esc(extra)}</td></tr>`;
-  const g=h.ggrequestz||{};
-  $('#page').innerHTML=`<div class="card"><h3>Connections</h3><p class="help">Problems, explanations and fixes are on the <a href="#health" data-go="health">Health page</a>.</p><table><tbody>
-      ${row('Prowlarr',h.prowlarr,h.prowlarr_url)}
-      ${(h.clients||[]).map(c=>row(
-        `${c.name} <span class="pill">${esc(c.protocol)}</span>`,
-        c.ok, c.configured?c.url:'not configured')).join('')}
-      ${(h.libraries||[]).length
-        ? (h.libraries||[]).map(l=>row(
-            `${esc(l.name)} <span class="pill">${esc(l.type)}</span>${
-              l.is_default?' <span class="pill">default</span>':''}`,
-            l.ok && l.path_exists,
-            !l.ok ? (l.url||'unreachable')
-                  : (l.path_exists ? l.path : (l.path_hint||l.path)))).join('')
-        : row('RomM',h.romm,h.romm_url)
-          +row('ROM library',h.library,h.library?h.library_path:(h.library_path_hint||h.library_path))}
-      ${g.configured?row('GG Requestz page',g.ok,
-          g.url+' (reachability only; request delivery is configured below)')
-        :`<tr><td>GG Requestz page</td><td><span class="dot"></span>not configured</td>
-          <td style="color:var(--dim)">GGREQUESTZ_URL only adds and checks the
-          front-end link; it does not deliver requests</td></tr>`}
-      ${h.stream_url
-        ? row('Stream server',(h.play_routes||{}).stream>0,h.stream_url)
-        : `<tr><td>Stream server</td><td><span class="dot"></span>not configured</td>
-           <td style="color:var(--dim)">set STREAM_SERVER_URL to play PS2, GameCube,
-           Wii, Dreamcast and 3DS here</td></tr>`}
-      ${(h.clamav||{}).configured
-        ? row('ClamAV (scans downloads before import)',(h.clamav||{}).ok,
-              (h.clamav||{}).ok?`${(h.clamav||{}).address} — ${(h.clamav||{}).version}`
-                :((h.clamav||{}).problem||''))
-        : `<tr><td>ClamAV</td><td><span class="dot"></span>not configured</td>
-           <td style="color:var(--dim)">turn it on under Media Management to scan
-           downloads before they reach the library</td></tr>`}
-      ${(h.retroarch_nci||{}).configured
-        ? row('RetroArch (network commands)',(h.retroarch_nci||{}).ok,
-              (h.retroarch_nci||{}).ok
-                ?`${esc((h.retroarch_nci||{}).label)} — ${esc((h.retroarch_nci||{}).engine)}${
-                    (h.retroarch_nci||{}).state==='playing'||(h.retroarch_nci||{}).state==='paused'
-                    ?`, playing ${esc((h.retroarch_nci||{}).game||'content')} (${esc((h.retroarch_nci||{}).system_id||'')})`
-                    :', nothing loaded'} — reports what is playing, never which cores are installed`
-                :((h.retroarch_nci||{}).problem||''))
-        : `<tr><td>RetroArch (network commands)</td><td><span class="dot"></span>not configured</td>
-           <td style="color:var(--dim)">set RETROARCH_NCI_HOST to a RetroArch with
-           network_cmd_enable = "true" (UDP 55355); ROMarr only reads from it</td></tr>`}
-      ${(h.moonlight||{}).configured
-        ? row(esc((h.moonlight||{}).kind_label||'Moonlight host'),
-              (h.moonlight||{}).ok,
-              (h.moonlight||{}).ok?(h.moonlight||{}).label
-                                  :((h.moonlight||{}).problem||''))
-        : `<tr><td>Moonlight host</td><td><span class="dot"></span>not configured</td>
-           <td style="color:var(--dim)">set MOONLIGHT_HOST to a Wolf, Sunshine or
-           Steam Headless machine</td></tr>`}
+  const row=(label,ok,target='',state=ok?'OK':'Not available',badges='')=>`<tr role="row"><td role="cell">${esc(label)}${badges}</td>
+    <td role="cell"><span class="dot${state==='OK'?' up':state==='Not available'?' down':''}"></span>${esc(state)}</td>
+    <td role="cell" style="color:var(--dim)">${esc(target)}</td></tr>`;
+  const hostTarget=service=>{
+    const host=service.host||'';
+    if(!host||!service.port)return host;
+    return (host.includes(':')&&!host.startsWith('[')?'['+host+']':host)+':'+service.port;
+  };
+  const g=h.ggrequestz||{}, clamav=h.clamav||{}, retro=h.retroarch_nci||{}, moonlight=h.moonlight||{};
+  const retroActivity=retro.ok
+    ?retro.state==='playing'||retro.state==='paused'
+      ?(retro.state==='paused'?'Paused: ':'Playing: ')+(retro.game||'content')+(retro.system_id?' ('+retro.system_id+')':'')
+      :'Nothing loaded'
+    :retro.problem;
+  const retroDetails=[hostTarget(retro),retroActivity].filter(Boolean).join(' — ');
+  const connectionRows=[
+    row('Prowlarr',false,h.prowlarr_url,h.prowlarr?'Configured':'Not configured'),
+    ...(h.clients||[]).map(c=>row(c.name,c.ok,c.url||c.save_path,
+      c.configured===false?'Not configured':undefined,
+      c.protocol?' <span class="pill">'+esc(c.protocol)+'</span>':'')),
+    ...((h.libraries||[]).length
+      ? h.libraries.map(l=>row(l.name,l.ok&&l.path_exists&&l.readable!==false,l.path||l.url,undefined,
+        (l.type?' <span class="pill">'+esc(l.type)+'</span>':'')+(l.is_default?' <span class="pill">default</span>':'')))
+      : [row('RomM',h.romm,h.romm_url,h.romm_url?undefined:'Not configured'),
+         row('ROM library',h.library,h.library_path)]),
+    row('GG Requestz page',g.ok,g.url,g.configured?undefined:'Not configured'),
+    row('Stream server',false,h.stream_url,h.stream_url?'Configured':'Not configured'),
+    row('ClamAV',clamav.ok,clamav.configured?clamav.address:'Enable in Media Management',
+      clamav.configured?undefined:'Not configured'),
+    row('RetroArch (network commands)',retro.ok,retro.configured?retroDetails:'Set RETROARCH_NCI_HOST',
+      retro.configured?undefined:'Not configured'),
+    row(moonlight.kind_label||'Moonlight host',moonlight.ok,hostTarget(moonlight),
+      moonlight.configured?undefined:'Not configured'),
+  ];
+  $('#page').innerHTML=`<div class="card status-connections"><div class="status-connections-head"><h2>Connections</h2>
+    ${advancedToggleMarkup('status')}</div><p class="help">See the <a href="#health" data-go="health">Health page</a> for troubleshooting.</p><table role="table" aria-label="Connections"><tbody role="rowgroup">
+    ${connectionRows.join('')}
     </tbody></table></div>
-    <div class="card"><h3>About</h3><div class="st">
-      <div><b>${esc(h.version||"unknown")}</b><span>Version</span></div>
+    <div class="card status-overview"><h3>About</h3><div class="status-metrics">
+      <div><b>${esc(statusVersionLabel(h.build,h.version,h.installed_channel,h))}</b><span>Version</span></div>
       <div><b>${h.platforms}</b><span>Platforms</span></div>
-      <div id="status-dats"><b>${h.dats_loading?"…":(h.dats||0)}</b><span>${h.dats_loading?"Loading DATs":"DATs loaded"}</span></div>
-      <div id="status-dat-games"><b>${h.dat_games||0}</b><span>Known dumps</span></div>
+      <div id="status-dats"><b>${h.dats_loading?"…":(h.dats||0)}</b><span>${h.dats_loading?"Loading DATs…":"DATs loaded"}</span></div>
+      <div id="status-dat-games"><b>${h.dat_games||0}</b><span>Games in DATs</span></div>
       <div><b>${h.events}</b><span>History events</span></div>
       <div><b>${esc(h.uptime)}</b><span>Uptime</span></div>
-    </div>${buildIdentityLine(h.build,h.version)}<p class="help"><a href="https://romarr.app/privacy" target="_blank" rel="noopener noreferrer">Privacy policy</a> · <a href="mailto:me@romarr.app">Contact support</a> · <a href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Discord</a> · <a href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Open Collective</a> · <a href="https://github.com/BlizzHacker/romarr" target="_blank" rel="noopener noreferrer">GitHub</a></p></div>
-    <details class="adv"><summary>Advanced: Backup, export, GG Requestz webhook &amp; game streaming hosts</summary>
+    </div><p class="help"><a href="https://romarr.app/privacy" target="_blank" rel="noopener noreferrer">Privacy policy</a> · <a href="mailto:me@romarr.app">Contact support</a> · <a href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Discord</a> · <a href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Open Collective</a> · <a href="https://github.com/BlizzHacker/romarr" target="_blank" rel="noopener noreferrer">GitHub</a></p></div>
+    <section class="card status-advanced" id="status-advanced-card" aria-labelledby="status-advanced-heading" hidden><h3 id="status-advanced-heading">Advanced Options</h3>
+    <div class="card status-section"><h3>Backup and Export</h3>
+    <div class="status-action-group"><div><p class="help">Download a backup or restore settings from a file. The standard backup excludes credentials.</p></div>
+    <div class="row" style="flex-wrap:wrap;gap:8px">
+      <button class="btn ghost accent-label" id="bk-dl">Download Settings Backup</button>
+      <button class="btn ghost" id="bk-dls">Download Backup with Credentials</button>
+      <button class="btn ghost" id="bk-rs">Restore Settings…</button>
+      <input type="file" id="bk-file" accept="application/json" style="display:none">
+    </div>
+    <div id="bk-msg" class="testline" role="status"></div></div>
+    <div class="status-action-group"><div><h4>Export Lists</h4><p class="help">Choose a list and download it as JSON or CSV.</p></div>
+    <div class="row" style="flex-wrap:wrap;gap:8px">
+      <select class="btn ghost status-export-select" id="ex-what" aria-label="List to export">
+        <option value="library">Library</option>
+        <option value="wanted">Wanted list</option>
+        <option value="blocklist">Blocklist</option>
+      </select>
+      <select class="btn ghost status-export-select" id="ex-fmt" aria-label="Export format"><option value="json">JSON</option>
+        <option value="csv">CSV</option></select>
+      <button class="btn ghost" id="ex-go">Download Export</button>
+    </div>
+    </div><div class="status-action-group"><div><h4>Or Export for a Frontend</h4></div>
+    <div class="row" style="flex-wrap:wrap;gap:8px" id="fe-row"></div>
+    </div>
+    </div>
     ${ggrequestzCard(g)}
     ${playCard(h.play_routes||{})}
     ${moonlightCard(h.moonlight||{})}
-    <div class="card"><h3>Backup and export</h3>
-    <p class="help">A snapshot restores an install: settings, libraries,
-    indexers, clients, history and the wanted list. Credentials are stripped
-    unless you ask for them, so the safe file is the default and the one
-    holding secrets takes a deliberate click.</p>
-    <div class="row" style="flex-wrap:wrap;gap:8px">
-      <button class="btn" id="bk-dl">Download backup</button>
-      <button class="btn ghost" id="bk-dls">Download with credentials</button>
-      <button class="btn ghost" id="bk-rs">Restore from file…</button>
-      <input type="file" id="bk-file" accept="application/json" style="display:none">
-    </div>
-    <div id="bk-msg" class="testline"></div>
-    <p class="help" style="margin-top:16px">Export the library itself, for a
-    spreadsheet or another tool:</p>
-    <div class="row" style="flex-wrap:wrap;gap:8px">
-      <select id="ex-what">
-        <option value="library">Library</option>
-        <option value="wanted">Wanted</option>
-        <option value="blocklist">Blocklist</option>
-      </select>
-      <select id="ex-fmt"><option value="json">JSON</option>
-        <option value="csv">CSV</option></select>
-      <button class="btn ghost" id="ex-go">Export</button>
-    </div>
-    <p class="help" style="margin-top:16px">Or as a frontend's own format:</p>
-    <div class="row" style="flex-wrap:wrap;gap:8px" id="fe-row"></div>
-    </div></details>`;
+    </section>`;
 
+  bindAdvancedToggle('status',current);
   wireGGRequestz();
-  wireMoonlight(h.moonlight||{});
+  wireMoonlight(current);
 
   const msg=(ok,text)=>{const m=$('#bk-msg');
     m.className='testline '+(ok?'ok':'bad'); m.textContent=text;};
@@ -9540,24 +9658,34 @@ RENDER.status=async()=>{
 
   $('#bk-dl').onclick=()=>save('/api/v1/backup','romarr-backup.json');
   $('#bk-dls').onclick=()=>{
-    if(confirm('This file will contain your API key and every stored password '
-      +'in plain text.\n\nDownload it?'))
+    if(confirm('This file contains sensitive credentials, including your ROMarr API key.\n\nDownload it?'))
       save('/api/v1/backup?secrets=1','romarr-backup-with-credentials.json');
   };
   $('#bk-rs').onclick=()=>$('#bk-file').click();
   $('#bk-file').onchange=async e=>{
     const file=e.target.files[0]; if(!file) return;
-    if(!confirm('Restore from '+file.name+'?\n\nThis replaces your current '
-      +'settings, libraries, indexers and clients.')) { e.target.value=''; return; }
-    msg(true,'Restoring…');
+    if(!confirm('Restore settings from “'+file.name+'”?\n\nSettings in this file will replace their current values.')) { e.target.value=''; return; }
+    msg(true,'Restoring settings…');
     try{
       const r=await j('/api/v1/restore',{method:'POST',
         headers:{'Content-Type':'application/json'}, body:await file.text()});
-      msg(!r.error, r.error||'Restored. Reloading…');
+      if(current())msg(!r.error, r.error||'Settings restored. Reloading…');
       if(!r.error) setTimeout(()=>location.reload(),1200);
-    }catch(_){ msg(false,'That file is not a ROMarr backup.'); }
+    }catch(_){
+      if(current())msg(false,'Couldn’t restore settings. Check the backup file and try again.');
+    }
     e.target.value='';
   };
+  for(const select of [$('#ex-what'),$('#ex-fmt')]){
+    const reset=()=>delete select.dataset.selectionComplete;
+    select.onpointerenter=reset;
+    select.onpointerdown=reset;
+    select.onkeydown=event=>{
+      if(['Enter',' ','ArrowUp','ArrowDown','Home','End'].includes(event.key))reset();
+    };
+    select.onblur=()=>{if(!select.matches(':hover'))reset();};
+    select.onchange=()=>{select.dataset.selectionComplete='';};
+  }
   $('#ex-go').onclick=()=>save('/api/v1/export?what='+$('#ex-what').value
     +'&format='+$('#ex-fmt').value,
     'romarr-'+$('#ex-what').value+'.'+$('#ex-fmt').value);
@@ -9578,31 +9706,21 @@ RENDER.status=async()=>{
 // labelled as the opposite direction. The API key is revealed only after a
 // deliberate click, just like Settings -> General, because the finished URL
 // is itself a credential and should not sit in the page by default.
-const ggrequestzCard=g=>`<div class="card"><h3>GG Requestz requests</h3>
-  <p class="help"><b>Configure this in GG Requestz, not ROM Hub.</b>
-  Set <code>REQUEST_WEBHOOK_URL</code> in the GG Requestz container to ROMarr's
-  authenticated receiver. <code>GGREQUESTZ_URL</code> in ROMarr only creates
-  the page link and reachability check above.</p>
-  <label>ROMarr URL as the GG Requestz container reaches it</label>
-  <input id="ggr-base" placeholder="http://romarr:6868">
-  <p class="help">On the same Docker network this is normally
-  <code>http://romarr:6868</code>. On Unraid or separate networks, use ROMarr's
-  LAN or HTTPS URL. The value must be reachable from inside GG Requestz.</p>
+const ggrequestzCard=g=>`<div class="card status-section"><h3>GG Requestz Webhook</h3>
+  <p class="help">Send approved GG Requestz requests to ROMarr.</p>
+  <div class="status-webhook-form"><div><label for="ggr-base">ROMarr URL that GG Requestz can reach</label>
+  <input id="ggr-base" placeholder="http://romarr:6868"></div>
   <div class="row" style="flex-wrap:wrap;gap:8px;align-items:center">
-    <button class="btn" id="ggr-build" type="button">Reveal setup value</button>
-    <button class="btn ghost" id="ggr-copy" type="button" disabled>Copy</button>
+    <button class="btn ghost accent-label" id="ggr-build" type="button">Show Webhook URL</button>
+    <button class="btn ghost" id="ggr-copy" type="button" disabled>Copy Setup Value</button>
   </div>
+  </div>
+  <p class="help">On the same Docker network, use <code>http://romarr:6868</code>. Otherwise, enter ROMarr’s LAN address or HTTPS&nbsp;URL.</p>
   <pre id="ggr-value" style="display:none;font:12px/1.6 ui-monospace,Menlo,monospace;
     color:var(--dim);white-space:pre-wrap;overflow-wrap:anywhere;background:var(--bg);
     border:1px solid var(--line);border-radius:6px;padding:10px"></pre>
-  <p class="help">Restart GG Requestz after changing its environment. In GG
-  Requestz 1.5+, the webhook fires when a request becomes <b>approved</b>;
-  enable <code>request.auto_approve</code> or approve it manually. A successful
-  delivery now receives HTTP 202. Rejected payloads receive HTTP 422 and are
-  named in both applications' logs.</p>
-  <p class="help">Treat the finished URL like a password: it contains ROMarr's
-  API key. Keep it on a trusted Docker network or HTTPS and do not paste it in
-  public logs.</p></div>`;
+  <p class="help">Add the copied <code>REQUEST_WEBHOOK_URL</code> setting to GG Requestz and restart it. In version 1.5 or later, approve requests manually or enable <code>request.auto_approve</code>.</p>
+  <p class="help">The URL contains your ROMarr API key. Keep it private and use HTTPS or a trusted Docker network.</p></div>`;
 
 const wireGGRequestz=()=>{
   const base=$('#ggr-base'), build=$('#ggr-build'), copy=$('#ggr-copy');
@@ -9650,80 +9768,64 @@ const wireGGRequestz=()=>{
 // is typed into, and the copy says so before the input rather than after a
 // failure.
 const moonlightCard=m=>{
-  if(!m.configured) return `<div class="card"><h3>Game streaming host</h3>
-    <p class="help">${esc(m.hint||'')}. A Moonlight host renders a real
-    desktop emulator on the host's GPU and sends video &mdash; which is how
-    machines with no browser core get played. ROMarr reports what it can
-    verify about one and never guesses the rest.</p>
+  if(!m.configured) return `<div class="card status-section"><h3>Streaming Host</h3>
+    <p class="help">${esc(m.hint||'')}</p>
     <p class="help">${esc(m.manual||'')}</p></div>`;
 
-  if(!m.ok) return `<div class="card"><h3>${esc(m.kind_label||'Moonlight')}</h3>
+  if(!m.ok) return `<div class="card status-section"><h3>${esc(m.kind_label||'Moonlight')}</h3>
     <p class="testline bad">No answer from ${esc(m.host||'')}:${esc(String(m.port||''))}
     &mdash; ${esc(m.problem||'unreachable')}</p>
-    <p class="help">ROMarr probes <code>/serverinfo</code> on the Moonlight
-    port, which needs no credential and no pairing. If that does not answer,
-    the host is down, firewalled, or on another port.</p></div>`;
+    <p class="help">Check that the host is running and that ROMarr can reach its Moonlight port.</p></div>`;
 
-  const slugs=Object.keys(m.platforms||{});
+  const platforms=Object.entries(m.platforms||{}).map(([slug,emulator])=>{
+    const name=slug==='ngc'?'GameCube':PLATFORMS.find(platform=>platform.slug===slug)?.name||slug;
+    return {name,emulator};
+  }).sort((a,b)=>a.name.localeCompare(b.name));
+  const emulators=new Set(platforms.map(({emulator})=>emulator));
+  const otherApps=m.apps_read?(m.apps||[]).filter(app=>!emulators.has(app)):[];
   const pend=(m.pairing||{}).pending||[];
   const canList=(m.pairing||{}).can_list_pending;
 
-  return `<div class="card"><h3>${esc(m.kind_label||'Moonlight')}</h3>
-    <div class="st">
+  return `<div class="card status-section" id="status-moonlight"><h3>${esc(m.kind_label||'Moonlight')}</h3>
+    <div class="status-playback-metrics">
       <div><b>${esc(m.hostname||m.host||'?')}</b><span>Host</span></div>
       <div><b>${esc(m.appversion||'?')}</b><span>Version</span></div>
       <div><b>${m.busy?'In a game':'Idle'}</b><span>State</span></div>
       <div><b>${(m.paired||[]).length}</b><span>Paired clients</span></div>
     </div>
 
-    <h4 style="margin:18px 0 6px">What this host adds</h4>
-    ${m.apps_read
-      ? (slugs.length
-          ? `<p class="help">${slugs.length} platform${slugs.length===1?'':'s'}
-             gain a stream route here, each because a named single-machine
-             emulator is on this host's app list:</p>
-             <table><tbody>${slugs.map(s=>`<tr><td>${esc(s)}</td>
-               <td style="color:var(--dim)">${esc(m.platforms[s])}</td></tr>`).join('')}
-             </tbody></table>`
-          : `<p class="help">Its app list was read (${(m.apps||[]).length}
-             app${(m.apps||[]).length===1?'':'s'}) and <b>no platform gains a
-             route from it</b>. ROMarr only counts an app whose name is an
-             emulator for exactly one machine &mdash; PCSX2, Dolphin, flycast.
-             A RetroArch or a Steam proves nothing, because nothing in the API
-             says which cores or games are inside it.</p>`)
-      : `<p class="help"><b>Reachable, but its app list could not be read</b>,
-         so ROMarr cannot say which platforms it plays and does not guess.
-         ${esc(m.apps_problem||'')}</p>`}
-    ${(m.apps||[]).length?`<p class="help">Apps: ${
-      (m.apps||[]).map(a=>'<span class="pill">'+esc(a)+'</span>').join(' ')}</p>`:''}
+    <h4>Supported Platforms</h4>
+    ${!m.apps_read
+      ? `<p class="help">Couldn’t read the host’s app list. ${esc(m.apps_problem||'')}</p>`
+      : platforms.length
+        ? `<ul class="status-platform-list" role="list" aria-label="Supported platforms">${platforms.map(({name,emulator})=>
+          `<li>${esc(name)} <span>· ${esc(emulator)}</span></li>`).join('')}</ul>`
+        : '<p class="help">No recognized emulator apps found.</p>'}
+    ${otherApps.length?`<p class="help">Apps: ${
+      otherApps.map(app=>'<span class="pill">'+esc(app)+'</span>').join(' ')}</p>`:''}
 
-    <h4 style="margin:18px 0 6px">Pairing</h4>
+    <h4 class="status-pairing-heading">Pairing</h4>
     <p class="help">${esc((m.pairing||{}).manual||'')}</p>
     ${canList
       ? (pend.length
           ? `<p class="help">${pend.length} client${pend.length===1?'':'s'}
              waiting:</p>`
-          : `<p class="help">No client is waiting to pair right now. Open
-             Moonlight, add <code>${esc(m.host||'')}</code>, and select it
-             &mdash; then come back here with the PIN it shows you.</p>`)
+          : `<p class="help">Add <code>${esc(m.host||'')}</code> in Moonlight. When Moonlight shows a PIN, check for pending clients.</p>`)
       : `<p class="help">${esc((m.pairing||{}).detail||'')}</p>`}
     <div class="row" style="flex-wrap:wrap;gap:8px;align-items:center">
       ${canList&&pend.length
-        ? `<select id="ml-secret">${pend.map(p=>
+        ? `<select id="ml-secret" aria-label="Moonlight client">${pend.map(p=>
             `<option value="${esc(p.pair_secret)}">${esc(p.client_ip||p.pair_secret)}</option>`
           ).join('')}</select>`
         : ''}
-      <input id="ml-pin" placeholder="PIN from your Moonlight client"
+      <input id="ml-pin" aria-label="PIN from Moonlight" placeholder="PIN from your Moonlight client"
              maxlength="8" style="max-width:230px" ${canList&&!pend.length?'disabled':''}>
-      <button class="btn" id="ml-send" ${canList&&!pend.length?'disabled':''}>Send PIN to host</button>
+      <button class="btn ghost accent-label" id="ml-send" ${canList&&!pend.length?'disabled':''}>Send PIN to Host</button>
+      ${canList&&!pend.length?'<button class="btn ghost" id="ml-refresh" type="button">Check for Pending Clients</button>':''}
     </div>
-    <div id="ml-msg" class="testline"></div>
+    <div id="ml-msg" class="testline" role="status"></div>
 
-    <h4 style="margin:18px 0 6px">Connecting</h4>
-    <p class="help">ROMarr cannot start the stream for you. Launching is
-    behind the same paired client certificate as the app list, on the host's
-    HTTPS port, and there is no <code>moonlight://</code> link a browser can
-    hand off &mdash; Moonlight registers no URL scheme. What does work:</p>
+    <h4>Connect with Moonlight</h4>
     <p class="help">Add <code>${esc(m.host||'')}</code> in the Moonlight app,
     or run <code>${esc(m.connect_hint||'')}</code> on a desktop.</p>
     ${m.desktop_url?`<p class="help">This host also serves a browser desktop:
@@ -9732,10 +9834,31 @@ const moonlightCard=m=>{
     </div>`;
 };
 
-// Wired after every status render, and defensive about the card being absent:
-// it is not drawn at all when no host is configured, and this runs regardless.
-const wireMoonlight=m=>{
+// Bind the pairing controls on Status and after a pairing card refresh.
+const wireMoonlight=isCurrent=>{
   const send=$('#ml-send'); if(!send) return;
+  const refresh=$('#ml-refresh');
+  if(refresh)refresh.onclick=async()=>{
+    if(!isCurrent()||refresh.getAttribute('aria-disabled')==='true')return;
+    const out=$('#ml-msg');
+    refresh.setAttribute('aria-disabled','true');
+    out.className='testline'; out.textContent='Checking for pending clients…';
+    const host=await j('/api/v1/moonlight',undefined,true).catch(()=>null);
+    if(!isCurrent())return;
+    refresh.removeAttribute('aria-disabled');
+    if(!host?.ok||!host.pairing?.can_list_pending){
+      out.className='testline bad'; out.textContent='Couldn’t check for pending clients.';
+      return;
+    }
+    if(!host.pairing.pending?.length){
+      out.textContent='No clients are waiting to pair.';
+      return;
+    }
+    const moveFocus=document.activeElement===refresh;
+    $('#status-moonlight').outerHTML=moonlightCard(host);
+    wireMoonlight(isCurrent);
+    if(moveFocus)$('#ml-pin').focus();
+  };
   send.onclick=async()=>{
     const out=$('#ml-msg');
     const pin=($('#ml-pin')||{}).value||'';
@@ -9749,9 +9872,10 @@ const wireMoonlight=m=>{
     // right on this call -- Sunshine returns true for a wrong PIN whenever a
     // request is outstanding (LizardByte/Sunshine#3944) -- so the strongest
     // honest word is "accepted", and the check is the paired-client count.
+    if(!isCurrent())return;
     out.className='testline '+(r.ok?'ok':'bad');
-    out.textContent=r.detail||(r.ok?'Accepted.':'Refused.');
-    if(r.ok) setTimeout(()=>RENDER.status(),1500);
+    out.textContent=r.ok?'PIN sent. Check Moonlight to confirm pairing.':r.detail||'The host refused the PIN request.';
+    if(r.ok) setTimeout(()=>{if(isCurrent())RENDER.status();},1500);
   };
 };
 
@@ -9761,19 +9885,18 @@ const wireMoonlight=m=>{
 // depends on the operator's own setup: configuring a stream server moves five
 // platforms out of "download only", and nothing else in the UI would show
 // that it had worked.
-const playCard=r=>`<div class="card"><h3>How platforms play here</h3>
-  <div class="st">
-    <div><b>${r.local||0}</b><span>In the browser (EmulatorJS)</span></div>
-    <div><b>${r.stream||0}</b><span>Streamed server-side</span></div>
+const playCard=r=>`<div class="card status-section status-playback"><h3>Playback Options</h3>
+  <div class="status-playback-metrics">
+    <div><b>${r.local||0}</b><span>In browser (EmulatorJS)</span></div>
+    <div><b>${r.stream||0}</b><span>Via stream server</span></div>
     <div><b>${r.archive||0}</b><span>On Archive.org</span></div>
     <div><b>${r.download_only||0}</b><span>Download only</span></div>
   </div>
-  <p class="help">Every platform can be downloaded. ${
+  <p class="help"> ${
     (r.download_only||0)>0
-      ? `${r.download_only} have no player on this install &mdash; a stream
-         server is what plays PS2, GameCube, Wii, Dreamcast and 3DS.`
+      ? `Games for ${r.download_only} ${r.download_only===1?'platform':'platforms'} are download only.`
       : 'Every supported platform also plays here without downloading.'}
-    See <a href="#platforms">Platforms</a> for the per-platform answer.</p></div>`;
+    Open <a href="#platforms">Platforms</a> to see the options for each system.</p></div>`;
 
 RENDER.platforms=async()=>{
   const rows=await j('/api/platforms').catch(()=>[]);
@@ -12090,27 +12213,11 @@ RENDER.update=async()=>{
   const isPullRequestBuild=build=>hasUpdateBuildIdentity(build)&&build.type==='development'
     &&build.source_ref.startsWith('refs/pull/');
   const browseOnly=()=>d.lxc_channel_switch||channelManaged()||isPullRequestBuild(d.build);
-  const channels=[['stable','Stable'],['rc','Release candidate'],['beta','Beta'],['alpha','Alpha'],['nightly','Nightly']];
+  const channels=updateChannels;
   const validSha=value=>typeof value==='string'&&/^[0-9a-f]{40}$/i.test(value);
-  const displayStableVersion=version=>version.replace(/^v(?=\d)/i,'').replace(/^(\d+\.\d+)\.0$/,'$1');
   const runningBuildRevision=data=>data.build?.source_revision||data.install?.commit||'';
-  const numericDate={year:'numeric',month:'numeric',day:'numeric'};
-  const localDay=new Intl.DateTimeFormat(undefined,numericDate);
-  const calendarDay=new Intl.DateTimeFormat(undefined,{...numericDate,timeZone:'UTC'});
   const localClock=new Intl.DateTimeFormat(undefined,{timeStyle:'short'});
-  const useUsDateSeparators=localDay.resolvedOptions().locale==='en-US';
-  const formatDay=(date,formatter=localDay)=>{
-    const formatted=formatter.format(date);
-    return useUsDateSeparators?formatted.replaceAll('/','-'):formatted;
-  };
   const localDateTime=date=>formatDay(date)+' · '+localClock.format(date);
-  const buildDate=(value,stamp)=>{
-    if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))return {label:'—',instant:null};
-    const date=_parseUtc(value+'T00:00:00Z');
-    if(!date||date.toISOString().slice(0,10)!==value)return {label:'—',instant:null};
-    const instant=typeof stamp==='string'&&stamp.startsWith(value+'T')?_parseUtc(stamp):null;
-    return {label:instant?formatDay(instant):formatDay(date,calendarDay),instant};
-  };
   const pairedBuildDates=(installed,latest,installedRevision,latestRevision)=>{
     const initial=[esc(installed.label),esc(latest?.label||'—')];
     if(!latest||installed.label!==latest.label||latest.label==='—')return initial;
@@ -12123,7 +12230,6 @@ RENDER.update=async()=>{
       return validSha(revision)?date+' <code class="update-build-revision">'+esc(revision.slice(0,8))+'</code>':date;
     });
   };
-  const publicationBuildDate=value=>buildDate(typeof value==='string'?value.slice(0,10):'',value);
   const publicationDate=value=>publicationBuildDate(value).label;
   const comparisonCell=(title,value,valueClass='')=>'<div><span>'+esc(title)+'</span><strong'
     +(valueClass?' class="'+valueClass+'"':'')+'>'+value+'</strong></div>';
@@ -12345,9 +12451,7 @@ RENDER.update=async()=>{
     const comparable=verified||stableReleaseFound||check.last_success_channel===channel;
     const release=verified||stableReleaseFound?data.latest_version:check.last_success_version;
     const latestDateMatches=nightly&&check.last_success_channel===channel;
-    const committedDate=publicationBuildDate(known?build.source_committed_at:'');
-    const checkedInstalledDate=buildDate(check.installed_build_date,check.installed_build_at);
-    const installedDate=checkedInstalledDate.label==='—'?committedDate:checkedInstalledDate;
+    const installedDate=installedBuildDate(build,check);
     const previewCheck=previewBuild?data.preview_check:null;
     const installedPreviewDate=publicationBuildDate(previewCheck?.installed_at||build.source_committed_at);
     const newerPreview=previewCheck?.state==='available'&&validSha(previewCheck.latest_revision)
@@ -12489,7 +12593,7 @@ RENDER.update=async()=>{
     +'<div class="update-heading-group"><div id="up-update-heading" aria-live="polite"></div><div id="up-msg" role="status" aria-live="polite"></div><div id="up-poll-msg" role="status" aria-live="polite"></div><div id="up-lxc-status" role="status"></div><div id="up-lxc-result" role="status"></div></div>'
     +'<div class="update-check-row"><span id="up-check-indicator" aria-hidden="true"></span><div id="up-check-button"></div>'
     +(d.lxc_channel_switch?'<button class="btn" id="up-lxc-update" hidden>Update Now</button>':'')+'</div>'
-    +'<button class="btn ghost" type="button" id="up-advanced-toggle" aria-expanded="false" aria-controls="up-advanced-card">Show Advanced</button>'
+    +advancedToggleMarkup('up')
     +'<div id="up-update-actions" class="row"></div>'
     +'</div>'
     +'<div id="up-version-comparison"></div></section><div id="up-settings-card"></div>';
@@ -14129,10 +14233,7 @@ RENDER.update=async()=>{
     syncReleaseControl();
     syncAdvancedActions();
   }
-  $('#up-advanced-toggle').onclick=()=>{
-    if(!currentUpdate()||typeof ROMTHEME==='undefined')return;
-    ROMTHEME.setUiMode(ROMTHEME.uiMode()==='advanced'?'simple':'advanced');
-  };
+  bindAdvancedToggle('up',currentUpdate);
   channelSelect.onchange=()=>{
     submittedChannel=null;
     channelEdited=channelSelect.value!==(d.settings?.update_channel||'stable');
@@ -15201,16 +15302,20 @@ JS += r"""
       btn.title=adv?'Showing all advanced sections expanded — click for Simple view'
                    :'Clean Simple view (advanced sections folded) — click for Advanced view';
     }
-    const updateAdvanced=document.getElementById('up-advanced-card');
-    const updateToggle=document.getElementById('up-advanced-toggle');
-    if(updateAdvanced&&updateToggle){
+    for(const prefix of ['up','status']){
+      const panel=document.getElementById(prefix+'-advanced-card');
+      const toggle=document.getElementById(prefix+'-advanced-toggle');
+      if(!panel||!toggle)continue;
       const label=adv?'Hide Advanced':'Show Advanced';
-      if(updateToggle.textContent!==label)updateToggle.textContent=label;
-      updateToggle.setAttribute('aria-expanded',String(adv));
-      if(updateAdvanced.hidden===adv){
-        if(!adv&&updateAdvanced.contains(document.activeElement))updateToggle.focus();
-        updateAdvanced.hidden=!adv;
-        if(adv)updateAdvanced.dispatchEvent(new Event('updateadvancedshown'));
+      if(toggle.textContent!==t(label)||(toggle.firstChild?.__i18nEn??toggle.textContent)!==label){
+        toggle.textContent=label;
+        i18nEl(toggle);
+      }
+      toggle.setAttribute('aria-expanded',String(adv));
+      if(panel.hidden===adv){
+        if(!adv&&panel.contains(document.activeElement))toggle.focus();
+        panel.hidden=!adv;
+        if(adv&&prefix==='up')panel.dispatchEvent(new Event('updateadvancedshown'));
       }
     }
     document.querySelectorAll('#page details.adv').forEach(d=>{
