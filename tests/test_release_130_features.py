@@ -355,6 +355,8 @@ def test_new_routes_answer_and_stay_behind_auth(tmp_path, monkeypatch):
                              json={"redis_url": "redis://:pw@cache:6379/0"}).json()
         assert saved["redis_url"] == "********"
     finally:
+        # The cache is process-wide; leave it in memory for later tests.
+        shared_cache.shared().configure("")
         server.shutdown()
         server.server_close()
         worker.join(timeout=5)

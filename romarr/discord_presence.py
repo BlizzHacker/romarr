@@ -65,10 +65,9 @@ def ipc_paths(environ=None, platform: str | None = None) -> list[str]:
         value = env.get(key)
         if value and value not in bases:
             bases.append(value)
+    # The system temp folder (/tmp on Linux) is where Discord falls back to.
     if tempfile.gettempdir() not in bases:
         bases.append(tempfile.gettempdir())
-    if "/tmp" not in bases:
-        bases.append("/tmp")
     # Flatpak and Snap builds of Discord put the socket in a sub-folder.
     subs = ["", "app/com.discordapp.Discord", "snap.discord"]
     return [str(Path(base, sub, f"discord-ipc-{i}"))
