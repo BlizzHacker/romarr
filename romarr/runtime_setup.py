@@ -778,8 +778,13 @@ class RuntimeSetupManager:
         fullscreen: bool | None = None,
         dry_run: bool = False,
         allowed_roots: list[Path] | None = None,
+        on_launch=None,
     ) -> dict[str, Any]:
-        """Launch a ROM file locally using its preconfigured emulator."""
+        """Launch a ROM file locally using its preconfigured emulator.
+
+        `on_launch`, when given, receives the started process (used for
+        Discord Rich Presence); its failure never affects the launch.
+        """
         info = self.build_launch_command(
             platform_slug,
             rom_path,
@@ -791,4 +796,9 @@ class RuntimeSetupManager:
             return {"ok": True, "launched": False, "dry_run": True, **info}
 
         proc = subprocess.Popen(info["command"], cwd=info["cwd"], shell=False)
+        if on_launch is not None:
+            try:
+                on_launch(proc)
+            except Exception:  # noqa: BLE001 - extras never fail a launch
+                pass
         return {"ok": True, "launched": True, "dry_run": False, "pid": proc.pid, **info}

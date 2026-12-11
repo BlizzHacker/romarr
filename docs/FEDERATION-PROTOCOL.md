@@ -425,3 +425,7 @@ side keeps its own), and the netplay session transport itself (EmulatorJS
 already has one). This protocol only settles **who may see what** and
 **whether two servers hold the same bytes** — the two questions nobody else
 is answering.
+
+## Leaderboard stats
+
+`GET /api/v1/peer/shelf?stats=1`, with the usual `X-Peer-Id` and `X-Peer-Token`, answers a few counts for the friend leaderboard: games, completed, playing, hours logged, platforms and imported. A server answers 403 unless its operator has turned on **Share my stats with friends** in Settings, General. No game names, platform names or file details are included, and nothing is ever served without a peer credential.

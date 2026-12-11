@@ -452,6 +452,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # never resurrects a title that was acquired and fulfilled.
     "import_lists": [],
     "discover_saved_filters": [],   # see discover_saved.py
+    # 1.30.0 (#580, #582, #583, #585). Each is off or blank until the
+    # operator sets it, so an upgrade changes nothing on its own.
+    "discord_presence_enabled": False,  # show the game ROMarr launched in Discord
+    "discord_presence_client_id": "",   # your Discord application ID (digits); needed to show presence
+    "redis_url": "",                    # redis://host:6379/0 to share caches between instances
+    "redis_password": "",
+    "share_stats_with_friends": False,  # let confirmed friends see the stats summary
     "custom_themes": [],            # see ui_themes.py
     "owned_devices": [],
     "list_sync_interval_hours": 6,
@@ -627,9 +634,16 @@ class Store:
         if len(self.queue) > self.MAX_QUEUE_LIMIT:
             self.queue = self.queue[-self.MAX_QUEUE_LIMIT:]
 
-    def __init__(self, path: str | Path):
+    def __init__(self, path: str | Path, database: Any = "env"):
         self.path = Path(path)
         self._lock = threading.RLock()
+        # ROMARR_DATABASE_URL moves the same document into SQLite, Postgres or
+        # MariaDB (see state_db.py). "env" reads that variable; None forces
+        # the file; tests pass a StateDatabase directly.
+        if database == "env":
+            from .state_db import from_env
+            database = from_env()
+        self.database = database
         # Deep, not shallow. DEFAULT_SETTINGS holds mutable lists
         # (download_clients, indexers, preferred_regions); a shallow copy hands
         # every Store the *same* list objects, so appending a client in one
@@ -644,11 +658,44 @@ class Store:
 
     # -- persistence -------------------------------------------------------
 
-    def load(self) -> None:
+    def _read_text(self) -> str | None:
+        """The stored document: from the database when one is set, else the file."""
+        if self.database is not None:
+            from .state_db import DatabaseUnavailable
+            try:
+                text = self.database.read()
+            except DatabaseUnavailable:
+                raise
+            except Exception as err:  # noqa: BLE001 - drivers share no base class
+                # Same reasoning as an unreadable file: starting from defaults
+                # would overwrite the stored password hash and API key.
+                raise StateUnreadable(
+                    f"the state database could not be read ({type(err).__name__}); "
+                    "starting from defaults would overwrite it. Fix the database "
+                    "connection and start ROMarr again.") from None
+            if text is None and self.path.exists():
+                # First start on a database: bring the existing romarr.json
+                # across once. The file stays where it is as a backup.
+                text = self.path.read_text(encoding="utf-8")
+                try:
+                    json.loads(text)
+                except json.JSONDecodeError:
+                    return text  # load() reports it; a broken file is not copied
+                self.database.write(text)
+                log.warning("copied %s into the state database; the file is kept "
+                            "as a backup and is no longer written", self.path)
+            return text
         if not self.path.exists():
+            return None
+        return self.path.read_text(encoding="utf-8")
+
+    def load(self) -> None:
+        if self.database is None and not self.path.exists():
             return
         try:
-            text = self.path.read_text(encoding="utf-8")
+            text = self._read_text()
+            if text is None:
+                return
         except OSError as err:
             # Unreadable and unparseable used to share this handler, and they
             # are not the same failure. A file we cannot read is one that is
@@ -704,6 +751,14 @@ class Store:
                 "queue": [asdict(q) for q in self.queue],
                 "switch_compression": [asdict(j) for j in self._switch_compression.values()],
             }
+            if self.database is not None:
+                try:
+                    self.database.write(json.dumps(payload, indent=1))
+                except Exception as err:  # noqa: BLE001 - drivers share no base class
+                    log.warning("could not write the state database: %s", type(err).__name__)
+                    if raise_on_error:
+                        raise OSError(f"state database write failed: {type(err).__name__}") from None
+                return
             tmp = None
             try:
                 self.path.parent.mkdir(parents=True, exist_ok=True)

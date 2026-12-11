@@ -48,6 +48,9 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/switch/gaps": ("GET", "Cached-only Switch gap summary; never downloads metadata or scans disk."),
     "/api/v1/switch/ignore": ("POST", "Set an explicit per-DLC ignore preference using tid and boolean ignored."),
     "/api/v1/switch/nsz": ("GET", "Built-in NSZ tools: converter backends, nsz tool and keys file presence (never key values), and recent jobs."),
+    "/api/v1/switch/dbi": ("GET", "DBI USB installs (#581): whether pyusb and libusb are ready, whether a session is running, the files offered and bytes sent."),
+    "/api/v1/switch/dbi/start": ("POST", "Offer Switch files from the library to DBI over USB. Takes platform (switch or switch-2) and files, relative to that library; paths outside it are refused."),
+    "/api/v1/switch/dbi/stop": ("POST", "End the running DBI USB session."),
     "/api/v1/switch/nsz/convert": ("POST", "Queue one NSZ job: action decompress (NSZ/NCZ to NSP/NCA, or XCZ with the nsz tool), verify, or compress (nsz tool and the operator's keys). Takes platform and file from the Switch report, or a confined path. Never overwrites or removes the source."),
     "/api/v1/file-reports": ("GET", "Local user reports and snapshot scanner evidence; authentication required."),
     "/api/v1/file-reports/submit": ("POST", "Report a relative library file and queue a bounded snapshot scan."),
@@ -351,6 +354,11 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                 "Rows carry owned=false -- they come from a "
                                 "catalogue, not from your library. `error` "
                                 "says which credential is actually missing."),
+    "/api/v1/stats/summary": ("GET", "The counts the stats card and the friend leaderboard show: games, completed, playing, hours logged, platforms (#582)."),
+    "/api/v1/stats/card.svg": ("GET", "A shareable stats card as an SVG download; theme=dark or light (#582)."),
+    "/api/v1/leaderboard": ("GET", "This server and each confirmed friend, ranked by sort (completed, hours, games, playing, platforms). Friends that do not share are listed without numbers (#585)."),
+    "/api/v1/system/storage": ("GET", "Where ROMarr keeps its state (romarr.json, SQLite, PostgreSQL or MySQL/MariaDB, never with credentials) and whether the shared Redis cache answers (#579, #583)."),
+    "/api/v1/game/art.svg": ("GET", "One game's artwork at a frontend's size as SVG: layout grid, wide, hero or square, built from the stored cover (#584)."),
     "/api/v1/stats": ("GET", "What this install has done: events, imports by "
                              "platform, grabs by indexer, shelf totals."),
     "/api/v1/game/meta": ("GET", "The shelf: status, rating and notes, for "
