@@ -86,6 +86,12 @@ def test_a_file_someone_else_put_there_is_left_alone(library, tmp_path):
     p = plan(library, tmp_path)
     assert "gba/Advance Wars (USA).gba" not in p.adds + p.updates
     assert any("not made by Handheld Sync" in w for w in p.warnings)
+    hp.apply_roms(p)
+    owned = json.loads((tmp_path / "out" / "Dev" / hp.ROM_MANIFEST).read_text())["files"]
+    assert "gba/Advance Wars (USA).gba" not in owned
+    later = plan(library, tmp_path, {"platforms": {"mode": "exclude", "slugs": ["gba"]}})
+    hp.apply_roms(later)
+    assert stray.read_bytes() == b"mine"
 
 
 def test_platform_and_collection_selection(library, tmp_path):
@@ -249,3 +255,20 @@ def test_temp_files_never_follow_a_symlink(library, tmp_path):
     assert not hp.apply_bios(bp, lambda f: b"data")["errors"]
     assert (bios / "psx" / "scph5501.bin").read_bytes() == b"data"
     assert victim.read_text() == "keep"
+
+
+
+def test_a_bios_file_someone_else_put_there_is_not_adopted(tmp_path):
+    target = tmp_path / "Bios"
+    target.mkdir()
+    (target / "scph5501.bin").write_bytes(b"theirs")
+    fw = [{"id": 1, "file_name": "scph5501.bin", "platform_slug": "psx", "md5_hash": "0" * 32}]
+    p = hp.plan_bios(fw, target=target, table={"psx": "."})
+    assert not p.adds and not p.updates
+    hp.apply_bios(p, lambda f: b"data")
+    owned = json.loads((target / hp.BIOS_MANIFEST).read_text())["files"]
+    assert "scph5501.bin" not in owned
+    again = hp.plan_bios(fw, target=target, table={"psx": "."})
+    assert not again.updates and not again.deletes
+    hp.apply_bios(hp.plan_bios([], target=target, table={"psx": "."}), lambda f: b"")
+    assert (target / "scph5501.bin").read_bytes() == b"theirs"

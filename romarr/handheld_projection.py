@@ -488,10 +488,6 @@ def apply_roms(plan: Plan, *, cancel: threading.Event | None = None,
         done += 1
         if progress:
             progress(done, len(todo))
-    for dest in plan.links:
-        files.setdefault(dest, {"kind": "link", "src": plan.links[dest]})
-    for dest in plan.texts:
-        files.setdefault(dest, {"kind": "m3u"})
     removed = 0
     if not (cancel is not None and cancel.is_set()):
         for dest in plan.deletes:
@@ -670,11 +666,6 @@ def apply_bios(plan: Plan, fetch: Callable[[dict], bytes], *,
         done += 1
         if progress:
             progress(done, len(todo))
-    for dest in plan.links:
-        path = target / dest
-        if dest not in files and path.exists():
-            stat = path.stat()
-            files[dest] = {"size": stat.st_size, "mtime": stat.st_mtime_ns, "md5": _md5(path)}
     removed = 0
     if not (cancel is not None and cancel.is_set()):
         for dest in plan.deletes:
