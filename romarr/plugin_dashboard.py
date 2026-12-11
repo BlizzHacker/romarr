@@ -111,6 +111,58 @@ def _field_help(readme: str) -> dict:
     return out
 
 
+_WHATS_NEW = re.compile(r"^#{2,3}\s+What'?s new in\s+v?(?P<v>\d+\.\d+\.\d+)\b.*$", re.M | re.I)
+_NEXT_HEADING = re.compile(r"^#{1,3}\s+\S", re.M)
+_SEMVER = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)")
+
+
+def _plugin_card():
+    """ROM Hub's shared plugin card, when the installed ROM Hub has one.
+
+    The same card drives ``rom-hub plugin info``, so the dashboard and the CLI
+    say the same thing about a plugin. Older ROM Hub builds lack it, and the
+    small readers below stand in for it.
+    """
+    try:
+        from rom_hub import plugin_card
+    except Exception:  # noqa: BLE001 - optional, older ROM Hub
+        return None
+    return plugin_card
+
+
+def _whats_new(readme: str, version: str) -> dict:
+    """The README's "What's new in X" section: ``{"version", "items"}`` or ``{}``."""
+    card = _plugin_card()
+    if card is not None and hasattr(card, "whats_new"):
+        try:
+            return card.whats_new(readme, version or None) or card.whats_new(readme)
+        except Exception:  # noqa: BLE001 - fall back to the local reader
+            log.warning("plugin card could not read What's new")
+    text = readme or ""
+    matches = list(_WHATS_NEW.finditer(text))
+    pick = next((m for m in matches if m.group("v") == version), matches[0] if matches else None)
+    if pick is None:
+        return {}
+    nxt = _NEXT_HEADING.search(text, pick.end())
+    body = text[pick.end():nxt.start() if nxt else len(text)].strip()
+    items = [re.sub(r"\s+", " ", b).strip() for b in re.findall(r"^[-*]\s+(.+)$", body, re.M)]
+    if not items:
+        items = [re.sub(r"\s+", " ", p).strip() for p in body.split("\n\n") if p.strip()]
+    return {"version": pick.group("v"), "items": items[:12]}
+
+
+def _update_available(installed: str, listed: str) -> bool:
+    """Whether the catalogue lists a newer version than the one installed."""
+    card = _plugin_card()
+    if card is not None and hasattr(card, "update_available"):
+        try:
+            return bool(card.update_available(installed, listed))
+        except Exception:  # noqa: BLE001 - fall back to the local compare
+            pass
+    a, b = _SEMVER.match(str(installed or "")), _SEMVER.match(str(listed or ""))
+    return bool(a and b and tuple(map(int, b.groups())) > tuple(map(int, a.groups())))
+
+
 def _secret_store():
     from rom_hub import secrets
     return secrets.open_store(hub.HOME)
@@ -162,11 +214,13 @@ def detail(slug: str) -> dict:
     if uses_github and not hub.github_token_set():
         needs.append("Reads GitHub's API, which allows 60 requests an hour without a token. "
                      "Add a GitHub token in Settings -> General to lift that.")
+    version = str(getattr(manifest, "version", "") or "")
+    listed = str(entry.get("version") or "")
     return {
         "ok": True,
         "slug": slug,
         "name": getattr(manifest, "name", "") or slug,
-        "version": getattr(manifest, "version", "") or "",
+        "version": version,
         "enabled": bool(getattr(plugin, "enabled", True)),
         "description": entry.get("description") or "",
         "repository": entry.get("repository") or "",
@@ -180,6 +234,9 @@ def detail(slug: str) -> dict:
         "needs": needs,
         "uses_github": uses_github,
         "readme": readme,
+        "whats_new": _whats_new(readme, version),
+        "catalogue_version": listed,
+        "update_available": _update_available(version, listed),
     }
 
 

@@ -2096,6 +2096,7 @@ const pluginDashboard=async(slug,onBack)=>{
     '<button class="mini" data-run="'+c+'">List '+c+'</button> '));
   p.innerHTML=back
     +'<div class="pd-head"><h2>'+esc(d.name)+'</h2><span class="pill">v'+esc(d.version)+'</span>'
+    +(d.update_available?'<span class="pill" title="Update it from the plugins page">Update available: v'+esc(d.catalogue_version)+'</span>':'')
     +'<span class="'+(d.enabled?'dot-ok':'dot-off')+'"></span><span>'+(d.enabled?'Enabled':'Disabled')+'</span>'
     +'<button class="mini" id="pd-toggle">'+(d.enabled?'Disable':'Enable')+'</button>'
     +(String(d.repository||'').startsWith('https://')?'<a href="'+esc(d.repository)+'" target="_blank" rel="noopener">Source and instructions</a>':'')
@@ -2103,6 +2104,8 @@ const pluginDashboard=async(slug,onBack)=>{
     +(d.description?'<p>'+esc(d.description)+'</p>':'')
     +(d.needs||[]).map(n=>'<div class="panel-note panel-warn">'+esc(n)+'</div>').join('')
     +'<div class="pd-grid">'
+    +((d.whats_new&&(d.whats_new.items||[]).length)?'<div class="pd-box"><h3>What\'s new in '+esc(d.whats_new.version)+'</h3><ul>'
+      +d.whats_new.items.map(i=>'<li>'+esc(i.replace(/\*\*|`/g,''))+'</li>').join('')+'</ul></div>':'')
     +'<div class="pd-box"><h3>What it does and how to use it</h3>'
     +((d.guide||[]).map(g=>'<b>'+esc(g.title)+'</b><ul>'+g.steps.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ul>').join('')
       ||'<p class="help">This plugin declares no capabilities ROMarr knows how to use.</p>')
