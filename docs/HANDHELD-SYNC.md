@@ -9,14 +9,14 @@ The workflow (curate, project, deploy) comes from [RetroBridge](https://github.c
 Handheld Sync is a **built-in plugin**: it ships with ROMarr and is off until you switch it on. ROM Hub plugins run in a sandbox that cannot touch your library or your LAN, and this plugin has to do both, so it runs inside ROMarr instead.
 
 1. Open **Hub → Handheld Sync** and choose **Turn on Handheld Sync**.
-2. On **Overview**, set the **projections folder**. It must be on the same filesystem as your library, because projections are hardlinks (the default suggestion is a `Projections` folder beside the library).
+2. On **Overview**, set the **projections folder**. It must be on the same filesystem as your library, because projections are hardlinks (the default suggestion is a `Projections` folder beside the library). On a drive with no hardlinks at all, such as an exFAT or FAT32 SD card or USB disk on Windows or macOS, or some network shares, ROMarr writes copies instead, and the job and the health check say so because copies use extra space.
 3. Run the **health check**. It checks RomM (5.5.2 or newer), folder permissions, that hardlinks will work, the mapping tables, presets, arcade routing, built projections and rclone.
 
 Handheld Sync uses the RomM connection in **Settings**. To point it at another RomM, or to use an API token, fill in the RomM fields on **Overview**. Creating collections needs a token with the `collections.write` scope; everything else only reads.
 
 ## Projections: a folder per device
 
-A projection is a folder laid out for one handheld OS. ROMs are **hardlinked**, so a 300 GB projection costs no extra disk space. BIOS files are downloaded from RomM's firmware API and checked against the MD5 RomM recorded.
+A projection is a folder laid out for one handheld OS. ROMs are **hardlinked**, so a 300 GB projection costs no extra disk space (on a drive without hardlinks they are copied, and a later run copies only what changed). BIOS files are downloaded from RomM's firmware API and checked against the MD5 RomM recorded.
 
 A ROM projection preset chooses:
 

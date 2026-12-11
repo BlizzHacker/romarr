@@ -194,3 +194,15 @@ def test_purge_waits_for_jobs_and_keeps_other_files(svc, tmp_path):
     code, body = post(svc, "/api/v1/handheld/purge", {})
     assert code == 200 and body["temp_files_removed"] == 1
     assert not ours.exists() and all(p.read_text() == "keep" for p in theirs)
+
+
+def test_hardlink_probe_reports_a_filesystem_without_hardlinks(tmp_path, monkeypatch):
+    from romarr import handheld_sync
+    assert handheld_sync.hardlinks_work(tmp_path) in (True, False)
+    assert list(tmp_path.iterdir()) == []  # the probe cleans up after itself
+
+    def no_links(*a, **k):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(handheld_sync.os, "link", no_links)
+    assert handheld_sync.hardlinks_work(tmp_path) is False
+    assert list(tmp_path.iterdir()) == []
