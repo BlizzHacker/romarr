@@ -38,6 +38,10 @@ What those jobs change:
 
 A rewritten NCA no longer hashes to its own name, because its header changed. ROMarr verifies the source content before it is rewritten; running **Verify** on the converted file afterwards reports those NCAs as failed, which is expected for any converted card or NSP.
 
+## Android, Linux, Windows and macOS
+
+Everything here is plain Python plus whatever zstd and AES the host already has, so the same tools run in Docker, on a Linux or Windows install, on macOS and inside the Android app. Where the host has no zstd or no OpenSSL (the Android app's Python has no zstd), ROMarr uses its own pure-Python zstd decoder and AES, which are slower but give the same output. See [SWITCH-NSZ.md](SWITCH-NSZ.md#requirements) for the order they are tried in.
+
 ## Not built in
 
 - **Compressing to NSZ/XCZ** still runs the [nsz](https://github.com/nicoboss/nsz) tool with your keys (see [Switch NSZ tools](SWITCH-NSZ.md)).

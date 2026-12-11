@@ -7,8 +7,8 @@ NCAs as downloaded content. Both use keys from the keys file the user points
 ROMarr at (`switch_keys_path`). ROMarr never ships, downloads or copies keys,
 and no key value is ever logged, stored or returned.
 
-Fresh code: AES comes from OpenSSL's libcrypto or the cryptography package
-through `switch_nsz`'s backend search; XTS is built on AES-ECB here so that
+Fresh code: AES comes from OpenSSL's libcrypto, the cryptography package or
+ROMarr's own pure-Python AES through `switch_nsz`'s backend search; XTS is built on AES-ECB here so that
 the Switch's big-endian sector tweak is explicit.
 """
 from __future__ import annotations
@@ -19,7 +19,7 @@ import struct
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import switch_nsz
+from . import switch_nsz, switch_zstd
 from .switch_nsz import NszError
 
 NCA_HEADER_LEN = 0xC00
@@ -164,6 +164,18 @@ class _CryptographyEcb(_Ecb):
         return ctx.update(data) + ctx.finalize()
 
 
+class _PureEcb(_Ecb):
+    """FIPS-197 AES in plain Python, for hosts with neither libcrypto nor cryptography."""
+
+    name = "built-in Python AES (slow)"
+
+    def encrypt(self, key, data):
+        return switch_zstd.Aes128(key).ecb(data, encrypt=True)
+
+    def decrypt(self, key, data):
+        return switch_zstd.Aes128(key).ecb(data, encrypt=False)
+
+
 def _check_ecb(backend: _Ecb) -> None:
     if backend.encrypt(_ECB_KEY, _ECB_PLAIN) != _ECB_CIPHER:
         raise NszError("known-answer test failed")
@@ -179,6 +191,7 @@ def ecb_backend() -> _Ecb:
                          for p in switch_nsz._candidates("crypto", "libcrypto",
                                                          ("libcrypto.so.3", "libcrypto.so.1.1"))]
             factories.append(("cryptography", _CryptographyEcb, _check_ecb))
+            factories.append(("built-in Python AES", _PureEcb, _check_ecb))
             switch_nsz._backends["ecb"], _ = switch_nsz._first_working(factories)
         backend = switch_nsz._backends["ecb"]
     if backend is None:

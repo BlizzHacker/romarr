@@ -34,10 +34,10 @@ The converter needs zstd and AES-128-CTR, found at run time so ROMarr stays depe
 
 | | Used first | Then |
 | --- | --- | --- |
-| zstd | `compression.zstd` (Python 3.14+, the Docker image) | the `zstandard` package, then the system `libzstd` |
-| AES | the OpenSSL `libcrypto` Python already loads | the `cryptography` package |
+| zstd | `compression.zstd` (Python 3.14+, the Docker image) | the `zstandard` package, then the system `libzstd`, then ROMarr's own Python decoder |
+| AES | the OpenSSL `libcrypto` Python already loads | the `cryptography` package, then ROMarr's own Python AES |
 
-Each one passes a known-answer self-test before it's used. If one is missing, the NSZ tools card names what to install and conversions are refused rather than run slowly. On Windows with Python 3.13 or older, install `zstandard` or use Python 3.14+.
+Each one passes a known-answer self-test before it's used, and the card names the ones in use. ROMarr's own decoder and AES are plain Python, so they work everywhere, including the Android app (whose Python has no zstd) and minimal Linux installs, but they are slow: roughly 5 to 12 MB/s for zstd and about 1 MB/s for AES. They only run when nothing faster is available. On Windows with Python 3.13 or older, install `zstandard` or use Python 3.14+ for full speed.
 
 ## Credits
 
