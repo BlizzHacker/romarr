@@ -1,0 +1,44 @@
+# Switch NSZ tools
+
+ROMarr can turn Switch `.nsz` files back into `.nsp` itself, for the players and installers that cannot read NSZ. DBI and Tinfoil install NSZ directly, so you only need this for everything else. This covers what Switch Army Knife's "NSZ to NSP" button and `nsz -D` do, without a separate app.
+
+## Where to find it
+
+- **Switch page → NSZ tools.** Every `.nsz` in the inventory has **Convert to NSP** and **Verify** buttons; `.nsp`/`.xci` have **Compress** and `.xcz` has **Convert to XCI** when the nsz tool is installed (below). The card shows whether the converter is ready and lists recent jobs with their progress and result.
+- **On import.** Settings → Media Management → *Decompress Switch imports (NSZ to NSP)* (`decompress_switch_imports`, off by default) converts each imported `.nsz` after it lands. It can't be on together with *Compress Switch imports*, which does the opposite.
+- **API.** `GET /api/v1/switch/nsz` reports readiness and jobs; `POST /api/v1/switch/nsz/convert` with `{"platform": "switch", "file": "<path from the Switch report>", "action": "decompress"}` (or `verify`, `compress`) queues a job. A `path` inside the folders ROMarr already uses works too.
+
+## What it does, and what it never does
+
+- **No keys needed for NSZ to NSP.** An NSZ carries the AES-CTR key and counter of every section it compressed, so rebuilding the NCA is decompress-and-re-encrypt. ROMarr reads no `prod.keys` for this.
+- **Every NCA is checked.** A rebuilt NCA must hash to its own NCA ID (its file name) or the whole NSP is thrown away. **Verify** runs the same check and writes nothing.
+- **Safe writes.** Output goes to a hidden `.romarr-partial-…` file and is renamed to `Game.nsp` only after every check passed. An existing `.nsp` is never overwritten, and the `.nsz` is never changed or removed.
+- **One job at a time** on a background thread, so a big cartridge doesn't slow the rest of ROMarr.
+
+The rebuilt NSP keeps the NSZ's header layout, which is how nsz rebuilds the original NSP byte for byte. A standalone `.ncz` becomes a `.nca` the same way.
+
+## Your keys, for the conversions that need them
+
+Compressing NSP/XCI to NSZ/XCZ and turning an XCZ back into an XCI need your console's keys. ROMarr runs the [`nsz`](https://github.com/nicoboss/nsz) tool for those:
+
+1. Install it on the ROMarr server: `pip3 install --upgrade nsz` (or point `ROMARR_NSZ_PATH` at it).
+2. Put **your own** `prod.keys` on the server and set Settings → Media Management → *Switch keys file* (`switch_keys_path`) to it, or to the folder holding it.
+
+ROMarr never ships, downloads, fetches or copies keys. It passes the path to nsz with `--keys`, runs nsz with a throwaway home folder so it can't pick up any other keys file, and reports only whether the file is there, readable and has a `header_key`. Key values never appear in the UI, the API, logs or backups.
+
+The existing Compressatorium route for compressing imports (`compress_switch_imports`) is unchanged.
+
+## Requirements
+
+The converter needs zstd and AES-128-CTR, found at run time so ROMarr stays dependency-free:
+
+| | Used first | Then |
+| --- | --- | --- |
+| zstd | `compression.zstd` (Python 3.14+, the Docker image) | the `zstandard` package, then the system `libzstd` |
+| AES | the OpenSSL `libcrypto` Python already loads | the `cryptography` package |
+
+Each one passes a known-answer self-test before it's used. If one is missing, the NSZ tools card names what to install and conversions are refused rather than run slowly. On Windows with Python 3.13 or older, install `zstandard` or use Python 3.14+.
+
+## Credits
+
+The NSZ, NCZ and PFS0 layouts follow [nsz](https://github.com/nicoboss/nsz) by Nico Bosshard and Blake Warner (MIT License). ROMarr's reader and writer are its own code; no nsz code is included, and nsz itself is only run when you install it.
