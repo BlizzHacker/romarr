@@ -16,6 +16,7 @@ import time
 import zipfile
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 import requests
@@ -134,8 +135,8 @@ def test_the_home_network_address_is_tried_first(tmp_path):
     peer = Peer(peer_id="p", name="server", token="t", confirmed=True,
                 url="https://romarr.example.com", lan_url="http://192.168.0.5:6868")
     download_to(get, peer.addresses(), "/f", {}, tmp_path / "g", 4, backoff=0)
-    assert tried[0].startswith("http://192.168.0.5:6868")
-    assert tried[-1].startswith("https://romarr.example.com")
+    assert urlsplit(tried[0]).netloc == "192.168.0.5:6868"
+    assert urlsplit(tried[-1]).hostname == "romarr.example.com"
 
 
 # -- sharing by library -----------------------------------------------------------
