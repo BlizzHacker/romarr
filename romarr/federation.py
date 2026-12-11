@@ -103,7 +103,7 @@ def ensure_scheme(raw: str) -> str:
 #: How much of the shelf a peer is shown. Default is nothing: a fresh peer
 #: is useful for netplay alone, and sharing should be a decision rather
 #: than a consequence of peering.
-SCOPES = ("none", "platforms", "verified", "all")
+SCOPES = ("none", "platforms", "verified", "libraries", "all")
 
 #: What a peer may do with what it sees.
 #:
@@ -193,6 +193,18 @@ class Peer:
     #: are different statements; conflating them is how sharing becomes
     #: distribution.
     delegate_users: bool = False
+    #: Outbound, for scope "libraries": the library names (as Settings shows
+    #: them) this peer may see. A server with a "Kids" folder and a "Mine"
+    #: folder can share one and keep the other.
+    libraries: tuple[str, ...] = ()
+    #: Outbound: whether this peer may copy the portable emulators kept in
+    #: my emulators folder. Separate from `access` because "you may download
+    #: my games" and "you may install my tools" are different decisions.
+    share_emulators: bool = False
+    #: Inbound: their address on my home network, tried before `url`. My own
+    #: desktop talks to my own server over the LAN at home and over the
+    #: internet away from it, with one relationship rather than two.
+    lan_url: str = ""
     confirmed: bool = False
     created: str = field(default_factory=_now)
 
@@ -205,6 +217,21 @@ class Peer:
         """
         return {"X-Peer-Id": self.peer_id, "X-Peer-Token": self.token}
 
+    def addresses(self) -> list[str]:
+        """Every base URL worth trying for this peer, home network first.
+
+        The LAN address is tried first because when it answers it is the
+        fast path, and when it does not (the laptop is away from home) the
+        public address follows. Duplicates are dropped so a peer whose LAN
+        and public addresses are the same is called once.
+        """
+        out: list[str] = []
+        for raw in (self.lan_url, self.url):
+            for candidate in url_candidates(raw):
+                if candidate not in out:
+                    out.append(candidate)
+        return out
+
     def may_see(self, game) -> bool:
         """Whether one game appears in this peer's projection."""
         if not self.confirmed or self.scope == "none":
@@ -216,6 +243,10 @@ class Peer:
         if self.scope == "platforms":
             wanted = {platform_slug(p).casefold() for p in self.platforms}
             return game_platform(game).casefold() in wanted
+        if self.scope == "libraries":
+            wanted = {str(name).strip().casefold() for name in self.libraries}
+            source = str(getattr(game, "source", "") or "").strip().casefold()
+            return bool(source) and source in wanted
         return False
 
 
@@ -528,7 +559,8 @@ class Federation:
 
     def dump(self) -> list[dict]:
         """Every relationship, in a form that round-trips through JSON."""
-        return [{**asdict(p), "platforms": list(p.platforms)}
+        return [{**asdict(p), "platforms": list(p.platforms),
+                 "libraries": list(p.libraries)}
                 for p in self.peers.values()]
 
     def restore(self, rows) -> int:
@@ -540,6 +572,7 @@ class Federation:
                 continue
             data = {k: v for k, v in row.items() if k in known}
             data["platforms"] = tuple(data.get("platforms") or ())
+            data["libraries"] = tuple(data.get("libraries") or ())
             try:
                 peer = Peer(**data)
             except TypeError:
@@ -711,6 +744,8 @@ class Federation:
              "kind": p.kind,
              "scope": p.scope, "platforms": list(p.platforms),
              "access": p.access, "delegate_users": p.delegate_users,
+             "libraries": list(p.libraries),
+             "share_emulators": p.share_emulators, "lan_url": p.lan_url,
              "confirmed": p.confirmed, "created": p.created}
             for p in self.peers.values()
         ]

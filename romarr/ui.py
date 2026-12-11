@@ -4814,7 +4814,7 @@ RENDER.peers=async()=>{
   const list=d.peers||[];
   const hx=await j('/api/v1/hashes').catch(()=>({count:0}));
   const scopeLabel={none:'Nothing',platforms:'Named platforms only',
-    verified:'Verified dumps only',all:'Everything'};
+    verified:'Verified dumps only',libraries:'Chosen libraries only',all:'Everything'};
   const accessLabel={catalogue:'See titles only',stream:'Play here',
     fetch:'Download from me'};
   $('#page').innerHTML=`<div class="card">
@@ -4953,7 +4953,10 @@ RENDER.peers=async()=>{
         <div style="color:var(--dim);font-size:11.5px">${esc(p.url||'')}</div></td>
         <td>${esc(scopeLabel[p.scope]||p.scope)}${
           p.scope==='platforms'&&(p.platforms||[]).length
-            ?`<div style="color:var(--dim);font-size:11.5px">${esc(p.platforms.join(', '))}</div>`:''}</td>
+            ?`<div style="color:var(--dim);font-size:11.5px">${esc(p.platforms.join(', '))}</div>`:''}${
+          p.scope==='libraries'&&(p.libraries||[]).length
+            ?`<div style="color:var(--dim);font-size:11.5px">${esc(p.libraries.join(', '))}</div>`:''}${
+          p.share_emulators?' <span class="pill">emulators &amp; BIOS</span>':''}</td>
         <td>${p.access==='fetch'?'<span class="pill imported">Download from me</span>':esc(accessLabel[p.access]||p.access)}${
           p.delegate_users?' <span class="pill">their users too</span>':''}</td>
         <td>${p.confirmed?'<span class="pill imported">confirmed</span>'
@@ -4964,11 +4967,27 @@ RENDER.peers=async()=>{
                      +'so there is nowhere to call. Ask them to set their '
                      +'public URL and send a fresh invitation."'}
              >Browse &amp; Pull</button>
+            ${p.kind==='romm'?'':`<button data-pemu="${esc(p.peer_id)}">Emulators</button>`}
             <button data-pedit="${i}">Sharing</button>`
             :`<button data-pconfirm="${esc(p.peer_id)}">Confirm</button>`}
           <button data-prevoke="${esc(p.peer_id)}">Remove</button>
         </div></td></tr>`).join('')}</tbody></table>
+      <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px;font-size:12px">
+        <label class="check" style="margin:0"><input type="checkbox" id="p-ready"${d.ready_to_play?' checked':''}>
+          <span>Set up the emulator for games I copy, so they are ready to play</span></label>
+        <span class="dim">${d.emulators_folder
+          ?`Emulators folder you can share: <code>${esc(d.emulators_folder)}</code>`
+          :'No <code>emulators</code> folder found beside your libraries to share.'}</span>
+      </div>
+      <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px">
+        <label for="p-bios" class="dim">BIOS folder</label>
+        <input type="text" id="p-bios" style="flex:1;min-width:240px" value="${esc(d.bios_folder_setting||'')}"
+          placeholder="${esc(d.bios_folder||'\\\\nas\\games\\bios  (one folder per platform)')}">
+        <button class="mini" id="p-bios-save">Save</button>
+        <span class="dim" id="p-bios-found">${d.bios_folder?'Using <code>'+esc(d.bios_folder)+'</code>':''}</span>
+      </div>
       <div id="p-transfers" style="margin-top:14px"></div>
+      <div id="p-emus"></div>
       <div id="p-shelf"></div></div>`
       :'<div class="empty">No friends yet. Invite someone, or paste an invitation they sent you.</div>'}`;
 
@@ -5128,6 +5147,25 @@ RENDER.peers=async()=>{
     sharingEditor(list[Number(b.dataset.pedit)]));
   document.querySelectorAll('[data-pbrowse]').forEach(b=>b.onclick=()=>
     friendShelf(b.dataset.pbrowse));
+  document.querySelectorAll('[data-pemu]').forEach(b=>b.onclick=()=>
+    friendEmulators(b.dataset.pemu, d.emulator_source));
+  const biosSave=$('#p-bios-save');
+  if(biosSave) biosSave.onclick=async()=>{
+    const r=await j('/api/v1/peer/bios-folder',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({path:$('#p-bios').value})});
+    if(r.ok){
+      $('#p-bios-found').innerHTML=r.folder?'Using <code>'+esc(r.folder)+'</code>':'No BIOS folder found';
+      toast('BIOS folder saved');
+    }else toast(r.error||'Could not use that folder');
+  };
+  const ready=$('#p-ready');
+  if(ready) ready.onchange=async()=>{
+    const r=await j('/api/v1/friends/emulators/source',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({ready_to_play:ready.checked})});
+    toast(r.ready_to_play?'Copied games will be set up ready to play':'Copied games are imported only');
+  };
 
   //: Poll while the background read is running, so the page shows it moving
   //: rather than looking stuck. Stops itself when the page changes.
@@ -5511,7 +5549,9 @@ async function refreshPeerTransfers(){
         :t.bytes_total?mb(t.bytes_total):'—'}</td>
       <td><span class="pill ${pillCls(t.state)}">${esc(t.state)}</span></td>
       <td>${['queued','downloading'].includes(t.state)
-        ?`<button class="mini" data-pxcancel="${esc(t.id)}">Cancel</button>`:''}</td>
+        ?`<button class="mini" data-pxcancel="${esc(t.id)}">Cancel</button>`
+        :['failed','cancelled'].includes(t.state)
+        ?`<button class="mini" data-pxretry="${esc(t.id)}">${t.resumable?'Resume':'Retry'}</button>`:''}</td>
     </tr>`).join('')}</tbody></table></div>`;
   const ref=$('#px-refresh'); if(ref) ref.onclick=refreshPeerTransfers;
   const call=$('#px-cancel-all');
@@ -5519,11 +5559,76 @@ async function refreshPeerTransfers(){
     await j('/api/v1/friends/transfers/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({all:true})});
     toast('Cancelled active P2P transfers'); refreshPeerTransfers();
   };
+  box.querySelectorAll('[data-pxretry]').forEach(b=>b.onclick=async()=>{
+    const r=await j('/api/v1/friends/transfers/retry',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:b.dataset.pxretry})});
+    if(r&&r.error) toast(r.error);
+    refreshPeerTransfers();
+  });
   box.querySelectorAll('[data-pxcancel]').forEach(b=>b.onclick=async()=>{
     await j('/api/v1/friends/transfers/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:b.dataset.pxcancel})});
     refreshPeerTransfers();
   });
   if(d.active>0) PEER_XFER_TIMER=setTimeout(refreshPeerTransfers,2000);
+}
+
+//: Emulators a linked ROMarr shares -- normally your own server's emulators
+//: folder. Installing one copies it, checks every file and writes the
+//: recommended settings, so a game copied next is ready to play.
+async function friendEmulators(peerId, source){
+  const box=$('#p-emus');
+  if(!box) return;
+  box.innerHTML='<div class="dim" style="margin-top:12px">Asking for their emulators…</div>';
+  const d=await j('/api/v1/friends/emulators?peer_id='+encodeURIComponent(peerId)).catch(()=>null);
+  if(!box.isConnected) return;
+  if(!d||!d.ok){
+    box.innerHTML=`<div class="panel panel-warn" style="margin-top:12px">${esc((d&&d.error)||'Could not read their emulators')}</div>`;
+    return;
+  }
+  const mb=n=>n>=1073741824?(n/1073741824).toFixed(2)+' GB':(n/1048576).toFixed(1)+' MB';
+  const rows=d.items||[];
+  box.innerHTML=`<div class="proof-bar" style="margin-top:12px">
+    <div class="row" style="justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+      <b>Emulators from ${esc(d.friend)}</b>
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <label class="check" style="margin:0;font-size:12px"><input type="checkbox" id="pe-source"${d.source?' checked':''}>
+          <span>Install missing emulators and BIOS from here first</span></label>
+        <button class="mini accent" id="pe-all">Install all missing</button>
+      </div>
+    </div>
+    ${rows.length?`<table><thead><tr><th>Package</th><th>Emulator</th><th>Size</th><th></th></tr></thead><tbody>
+    ${rows.map(r=>`<tr><td><b>${esc(r.name)}</b>${r.host?` <span class="pill">${esc(r.host)}</span>`:''}</td>
+      <td>${esc(r.slug||'not recognised')}</td><td>${mb(r.bytes||0)}</td>
+      <td style="text-align:right">${r.installed?'<span class="pill imported">installed</span>'
+        :r.kind==='installer'?'<span class="dim">installer: run it yourself</span>'
+        :!r.fits_this_computer?'<span class="dim">for another system</span>'
+        :r.slug?`<button class="mini" data-peinst="${esc(r.entry)}">Install</button>`:''}</td></tr>`).join('')}
+    </tbody></table>`:'<div class="dim">They have not shared any emulators with you.</div>'}
+    <div id="pe-out"></div></div>`;
+  const out=$('#pe-out');
+  const install=async(body,label)=>{
+    out.innerHTML=`<div class="dim" style="margin-top:8px">${esc(label)}…</div>`;
+    const r=await j('/api/v1/friends/emulators/install',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({peer_id:peerId,...body})}).catch(()=>null);
+    if(!out.isConnected) return;
+    if(r&&r.ok){
+      toast(r.detail||('Installed '+(r.slug||'emulator')));
+      friendEmulators(peerId, source);
+    }else{
+      const failed=(r&&r.failed)||[];
+      out.innerHTML=`<div class="panel panel-warn" style="margin-top:8px">${esc((r&&r.error)||
+        failed.map(f=>f.entry+': '+f.error).join(' · ')||'Install failed')}</div>`;
+    }
+  };
+  $('#pe-all').onclick=()=>install({all:true},'Installing every missing emulator');
+  box.querySelectorAll('[data-peinst]').forEach(b=>b.onclick=()=>
+    install({entry:b.dataset.peinst},'Installing '+b.dataset.peinst));
+  $('#pe-source').onchange=async e=>{
+    const r=await j('/api/v1/friends/emulators/source',{method:'POST',
+      headers:{'content-type':'application/json'},
+      body:JSON.stringify({peer_id:e.target.checked?peerId:''})});
+    toast(r.error||(e.target.checked?'Missing emulators will come from '+d.friend+' first':'Emulators come from their official downloads'));
+  };
 }
 
 //: Browsing a friend's library. Their shelf is fetched once and filtered
@@ -5748,11 +5853,14 @@ function sharingEditor(peer){
         ${opt('none',peer.scope,'Nothing (peered for netplay only)')}
         ${opt('platforms',peer.scope,'Only the platforms I name')}
         ${opt('verified',peer.scope,'Only DAT-verified dumps')}
+        ${opt('libraries',peer.scope,'Only the libraries I pick')}
         ${opt('all',peer.scope,'Everything in my library')}
       </select></div>
-    <div class="field"><label>Platforms (comma separated, for the option above)</label>
+    <div class="field"><label>Platforms (comma separated, for "Only the platforms I name")</label>
       <input type="text" data-f="platforms" data-list="1"
         value="${esc((peer.platforms||[]).join(', '))}" placeholder="snes, n64"></div>
+    <div class="field"><label>Libraries (for "Only the libraries I pick")</label>
+      <div id="p-libs" class="dim" style="font-size:12px">Loading your libraries…</div></div>
     <div class="field"><label>They may</label>
       <select data-f="access">
         ${opt('catalogue',peer.access,'See titles only — they acquire it themselves')}
@@ -5765,10 +5873,34 @@ function sharingEditor(peer){
     <label class="check"><input type="checkbox" data-f="delegate_users"
       ${peer.delegate_users?'checked':''}><span>Their users get this too,
       not just them</span></label>
+    <label class="check"><input type="checkbox" data-f="share_emulators"
+      ${peer.share_emulators?'checked':''}><span>They may install the emulators
+      and BIOS files on this server</span></label>
+    <div class="field"><label>Their address on your home network (optional)</label>
+      <input type="text" data-f="lan_url" value="${esc(peer.lan_url||'')}"
+        placeholder="http://192.168.1.20:6868">
+      <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
+        Tried first, so copies run at home-network speed when you are home.</div></div>
     <div class="foot">
+      <button class="btn ghost" id="p-mine" title="Share everything, allow downloads and emulators">This is my own device</button>
       <button class="btn ghost sp" data-close>Cancel</button>
       <button class="btn" id="p-save">Save</button></div></div>`;
   document.body.append(m);
+  j('/api/v1/library/config').catch(()=>({items:[]})).then(cfg=>{
+    const box=m.querySelector('#p-libs');
+    if(!box||!box.isConnected) return;
+    const names=[...new Set((cfg.items||[]).map(l=>l.name).filter(Boolean))];
+    const chosen=new Set(peer.libraries||[]);
+    box.innerHTML=names.length?names.map(n=>`<label class="check" style="margin:2px 0">
+      <input type="checkbox" data-lib="${esc(n)}"${chosen.has(n)?' checked':''}><span>${esc(n)}</span></label>`).join('')
+      :'No named libraries are configured.';
+  });
+  m.querySelector('#p-mine').onclick=()=>{
+    m.querySelector('[data-f="scope"]').value='all';
+    m.querySelector('[data-f="access"]').value='fetch';
+    m.querySelector('[data-f="share_emulators"]').checked=true;
+    toast('Set to share everything with your own device. Press Save to keep it.');
+  };
   m.onclick=e=>{ if(e.target===m||e.target.dataset.close!==undefined) closeModal(); };
   m.querySelector('#p-save').onclick=async()=>{
     const f=readForm();
@@ -5776,7 +5908,9 @@ function sharingEditor(peer){
       headers:{'content-type':'application/json'},
       body:JSON.stringify({peer_id:peer.peer_id,scope:f.scope,
         access:f.access,platforms:f.platforms,
-        delegate_users:f.delegate_users})});
+        delegate_users:f.delegate_users,share_emulators:f.share_emulators,
+        lan_url:f.lan_url||'',
+        libraries:[...m.querySelectorAll('[data-lib]:checked')].map(x=>x.dataset.lib)})});
     closeModal(); toast(r.error||'Saved'); go('peers');
   };
 }

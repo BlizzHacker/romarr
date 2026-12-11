@@ -111,6 +111,10 @@ class RuntimeSetupManager:
         self.tools_dir = self.data_dir / "tools"
         self.emulator_hub = emulator_hub or emulators.EmulatorHub(self.data_dir)
         self.core_hub = core_hub or libretro.CoreHub(self.data_dir)
+        #: Optional: takes a missing emulator from a linked ROMarr (your own
+        #: server's emulators folder) before anything is fetched from the
+        #: internet. Returns an install result, or None to fall through.
+        self.peer_installer: Callable[[str], dict[str, Any] | None] | None = None
 
     def find_emulator_binary(self, slug: str) -> Path | None:
         """Locate an installed portable emulator binary, auto-found binary, or PATH."""
@@ -526,6 +530,13 @@ class RuntimeSetupManager:
         existing = self.find_emulator_binary(canonical_slug)
         if existing:
             return {"ok": True, "already_installed": True, "binary": str(existing)}
+        if self.peer_installer is not None:
+            try:
+                linked = self.peer_installer(canonical_slug)
+            except Exception:  # noqa: BLE001 -- a linked server is a shortcut, never a blocker
+                linked = None
+            if linked and linked.get("ok"):
+                return linked
         release: dict[str, Any] = {}
         try:
             release = self.emulator_hub.release(canonical_slug)
