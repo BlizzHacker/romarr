@@ -48,6 +48,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/switch/gaps": ("GET", "Cached-only Switch gap summary; never downloads metadata or scans disk."),
     "/api/v1/switch/ignore": ("POST", "Set an explicit per-DLC ignore preference using tid and boolean ignored."),
     "/api/v1/switch/nsz": ("GET", "Built-in NSZ tools: converter backends, nsz tool and keys file presence (never key values), and recent jobs."),
+    "/api/v1/switch/package": ("POST", "Inspect one Switch package (NSP, NSZ, XCI or XCZ): its files, partitions, title IDs from tickets, and the built-in conversions it allows. Takes platform and file, or a confined path."),
+    "/api/v1/switch/package/run": ("POST", "Queue one Switch package job: convert (XCI to NSP, XCZ to XCI/NSP/NSZ, NSZ to NSP without keys; NSP/NSZ to XCI with the operator's keys file), verify, merge (base, updates and DLC into one NSP, or one XCI with keys), split for FAT32, join, or firmware (copy a card's update partition). Never overwrites or removes the source; never returns key values."),
     "/api/v1/switch/nsz/convert": ("POST", "Queue one NSZ job: action decompress (NSZ/NCZ to NSP/NCA, or XCZ with the nsz tool), verify, or compress (nsz tool and the operator's keys). Takes platform and file from the Switch report, or a confined path. Never overwrites or removes the source."),
     "/api/v1/file-reports": ("GET", "Local user reports and snapshot scanner evidence; authentication required."),
     "/api/v1/file-reports/submit": ("POST", "Report a relative library file and queue a bounded snapshot scan."),
@@ -139,6 +141,11 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                             "nothing to play or download."),
     "/api/v1/release": ("GET", "Interactive search: scored candidates with the "
                                "reason for each score."),
+    "/api/v1/release/linked": ("GET", "Interactive search across your own library and "
+                                      "linked friends' libraries for ?game= (and "
+                                      "optional ?platform=), best first. Each row says "
+                                      "whether you already have it, can copy it from "
+                                      "the friend, or can only add it to Wanted."),
     "/api/v1/indexer/schema": ("GET", "The nine indexer types and their fields."),
     "/api/v1/metadata/schema": ("GET", "Metadata providers and their fields."),
     "/api/v1/metadata/lookup": ("GET", "Identify a file by ?filename=. Reports matched_by as "
@@ -384,7 +391,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/i18n": ("GET", "The web UI's translated strings: the chosen language (?lang=, else the ui_language setting, else Accept-Language, else English), the languages ROMarr has and their strings, keyed by the English text."),
     "/api/v1/game/trending-mods": ("GET", "The mods trending on Nexus Mods for a game (?title=), when nexus_mods_api_key is set: name, summary, author, endorsements and link for up to ten mods, and the game's trending page. Cached for six hours."),
     "/api/v1/game/time-to-beat": ("GET", "How long a game takes to beat (?title=), from IGDB when it is configured: seconds to finish hastily, normally and completely, and how many players reported. Cached for a week."),
-    "/api/v1/themes": ("GET", "Web UI themes: the built-in and community themes shipped with ROMarr and the user's own (at most 50), each with an id, name, author, description, base mode (dark, light or sepia), corner radius (sharp, default or round) and one #rrggbb colour per token; plus the token list, bases and radii the format allows."),
+    "/api/v1/themes": ("GET", "Web UI themes: the built-in and community themes shipped with ROMarr and the user's own (at most 50), each with an id, name, author, description, base mode (dark, light or sepia), corner radius (sharp, default or round), optional font, look and texture words, and one #rrggbb colour per token; plus the token list, bases, radii and word choices the format allows."),
     "/api/v1/discover/saved": ("GET", "Saved Discover filters: each has a name, mode (library or web), shelf, genre, platform, sort and search text. At most 20."),
     "/api/v1/discover/scene": ("GET", "Latest scene game and console releases from xREL.to (?limit=1-100, ?refresh=1), cached for 30 minutes. Each row has the release name, group, pre time, game title, platform when the name declares one, and whether the library already owns it."),
     "/api/v1/discover/platform": ("GET", "Browse one platform's catalogue: "
@@ -744,7 +751,7 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     paths["/api/v1/lancache/prefill"].update(_operation(
         "/api/v1/lancache/prefill", "POST", "Start a prefill run in the background with the saved mode and OS: {provider: steam|epic|battlenet|all}, where all runs every configured program in turn ({dry_run: true} returns the commands without running them). 400 when the program is not set up, 409 while a run is going."))
     paths["/api/v1/themes"].update(_operation(
-        "/api/v1/themes", "POST", "Save a theme of your own, replacing one with the same id ({theme}); check one without saving ({theme, check: true}); or delete one ({id, delete: true}). A theme holds only colours, a base mode and a radius name, and text must clear WCAG contrast; a refused theme returns 400 with every problem listed."))
+        "/api/v1/themes", "POST", "Save a theme of your own, replacing one with the same id ({theme}); check one without saving ({theme, check: true}); get it back with unreadable text colours moved to the nearest readable shade, without saving ({theme, fix: true}, which also lists the changed tokens); or delete one ({id, delete: true}). A theme holds only colours, a base mode, a radius name and optional font, look and texture words, and text must clear WCAG contrast; a refused theme returns 400 with every problem listed, each contrast problem naming a colour that would pass."))
     paths["/api/v1/discover/saved"].update(_operation(
         "/api/v1/discover/saved", "POST", "Save a Discover filter under a name, replacing one of the same name ({name, filter}), or delete one ({name, delete: true}). Returns the new list."))
     paths["/api/v1/queue/import-plan"].update(_operation(

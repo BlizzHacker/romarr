@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "graphite",
+  "name": "Graphite",
+  "author": "ROMarr",
+  "description": "Black, white and grey only, so nothing competes with the cover art.",
+  "base": "dark",
+  "radius": "sharp",
+  "colors": {
+    "bg": "#111111",
+    "surface": "#1a1a1a",
+    "surface-2": "#222222",
+    "surface-3": "#2e2e2e",
+    "rail": "#0c0c0c",
+    "rail-2": "#232323",
+    "line": "#2f2f2f",
+    "line-soft": "#1f1f1f",
+    "fg": "#f2f2f2",
+    "fg-2": "#c4c4c4",
+    "dim": "#939393",
+    "ok": "#b9e6b9",
+    "warn": "#e6d3a3",
+    "bad": "#f0a8a8",
+    "info": "#b8cde6",
+    "art": "#080808",
+    "accent": "#e8e8e8"
+  }
+}
