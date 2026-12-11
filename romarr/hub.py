@@ -212,8 +212,6 @@ def _import():
 
 def available() -> bool:
     """Report whether this runtime can use the separately installed plugin host."""
-    if os.environ.get("ROMARR_ANDROID") == "1":
-        return False
     try:
         _import()
         return True
@@ -396,8 +394,6 @@ def plugins() -> dict:
     added, or nowhere (installed by hand) -- because "my server has 45 and my
     PC has 43" is a question about exactly that.
     """
-    if os.environ.get("ROMARR_ANDROID") == "1":
-        return official_catalogue()
     try:
         catalog_sources, registry = _import()
     except Exception as exc:
@@ -506,8 +502,13 @@ def _host_env() -> dict:
 
 
 def _confinement_possible() -> bool:
-    """Seccomp exists only on Linux; elsewhere there is nothing to install."""
-    return sys.platform.startswith("linux")
+    """Seccomp exists only on Linux; elsewhere there is nothing to install.
+
+    On Android plugins run on a thread of the app's own interpreter (there is
+    no second Python to start), and a seccomp filter there would confine the
+    whole app, so there is nothing to install either.
+    """
+    return sys.platform.startswith("linux") and not _no_second_interpreter()
 
 
 def _sandbox_policy(*, warn: bool = True) -> bool:
@@ -626,8 +627,13 @@ def _run_cli(*args, timeout=180, verified_install=None, original_ref=""):
     # The Hub ships a `rom-hub` console script next to the interpreter; it has no
     # `python -m rom_hub` entry point. Prefer the script; fall back to the CLI
     # module's main() if the script isn't on PATH.
-    if os.environ.get("ROMARR_ANDROID") == "1" or sys.platform == "android":
-        return {"ok": False, "out": "", "err": "ROM Hub subprocess plugins are not bundled with Android. Connect to a ROMarr server for plugin sources.", "code": -1}
+    if _no_second_interpreter():
+        if verified_install is not None:
+            return {"ok": False, "out": "", "code": -1,
+                    "err": ("Checking a plugin update against its history needs git, which "
+                            "this app does not have. Remove the plugin and install it again "
+                            "to get the new version.")}
+        return _run_cli_in_process(args)
     script = Path(sys.executable).with_name("rom-hub")
     if verified_install is not None:
         cmd = [sys.executable, "-c", _VERIFIED_PLUGIN_INSTALL, *verified_install, original_ref, *args]
@@ -649,6 +655,55 @@ def _run_cli(*args, timeout=180, verified_install=None, original_ref=""):
         return {"ok": False, "out": "", "err": "timed out", "code": -1}
     except Exception as exc:  # pragma: no cover
         return {"ok": False, "out": "", "err": str(exc), "code": -1}
+
+
+def _no_second_interpreter() -> bool:
+    """Android's embedded Python cannot start another Python process."""
+    return (os.environ.get("ROMARR_ANDROID") == "1" or sys.platform == "android"
+            or not sys.executable)
+
+
+_IN_PROCESS_CLI = threading.Lock()
+
+
+def _run_cli_in_process(args) -> dict:
+    """The Hub CLI on this interpreter, for Android, where no subprocess can run it.
+
+    The CLI reads its settings from the environment, so the same sanitised
+    environment a subprocess would get is applied for the length of the call
+    and then put back, one call at a time. Plugins themselves still run
+    through ROM Hub's host, which runs them on a thread here.
+    """
+    import contextlib
+    import io
+
+    try:
+        env = _plugin_env()
+    except RuntimeError as exc:
+        return {"ok": False, "out": "", "err": str(exc), "code": -1}
+    with _IN_PROCESS_CLI:
+        saved = {name: os.environ.get(name) for name in env}
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            os.environ.update(env)
+            from rom_hub import cli  # noqa: WPS433
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    code = cli.main([str(arg) for arg in args])
+                except SystemExit as exc:
+                    code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        except Exception as exc:  # noqa: BLE001 - reported like a failed subprocess
+            err.write(f"{type(exc).__name__}: {exc}")
+            code = 1
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+    code = int(code or 0)
+    return {"ok": code == 0, "out": out.getvalue().strip(),
+            "err": err.getvalue().strip(), "code": code}
 
 
 def install(slug: str) -> dict:

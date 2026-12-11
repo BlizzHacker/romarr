@@ -297,6 +297,8 @@ jobs:
           yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$sdk/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+      - name: Build pydantic-core for Android, which ROM Hub plugins need
+        run: ROMARR_BUILD_PYTHON="$(command -v python)" scripts/build-android-wheels.sh
       - name: Build the release bundle from the tag (no signing key is present)
         run: ROMARR_BUILD_PYTHON="$(command -v python)" ./scripts/build-android.sh bundleRelease
       - name: The bundle names the tag's version and versionCode

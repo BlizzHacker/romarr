@@ -111,8 +111,33 @@ Wanted searches, RSS sync, failed-download handling and list sync use the normal
 core scheduler while the process remains alive. Android uninstall / Clear storage removes the private library and profiles.
 
 The shared ROMarr UI and HTTP integrations run locally; native desktop executables,
-ROM Hub subprocess plugins, Playwright/Chromium downloads, self-updates, native
-emulator installers, 7-Zip/unrar/bsdtar and shell tooling are not bundled.
+Playwright/Chromium downloads, self-updates, native emulator installers,
+7-Zip/unrar/bsdtar and shell tooling are not bundled.
+
+### ROM Hub plugins on Android
+
+ROM Hub plugins work in the Android app, including the starter pack in
+**Settings → Library & Hub**. A phone has no git and the app's Python cannot start
+a second Python, so the app does two things differently from a server:
+
+- **Installs:** each plugin release is downloaded as its forge's archive of the
+  pinned tag instead of cloned. Updating a plugin whose history has to be checked
+  against git asks you to remove it and install the new version instead.
+- **Running:** each plugin runs on a thread inside the app rather than in its own
+  process. It still talks to ROMarr only through ROM Hub's host, and every web
+  request it makes is still checked against the hosts its manifest declares.
+
+What that costs, plainly: a plugin on Android is **not confined**. Like Windows
+and macOS (which have no seccomp), it is reported as unconfined in the Plugins
+page, and it could read the app's own files if it were written to. Install only
+plugins you trust. A plugin that hangs cannot be stopped until the app restarts;
+its call still fails at the deadline, and other plugins wait for it at most two
+minutes before reporting an error.
+
+The app ships a build of pydantic-core for Android (ARM64 and x86_64), which ROM Hub
+needs and nobody else publishes for Android: `scripts/build-android-wheels.sh` builds
+it, and `.github/workflows/android-plugins.yml` installs the starter pack on an
+emulator and starts every plugin inside the app.
 ZIP support uses the Python standard library. Configure external download clients
 and remote services only when reachable from the Android device. File permissions,
 CA trust and Android process lifetime differ from Windows. Python requests uses
@@ -120,8 +145,9 @@ Chaquopy/certifi trust; WebView uses Android TLS trust.
 
 ## Build on the server volume
 
-Use JDK 17, Gradle 8.13, Python 3.13, Android SDK platform 36, build tools 36.0.0 and
-platform-tools. The build pins AGP 8.13.0, Chaquopy 17.2.0 and Python requirements.
+Use JDK 17, Gradle 8.13, Python 3.13, Android SDK platform 36, build tools 36.0.0,
+platform-tools, the Android NDK and Rust (rustup). Run `scripts/build-android-wheels.sh`
+once before the first build; it writes `desktop/android/wheels/`. The build pins AGP 8.13.0, Chaquopy 17.2.0 and Python requirements.
 No frontend build is used. Source staging includes Python and JSON catalogues
 directly from `romarr/`; it never copies credentials or checkout metadata.
 

@@ -62,8 +62,11 @@ def test_each_plugin_names_its_catalogue_and_the_totals_add_up(monkeypatch):
     assert got["runtime"] is True and got["total"] == 4
 
 
-def test_android_browses_the_official_catalogue_read_only(monkeypatch):
-    monkeypatch.setenv("ROMARR_ANDROID", "1")
+def test_without_the_host_the_official_catalogue_is_read_only(monkeypatch):
+    """An install with no ROM Hub (armv7 Docker, Homebrew) can still browse."""
+    def missing():
+        raise ImportError("No module named 'rom_hub'")
+    monkeypatch.setattr(hub, "_import", missing)
     monkeypatch.setattr(hub, "_OFFICIAL_CACHE", {})
     real = hub.official_catalogue
     monkeypatch.setattr(hub, "official_catalogue", lambda: real(
