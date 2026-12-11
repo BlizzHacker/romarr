@@ -72,14 +72,19 @@ this. On storage without hard links (some network shares and phone storage) the
 new copy is created with an exclusive create, which also refuses a name
 that is already taken, so it never replaces a save either
 (`test_without_hard_links_a_save_is_still_never_replaced`). There the name
-appears before all its bytes are in, so ROMarr first makes a hidden
-`.<name>.romarr-writing` marker beside it and removes it only once the copy
-is whole. Every device leaves a save alone while its marker is there,
-however long the writer takes
-(`test_a_copy_being_filled_is_held_however_long_it_takes`). If a sync stops
-partway, the marker stays and the unfinished copy is never read; the
-Friends page names the marker to remove once the file is checked. A marker
-with no save beside it is cleared after ten minutes
+appears before all its bytes are in, so each writer first makes its own
+hidden `.<name>.romarr-writing.<random>` marker beside it, writes into the
+marker which copy it is about before any byte goes in, and removes only that
+marker once the copy is whole. Every device leaves a save alone while a
+marker naming it is there, however long the writer takes
+(`test_a_copy_being_filled_is_held_however_long_it_takes`). No writer ever
+removes or reuses another writer's marker, so a writer that Android pauses
+and later wakes cannot free or take another's half-made copy
+(`test_a_stalled_writer_never_frees_or_takes_another_writers_copy`). If a
+sync stops partway, its marker stays and the unfinished copy is never read;
+the Friends page names the marker to remove once the file is checked. A
+marker left before its writer made a copy stops holding the name after ten
+minutes, and one that names an earlier copy holds nothing
 (`test_a_marker_left_by_a_stopped_sync_does_not_block_forever`). A shared
 folder file changed in the last few seconds is also left until the next
 sync (`test_a_shared_folder_file_still_being_written_is_held`).

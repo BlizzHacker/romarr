@@ -848,8 +848,12 @@ def test_a_copy_being_filled_is_held_however_long_it_takes(tmp_path, monkeypatch
     def stalled_fdopen(fd, mode):
         handle = real_fdopen(fd, mode)
         if mode == "wb" and target.exists() and not target.read_bytes():
-            # The writer stalls with the name made and no bytes in; even with
-            # no settling time, a scan now holds it instead of reading it.
+            # The writer stalls with the name made and no bytes in, for longer
+            # than any marker is waited on; even with no settling time, a scan
+            # still holds it instead of reading it.
+            for marker in save_sync.writing_markers(target):
+                old = time.time() - save_sync.ABANDONED_MARKER_SECONDS - 60
+                os.utime(marker, (old, old))
             seen["found"] = set(remote.list())
             seen["held"] = set(remote.held)
             seen["why"] = remote.held.get("saves/game.srm", "")
@@ -861,19 +865,70 @@ def test_a_copy_being_filled_is_held_however_long_it_takes(tmp_path, monkeypatch
     assert "still being written" in seen.pop("why")
     assert seen == {"found": set(), "held": {"saves/game.srm"}}
     assert target.read_bytes() == b"whole save"
-    assert not save_sync.writing_marker(target).exists()
+    assert not save_sync.writing_markers(target)
     assert set(remote.list()) == {"saves/game.srm"}
 
 
+def _no_links(monkeypatch):
+    def refuse(*_args, **_kw):
+        raise PermissionError("this storage has no hard links")
+    monkeypatch.setattr(save_sync.os, "link", refuse)
+
+
 def test_a_marker_left_by_a_stopped_sync_does_not_block_forever(tmp_path, monkeypatch):
-    monkeypatch.setattr(save_sync.os, "link", lambda *a, **k: (_ for _ in ()).throw(PermissionError()))
-    target = tmp_path / "game.srm"
-    marker = save_sync.writing_marker(target)
-    marker.write_bytes(b"")
-    with pytest.raises(save_sync.SaveConflict):
-        save_sync._atomic_create(target, b"from the other device", None)
-    old = time.time() - save_sync.ABANDONED_MARKER_SECONDS - 5
-    os.utime(marker, (old, old))
+    _no_links(monkeypatch)
+    share = tmp_path / "share"
+    target = share / "saves" / "game.srm"
+    target.parent.mkdir(parents=True)
+    remote = save_sync.FolderRemote(share, settle=0)
+    # A sync stopped after making its marker and before making its copy.
+    stale = save_sync.writing_marker(target, "stopped")
+    stale.write_bytes(b"")
     save_sync._atomic_create(target, b"from the other device", None)
     assert target.read_bytes() == b"from the other device"
-    assert not marker.exists()
+    assert stale.exists(), "another writer's marker is never removed"
+    # Until it is old, that writer may yet wake, so the name stays held.
+    assert not remote.list()
+    assert "saves/game.srm" in remote.held
+    old = time.time() - save_sync.ABANDONED_MARKER_SECONDS - 5
+    os.utime(stale, (old, old))
+    assert set(remote.list()) == {"saves/game.srm"}
+    # A marker that names an earlier copy holds nothing either.
+    stale.write_text("1", encoding="ascii")
+    assert set(remote.list()) == {"saves/game.srm"}
+
+
+def test_a_stalled_writer_never_frees_or_takes_another_writers_copy(tmp_path, monkeypatch):
+    _no_links(monkeypatch)
+    share = tmp_path / "share"
+    target = share / "saves" / "game.srm"
+    target.parent.mkdir(parents=True)
+    remote = save_sync.FolderRemote(share, settle=0)
+    # Writer A made its marker, then was paused for longer than any wait.
+    paused = save_sync.writing_marker(target, "paused")
+    paused.write_bytes(b"")
+    old = time.time() - save_sync.ABANDONED_MARKER_SECONDS - 60
+    os.utime(paused, (old, old))
+    seen = {}
+    real_fdopen = save_sync.os.fdopen
+
+    def filling(fd, mode):
+        handle = real_fdopen(fd, mode)
+        if mode == "wb" and not seen and target.exists():
+            seen["mine"] = [m for m in save_sync.writing_markers(target) if m != paused]
+            # Writer A wakes while B is filling the name: it is refused...
+            with pytest.raises(save_sync.SaveConflict):
+                save_sync._atomic_create(target, b"from A", None)
+            # ...and leaves B's marker alone, so the half-made copy stays held.
+            seen["still_marked"] = all(m.exists() for m in seen["mine"])
+            seen["found"] = set(remote.list())
+            seen["held"] = set(remote.held)
+        return handle
+
+    monkeypatch.setattr(save_sync.os, "fdopen", filling)
+    save_sync._atomic_create(target, b"from B", None)
+    assert len(seen.pop("mine")) == 1
+    assert seen == {"still_marked": True, "found": set(), "held": {"saves/game.srm"}}
+    assert target.read_bytes() == b"from B"
+    assert save_sync.writing_markers(target) == [paused]
+    assert set(remote.list()) == {"saves/game.srm"}

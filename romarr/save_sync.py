@@ -39,6 +39,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import tempfile
 import threading
 import time
@@ -292,10 +293,11 @@ class SaveFolders:
                         continue
                     # Checked after the name was seen and before it is read:
                     # a copy being filled always has its marker until it is whole.
-                    if writing_marker(path).exists():
+                    marker = _marker_holding(path, info, filenames, now)
+                    if marker is not None:
                         skipped.append(f"{rel}: still being written by a sync "
                                        f"(if none is running, the copy is unfinished; "
-                                       f"remove {writing_marker(path).name} after checking it)")
+                                       f"remove {marker.name} after checking it)")
                         held.add(rel)
                         continue
                     try:
@@ -493,10 +495,12 @@ def _create_new(target: Path, data: bytes, mtime: float | None, *, link_from: Pa
     has them, so the name appears whole. Where it has none (some network
     shares and phone storage, such as Android's shared storage), the name is
     created with O_EXCL, which also fails when anything has taken it, and
-    then filled. A hidden marker beside it (:func:`writing_marker`) is made
-    first and removed only once every byte is in; any scan holds a file
-    while its marker is there, however long the writer takes. Neither path
-    ever replaces an existing file.
+    then filled. Each writer first makes a hidden marker of its own beside it
+    (:func:`writing_marker`), names its copy in that marker before any byte
+    goes in, and removes only that marker once every byte is in. No writer
+    removes or reuses another's marker, so one that stalls (Android can pause
+    an app for any length of time) stays held however long it takes. Neither
+    path ever replaces an existing file.
     """
     try:
         os.link(link_from, target)
@@ -506,25 +510,20 @@ def _create_new(target: Path, data: bytes, mtime: float | None, *, link_from: Pa
     except OSError:
         pass
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    marker = writing_marker(target)
-    try:
-        os.close(os.open(marker, flags, 0o666))
-    except FileExistsError:
-        if target.exists() or not _abandoned(marker):
-            # Another device is writing this name right now.
-            raise SaveConflict("a save with this name is being written elsewhere") from None
-        # Left by a sync that stopped before it made the save; nothing to hold.
-        marker.unlink(missing_ok=True)
-        try:
-            os.close(os.open(marker, flags, 0o666))
-        except FileExistsError:
-            raise SaveConflict("a save with this name is being written elsewhere") from None
+    marker = writing_marker(target, secrets.token_hex(8))
+    os.close(os.open(marker, flags, 0o666))
     try:
         try:
             fd = os.open(target, flags, 0o666)
         except FileExistsError:
             raise SaveConflict("a save with this name appeared while syncing") from None
         try:
+            try:
+                # Which copy the marker is about, written while it is still empty.
+                marker.write_text(str(os.fstat(fd).st_ino), encoding="ascii")
+            except BaseException:
+                os.close(fd)
+                raise
             with os.fdopen(fd, "wb") as handle:
                 handle.write(data)
                 handle.flush()
@@ -539,19 +538,58 @@ def _create_new(target: Path, data: bytes, mtime: float | None, *, link_from: Pa
 
 
 WRITING_SUFFIX = ".romarr-writing"
+#: How long a marker whose writer had not yet made its copy keeps holding the name.
 ABANDONED_MARKER_SECONDS = 600
 
 
-def writing_marker(target: Path) -> Path:
-    """The hidden file that says ``target`` is still being filled."""
-    return target.parent / f".{target.name}{WRITING_SUFFIX}"
+def writing_marker(target: Path, token: str) -> Path:
+    """The hidden file one writer keeps while it fills ``target``."""
+    return target.parent / f".{target.name}{WRITING_SUFFIX}.{token}"
 
 
-def _abandoned(marker: Path) -> bool:
+def writing_markers(target: Path) -> list[Path]:
+    """Every writer's marker for ``target`` that is there now."""
     try:
-        return time.time() - marker.stat().st_mtime > ABANDONED_MARKER_SECONDS
-    except FileNotFoundError:
-        return True
+        names = os.listdir(target.parent)
+    except OSError:
+        return []
+    return [target.parent / n for n in names if _is_marker_for(n, target.name)]
+
+
+def _is_marker_for(entry: str, name: str) -> bool:
+    prefix = f".{name}{WRITING_SUFFIX}"
+    return entry == prefix or entry.startswith(prefix + ".")
+
+
+def _marker_holding(path: Path, info: os.stat_result, names: Iterable[str],
+                    now: float) -> Path | None:
+    """The marker that says ``path`` may not be whole yet, or None.
+
+    A marker naming this file holds it for as long as it is there. An empty
+    one belongs to a writer that had not made its copy when it last wrote;
+    it holds the name for :data:`ABANDONED_MARKER_SECONDS`, and an empty file
+    for as long as it is there, since that writer may yet be about to fill
+    it. A marker naming another file is about an earlier copy and holds
+    nothing. A marker that cannot be read holds the file.
+    """
+    for entry in names:
+        if not _is_marker_for(entry, path.name):
+            continue
+        marker = path.parent / entry
+        try:
+            names_copy = marker.read_text(encoding="ascii").strip()
+            age = now - marker.stat().st_mtime
+        except FileNotFoundError:
+            continue  # its writer finished
+        except (OSError, ValueError):
+            return marker
+        if not names_copy:
+            if info.st_size == 0 or age < ABANDONED_MARKER_SECONDS:
+                return marker
+            continue
+        if names_copy in (str(info.st_ino), "0"):
+            return marker
+    return None
 
 
 def _atomic_create(target: Path, data: bytes, mtime: float | None) -> None:
