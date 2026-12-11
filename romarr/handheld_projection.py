@@ -388,7 +388,28 @@ def plan_roms(roms: list[dict], collections: list[dict], *, library_root: Path,
     return plan
 
 
-def _link(src: Path, dest: Path) -> None:
+def _confine(root: Path, path: Path) -> Path:
+    """``path`` if no symlinked folder between ``root`` and it leads elsewhere.
+
+    ``_inside`` only checks the text of a relative path; a folder inside the
+    projection that is a symlink to somewhere else would still let a write or
+    a delete land outside it. So the nearest folder of ``path`` that exists is
+    resolved and must sit inside the resolved ``root`` before anything is
+    created, written or removed there.
+    """
+    real_root = root.resolve()
+    probe = path.parent
+    while not probe.exists() and probe != probe.parent and probe != root:
+        probe = probe.parent
+    real = probe.resolve()
+    if real != real_root and real_root not in real.parents:
+        raise OSError(errno.EPERM, "goes through a linked folder outside the projection")
+    return path
+
+
+def _link(src: Path, dest: Path, root: Path | None = None) -> None:
+    if root is not None:
+        _confine(root, dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{dest.name}.hs-tmp")
     if tmp.exists():
@@ -403,7 +424,9 @@ def _link(src: Path, dest: Path) -> None:
     os.replace(tmp, dest)
 
 
-def _write_text(dest: Path, text: str) -> None:
+def _write_text(dest: Path, text: str, root: Path | None = None) -> None:
+    if root is not None:
+        _confine(root, dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(f".{dest.name}.hs-tmp")
     tmp.write_text(text, encoding="utf-8")
@@ -426,10 +449,10 @@ def apply_roms(plan: Plan, *, cancel: threading.Event | None = None,
             break
         try:
             if dest in plan.links:
-                _link(Path(plan.links[dest]), target / dest)
+                _link(Path(plan.links[dest]), target / dest, target)
                 files[dest] = {"kind": "link", "src": plan.links[dest]}
             else:
-                _write_text(target / dest, plan.texts[dest])
+                _write_text(target / dest, plan.texts[dest], target)
                 files[dest] = {"kind": "m3u"}
         except OSError as exc:
             errors.append(f"{dest}: {exc.strerror or exc}")
@@ -447,6 +470,7 @@ def apply_roms(plan: Plan, *, cancel: threading.Event | None = None,
         for dest in plan.deletes:
             path = target / dest
             try:
+                _confine(target, path)
                 if path.is_file() or path.is_symlink():
                     path.unlink()
                     removed += 1
@@ -604,10 +628,15 @@ def apply_bios(plan: Plan, fetch: Callable[[dict], bytes], *,
             errors.append(f"{dest}: MD5 {digest} does not match RomM's {fw['md5']}; not written")
             continue
         path = target / dest
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(f".{path.name}.hs-tmp")
-        tmp.write_bytes(data)
-        os.replace(tmp, path)
+        try:
+            _confine(target, path)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(f".{path.name}.hs-tmp")
+            tmp.write_bytes(data)
+            os.replace(tmp, path)
+        except OSError as exc:
+            errors.append(f"{dest}: {exc.strerror or exc}")
+            continue
         stat = path.stat()
         files[dest] = {"size": stat.st_size, "mtime": stat.st_mtime_ns, "md5": digest,
                        "firmware_id": fw.get("id")}
@@ -623,7 +652,7 @@ def apply_bios(plan: Plan, fetch: Callable[[dict], bytes], *,
     if not (cancel is not None and cancel.is_set()):
         for dest in plan.deletes:
             try:
-                (target / dest).unlink()
+                _confine(target, target / dest).unlink()
                 removed += 1
                 _prune_empty((target / dest).parent, target)
             except OSError as exc:

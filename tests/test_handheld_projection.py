@@ -212,3 +212,19 @@ def test_a_tampered_manifest_cannot_reach_outside_the_projection(library, tmp_pa
     assert p.deletes == []
     hp.apply_roms(p)
     assert outside.read_text() == "keep"
+
+
+def test_a_symlinked_folder_cannot_carry_writes_or_deletes_outside(library, tmp_path):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "old.gba").write_text("keep")
+    target = tmp_path / "out" / "Dev"
+    target.mkdir(parents=True)
+    (target / "gba").symlink_to(elsewhere, target_is_directory=True)
+    (target / hp.ROM_MANIFEST).write_text(json.dumps({"files": {"gba/old.gba": {}}}))
+    p = plan(library, tmp_path)
+    result = hp.apply_roms(p)
+    assert (elsewhere / "old.gba").read_text() == "keep"
+    assert sorted(x.name for x in elsewhere.iterdir()) == ["old.gba"]
+    assert any(e.startswith("gba/") and "linked folder" in e for e in result["errors"])
+    assert (target / "snes").is_dir()  # the rest of the projection still went through

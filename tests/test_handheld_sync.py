@@ -118,6 +118,7 @@ def test_a_second_job_waits_its_turn(svc):
     sync.start("slow", lambda job: gate.wait(5))
     code, body = post(svc, "/api/v1/handheld/audit", {"audit": "duplicates"})
     assert code == 409 and "slow" in body["error"]
+    assert post(svc, "/api/v1/handheld/purge", {})[0] == 409
     gate.set()
     wait(sync)
     assert post(svc, "/api/v1/handheld/job/reset", {})[0] == 200

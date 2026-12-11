@@ -319,16 +319,23 @@ class HandheldSync:
         return {"ok": True}
 
     def purge(self) -> dict:
+        """Remove leftover temp files and history; refused while a job runs.
+
+        The job lock is held for the whole purge so no job can start half way
+        through and lose a temp file it is about to move into place.
+        """
         removed = 0
-        root = self.projections_root()
-        if root is not None and root.is_dir():
-            for tmp in root.rglob("*.hs-tmp"):
-                try:
-                    tmp.unlink()
-                    removed += 1
-                except OSError:
-                    pass
         with self._job_lock:
+            if self._job and self._job["state"] == "running":
+                raise Busy(f"{self._job['name']} is running")
+            root = self.projections_root()
+            if root is not None and root.is_dir():
+                for tmp in root.rglob("*.hs-tmp"):
+                    try:
+                        tmp.unlink()
+                        removed += 1
+                    except OSError:
+                        pass
             self._history.clear()
         self._catalogue = None
         return {"ok": True, "temp_files_removed": removed}

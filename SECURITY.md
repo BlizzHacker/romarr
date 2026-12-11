@@ -299,7 +299,8 @@ controlled.
 ship inside ROMarr, run with ROMarr's own access, and are off until an operator
 switches them on under **Hub**. Handheld Sync writes only inside its
 projections folder, only replaces or removes files it recorded making there,
-and ignores manifest entries that point outside it.
+and ignores manifest entries that point outside it, including through a
+folder inside the projection that is a symlink to somewhere else.
 
 **ROM Hub plugins are code. Confinement is real but partial — read what it
 does and does not cover before installing one.**
