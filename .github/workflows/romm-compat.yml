@@ -80,7 +80,8 @@ jobs:
       - name: Install
         # Hash-pinned: every package and file hash is in locks/ci.txt. Wheels
         # only, so no setup script runs, except rom-hub's pinned source archive.
-        run: pip install --require-hashes --only-binary :all: --no-binary rom-hub -r locks/ci.txt
+        run: |
+          pip install --require-hashes --only-binary=:all: --no-binary=rom-hub -r locks/ci.txt
       - name: Start RomM ${{ matrix.romm }}
         env:
           ROMM_TAG: ${{ matrix.romm }}
