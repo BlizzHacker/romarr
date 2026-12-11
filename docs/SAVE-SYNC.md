@@ -71,7 +71,19 @@ and `test_a_save_the_emulator_writes_just_after_the_move_is_kept` cover
 this. On storage without hard links (some network shares and phone storage) the
 new copy is created with an exclusive create, which also refuses a name
 that is already taken, so it never replaces a save either
-(`test_without_hard_links_a_save_is_still_never_replaced`).
+(`test_without_hard_links_a_save_is_still_never_replaced`). There the name
+appears a moment before all its bytes are in, so a file on a shared folder
+that changed in the last few seconds is left alone until the next sync
+(`test_a_shared_folder_file_still_being_written_is_held`). This relies on
+the share's clock: a share whose clock runs more than a few seconds behind
+this device can let another device read such a file early. The next sync
+then brings the whole copy, and the copy it replaced is in **Backups**.
+
+If the backup cannot be written (a full disk, say), the save moved aside
+goes back where it was and nothing is replaced
+(`test_a_save_stays_put_when_its_backup_cannot_be_written`). If it cannot
+go back either, it is kept beside the save as a hidden `.save-aside-` file
+and ROMarr logs where (`test_a_moved_save_is_kept_when_it_cannot_go_back`).
 
 RomM has no way to say "replace this save only if it is still the copy I
 saw". ROMarr reads RomM's copy again just before it uploads and refuses

@@ -363,12 +363,24 @@ class SaveFolders:
         aside = Path(aside_name)
         try:
             os.replace(target, aside)
+        except BaseException:
+            aside.unlink(missing_ok=True)
+            raise
+        # The moved-aside copy is deleted only once it is live again or kept
+        # as a backup. If neither can be done, it stays beside the save.
+        safe = False
+        try:
             displaced = aside.read_bytes()
             if displaced != old:
-                self.backup(label, rel, displaced)
-                _put_back(aside, target)
+                try:
+                    self.backup(label, rel, displaced)
+                    safe = True
+                except OSError:
+                    log.warning("could not back up %s before putting it back", rel)
+                safe = _put_back(aside, target) or safe
                 raise SaveConflict("it changed here while syncing")
             self.backup(label, rel, old)
+            safe = True
             try:
                 _atomic_create(target, data, mtime)
             except SaveConflict:
@@ -378,8 +390,19 @@ class SaveFolders:
             except BaseException:
                 _put_back(aside, target)
                 raise
+        except SaveConflict:
+            raise
+        except BaseException:
+            # Backup storage failed, say: the live save goes back where it was.
+            if not safe:
+                safe = _put_back(aside, target)
+            raise
         finally:
-            aside.unlink(missing_ok=True)
+            if safe:
+                aside.unlink(missing_ok=True)
+            elif aside.exists():
+                log.warning("kept %s beside %s; it could not be put back or backed up",
+                            aside.name, target)
 
     def backups(self) -> list[dict]:
         """Every kept copy, newest first."""
@@ -439,12 +462,20 @@ def _atomic_write(target: Path, data: bytes, mtime: float | None) -> None:
         Path(temp).unlink(missing_ok=True)
 
 
-def _put_back(aside: Path, target: Path) -> None:
-    """Return a moved-aside save to its name, unless a newer one has taken it."""
+def _put_back(aside: Path, target: Path) -> bool:
+    """Return a moved-aside save to its name, unless a newer one has taken it.
+
+    True when it is back; False when the name was taken or it could not be
+    written, in which case the caller keeps ``aside``.
+    """
     try:
         _create_new(target, aside.read_bytes(), aside.stat().st_mtime, link_from=aside)
+        return True
     except SaveConflict:
-        pass
+        return False
+    except OSError:
+        log.warning("could not put %s back", target)
+        return False
 
 
 def _create_new(target: Path, data: bytes, mtime: float | None, *, link_from: Path) -> None:
@@ -693,8 +724,10 @@ class FolderRemote:
     Laid out like this device's folders: ``saves/...`` and ``states/...``.
     """
 
-    def __init__(self, root: Path, label: str = "Shared folder"):
+    def __init__(self, root: Path, label: str = "Shared folder", *,
+                 settle: float = SETTLE_SECONDS):
         self.root = Path(root)
+        self.settle = settle
         self.id = "folder:" + hashlib.sha256(str(self.root).encode()).hexdigest()[:12]
         self.label = label
         self._folders = SaveFolders({kind: self.root / kind for kind in KINDS},
@@ -707,7 +740,11 @@ class FolderRemote:
     def list(self) -> dict[str, Entry]:
         if not self.root.is_dir():
             raise OSError(f"{self.root} cannot be reached")
-        found, _skipped, held = self._folders.scan_full(settle=0)
+        # A file written in the last few seconds is held, not read: on storage
+        # without hard links another device's copy appears by name before its
+        # bytes are all in (see :func:`_create_new`), and a held file is
+        # neither fetched nor written over.
+        found, _skipped, held = self._folders.scan_full(settle=self.settle)
         self.held = {rel: f"too large or unreadable on {self.label}" for rel in held}
         return found
 

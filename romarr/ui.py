@@ -5903,10 +5903,13 @@ async function saveSyncCard(){
     const b=e.target.closest('[data-ssrestore]');
     if(!b) return;
     if(!confirm('Put this save back? The save it replaces is backed up first.')) return;
+    // A restore whose answer never came is not sent again: it may have
+    // happened. The status is read instead, which shows what is there now.
     const r=await j('/api/v1/saves/restore',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({id:b.dataset.ssrestore})});
+      body:JSON.stringify({id:b.dataset.ssrestore})}).catch(()=>null);
     if(!owns()) return;
-    toast(r.error||'Save restored'); status();
+    toast(r?(r.error||'Save restored'):'No answer about the restore. The list below shows what is there now.');
+    status();
   };
   // Polls until the pass ends or the card goes away. A status request that
   // fails is tried again, more slowly, so the result is never left hidden.
@@ -5931,13 +5934,16 @@ async function saveSyncCard(){
     const r=await j('/api/v1/saves/settings',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({enabled:$('#ss-on').checked,romm:$('#ss-romm').checked,
         saves_path:$('#ss-saves').value.trim(),states_path:$('#ss-states').value.trim(),
-        share_folder:$('#ss-share').value.trim()})});
+        share_folder:$('#ss-share').value.trim()})}).catch(()=>null);
     if(!owns()) return;
+    if(!r){ toast('The settings could not be saved. Try again.'); return; }
     toast(r.error||'Save sync settings saved'); if(!r.error) saveSyncCard();
   };
   $('#ss-now').onclick=async()=>{
-    const r=await j('/api/v1/saves/sync',{method:'POST'});
+    const r=await j('/api/v1/saves/sync',{method:'POST'}).catch(()=>null);
     if(!owns()) return;
+    // With no answer the sync may still have started, so its status is followed.
+    if(!r){ toast('No answer from ROMarr. Checking whether the sync started.'); poll(); return; }
     toast(r.error||r.message||'Syncing saves'); if(!r.error) poll();
   };
 }

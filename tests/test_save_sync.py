@@ -747,13 +747,87 @@ def test_a_background_sync_that_stops_is_reported(tmp_path, monkeypatch):
     from romarr.app import ROMarr
     service = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json")})
     service.scheduler.stop()
+    seen = []
 
-    def broken(**_):
+    def broken():
         raise RuntimeError("disk full")
 
-    monkeypatch.setattr(service, "save_sync_run", broken)
+    def watched():
+        # The pass is still running, so the old failure is still shown.
+        seen.append(service.save_sync_status()["failed"].get("error"))
+        return {"ok": True, "errors": []}
+
+    monkeypatch.setattr(service, "_save_sync_pass", broken)
+    service._save_sync_slot().acquire()
     service._save_sync_worker()
     assert "disk full" in service.save_sync_status()["failed"]["error"]
-    monkeypatch.setattr(service, "save_sync_run", lambda **_: {"ok": True, "errors": []})
+    assert not service.save_sync_running()
+    monkeypatch.setattr(service, "_save_sync_pass", watched)
+    service._save_sync_slot().acquire()
     service._save_sync_worker()
+    assert "disk full" in seen[0]
     assert service.save_sync_status()["failed"] == {}
+
+
+def test_a_pass_records_its_result_before_it_says_it_has_stopped(tmp_path, monkeypatch):
+    from romarr.app import ROMarr
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json")})
+    service.scheduler.stop()
+    service.save_sync_configure({"enabled": True})
+    running_when_recorded = []
+    real = service._save_sync_record
+
+    def record(result):
+        running_when_recorded.append(service.save_sync_running())
+        real(result)
+
+    monkeypatch.setattr(service, "_save_sync_record", record)
+    monkeypatch.setattr(service, "_save_sync_pass", lambda: {"ok": False, "error": "unreachable"})
+    assert service.save_sync_run()["error"] == "unreachable"
+    # The Friends page stops polling once a pass is not running; by then its
+    # result is already in, and a later pass cannot be overwritten by it.
+    assert running_when_recorded == [True]
+    assert service.save_sync_status()["failed"]["error"] == "unreachable"
+
+
+def test_a_save_stays_put_when_its_backup_cannot_be_written(tmp_path, monkeypatch):
+    folders = save_sync.SaveFolders({"saves": tmp_path / "saves"}, tmp_path / "data")
+    _write(tmp_path / "saves" / "game.srm", b"played here")
+
+    def no_room(*_args, **_kw):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(folders, "backup", no_room)
+    with pytest.raises(OSError):
+        folders.write("saves/game.srm", b"from the other device", None, label="Phone")
+    assert (tmp_path / "saves" / "game.srm").read_bytes() == b"played here"
+    assert sorted(p.name for p in (tmp_path / "saves").iterdir()) == ["game.srm"]
+
+
+def test_a_moved_save_is_kept_when_it_cannot_go_back(tmp_path, monkeypatch):
+    folders = save_sync.SaveFolders({"saves": tmp_path / "saves"}, tmp_path / "data")
+    _write(tmp_path / "saves" / "game.srm", b"played here")
+
+    def no_room(*_args, **_kw):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(folders, "backup", no_room)
+    monkeypatch.setattr(save_sync, "_put_back", lambda aside, target: False)
+    with pytest.raises(OSError):
+        folders.write("saves/game.srm", b"from the other device", None, label="Phone")
+    kept = [p for p in (tmp_path / "saves").iterdir() if p.name.startswith(".save-aside-")]
+    assert [p.read_bytes() for p in kept] == [b"played here"]
+
+
+def test_a_shared_folder_file_still_being_written_is_held(tmp_path):
+    share = tmp_path / "share"
+    _write(share / "saves" / "old.srm", b"settled")
+    old = time.time() - 60
+    os.utime(share / "saves" / "old.srm", (old, old))
+    _write(share / "saves" / "new.srm", b"", time.time())
+    remote = save_sync.FolderRemote(share)
+    found = remote.list()
+    # The fresh file may be another device's copy whose bytes are not all in
+    # yet; it is neither read nor written over until it settles.
+    assert set(found) == {"saves/old.srm"}
+    assert "saves/new.srm" in remote.held

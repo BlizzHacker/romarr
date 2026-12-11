@@ -9902,24 +9902,43 @@ class ROMarr:
             if not lock.acquire(blocking=False):
                 return {"ok": False, "error": "Save sync is already running."}
         try:
-            # Everything after the slot is taken sits inside this try, so the
-            # slot is always given back, even if the pass fails to start.
-            from .save_sync import Ledger, merge_reports, sync_once
-            if not settings.get("save_sync_enabled"):
-                return {"ok": False, "error": "Save sync is off on this device."}
-            remotes, notes = self.save_sync_remotes()
-            if not remotes:
-                return {"ok": False, "notes": notes,
-                        "error": "Choose a linked ROMarr, RomM or a shared folder to sync with."}
-            folders = self.save_folders()
-            ledger = Ledger(Path(self.store.path).parent / "save-sync" / "ledger.json")
-            summary = merge_reports(sync_once(folders, remote, ledger) for remote in remotes)
-            summary["notes"] = notes
-            self.store.settings["save_sync_last"] = summary
-            self.store.save()
-            return {"ok": not summary["errors"], **summary}
+            # The outcome is recorded before the slot is given back, so a pass
+            # that starts later never has its result overwritten by this one,
+            # and "not running" is only seen once this pass's result is in.
+            try:
+                result = self._save_sync_pass()
+            except Exception as err:  # noqa: BLE001 - reported on the Friends page
+                log.exception("save sync stopped")
+                result = {"ok": False, "error": f"Save sync stopped: {err}"}
+            self._save_sync_record(result)
+            return result
         finally:
             lock.release()
+
+    def _save_sync_pass(self) -> dict:
+        from .save_sync import Ledger, merge_reports, sync_once
+        settings = self.store.settings
+        if not settings.get("save_sync_enabled"):
+            return {"ok": False, "error": "Save sync is off on this device."}
+        remotes, notes = self.save_sync_remotes()
+        if not remotes:
+            return {"ok": False, "notes": notes,
+                    "error": "Choose a linked ROMarr, RomM or a shared folder to sync with."}
+        folders = self.save_folders()
+        ledger = Ledger(Path(self.store.path).parent / "save-sync" / "ledger.json")
+        summary = merge_reports(sync_once(folders, remote, ledger) for remote in remotes)
+        summary["notes"] = notes
+        settings["save_sync_last"] = summary
+        self.store.save()
+        return {"ok": not summary["errors"], **summary}
+
+    def _save_sync_record(self, result: dict) -> None:
+        """Keep a pass that could not run for the Friends page; a pass that ran clears it."""
+        if "error" in result:
+            self._save_sync_failed(str(result["error"]))
+        elif self.store.settings.pop("save_sync_failed", None) is not None:
+            # Its own per-file errors are in save_sync_last.
+            self.store.save()
 
     def save_sync_running(self) -> bool:
         lock = getattr(self, "_save_sync_lock", None)
@@ -9950,19 +9969,11 @@ class ROMarr:
                 "message": "Syncing game saves in the background."}
 
     def _save_sync_worker(self) -> None:
-        """One background pass; a pass that could not run is kept for the Friends page."""
+        """One background pass; :meth:`save_sync_run` records how it went."""
         try:
-            result = self.save_sync_run(reserved=True)
-        except Exception as err:  # noqa: BLE001 - reported on the Friends page
+            self.save_sync_run(reserved=True)
+        except Exception:  # noqa: BLE001 - a background thread has nobody to raise to
             log.exception("save sync stopped")
-            result = {"ok": False, "error": f"Save sync stopped: {err}"}
-        if "error" in result:
-            if result["error"] != "Save sync is already running.":
-                self._save_sync_failed(str(result["error"]))
-        else:
-            # A pass that ran (its own errors are in save_sync_last) clears the old failure.
-            if self.store.settings.pop("save_sync_failed", None) is not None:
-                self.store.save()
 
     def _save_sync_failed(self, error: str) -> None:
         self.store.settings["save_sync_failed"] = {"error": error, "at": time.time()}
