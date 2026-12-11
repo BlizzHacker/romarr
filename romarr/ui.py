@@ -1441,6 +1441,7 @@ NAV = [
         ('hub', 'Plugins', None),
         ('emulators', 'Emulators', None),
         ('portal', 'Library & Devices', None),
+        ('handheld', 'Handheld Sync', None),
         ('peers', 'Friends', None),
         ('ecosystem', 'Ecosystem', None),
         ('agents', 'AI Agents', None),
@@ -1935,7 +1936,7 @@ function go(pageSpec){
   sidebarSyncNav(page==='game'?'library':page);
   const titles={soundtracks:'Soundtracks',switch:'Switch Updates & DLC',library:'Games',game:'Game',add:'Add New Game',search:'Interactive Search',
     missing:'Wanted — Missing',lists:'Import Lists',stats:'Statistics',
-    discover:'Discover',ecosystem:'The Ecosystem',peers:'Friends',
+    discover:'Discover',ecosystem:'The Ecosystem',peers:'Friends',handheld:'Handheld Sync',
     queue:'Queue',history:'History',media:'Media Management',profiles:'Profiles',
     indexers:'Indexers',clients:'Download Clients',libraries:'Libraries',
     general:'General',themes:'Themes',
@@ -6609,6 +6610,268 @@ RENDER.agents=async()=>{
     $('#mcp-copy').onclick=async()=>{try{await navigator.clipboard.writeText(config());toast('Copied connection example');}catch{toast('Copy failed');}};
 };
 
+// Handheld Sync: the built-in plugin that brings RetroBridge's curate, project
+// and deploy workflow to ROMarr. Every RomM read, projection and push is a job
+// on the server; this page starts jobs and polls /api/v1/handheld/job.
+let HH_TIMER=null, HH_TAB='overview';
+const hhCur=v=>activePage==='handheld'&&pageVersion===v;
+const hhPost=(url,body)=>fetch(url,{method:'POST',headers:{'content-type':'application/json'},
+  body:JSON.stringify(body||{})}).then(async r=>{const d=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(d.error||('HTTP '+r.status)); return d;});
+const hhList=v=>String(v||'').split(/[\s,]+/).map(s=>s.trim()).filter(Boolean);
+const hhJson=(text,fallback)=>{const t=String(text||'').trim(); if(!t) return fallback; return JSON.parse(t);};
+RENDER.handheld=async()=>{
+  const version=pageVersion;
+  if(HH_TIMER){clearInterval(HH_TIMER);HH_TIMER=null;}
+  $('#page').innerHTML='<div class="empty">Loading Handheld Sync…</div>';
+  const cat=await j('/api/v1/plugins/builtin').catch(()=>({plugins:[]}));
+  if(!hhCur(version)) return;
+  const plugin=(cat.plugins||[]).find(p=>p.slug==='handheld-sync')||{};
+  const about=`<p class="help">${esc(plugin.summary||'')}</p>
+    <p class="help">${esc(plugin.credit||'')} ${esc(plugin.licence_note||'')}</p>`;
+  if(!plugin.enabled){
+    $('#page').innerHTML=`<div class="card"><h3>Handheld Sync</h3>${about}
+      <div class="row"><button class="btn" id="hh-on">Turn on Handheld Sync</button>
+      <a class="btn ghost" href="${esc(plugin.upstream_url||'https://github.com/gerpy/retrobridge')}" target="_blank" rel="noopener noreferrer">RetroBridge on GitHub</a></div></div>`;
+    $('#hh-on').onclick=async()=>{try{await hhPost('/api/v1/plugins/builtin/toggle',{slug:'handheld-sync',enabled:true});toast('Handheld Sync is on');RENDER.handheld();}catch(e){toast(e.message);}};
+    return;
+  }
+  let st, presets, tables;
+  try{
+    [st,presets,tables]=await Promise.all([j('/api/v1/handheld/status'),j('/api/v1/handheld/presets'),j('/api/v1/handheld/mappings')]);
+    if(st.error) throw new Error(st.error);
+  }catch(e){ if(hhCur(version)) $('#page').innerHTML=`<div class="empty">Could not load Handheld Sync: ${esc(e.message)}</div>`; return; }
+  if(!hhCur(version)) return;
+  const names=(tables.tables||[]).map(t=>t.name);
+  const opts=(list,sel)=>list.map(n=>`<option value="${esc(n)}"${n===sel?' selected':''}>${esc(n)}</option>`).join('');
+  const tabs=[['overview','Overview'],['project','Projections'],['deploy','Deploy'],['mappings','Mappings'],['tools','Collection tools'],['audits','Audits']];
+  const jobBox=`<div class="card" id="hh-job-card"><h3>Current job</h3><div id="hh-job" class="help">No job yet.</div>
+    <div class="row"><button class="btn ghost" id="hh-cancel">Cancel job</button><button class="btn ghost" id="hh-reset">Reset stuck job</button></div></div>`;
+  const presetRows=(kind)=>(presets[kind]||[]).map(p=>`<tr><td>${esc(p.name)}</td>
+    <td>${esc(p.target||p.source||'')}</td><td>${esc(p.mapping||(p.endpoints&&((p.endpoints.lan||{}).host||(p.endpoints.wan||{}).host))||'')}</td>
+    <td class="rowact" style="flex-wrap:wrap;gap:4px">
+    <button class="btn ghost" data-hh-edit="${esc(kind)}" data-name="${esc(p.name)}">Edit</button>
+    ${kind.startsWith('project')?`<button class="btn ghost" data-hh-plan="${esc(kind)}" data-name="${esc(p.name)}">Dry run</button>
+      <button class="btn" data-hh-apply="${esc(kind)}" data-name="${esc(p.name)}">Apply</button>`
+     :`<button class="btn ghost" data-hh-test="${esc(kind)}" data-name="${esc(p.name)}">Test SFTP</button>
+      <button class="btn ghost" data-hh-dry="${esc(kind)}" data-name="${esc(p.name)}">Dry run</button>
+      <button class="btn" data-hh-push="${esc(kind)}" data-name="${esc(p.name)}">Push</button>`}
+    <button class="btn ghost" data-hh-copy="${esc(kind)}" data-name="${esc(p.name)}">Copy for ${kind.endsWith('rom')?'BIOS':'ROMs'}</button>
+    <button class="btn ghost" data-hh-del="${esc(kind)}" data-name="${esc(p.name)}">Delete</button></td></tr>`).join('')
+    ||'<tr><td colspan="4" class="help">No presets yet.</td></tr>';
+  const projectForm=(kind)=>`<details class="adv"><summary>New or edited ${kind==='project-rom'?'ROM':'BIOS'} projection preset</summary>
+    <div class="grid2">
+      <label>Name<input id="${kind}-name"></label>
+      <label>Folder under the projections folder<input id="${kind}-target" placeholder="RG35XX"></label>
+      <label>Mapping table<select id="${kind}-mapping">${opts(names.filter(n=>n.startsWith(kind==='project-rom'?'roms-':'bios-')))}</select></label>
+      <label>Platforms<select id="${kind}-pmode"><option value="all">All platforms</option><option value="include">Only these</option><option value="exclude">All but these</option></select></label>
+      <label>Platform slugs (comma separated)<input id="${kind}-pslugs" placeholder="gba, snes, psx"></label>
+      ${kind==='project-rom'?`<label>Multi-disc games<select id="${kind}-multi">
+        <option value="folder">One folder per game</option><option value="folder-m3u">One folder per game, named Game.m3u (ES-DE)</option>
+        <option value="m3u-root">.m3u at the system root, discs in a hidden folder</option><option value="flat">Flat, all files side by side</option></select></label>
+      <label>Protected packs to switch off (comma separated)<input id="${kind}-packs" placeholder="frontends"></label>`:''}
+    </div>
+    ${kind==='project-rom'?`<label>Collections and arcade routing (JSON, optional)
+      <textarea id="${kind}-adv" rows="6" placeholder='{"collections":{"blocks":[{"all":["Favourites"],"none":["Hacks"]}],"scope":"platforms"},"arcade":{"sources":{"mame":{"enabled":false}},"priority":["fbneo","mame"],"overrides":{}}}'></textarea></label>`:''}
+    <div class="row"><button class="btn" data-hh-save="${kind}">Save preset</button></div></details>`;
+  const deployForm=(kind)=>`<details class="adv"><summary>New or edited ${kind==='deploy-rom'?'ROM':'BIOS'} deploy preset</summary>
+    <div class="grid2">
+      <label>Name<input id="${kind}-name"></label>
+      <label>Projection folder to push<input id="${kind}-source" placeholder="RG35XX"></label>
+      <label>SSH user<input id="${kind}-user" placeholder="root"></label>
+      <label>SSH password<input id="${kind}-pass" type="password" autocomplete="new-password" placeholder="leave empty to keep"></label>
+      <label>Device folder<input id="${kind}-path" placeholder="${kind==='deploy-rom'?'/userdata/roms':'/userdata/bios'}"></label>
+      <label>Address to use<select id="${kind}-use"><option value="lan">LAN</option><option value="wan">WAN</option></select></label>
+      <label>LAN host<input id="${kind}-lanhost" placeholder="192.168.1.50"></label>
+      <label>LAN port and bandwidth limit<input id="${kind}-lanport" placeholder="22, off"></label>
+      <label>WAN host (Tailscale etc.)<input id="${kind}-wanhost"></label>
+      <label>WAN port and bandwidth limit<input id="${kind}-wanport" placeholder="22, 2M"></label>
+      ${kind==='deploy-rom'?`<label>Stop if more than this many deletes<input id="${kind}-maxdel" type="number" value="200"></label>`:''}
+      <label>Exclude templates<span>${Object.keys(st.templates||{}).map(t=>`<label class="inline"><input type="checkbox" data-hh-tpl="${kind}" value="${esc(t)}"> ${esc(t)}</label>`).join(' ')}</span></label>
+    </div>
+    <label>Per-system excludes (JSON, optional)<textarea id="${kind}-excl" rows="3" placeholder='{"psx":["*.sbi"]}'></textarea></label>
+    <div class="row"><button class="btn" data-hh-save="${kind}">Save preset</button></div></details>`;
+  const table=(kind,title,cols)=>`<div class="card"><h3>${title}</h3>
+    <table class="tbl"><thead><tr><th>Name</th><th>${cols[0]}</th><th>${cols[1]}</th><th></th></tr></thead><tbody>${presetRows(kind)}</tbody></table>
+    ${kind.startsWith('project')?projectForm(kind):deployForm(kind)}</div>`;
+  const s=st.settings||{};
+  const views={
+    overview:()=>`<div class="card"><h3>Handheld Sync</h3>${about}
+      <div class="grid2"><label>Projections folder (same disk as the library)<input id="hh-root" value="${esc(s.projections_root)}" placeholder="${esc(s.suggested_projections_root)}"></label>
+      <label>RomM address (optional; ROMarr's RomM is used when empty)<input id="hh-romm" value="${esc(s.romm_url)}"></label>
+      <label>RomM API token (optional, needs collections.write to create collections)<input id="hh-token" type="password" autocomplete="off" placeholder="${s.romm_token_set?'saved; type to replace':''}"></label></div>
+      <div class="row"><button class="btn" id="hh-save-settings">Save</button>
+      <button class="btn ghost" id="hh-health">Run health check</button><button class="btn ghost" id="hh-purge">Purge temp files and history</button>
+      <button class="btn ghost" id="hh-off">Turn off Handheld Sync</button></div>
+      <div id="hh-health-out"></div></div>`,
+    project:()=>table('project-rom','ROM projections',['Folder','Mapping'])+table('project-bios','BIOS projections',['Folder','Mapping']),
+    deploy:()=>(st.rclone?'':'<div class="panel-note">rclone is not installed, so pushing to a device is off.</div>')
+      +table('deploy-rom','ROM deploys',['Pushes','Host'])+table('deploy-bios','BIOS deploys',['Pushes','Host']),
+    mappings:()=>`<div class="card"><h3>OS folder mapping tables</h3>
+      <p class="help">One line per platform: RomM slug, a tab, the device folder. BIOS tables use <code>.</code> for the BIOS root and <code>-</code> to skip.</p>
+      <div class="row"><select id="hh-table">${opts(names)}</select><input id="hh-newtable" placeholder="roms-mydevice"></div>
+      <textarea id="hh-table-text" rows="16" spellcheck="false"></textarea>
+      <div class="row"><button class="btn" id="hh-table-save">Save table</button><button class="btn ghost" id="hh-table-restore">Restore default</button>
+      <button class="btn ghost" id="hh-table-del">Delete table</button></div></div>
+      <div class="card"><h3>Protected folders</h3><p class="help">Folders on the device that are never written to or deleted, grouped in <code>[packs]</code>.</p>
+      <textarea id="hh-prot" rows="10" spellcheck="false"></textarea>
+      <div class="row"><button class="btn" id="hh-prot-save">Save</button><button class="btn ghost" id="hh-prot-restore">Restore default</button></div></div>`,
+    tools:()=>`<div class="card"><h3>Lists and set maths</h3>
+      <p class="help">A selection is a JSON expression: <code>{"collection":"Favourites"}</code>, <code>{"platform":"gba"}</code>, or <code>{"op":"and|or|not","of":[...]}</code>. Empty means the whole catalogue.</p>
+      <div class="grid2"><label>Selection A<input id="hh-a" placeholder='{"collection":"Favourites"}'></label>
+      <label>Selection B<input id="hh-b" placeholder='{"platform":"gba"}'></label>
+      <label>Operation<select id="hh-op"><option value="a-b">A minus B</option><option value="b-a">B minus A</option><option value="and">In both</option><option value="or">In either</option></select></label>
+      <label>Match games<select id="hh-mode"><option value="strict">Strict (same RomM entry)</option><option value="editorial">Editorial (same game)</option></select></label>
+      <label>Format<select id="hh-fmt"><option value="txt">Text list</option><option value="tsv">TSV</option></select></label></div>
+      <div class="row"><button class="btn ghost" id="hh-export">Export selection A</button><button class="btn" id="hh-setops">Compare A and B</button></div></div>
+      <div class="card"><h3>Build a collection from sets</h3>
+      <div class="row">${Object.keys(st.templates_builder||{}).map(t=>`<span class="chip" data-hh-tplb="${esc(t)}">${esc(t)}</span>`).join('')}</div>
+      <textarea id="hh-expr" rows="5" spellcheck="false"></textarea>
+      <div class="grid2"><label>Only these platforms (optional)<input id="hh-bplat"></label><label>New collection name<input id="hh-bname"></label></div>
+      <div class="row"><button class="btn ghost" id="hh-bprev">Preview</button><button class="btn" id="hh-bmake">Create in RomM</button></div></div>
+      <div class="card"><h3>Import a list as a collection</h3>
+      <p class="help">One game per line as <code>[platform] file name | title</code>, or a TSV with a platform column. Lines starting with # are skipped.</p>
+      <textarea id="hh-list" rows="8" spellcheck="false"></textarea>
+      <div class="grid2"><label class="inline"><input type="checkbox" id="hh-strict"> Exact file names only</label><label>New collection name<input id="hh-iname"></label></div>
+      <div class="row"><button class="btn ghost" id="hh-iprev">Check the list</button><button class="btn" id="hh-imake">Create in RomM</button></div></div>`,
+    audits:()=>`<div class="card"><h3>Audits</h3><p class="help">Read-only checks of the RomM catalogue and library. Results appear under Current job.</p>
+      <div class="row"><button class="btn ghost" data-hh-audit="coverage">Coverage and orphans</button>
+      <button class="btn ghost" data-hh-audit="duplicates">Duplicates</button><button class="btn ghost" data-hh-audit="hygiene">Catalogue hygiene</button>
+      <button class="btn ghost" data-hh-audit="arcade-sources">Arcade sources and clashes</button></div>
+      <div class="grid2"><label>Arcade source A<input id="hh-arc-a" placeholder="fbneo"></label><label>Arcade source B<input id="hh-arc-b" placeholder="mame"></label></div>
+      <div class="row"><button class="btn" data-hh-audit="arcade">Compare arcade sources</button></div></div>`,
+  };
+  const paint=()=>{
+    $('#page').innerHTML=`<div class="card"><div class="cat-bar" style="border-bottom:0;margin-bottom:0;padding-bottom:0">${tabs.map(([id,label])=>
+      `<span class="chip${HH_TAB===id?' on':''}" data-hh-tab="${id}">${esc(label)}</span>`).join('')}</div></div>${views[HH_TAB]()}${jobBox}`;
+    wire();
+  };
+  const showJob=d=>{
+    const el=$('#hh-job'); if(!el) return;
+    const job=d.job;
+    if(!job){el.textContent='No job yet.';return;}
+    const prog=Array.isArray(job.progress)?` ${job.progress[0]}/${job.progress[1]??'?'}`:(job.progress&&job.progress.bytes!=null?` ${Math.round(job.progress.bytes/1048576)} MB of ${Math.round((job.progress.totalBytes||0)/1048576)} MB`:'');
+    let out=`<b>${esc(job.name)}</b>: ${esc(job.state)}${esc(prog)} ${esc(job.message||'')}`;
+    const r=job.result;
+    if(r&&typeof r==='object'){
+      if(r.warning) out+=`<div class="panel-note">${esc(r.warning)}</div>`;
+      if(r.text!=null){out+=`<p>${esc(r.count)} entries</p><textarea rows="10" readonly>${esc(r.text)}</textarea>`;}
+      else out+=`<pre style="max-height:420px;overflow:auto;white-space:pre-wrap">${esc(JSON.stringify(r,null,1))}</pre>`;
+    }
+    el.innerHTML=out;
+  };
+  const poll=async()=>{
+    if(!hhCur(version)){clearInterval(HH_TIMER);HH_TIMER=null;return;}
+    const d=await j('/api/v1/handheld/job').catch(()=>null); if(!d||!hhCur(version)) return;
+    showJob(d);
+    if(!d.job||d.job.state!=='running'){clearInterval(HH_TIMER);HH_TIMER=null;}
+  };
+  const startPoll=()=>{if(HH_TIMER) clearInterval(HH_TIMER); HH_TIMER=setInterval(poll,2000); poll();};
+  const go2=async(url,body,msg)=>{try{const d=await hhPost(url,body); if(msg) toast(msg); startPoll(); return d;}catch(e){toast(e.message);}};
+  const reload=async()=>{presets=await j('/api/v1/handheld/presets'); tables=await j('/api/v1/handheld/mappings'); if(hhCur(version)) paint();};
+  const fill=(kind,p)=>{
+    const set=(id,v)=>{const el=$('#'+kind+'-'+id); if(el) el.value=v==null?'':v;};
+    set('name',p.name);
+    if(kind.startsWith('project')){
+      set('target',p.target); set('mapping',p.mapping); set('pmode',(p.platforms||{}).mode||'all');
+      set('pslugs',((p.platforms||{}).slugs||[]).join(', '));
+      if(kind==='project-rom'){set('multi',p.multidisc||'folder'); set('packs',(p.disabled_packs||[]).join(', '));
+        set('adv',JSON.stringify({collections:p.collections||{},arcade:p.arcade||{}},null,1));}
+    }else{
+      const e=p.endpoints||{}, lan=e.lan||{}, wan=e.wan||{};
+      set('source',p.source); set('user',p.user); set('path',p.remote_path); set('use',p.use||'lan');
+      set('lanhost',lan.host); set('lanport',[lan.port||22,lan.bwlimit||''].filter(Boolean).join(', '));
+      set('wanhost',wan.host); set('wanport',[wan.port||22,wan.bwlimit||''].filter(Boolean).join(', '));
+      set('maxdel',p.max_delete??200); set('excl',p.excludes?JSON.stringify(p.excludes):'');
+      document.querySelectorAll(`[data-hh-tpl="${kind}"]`).forEach(c=>c.checked=(p.templates||[]).includes(c.value));
+    }
+    const det=$('#'+kind+'-name').closest('details'); if(det) det.open=true;
+    $('#'+kind+'-name').dataset.previous=p.name;
+  };
+  const collect=kind=>{
+    const v=id=>{const el=$('#'+kind+'-'+id); return el?el.value.trim():'';};
+    const p={name:v('name')};
+    if(kind.startsWith('project')){
+      Object.assign(p,{target:v('target')||v('name'),mapping:v('mapping'),platforms:{mode:v('pmode'),slugs:hhList(v('pslugs'))}});
+      if(kind==='project-rom'){Object.assign(p,{multidisc:v('multi'),disabled_packs:hhList(v('packs'))},hhJson(v('adv'),{}));}
+      return p;
+    }
+    const ep=(host,portbw)=>{const [port,bw]=String(portbw||'').split(',').map(x=>x.trim()); return host?{host,port:Number(port||22),bwlimit:bw||''}:{};};
+    Object.assign(p,{source:v('source'),user:v('user'),remote_path:v('path'),use:v('use'),
+      endpoints:{lan:ep(v('lanhost'),v('lanport')),wan:ep(v('wanhost'),v('wanport'))},
+      templates:[...document.querySelectorAll(`[data-hh-tpl="${kind}"]:checked`)].map(c=>c.value),
+      excludes:hhJson(v('excl'),{})});
+    if(kind==='deploy-rom') p.max_delete=Number(v('maxdel')||200);
+    if(v('pass')) p.password=v('pass');
+    return p;
+  };
+  const tool=body=>go2('/api/v1/handheld/tools',body,'Started');
+  const wire=()=>{
+    document.querySelectorAll('[data-hh-tab]').forEach(el=>el.onclick=()=>{HH_TAB=el.dataset.hhTab;paint();});
+    $('#hh-cancel').onclick=()=>hhPost('/api/v1/handheld/job/cancel').then(()=>toast('Asked the job to stop')).catch(e=>toast(e.message));
+    $('#hh-reset').onclick=()=>hhPost('/api/v1/handheld/job/reset').then(()=>{toast('Job reset');poll();}).catch(e=>toast(e.message));
+    document.querySelectorAll('[data-hh-save]').forEach(el=>el.onclick=async()=>{
+      const kind=el.dataset.hhSave; let preset;
+      try{preset=collect(kind);}catch(e){toast('The JSON box is not valid JSON');return;}
+      try{await hhPost('/api/v1/handheld/presets/save',{kind,preset,previous_name:$('#'+kind+'-name').dataset.previous||''});toast('Saved');reload();}catch(e){toast(e.message);}
+    });
+    document.querySelectorAll('[data-hh-edit]').forEach(el=>el.onclick=()=>{
+      const kind=el.dataset.hhEdit; const p=(presets[kind]||[]).find(x=>x.name===el.dataset.name); if(p) fill(kind,p);});
+    document.querySelectorAll('[data-hh-del]').forEach(el=>el.onclick=async()=>{
+      if(!confirm(`Delete preset ${el.dataset.name}? Files already on disk or on the device stay.`)) return;
+      try{await hhPost('/api/v1/handheld/presets/delete',{kind:el.dataset.hhDel,name:el.dataset.name});reload();}catch(e){toast(e.message);}});
+    document.querySelectorAll('[data-hh-copy]').forEach(el=>el.onclick=async()=>{
+      const kind=el.dataset.hhCopy, to=kind.endsWith('rom')?kind.replace('rom','bios'):kind.replace('bios','rom');
+      const nn=prompt('Name for the copy',el.dataset.name+(to.endsWith('bios')?' BIOS':' ROMs')); if(!nn) return;
+      try{await hhPost('/api/v1/handheld/presets/copy',{kind,name:el.dataset.name,to_kind:to,new_name:nn});toast('Copied; check its folders before using it');reload();}catch(e){toast(e.message);}});
+    const projKind=k=>k==='project-bios'?'bios':'rom';
+    document.querySelectorAll('[data-hh-plan]').forEach(el=>el.onclick=()=>go2('/api/v1/handheld/project',{kind:projKind(el.dataset.hhPlan),name:el.dataset.name,apply:false},'Dry run started'));
+    document.querySelectorAll('[data-hh-apply]').forEach(el=>el.onclick=()=>{
+      if(!confirm(`Apply ${el.dataset.name}? Files this preset made before and no longer selects are removed from the projection folder.`)) return;
+      go2('/api/v1/handheld/project',{kind:projKind(el.dataset.hhApply),name:el.dataset.name,apply:true},'Apply started');});
+    document.querySelectorAll('[data-hh-test]').forEach(el=>el.onclick=()=>go2('/api/v1/handheld/deploy/test',{kind:el.dataset.hhTest,name:el.dataset.name},'Testing'));
+    document.querySelectorAll('[data-hh-dry]').forEach(el=>el.onclick=()=>go2('/api/v1/handheld/deploy',{kind:el.dataset.hhDry,name:el.dataset.name,dry_run:true},'Dry run started'));
+    document.querySelectorAll('[data-hh-push]').forEach(el=>el.onclick=()=>{
+      const rom=el.dataset.hhPush==='deploy-rom';
+      if(!confirm(rom?`Push ${el.dataset.name}? Files on the device that are not in the projection are deleted (protected folders and excludes are left alone). Run a dry run first if unsure.`:`Copy the BIOS files of ${el.dataset.name} to the device?`)) return;
+      go2('/api/v1/handheld/deploy',{kind:el.dataset.hhPush,name:el.dataset.name,dry_run:false},'Push started');});
+    document.querySelectorAll('[data-hh-audit]').forEach(el=>el.onclick=()=>go2('/api/v1/handheld/audit',{audit:el.dataset.hhAudit,a:($('#hh-arc-a')||{}).value,b:($('#hh-arc-b')||{}).value},'Audit started'));
+    if(HH_TAB==='overview'){
+      $('#hh-save-settings').onclick=async()=>{const body={projections_root:$('#hh-root').value.trim(),romm_url:$('#hh-romm').value.trim()};
+        if($('#hh-token').value) body.romm_api_token=$('#hh-token').value;
+        try{await hhPost('/api/v1/handheld/settings',body);toast('Saved');}catch(e){toast(e.message);}};
+      $('#hh-health').onclick=async()=>{const d=await j('/api/v1/handheld/health').catch(e=>({checks:[],error:e.message}));
+        if(!hhCur(version)) return;
+        $('#hh-health-out').innerHTML=`<table class="tbl"><tbody>${(d.checks||[]).map(c=>`<tr><td>${esc(c.check)}</td><td>${esc(c.state)}</td><td>${esc(c.detail)}</td></tr>`).join('')}</tbody></table>`;};
+      $('#hh-purge').onclick=()=>hhPost('/api/v1/handheld/purge').then(d=>toast(`Removed ${d.temp_files_removed} temporary files`)).catch(e=>toast(e.message));
+      $('#hh-off').onclick=async()=>{try{await hhPost('/api/v1/plugins/builtin/toggle',{slug:'handheld-sync',enabled:false});RENDER.handheld();}catch(e){toast(e.message);}};
+    }
+    if(HH_TAB==='mappings'){
+      const load=async()=>{const n=$('#hh-table').value; if(!n) return; const d=await j('/api/v1/handheld/mapping?name='+encodeURIComponent(n)).catch(()=>({text:''})); if(hhCur(version)) $('#hh-table-text').value=d.text||'';};
+      $('#hh-table').onchange=load; load();
+      j('/api/v1/handheld/protected').then(d=>{if(hhCur(version)) $('#hh-prot').value=d.text||'';});
+      const tname=()=>$('#hh-newtable').value.trim()||$('#hh-table').value;
+      $('#hh-table-save').onclick=async()=>{try{const d=await hhPost('/api/v1/handheld/mappings/save',{name:tname(),text:$('#hh-table-text').value});
+        if(d.ok===false){toast((d.errors||[]).slice(0,3).join('; '));return;} toast('Saved');reload();}catch(e){toast(e.message);}};
+      $('#hh-table-restore').onclick=async()=>{try{const d=await hhPost('/api/v1/handheld/mappings/restore',{name:$('#hh-table').value});if(d.ok===false) toast(d.error); else load();}catch(e){toast(e.message);}};
+      $('#hh-table-del').onclick=async()=>{if(!confirm('Delete this table?')) return; try{await hhPost('/api/v1/handheld/mappings/delete',{name:$('#hh-table').value});reload();}catch(e){toast(e.message);}};
+      $('#hh-prot-save').onclick=()=>hhPost('/api/v1/handheld/protected/save',{text:$('#hh-prot').value}).then(()=>toast('Saved')).catch(e=>toast(e.message));
+      $('#hh-prot-restore').onclick=()=>hhPost('/api/v1/handheld/protected/restore').then(()=>{toast('Restored');paint();}).catch(e=>toast(e.message));
+    }
+    if(HH_TAB==='tools'){
+      const sel=id=>{try{return hhJson($('#'+id).value,null);}catch(e){toast('Selection '+id.slice(-1).toUpperCase()+' is not valid JSON');throw e;}};
+      $('#hh-export').onclick=()=>{try{tool({tool:'export',selection:sel('hh-a'),format:$('#hh-fmt').value});}catch(e){}};
+      $('#hh-setops').onclick=()=>{try{tool({tool:'setops',a:sel('hh-a'),b:sel('hh-b'),op:$('#hh-op').value,mode:$('#hh-mode').value,format:$('#hh-fmt').value});}catch(e){}};
+      document.querySelectorAll('[data-hh-tplb]').forEach(el=>el.onclick=()=>{$('#hh-expr').value=JSON.stringify((st.templates_builder||{})[el.dataset.hhTplb],null,1);});
+      const build=create=>{let expr; try{expr=JSON.parse($('#hh-expr').value);}catch(e){toast('The expression is not valid JSON');return;}
+        tool({tool:create?'build-create':'build-preview',expression:expr,platforms:hhList($('#hh-bplat').value),mode:$('#hh-mode').value,name:$('#hh-bname').value.trim()});};
+      $('#hh-bprev').onclick=()=>build(false); $('#hh-bmake').onclick=()=>build(true);
+      const imp=create=>tool({tool:create?'import-create':'import-preview',text:$('#hh-list').value,strict:$('#hh-strict').checked,name:$('#hh-iname').value.trim()});
+      $('#hh-iprev').onclick=()=>imp(false); $('#hh-imake').onclick=()=>imp(true);
+    }
+  };
+  paint(); startPoll();
+};
 RENDER.ecosystem=async()=>{
   const d=await j('/api/v1/ecosystem').catch(()=>({categories:{}}));
   const igir=await j('/api/v1/hub/igir').catch(()=>({}));
