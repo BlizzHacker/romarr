@@ -286,8 +286,27 @@ controlled.
   maintained list.
 - Credentials are not logged, including on failure paths.
 - Neither unauthenticated page ever contains the API key.
+- Handheld Sync keeps its SFTP passwords and optional RomM token in
+  `handheld/secrets.json` beside `romarr.json` (mode 0600), never in settings.
+  Passwords are obscured by rclone, which is reversible encoding rather than
+  encryption, so the file's permissions are what protect them. rclone gets a
+  password through `RCLONE_SFTP_PASS`, never on its command line, and no API
+  response returns one.
 
 ## Plugins — read this before installing one
+
+**Built-in plugins** (today only Handheld Sync) are not ROM Hub plugins: they
+ship inside ROMarr, run with ROMarr's own access, and are off until an operator
+switches them on under **Hub**. Handheld Sync writes only inside its
+projections folder, only replaces or removes files it recorded making there,
+and ignores manifest entries that point outside it, including through a
+folder inside the projection that is a symlink to somewhere else
+(`tests/test_handheld_projection.py::test_a_tampered_manifest_cannot_reach_outside_the_projection`,
+`test_a_symlinked_folder_cannot_carry_writes_or_deletes_outside` and
+`test_temp_files_never_follow_a_symlink`). Its temp files are created fresh
+and never written through an existing symlink, and purge removes only its
+own `.<name>.hs-tmp` files inside folders that hold its manifest
+(`tests/test_handheld_sync.py::test_purge_waits_for_jobs_and_keeps_other_files`).
 
 **ROM Hub plugins are code. Confinement is real but partial — read what it
 does and does not cover before installing one.**

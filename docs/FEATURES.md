@@ -119,6 +119,10 @@ CAPTCHAs, access challenges and blocked downloads can stop a fetch. The client r
 
 Connect Google Drive, OneDrive, Dropbox, MEGA, Box, pCloud, S3/B2/Wasabi/R2 and every other provider rclone supports, or use the built-in Google Drive and OneDrive clients. Jobs back up, mirror or offload library folders, import from a cloud folder or a Google Drive share link, and back up ROMarr's settings; an rclone mount can be a library root. Rapidgator and 1fichier premium accounts fetch those hosts' links, and MultiUp links are split into their mirrors. See [Cloud storage](CLOUD-STORAGE.md).
 
+## Handheld Sync
+
+A built-in plugin, off until you switch it on in **Hub → Handheld Sync**. It builds a folder per handheld OS from RomM (ROMs hardlinked, BIOS files downloaded and MD5-checked), pushes it to the device over SFTP with rclone, and adds RomM collection tools and catalogue audits. The workflow comes from [RetroBridge](https://github.com/gerpy/retrobridge) by Tokumeino, rewritten for ROMarr. See [Handheld Sync](HANDHELD-SYNC.md).
+
 ## Notifications
 
 ![Notification providers in Settings -> Connections](img/connect.png)
