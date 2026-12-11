@@ -822,6 +822,30 @@ UNSUPPORTED_LIBRARIES = {
 }
 
 
+def retroarch_folders(*, home: Path | None = None, env: dict | None = None,
+                      android: bool = False) -> list[dict[str, Path]]:
+    """Where a RetroArch installed outside ROMarr keeps saves and states.
+
+    In the order looked at: Android's shared storage, Linux (package,
+    Flatpak and Snap), Windows and macOS. Only folders that exist are
+    used, so the first one that does is the RetroArch this device plays on.
+    """
+    env = os.environ if env is None else env
+    home = Path(home) if home is not None else Path.home()
+    roots: list[Path] = []
+    if android:
+        roots += [Path("/storage/emulated/0/RetroArch"), Path("/sdcard/RetroArch")]
+    xdg = Path(env.get("XDG_CONFIG_HOME") or home / ".config")
+    roots += [xdg / "retroarch",
+              home / ".var" / "app" / "org.libretro.RetroArch" / "config" / "retroarch",
+              home / "snap" / "retroarch" / "current" / ".config" / "retroarch"]
+    if env.get("APPDATA"):
+        roots.append(Path(env["APPDATA"]) / "RetroArch")
+    roots.append(home / "Library" / "Application Support" / "RetroArch")
+    return [{"saves": root / "saves", "states": root / "states"}
+            for root in roots if (root / "saves").is_dir()]
+
+
 def folder_status(roots: dict[str, Path]) -> list[dict]:
     """The save folders as the page shows them."""
     return [{"kind": kind, "path": str(path), "exists": path.is_dir()}
@@ -844,5 +868,5 @@ __all__ = [
     "Action", "Entry", "FolderRemote", "KINDS", "Ledger", "PeerRemote", "Report",
     "RommRemote", "SaveConflict", "SaveFolders", "UNSUPPORTED_LIBRARIES", "game_stem",
     "is_rommable", "merge_reports", "plan", "safe_save_path", "serve_list", "serve_put",
-    "sync_once",
+    "retroarch_folders", "sync_once",
 ]

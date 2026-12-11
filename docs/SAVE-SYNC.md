@@ -19,8 +19,12 @@ overwritten without a copy being kept first.
 2. Tick **Sync game saves on this device**.
 3. Check the **Saves folder** and **States folder**. They default to the
    folders ROMarr sets RetroArch up with (`tools/saves` and
-   `tools/retroarch/states` in ROMarr's data folder). If your emulator keeps
-   them elsewhere, put the full path in.
+   `tools/retroarch/states` in ROMarr's data folder). Where ROMarr did not
+   set RetroArch up, they default to a RetroArch installed the usual way
+   instead: `~/.config/retroarch` on Linux (or its Flatpak or Snap folder),
+   `%APPDATA%\RetroArch` on Windows, `~/Library/Application Support/RetroArch`
+   on macOS and `RetroArch` in shared storage on Android. If your emulator
+   keeps them elsewhere, put the full path in.
 4. Choose what to sync with:
    - **Another ROMarr of yours.** On the ROMarr that should keep the saves
      (usually your server), press **Sharing** next to the other device and
@@ -87,6 +91,19 @@ If saves made in Argosy on one device do not show up on another, check:
    and an external one (PPSSPP, for example), or RetroArch's "sort saves by
    core" setting being different on two devices, puts the save in a
    different place.
+
+## Windows, Linux and Android
+
+Save sync is part of ROMarr itself, so it works the same on Windows, Linux
+(including Docker) and the ROMarr Android app. On a phone or tablet the
+usual route is Argosy syncing with RomM, and ROMarr syncing with the same
+RomM; every device then meets there. The ROMarr Android app can sync its own
+folders too, but Android only lets it read folders it was given access to.
+
+When Argosy talks to RomM through ROMarr, its saves, states and device sync
+calls always go to your RomM, even while ROMarr's library view shows another
+library such as Gaseous. A ROMarr with no RomM behind it tells Argosy that it
+has no save sync, so Argosy does not try to upload saves that would be lost.
 
 ## Gaseous and Retrom
 

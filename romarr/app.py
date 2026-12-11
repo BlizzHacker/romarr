@@ -9780,16 +9780,22 @@ class ROMarr:
 
         The defaults are where ROMarr's own RetroArch setup keeps saves and
         save states, so a desktop set up by ROMarr syncs with no paths typed.
+        Without that setup, a RetroArch installed the usual way on Linux,
+        Windows, macOS or Android is used instead when one is found.
         """
         from . import presets
-        from .save_sync import SaveFolders
+        from .save_sync import SaveFolders, retroarch_folders
         data = Path(self.store.path).parent
         settings = self.store.settings
-        defaults = presets.get_directories(data)
+        own = {"saves": Path(presets.get_directories(data)["saves_dir"]),
+               "states": data / "tools" / "retroarch" / "states"}
+        if not own["saves"].is_dir():
+            found = retroarch_folders(android=os.environ.get("ROMARR_ANDROID") == "1"
+                                      or host_platform.system() == "Android")
+            own = found[0] if found else own
         roots = {
-            "saves": Path(str(settings.get("save_sync_saves_path") or defaults["saves_dir"])),
-            "states": Path(str(settings.get("save_sync_states_path")
-                               or data / "tools" / "retroarch" / "states")),
+            "saves": Path(str(settings.get("save_sync_saves_path") or own["saves"])),
+            "states": Path(str(settings.get("save_sync_states_path") or own["states"])),
         }
         with self._lock:
             cached = getattr(self, "_save_folders", None)
@@ -11970,6 +11976,26 @@ class ROMarr:
             register("https://romm.moveweight.com")
         return targets
 
+    #: RomM's own save, state and device-sync API. Argosy keeps its saves
+    #: there, so these calls always go to RomM when one is set up.
+    ROMM_SAVE_PATHS = ("/api/saves", "/api/states", "/api/sync", "/api/devices",
+                       "/api/play_sessions")
+
+    def _romm_origin_for(self, sub_path: str, targets: dict) -> str:
+        """The RomM origin a save or device-sync call must go to, or "".
+
+        The portal shell follows whichever library was opened last, so with
+        RomM and Gaseous (or Retrom) both set up, Argosy's save uploads could
+        otherwise land on a server that has no save API, and fail.
+        """
+        from urllib.parse import urlsplit
+        if not str(sub_path or "").startswith(self.ROMM_SAVE_PATHS):
+            return ""
+        romm = self._save_sync_romm()
+        base = urlsplit(str(getattr(getattr(romm, "_config", None), "base_url", "") or ""))
+        origin = f"{base.scheme}://{base.netloc}" if base.scheme and base.netloc else ""
+        return origin if origin in targets else ""
+
     def active_portal_url(self) -> str:
         """The currently active portal origin, or the first configured library origin."""
         active = str(getattr(self, "_active_portal_url", "") or "").strip()
@@ -12095,6 +12121,9 @@ class ROMarr:
                             wanted = _orig
                             break
 
+        if not explicit_url:
+            wanted = self._romm_origin_for(sub_path, targets) or wanted
+
         # Standalone ROMarr local emulation & Argosy fallback response when no external library is configured
         if not wanted or not targets:
             if sub_path.startswith("/api/heartbeat"):
@@ -12109,9 +12138,11 @@ class ROMarr:
                         "libretro_api_enabled": True,
                         "steam_grid_db_enabled": True
                     },
+                    # No RomM behind this ROMarr, so there is nowhere for
+                    # Argosy to keep saves: say so rather than let uploads fail.
                     "SAVE_SYNC": {
-                        "enabled": True,
-                        "snapshots_enabled": True
+                        "enabled": False,
+                        "snapshots_enabled": False
                     }
                 }
                 return 200, "application/json", json.dumps(payload).encode("utf-8")

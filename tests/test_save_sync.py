@@ -369,3 +369,35 @@ def test_save_sync_is_off_until_switched_on(tmp_path):
     assert service.save_sync_run() == {"ok": False, "error": "Save sync is off on this device."}
     assert service.save_sync_configure({"saves_path": "relative/path"})["ok"] is False
     assert service.save_sync_configure({"share_folder": str(tmp_path / "missing")})["ok"] is False
+
+
+def test_a_retroarch_installed_outside_romarr_is_found_on_each_system(tmp_path):
+    from romarr.save_sync import retroarch_folders
+    home = tmp_path / "home"
+    assert retroarch_folders(home=home, env={}) == []
+    flatpak = home / ".var" / "app" / "org.libretro.RetroArch" / "config" / "retroarch"
+    (flatpak / "saves").mkdir(parents=True)
+    assert retroarch_folders(home=home, env={}) == [
+        {"saves": flatpak / "saves", "states": flatpak / "states"}], "Linux Flatpak"
+    windows = tmp_path / "AppData" / "Roaming" / "RetroArch"
+    (windows / "saves").mkdir(parents=True)
+    assert retroarch_folders(home=home, env={"APPDATA": str(tmp_path / "AppData" / "Roaming")})[-1] == {
+        "saves": windows / "saves", "states": windows / "states"}, "Windows"
+    native = home / ".config" / "retroarch"
+    (native / "saves").mkdir(parents=True)
+    assert retroarch_folders(home=home, env={})[0]["saves"] == native / "saves", (
+        "the Linux package comes before Flatpak")
+
+
+def test_save_folders_fall_back_to_an_installed_retroarch(tmp_path, monkeypatch):
+    from romarr.app import ROMarr
+    home = tmp_path / "home"
+    (home / ".config" / "retroarch" / "saves").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("APPDATA", raising=False)
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "data" / "romarr.json")})
+    service.scheduler.stop()
+    assert service.save_folders().roots["saves"] == home / ".config" / "retroarch" / "saves"
+    service.save_sync_configure({"saves_path": str(tmp_path / "chosen")})
+    assert service.save_folders().roots["saves"] == tmp_path / "chosen", "a chosen folder wins"
