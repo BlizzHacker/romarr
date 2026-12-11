@@ -138,8 +138,8 @@ would make federation impossible. Each authenticates differently instead:
   `test_saves_sync_both_ways_between_linked_romarrs` (backup and restore),
   `test_serve_put_refuses_a_stale_upload` (409),
   `test_a_cut_off_upload_is_not_stored` (incomplete body) and
-  `test_a_path_from_the_other_side_cannot_leave_the_save_folders` (paths). Nothing tests the 413 for
-  a declared size over 128 MiB.
+  `test_a_path_from_the_other_side_cannot_leave_the_save_folders` (paths) and
+  `test_a_declared_upload_over_the_limit_is_refused` (413 for a declared size over 128 MiB).
 
 **`/link` is open because it is a constant.** It takes no parameters, reads
 no invitation, touches no state and returns identical bytes to every caller.

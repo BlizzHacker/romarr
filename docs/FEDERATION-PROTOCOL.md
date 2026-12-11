@@ -368,8 +368,9 @@ These promises are checked by `tests/test_save_sync.py`: permission
 conflicts (`test_saves_sync_both_ways_between_linked_romarrs`,
 `test_a_save_changed_on_both_sides_keeps_both_copies`), the cut-off
 body (`test_a_cut_off_upload_is_not_stored`) and the size limit on the
-receiving side (`test_oversized_saves_from_the_other_side_are_refused`). The
-`413` for a declared size over 128 MiB is not exercised by a test.
+receiving side (`test_oversized_saves_from_the_other_side_are_refused`), and the
+`413` for a declared size over 128 MiB
+(`test_a_declared_upload_over_the_limit_is_refused`).
 
 ## Netplay: agree on the bytes, not the title
 

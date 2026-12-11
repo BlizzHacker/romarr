@@ -9880,19 +9880,33 @@ class ROMarr:
         raise OSError(f"could not reach {peer.name}: {last}" if last
                       else f"{peer.name} has no address to call")
 
-    def save_sync_run(self) -> dict:
-        """Sync this device's saves with every place it is set to sync with."""
-        from .save_sync import Ledger, merge_reports, sync_once
-        settings = self.store.settings
-        if not settings.get("save_sync_enabled"):
-            return {"ok": False, "error": "Save sync is off on this device."}
+    def _save_sync_slot(self) -> threading.Lock:
         with self._lock:
             lock = getattr(self, "_save_sync_lock", None)
             if lock is None:
                 lock = self._save_sync_lock = threading.Lock()
-        if not lock.acquire(blocking=False):
-            return {"ok": False, "error": "Save sync is already running."}
+        return lock
+
+    def save_sync_run(self, *, reserved: bool = False) -> dict:
+        """Sync this device's saves with every place it is set to sync with.
+
+        ``reserved`` means the caller already holds the one save sync slot
+        (:meth:`save_sync_start` takes it before starting its thread); the
+        slot is released here either way.
+        """
+        settings = self.store.settings
+        lock = self._save_sync_slot()
+        if not reserved:
+            if not settings.get("save_sync_enabled"):
+                return {"ok": False, "error": "Save sync is off on this device."}
+            if not lock.acquire(blocking=False):
+                return {"ok": False, "error": "Save sync is already running."}
         try:
+            # Everything after the slot is taken sits inside this try, so the
+            # slot is always given back, even if the pass fails to start.
+            from .save_sync import Ledger, merge_reports, sync_once
+            if not settings.get("save_sync_enabled"):
+                return {"ok": False, "error": "Save sync is off on this device."}
             remotes, notes = self.save_sync_remotes()
             if not remotes:
                 return {"ok": False, "notes": notes,
@@ -9915,23 +9929,30 @@ class ROMarr:
         """Run one save sync in the background; the Friends page polls for the result."""
         if not self.store.settings.get("save_sync_enabled"):
             return {"ok": False, "error": "Save sync is off on this device."}
-        if self.save_sync_running():
-            return {"ok": True, "started": False, "running": True,
-                    "message": "Save sync is already running."}
         remotes, notes = self.save_sync_remotes()
         if not remotes:
             # Said now, not after a background pass nobody is watching.
             error = "Choose a linked ROMarr, RomM or a shared folder to sync with."
             self._save_sync_failed(error)
             return {"ok": False, "notes": notes, "error": error}
-        threading.Thread(target=self._save_sync_worker, name="save-sync", daemon=True).start()
+        # Take the one slot before starting a thread, so starts that arrive
+        # together make one thread, not one each.
+        lock = self._save_sync_slot()
+        if not lock.acquire(blocking=False):
+            return {"ok": True, "started": False, "running": True,
+                    "message": "Save sync is already running."}
+        try:
+            threading.Thread(target=self._save_sync_worker, name="save-sync", daemon=True).start()
+        except BaseException:
+            lock.release()
+            raise
         return {"ok": True, "started": True, "running": True,
                 "message": "Syncing game saves in the background."}
 
     def _save_sync_worker(self) -> None:
         """One background pass; a pass that could not run is kept for the Friends page."""
         try:
-            result = self.save_sync_run()
+            result = self.save_sync_run(reserved=True)
         except Exception as err:  # noqa: BLE001 - reported on the Friends page
             log.exception("save sync stopped")
             result = {"ok": False, "error": f"Save sync stopped: {err}"}

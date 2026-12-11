@@ -442,12 +442,41 @@ def _atomic_write(target: Path, data: bytes, mtime: float | None) -> None:
 def _put_back(aside: Path, target: Path) -> None:
     """Return a moved-aside save to its name, unless a newer one has taken it."""
     try:
-        os.link(aside, target)
-    except FileExistsError:
+        _create_new(target, aside.read_bytes(), aside.stat().st_mtime, link_from=aside)
+    except SaveConflict:
         pass
+
+
+def _create_new(target: Path, data: bytes, mtime: float | None, *, link_from: Path) -> None:
+    """Give ``target`` these bytes only if nothing has that name; else :class:`SaveConflict`.
+
+    A hard link from the finished temporary file is used where the storage
+    has them, so the name appears whole. Where it has none (some network
+    shares and phone storage), the name is created with O_EXCL, which also
+    fails when anything has taken it, and then filled; a reader skips it
+    until it has settled. Neither path ever replaces an existing file.
+    """
+    try:
+        os.link(link_from, target)
+        return
+    except FileExistsError:
+        raise SaveConflict("a save with this name appeared while syncing") from None
     except OSError:
-        if not target.exists():
-            os.replace(aside, target)
+        pass
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
+    except FileExistsError:
+        raise SaveConflict("a save with this name appeared while syncing") from None
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mtime:
+            os.utime(target, (mtime, mtime))
+    except BaseException:
+        target.unlink(missing_ok=True)
+        raise
 
 
 def _atomic_create(target: Path, data: bytes, mtime: float | None) -> None:
@@ -459,16 +488,7 @@ def _atomic_create(target: Path, data: bytes, mtime: float | None) -> None:
             handle.write(data)
         if mtime:
             os.utime(temp, (mtime, mtime))
-        try:
-            # A hard link is created only when nothing has that name yet.
-            os.link(temp, target)
-        except FileExistsError:
-            raise SaveConflict("a save with this name appeared while syncing") from None
-        except OSError:
-            # Some shares and phone storage have no hard links.
-            if target.exists():
-                raise SaveConflict("a save with this name appeared while syncing") from None
-            os.replace(temp, target)
+        _create_new(target, data, mtime, link_from=Path(temp))
     finally:
         Path(temp).unlink(missing_ok=True)
 

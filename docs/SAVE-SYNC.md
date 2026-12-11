@@ -68,9 +68,17 @@ put back and nothing is replaced; if the emulator saves again after the
 move, its new save stays and ROMarr's copy is not written. Either way the
 next sync sees the change. `test_a_save_the_emulator_writes_just_before_the_swap_is_kept`
 and `test_a_save_the_emulator_writes_just_after_the_move_is_kept` cover
-this. On storage without hard links (some network shares and phone storage)
-the last step is a check and then a write, so a save the emulator makes in
-that instant can still be lost. Nothing tests that case.
+this. On storage without hard links (some network shares and phone storage) the
+new copy is created with an exclusive create, which also refuses a name
+that is already taken, so it never replaces a save either
+(`test_without_hard_links_a_save_is_still_never_replaced`).
+
+RomM has no way to say "replace this save only if it is still the copy I
+saw". ROMarr reads RomM's copy again just before it uploads and refuses
+when it changed (`test_romm_save_changed_after_listing_is_not_replaced`),
+but a save another app uploads to RomM in the moment between that read and
+ROMarr's upload can still be replaced on RomM without a backup. That window
+is open until RomM offers a conditional upload.
 
 ## RomM and Argosy
 

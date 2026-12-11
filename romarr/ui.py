@@ -5908,14 +5908,19 @@ async function saveSyncCard(){
     if(!owns()) return;
     toast(r.error||'Save restored'); status();
   };
+  // Polls until the pass ends or the card goes away. A status request that
+  // fails is tried again, more slowly, so the result is never left hidden.
   const poll=async()=>{
     if(polling) return;
     polling=true;
     try{
-      for(let i=0;i<300&&owns();i++){
-        await new Promise(res=>setTimeout(res,2000));
+      let wait=2000;
+      while(owns()){
+        await new Promise(res=>setTimeout(res,wait));
+        if(!owns()) break;
         const t=await status();
-        if(!t||!t.running) break;
+        if(t&&!t.running) break;
+        wait=t?2000:Math.min(wait*2,30000);
       }
     }finally{ polling=false; }
   };

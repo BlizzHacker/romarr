@@ -549,6 +549,74 @@ def test_a_cut_off_upload_is_not_stored(pair):
     assert (root / "server" / "my-saves" / "x.srm").read_bytes() == b"whole save"
 
 
+def test_a_declared_upload_over_the_limit_is_refused(pair):
+    import socket
+    from urllib.parse import urlparse
+    borb, root = pair["borb"], pair["root"]
+    borb.federation.peers[pair["borb_peer"].peer_id].share_saves = True
+    _write(root / "server" / "my-saves" / "x.srm", b"whole save")
+    target = urlparse(pair["b_url"])
+    headers = pair["ant_peer"].headers()
+    # Only the size is declared; the 413 comes before any body is stored.
+    request = (f"PUT /api/v1/peer/saves?path=saves/x.srm HTTP/1.1\r\nHost: x\r\n"
+               + "".join(f"{k}: {v}\r\n" for k, v in headers.items())
+               + f"Content-Length: {save_sync.MAX_SAVE_BYTES + 1}\r\nConnection: close\r\n\r\n").encode() + b"big"
+    with socket.create_connection((target.hostname, target.port), timeout=5) as sock:
+        sock.sendall(request)
+        sock.shutdown(socket.SHUT_WR)
+        answer = sock.recv(4096)
+    assert b" 413 " in answer.split(b"\r\n", 1)[0]
+    assert (root / "server" / "my-saves" / "x.srm").read_bytes() == b"whole save"
+
+
+def test_without_hard_links_a_save_is_still_never_replaced(tmp_path, monkeypatch):
+    def no_links(*_args, **_kw):
+        raise PermissionError("this storage has no hard links")
+
+    monkeypatch.setattr(save_sync.os, "link", no_links)
+    target = tmp_path / "game.srm"
+    save_sync._atomic_create(target, b"from the other device", None)
+    assert target.read_bytes() == b"from the other device"
+    # The emulator wrote a save with that name first: it is kept, not replaced.
+    taken = tmp_path / "taken.srm"
+    taken.write_bytes(b"made on this device")
+    with pytest.raises(save_sync.SaveConflict):
+        save_sync._atomic_create(taken, b"from the other device", None)
+    assert taken.read_bytes() == b"made on this device"
+    assert not [p for p in tmp_path.iterdir() if p.name not in {"game.srm", "taken.srm"}]
+
+
+def test_save_syncs_started_together_run_once(tmp_path, monkeypatch):
+    from romarr.app import ROMarr
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json")})
+    service.scheduler.stop()
+    (tmp_path / "share").mkdir()
+    service.save_sync_configure({"enabled": True, "saves_path": str(tmp_path / "s"),
+                                 "share_folder": str(tmp_path / "share")})
+    release = threading.Event()
+    passes = []
+
+    def slow(**kw):
+        passes.append(kw)
+        release.wait(5)
+        service._save_sync_slot().release()
+        return {"ok": True, "errors": []}
+
+    monkeypatch.setattr(service, "save_sync_run", slow)
+    answers = [service.save_sync_start() for _ in range(5)]
+    try:
+        assert [a["started"] for a in answers] == [True, False, False, False, False]
+        assert service.save_sync_running()
+    finally:
+        release.set()
+    deadline = time.time() + 5
+    while service.save_sync_running() and time.time() < deadline:
+        time.sleep(0.02)
+    assert passes == [{"reserved": True}]
+    assert not service.save_sync_running()
+    assert service.save_sync_start()["started"] is True
+
+
 def test_the_tasks_page_can_start_a_save_sync(tmp_path):
     from romarr.app import ROMarr
     service = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json")})
@@ -680,12 +748,12 @@ def test_a_background_sync_that_stops_is_reported(tmp_path, monkeypatch):
     service = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json")})
     service.scheduler.stop()
 
-    def broken():
+    def broken(**_):
         raise RuntimeError("disk full")
 
     monkeypatch.setattr(service, "save_sync_run", broken)
     service._save_sync_worker()
     assert "disk full" in service.save_sync_status()["failed"]["error"]
-    monkeypatch.setattr(service, "save_sync_run", lambda: {"ok": True, "errors": []})
+    monkeypatch.setattr(service, "save_sync_run", lambda **_: {"ok": True, "errors": []})
     service._save_sync_worker()
     assert service.save_sync_status()["failed"] == {}
