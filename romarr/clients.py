@@ -1603,6 +1603,25 @@ class Romm:
             log.warning("romm unreachable: %s", err.__class__.__name__)
             return False
 
+    def server_version(self) -> str:
+        """The RomM version the heartbeat reports, or "" when it cannot say.
+
+        Unauthenticated and on the health budget, like `reachable`: the health
+        page compares it with the RomM releases ROMarr was tested against
+        (romarr/romm_compat.json), and that comparison must never stall it.
+        """
+        try:
+            response = self._session.get(
+                f"{self._config.base_url.rstrip('/')}/api/heartbeat",
+                timeout=self.HEALTH_TIMEOUT,
+            )
+            data = response.json() if response.ok else {}
+        except (requests.RequestException, ValueError):
+            return ""
+        system = data.get("SYSTEM") if isinstance(data, dict) else None
+        found = system.get("VERSION") if isinstance(system, dict) else None
+        return str(found or "")
+
     def count(self) -> int:
         """How many ROMs RomM has, without fetching any of them.
 

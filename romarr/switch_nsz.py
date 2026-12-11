@@ -33,13 +33,15 @@ ROMarr is stdlib plus `requests`, so the two heavy primitives are found at run
 time rather than added as dependencies:
 
   * zstd: `compression.zstd` (Python 3.14+, which the Docker image runs), else
-    the `zstandard` package if installed, else the system libzstd via ctypes.
+    the `zstandard` package if installed, else the system libzstd via ctypes,
+    else ROMarr's own pure-Python decoder (`switch_zstd`, a few MB/s).
   * AES-128-CTR: the OpenSSL libcrypto that Python's own `ssl`/`hashlib`
-    modules already load, else the `cryptography` package if installed.
+    modules already load, else the `cryptography` package if installed, else
+    ROMarr's own pure-Python AES (about 1 MB/s).
 
-Each backend is checked against a known answer before it is used. When none is
-usable, `engine_status()` says which part is missing and conversion is refused
-with that reason; nothing falls back to a slow or unchecked path.
+Each backend is checked against a known answer before it is used, and the
+pure-Python ones come last, so they only run where nothing native does (the
+Android app's Python has no zstd). `engine_status()` names the backends in use.
 
 What is written follows the same rules as `decompress_local`: nothing is
 overwritten, nothing half-written sits under a final name (output is staged in
@@ -69,6 +71,8 @@ import uuid
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+from . import switch_zstd
 
 log = logging.getLogger(__name__)
 
@@ -146,6 +150,39 @@ class _ZstandardModule(_ZstdBackend):
     def reader(self, raw):
         return self._z.ZstdDecompressor(max_window_size=1 << WINDOW_LOG_MAX).stream_reader(
             raw, read_across_frames=True)
+
+
+class _PureZstd(_ZstdBackend):
+    """RFC 8878 decoder in plain Python: slow, but runs anywhere (Android's Python has no zstd)."""
+
+    name = "built-in Python zstd (slow)"
+
+    def decompress(self, data, size):
+        try:
+            return switch_zstd.decompress(data, size)
+        except switch_zstd.ZstdError as exc:
+            raise NszError(str(exc)) from None
+
+    def compress(self, data, level=3):
+        return switch_zstd.store(data)
+
+    def reader(self, raw):
+        return _PureZstdReader(raw)
+
+
+class _PureZstdReader(io.RawIOBase):
+    def __init__(self, raw):
+        super().__init__()
+        self._inner = switch_zstd.Reader(raw, window_log_max=WINDOW_LOG_MAX)
+
+    def readable(self):
+        return True
+
+    def read(self, n=-1):
+        try:
+            return self._inner.read(n)
+        except switch_zstd.ZstdError as exc:
+            raise NszError(str(exc)) from None
 
 
 class _InBuffer(ctypes.Structure):
@@ -274,6 +311,15 @@ class _CryptographyAes(_AesBackend):
         return cipher(algorithms.AES(key), modes.CTR(iv)).encryptor()
 
 
+class _PureAes(_AesBackend):
+    """FIPS-197 AES in plain Python: slow, for hosts with neither libcrypto nor cryptography."""
+
+    name = "built-in Python AES (slow)"
+
+    def ctr(self, key, iv):
+        return switch_zstd.Ctr(key, iv)
+
+
 class _LibcryptoAes(_AesBackend):
     name = "libcrypto"
 
@@ -335,6 +381,8 @@ def _loaded_libraries(fragment: str) -> list[str]:
 
 
 def _candidates(name: str, fragment: str, sonames: tuple[str, ...]) -> list[str]:
+    with contextlib.suppress(ImportError):
+        import _ssl  # noqa: F401 - maps OpenSSL's libcrypto into the process (Android names it oddly)
     paths = _loaded_libraries(fragment)
     located = ctypes.util.find_library(name)
     if located:
@@ -345,7 +393,7 @@ def _candidates(name: str, fragment: str, sonames: tuple[str, ...]) -> list[str]
         import _hashlib
         folders.add(os.path.dirname(_hashlib.__file__))
     for folder in sorted(folders):
-        for pattern in (f"lib{name}*.dll", f"lib{name}*.dylib", f"lib{name}.so*"):
+        for pattern in (f"lib{name}*.dll", f"lib{name}*.dylib", f"lib{name}.so*", f"lib{name}_*.so"):
             paths.extend(sorted(glob.glob(os.path.join(folder, pattern))))
     paths.extend(sonames)
     seen: list[str] = []
@@ -405,6 +453,7 @@ def zstd_backend() -> _ZstdBackend | None:
                          ("zstandard", _ZstandardModule, _check_zstd)]
             factories += [(f"libzstd ({path})", lambda p=path: _LibZstd(p), _check_zstd)
                           for path in _candidates("zstd", "libzstd", ("libzstd.so.1", "libzstd.dylib"))]
+            factories.append(("built-in Python zstd", _PureZstd, _check_zstd))
             _backends["zstd"], _backends["zstd_problems"] = _first_working(factories)
         return _backends["zstd"]  # type: ignore[return-value]
 
@@ -417,6 +466,7 @@ def aes_backend() -> _AesBackend | None:
                          for path in _candidates("crypto", "libcrypto",
                                                  ("libcrypto.so.3", "libcrypto.so.1.1"))]
             factories.append(("cryptography", _CryptographyAes, _check_aes))
+            factories.append(("built-in Python AES", _PureAes, _check_aes))
             _backends["aes"], _backends["aes_problems"] = _first_working(factories)
         return _backends["aes"]  # type: ignore[return-value]
 
@@ -725,6 +775,7 @@ class Outcome:
     bytes_in: int = 0
     bytes_out: int = 0
     seconds: float = 0.0
+    note: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)

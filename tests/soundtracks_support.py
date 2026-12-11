@@ -107,10 +107,12 @@ class FakeRomm:
                                          "file_size_bytes": len(outer.content(rid, fid))} for fid, n in t.items()]}
                              for rid, t in sorted(outer.tracks.items())]
                     return self._reply(200, json.dumps({"items": items[off:off + 500]}).encode())
-                m = re.fullmatch(r"/api/roms/(\d+)/files/(\d+)/content/(.+)", self.path)
+                # RomM's real route: the id is the FILE id (endpoints/roms/files.py).
+                m = re.fullmatch(r"/api/roms/(\d+)/files/content/(.+)", self.path)
                 if m and method == "GET":
-                    rid, fid = int(m.group(1)), int(m.group(2))
-                    if fid not in outer.tracks.get(rid, {}):
+                    fid = int(m.group(1))
+                    rid = next((r for r, t in outer.tracks.items() if fid in t), None)
+                    if rid is None:
                         return self._reply(404, b"{}")
                     return self._reply(200, outer.content(rid, fid), "application/octet-stream")
                 m = re.fullmatch(r"/api/roms/(\d+)", self.path)

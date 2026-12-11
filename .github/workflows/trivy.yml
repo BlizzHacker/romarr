@@ -4,7 +4,10 @@ name: trivy-image
 # standard image and the Debian `-browser` image) for known vulnerabilities in
 # OS packages and Python packages.
 #
-#   weekly / manual / release  Reports. The job summary shows every count; code
+#   nightly / weekly / manual / release
+#                              Reports, after each nightly publish on main too,
+#                              so a finding fixed in a rebuilt image closes the
+#                              same day. The job summary shows every count; code
 #                              scanning receives only HIGH and CRITICAL findings
 #                              that have a fix available, because an
 #                              unfixed Debian advisory is not something a
@@ -21,6 +24,13 @@ name: trivy-image
 on:
   schedule:
     - cron: "41 5 * * 3"
+  # Rescan the nightly images as soon as docker.yml republishes them from a
+  # push to main. Only the published image is read; no code is checked out
+  # from the triggering run.
+  workflow_run:
+    workflows: [docker]
+    types: [completed]
+    branches: [main]
   pull_request:
     paths:
       - "Dockerfile"
@@ -57,7 +67,12 @@ env:
 jobs:
   published:
     name: scan published image (${{ matrix.name }})
-    if: github.event_name != 'pull_request'
+    if: >-
+      github.event_name != 'pull_request'
+      && (github.event_name != 'workflow_run'
+          || (github.event.workflow_run.conclusion == 'success'
+              && github.event.workflow_run.event == 'push'
+              && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

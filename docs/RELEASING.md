@@ -44,6 +44,39 @@ Jobs using the release environment wait for a reviewer only when that environmen
 A prerelease tag (`-alpha.N`, `-beta.N`, `-rc.N`) validates and then stops.
 Nothing in the pipeline uploads to, replaces or deletes a GitHub release asset.
 
+## Alpha, beta and rc builds (RomM-style)
+
+ROMarr's stages follow RomM's: one release moves through `vX.Y.Z-alpha.N`,
+then `vX.Y.Z-beta.N`, then (when needed) `vX.Y.Z-rc.N`, then `vX.Y.Z`.
+
+| Stage | Who it is for | Docker tags | GitHub release | Stores, winget, Homebrew, Helm, NAS |
+|---|---|---|---|---|
+| alpha | early testers | `alpha`, `X.Y.Z-alpha.N` | pre-release | no |
+| beta | wider testing | `beta`, `X.Y.Z-beta.N` | pre-release | no |
+| rc | last check | `rc`, `X.Y.Z-rc.N` | pre-release | no |
+| stable | everyone | `latest`, `stable`, `X.Y.Z`, `X.Y`, `X` | latest | yes |
+| nightly | developers | `nightly` (every push to `main`) | none | no |
+
+Each Docker tag also has a `-browser` variant. ROMarr's in-app update
+channels (Stable, RC, Beta, Alpha, Nightly) read the same tags; see
+[UPDATE-CHANNELS.md](UPDATE-CHANNELS.md).
+
+To cut one: once the release PR has raised the version on `main`, open
+**Actions → prerelease → Run workflow** and pick alpha, beta or rc. It works
+out the next tag (`python3 scripts/release/release_cli.py next --stage beta`
+shows it locally), refuses to go backwards (no alpha after a beta of the same
+version, nothing for a version already released), checks that every check on
+the commit passed, and publishes the GitHub pre-release with `RELEASE_PAT` so
+the Docker, Windows and signing workflows start. A pre-release tag only needs
+its numeric core to match the desktop project and Android build, so the same
+`main` commit can carry alpha, beta and the final release.
+
+Stable releases are cut by hand exactly as above. To give Play testers betas
+as well, that would need a separate Play track and a change to `PLAY_TRACK`
+handling; today every store gets stable releases only.
+
+ROMarr also tracks RomM's own releases; see [ROMM-COMPATIBILITY.md](ROMM-COMPATIBILITY.md).
+
 ## One-time setup (the owner does this)
 
 Grant access in the relevant store, then add secrets under

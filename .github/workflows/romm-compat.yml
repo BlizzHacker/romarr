@@ -1,0 +1,195 @@
+name: romm-compat
+
+# RomM ships often: alpha, beta, then stable tags, plus a nightly image of its
+# main branch. Every six hours this starts the newest RomM builds next to
+# MariaDB and runs ROMarr's real RomM clients against them
+# (scripts/romm_contract/contract.py): sign-in, library scan, platforms, ROM
+# and BIOS downloads, Handheld Sync, collections, soundtracks and rom-hub.
+#
+# - A new RomM release that passes is recorded in romarr/romm_compat.json
+#   through a pull request, so ROMarr's health page knows it was tested.
+# - A RomM release that breaks ROMarr opens (or updates) one issue, and the
+#   issue closes itself once a run passes again.
+# - RomM nightly failing is an early warning in the run summary only.
+#
+# Docs: docs/ROMM-COMPATIBILITY.md
+
+on:
+  schedule:
+    - cron: "41 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      romm_tag:
+        description: "Test one RomM tag instead (for example 5.6.0-beta.1 or nightly). Leave empty for the usual set."
+        required: false
+        type: string
+  pull_request:
+    paths:
+      - "romarr/clients.py"
+      - "romarr/handheld_romm.py"
+      - "romarr/soundtracks.py"
+      - "romarr/romm_compat.*"
+      - "scripts/romm_contract/**"
+      - ".github/workflows/romm-compat.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: romm-compat-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  discover:
+    name: which RomM builds to test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      new: ${{ steps.plan.outputs.new }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: List RomM's release tags
+        id: plan
+        env:
+          ONLY: ${{ inputs.romm_tag }}
+        run: python3 scripts/romm_contract/romm_releases.py matrix --only "$ONLY"
+
+  contract:
+    name: RomM ${{ matrix.romm }} (${{ matrix.label }})
+    needs: discover
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Nightly moves every day; its failure is a warning, not a broken ROMarr.
+    continue-on-error: ${{ !matrix.blocking }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.discover.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install
+        # Hash-pinned: every package and file hash is in locks/ci.txt. Wheels
+        # only, so no setup script runs, except rom-hub's pinned source archive.
+        run: |
+          pip install --require-hashes --only-binary=:all: --no-binary=rom-hub -r locks/ci.txt
+      - name: Start RomM ${{ matrix.romm }}
+        env:
+          ROMM_TAG: ${{ matrix.romm }}
+        run: bash scripts/romm_contract/start_romm.sh "$ROMM_TAG" "$RUNNER_TEMP/romm"
+      - name: Run ROMarr's RomM clients against it
+        env:
+          ROMM_TAG: ${{ matrix.romm }}
+          LABEL: ${{ matrix.label }}
+        run: |
+          mkdir -p report
+          python3 scripts/romm_contract/contract.py --url http://127.0.0.1:8089 \
+            --expect-version "$ROMM_TAG" --label "$LABEL" \
+            --report "report/$LABEL.json" --summary "$GITHUB_STEP_SUMMARY"
+      - name: RomM's log, when something failed
+        if: failure()
+        run: docker logs --tail 200 romm-contract || true
+      - name: Stop RomM
+        if: always()
+        run: bash scripts/romm_contract/stop_romm.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: romm-contract-${{ matrix.label }}
+          path: report/
+          if-no-files-found: ignore
+          retention-days: 30
+
+  report:
+    name: record the result
+    needs: [discover, contract]
+    if: always() && github.event_name != 'pull_request' && needs.discover.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: romm-contract-*
+          path: reports
+          merge-multiple: true
+      - name: Which blocking RomM builds failed
+        id: broken
+        env:
+          MATRIX: ${{ needs.discover.outputs.matrix }}
+        run: |
+          broken=""
+          for row in $(jq -c '.include[] | select(.blocking)' <<<"$MATRIX"); do
+            label=$(jq -r .label <<<"$row"); romm=$(jq -r .romm <<<"$row")
+            # A missing report means RomM never started or the job died: that counts as broken.
+            if ! jq -e '.ok' "reports/$label.json" > /dev/null 2>&1; then broken="$broken $romm"; fi
+          done
+          echo "broken=${broken# }" >> "$GITHUB_OUTPUT"
+          echo "Blocking failures: ${broken:-none}"
+      - name: Open, update or close the compatibility issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BROKEN: ${{ steps.broken.outputs.broken }}
+          TITLE: "RomM compatibility check failed"
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          issue=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
+          if [[ -n "$BROKEN" ]]; then
+            body="ROMarr's RomM clients fail against RomM $BROKEN. Run: $RUN_URL
+
+          Each check's result is in the run's summary and in its romm-contract-* artifact. Users on that RomM version will see a warning on ROMarr's health page once it is listed in romarr/romm_compat.json under known_broken."
+            if [[ -n "$issue" ]]; then gh issue comment "$issue" --body "$body"
+            else gh issue create --title "$TITLE" --body "$body"; fi
+          elif [[ -n "$issue" ]]; then
+            gh issue close "$issue" --comment "Fixed: $RUN_URL passed against every RomM build it tested."
+          fi
+      - name: Record what was tested
+        id: record
+        if: needs.discover.outputs.new != '' || steps.broken.outputs.broken != ''
+        run: |
+          set -- reports/*.json
+          args=""; for f in "$@"; do [[ -f "$f" ]] && args="$args --report $f"; done
+          # shellcheck disable=SC2086 # one --report per file
+          python3 scripts/romm_contract/romm_releases.py record $args
+      - name: Open a pull request with the record
+        if: steps.record.outputs.changes != ''
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+          CHANGES: ${{ steps.record.outputs.changes }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          set -eu
+          if [[ -z "$GH_TOKEN" ]]; then
+            echo "::warning::RELEASE_PAT is not set, so romm_compat.json was not updated ($CHANGES). See docs/ROMM-COMPATIBILITY.md."
+            exit 0
+          fi
+          branch="romm-compat/$(date -u +%Y%m%d%H%M)"
+          git config user.name "romarr-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add romarr/romm_compat.json
+          git commit -m "RomM compatibility: $CHANGES"
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" "$branch"
+          gh api "repos/$REPO/pulls" -f title="RomM compatibility: $CHANGES" -f head="$branch" \
+            -f base="$BASE" \
+            -f body="Recorded by the romm-compat workflow after ROMarr's RomM checks ran: $CHANGES. The same checks run again on this pull request." \
+            --jq .html_url

@@ -5,6 +5,8 @@ ROMarr. [`AGENTS.md`](AGENTS.md) is the detailed map of the code and of the
 invariants the test suite enforces; read the part that matches what you are
 touching.
 
+For UI changes, follow the [UI consistency guide](docs/design/ui-consistency.md).
+
 ## Ways to help
 
 - **Report a bug or ask for a feature** with the

@@ -64,7 +64,8 @@ def test_a_list_field_round_trips_through_the_form():
 def test_the_system_page_explains_and_builds_the_ggrequestz_webhook():
     html = page()
     assert "GG Requestz page" in html
-    assert "reachability only; request delivery is configured below" in html
+    assert "row('GG Requestz page',g.ok,g.url" in html
+    assert "Send approved GG Requestz requests to ROMarr." in html
     assert "REQUEST_WEBHOOK_URL=" in html
     assert "new URL('/api/v1/webhook/ggrequestz'" in html
     assert "target.searchParams.set('apikey',d.api_key)" in html

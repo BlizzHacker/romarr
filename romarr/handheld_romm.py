@@ -230,7 +230,14 @@ def from_service(service, settings: dict | None = None) -> RommApi:
         if api_token:
             return api_token
         if not write:
-            return romm.token()
+            # ROMarr's own library token carries only what a rescan needs, and
+            # RomM 5.x enforces scopes: without `firmware.read` the BIOS step
+            # answers 403. So reads get their own grant, and fall back to the
+            # library token only if RomM will not issue it (RomM 4.x refuses a
+            # scope the account lacks rather than trimming it).
+            if "read" not in cache:
+                cache["read"] = _password_grant(base, config, READ_SCOPES) or ""
+            return cache["read"] or romm.token()
         if "write" not in cache:
             cache["write"] = _password_grant(base, config, WRITE_SCOPES) or ""
         return cache["write"] or None
@@ -249,6 +256,6 @@ def _password_grant(base: str, config, scope: str) -> str | None:
     except requests.RequestException:
         return None
     if not response.ok:
-        log.warning("romm refused a collections.write token (status %s)", response.status_code)
+        log.warning("romm refused a %s token (status %s)", scope, response.status_code)
         return None
     return response.json().get("access_token") or None
