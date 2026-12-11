@@ -20,8 +20,8 @@ then talks to it only over HTTP:
 * linked instances: an invitation can be minted;
 * the queue answers.
 
-With --plugins it also waits for ROMarr to preinstall its default ROM Hub
-plugins on first start, exactly as a new install does, then starts each
+With --plugins it also installs the starter pack of ROM Hub plugins through
+the same endpoint Settings uses, then starts each
 installed plugin through ROM Hub's own host, checks the handshake (confined on
 Linux, reported as unconfined elsewhere) and imports every capability the
 plugin's manifest names.
@@ -258,27 +258,24 @@ def prove_handheld_projection(root: Path) -> None:
           hardlinks_work(target) == (how == "link"), f"hardlinks_work={hardlinks_work(target)}")
 
 
-def wait_for_default_plugins(server: Server, timeout: float) -> list[str]:
+def install_starter_pack(server: Server) -> list[str]:
+    """Install the starter plugins the way an operator does, from Settings."""
     sys.path.insert(0, str(ROOT))
     from romarr import preinstalled_plugins  # noqa: PLC0415
 
     wanted = [slug for slug, _, _ in preinstalled_plugins.DEFAULT_PLUGINS]
-    deadline = time.monotonic() + timeout
-    state_path = server.hub_home / "state.json"
-    while time.monotonic() < deadline:
-        try:
-            state = json.loads(state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            state = {}
-        if all(slug in state for slug in wanted):
-            break
-        time.sleep(2)
+    status, reply = server.call("POST", "/api/v1/hub/starter-pack", {}, timeout=600)
+    results = reply.get("results") if isinstance(reply.get("results"), dict) else {}
+    for slug in wanted:
+        outcome = str(results.get(slug, "missing"))
+        check(f"the starter pack installs the {slug} plugin",
+              outcome in {"installed", "present", "offered", "repaired"}, outcome)
+    check("the starter pack reports success", status == 200 and reply.get("ok") is True,
+          f"HTTP {status} {reply.get('error') or ''}".strip())
     try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state = json.loads((server.hub_home / "state.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         state = {}
-    for slug in wanted:
-        check(f"ROMarr preinstalled the {slug} plugin on first start", slug in state)
     return sorted(state)
 
 
@@ -311,7 +308,7 @@ def prove_plugins(server: Server) -> None:
         return
     check("ROM Hub is installed", True)
     linux = sys.platform.startswith("linux")
-    installed = wait_for_default_plugins(server, timeout=300)
+    installed = install_starter_pack(server)
     if not installed:
         print(server.tail(), flush=True)
         return
@@ -345,7 +342,7 @@ def prove_plugins(server: Server) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--plugins", action="store_true",
-                        help="also wait for the default plugins and load each one")
+                        help="also install the starter plugins and load each one")
     parser.add_argument("--keep", action="store_true", help="keep the data folder afterwards")
     args = parser.parse_args()
 
