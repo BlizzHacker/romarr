@@ -140,15 +140,15 @@ class SecretStore:
         over a file that could not be read would wipe every other one.
         """
         try:
-            text = self.path.read_text(encoding="utf-8")
+            raw = self.path.read_bytes()
         except FileNotFoundError:
             return {}
         except OSError as exc:
             raise SecretsUnreadable(f"{self.path} cannot be read ({exc.strerror or exc}); "
                                     "fix its permissions, then try again") from None
         try:
-            data = json.loads(text)
-        except ValueError:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError:  # bad UTF-8 (UnicodeDecodeError) or bad JSON
             data = None
         if not isinstance(data, dict):
             raise SecretsUnreadable(f"{self.path} is damaged; move it aside to start over "
@@ -179,16 +179,23 @@ class SecretStore:
             else:
                 data.pop(key, None)
             self.path.parent.mkdir(parents=True, exist_ok=True)
+            # mkstemp makes the file 0600 already; the chmod below only
+            # repeats that where the platform has it (os.fchmod is POSIX-only
+            # before Python 3.13).
             fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".secrets-", suffix=".tmp")
             try:
-                os.fchmod(fd, 0o600)
                 with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    if hasattr(os, "fchmod"):
+                        os.fchmod(handle.fileno(), 0o600)
                     json.dump(data, handle)
                 os.replace(tmp, self.path)
-            except OSError:
+            except BaseException:
                 Path(tmp).unlink(missing_ok=True)
                 raise
-            os.chmod(self.path, 0o600)
+            try:
+                os.chmod(self.path, 0o600)
+            except OSError:
+                pass
 
     def rename(self, old: str, new: str) -> None:
         if old != new and self.get(old):
@@ -414,10 +421,12 @@ def run(preset: dict, *, source: Path, kind: str, protected: list[str], password
             running = proc
 
             def watch():
+                # Stops rclone on cancel without relying on its output: if it
+                # ignores SIGTERM and keeps stdout open, it is killed after
+                # STOP_GRACE, which also ends the read loop below.
                 while not done.is_set():
                     if cancel.wait(0.5):
-                        if running.poll() is None:
-                            running.terminate()
+                        _stop(running)
                         return
 
             threading.Thread(target=watch, name="handheld-deploy-cancel", daemon=True).start()

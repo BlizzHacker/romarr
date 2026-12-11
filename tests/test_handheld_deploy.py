@@ -150,6 +150,25 @@ def test_a_cancel_stops_rclone_even_when_it_prints_nothing(tmp_path, monkeypatch
     assert out["cancelled"] and not out["ok"] and made[0].signals[0] == "term"
 
 
+def test_a_cancel_kills_an_rclone_that_ignores_sigterm(tmp_path, monkeypatch):
+    import threading
+    made = []
+
+    class Stubborn(StuckProc):
+        def terminate(self):  # ignores SIGTERM and keeps stdout open
+            self.signals.append("term")
+
+    monkeypatch.setattr(hd, "STOP_GRACE", 0.2)
+    monkeypatch.setattr(hd.subprocess, "Popen",
+                        lambda *a, **kw: made.append(Stubborn(*a, **kw)) or made[-1])
+    (tmp_path / hd.BUILT_MARKER).write_text("complete\n")
+    cancel = threading.Event()
+    threading.Timer(0.2, cancel.set).start()
+    out = hd.run(PRESET, source=tmp_path, kind="rom", protected=[], password="P",
+                 dry_run=False, cancel=cancel)
+    assert out["cancelled"] and made[0].signals[:2] == ["term", "kill"]
+
+
 def test_rclone_is_stopped_when_progress_reporting_fails(tmp_path, monkeypatch):
     line = json.dumps({"stats": {"bytes": 1}}) + "\n"
     made = []
@@ -209,6 +228,24 @@ def test_a_secret_store_that_cannot_be_read_is_never_overwritten(tmp_path):
         store.set("deploy-rom:rg", "abc")
     assert path.read_text() == "{not json" and store.problem()
     assert hd.SecretStore(tmp_path / "missing.json").get("x") == ""
+
+
+def test_a_secret_store_with_bad_utf8_is_reported_not_raised(tmp_path):
+    path = tmp_path / "secrets.json"
+    path.write_bytes(b"\xff\xfe{}")
+    store = hd.SecretStore(path)
+    assert store.problem() and not store.has("x")
+    with pytest.raises(hd.SecretsUnreadable):
+        store.set("deploy-rom:rg", "abc")
+    assert path.read_bytes() == b"\xff\xfe{}"
+
+
+def test_secrets_save_where_os_has_no_fchmod(tmp_path, monkeypatch):
+    monkeypatch.delattr(hd.os, "fchmod", raising=False)
+    store = hd.SecretStore(tmp_path / "secrets.json")
+    store.set("k", "v")
+    assert store.get("k") == "v"
+    assert [p.name for p in tmp_path.iterdir()] == ["secrets.json"]
 
 
 def test_romarr_rclone_names_the_program(tmp_path, monkeypatch):

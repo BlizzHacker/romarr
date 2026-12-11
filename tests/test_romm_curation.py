@@ -127,3 +127,17 @@ def test_a_tsv_list_may_start_with_blank_lines():
     entries, errors = rc.parse_list("\n\n# picks\nplatform\tfile\ttitle\ngba\tMystery.gba\t\n"
                                     "gba\t\t\n")
     assert entries[0]["file"] == "Mystery.gba" and errors == ["line 6: needs a platform and a file or title"]
+
+
+def test_a_versioned_translation_tag_is_still_a_translation():
+    assert rc._HACK.search("Game [T+Ger1.0].nes")
+    assert rc._HACK.search("Game (T-En2).nes")
+    assert rc._HACK.search("Game (Taiwan).nes") is None
+
+
+def test_a_tsv_title_that_runs_over_lines_round_trips():
+    rom = {"id": 9, "platform_slug": "gba", "fs_path": "roms/gba", "fs_name": "Game.gba",
+           "name": "First\nSecond"}
+    entries, errors = rc.parse_list(rc.export([rom], "tsv") + "gba\t\t\t\n")
+    assert entries[0]["title"] == "First\nSecond"
+    assert errors == ["line 4: needs a platform and a file or title"]

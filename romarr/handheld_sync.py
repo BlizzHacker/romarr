@@ -287,14 +287,22 @@ class HandheldSync:
         except OSError:
             Path(tmp_name).unlink(missing_ok=True)
             raise
-        if previous and previous != data["name"]:
-            (folder / f"{previous}.json").unlink(missing_ok=True)
+        # The new password is stored before anything old is removed, so a
+        # failed save never leaves the preset with no password at all.
+        renaming = bool(previous) and previous != data["name"]
+        if new_secret:
+            try:
+                self.secrets.set(f"{kind}:{data['name']}", obscured)
+            except BaseException:
+                if renaming:  # the old preset stays as it was, password and all
+                    path.unlink(missing_ok=True)
+                raise
+        if renaming:
             if not new_secret:
                 self.secrets.rename(f"{kind}:{previous}", f"{kind}:{data['name']}")
             else:
                 self.secrets.set(f"{kind}:{previous}", None)
-        if new_secret:
-            self.secrets.set(f"{kind}:{data['name']}", obscured)
+            (folder / f"{previous}.json").unlink(missing_ok=True)
         return {"ok": True, "kind": kind, "name": data["name"]}
 
     def delete_preset(self, body: dict) -> dict:
@@ -755,13 +763,15 @@ class HandheldSync:
         if root is not None and root.is_dir():
             for child in sorted(root.iterdir()):
                 if child.is_dir() and not child.is_symlink():
-                    try:
-                        manifest = read_manifest(child / ROM_MANIFEST) or read_manifest(
-                            child / BIOS_MANIFEST)
-                    except ManifestError as exc:
-                        broken.append(str(exc))
-                        continue
-                    built.append(f"{child.name} ({len(manifest.get('files') or {})} files)")
+                    count, damaged = 0, False
+                    for name in (ROM_MANIFEST, BIOS_MANIFEST):
+                        try:
+                            count += len(read_manifest(child / name).get("files") or {})
+                        except ManifestError as exc:
+                            broken.append(str(exc))
+                            damaged = True
+                    if not damaged:
+                        built.append(f"{child.name} ({count} files)")
         add("Projections", "fail" if broken else "ok" if built else "warn",
             "; ".join(broken[:3]) if broken else
             ", ".join(built[:8]) or "No projection built yet")

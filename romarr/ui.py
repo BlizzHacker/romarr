@@ -6738,11 +6738,16 @@ RENDER.handheld=async()=>{
     if(HH_TAB==='overview'){
       $('#hh-save-settings').onclick=async()=>{const body={projections_root:$('#hh-root').value.trim(),romm_url:$('#hh-romm').value.trim()};
         if($('#hh-token').value) body.romm_api_token=$('#hh-token').value;
+        // The fields are locked while the save runs, so nothing typed after
+        // pressing Save is lost when the saved values are painted back.
+        const locked=['#hh-root','#hh-romm','#hh-token','#hh-save-settings'].map(q=>$(q)).filter(Boolean);
+        locked.forEach(el=>el.disabled=true);
         try{const saved=await hhPost('/api/v1/handheld/settings',body);
           if(!hhCur(version)) return;
           // Keep what the server saved, so another tab and back shows it.
           s=saved; st.settings=saved; toast('Saved'); if(still(seq)) paint();
-        }catch(e){if(hhCur(version)) toast(e.message);}};
+        }catch(e){if(hhCur(version)) toast(e.message);}
+        finally{locked.forEach(el=>{if(el.isConnected) el.disabled=false;});}};
       $('#hh-health').onclick=async()=>{const d=await j('/api/v1/handheld/health').catch(e=>({checks:[],error:e.message}));
         if(!still(seq)) return;
         $('#hh-health-out').innerHTML=d.error?`<div class="panel-note">${esc(d.error)}</div>`:

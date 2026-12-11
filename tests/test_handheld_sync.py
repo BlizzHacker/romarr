@@ -327,3 +327,31 @@ def test_a_damaged_manifest_fails_the_health_check(svc, tmp_path):
     (root / "Dev" / hp.ROM_MANIFEST).write_text('{"files": []}')
     checks = {c["check"]: c for c in sync.health()["checks"]}
     assert checks["Projections"]["state"] == "fail" and "Dev/" in checks["Projections"]["detail"]
+    (root / "Dev" / hp.ROM_MANIFEST).write_text('{"files": {}}')
+    (root / "Dev" / hp.BIOS_MANIFEST).write_bytes(b"\xff")  # a good ROM manifest hides nothing
+    checks = {c["check"]: c for c in sync.health()["checks"]}
+    assert checks["Projections"]["state"] == "fail"
+
+
+def test_a_renamed_preset_keeps_its_old_password_if_the_new_one_cannot_be_saved(svc, monkeypatch):
+    sync = on(svc)
+    monkeypatch.setattr(handheld_sync, "obscure", lambda p: "OBSCURED-" + p)
+    preset = {"name": "home", "source": "RG35XX", "user": "root", "remote_path": "/userdata/roms",
+              "endpoints": {"lan": {"host": "10.0.0.5", "port": 22}}, "known_hosts": KEY,
+              "password": "one"}
+    assert post(svc, "/api/v1/handheld/presets/save", {"kind": "deploy-rom", "preset": preset})[0] == 200
+    real_set = sync.secrets.set
+
+    def failing_set(key, value):
+        if value:
+            raise OSError(28, "No space left on device")
+        real_set(key, value)
+
+    monkeypatch.setattr(sync.secrets, "set", failing_set)
+    code, _ = post(svc, "/api/v1/handheld/presets/save",
+                   {"kind": "deploy-rom", "preset": {**preset, "name": "away", "password": "two"},
+                    "previous_name": "home"})
+    assert code == 500
+    assert sync.secrets.get("deploy-rom:home") == "OBSCURED-one"
+    assert sync.preset("deploy-rom", "home")
+    assert not (sync._preset_dir("deploy-rom") / "away.json").exists()

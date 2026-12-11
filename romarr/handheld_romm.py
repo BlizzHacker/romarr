@@ -264,11 +264,12 @@ def from_service(service, settings: dict | None = None) -> RommApi:
         if token and not _expiring(token):
             return token
         if scope not in refused:
-            token = _password_grant(base, config, scope) or ""
+            token, final = _password_grant(base, config, scope)
             if token:
                 cache[scope] = token
                 return token
-            refused.add(scope)
+            if final:  # RomM said no; a timeout or a 5xx is asked again next time
+                refused.add(scope)
         # Reads fall back to the library's own token, which covers platforms,
         # ROMs and collections; only firmware then needs the scope RomM refused.
         return None if write else romm.token()
@@ -283,18 +284,25 @@ def _expiring(token: str, margin: int = 60) -> bool:
     return expiry is not None and expiry - time.time() < margin
 
 
-def _password_grant(base: str, config, scope: str) -> str | None:
+def _password_grant(base: str, config, scope: str) -> tuple[str | None, bool]:
+    """(token, final): ``final`` is True when RomM's answer will not change
+    on a retry (no credentials, or a 4xx refusal); a network error, a 429 or
+    a 5xx is worth asking again."""
     user, password = getattr(config, "username", ""), getattr(config, "password", "")
     if not (user and password):
-        return None
+        return None, True
     try:
         response = requests.post(f"{base.rstrip('/')}/api/token", timeout=30,
                                  data={"grant_type": "password", "username": user,
                                        "password": password, "scope": scope})
     except requests.RequestException:
-        return None
+        return None, False
     if not response.ok:
         # Never log the body: a refused grant can echo the credentials back.
         log.warning("romm refused a token for %s (status %s)", scope, response.status_code)
-        return None
-    return response.json().get("access_token") or None
+        return None, 400 <= response.status_code < 500 and response.status_code != 429
+    try:
+        token = response.json().get("access_token")
+    except (ValueError, AttributeError):
+        return None, False
+    return (str(token) if token else None), bool(token)

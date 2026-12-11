@@ -320,18 +320,18 @@ def read_manifest(path: Path) -> dict:
     """
     where = f"{path.parent.name}/{path.name}"
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
     except FileNotFoundError:
         return {}
     except OSError as exc:
         raise ManifestError(f"{where} cannot be read ({exc.strerror or exc})") from exc
     try:
-        data = json.loads(text)
-    except ValueError as exc:
+        data = json.loads(raw.decode("utf-8"))
+    except ValueError as exc:  # bad UTF-8 (UnicodeDecodeError) or bad JSON
         raise ManifestError(f"{where} is not valid JSON; fix it, or remove it to start "
                             "that projection's ownership over") from exc
-    files = data.get("files") if isinstance(data, dict) else None
-    if not isinstance(data, dict) or not isinstance(files if files is not None else {}, dict):
+    files = data.get("files", {}) if isinstance(data, dict) else None
+    if not isinstance(data, dict) or not isinstance(files, dict):
         raise ManifestError(f"{where} is not a Handheld Sync manifest (\"files\" must be "
                             "an object); fix it, or remove it to start over")
     data["files"] = {k: v for k, v in (files or {}).items()
@@ -391,6 +391,16 @@ def plan_roms(roms: list[dict], collections: list[dict], *, library_root: Path,
         links, texts, note = _game_entries(src, folder, layout, disc_dir)
         if note:
             plan.warnings.append(note)
+        # The layout can put files below the system folder (a game's own
+        # folder, a fallback from flat), so every destination is checked.
+        blocked = sorted(d for d in (*links, *texts) if protected_path(d, protected))
+        for dest in blocked:
+            links.pop(dest, None)
+            texts.pop(dest, None)
+        if blocked:
+            plan.warnings.append(f"{blocked[0]}" + (f" and {len(blocked) - 1} more"
+                                 if len(blocked) > 1 else "")
+                                 + " would sit in a protected folder; skipped")
         source = arcade_source(rom)
         for dest, path in links.items():
             prior = owner.get(dest.lower())
@@ -598,8 +608,15 @@ def apply_roms(plan: Plan, *, cancel: threading.Event | None = None,
                 _prune_empty(path.parent, target)
             except OSError as exc:
                 errors.append(f"{dest}: {exc.strerror or exc}")
+        # A case-only rename keeps one file under the new spelling, so its
+        # ownership moves to that spelling: it can still be pruned later.
+        folded = {d.lower(): d for d in (*plan.links, *plan.texts)}
         for dest in plan.renamed:
-            files.pop(dest, None)
+            entry = files.pop(dest, None)
+            twin = folded.get(dest.lower())
+            if entry is not None and twin is not None and twin not in files:
+                files[twin] = ({"kind": "link", "src": plan.links[twin]}
+                               if twin in plan.links else {"kind": "m3u"})
     _write_text(manifest_path, json.dumps({"version": 1, "files": files}, indent=1,
                                           sort_keys=True), stage, target)
     inventory = write_inventory(target, stage)

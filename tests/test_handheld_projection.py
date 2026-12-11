@@ -346,11 +346,13 @@ def test_flat_layout_keeps_discs_apart_when_their_files_share_a_name(tmp_path):
     assert any("share a name" in w for w in p.warnings)
 
 
-@pytest.mark.parametrize("text", ['{"files": []}', '["x"]', "{broken"])
+@pytest.mark.parametrize("text", ['{"files": []}', '{"files": null}', '["x"]', "{broken",
+                                  b"\xff\xfe{}"])
 def test_a_malformed_manifest_stops_the_plan(library, tmp_path, text):
     target = tmp_path / "out" / "Dev"
     target.mkdir(parents=True)
-    (target / hp.ROM_MANIFEST).write_text(text)
+    manifest = target / hp.ROM_MANIFEST
+    manifest.write_bytes(text) if isinstance(text, bytes) else manifest.write_text(text)
     with pytest.raises(hp.ManifestError):
         plan(library, tmp_path)
 
@@ -382,6 +384,25 @@ def test_a_case_only_rename_does_not_delete_the_file(library, tmp_path):
                           preset={}, protected=[])
     assert "gba/Advance Wars (USA).gba" not in second.deletes
     assert second.renamed == ["gba/Advance Wars (USA).gba"]
+    hp.apply_roms(second)
+    owned = hp.read_manifest(target / hp.ROM_MANIFEST)["files"]
+    assert "GBA/Advance Wars (USA).gba" in owned and "gba/Advance Wars (USA).gba" not in owned
+
+
+def test_a_layout_fallback_never_writes_into_a_protected_folder(tmp_path):
+    root = tmp_path / "lib"
+    game = root / "roms" / "psx" / "Game"
+    for disc in ("Disc 1", "Disc 2"):
+        (game / disc).mkdir(parents=True)
+        (game / disc / "Game.cue").write_text(disc)
+    (game / "saves").mkdir()
+    (game / "saves" / "slot.srm").write_text("save")
+    roms = [rom(1, "psx", "roms/psx", "Game", has_multiple_files=True)]
+    p = hp.plan_roms(roms, [], library_root=root, target=tmp_path / "out" / "Dev",
+                     mapping={"psx": "psx"}, preset={"multidisc": "flat"}, protected=[])
+    assert "psx/Game/Disc 1/Game.cue" in p.links
+    assert not any("/saves/" in d for d in p.links)
+    assert any("protected folder" in w for w in p.warnings)
 
 
 def test_a_dot_rule_for_one_bios_file_puts_it_at_the_root(tmp_path):

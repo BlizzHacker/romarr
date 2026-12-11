@@ -67,6 +67,15 @@ def test_a_refused_read_grant_falls_back_to_the_library_token(monkeypatch):
     assert api._token(True) is None
 
 
+def test_a_grant_that_times_out_is_asked_again(monkeypatch):
+    answers = [Response(503), Response(200, {"access_token": "plugin-read"})]
+    monkeypatch.setattr(handheld_romm.requests, "post",
+                        lambda url, timeout=None, data=None: answers.pop(0))
+    api = from_service(_library(username="me", password="pw"))
+    assert api._token(False) == "library-token"  # RomM was briefly down
+    assert api._token(False) == "plugin-read"    # and is asked again once it is back
+
+
 def test_an_api_token_is_used_as_it_is(monkeypatch):
     monkeypatch.setattr(handheld_romm.requests, "post",
                         lambda *a, **k: pytest.fail("no password grant with an API token"))

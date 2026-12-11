@@ -27,9 +27,10 @@ from .handheld_projection import (ARCADE_PLATFORMS, arcade_source, membership,
 
 _DISC = re.compile(r"\((?:disc|disk|cd)\s*\d[^)]*\)", re.I)
 #: A translation tag is ``T``, an optional ``-``/``+``, a 2-3 letter language
-#: code and then a delimiter or the closing bracket: ``[T-En]``, ``(T+Eng v1.1)``.
+#: code and then a delimiter, a version digit or the closing bracket:
+#: ``[T-En]``, ``(T+Eng v1.1)``, ``[T+Ger1.0]``.
 #: ``(Taiwan)`` and ``(Turkey)`` are regions, not translations.
-_HACK = re.compile(r"[\(\[](t[-+ ]?[a-z]{2,3}(?:[ ,_+\-][^\)\]]*)?|hack[^\)\]]*|translat[^\)\]]*)"
+_HACK = re.compile(r"[\(\[](t[-+ ]?[a-z]{2,3}(?:[ ,_+\-\d][^\)\]]*)?|hack[^\)\]]*|translat[^\)\]]*)"
                    r"[\)\]]", re.I)
 
 
@@ -254,9 +255,18 @@ def parse_list(text: str) -> tuple[list[dict], list[str]]:
                if ln.strip() and not ln.lstrip().startswith("#")]
     first = records[0][1] if records else ""
     if "\t" in first and "platform" in [c.strip().lower() for c in first.split("\t")]:
-        header = [c.strip().lower() for c in next(csv.reader([first], delimiter="\t"))]
-        for number, line in records[1:]:
-            cells = next(csv.reader([line], delimiter="\t"), [])
+        # One reader over the rest of the text, so a quoted title that runs
+        # over several lines (export() writes those) stays one record; each
+        # error names the line the record starts on.
+        start = records[0][0]
+        reader = csv.reader(io.StringIO("\n".join(lines[start - 1:])), delimiter="\t")
+        header = [c.strip().lower() for c in next(reader)]
+        read = reader.line_num
+        for cells in reader:
+            number = start + read
+            read = reader.line_num
+            if not any(c.strip() for c in cells) or cells[0].lstrip().startswith("#"):
+                continue
             row = {name: (cells[i] if i < len(cells) else "").strip()
                    for i, name in enumerate(header)}
             if not row.get("platform") or not (row.get("file") or row.get("title")):
