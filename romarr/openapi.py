@@ -47,6 +47,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/switch/updates": ("GET", "Bounded read-only Switch update/DLC report; refresh=1 rebuilds the cached scan."),
     "/api/v1/switch/gaps": ("GET", "Cached-only Switch gap summary; never downloads metadata or scans disk."),
     "/api/v1/switch/ignore": ("POST", "Set an explicit per-DLC ignore preference using tid and boolean ignored."),
+    "/api/v1/switch/nsz": ("GET", "Built-in NSZ tools: converter backends, nsz tool and keys file presence (never key values), and recent jobs."),
+    "/api/v1/switch/nsz/convert": ("POST", "Queue one NSZ job: action decompress (NSZ/NCZ to NSP/NCA, or XCZ with the nsz tool), verify, or compress (nsz tool and the operator's keys). Takes platform and file from the Switch report, or a confined path. Never overwrites or removes the source."),
     "/api/v1/file-reports": ("GET", "Local user reports and snapshot scanner evidence; authentication required."),
     "/api/v1/file-reports/submit": ("POST", "Report a relative library file and queue a bounded snapshot scan."),
     "/api/v1/file-reports/quarantine": ("POST", "Explicitly quarantine unchanged reviewed bytes; never delete."),
