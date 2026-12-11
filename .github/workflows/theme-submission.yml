@@ -1,0 +1,56 @@
+name: theme submission
+
+# Replies to a "Submit a theme" issue with whether the pasted theme is ready
+# to ship: its colours and the exact file to add, or every problem and how to
+# fix it (with the readable version when contrast is all that is wrong). It
+# runs again when the issue is edited and updates its one comment rather than
+# adding more.
+#
+# The issue is text from anyone. Nothing from it reaches a shell: the script
+# reads it from the event file, parses it as JSON with a size cap, and prints
+# user-written text only inside code blocks. The job checks out the default
+# branch's own code, never anything from the issue, and its token can only
+# read the repository and write issue comments.
+
+on:
+  issues:
+    types: [opened, edited]
+
+permissions: {}
+
+jobs:
+  check:
+    name: check submitted theme
+    if: >-
+      startsWith(github.event.issue.title, 'Theme:') &&
+      contains(github.event.issue.body, '### Theme file')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Check the theme
+        run: python3 -I scripts/check_theme_issue.py "$GITHUB_EVENT_PATH" > "$RUNNER_TEMP/comment.md"
+
+      - name: Reply on the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          existing=$(gh api "repos/$REPO/issues/$NUMBER/comments?per_page=100" \
+            --jq '[.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- romarr-theme-check -->")))][0].id // empty')
+          if [ -n "$existing" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$existing" -F "body=@$RUNNER_TEMP/comment.md" > /dev/null
+          else
+            gh api "repos/$REPO/issues/$NUMBER/comments" -F "body=@$RUNNER_TEMP/comment.md" > /dev/null
+          fi

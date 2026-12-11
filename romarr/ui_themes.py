@@ -6,12 +6,21 @@ that same block written down as data: one hex colour per token, a base mode
 that supplies the shadows and the browser's ``color-scheme``, and a corner
 radius picked from three fixed sizes.
 
+On top of the colours a theme may pick a font, a look and a background
+texture, each one word from a short fixed list. The stylesheet owns what every
+word means (system font stacks only, effects drawn from the theme's own
+colours), so a theme still carries no CSS of its own. Those three are written
+to a file only when they are not the default, which keeps a colours-only theme
+importable by ROMarr releases that predate them.
+
 That is the whole format, on purpose. A theme people pass around is text from
 a stranger, so it carries no CSS, no selectors, no URLs and no script: every
 colour must be ``#rrggbb``, every other field is a short plain string or one
 word from a fixed list, and unknown keys are refused rather than ignored. The
 worst a submitted theme can do is look ugly, and it cannot even do that by
 being unreadable -- text against its backgrounds has to clear WCAG contrast.
+When it does not, :func:`autofix` and the problem messages name the nearest
+colour that would.
 
 Built-in and community themes ship as JSON files in ``romarr/themes``; the ones
 a user imports or builds in the editor are kept in settings so they follow the
@@ -21,8 +30,10 @@ the mode and accent already are.
 
 from __future__ import annotations
 
+import colorsys
 import json
 import re
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -62,8 +73,23 @@ RADII = {
     "default": ("7px", "11px", "15px"),
     "round": ("10px", "16px", "22px"),
 }
+# Words, never values: each one names a rule the stylesheet in ui.py already
+# has, and the first of each list is the default a theme gets by leaving the
+# field out. Fonts are system stacks only -- nothing is downloaded, so a theme
+# looks the same offline, in the desktop apps and on a phone, falling back to
+# the platform's own font where a family is missing.
+FONTS = ("system", "rounded", "serif", "mono")
+STYLES = ("flat", "bevel", "glass", "neon")
+TEXTURES = ("none", "glow", "grid", "dots", "scanlines")
+FONT_LABELS = {"system": "System", "rounded": "Rounded", "serif": "Serif",
+               "mono": "Monospace"}
+STYLE_LABELS = {"flat": "Flat", "bevel": "Bevelled (classic desktop)",
+                "glass": "Frosted glass", "neon": "Neon glow"}
+TEXTURE_LABELS = {"none": "None", "glow": "Colour glow", "grid": "Grid",
+                  "dots": "Dots", "scanlines": "Scanlines"}
+CHOICES = {"font": FONTS, "style": STYLES, "texture": TEXTURES}
 FIELDS = ("romarr_theme", "id", "name", "author", "description", "base",
-          "radius", "colors")
+          "radius", "font", "style", "texture", "colors")
 REQUIRED = ("romarr_theme", "id", "name", "base", "colors")
 
 # Text and the surface it sits on, with the contrast each must clear. Body text
@@ -112,6 +138,44 @@ def contrast(a: str, b: str) -> float:
     """WCAG contrast ratio between two ``#rrggbb`` colours."""
     x, y = luminance(a), luminance(b)
     return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+
+
+def _hex(rgb: tuple[float, float, float]) -> str:
+    return "#" + "".join(f"{round(max(0.0, min(1.0, c)) * 255):02x}" for c in rgb)
+
+
+# Which backgrounds each text token is read on, with the ratio it needs there.
+_NEEDS: dict[str, list[tuple[str, float]]] = {}
+for _fg, _bg, _need in CONTRAST:
+    _NEEDS.setdefault(_fg, []).append((_bg, _need))
+
+
+def nearest_readable(token: str, colours: dict[str, str],
+                     needs: list[tuple[str, float]] | None = None) -> str | None:
+    """The colour closest to ``colours[token]`` that clears all its checks.
+
+    Same hue and saturation, lightness walked away from the backgrounds the
+    token is read on, one percent at a time -- the smallest change that makes
+    the text readable, so a fixed theme still looks like the one its author
+    made. None when no lightness of that hue gets there.
+    """
+    needs = needs if needs is not None else _NEEDS.get(token)
+    if not needs or token not in colours:
+        return None
+    if all(contrast(colours[token], colours[b]) >= n for b, n in needs):
+        return colours[token]
+    r, g, b = (c / 255 for c in _rgb(colours[token]))
+    hue, light, sat = colorsys.rgb_to_hls(r, g, b)
+    behind = sum(luminance(colours[b]) for b, _ in needs) / len(needs)
+    step = 0.01 if behind < 0.18 else -0.01
+    for i in range(1, 101):
+        lit = light + step * i
+        if not 0.0 <= lit <= 1.0:
+            break
+        candidate = _hex(colorsys.hls_to_rgb(hue, lit, sat))
+        if all(contrast(candidate, colours[b]) >= n for b, n in needs):
+            return candidate
+    return None
 
 
 def _colour(value: Any) -> str | None:
@@ -170,6 +234,12 @@ def normalize(raw: Any) -> dict[str, Any]:
     radius = raw.get("radius", "default")
     if radius not in RADII:
         problems.append("radius must be one of " + ", ".join(RADII))
+    chosen: dict[str, str] = {}
+    for field, allowed in CHOICES.items():
+        value = raw.get(field, allowed[0])
+        if value not in allowed:
+            problems.append(f"{field} must be one of " + ", ".join(allowed))
+        chosen[field] = value
 
     colours: dict[str, str] = {}
     given = raw.get("colors")
@@ -195,8 +265,11 @@ def normalize(raw: Any) -> dict[str, Any]:
         for fg, bg, need in CONTRAST:
             ratio = contrast(colours[fg], colours[bg])
             if ratio < need:
-                problems.append(f"{fg} on {bg} is {ratio:.2f}:1; it needs "
-                                f"{need:g}:1 to stay readable")
+                hint = nearest_readable(fg, colours)
+                problems.append(
+                    f"{fg} on {bg} is {ratio:.2f}:1; it needs {need:g}:1 to "
+                    "stay readable" + (f" (try {hint} for {fg})" if hint else
+                                       f" (change {bg} or {fg})"))
         if base in BASES:
             dark_bg = luminance(colours["bg"]) < luminance(colours["fg"])
             if base == "dark" and not dark_bg:
@@ -212,8 +285,34 @@ def normalize(raw: Any) -> dict[str, Any]:
         theme["author"] = author
     if description:
         theme["description"] = description
-    theme.update({"base": base, "radius": radius, "colors": colours})
+    theme.update({"base": base, "radius": radius})
+    for field, allowed in CHOICES.items():
+        if chosen[field] != allowed[0]:
+            theme[field] = chosen[field]
+    theme["colors"] = colours
     return theme
+
+
+def autofix(raw: Any) -> tuple[dict[str, Any], list[str]]:
+    """The theme with every unreadable text colour moved to its nearest fix.
+
+    Returns the checked theme and the tokens that changed. Only contrast is
+    repaired -- a missing field or a bad colour is the author's to supply --
+    so ThemeError still comes back for anything else, or when a colour has no
+    readable lightness at all (then the background is what has to change).
+    """
+    if not isinstance(raw, dict) or not isinstance(raw.get("colors"), dict):
+        return normalize(raw), []
+    colours = {t: _colour(v) for t, v in raw["colors"].items()}
+    if any(colours.get(t) is None for t in TOKENS):
+        return normalize(raw), []
+    changed = []
+    for token in _NEEDS:
+        fixed = nearest_readable(token, colours)
+        if fixed and fixed != colours[token]:
+            colours[token] = fixed
+            changed.append(token)
+    return normalize(dict(raw, colors=colours)), changed
 
 
 def parse(text: str | bytes) -> dict[str, Any]:
@@ -278,6 +377,10 @@ def listing(settings: dict[str, Any]) -> dict[str, Any]:
         "tokens": [{"id": t, "label": TOKEN_LABELS[t]} for t in TOKENS],
         "bases": list(BASES),
         "radii": list(RADII),
+        "choices": {field: [{"id": v, "label": labels[v]} for v in allowed]
+                    for (field, allowed), labels in zip(
+                        CHOICES.items(),
+                        (FONT_LABELS, STYLE_LABELS, TEXTURE_LABELS))},
         "max_custom": MAX_CUSTOM,
         # "plain" marks the stylesheet's own modes: applying one clears any
         # theme rather than writing its colours inline.
@@ -310,3 +413,161 @@ def delete(settings: dict[str, Any], ident: Any) -> list[dict[str, Any]]:
     if len(kept) == len(current):
         raise KeyError(ident)
     return kept
+
+
+# --- preview pictures ---------------------------------------------------------
+# A small drawing of ROMarr in a theme's colours, as SVG, for the places that
+# cannot run the real page: CI attaches one per theme to a pull request, and
+# ``scripts/validate_theme.py --preview`` writes them for a submitter. Every
+# value written into the SVG is a checked hex colour, a number, or escaped
+# text, because the theme it draws may come from anyone.
+
+_SVG_FONTS = {
+    "system": "-apple-system,'Segoe UI',Roboto,Arial,sans-serif",
+    "rounded": "ui-rounded,'SF Pro Rounded','Nunito','Segoe UI',Roboto,sans-serif",
+    "serif": "ui-serif,'Iowan Old Style','Palatino Linotype',Georgia,serif",
+    "mono": "ui-monospace,'Cascadia Mono',Menlo,Consolas,'DejaVu Sans Mono',monospace",
+}
+
+
+def ink(accent: str) -> str:
+    """Near-black or white, whichever reads better on the accent (as ui.py)."""
+    return ("#141414" if contrast(accent, "#141414") >= contrast(accent, "#ffffff")
+            else "#ffffff")
+
+
+def accent_text(accent: str, bg: str) -> str:
+    """The accent walked until it reads as text on ``bg`` (as ui.py)."""
+    return nearest_readable("_accent", {"_accent": accent, "_bg": bg},
+                            [("_bg", 4.5)]) or accent
+
+
+def _mix(a: str, b: str, amount: float) -> str:
+    """``amount`` of colour ``a`` over ``b``."""
+    x, y = _rgb(a), _rgb(b)
+    return _hex(tuple((amount * p + (1 - amount) * q) / 255 for p, q in zip(x, y)))
+
+
+def preview_svg(theme: dict[str, Any], width: int = 480) -> str:
+    """An SVG picture of the ROMarr shell painted in ``theme``.
+
+    ``theme`` must already have passed :func:`normalize`.
+    """
+    c = theme["colors"]
+    font = _SVG_FONTS[theme.get("font", "system")]
+    style = theme.get("style", "flat")
+    texture = theme.get("texture", "none")
+    r = int(RADII[theme.get("radius", "default")][0].rstrip("px"))
+    acc_text = accent_text(c["accent"], c["bg"])
+    acc_ink = ink(c["accent"])
+    h = round(width * 0.625)
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{h}" '
+           f'viewBox="0 0 480 300" role="img" aria-label="{escape(theme["name"])}" '
+           f'font-family="{escape(font)}">',
+           "<defs>",
+           f'<radialGradient id="g1" cx="0.15" cy="0" r="0.8"><stop offset="0" '
+           f'stop-color="{c["accent"]}" stop-opacity="0.28"/><stop offset="1" '
+           f'stop-color="{c["accent"]}" stop-opacity="0"/></radialGradient>',
+           f'<radialGradient id="g2" cx="1" cy="1" r="0.7"><stop offset="0" '
+           f'stop-color="{c["info"]}" stop-opacity="0.22"/><stop offset="1" '
+           f'stop-color="{c["info"]}" stop-opacity="0"/></radialGradient>',
+           f'<pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">'
+           f'<path d="M16 0H0V16" fill="none" stroke="{c["accent"]}" '
+           f'stroke-opacity="0.16"/></pattern>',
+           f'<pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse">'
+           f'<circle cx="6" cy="6" r="1" fill="{c["dim"]}" fill-opacity="0.45"/></pattern>',
+           '<pattern id="scan" width="4" height="3" patternUnits="userSpaceOnUse">'
+           '<rect width="4" height="1" fill="#000" fill-opacity="0.22"/></pattern>',
+           '<filter id="glow" x="-30%" y="-60%" width="160%" height="220%">'
+           '<feGaussianBlur stdDeviation="3"/><feMerge><feMergeNode/>'
+           '<feMergeNode in="SourceGraphic"/></feMerge></filter>',
+           "</defs>",
+           f'<rect width="480" height="300" fill="{c["bg"]}"/>']
+    if texture == "glow":
+        out += ['<rect width="480" height="300" fill="url(#g1)"/>',
+                '<rect width="480" height="300" fill="url(#g2)"/>']
+    elif texture in ("grid", "dots"):
+        out.append(f'<rect width="480" height="300" fill="url(#{texture})"/>')
+    elif texture == "scanlines":
+        out.append('<rect width="480" height="300" fill="url(#scan)"/>')
+
+    glass = style == "glass"
+    see = ' fill-opacity="0.8"' if glass else ""
+
+    def panel(x: int, y: int, w: int, hh: int, fill: str, rad: int,
+              sunken: bool = False) -> None:
+        out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{hh}" rx="{rad}" '
+                   f'fill="{fill}"{see} stroke="{c["line"]}"/>')
+        if style == "bevel":
+            hi, lo = _mix("#ffffff", fill, 0.45), _mix("#000000", fill, 0.5)
+            a, b = (lo, hi) if sunken else (hi, lo)
+            out.append(f'<path d="M{x + 1} {y + hh - 1}V{y + 1}H{x + w - 1}" fill="none" '
+                       f'stroke="{a}" stroke-width="1.5"/>')
+            out.append(f'<path d="M{x + 1} {y + hh - 1}H{x + w - 1}V{y + 1}" fill="none" '
+                       f'stroke="{b}" stroke-width="1.5"/>')
+        elif style == "neon":
+            out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{hh}" rx="{rad}" '
+                       f'fill="none" stroke="{c["accent"]}" stroke-opacity="0.45" '
+                       f'filter="url(#glow)"/>')
+
+    # The sidebar, with the brand and a few nav rows, one of them current.
+    out.append(f'<rect width="128" height="300" fill="{c["rail"]}"{see}/>')
+    out.append(f'<path d="M128 0V300" stroke="{c["line"]}"/>')
+    out.append(f'<text x="16" y="30" font-size="17" font-weight="700" '
+               f'fill="{c["fg"]}">ROM<tspan fill="{acc_text}">arr</tspan></text>')
+    out.append(f'<text x="16" y="58" font-size="8" font-weight="600" '
+               f'letter-spacing="1" fill="{c["dim"]}">LIBRARY</text>')
+    for i, label in enumerate(("Games", "Wanted", "Queue", "Themes")):
+        y = 68 + i * 24
+        if i == 0:
+            out.append(f'<rect x="8" y="{y}" width="112" height="20" rx="{r}" '
+                       f'fill="{c["accent"]}" fill-opacity="0.16"/>')
+        elif i == 1:
+            out.append(f'<rect x="8" y="{y}" width="112" height="20" rx="{r}" '
+                       f'fill="{c["rail-2"]}"/>')
+        colour = acc_text if i == 0 else c["fg-2"]
+        out.append(f'<text x="18" y="{y + 14}" font-size="11" fill="{colour}" '
+                   f'font-weight="{600 if i == 0 else 400}">{label}</text>')
+
+    # The page: a heading, a card of text and controls, and cover art tiles.
+    out.append(f'<text x="146" y="32" font-size="15" font-weight="700" '
+               f'fill="{c["fg"]}">Library</text>')
+    panel(146, 44, 316, 104, c["surface"], r + 2)
+    out.append(f'<text x="160" y="66" font-size="12" font-weight="650" '
+               f'fill="{c["fg"]}">{escape(theme["name"][:34])}</text>')
+    out.append(f'<text x="160" y="84" font-size="10" fill="{c["fg-2"]}">'
+               "Secondary text reads like this.</text>")
+    out.append(f'<text x="160" y="99" font-size="9.5" fill="{c["dim"]}">'
+               "Muted details and hints</text>")
+    bx = 160
+    out.append(f'<rect x="{bx}" y="112" width="64" height="22" rx="{r}" '
+               f'fill="{c["accent"]}"' + (' filter="url(#glow)"' if style == "neon" else "")
+               + "/>")
+    if style == "bevel":
+        hi, lo = _mix("#ffffff", c["accent"], 0.5), _mix("#000000", c["accent"], 0.5)
+        out.append(f'<path d="M{bx + 1} 133V113H{bx + 63}" fill="none" stroke="{hi}"/>')
+        out.append(f'<path d="M{bx + 1} 133H{bx + 63}V113" fill="none" stroke="{lo}"/>')
+    out.append(f'<text x="{bx + 32}" y="127" font-size="10.5" font-weight="600" '
+               f'text-anchor="middle" fill="{acc_ink}">Search</text>')
+    for i, (token, label) in enumerate((("ok", "Verified"), ("warn", "Waiting"),
+                                        ("bad", "Failed"), ("info", "New"))):
+        x = 236 + i * 56
+        out.append(f'<rect x="{x}" y="114" width="50" height="18" rx="9" '
+                   f'fill="{c[token]}" fill-opacity="0.16"/>')
+        out.append(f'<text x="{x + 25}" y="126.5" font-size="9" font-weight="600" '
+                   f'text-anchor="middle" fill="{c[token]}">{label}</text>')
+    for i in range(5):
+        x = 146 + i * 64
+        panel(x, 162, 56, 120, c["surface-2"], r)
+        out.append(f'<rect x="{x + 5}" y="167" width="46" height="62" rx="{max(r - 2, 2)}" '
+                   f'fill="{c["art"]}"/>')
+        out.append(f'<rect x="{x + 15}" y="186" width="26" height="22" rx="3" '
+                   f'fill="{c["accent" if i % 2 else "info"]}" fill-opacity="0.55"/>')
+        out.append(f'<rect x="{x + 6}" y="238" width="40" height="6" rx="3" '
+                   f'fill="{c["fg"]}" fill-opacity="0.85"/>')
+        out.append(f'<rect x="{x + 6}" y="250" width="28" height="5" rx="2.5" '
+                   f'fill="{c["dim"]}"/>')
+        out.append(f'<circle cx="{x + 46}" cy="266" r="4" '
+                   f'fill="{c["ok" if i != 3 else "warn"]}"/>')
+    out.append("</svg>")
+    return "\n".join(out) + "\n"

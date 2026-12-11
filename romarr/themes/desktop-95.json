@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "desktop-95",
+  "name": "Desktop 95",
+  "author": "ROMarr",
+  "description": "Silver bevelled windows on a teal desktop, the way PCs looked in the nineties.",
+  "base": "light",
+  "radius": "sharp",
+  "style": "bevel",
+  "colors": {
+    "bg": "#5fb3b3",
+    "surface": "#c3c3c3",
+    "surface-2": "#d4d0c8",
+    "surface-3": "#a8a8a8",
+    "rail": "#c3c3c3",
+    "rail-2": "#b2b2b2",
+    "line": "#808080",
+    "line-soft": "#9e9e9e",
+    "fg": "#000000",
+    "fg-2": "#1a1a1a",
+    "dim": "#3d3d3d",
+    "ok": "#005c00",
+    "warn": "#6b4700",
+    "bad": "#990000",
+    "info": "#00007a",
+    "art": "#808080",
+    "accent": "#000080"
+  }
+}
