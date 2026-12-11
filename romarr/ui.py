@@ -14232,11 +14232,8 @@ RENDER.update=async()=>{
   const turnPrPage=async(button,other,step)=>{
     if(!currentUpdate()||button.disabled)return;
     const hadFocus=typeof document!=='undefined'&&document.activeElement===button;
-    const restoreFocus=()=>{
-      if(hadFocus&&(document.activeElement===button||document.activeElement===document.body)){
-        (button.disabled?(other.disabled?prList:other):button).focus();
-      }
-    };
+    const canRestoreFocus=()=>hadFocus&&(document.activeElement===button||document.activeElement===document.body);
+    const restoreFocus=()=>(button.disabled?(other.disabled?prList:other):button).focus();
     const target=prOffset+step*releasesPerPage;
     if(step>0&&prNextPage&&target+releasesPerPage>prRows.length){
       const generation=prBrowseRequest, action=beginGitHubAction();
@@ -14253,15 +14250,17 @@ RENDER.update=async()=>{
         if(prBrowseCurrent(generation)){
           prPagePending=false;
           syncPrPager();
-          restoreFocus();
+          if(canRestoreFocus())restoreFocus();
         }
       }
     }
     if(target>=prRows.length)return;
+    // Replacing the rows can move focus from a Details button to the body.
+    const restoreAfterRender=canRestoreFocus();
     clearInspection();
     view.prOffset=prOffset=target;
     renderPrPage();
-    restoreFocus();
+    if(restoreAfterRender&&canRestoreFocus())restoreFocus();
   };
   prNewer.onclick=()=>turnPrPage(prNewer,prOlder,-1);
   prOlder.onclick=()=>turnPrPage(prOlder,prNewer,1);
