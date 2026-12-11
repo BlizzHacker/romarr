@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "pocket-green",
+  "name": "Pocket Green",
+  "author": "ROMarr",
+  "description": "Four shades of green, like an old handheld's screen.",
+  "base": "light",
+  "radius": "sharp",
+  "colors": {
+    "bg": "#b8c88a",
+    "surface": "#cfdba4",
+    "surface-2": "#c4d396",
+    "surface-3": "#a9bb76",
+    "rail": "#a9bc70",
+    "rail-2": "#98ad5f",
+    "line": "#93a65e",
+    "line-soft": "#a8b977",
+    "fg": "#0f2a12",
+    "fg-2": "#23451f",
+    "dim": "#3e5c2c",
+    "ok": "#1f6b2a",
+    "warn": "#6b5200",
+    "bad": "#8a1f1f",
+    "info": "#1d4f6e",
+    "art": "#9fb26a",
+    "accent": "#306230"
+  }
+}

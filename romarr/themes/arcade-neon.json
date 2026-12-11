@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "arcade-neon",
+  "name": "Arcade Neon",
+  "author": "ROMarr",
+  "description": "Late-night arcade: deep purple with hot pink and cyan.",
+  "base": "dark",
+  "radius": "round",
+  "colors": {
+    "bg": "#120b1f",
+    "surface": "#1b1230",
+    "surface-2": "#241a3d",
+    "surface-3": "#30234f",
+    "rail": "#0d0718",
+    "rail-2": "#20163a",
+    "line": "#34265a",
+    "line-soft": "#261b44",
+    "fg": "#f3eefe",
+    "fg-2": "#c9bde6",
+    "dim": "#9a8cc0",
+    "ok": "#39e58c",
+    "warn": "#ffcb47",
+    "bad": "#ff5c8a",
+    "info": "#4dd8ff",
+    "art": "#0a0614",
+    "accent": "#ff3ea5"
+  }
+}

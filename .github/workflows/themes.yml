@@ -1,0 +1,44 @@
+name: themes
+
+# The check a theme submission has to pass. Themes are plain JSON in
+# romarr/themes, and anyone can propose one in a pull request, so this runs on
+# exactly those files with the standard library only: no install step, no
+# secrets, read-only token. The same checks also run inside the full test
+# suite (tests/test_ui_themes.py); this job exists so a theme pull request
+# gets a fast, clearly named answer.
+
+on:
+  pull_request:
+    paths:
+      - "romarr/themes/**"
+      - "romarr/ui_themes.py"
+      - "scripts/validate_theme.py"
+      - ".github/workflows/themes.yml"
+  push:
+    branches: [main]
+    paths:
+      - "romarr/themes/**"
+      - "romarr/ui_themes.py"
+      - "scripts/validate_theme.py"
+      - ".github/workflows/themes.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: validate themes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Validate every theme file
+        run: python3 scripts/validate_theme.py romarr/themes/*.json

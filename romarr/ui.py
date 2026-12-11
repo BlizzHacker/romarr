@@ -26,6 +26,8 @@ import struct
 import zlib
 from functools import lru_cache
 
+from . import ui_themes
+
 CSS = """
 *{box-sizing:border-box;margin:0;padding:0}
 
@@ -253,6 +255,44 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
 .pcard:hover{border-color:var(--accent-line);transform:translateY(-2px);
   box-shadow:var(--shadow-2)}
 .pcard.installed{border-left:3px solid var(--ok)}
+/* ---- themes page ---- */
+.thm-pack{display:flex;align-items:center;gap:8px;margin:-4px 2px 10px;font-size:11.5px}
+#theme-pack-name{font-weight:600;color:var(--fg);flex:1;min-width:0;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+#theme-gallery-link{margin-left:auto;white-space:nowrap}
+.theme-card.on{border-color:var(--accent-line);box-shadow:var(--ring)}
+/* The preview paints with the theme's own colours through --tp-* properties,
+   scoped to this box, so the gallery can show every theme at once without
+   any of them touching the page around it. */
+.theme-prev{display:flex;height:92px;border-radius:var(--r-sm);overflow:hidden;
+  border:1px solid var(--tp-line);background:var(--tp-bg)}
+.tp-rail{width:28%;background:var(--tp-rail);padding:8px 6px;display:flex;
+  flex-direction:column;gap:6px;border-right:1px solid var(--tp-line)}
+.tp-rail i{display:block;height:7px;border-radius:4px;background:var(--tp-fg-2);opacity:.45}
+.tp-rail i.on{background:var(--tp-accent);opacity:1}
+.tp-main{flex:1;padding:10px}
+.tp-card{background:var(--tp-surface);border:1px solid var(--tp-line);border-radius:6px;
+  padding:8px;display:flex;flex-direction:column;gap:5px;height:100%}
+.tp-card b{display:block;height:8px;width:55%;border-radius:4px;background:var(--tp-fg)}
+.tp-card span{display:block;height:6px;width:85%;border-radius:3px;background:var(--tp-fg-2);opacity:.7}
+.tp-card span.short{width:60%;background:var(--tp-dim)}
+.tp-row{display:flex;gap:5px;margin-top:auto;align-items:center}
+.tp-row em{display:block;width:34px;height:12px;border-radius:4px;background:var(--tp-accent)}
+.tp-row u{display:block;width:8px;height:8px;border-radius:50%;background:var(--tp-ok)}
+.tp-row u.bad{background:var(--tp-bad)}
+.theme-ed-meta{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));
+  gap:10px;margin:6px 0 14px}
+.theme-ed-meta label{display:flex;flex-direction:column;gap:4px;font-size:12px;
+  font-weight:600;color:var(--fg-2)}
+.theme-ed-meta label.wide{grid-column:1/-1}
+.theme-ed-colours{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:8px}
+.theme-ed-col{display:flex;align-items:center;gap:9px;padding:6px 8px;
+  border:1px solid var(--line-soft);border-radius:var(--r-sm);background:var(--surface-2)}
+.theme-ed-col input[type=color]{width:34px;height:28px;padding:0;border:1px solid var(--line);
+  border-radius:6px;background:none;cursor:pointer;flex:none}
+.theme-ed-col span{display:flex;flex-direction:column;font-size:12.5px;line-height:1.3}
+.theme-ed-col small{color:var(--dim);font-size:11px;font-family:monospace}
+.theme-problems{margin:10px 0 0 18px;color:var(--bad);font-size:12.5px;line-height:1.5}
 .pcard h4{font-size:14px;font-weight:650;display:flex;align-items:center;
   gap:8px;margin:0;letter-spacing:-.01em}
 .pcard .by{color:var(--dim);font-size:11px;font-weight:400}
@@ -1042,10 +1082,50 @@ ACCENTS = [
 THEME_BOOT = r"""
 (function(){
   var MODES=['dark','light','sepia'], KEY='romarr.theme', AKEY='romarr.accent',
-      FALLBACK='ACCENT_FALLBACK', root=document.documentElement;
+      FALLBACK='ACCENT_FALLBACK', root=document.documentElement,
+      PKEY='romarr.themePack', TOKENS=THEME_TOKENS, RADII=THEME_RADII;
 
   function store(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }
   function recall(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } }
+  function forget(k){ try{ localStorage.removeItem(k); }catch(e){} }
+
+  /* A theme pack is data from a stranger even after the server checked it:
+     localStorage is writable by anything on this origin, so every value is
+     checked again here, before it reaches a style property. Only #rrggbb
+     colours for known tokens and a radius name from the fixed list survive;
+     anything else and the whole pack is refused, never half applied. */
+  function cleanPack(p){
+    if(!p||typeof p!=='object'||MODES.indexOf(p.base)<0) return null;
+    var id=String(p.id||'');
+    if(!/^[a-z0-9][a-z0-9-]{1,39}$/.test(id)) return null;
+    var given=p.colors||{}, colours={};
+    for(var i=0;i<TOKENS.length;i++){
+      var v=String(given[TOKENS[i]]||'');
+      if(!/^#[0-9a-fA-F]{6}$/.test(v)) return null;
+      colours[TOKENS[i]]=v.toLowerCase();
+    }
+    var radius=Object.prototype.hasOwnProperty.call(RADII,p.radius)?p.radius:'default';
+    return {id:id,name:String(p.name||id).slice(0,40),base:p.base,
+            radius:radius,colors:colours};
+  }
+  function paintPack(p){
+    for(var i=0;i<TOKENS.length;i++)
+      if(TOKENS[i]!=='accent') root.style.removeProperty('--'+TOKENS[i]);
+    ['--r-sm','--r-md','--r-lg'].forEach(function(k){ root.style.removeProperty(k); });
+    if(!p){ root.removeAttribute('data-theme-pack'); return; }
+    for(var j=0;j<TOKENS.length;j++)
+      if(TOKENS[j]!=='accent') root.style.setProperty('--'+TOKENS[j],p.colors[TOKENS[j]]);
+    if(p.radius!=='default'){
+      var r=RADII[p.radius];
+      root.style.setProperty('--r-sm',r[0]);
+      root.style.setProperty('--r-md',r[1]);
+      root.style.setProperty('--r-lg',r[2]);
+    }
+    root.setAttribute('data-theme-pack',p.id);
+  }
+  function readPack(){
+    try{ return cleanPack(JSON.parse(recall(PKEY)||'null')); }catch(e){ return null; }
+  }
 
   function rgb(h){
     h=String(h||'').trim().replace('#','');
@@ -1128,6 +1208,11 @@ THEME_BOOT = r"""
   }
   var accent=recall(AKEY);
   if(!rgb(accent)) accent=FALLBACK;
+  // A chosen theme supplies the mode its colours were made for; the accent
+  // stays whatever was stored, so a swatch picked on top of a theme sticks.
+  var pack=readPack();
+  if(pack) mode=pack.base;
+  paintPack(pack);
   apply(mode,accent);
 
   var UKEY='romarr.uiMode';
@@ -1183,13 +1268,46 @@ THEME_BOOT = r"""
       try{ store(BKEY,JSON.stringify(next)); }catch(e){}
     },
     set:function(mode,accent){
+      // Picking a plain mode is leaving any theme: its colours would
+      // otherwise sit inline on top of the mode that was asked for.
+      if(MODES.indexOf(mode)>=0){ forget(PKEY); paintPack(null); }
       var m=MODES.indexOf(mode)>=0?mode:this.mode(),
           a=rgb(accent)?accent:this.accent();
       apply(m,a); store(KEY,m); store(AKEY,a);
+    },
+    pack:function(){ return readPack(); },
+    // Applies a theme and remembers it in this browser; null goes back to
+    // the plain mode underneath. False when the pack does not validate.
+    setPack:function(p){
+      if(p===null){
+        forget(PKEY); paintPack(null); apply(this.mode(),this.accent());
+        return true;
+      }
+      var c=cleanPack(p);
+      if(!c) return false;
+      store(PKEY,JSON.stringify(c)); store(KEY,c.base); store(AKEY,c.colors.accent);
+      paintPack(c); apply(c.base,c.colors.accent);
+      return true;
+    },
+    // The editor's live preview: painted, never stored, undone by
+    // endPreview() or by leaving the page.
+    preview:function(p){
+      var c=cleanPack(p);
+      if(!c) return false;
+      paintPack(c); apply(c.base,c.colors.accent);
+      return true;
+    },
+    endPreview:function(){
+      var c=readPack(), a=recall(AKEY);
+      paintPack(c);
+      apply(c?c.base:(MODES.indexOf(recall(KEY))>=0?recall(KEY):this.mode()),
+            rgb(a)?a:FALLBACK);
     }
   };
 })();
-""".replace("ACCENT_FALLBACK", ACCENTS[0][0])
+""".replace("ACCENT_FALLBACK", ACCENTS[0][0]).replace(
+    "THEME_TOKENS", json.dumps(list(ui_themes.TOKENS))).replace(
+    "THEME_RADII", json.dumps(ui_themes.RADII))
 
 
 def _theme_control_html() -> str:
@@ -1233,6 +1351,8 @@ def _theme_control_html() -> str:
         '<label class="thm thm-fallback"><input type="radio" id="fallback-mode-sepia" '
         'name="fallback-theme">Warm</label>'
         '</div>'
+        '<div class="thm-pack"><span id="theme-pack-name" hidden></span>'
+        '<a id="theme-gallery-link" href="#themes" data-page="themes">More themes…</a></div>'
         '<div class="thm-accents" role="group" aria-label="Accent colour">'
         + swatches + fallback_swatches +
         '<label class="sw pick" title="Any colour you like">'
@@ -1329,6 +1449,7 @@ NAV = [
     ]),
     ('Settings', [
         ('general', 'General', None),
+        ('themes', 'Themes', None),
         ('media', 'Media Management', None),
         ('profiles', 'Profiles', None),
         ('indexers', 'Indexers', None),
@@ -1806,6 +1927,7 @@ function go(pageSpec){
   if(!Object.prototype.hasOwnProperty.call(RENDER,page)){page='library';pageSpec='library';ROUTE_ARGS=[];ROUTE_SPEC='library';}
   if(typeof RENDER!=='undefined'&&RENDER._queueTimer){clearInterval(RENDER._queueTimer);RENDER._queueTimer=null;}
   if(RENDER._libraryTimer){clearTimeout(RENDER._libraryTimer);RENDER._libraryTimer=null;}
+  if(activePage==='themes'&&page!=='themes'&&typeof ROMTHEME!=='undefined'&&ROMTHEME.endPreview) ROMTHEME.endPreview();
   activePage=page;
   ++pageVersion;
   metadataLookup?.abort();
@@ -1817,7 +1939,7 @@ function go(pageSpec){
     discover:'Discover',ecosystem:'The Ecosystem',peers:'Friends',handheld:'Handheld Sync',
     queue:'Queue',history:'History',media:'Media Management',profiles:'Profiles',
     indexers:'Indexers',clients:'Download Clients',libraries:'Libraries',
-    general:'General',
+    general:'General',themes:'Themes',
     status:'System Status',health:'Health',platforms:'Platforms',tasks:'Tasks',logs:'Logs',
     update:'Update',
     blocklist:'Blocklist',connections:'Connections',metadata:'Metadata',
@@ -14122,13 +14244,223 @@ RENDER.logs=async()=>{
   LOG_TIMER=setInterval(pull,2000);
 };
 
+// --- Themes ----------------------------------------------------------------
+/* The gallery, the importer and the editor. Every theme on this page came
+   through the server's checker (romarr/ui_themes.py), and the head script
+   checks each value again before painting it, so the page itself only has to
+   escape what it prints. */
+const THEMES_GUIDE='https://github.com/BlizzHacker/romarr/blob/main/docs/THEMES.md';
+const THEMES_SUBMIT='https://github.com/BlizzHacker/romarr/issues/new?template=theme_submission.yml';
+const THEME_ED={draft:null,meta:null,timer:null,seq:0};
+const themeHex=v=>/^#[0-9a-f]{6}$/i.test(String(v||''))?String(v).toLowerCase():'#888888';
+function themePreviewHtml(t){
+  const c=t.colors||{};
+  const vars=['bg','surface','surface-2','rail','rail-2','line','fg','fg-2','dim','accent','ok','bad']
+    .map(k=>'--tp-'+k+':'+themeHex(c[k])).join(';');
+  return '<div class="theme-prev" style="'+vars+'" aria-hidden="true">'
+    +'<div class="tp-rail"><i></i><i class="on"></i><i></i><i></i></div>'
+    +'<div class="tp-main"><div class="tp-card"><b></b><span></span><span class="short"></span>'
+    +'<div class="tp-row"><em></em><u class="ok"></u><u class="bad"></u></div></div></div></div>';
+}
+function themeFile(t){
+  const out={romarr_theme:1,id:t.id,name:t.name};
+  if(t.author) out.author=t.author;
+  if(t.description) out.description=t.description;
+  out.base=t.base; out.radius=t.radius||'default'; out.colors={};
+  (THEME_ED.meta?.tokens||[]).forEach(x=>{out.colors[x.id]=themeHex((t.colors||{})[x.id]);});
+  return out;
+}
+function themeDownload(t){
+  const blob=new Blob([JSON.stringify(themeFile(t),null,2)+'\n'],{type:'application/json'});
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(blob); a.download=(t.id||'theme')+'.json';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+async function themePost(body){
+  const r=await fetch('/api/v1/themes',{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const data=await r.json().catch(()=>({}));
+  return {ok:r.ok,data};
+}
+function themeProblems(data){
+  const list=Array.isArray(data.problems)&&data.problems.length?data.problems:[data.error||'That theme did not validate'];
+  return '<ul class="theme-problems">'+list.map(p=>'<li>'+esc(p)+'</li>').join('')+'</ul>';
+}
+function themeApply(t){
+  if(t.plain) ROMTHEME.set(t.base,t.colors.accent);
+  else if(!ROMTHEME.setPack(t)){ toast('That theme could not be applied'); return; }
+  toast('Theme: '+t.name);
+  RENDER.themes();
+}
+function themeSlug(name){
+  const s=String(name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40);
+  return s.length>=2?s:'my-theme';
+}
+RENDER.themes=async()=>{
+  const version=pageVersion;
+  if(typeof ROMTHEME!=='undefined'&&ROMTHEME.endPreview) ROMTHEME.endPreview();
+  const d=await j('/api/v1/themes').catch(()=>null);
+  if(activePage!=='themes'||pageVersion!==version) return;
+  if(!d||!Array.isArray(d.builtin)){
+    $('#page').innerHTML='<div class="card"><h3>Themes</h3><p class="help">Could not load the themes. Try again in a moment.</p></div>';
+    return;
+  }
+  THEME_ED.meta=d;
+  const active=ROMTHEME.pack();
+  const activeId=active?active.id:ROMTHEME.mode();
+  const all=[...d.builtin,...d.custom];
+  const card=(t,i)=>{
+    const on=t.id===activeId&&(!!active===!t.plain);
+    return '<div class="pcard theme-card'+(on?' on':'')+'">'
+      +themePreviewHtml(t)
+      +'<h4>'+esc(t.name)+(on?' <span class="pill imported">Active</span>':'')
+      +(t.source==='custom'?' <span class="pill">Yours</span>':'')+'</h4>'
+      +(t.author?'<div class="by">by '+esc(t.author)+'</div>':'')
+      +(t.description?'<div class="desc">'+esc(t.description)+'</div>':'')
+      +'<div class="meta">'
+      +'<button class="mini accent" data-tapply="'+i+'"'+(on?' disabled':'')+'>'+(on?'Applied':'Apply')+'</button>'
+      +'<button class="mini" data-tedit="'+i+'">'+(t.source==='custom'?'Edit':'Edit a copy')+'</button>'
+      +'<button class="mini" data-tdown="'+i+'">Download</button>'
+      +(t.source==='custom'?'<button class="mini" data-tdel="'+i+'">Delete</button>':'')
+      +'</div></div>';
+  };
+  $('#page').innerHTML='<div class="card"><h3>Themes</h3>'
+    +'<p class="help">Pick how ROMarr looks in this browser. A theme only changes colours and corner '
+    +'roundness, so it can never break a page or run code. Dark, Light and Warm in the sidebar are '
+    +'themes too, and an accent you pick there sits on top of any theme.</p>'
+    +'<div class="row" style="margin:0 0 12px"><button class="btn" id="t-new">New theme</button>'
+    +'<button class="btn ghost" id="t-import-open">Import a theme</button></div>'
+    +'<div class="pgrid theme-grid">'+all.map(card).join('')+'</div></div>'
+    +'<div class="card" id="t-import" hidden><h3>Import a theme</h3>'
+    +'<p class="help">Choose a theme file someone shared, or paste its text. ROMarr checks it before '
+    +'saving: colours only, and text that stays readable.</p>'
+    +'<div class="row"><input type="file" id="t-file" accept=".json,application/json" aria-label="Theme file"></div>'
+    +'<textarea id="t-paste" rows="6" placeholder="{ &quot;romarr_theme&quot;: 1, … }" aria-label="Theme text" style="width:100%;margin-top:8px;font-family:monospace"></textarea>'
+    +'<div id="t-import-msg"></div>'
+    +'<div class="row" style="margin-top:8px"><button class="btn" id="t-import-save">Add to my themes</button></div></div>'
+    +'<div class="card" id="t-editor" hidden></div>'
+    +'<div class="card"><h3>Share a theme</h3>'
+    +'<p class="help">Made something good? Download it and share it with everyone: '
+    +'<a href="'+THEMES_SUBMIT+'" target="_blank" rel="noopener noreferrer">submit it in a theme request</a> '
+    +'or add the file to <code>romarr/themes</code> in a pull request. The '
+    +'<a href="'+THEMES_GUIDE+'" target="_blank" rel="noopener noreferrer">theme guide</a> '
+    +'explains the format and the readability checks. Accepted themes ship to every ROMarr install.</p></div>';
+  const page=$('#page');
+  page.querySelectorAll('[data-tapply]').forEach(b=>b.onclick=()=>themeApply(all[+b.dataset.tapply]));
+  page.querySelectorAll('[data-tdown]').forEach(b=>b.onclick=()=>themeDownload(all[+b.dataset.tdown]));
+  page.querySelectorAll('[data-tedit]').forEach(b=>b.onclick=()=>{
+    const t=all[+b.dataset.tedit];
+    if(t.source==='custom') themeEditor(JSON.parse(JSON.stringify(t)),true);
+    else themeEditor(Object.assign(JSON.parse(JSON.stringify(t)),{
+      id:themeSlug('my-'+t.id),name:('My '+t.name).slice(0,40),author:'',description:''}),false);
+  });
+  page.querySelectorAll('[data-tdel]').forEach(b=>b.onclick=async()=>{
+    const t=all[+b.dataset.tdel];
+    if(!confirm('Delete the theme "'+t.name+'"?')) return;
+    const r=await themePost({id:t.id,delete:true});
+    if(!r.ok){toast(r.data.error||'Could not delete the theme');return;}
+    if(active&&active.id===t.id) ROMTHEME.setPack(null);
+    toast('Deleted '+t.name);
+    RENDER.themes();
+  });
+  $('#t-new').onclick=()=>{
+    const base=active||all.find(t=>t.id===ROMTHEME.mode())||d.builtin[0];
+    themeEditor({id:'my-theme',name:'My theme',author:'',description:'',
+      base:base.base,radius:base.radius||'default',
+      colors:Object.assign({},base.colors,{accent:ROMTHEME.accent()})},false);
+  };
+  $('#t-import-open').onclick=()=>{const box=$('#t-import');box.hidden=false;box.scrollIntoView({behavior:'smooth'});};
+  $('#t-file').onchange=async()=>{
+    const f=$('#t-file').files[0]; if(!f) return;
+    if(f.size>8192){$('#t-import-msg').innerHTML=themeProblems({error:'A theme file is at most 8 KB'});return;}
+    $('#t-paste').value=await f.text();
+  };
+  $('#t-import-save').onclick=async()=>{
+    let theme;
+    try{theme=JSON.parse($('#t-paste').value);}catch(e){
+      $('#t-import-msg').innerHTML=themeProblems({error:'That is not valid theme text (JSON)'});return;}
+    const r=await themePost({theme});
+    if(!r.ok){$('#t-import-msg').innerHTML=themeProblems(r.data);return;}
+    toast('Added '+r.data.saved.name);
+    RENDER.themes();
+  };
+};
+function themeEditor(draft,existing){
+  const meta=THEME_ED.meta; if(!meta) return;
+  THEME_ED.draft=draft;
+  const box=$('#t-editor'); if(!box) return;
+  box.hidden=false;
+  const opt=(list,sel,label)=>list.map(v=>'<option value="'+esc(v)+'"'+(v===sel?' selected':'')+'>'+esc(label?label(v):v)+'</option>').join('');
+  const baseLabel=v=>({dark:'Dark',light:'Light',sepia:'Warm'}[v]||v);
+  box.innerHTML='<h3>'+(existing?'Edit theme':'New theme')+'</h3>'
+    +'<p class="help">The whole page previews your changes as you make them. Nothing is kept until you save.</p>'
+    +'<div class="theme-ed-meta">'
+    +'<label>Name<input id="te-name" maxlength="40" value="'+esc(draft.name)+'"></label>'
+    +'<label>ID<input id="te-id" maxlength="40" value="'+esc(draft.id)+'"'+(existing?' readonly':'')+'></label>'
+    +'<label>Author<input id="te-author" maxlength="40" value="'+esc(draft.author||'')+'"></label>'
+    +'<label>Base<select id="te-base">'+opt(meta.bases,draft.base,baseLabel)+'</select></label>'
+    +'<label>Corners<select id="te-radius">'+opt(meta.radii,draft.radius||'default',v=>v[0].toUpperCase()+v.slice(1))+'</select></label>'
+    +'<label class="wide">Description<input id="te-desc" maxlength="160" value="'+esc(draft.description||'')+'"></label>'
+    +'</div><div class="theme-ed-colours">'
+    +meta.tokens.map(t=>'<label class="theme-ed-col"><input type="color" data-tok="'+esc(t.id)+'" value="'+themeHex(draft.colors[t.id])+'">'
+      +'<span>'+esc(t.label)+'<small>'+esc(t.id)+'</small></span></label>').join('')
+    +'</div><div id="te-msg"></div>'
+    +'<div class="row" style="margin-top:10px"><button class="btn" id="te-save">Save theme</button>'
+    +'<button class="btn ghost" id="te-down">Download</button>'
+    +'<button class="btn ghost" id="te-cancel">Cancel</button></div>';
+  const read=()=>{
+    const out={romarr_theme:1,id:$('#te-id').value.trim(),name:$('#te-name').value.trim(),
+      author:$('#te-author').value.trim(),description:$('#te-desc').value.trim(),
+      base:$('#te-base').value,radius:$('#te-radius').value,colors:{}};
+    box.querySelectorAll('[data-tok]').forEach(i=>{out.colors[i.dataset.tok]=i.value.toLowerCase();});
+    if(!out.author) delete out.author;
+    if(!out.description) delete out.description;
+    return out;
+  };
+  const check=()=>{
+    const t=read(); THEME_ED.draft=t;
+    ROMTHEME.preview(t);
+    clearTimeout(THEME_ED.timer);
+    const seq=++THEME_ED.seq;
+    THEME_ED.timer=setTimeout(async()=>{
+      const r=await themePost({theme:t,check:true}).catch(()=>null);
+      if(!r||seq!==THEME_ED.seq||activePage!=='themes') return;
+      const msg=$('#te-msg'); if(!msg) return;
+      msg.innerHTML=r.ok?'<p class="okt">Readable everywhere it needs to be.</p>':themeProblems(r.data);
+    },350);
+  };
+  if(!existing) $('#te-name').oninput=()=>{$('#te-id').value=themeSlug($('#te-name').value);check();};
+  box.querySelectorAll('input,select').forEach(el=>{
+    if(el.id==='te-name'&&!existing) return;
+    el.addEventListener(el.type==='color'?'input':'change',check);
+  });
+  $('#te-cancel').onclick=()=>{ROMTHEME.endPreview();box.hidden=true;box.innerHTML='';};
+  $('#te-down').onclick=()=>themeDownload(read());
+  $('#te-save').onclick=async()=>{
+    const t=read();
+    const r=await themePost({theme:t});
+    if(!r.ok){$('#te-msg').innerHTML=themeProblems(r.data);return;}
+    ROMTHEME.setPack(r.data.saved);
+    toast('Saved and applied '+r.data.saved.name);
+    RENDER.themes();
+  };
+  check();
+  box.scrollIntoView({behavior:'smooth'});
+}
+
 /* ---------------- theme control ---------------- */
 /* The mode and the accent are already applied by the head script -- all that
    is left here is wiring the buttons and keeping them showing the truth. */
 function paintTheme(){
   const mode=ROMTHEME.mode(), accent=ROMTHEME.accent().toLowerCase();
+  // With a theme on, the mode buttons show nothing pressed and the rail names
+  // the theme instead: pressing a mode is how you leave it.
+  const pack=typeof ROMTHEME.pack==='function'?ROMTHEME.pack():null;
+  const named=$('#theme-pack-name');
+  if(named){named.textContent=pack?pack.name:'';named.hidden=!pack;}
   document.querySelectorAll('[data-theme-set]').forEach(b=>{
-    const active=b.dataset.themeSet===mode;
+    const active=!pack&&b.dataset.themeSet===mode;
     b.classList.toggle('on',active);
     b.setAttribute('aria-pressed',String(active));
   });

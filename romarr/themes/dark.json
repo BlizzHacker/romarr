@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "dark",
+  "name": "Dark",
+  "author": "ROMarr",
+  "description": "ROMarr's own dark mode: cool charcoal with an amber accent.",
+  "base": "dark",
+  "radius": "default",
+  "colors": {
+    "bg": "#12141a",
+    "surface": "#1a1d25",
+    "surface-2": "#212734",
+    "surface-3": "#2b3240",
+    "rail": "#0d0f14",
+    "rail-2": "#1a1f2a",
+    "line": "#282e3a",
+    "line-soft": "#1f2530",
+    "fg": "#e8eaf0",
+    "fg-2": "#b4bbca",
+    "dim": "#89909f",
+    "ok": "#3ecf6d",
+    "warn": "#f0a92c",
+    "bad": "#f4645f",
+    "info": "#5aa2e8",
+    "art": "#0b0d11",
+    "accent": "#f2a33c"
+  }
+}

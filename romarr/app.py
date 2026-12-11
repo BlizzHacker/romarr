@@ -70,7 +70,7 @@ from .backlog import BacklogStore, pc_intel_links
 from .scene_feed import SceneFeed
 from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
-from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, update_retention
+from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, ui_themes, update_retention
 from . import retro_metadata, scrape_media
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
@@ -13397,6 +13397,8 @@ def make_handler(service: ROMarr):
                     query=(query.get("q") or [""])[0],
                     page=_int("page", 1), limit=_int("limit", 40),
                     provider=(query.get("provider") or [""])[0]))
+            if route.path == "/api/v1/themes":
+                return self._json(200, ui_themes.listing(service.store.settings))
             if route.path == "/api/v1/discover/saved":
                 return self._json(200, {"items": discover_saved.listing(service.store.settings),
                                         "max": discover_saved.MAX_SAVED})
@@ -14664,6 +14666,30 @@ def make_handler(service: ROMarr):
 
             if route.path.startswith("/api/v1/soundtracks/") and not isinstance(body, dict):
                 return self._json(400, {"error": "expected a JSON object"})
+            if route.path == "/api/v1/themes":
+                # One route, like saved Discover filters: {"theme"} saves or
+                # replaces a theme of your own, {"theme", "check": true} only
+                # validates it (the editor's live readability check), and
+                # {"id", "delete": true} removes one.
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "expected a JSON object"})
+                try:
+                    if body.get("delete"):
+                        themes = ui_themes.delete(service.store.settings, body.get("id"))
+                        service.store.update_settings({ui_themes.SETTING_KEY: themes})
+                        return self._json(200, {"custom": themes})
+                    if body.get("check"):
+                        return self._json(200, {"ok": True,
+                                                "theme": ui_themes.normalize(body.get("theme"))})
+                    themes = ui_themes.save(service.store.settings, body.get("theme"))
+                except KeyError:
+                    return self._json(404, {"error": "no theme of yours has that id"})
+                except ui_themes.ThemeError as exc:
+                    return self._json(400, {"error": exc.problems[0], "problems": exc.problems})
+                service.store.update_settings({ui_themes.SETTING_KEY: themes})
+                saved = next(t for t in themes if t["id"] == body["theme"]["id"])
+                return self._json(200, {"saved": dict(saved, source="custom", plain=False),
+                                        "custom": themes})
             if route.path == "/api/v1/discover/saved":
                 # One route for save and delete so the spec stays one path:
                 # {"name", "filter"} saves or replaces, {"name", "delete": true}
