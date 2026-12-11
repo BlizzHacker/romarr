@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "aurora-glass",
+  "name": "Aurora Glass",
+  "author": "ROMarr",
+  "description": "Frosted panels floating on a purple and cyan glow, inspired by glassy media-server skins.",
+  "base": "dark",
+  "radius": "round",
+  "font": "rounded",
+  "style": "glass",
+  "texture": "glow",
+  "colors": {
+    "bg": "#0c0f20",
+    "surface": "#161a33",
+    "surface-2": "#1d2242",
+    "surface-3": "#283056",
+    "rail": "#0a0c1b",
+    "rail-2": "#1b2040",
+    "line": "#2b3360",
+    "line-soft": "#1d2344",
+    "fg": "#eef0ff",
+    "fg-2": "#bcc2e6",
+    "dim": "#8c93bd",
+    "ok": "#4ee08a",
+    "warn": "#fbc53d",
+    "bad": "#ff7a85",
+    "info": "#5cc8ff",
+    "art": "#070914",
+    "accent": "#b46cf0"
+  }
+}

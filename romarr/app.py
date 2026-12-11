@@ -92,8 +92,9 @@ from .emulator_catalog import resource_catalog
 from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
 from . import conversion_api
+from . import linked_search
 from .decompress import run_batch as run_decompress_batch
-from . import switch_compress
+from . import switch_compress, switch_nsz, switch_pack
 from .switch_report import report as build_switch_report
 from .titled import classify_tid, TitleDBIndex, build_index as build_titled_index, validate_switch_rom
 from .downloaders import (
@@ -3771,6 +3772,141 @@ class ROMarr:
             "items": items,
         }
 
+    # -- your own and your friends' libraries as search sources -------------
+    #
+    # An indexer finds a release somebody else uploaded. Before that, the
+    # nearest copy is on your own disk, and the next nearest is on a ROMarr
+    # you linked, which hands over the exact files with no download from the
+    # internet. Interactive Search asks these first and shows them above
+    # every indexer result.
+
+    #: How long one search waits for all linked libraries together.
+    LINKED_SEARCH_BUDGET = 10.0
+    #: Rows kept from each library.
+    LINKED_PER_SOURCE = 10
+
+    def _linked_friend_rows(self, peer, game: str, slug: str) -> tuple[list[dict], str]:
+        """One friend's rows that answer a search, with fetchability, or an error."""
+        if peer.kind == "romm":
+            shelf = self.friend_shelf(peer.peer_id, q=game, platform=slug, limit=100)
+            if shelf.get("ok") and not shelf.get("items"):
+                # RomM searches by substring, so "final fantasy 7" misses
+                # "Final Fantasy VII". Ask again by the longest word.
+                words = sorted((w for w in linked_search.tokens(game) if not w.isdigit()),
+                               key=len, reverse=True)
+                if words and len(words[0]) >= 4:
+                    shelf = self.friend_shelf(peer.peer_id, q=words[0], platform=slug, limit=200)
+            if not shelf.get("ok"):
+                return [], str(shelf.get("error") or "did not answer")
+            rows = [{**row, "fetchable": bool(row.get("downloadable"))}
+                    for row in shelf.get("items") or []]
+            return rows, ""
+        shelf = self.friend_shelf(peer.peer_id, limit=1)
+        if not shelf.get("ok"):
+            return [], str(shelf.get("error") or "did not answer")
+        cached = self._friend_shelves.get(peer.peer_id)
+        rows = list(cached[0]) if cached else []
+        access = str(shelf.get("access") or "")
+        return [{**row, "fetchable": bool(row.get("fetchable")) or access == "fetch"}
+                for row in rows], ("" if not shelf.get("stale")
+                                   else str(shelf.get("error") or "showing their last list"))
+
+    def linked_candidates(self, game: str, platform_name: str = "") -> dict:
+        """Search your own library and every linked friend's for one game.
+
+        Your own copies come first, then copies a friend lets you copy, then
+        ones a friend only shows. Each friend's sharing settings decide what
+        is listed and what can be copied: rows come only from what they
+        share with you, and a copy is offered only where they allow it.
+        """
+        from concurrent.futures import ThreadPoolExecutor, wait
+
+        game = str(game or "").strip()
+        platform = resolve(platform_name) if platform_name else None
+        if platform_name and platform is None:
+            return {"error": f"unknown platform: {platform_name!r}", "items": []}
+        if not game:
+            return {"error": "game is required", "items": []}
+        slug = platform.slug if platform else ""
+
+        def canon(value) -> str:
+            plat = resolve(str(value or ""))
+            return plat.slug if plat is not None else str(value or "").strip().lower()
+
+        items: list[dict] = []
+        library, _, _ = self._library_cache
+        mine = [g for g in (library or []) if self._is_local(g)]
+        for points, g in linked_search.search(
+                mine, game, title=lambda g: getattr(g, "name", ""),
+                platform=slug, platform_of=self._slug_of, limit=self.LINKED_PER_SOURCE):
+            items.append({
+                "source": "library", "source_name": "Your library",
+                "library_name": str(getattr(g, "source", "") or ""),
+                "library_id": str(getattr(g, "library_id", "") or ""),
+                "id": str(getattr(g, "id", "") or ""),
+                "title": getattr(g, "name", ""), "platform": self._slug_of(g),
+                "file_name": str(getattr(g, "file_name", "") or ""),
+                "size": getattr(g, "size_bytes", None),
+                "verified": bool(getattr(g, "verified", False)),
+                "match": points, "have": True, "fetchable": False})
+
+        owned = self._owned_keys()
+        peers = [p for p in self.federation.peers.values()
+                 if p.confirmed and p.url and p.kind in ("romarr", "romm")]
+        checked, problems = [], []
+        if peers:
+            pool = ThreadPoolExecutor(max_workers=min(8, len(peers)),
+                                      thread_name_prefix="linked-search")
+            futures = {pool.submit(self._linked_friend_rows, p, game, slug): p for p in peers}
+            done, late = wait(futures, timeout=self.LINKED_SEARCH_BUDGET)
+            pool.shutdown(wait=False, cancel_futures=True)
+            for future in late:
+                problems.append({"friend": futures[future].name,
+                                 "error": "did not answer in time"})
+            for future in done:
+                peer = futures[future]
+                try:
+                    rows, err = future.result()
+                except Exception as exc:  # noqa: BLE001 - one friend must not sink the search
+                    rows, err = [], f"could not be searched: {type(exc).__name__}"
+                if err:
+                    problems.append({"friend": peer.name, "error": err})
+                if not rows and err:
+                    continue
+                checked.append(peer.name)
+                for points, row in linked_search.search(
+                        rows, game, platform=slug,
+                        platform_of=lambda r: canon(r.get("platform")),
+                        limit=self.LINKED_PER_SOURCE):
+                    plat = canon(row.get("platform"))
+                    title = str(row.get("title") or "")
+                    items.append({
+                        "source": "friend", "source_name": peer.name,
+                        "peer_id": peer.peer_id, "kind": peer.kind,
+                        "rom_id": str(row.get("rom_id") or ""),
+                        "title": title, "platform": plat,
+                        "year": row.get("year") or 0,
+                        "verified": bool(row.get("verified")),
+                        "match": points,
+                        "have": (self._title_key(title), plat.casefold()) in owned,
+                        "fetchable": bool(row.get("fetchable")) and bool(resolve(plat))})
+
+        def rank(item):
+            tier = (0 if item["source"] == "library"
+                    else 3 if item["have"]
+                    else 1 if item["fetchable"] else 2)
+            return (tier, -item["match"], not item["verified"], item["title"].casefold())
+
+        items.sort(key=rank)
+        for n, item in enumerate(items):
+            item["rank"] = n + 1
+            item["action"] = ("open" if item["source"] == "library"
+                              else "have" if item["have"]
+                              else "copy" if item["fetchable"] else "want")
+        return {"game": game, "platform": slug or None, "found": len(items),
+                "friends": len(peers), "friends_checked": sorted(checked),
+                "problems": problems, "items": items}
+
     @staticmethod
     def _accepts_timeout_arg(fn) -> bool:
         """Return True when `fn` declares an explicit `timeout` parameter."""
@@ -4566,13 +4702,7 @@ class ROMarr:
 
     def switch_updates(self, refresh=False, *, cached_only=False):
         """Bounded read-only report for the effective routed Switch shelves."""
-        roots = {}
-        for slug in ("switch", "switch-2"):
-            target = self.library_for(slug)
-            cfg = target[0] if target else {}
-            roots[slug] = platform_dir(self.library_root(cfg), slug,
-                                      layout=self.library_layout(cfg),
-                                      platform_folders=self.platform_folders(cfg))
+        roots = self._switch_roots()
         key = tuple((slug, str(path)) for slug, path in roots.items())
         if not self._switch_lock.acquire(blocking=not cached_only):
             return {"ready": False, "games_with_gaps": 0}
@@ -4626,6 +4756,178 @@ class ROMarr:
             self.store.settings["ignored_dlc"] = sorted(values)
             self.store.save()
         return {"ok": True}
+
+    # -- built-in NSZ tools (switch_nsz) -----------------------------------
+
+    def _nsz_jobs(self) -> switch_nsz.Jobs:
+        with self._lock:
+            jobs = getattr(self, "_nsz_job_board", None)
+            if jobs is None:
+                jobs = self._nsz_job_board = switch_nsz.Jobs(on_done=self._record_nsz)
+            return jobs
+
+    def _switch_roots(self) -> dict[str, Path]:
+        """The routed Switch and Switch 2 shelves, as the Switch report reads them."""
+        roots = {}
+        for slug in ("switch", "switch-2"):
+            target = self.library_for(slug)
+            cfg = target[0] if target else {}
+            roots[slug] = platform_dir(self.library_root(cfg), slug,
+                                      layout=self.library_layout(cfg),
+                                      platform_folders=self.platform_folders(cfg))
+        return roots
+
+    def switch_nsz_status(self) -> dict:
+        """What the NSZ tools can do here; never includes a key value."""
+        keys = str(self.store.settings.get("switch_keys_path") or "")
+        return {"engine": switch_nsz.engine_status(),
+                "nsz_tool": bool(switch_nsz.find_nsz_tool(self._env)),
+                "keys": switch_nsz.keys_status(keys),
+                "jobs": self._nsz_jobs().list()}
+
+    def _nsz_source(self, body: dict) -> Path:
+        """The file a convert request names, confined to the folders ROMarr uses."""
+        from .path_guard import confined, env_roots
+        platform = str(body.get("platform") or "")
+        relative = str(body.get("file") or "")
+        if platform or relative:
+            roots = self._switch_roots()
+            if platform not in roots or not relative:
+                raise ValueError("Supply platform (switch or switch-2) and file")
+            root = roots[platform]
+            candidate = root / relative
+            try:
+                return Path(confined(str(candidate), [str(root)]))
+            except ValueError:
+                raise PermissionError("that file is outside the Switch library") from None
+        text = str(body.get("path") or "").strip()
+        if not text:
+            raise ValueError("Supply path, or platform and file")
+        roots = list(self._host_roots()) + env_roots(self._env, "ROMARR_IMPORT_ROOTS")
+        try:
+            return Path(confined(text, roots))
+        except ValueError:
+            raise PermissionError("that path is outside the folders ROMarr is configured to use "
+                                  "(libraries, downloads, data, ROMARR_IMPORT_ROOTS)") from None
+
+    def switch_nsz_convert(self, body) -> dict:
+        """Queue one NSZ tool job: decompress, verify or compress."""
+        if not isinstance(body, dict):
+            raise ValueError("Use a JSON object")
+        action = str(body.get("action") or "decompress")
+        if action not in switch_nsz.ACTIONS:
+            raise ValueError("action must be decompress, verify or compress")
+        source = self._nsz_source(body)
+        if not source.is_file():
+            raise ValueError("that file does not exist")
+        return self._queue_nsz(source, action)
+
+    def _queue_nsz(self, source: Path, action: str) -> dict:
+        suffix = source.suffix.lower()
+        keys = str(self.store.settings.get("switch_keys_path") or "")
+        if action == "decompress" and suffix == ".xcz":
+            def runner(progress):
+                return switch_pack.convert(source, "xci", progress=progress)
+        elif action == "verify" and suffix in switch_pack.PACKAGE_SUFFIXES:
+            def runner(progress):
+                return switch_pack.verify(source, progress=progress)
+        elif action in ("decompress", "verify") and suffix in switch_nsz.DECOMPRESS_SUFFIX:
+            verify_only = action == "verify"
+
+            def runner(progress):
+                return switch_nsz.decompress(source, verify_only=verify_only, progress=progress)
+        elif suffix in switch_nsz.TOOL_SUFFIX.get(action, {}):
+            compression = str(self.store.settings.get("nsz_compression")
+                              or switch_compress.DEFAULT_COMPRESSION)
+            env = dict(self._env)
+
+            def runner(progress):
+                return switch_nsz.run_nsz_tool(source, action, keys_path=keys,
+                                               compression=compression, env=env)
+        else:
+            raise ValueError(f"cannot {action} a {suffix or 'file'}: decompress takes .nsz, .ncz or "
+                             ".xcz; verify takes any Switch package; compress takes .nsp or .xci")
+        return self._nsz_jobs().submit(source, action, runner)
+
+    def _record_nsz(self, outcome) -> None:
+        """Note a finished NSZ job in History and let the Switch report rescan."""
+        if outcome.status == "converted":
+            self._switch_cache = None
+        detail = (f"{outcome.status}: {Path(outcome.output).name}" if outcome.output and not outcome.error
+                  else f"{outcome.status}: {outcome.error}")
+        if outcome.files:
+            detail += f" ({outcome.verified} of {outcome.files} NCAs verified)"
+        if getattr(outcome, "note", ""):
+            detail += f". {outcome.note}"
+        self.store.record(Event(kind="nsz", game=Path(outcome.source).stem, platform="switch",
+                                release=Path(outcome.source).name, detail=detail))
+        log.info("nsz: %s %s", Path(outcome.source).name, detail)
+
+    # -- Switch package tools (switch_pack) --------------------------------
+
+    def _package_source(self, body: dict, *, folder: bool = False) -> Path:
+        """One package a request names; a split NSP folder too when `folder`."""
+        source = self._nsz_source(body)
+        if not (source.is_file() or (folder and source.is_dir())):
+            raise ValueError("that file does not exist")
+        return source
+
+    def switch_package_info(self, body) -> dict:
+        """What one NSP, NSZ, XCI or XCZ holds and what it can be converted to."""
+        if not isinstance(body, dict):
+            raise ValueError("Use a JSON object")
+        try:
+            return switch_pack.inspect(self._package_source(body))
+        except switch_nsz.NszError as exc:
+            raise ValueError(str(exc)) from None
+        except OSError as exc:
+            raise ValueError(f"could not read that file ({type(exc).__name__})") from None
+
+    def switch_package_run(self, body) -> dict:
+        """Queue one package job: convert, verify, merge, split, join or firmware."""
+        if not isinstance(body, dict):
+            raise ValueError("Use a JSON object")
+        action = str(body.get("action") or "")
+        if action not in switch_pack.ACTIONS:
+            raise ValueError("action must be one of " + ", ".join(switch_pack.ACTIONS))
+        if action == "merge":
+            platform = str(body.get("platform") or "")
+            files = body.get("files")
+            paths = body.get("paths")
+            names = files if isinstance(files, list) else paths if isinstance(paths, list) else None
+            if not names or len(names) > 64 or not all(isinstance(n, str) for n in names):
+                raise ValueError("Supply files (with platform) or paths: two to 64 packages")
+            sources = [self._package_source({"platform": platform, "file": n} if files else {"path": n})
+                       for n in names]
+            stem = str(body.get("name") or "").strip()
+            decompress = body.get("decompress") is True
+            to = str(body.get("to") or "nsp")
+            keys = str(self.store.settings.get("switch_keys_path") or "")
+
+            def runner(progress):
+                return switch_pack.merge(sources, stem, to=to, decompress=decompress,
+                                         keys_path=keys, progress=progress)
+            return self._nsz_jobs().submit(sources[0], "merge", runner)
+        source = self._package_source(body, folder=action == "join")
+        if action == "convert":
+            to = str(body.get("to") or "")
+            keys = str(self.store.settings.get("switch_keys_path") or "")
+
+            def runner(progress):
+                return switch_pack.convert(source, to, keys_path=keys, progress=progress)
+        elif action == "verify":
+            def runner(progress):
+                return switch_pack.verify(source, progress=progress)
+        elif action == "split":
+            def runner(progress):
+                return switch_pack.split(source, progress=progress)
+        elif action == "join":
+            def runner(progress):
+                return switch_pack.join(source, progress=progress)
+        else:
+            def runner(progress):
+                return switch_pack.extract_firmware(source, progress=progress)
+        return self._nsz_jobs().submit(source, action, runner)
 
     # -- the queue ----------------------------------------------------------
 
@@ -8400,8 +8702,10 @@ class ROMarr:
         """
         games, _, _ = self._library_cache
         games = games or []
-        policy = replace(peer, platforms=tuple(peer.platforms))
-        key = (self.federation.name, policy.scope, policy.platforms, policy.access)
+        policy = replace(peer, platforms=tuple(peer.platforms),
+                         libraries=tuple(peer.libraries))
+        key = (self.federation.name, policy.scope, policy.platforms,
+               policy.libraries, policy.access)
         cached = self._peer_projections.get(peer.peer_id)
         if cached is not None and cached[0] == key and cached[2] is games:
             return cached[1]
@@ -8556,11 +8860,23 @@ class ROMarr:
                 dirs.append(root)
             return dirs
 
+        def _safe_dir(candidate: Path, root: Path) -> Path | None:
+            # A game that is a folder (a PC game, a Switch title with its
+            # update and DLC). A SHA1 names one file, so it cannot name one.
+            try:
+                if want_sha1 or candidate.is_symlink() or not candidate.is_dir():
+                    return None
+                resolved = candidate.resolve()
+                return resolved if resolved.is_relative_to(root) and resolved != root else None
+            except OSError:
+                return None
+
         local_path = str(getattr(matched, "local_path", "") or "")
         if local_path:
             candidate = Path(local_path)
             for root, _ in lib_entries:
-                found = _safe_file(candidate if candidate.is_absolute() else root / candidate, root)
+                full = candidate if candidate.is_absolute() else root / candidate
+                found = _safe_file(full, root) or _safe_dir(full, root)
                 if found is not None:
                     return found, plat_slug, ""
             return None, plat_slug, "the indexed file is unavailable or its SHA1 differs"
@@ -8571,7 +8887,7 @@ class ROMarr:
             for root, cfg in lib_entries:
                 search_dirs = _plat_dirs(root, cfg)
                 for folder in search_dirs:
-                    found = _safe_file(folder / safe_rel, root)
+                    found = _safe_file(folder / safe_rel, root) or _safe_dir(folder / safe_rel, root)
                     if found is not None:
                         return found, plat_slug, ""
                 # Subfolder match inside the configured platform directory
@@ -8592,7 +8908,7 @@ class ROMarr:
                 try:
                     for entry in folder.iterdir():
                         if matched.name.casefold() in (entry.stem.casefold(), entry.name.casefold()):
-                            found = _safe_file(entry, root)
+                            found = _safe_file(entry, root) or _safe_dir(entry, root)
                             if found is not None:
                                 return found, plat_slug, ""
                 except OSError:
@@ -8611,6 +8927,121 @@ class ROMarr:
                     "error": "this peer may see the catalogue but not "
                              "request downloads"}
         return self.request(title, platform)
+
+    #: How long a resolved game set is reused for the requests that fetch its
+    #: files. Long enough for one transfer's many requests, short enough that
+    #: a changed library or policy is seen within minutes.
+    PEER_SET_TTL = 300.0
+
+    def peer_resolve_set(self, peer, title: str, platform: str = "",
+                         sha1: str = "") -> tuple[str, list, str, str]:
+        """Every file of one shared game, as `(folder, members, slug, error)`.
+
+        Built on `peer_resolve_file`, so the same scope, access and
+        containment checks decide; then widened to the whole game with
+        `peer_transfer.game_set` (a disc's tracks, a game folder). Cached per
+        peer and policy, because a game of a thousand files is asked for a
+        thousand times in one transfer.
+        """
+        from .peer_transfer import game_set
+
+        key = (peer.peer_id, peer.access, peer.scope, tuple(peer.platforms),
+               tuple(peer.libraries), str(title or "").strip().casefold(),
+               str(platform or "").strip().casefold(), str(sha1 or "").strip().lower(),
+               id(self._library_cache[0]))
+        cache = self.__dict__.setdefault("_peer_sets", {})
+        now = time.monotonic()
+        hit = cache.get(key)
+        if hit is not None and now - hit[0] < self.PEER_SET_TTL:
+            return hit[1]
+        path, slug, err = self.peer_resolve_file(peer, title, platform, sha1)
+        if path is None:
+            return "", [], "", err
+        try:
+            folder, members = game_set(path, self._containing_root(path))
+        except (OSError, ValueError) as error:
+            return "", [], "", str(error)
+        result = (folder, members, slug, "")
+        if len(cache) > 256:
+            cache.clear()
+        cache[key] = (now, result)
+        return result
+
+    def _containing_root(self, path: Path) -> Path:
+        """The library root a resolved shared path lives under."""
+        resolved = Path(path).resolve()
+        for root in self._library_roots():
+            if resolved.is_relative_to(root):
+                return root
+        raise ValueError("that game is outside the shared libraries")
+
+    def peer_hashes(self):
+        """The owner's SHA-256 cache for files friends copy."""
+        from .peer_transfer import HashCache
+
+        cache = self.__dict__.get("_peer_hash_cache")
+        if cache is None:
+            cache = self.__dict__.setdefault("_peer_hash_cache", HashCache())
+        return cache
+
+    def shared_emulators_dir(self) -> Path | None:
+        """The emulators folder this server shares with friends allowed it."""
+        from .peer_emulators import find_folder
+
+        return find_folder(self._library_roots(),
+                           str(self.store.settings.get("emulators_share_path") or ""))
+
+    def peer_emulators(self, peer) -> tuple[list[dict], str]:
+        """The emulator packages a friend may install, or why none."""
+        from .peer_emulators import shared_entries
+
+        if peer is None or not peer.confirmed:
+            return [], "unknown or unconfirmed peer"
+        if not peer.share_emulators:
+            return [], "this server has not shared its emulators folder with you"
+        folder = self.shared_emulators_dir()
+        if folder is None:
+            return [], "this server has no emulators folder to share"
+        return shared_entries(folder), ""
+
+    def peer_emulator_set(self, peer, entry: str) -> tuple[str, list, str]:
+        """Every file of one shared emulator package, as `(folder, members, error)`."""
+        from .peer_emulators import entry_path
+        from .peer_transfer import game_set
+
+        _, why = self.peer_emulators(peer)
+        if why:
+            return "", [], why
+        folder = self.shared_emulators_dir()
+        path = entry_path(folder, str(entry or ""))
+        if path is None:
+            return "", [], "that emulator is not shared with you"
+        try:
+            name, members = game_set(path, folder)
+        except (OSError, ValueError) as error:
+            return "", [], str(error)
+        return name, members, ""
+
+    def bios_folder(self) -> Path | None:
+        """This ROMarr's BIOS folder: the one chosen in settings (a network
+        share such as ``\\\\nas\\roms\\bios`` works), or `bios/` in or beside a library."""
+        from .peer_emulators import find_folder
+
+        return find_folder(self._library_roots(),
+                           str(self.store.settings.get("bios_share_path") or ""), name="bios")
+
+    def peer_bios_set(self, peer, name: str, platform: str = "") -> tuple[str, list, str]:
+        """One BIOS file a friend allowed emulators may copy, as a one-file set."""
+        from .peer_emulators import bios_file
+
+        if peer is None or not peer.confirmed:
+            return "", [], "unknown or unconfirmed peer"
+        if not peer.share_emulators:
+            return "", [], "this server has not shared its emulators and BIOS with you"
+        path = bios_file(self.bios_folder(), name, platform)
+        if path is None:
+            return "", [], "that BIOS file is not on this server"
+        return "", [(path.name, path.resolve())], ""
 
     # ------------------------------------------------- the outbound half --
     #
@@ -8686,6 +9117,16 @@ class ROMarr:
     def _compress_after_import(self, destination, platform: str, game: str,
                                library_cfg: dict | None = None) -> None:
         """Queue an eligible Switch import after its library references are saved."""
+        if (platform == "switch" and destination
+                and self.store.settings.get("decompress_switch_imports") is True):
+            # NSZ to NSP on import is the opposite of compressing it, so the
+            # two settings never both run (the store refuses both on).
+            if Path(destination).suffix.lower() in (".nsz", ".xcz"):
+                try:
+                    self._queue_nsz(Path(destination), "decompress")
+                except (OSError, ValueError):
+                    log.warning("nsz: could not queue %s", Path(destination).name, exc_info=True)
+            return
         if platform != "switch" or not destination or self.store.settings.get("compress_switch_imports") is not True:
             return
         path = Path(destination)
@@ -9156,17 +9597,22 @@ class ROMarr:
         import requests as _rq
         from .federation import url_candidates
 
-        candidates = url_candidates(peer.url)
+        addresses = getattr(peer, "addresses", None)
+        candidates = addresses() if callable(addresses) else url_candidates(peer.url)
         if not candidates:
             return None, (f"{peer.name}'s address {peer.url!r} is not a URL "
                           "ROMarr can call -- set a public address like "
                           "https://their.server")
+        lan = set(url_candidates(getattr(peer, "lan_url", "")))
         last_err = ""
         for base in candidates:
             url = base.rstrip("/") + path
             try:
+                # A home-network address that does not answer means "not at
+                # home"; give up on it quickly and try the public address.
                 response = _rq.request(method, url, headers=peer.headers(),
-                                       json=payload, timeout=timeout)
+                                       json=payload,
+                                       timeout=(3, timeout) if base in lan else timeout)
             except _rq.RequestException as err:
                 # This candidate did not answer. Try the next scheme before
                 # giving up -- an https-only guess that hits a plain-http LAN
@@ -9359,6 +9805,313 @@ class ROMarr:
                     cancelled += 1
         return {"ok": True, "cancelled": cancelled}
 
+    # -- emulators from a linked ROMarr ---------------------------------------
+
+    def runtime_manager(self):
+        """The emulator setup manager, able to take emulators from a linked ROMarr.
+
+        When the operator has picked a friend (normally their own server) as
+        the emulator source, an emulator that is missing here is copied from
+        that friend's emulators folder before ROMarr looks on the internet.
+        """
+        from .runtime_setup import RuntimeSetupManager
+
+        manager = RuntimeSetupManager(self.store.path.parent)
+        source = str(self.store.settings.get("emulator_source_peer") or "")
+        if source and source in self.federation.peers:
+            manager.peer_installer = lambda slug: self.install_emulator_from_source(slug)
+        return manager
+
+    def friend_emulators(self, peer_id: str) -> dict:
+        """The emulator packages a friend shares with me, marked against this computer."""
+        from .peer_emulators import this_host
+        from .runtime_setup import RuntimeSetupManager
+
+        peer, why = self._friend(peer_id)
+        if peer is None:
+            return {"ok": False, "error": why}
+        if peer.kind != "romarr":
+            return {"ok": False, "error": "emulators can be copied from a ROMarr friend only"}
+        body, err = self._call_friend(peer, "GET", "/api/v1/peer/shelf?emulators=1")
+        if body is None:
+            return {"ok": False, "error": err}
+        manager = RuntimeSetupManager(self.store.path.parent)
+        host = this_host()
+        items = []
+        for row in body.get("items") or []:
+            if not isinstance(row, dict):
+                continue
+            slug = str(row.get("slug") or "")
+            item = {k: row.get(k) for k in ("entry", "name", "kind", "slug", "host", "bytes")}
+            item["fits_this_computer"] = (row.get("kind") != "installer"
+                                          and str(row.get("host") or "") in ("", host))
+            try:
+                item["installed"] = bool(slug and manager.find_emulator_binary(slug))
+            except ValueError:
+                item["installed"] = False
+            items.append(item)
+        return {"ok": True, "friend": peer.name, "items": items, "host": host,
+                "source": str(self.store.settings.get("emulator_source_peer") or "") == peer.peer_id}
+
+    def friend_install_emulator(self, peer_id: str, entry: str) -> dict:
+        """Copy one emulator package from a friend and install it here, checked."""
+        import shutil
+        from urllib.parse import quote
+        from .peer_emulators import MAX_PACKAGE, guess_slug, install_package
+        from .peer_transfer import TransferCancelled, staging_key
+        from .runtime_setup import BINARY_HINTS
+
+        peer, why = self._friend(peer_id)
+        if peer is None:
+            return {"ok": False, "error": why}
+        if peer.kind != "romarr":
+            return {"ok": False, "error": "emulators can be copied from a ROMarr friend only"}
+        entry = str(entry or "").strip()
+        if not entry:
+            return {"ok": False, "error": "choose an emulator to install"}
+        lock = self.__dict__.setdefault("_emulator_install_lock", threading.Lock())
+        if not lock.acquire(blocking=False):
+            return {"ok": False, "error": "another emulator is being installed; try again in a moment"}
+        staging = Path(self.store.path).parent / "peer-staging" / staging_key(peer.peer_id, "emulator", entry)
+        try:
+            headers = peer.headers()
+            query = f"emulator={quote(entry)}"
+            manifest = self._peer_manifest(peer, peer.addresses(), headers, query)
+            if manifest is None:
+                return {"ok": False, "error": f"{peer.name} runs an older ROMarr that cannot share emulators"}
+            files = manifest.get("files") or []
+            if sum(int((f or {}).get("size") or 0) for f in files) > MAX_PACKAGE:
+                return {"ok": False, "error": "that emulator package is larger than 4 GB"}
+            slug = guess_slug(entry)
+            if not slug:
+                names = {Path(str((f or {}).get("path") or "")).name.casefold() for f in files}
+                slug = next((s for s, hints in BINARY_HINTS.items()
+                             if any(h.casefold() in names for h in hints)), "")
+            job = {"id": "emu-" + staging.name[:8], "emulator": True, "title": entry,
+                   "platform": "", "friend": peer.name, "filename": "", "bytes_done": 0,
+                   "bytes_total": 0, "percent": 0.0, "speed_bps": 0, "detail": ""}
+            staging.mkdir(parents=True, exist_ok=True)
+            staged, _ = self._pull_manifest(peer, job, peer.addresses(), headers, manifest,
+                                            staging, f"/api/v1/peer/shelf?{query}")
+            digest = staging_key(peer.peer_id, entry, *(f"{f.get('path')}:{f.get('size')}" for f in files))
+            result = install_package(self.store.path.parent, staged, entry=entry, slug=slug,
+                                     friend=peer.name, digest=digest,
+                                     scanner=self.scan_installation)
+            shutil.rmtree(staging, ignore_errors=True)
+            if result.get("ok"):
+                # Installed is not ready: write the recommended settings for
+                # every system this emulator runs that has none yet.
+                from .peer_emulators import configure_for
+                result["configured"] = configure_for(self.store.path.parent, result["slug"])
+            return result
+        except TransferCancelled:
+            return {"ok": False, "error": "cancelled"}
+        except Exception as err:  # noqa: BLE001
+            log.warning("Emulator copy from a friend failed: %s", type(err).__name__)
+            return {"ok": False, "error": str(err)}
+        finally:
+            lock.release()
+
+    def friend_install_emulators(self, peer_id: str) -> dict:
+        """Install every emulator a friend shares that fits here and is missing."""
+        listing = self.friend_emulators(peer_id)
+        if not listing.get("ok"):
+            return listing
+        installed, failed, seen = [], [], set()
+        for row in listing["items"]:
+            slug = row.get("slug") or ""
+            if not slug or slug in seen or row.get("installed") or not row.get("fits_this_computer"):
+                continue
+            seen.add(slug)
+            result = self.friend_install_emulator(peer_id, row["entry"])
+            (installed if result.get("ok") else failed).append(
+                {"entry": row["entry"], "slug": slug,
+                 **({} if result.get("ok") else {"error": result.get("error", "")})})
+        return {"ok": not failed, "installed": installed, "failed": failed,
+                "detail": f"Installed {len(installed)} emulator(s) from {listing['friend']}"}
+
+    def install_emulator_from_source(self, slug: str) -> dict | None:
+        """Take one emulator from the chosen linked ROMarr, or None to fall back."""
+        peer_id = str(self.store.settings.get("emulator_source_peer") or "")
+        if not peer_id:
+            return None
+        listing = self.friend_emulators(peer_id)
+        if not listing.get("ok"):
+            return None
+        for row in listing["items"]:
+            if row.get("slug") == slug and row.get("fits_this_computer"):
+                result = self.friend_install_emulator(peer_id, row["entry"])
+                if result.get("ok"):
+                    return result
+        return None
+
+    def copy_bios_from_folder(self, names, platform: str = "") -> dict:
+        """Copy missing BIOS files from this ROMarr's own BIOS folder.
+
+        The folder is usually a network share laid out one folder per
+        platform; the file in the folder for `platform` is preferred. A file
+        already in the emulators' BIOS folder is never replaced.
+        """
+        import shutil
+        from . import presets
+        from .peer_emulators import bios_file
+
+        folder = self.bios_folder()
+        if folder is None:
+            return {"ok": False, "error": "no BIOS folder chosen", "copied": [], "missing": list(names or ())}
+        bios_dir = Path(presets.get_directories(self.store.path.parent)["bios_dir"])
+        bios_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            same = bios_dir.resolve() == folder.resolve()
+        except OSError:
+            same = False
+        copied, missing = [], []
+        for name in names or ():
+            name = Path(str(name)).name
+            if not name or (bios_dir / name).exists():
+                continue
+            found = None if same else bios_file(folder, name, platform)
+            if found is None:
+                missing.append(name)
+                continue
+            try:
+                shutil.copy2(found, bios_dir / name)
+                copied.append(name)
+            except OSError:
+                missing.append(name)
+        return {"ok": not missing, "copied": copied, "missing": missing}
+
+    def set_bios_folder(self, path: str) -> dict:
+        """Choose the BIOS folder ("" finds `bios/` in or beside a library).
+
+        Missing BIOS files are copied from it when a system is set up here,
+        and it is the folder shared with friends allowed emulators and BIOS.
+        """
+        path = str(path or "").strip().strip('"')
+        if path and not Path(path).is_dir():
+            return {"ok": False, "error": "that folder cannot be reached from this computer"}
+        self.store.settings["bios_share_path"] = path
+        self.store.save()
+        found = self.bios_folder()
+        return {"ok": True, "folder": str(found or "")}
+
+    def fetch_bios_from_source(self, names, platform: str = "") -> dict:
+        """Copy missing BIOS files from the chosen linked ROMarr into this ROMarr's BIOS folder.
+
+        Each file is checked against the friend's SHA-256, and a file already
+        here is never replaced.
+        """
+        import shutil
+        from urllib.parse import quote
+        from . import presets
+        from .peer_transfer import staging_key
+
+        peer_id = str(self.store.settings.get("emulator_source_peer") or "")
+        peer, why = self._friend(peer_id) if peer_id else (None, "no emulator source chosen")
+        if peer is None:
+            return {"ok": False, "error": why, "copied": []}
+        bios_dir = Path(presets.get_directories(self.store.path.parent)["bios_dir"])
+        bios_dir.mkdir(parents=True, exist_ok=True)
+        copied, failed = [], []
+        for name in names or ():
+            name = Path(str(name)).name
+            if not name or (bios_dir / name).exists():
+                continue
+            staging = Path(self.store.path).parent / "peer-staging" / staging_key(peer.peer_id, "bios", name)
+            try:
+                query = f"bios={quote(name)}" + (f"&platform={quote(platform)}" if platform else "")
+                manifest = self._peer_manifest(peer, peer.addresses(), peer.headers(), query)
+                if manifest is None:
+                    raise ValueError(f"{peer.name} runs an older ROMarr")
+                job = {"id": "bios-" + staging.name[:8], "emulator": True, "title": name,
+                       "platform": "", "friend": peer.name, "filename": "", "bytes_done": 0,
+                       "bytes_total": 0, "percent": 0.0, "speed_bps": 0, "detail": ""}
+                staging.mkdir(parents=True, exist_ok=True)
+                staged, _ = self._pull_manifest(peer, job, peer.addresses(), peer.headers(),
+                                                manifest, staging, f"/api/v1/peer/shelf?{query}")
+                shutil.copy2(staged, bios_dir / name)
+                copied.append(name)
+            except Exception as err:  # noqa: BLE001
+                failed.append({"file": name, "error": str(err)})
+            finally:
+                shutil.rmtree(staging, ignore_errors=True)
+        return {"ok": not failed, "copied": copied, "failed": failed}
+
+    def make_ready_to_play(self, platform_slug: str) -> dict:
+        """Set a system up so a copied game plays: emulator, core, settings and BIOS.
+
+        Emulators and BIOS come from the chosen linked ROMarr first (your own
+        server), and only then from the emulator's official downloads. A
+        system that is already set up is left as it is.
+        """
+        from . import presets
+
+        try:
+            presets.resolve_system(platform_slug)
+        except ValueError:
+            return {"ok": False, "status": "unsupported",
+                    "detail": "ROMarr has no emulator setup for this system yet"}
+        manager = self.runtime_manager()
+        readiness = manager.system_readiness(platform_slug)
+        if readiness.get("status") not in ("ready", "missing_bios"):
+            manager.setup_system(platform_slug, scanner=self.scan_installation)
+            readiness = manager.system_readiness(platform_slug)
+        bios = readiness.get("bios") or {}
+        wanted = [*(bios.get("missing") or ()),
+                  *(n for n in bios.get("optional") or () if n not in (bios.get("present") or ()))]
+        if wanted:
+            # Your own BIOS folder first (a share on this network), then the
+            # linked ROMarr chosen as the emulator source.
+            local = self.copy_bios_from_folder(wanted, platform_slug)
+            still = [n for n in wanted if n not in local.get("copied", ())]
+            if still and self.store.settings.get("emulator_source_peer"):
+                self.fetch_bios_from_source(still, platform_slug)
+            readiness = manager.system_readiness(platform_slug)
+        return {"ok": readiness.get("status") == "ready", "status": readiness.get("status", ""),
+                "detail": readiness.get("next_action", "")}
+
+    def ready_to_play_enabled(self) -> bool:
+        """Whether copied games get their emulator set up here (on by default on a desktop)."""
+        value = self.store.settings.get("ready_to_play_after_transfer")
+        if value is None:
+            return os.environ.get("ROMARR_DESKTOP") == "1"
+        return bool(value)
+
+    def set_emulator_source(self, peer_id: str) -> dict:
+        """Choose which linked ROMarr emulators are copied from (or none)."""
+        peer_id = str(peer_id or "")
+        if peer_id and peer_id not in self.federation.peers:
+            return {"ok": False, "error": "no such friend"}
+        self.store.settings["emulator_source_peer"] = peer_id
+        self.store.save()
+        return {"ok": True, "source": peer_id}
+
+    def set_emulators_share_path(self, path: str) -> dict:
+        """Choose this server's emulators folder ("" finds `emulators/` in a library)."""
+        path = str(path or "").strip()
+        if path and not Path(path).is_dir():
+            return {"ok": False, "error": "that folder does not exist on this server"}
+        self.store.settings["emulators_share_path"] = path
+        self.store.save()
+        found = self.shared_emulators_dir()
+        return {"ok": True, "folder": str(found or "")}
+
+    def friend_transfer_retry(self, transfer_id: str) -> dict:
+        """Queue a failed transfer again. Files already received are kept."""
+        transfers, cancel_set = self._p2p_state()
+        with self._lock:
+            job = next((t for t in transfers if t["id"] == str(transfer_id or "")), None)
+            if job is None:
+                return {"ok": False, "error": "no such transfer"}
+            if job["state"] not in ("failed", "cancelled"):
+                return {"ok": False, "error": "only a failed or cancelled transfer can be retried"}
+            cancel_set.discard(job["id"])
+            job.update(state="queued", error="", speed_bps=0,
+                       detail=("Queued to resume" if job.get("resumable")
+                               else f"Queued from {job['friend']}"))
+        self._ensure_p2p_worker()
+        return {"ok": True, "job": dict(job)}
+
     def friend_fetch(self, peer_id: str, title: str, platform: str = "",
                      sha1: str = "", rom_id: str = "") -> dict:
         """Enqueue a direct P2P download of one game from a friend's server."""
@@ -9519,7 +10272,9 @@ class ROMarr:
 
     def _p2p_worker_loop(self) -> None:
         from . import lxc_update
+        from .peer_transfer import clear_stale_staging
 
+        clear_stale_staging(Path(self.store.path).parent / "peer-staging")
         transfers, cancel_set = self._p2p_state()
         while True:
             job = None
@@ -9545,145 +10300,314 @@ class ROMarr:
                         job["error"] = "An LXC update is switching builds. Try again when ROMarr is back."
 
     def _run_one_p2p_transfer(self, job: dict) -> None:
+        """Copy one game from a friend, resuming and checking every file.
+
+        A friend running this version of ROMarr answers a manifest request
+        with every file of the game, and each one is downloaded with resume
+        and checked against the friend's SHA-256 before the game is imported.
+        An older friend, or a RomM friend, sends one file the old way (still
+        resumable). Partial files stay in a staging folder named for the game
+        and the friend, so a failed or interrupted transfer picks up where it
+        stopped when it is retried -- even after a restart.
+        """
         import requests as _rq
         import shutil
         from urllib.parse import quote
         from .dat import hash_file
-        from .federation import url_candidates
+        from .peer_transfer import TransferCancelled, staging_key
 
         _, cancel_set = self._p2p_state()
         peer = self.federation.peers.get(job["peer_id"])
         if peer is None or not peer.confirmed:
             job["state"], job["error"] = "failed", "peer is no longer connected"
             return
-        candidates = url_candidates(peer.url)
-        if not candidates:
+        bases = peer.addresses()
+        if not bases:
             job["state"], job["error"] = "failed", "peer has no reachable URL"
             return
 
         romm_file = job.get("romm_file")
-        if romm_file:
-            qs = f"/api/roms/{romm_file['id']}/content/{quote(romm_file['filename'], safe='')}"
-        else:
-            qs = f"/api/v1/peer/shelf?download=1&title={quote(job['title'])}&platform={quote(job['platform'])}"
-            if job.get("sha1"):
-                qs += f"&sha1={quote(job['sha1'])}"
-        staging_dir = Path(self.store.path).parent / "peer-staging" / job["id"]
+        staging_dir = (Path(self.store.path).parent / "peer-staging"
+                       / staging_key(peer.peer_id, job["title"], job["platform"],
+                                     job.get("sha1", ""),
+                                     str((romm_file or {}).get("id") or "")))
+        finished = False
         try:
-            response = None
-            last_err = ""
             headers = self._romm_friend_client(peer)._headers() if romm_file else peer.headers()
             if romm_file and not headers.get("Authorization"):
                 raise ValueError("RomM refused the stored login")
-            for base in candidates:
-                try:
-                    r = _rq.get(base.rstrip("/") + qs, headers=headers, stream=True,
-                                timeout=(15, 120), allow_redirects=False)
-                except _rq.RequestException as exc:
-                    last_err = str(exc)
-                    continue
-                if r.status_code == 200:
-                    response = r
-                    break
-                try:
-                    msg = (r.json() or {}).get("error") or f"HTTP {r.status_code}"
-                except ValueError:
-                    msg = f"HTTP {r.status_code}"
-                r.close()
-                last_err = msg
-                if r.status_code in (401, 403, 404):
-                    break
-            if response is None:
-                job["state"] = "failed"
-                job["error"] = last_err or "could not download from friend"
-                job["detail"] = job["error"]
-                return
-
-            raw_name = (romm_file["filename"] if romm_file else
-                        response.headers.get("X-ROMarr-Filename") or f"{job['title']}.bin")
-            safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(raw_name).name).strip(" .") or "game.bin"
-            requested = job["platform"]
-            received = resolve(response.headers.get("X-ROMarr-Platform") or requested)
-            if received is None or (requested and received.slug != requested):
-                response.close()
-                raise ValueError("friend returned an invalid or different platform")
-            plat = received.slug
-            total = int(response.headers.get("Content-Length") or 0)
-            job["filename"] = safe_name
-            job["bytes_total"] = total
+            game_query = f"title={quote(job['title'])}&platform={quote(job['platform'])}"
+            if job.get("sha1"):
+                game_query += f"&sha1={quote(job['sha1'])}"
+            manifest = None if romm_file else self._peer_manifest(peer, bases, headers, game_query)
             staging_dir.mkdir(parents=True, exist_ok=True)
-            dest = staging_dir / safe_name
-
-            started = time.monotonic()
-            done = 0
-            try:
-                with dest.open("wb") as handle:
-                    for chunk in response.iter_content(chunk_size=262144):
-                        if job["id"] in cancel_set:
-                            response.close()
-                            job["state"] = "cancelled"
-                            job["detail"] = "Cancelled"
-                            return
-                        if not chunk:
-                            continue
-                        handle.write(chunk)
-                        done += len(chunk)
-                        elapsed = max(0.05, time.monotonic() - started)
-                        job["bytes_done"] = done
-                        job["speed_bps"] = int(done / elapsed)
-                        job["percent"] = round((done / total) * 100.0, 1) if total > 0 else 0.0
-                        job["detail"] = f"Downloading {safe_name} ({done // 1048576} MB)"
-            finally:
-                response.close()
-
-            # Refuse loose multi-file disc sheets (.cue/.gdi/.m3u) whose
-            # referenced tracks were not transferred, so we never publish an
-            # unbootable disc or falsely report `done`.
-            if dest.suffix.lower() in (".cue", ".gdi", ".m3u"):
-                from .selection import _cue_and_gdi_names, _playlist_names
-                raw_sheet = dest.read_text(encoding="utf-8", errors="replace")
-                refs = (_playlist_names(raw_sheet) if dest.suffix.lower() == ".m3u"
-                        else _cue_and_gdi_names(raw_sheet))
-                missing_tracks = [ref for ref in refs if not (staging_dir / Path(ref).name).is_file()]
-                if missing_tracks or not refs:
-                    sample = ", ".join(missing_tracks[:3]) if missing_tracks else "track files"
-                    job["state"] = "failed"
-                    job["error"] = (
-                        f"Incomplete multi-file disc sheet ({dest.suffix}): missing {sample}. "
-                        f"Ask your friend to convert to .chd/.iso or archive the set before P2P transfer."
-                    )
-                    job["detail"] = job["error"]
-                    return
+            os.utime(staging_dir)
+            if manifest is not None:
+                dest, plat = self._pull_manifest(peer, job, bases, headers, manifest,
+                                                 staging_dir, f"/api/v1/peer/shelf?{game_query}")
+            else:
+                dest, plat = self._pull_single(peer, job, bases, headers, staging_dir,
+                                               romm_file, game_query)
 
             expected_sha1 = job.get("sha1", "")
-            if expected_sha1:
+            if expected_sha1 and dest.is_file():
                 from .quarantine import raw_sha1
                 received_sha1 = raw_sha1(dest) if romm_file else hash_file(dest)["sha1"]
                 if received_sha1 != expected_sha1:
+                    dest.unlink(missing_ok=True)
                     raise ValueError("the received file does not match the requested SHA1")
             with self._lock:
                 if job["id"] in cancel_set:
                     job["state"], job["detail"] = "cancelled", "Cancelled"
+                    finished = True
                     return
                 job["state"] = "importing"
                 job["percent"] = 100.0
-                job["detail"] = f"Verifying & importing {safe_name}…"
+                job["detail"] = f"Verifying & importing {job['filename']}…"
+            # A game of several files (a disc and its tracks, a PC game
+            # folder) cannot pass the by-name identity check yet, which
+            # handles one file at a time. Every one of its files was checked
+            # against the owner's own SHA-256 on the way in, and the import
+            # below still scans it; so it is filed as the owner holds it.
+            identity = expected_sha1 or (
+                "owner-sha256" if manifest is not None and len(manifest.get("files") or ()) > 1
+                else "")
             adopted = self.adopt(str(dest), plat, force=False,
-                                 friend_request=(job["title"], job["friend"], expected_sha1))
+                                 friend_request=(job["title"], job["friend"], identity))
+            finished = True
             if adopted.get("ok"):
+                job["resumable"] = False
+                job["detail"] = f"Imported {job['filename']} from {job['friend']}"
+                if self.ready_to_play_enabled() and plat:
+                    job["detail"] += " · setting up the emulator…"
+                    try:
+                        setup = self.make_ready_to_play(plat)
+                    except Exception as err:  # noqa: BLE001 -- the game is imported either way
+                        setup = {"ok": False, "detail": f"emulator setup failed: {err}"}
+                    job["ready_to_play"] = bool(setup.get("ok"))
+                    job["detail"] = (f"Imported {job['filename']} from {job['friend']} · "
+                                     + ("ready to play" if setup.get("ok")
+                                        else (setup.get("detail") or "emulator not set up")))
                 job["state"] = "done"
-                job["detail"] = f"Imported {safe_name} from {job['friend']}"
             else:
                 refused = (adopted.get("refused") or [{}])[0]
                 job["state"] = "failed"
                 job["error"] = refused.get("reason") or adopted.get("reason") or adopted.get("error") or "Import refused"
                 job["detail"] = job["error"]
+        except TransferCancelled:
+            finished = True
+            job["state"], job["detail"] = "cancelled", "Cancelled"
         except Exception as exc:  # noqa: BLE001
             job["state"] = "failed"
             job["error"] = str(exc)
             job["detail"] = str(exc)
+            # Whatever arrived is kept, so Retry carries on from it.
+            job["resumable"] = staging_dir.is_dir() and any(staging_dir.rglob("*"))
         finally:
-            shutil.rmtree(staging_dir, ignore_errors=True)
+            if finished:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+
+    def _peer_get(self, peer, bases, headers, path_qs: str):
+        """GET one peer-facing URL, home network first. Returns the response or raises."""
+        import requests as _rq
+        from .federation import url_candidates
+
+        lan = set(url_candidates(peer.lan_url))
+        last = ""
+        for base in bases:
+            try:
+                return _rq.get(base.rstrip("/") + path_qs, headers=headers,
+                               timeout=(3 if base in lan else 15, 120),
+                               allow_redirects=False)
+            except _rq.RequestException as err:
+                last = str(err)
+        raise ValueError(f"could not reach {peer.name}: {last}" if last
+                         else f"could not reach {peer.name}")
+
+    def _peer_manifest(self, peer, bases, headers, game_query: str) -> dict | None:
+        """The friend's list of files for one game, or None for an older friend."""
+        response = self._peer_get(peer, bases, headers,
+                                  f"/api/v1/peer/shelf?manifest=1&{game_query}")
+        try:
+            body = response.json()
+        except ValueError:
+            body = None
+        finally:
+            response.close()
+        if response.status_code == 401:
+            raise ValueError(f"{peer.name} refused the credential -- they may have "
+                             "removed you, or not confirmed you yet")
+        if response.status_code != 200:
+            raise ValueError((body or {}).get("error") if isinstance(body, dict) and body.get("error")
+                             else f"{peer.name} answered HTTP {response.status_code}")
+        if isinstance(body, dict) and isinstance(body.get("files"), list):
+            return body
+        # An older ROMarr ignores `manifest` and answers with its shelf.
+        return None
+
+    def _pull_manifest(self, peer, job, bases, headers, manifest: dict,
+                       staging_dir: Path, query_prefix: str) -> tuple[Path, str]:
+        """Download and check every file a manifest names. Returns what to import."""
+        import json as _json
+        import requests as _rq
+        import shutil
+        from urllib.parse import quote
+        from .federation import url_candidates
+        from .peer_transfer import (MAX_SET_FILES, download_to, safe_folder,
+                                    safe_relative, sha256_file)
+
+        _, cancel_set = self._p2p_state()
+        plat = ""
+        if not job.get("emulator"):
+            requested = job["platform"]
+            received = resolve(str(manifest.get("platform") or "") or requested)
+            if received is None or (requested and received.slug != requested):
+                raise ValueError("friend returned an invalid or different platform")
+            plat = received.slug
+        folder = safe_folder(manifest.get("folder") or "")
+        raw_files = manifest.get("files") or []
+        if not raw_files or len(raw_files) > MAX_SET_FILES:
+            raise ValueError("your friend's ROMarr sent an empty or oversized file list")
+        files = []
+        seen = set()
+        for row in raw_files:
+            rel = safe_relative(str((row or {}).get("path") or ""))
+            size = int((row or {}).get("size") or 0)
+            key = rel.as_posix().casefold()
+            if size < 0 or key in seen:
+                raise ValueError("your friend's ROMarr sent a malformed file list")
+            seen.add(key)
+            files.append((rel, size))
+        total = sum(size for _, size in files)
+        game_root = staging_dir / "game"
+        target_root = game_root / folder if folder else game_root
+        target_root.mkdir(parents=True, exist_ok=True)
+        verified_log = staging_dir / "verified.json"
+        try:
+            verified = set(_json.loads(verified_log.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            verified = set()
+        have = sum(size for rel, size in files if rel.as_posix() in verified)
+        free = shutil.disk_usage(staging_dir).free
+        if free < (total - have) + 256 * 1024 * 1024:
+            raise ValueError(f"not enough free space: this game needs {(total - have) // 1048576} MB "
+                             f"and {free // 1048576} MB is free")
+        label = folder or files[0][0].name
+        with self._lock:
+            job["filename"] = label
+            job["bytes_total"] = total
+        lan = set(url_candidates(peer.lan_url))
+        started = time.monotonic()
+        done_before = 0
+        for index, (rel, size) in enumerate(files, 1):
+            target = target_root.joinpath(*rel.parts)
+            if not target.resolve().is_relative_to(target_root.resolve()):
+                raise ValueError("unsafe file name in the transfer")
+            if rel.as_posix() in verified and target.is_file() and target.stat().st_size == size:
+                done_before += size
+                continue
+            file_query = f"{query_prefix}&file={quote(rel.as_posix())}"
+
+            def progress(done, _before=done_before, _name=rel.name, _index=index):
+                elapsed = max(0.05, time.monotonic() - started)
+                current = _before + done
+                job["bytes_done"] = current
+                job["speed_bps"] = int(max(0, current - have) / elapsed)
+                job["percent"] = round(current * 100.0 / total, 1) if total > 0 else 0.0
+                job["detail"] = (f"Downloading {_name} ({current // 1048576} MB"
+                                 + (f", file {_index} of {len(files)})" if len(files) > 1 else ")"))
+
+            download_to(_rq.get, peer.addresses(), file_query.replace("?", "?download=1&", 1),
+                        headers, target, size,
+                        cancelled=lambda: job["id"] in cancel_set, progress=progress,
+                        connect_timeout=lambda base: 3 if base in lan else 15)
+            response = self._peer_get(peer, peer.addresses(), headers,
+                                      file_query.replace("?", "?checksum=1&", 1))
+            try:
+                theirs = str((response.json() or {}).get("sha256") or "").lower()
+            except ValueError:
+                theirs = ""
+            finally:
+                response.close()
+            if response.status_code != 200 or len(theirs) != 64:
+                raise ValueError(f"{peer.name} could not confirm the checksum of {rel.name}")
+            if sha256_file(target) != theirs:
+                target.unlink(missing_ok=True)
+                raise ValueError(f"{rel.name} arrived damaged or changed on {peer.name}'s "
+                                 "server while copying; retry to fetch it again")
+            verified.add(rel.as_posix())
+            verified_log.write_text(_json.dumps(sorted(verified)), encoding="utf-8")
+            done_before += size
+        if folder:
+            return target_root, plat
+        return target_root.joinpath(*files[0][0].parts), plat
+
+    def _pull_single(self, peer, job, bases, headers, staging_dir: Path,
+                     romm_file, game_query: str) -> tuple[Path, str]:
+        """One file from a RomM friend or an older ROMarr, resumable."""
+        import requests as _rq
+        from urllib.parse import quote
+        from .federation import url_candidates
+        from .peer_transfer import download_to
+
+        _, cancel_set = self._p2p_state()
+        if romm_file:
+            qs = f"/api/roms/{romm_file['id']}/content/{quote(romm_file['filename'], safe='')}"
+        else:
+            qs = f"/api/v1/peer/shelf?download=1&{game_query}"
+        raw = staging_dir / "single.download"
+        lan = set(url_candidates(peer.lan_url))
+        started = time.monotonic()
+
+        def progress(done):
+            elapsed = max(0.05, time.monotonic() - started)
+            job["bytes_done"] = done
+            job["speed_bps"] = int(done / elapsed)
+            total = job.get("bytes_total") or 0
+            job["percent"] = round(done * 100.0 / total, 1) if total else 0.0
+            job["detail"] = f"Downloading {job.get('filename') or job['title']} ({done // 1048576} MB)"
+
+        meta_file = staging_dir / "single.json"
+        headers_seen = download_to(_rq.get, bases, qs, headers, raw, 0,
+                                   cancelled=lambda: job["id"] in cancel_set,
+                                   progress=progress,
+                                   connect_timeout=lambda base: 3 if base in lan else 15)
+        import json as _json
+        if headers_seen:
+            meta_file.write_text(_json.dumps({k: headers_seen.get(k, "") for k in
+                                              ("X-ROMarr-Filename", "X-ROMarr-Platform")}),
+                                 encoding="utf-8")
+        try:
+            meta = _json.loads(meta_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
+        raw_name = (romm_file["filename"] if romm_file else
+                    meta.get("X-ROMarr-Filename") or f"{job['title']}.bin")
+        safe_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", Path(raw_name).name).strip(" .") or "game.bin"
+        requested = job["platform"]
+        received = resolve((meta.get("X-ROMarr-Platform") if not romm_file else "") or requested)
+        if received is None or (requested and received.slug != requested):
+            raise ValueError("friend returned an invalid or different platform")
+        game_dir = staging_dir / "game"
+        game_dir.mkdir(parents=True, exist_ok=True)
+        dest = game_dir / safe_name
+        os.replace(raw, dest)
+        job["filename"] = safe_name
+        # Refuse loose multi-file disc sheets (.cue/.gdi/.m3u) whose
+        # referenced tracks were not transferred, so we never publish an
+        # unbootable disc or falsely report `done`.
+        if dest.suffix.lower() in (".cue", ".gdi", ".m3u"):
+            from .selection import _cue_and_gdi_names, _playlist_names
+            raw_sheet = dest.read_text(encoding="utf-8", errors="replace")
+            refs = (_playlist_names(raw_sheet) if dest.suffix.lower() == ".m3u"
+                    else _cue_and_gdi_names(raw_sheet))
+            missing_tracks = [ref for ref in refs if not (game_dir / Path(ref).name).is_file()]
+            if missing_tracks or not refs:
+                sample = ", ".join(missing_tracks[:3]) if missing_tracks else "track files"
+                raise ValueError(
+                    f"Incomplete multi-file disc sheet ({dest.suffix}): missing {sample}. "
+                    f"Ask your friend to update ROMarr, or convert to .chd/.iso, before P2P transfer.")
+        return dest, received.slug
 
     def netplay_invite(self, peer_id: str, title: str,
                        platform: str = "") -> dict:
@@ -12789,6 +13713,69 @@ def make_handler(service: ROMarr):
                 # Navigation can cancel an in-flight fetch before its reply.
                 self.close_connection = True
 
+        def _send_peer_file(self, fpath: Path, plat_slug: str):
+            """Stream one shared file to a peer, honouring `Range` and `If-Range`.
+
+            The `ETag` changes whenever the file may have, and a resume that
+            carries a stale one gets the whole file back rather than the rest
+            of a different file -- which is what keeps a resumed transfer
+            from splicing two versions together.
+            """
+            from .peer_transfer import etag
+
+            size = fpath.stat().st_size
+            tag = etag(fpath)
+            start, end = 0, size - 1
+            status = 200
+            rng = self.headers.get("Range", "")
+            if_range = self.headers.get("If-Range", "")
+            if if_range and if_range != tag:
+                rng = ""
+            if rng.startswith("bytes=") and size > 0:
+                part = rng[6:].split(",", 1)[0].strip()
+                a, sep, b = part.partition("-")
+                if sep:
+                    try:
+                        if not a and b:
+                            suffix = int(b)
+                            if suffix > 0:
+                                start = max(0, size - suffix)
+                                end = size - 1
+                                status = 206
+                        elif a:
+                            start = int(a)
+                            end = min(int(b), size - 1) if b else size - 1
+                            if 0 <= start <= end < size:
+                                status = 206
+                            else:
+                                start, end = 0, size - 1
+                    except ValueError:
+                        start, end = 0, size - 1
+            length = max(0, end - start + 1) if size > 0 else 0
+            self.send_response(status)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", tag)
+            self.send_header("Content-Length", str(length))
+            if status == 206:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            safe_disp = fpath.name.replace('"', "_").replace("\r", "").replace("\n", "")
+            self.send_header("Content-Disposition", f'attachment; filename="{safe_disp}"')
+            self.send_header("X-ROMarr-Filename", safe_disp)
+            self.send_header("X-ROMarr-Platform", plat_slug)
+            self.end_headers()
+            with fpath.open("rb") as handle:
+                if start:
+                    handle.seek(start)
+                remaining = length
+                while remaining > 0:
+                    chunk = handle.read(min(262144, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+            return None
+
         def _json(self, code: int, payload):
             self._send(code, json.dumps(payload).encode(), "application/json")
 
@@ -13504,7 +14491,7 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/systems/readiness":
                 try:
                     from . import runtime_setup as _rs
-                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    mgr = service.runtime_manager()
                     plat = (query.get("platform") or [""])[0].strip()
                     result = mgr.system_readiness(plat) if plat else mgr.list_systems()
                     return self._json(200, result)
@@ -13966,6 +14953,8 @@ def make_handler(service: ROMarr):
                 return self._json(200, service.switch_updates((query.get("refresh") or [""])[0] == "1"))
             if route.path == "/api/v1/switch/gaps":
                 return self._json(200, service.switch_updates(cached_only=True))
+            if route.path == "/api/v1/switch/nsz":
+                return self._json(200, service.switch_nsz_status())
             if route.path == "/api/v1/file-reports":
                 return self._json(200, service.report_manager().list())
             if route.path == "/api/v1/setup/status":
@@ -14016,61 +15005,56 @@ def make_handler(service: ROMarr):
                     self.headers.get("X-Peer-Token", ""))
                 if peer is None:
                     return self._json(401, {"error": "unknown peer"})
-                if (query.get("download") or [""])[0] == "1":
-                    title = (query.get("title") or [""])[0]
-                    plat = (query.get("platform") or [""])[0]
+                arg = lambda name: (query.get(name) or [""])[0]  # noqa: E731
+                if arg("emulators") == "1":
+                    rows, why = service.peer_emulators(peer)
+                    if why:
+                        return self._json(403, {"error": why})
+                    return self._json(200, {"items": rows, "origin": service.federation.name})
+                wants_file = arg("download") == "1" or arg("checksum") == "1"
+                if arg("manifest") == "1" or (wants_file and (arg("file") or arg("emulator") or arg("bios"))):
+                    # The whole-game protocol: a manifest names every file of
+                    # one game (or one emulator package), and each file is
+                    # then fetched and checked by naming a member of that
+                    # manifest -- never by a path the caller chose.
+                    if arg("emulator"):
+                        folder, members, err = service.peer_emulator_set(peer, arg("emulator"))
+                        plat_slug = ""
+                    elif arg("bios"):
+                        folder, members, err = service.peer_bios_set(peer, arg("bios"), arg("platform"))
+                        plat_slug = ""
+                    else:
+                        folder, members, plat_slug, err = service.peer_resolve_set(
+                            peer, arg("title"), arg("platform"), arg("sha1"))
+                    if err:
+                        code = 403 if ("not enabled" in err or "has not shared" in err) else 404
+                        return self._json(code, {"error": err})
+                    if arg("manifest") == "1":
+                        files = []
+                        for rel, fpath in members:
+                            info = fpath.stat()
+                            files.append({"path": rel, "size": info.st_size})
+                        return self._json(200, {"version": 1, "folder": folder,
+                                                "platform": plat_slug, "files": files,
+                                                "bytes": sum(f["size"] for f in files)})
+                    member = next((fp for rel, fp in members if rel == arg("file")), None)
+                    if member is None:
+                        return self._json(404, {"error": "that file is not part of this game"})
+                    if arg("checksum") == "1":
+                        return self._json(200, {"path": arg("file"),
+                                                "size": member.stat().st_size,
+                                                "sha256": service.peer_hashes().sha256(member)})
+                    return self._send_peer_file(member, plat_slug)
+                if arg("download") == "1":
                     fpath, plat_slug, err = service.peer_resolve_file(
-                        peer, title, plat, (query.get("sha1") or [""])[0])
+                        peer, arg("title"), arg("platform"), arg("sha1"))
                     if fpath is None:
                         code = 403 if "not enabled" in err else 404
                         return self._json(code, {"error": err})
-                    size = fpath.stat().st_size
-                    start, end = 0, size - 1
-                    status = 200
-                    rng = self.headers.get("Range", "")
-                    if rng.startswith("bytes=") and size > 0:
-                        part = rng[6:].split(",", 1)[0].strip()
-                        a, sep, b = part.partition("-")
-                        if sep:
-                            try:
-                                if not a and b:
-                                    suffix = int(b)
-                                    if suffix > 0:
-                                        start = max(0, size - suffix)
-                                        end = size - 1
-                                        status = 206
-                                elif a:
-                                    start = int(a)
-                                    end = min(int(b), size - 1) if b else size - 1
-                                    if 0 <= start <= end < size:
-                                        status = 206
-                                    else:
-                                        start, end = 0, size - 1
-                            except ValueError:
-                                start, end = 0, size - 1
-                    length = max(0, end - start + 1) if size > 0 else 0
-                    self.send_response(status)
-                    self.send_header("Content-Type", "application/octet-stream")
-                    self.send_header("Accept-Ranges", "bytes")
-                    self.send_header("Content-Length", str(length))
-                    if status == 206:
-                        self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-                    safe_disp = fpath.name.replace('"', "_").replace("\r", "").replace("\n", "")
-                    self.send_header("Content-Disposition", f'attachment; filename="{safe_disp}"')
-                    self.send_header("X-ROMarr-Filename", safe_disp)
-                    self.send_header("X-ROMarr-Platform", plat_slug)
-                    self.end_headers()
-                    with fpath.open("rb") as handle:
-                        if start:
-                            handle.seek(start)
-                        remaining = length
-                        while remaining > 0:
-                            chunk = handle.read(min(262144, remaining))
-                            if not chunk:
-                                break
-                            self.wfile.write(chunk)
-                            remaining -= len(chunk)
-                    return
+                    if fpath.is_dir():
+                        return self._json(409, {"error": "this game is a folder of files; "
+                                                         "update ROMarr on your side to copy it"})
+                    return self._send_peer_file(fpath, plat_slug)
                 try:
                     offset = max(0, int((query.get("offset") or ["0"])[0] or 0))
                     limit = max(1, min(int((query.get("limit") or [str(SHELF_PAGE)])[0]
@@ -14107,10 +15091,19 @@ def make_handler(service: ROMarr):
                     limit=int((query.get("limit") or ["200"])[0] or 200),
                     refresh=(query.get("refresh") or [""])[0] == "1"))
             if route.path == "/api/v1/peer":
+                folder = service.shared_emulators_dir()
                 return self._json(200, {
                     "name": service.federation.name,
                     "url": service.federation.url,
+                    "emulators_folder": str(folder or ""),
+                    "bios_folder": str(service.bios_folder() or ""),
+                    "bios_folder_setting": str(service.store.settings.get("bios_share_path") or ""),
+                    "emulator_source": str(service.store.settings.get("emulator_source_peer") or ""),
+                    "ready_to_play": service.ready_to_play_enabled(),
                     "peers": service.federation.status()})
+            if route.path == "/api/v1/friends/emulators":
+                return self._json(200, service.friend_emulators(
+                    (query.get("peer_id") or [""])[0]))
             if route.path == "/api/v1/ecosystem":
                 from .ecosystem import as_dict
                 return self._json(200, {"categories": as_dict()})
@@ -14312,6 +15305,12 @@ def make_handler(service: ROMarr):
                     present=missing not in ("1", "true", "yes")))
             if route.path == "/api/queue":
                 return self._json(200, [asdict(i) for i in service.queue])
+            if route.path == "/api/v1/release/linked":
+                game = (query.get("game") or [""])[0].strip()
+                if not game:
+                    return self._json(400, {"error": "game is required", "items": []})
+                return self._json(200, service.linked_candidates(
+                    game, (query.get("platform") or [""])[0]))
             if route.path == "/api/v1/release":
                 game = (query.get("game") or [""])[0].strip()
                 if not game:
@@ -14677,8 +15676,10 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/themes":
                 # One route, like saved Discover filters: {"theme"} saves or
                 # replaces a theme of your own, {"theme", "check": true} only
-                # validates it (the editor's live readability check), and
-                # {"id", "delete": true} removes one.
+                # validates it (the editor's live readability check),
+                # {"theme", "fix": true} returns it with unreadable text
+                # colours moved to their nearest readable shade (nothing is
+                # saved), and {"id", "delete": true} removes one.
                 if not isinstance(body, dict):
                     return self._json(400, {"error": "expected a JSON object"})
                 try:
@@ -14686,6 +15687,10 @@ def make_handler(service: ROMarr):
                         themes = ui_themes.delete(service.store.settings, body.get("id"))
                         service.store.update_settings({ui_themes.SETTING_KEY: themes})
                         return self._json(200, {"custom": themes})
+                    if body.get("fix"):
+                        fixed, changed = ui_themes.autofix(body.get("theme"))
+                        return self._json(200, {"ok": True, "theme": fixed,
+                                                "changed": changed})
                     if body.get("check"):
                         return self._json(200, {"ok": True,
                                                 "theme": ui_themes.normalize(body.get("theme"))})
@@ -15147,15 +16152,32 @@ def make_handler(service: ROMarr):
                     return self._json(400, {
                         "error": "unknown scope or access",
                         "scopes": list(SCOPES), "access": list(ACCESS)})
-                peer.scope, peer.access = scope, access
+                lan_url = peer.lan_url
+                if body.get("lan_url") is not None:
+                    from .federation import ensure_scheme
+                    raw_lan = str(body.get("lan_url") or "").strip()
+                    lan_url = ensure_scheme(raw_lan) if raw_lan else ""
+                    if raw_lan and not lan_url:
+                        return self._json(400, {"error": "the home-network address should look "
+                                                         "like http://192.168.1.20:6868"})
+                peer.scope, peer.access, peer.lan_url = scope, access, lan_url
                 if body.get("platforms") is not None:
                     peer.platforms = tuple(body.get("platforms") or ())
+                if body.get("libraries") is not None:
+                    peer.libraries = tuple(str(name).strip() for name in
+                                           (body.get("libraries") or ()) if str(name).strip())
+                if body.get("share_emulators") is not None:
+                    peer.share_emulators = bool(body.get("share_emulators"))
                 if body.get("delegate_users") is not None:
                     peer.delegate_users = bool(body.get("delegate_users"))
                 service.save_peers()
+                service.forget_peer_projection(peer.peer_id)
                 return self._json(200, {"peer_id": peer.peer_id,
                                         "scope": peer.scope,
-                                        "access": peer.access})
+                                        "access": peer.access,
+                                        "libraries": list(peer.libraries),
+                                        "share_emulators": peer.share_emulators,
+                                        "lan_url": peer.lan_url})
             if route.path == "/api/v1/peer/netplay":
                 # A peer proposing a session. The answer is about bytes.
                 peer = service.federation.authenticate(
@@ -15342,6 +16364,26 @@ def make_handler(service: ROMarr):
                     str(body.get("platform") or ""),
                     dry_run=bool(body.get("dry_run", True)),
                     limit=int(body.get("limit") or 500)))
+            if route.path == "/api/v1/friends/transfers/retry":
+                return self._json(200, service.friend_transfer_retry(str(body.get("id") or "")))
+            if route.path == "/api/v1/friends/emulators/install":
+                peer_id = str(body.get("peer_id") or "")
+                if body.get("all"):
+                    return self._json(200, service.friend_install_emulators(peer_id))
+                return self._json(200, service.friend_install_emulator(
+                    peer_id, str(body.get("entry") or "")))
+            if route.path == "/api/v1/friends/emulators/source":
+                if body.get("ready_to_play") is not None:
+                    service.store.settings["ready_to_play_after_transfer"] = bool(body.get("ready_to_play"))
+                    service.store.save()
+                if body.get("peer_id") is None:
+                    return self._json(200, {"ok": True, "ready_to_play": service.ready_to_play_enabled()})
+                return self._json(200, {**service.set_emulator_source(str(body.get("peer_id") or "")),
+                                        "ready_to_play": service.ready_to_play_enabled()})
+            if route.path == "/api/v1/peer/emulators-folder":
+                return self._json(200, service.set_emulators_share_path(str(body.get("path") or "")))
+            if route.path == "/api/v1/peer/bios-folder":
+                return self._json(200, service.set_bios_folder(str(body.get("path") or "")))
             if route.path == "/api/v1/friends/transfers/cancel":
                 return self._json(200, service.friend_transfers_cancel(
                     str(body.get("id") or ""),
@@ -15487,6 +16529,22 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/switch/ignore":
                 try:
                     return self._json(200, service.switch_ignore(body))
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+            if route.path in ("/api/v1/switch/package", "/api/v1/switch/package/run"):
+                try:
+                    if route.path == "/api/v1/switch/package":
+                        return self._json(200, service.switch_package_info(body))
+                    return self._json(202, service.switch_package_run(body))
+                except PermissionError as exc:
+                    return self._json(403, {"error": str(exc)})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+            if route.path == "/api/v1/switch/nsz/convert":
+                try:
+                    return self._json(202, service.switch_nsz_convert(body))
+                except PermissionError as exc:
+                    return self._json(403, {"error": str(exc)})
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
             if route.path in ("/api/v1/file-reports/submit", "/api/v1/file-reports/quarantine",
@@ -15980,7 +17038,7 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/emulators/auto-install":
                 try:
                     from . import runtime_setup as _rs
-                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    mgr = service.runtime_manager()
                     slug = str(body.get("id") or "").strip().lower()
                     if not slug:
                         raise ValueError("Emulator id is required")
@@ -16022,7 +17080,7 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/systems/setup":
                 try:
                     from . import runtime_setup as _rs
-                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    mgr = service.runtime_manager()
                     prefer = body.get("prefer_standalone")
                     result = mgr.setup_system(
                         str(body.get("platform") or ""),
@@ -16047,7 +17105,7 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/systems/autofind":
                 try:
                     from . import runtime_setup as _rs
-                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    mgr = service.runtime_manager()
                     extra = body.get("folders") if isinstance(body.get("folders"), list) else []
                     return self._json(200, mgr.auto_find(extra_folders=[str(x) for x in extra]))
                 except (ValueError, OSError) as err:
@@ -16068,7 +17126,7 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/systems/launch":
                 try:
                     from . import runtime_setup as _rs
-                    mgr = _rs.RuntimeSetupManager(service.store.path.parent)
+                    mgr = service.runtime_manager()
                     prefer = body.get("prefer_standalone")
                     fs = body.get("fullscreen")
                     result = mgr.launch_game(

@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "cinema-night",
+  "name": "Cinema Night",
+  "author": "ROMarr",
+  "description": "Deep black and a cool cinema blue, in the style of the classic home media server.",
+  "base": "dark",
+  "radius": "default",
+  "colors": {
+    "bg": "#101010",
+    "surface": "#181818",
+    "surface-2": "#202020",
+    "surface-3": "#2b2b2b",
+    "rail": "#0a0a0a",
+    "rail-2": "#1d1d1d",
+    "line": "#2a2a2a",
+    "line-soft": "#1c1c1c",
+    "fg": "#f0f0f0",
+    "fg-2": "#bdbdbd",
+    "dim": "#8f8f8f",
+    "ok": "#52c46b",
+    "warn": "#f0b03c",
+    "bad": "#f2655f",
+    "info": "#00a4dc",
+    "art": "#050505",
+    "accent": "#00a4dc"
+  }
+}

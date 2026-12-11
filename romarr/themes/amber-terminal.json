@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "amber-terminal",
+  "name": "Amber Terminal",
+  "author": "ROMarr",
+  "description": "Amber phosphor on black glass, like an old terminal at night.",
+  "base": "dark",
+  "radius": "sharp",
+  "font": "mono",
+  "texture": "scanlines",
+  "colors": {
+    "bg": "#0c0803",
+    "surface": "#16100a",
+    "surface-2": "#1e170e",
+    "surface-3": "#2b2114",
+    "rail": "#090602",
+    "rail-2": "#1e170e",
+    "line": "#3b2d19",
+    "line-soft": "#241b10",
+    "fg": "#ffb43c",
+    "fg-2": "#e7a040",
+    "dim": "#b88030",
+    "ok": "#b8e05a",
+    "warn": "#ffd23c",
+    "bad": "#ff6a4d",
+    "info": "#ffc86b",
+    "art": "#050301",
+    "accent": "#ffb43c"
+  }
+}

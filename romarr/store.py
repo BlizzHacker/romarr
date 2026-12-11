@@ -388,6 +388,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "compress_switch_xci": False,
     # "<solid|block>:<level>", level 1-22. An .xci is always sent as block.
     "nsz_compression": "block:18",
+    # Turn each imported Switch .nsz into an .nsp with ROMarr's built-in
+    # converter (switch_nsz), for players that cannot read NSZ. Needs no keys.
+    # Off by default, and never on together with compress_switch_imports.
+    "decompress_switch_imports": False,
+    # The operator's own prod.keys (a file or the folder holding it), used only
+    # by the external nsz tool for NSP to NSZ and XCI/XCZ. ROMarr ships, fetches
+    # and copies no keys; "" means none set.
+    "switch_keys_path": "",
     "keep_update_versions": 0,      # update_retention.py: 0 keeps every update
     "ui_language": "",              # i18n.py: "" follows the browser
     "lancache_steam_prefill": "",   # lancache.py: path to SteamPrefill; "" is off
@@ -1217,9 +1225,24 @@ class Store:
                 if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
                     raise ValueError("FlareSolverr URL must start with http:// or https://")
             patch = dict(patch, flaresolverr_url=raw_solver)
-        for key in ("compress_switch_imports", "compress_switch_xci", "auto_clear_failed_queue"):
+        for key in ("compress_switch_imports", "compress_switch_xci", "auto_clear_failed_queue",
+                    "decompress_switch_imports"):
             if key in patch and not isinstance(patch[key], bool):
                 raise ValueError(f"{key} must be true or false")
+        compress_on = patch.get("compress_switch_imports",
+                                self.settings.get("compress_switch_imports")) is True
+        decompress_on = patch.get("decompress_switch_imports",
+                                  self.settings.get("decompress_switch_imports")) is True
+        if compress_on and decompress_on:
+            raise ValueError("Switch imports can be compressed to NSZ or decompressed to NSP, "
+                             "not both; turn one of them off")
+        if "switch_keys_path" in patch:
+            keys_path = patch["switch_keys_path"]
+            if keys_path is None:
+                keys_path = ""
+            if not isinstance(keys_path, str) or len(keys_path) > 4096 or "\0" in keys_path:
+                raise ValueError("switch_keys_path must be a path")
+            patch = dict(patch, switch_keys_path=keys_path.strip())
         if "nsz_compression" in patch:
             from .switch_compress import parse_compression
             patch = dict(patch, nsz_compression=parse_compression(patch["nsz_compression"]))

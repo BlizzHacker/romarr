@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "console-channel",
+  "name": "Console Channel",
+  "author": "ROMarr",
+  "description": "Clean white and sky blue, after the friendly menus of family game consoles.",
+  "base": "light",
+  "radius": "round",
+  "font": "rounded",
+  "texture": "dots",
+  "colors": {
+    "bg": "#e9eef3",
+    "surface": "#ffffff",
+    "surface-2": "#f5f8fb",
+    "surface-3": "#e2e8ef",
+    "rail": "#ffffff",
+    "rail-2": "#edf2f7",
+    "line": "#d5dde6",
+    "line-soft": "#e6ecf2",
+    "fg": "#1d2733",
+    "fg-2": "#3f4c5c",
+    "dim": "#66737f",
+    "ok": "#1f9d55",
+    "warn": "#a86b00",
+    "bad": "#d0342c",
+    "info": "#1b78c8",
+    "art": "#dfe6ee",
+    "accent": "#34bdf2"
+  }
+}
