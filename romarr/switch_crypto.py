@@ -7,8 +7,8 @@ NCAs as downloaded content. Both use keys from the keys file the user points
 ROMarr at (`switch_keys_path`). ROMarr never ships, downloads or copies keys,
 and no key value is ever logged, stored or returned.
 
-Fresh code: AES comes from OpenSSL's libcrypto, the cryptography package or
-ROMarr's own pure-Python AES through `switch_nsz`'s backend search; XTS is built on AES-ECB here so that
+Fresh code: AES comes from OpenSSL's libcrypto or ROMarr's own pure-Python
+AES through `switch_nsz`'s backend search; XTS is built on AES-ECB here so that
 the Switch's big-endian sector tweak is explicit.
 """
 from __future__ import annotations
@@ -146,26 +146,13 @@ class _LibcryptoEcb(_Ecb):
         return self._run(key, data, 0)
 
 
-class _CryptographyEcb(_Ecb):
-    name = "cryptography"
-
-    def __init__(self):
-        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-        self._parts = (Cipher, algorithms, modes)
-
-    def encrypt(self, key, data):
-        cipher, algorithms, modes = self._parts
-        ctx = cipher(algorithms.AES(key), modes.ECB()).encryptor()
-        return ctx.update(data) + ctx.finalize()
-
-    def decrypt(self, key, data):
-        cipher, algorithms, modes = self._parts
-        ctx = cipher(algorithms.AES(key), modes.ECB()).decryptor()
-        return ctx.update(data) + ctx.finalize()
-
-
 class _PureEcb(_Ecb):
-    """FIPS-197 AES in plain Python, for hosts with neither libcrypto nor cryptography."""
+    """FIPS-197 AES in plain Python, for hosts without OpenSSL's libcrypto.
+
+    AES-ECB here only ever touches small data (0xC00-byte NCA headers through
+    XTS, 16-byte title keys and key areas), so plain Python costs nothing
+    noticeable and no separate cryptography-package path is kept.
+    """
 
     name = "built-in Python AES (slow)"
 
@@ -190,12 +177,11 @@ def ecb_backend() -> _Ecb:
             factories = [(f"libcrypto ({p})", lambda p=p: _LibcryptoEcb(p), _check_ecb)
                          for p in switch_nsz._candidates("crypto", "libcrypto",
                                                          ("libcrypto.so.3", "libcrypto.so.1.1"))]
-            factories.append(("cryptography", _CryptographyEcb, _check_ecb))
             factories.append(("built-in Python AES", _PureEcb, _check_ecb))
             switch_nsz._backends["ecb"], _ = switch_nsz._first_working(factories)
         backend = switch_nsz._backends["ecb"]
     if backend is None:
-        raise NszError("no AES backend here (install the cryptography package or OpenSSL's libcrypto)")
+        raise NszError("no AES backend passed its self-test here")
     return backend  # type: ignore[return-value]
 
 
