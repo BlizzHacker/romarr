@@ -1429,7 +1429,9 @@ class ROMarr:
         client becomes the reason nothing else can read either.
         """
         delay = 15
-        while not self._closed.is_set():
+        # getattr: tests build bare services with __new__ and drive this loop.
+        closed = getattr(self, "_closed", None)
+        while closed is None or not closed.is_set():
             if not self.game_libraries:
                 # Nothing configured. The shelf stays unknown rather than
                 # becoming an empty list, because "no library is set up" and
