@@ -332,7 +332,7 @@ def audit_coverage(roms: list[dict], collections: list[dict], *, library_root: P
                     resolved = entry.resolve()
                     if resolved in known or any(parent in known for parent in resolved.parents):
                         continue
-                    unindexed.append(str(entry.relative_to(root)))
+                    unindexed.append(entry.relative_to(root).as_posix())
             if (root / "roms").is_dir():
                 break
     else:
@@ -466,7 +466,7 @@ def audit_hygiene(roms: list[dict], *, library_root: Path | None, limit: int = 5
                     _cue_files(text))
             gone = [r for r in refs if not (sheet.parent / r).exists()]
             if gone:
-                broken.append({"file": str(sheet.relative_to(library_root)), "missing": gone[:10]})
+                broken.append({"file": sheet.relative_to(library_root).as_posix(), "missing": gone[:10]})
     unidentified = [list_line(r) for r in roms
                     if r.get("is_unidentified") or r.get("is_identified") is False]
     return {"pal_only": {"count": len(pal), "items": pal[:limit]},

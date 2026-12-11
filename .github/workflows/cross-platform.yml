@@ -96,7 +96,8 @@ jobs:
           tests/test_non_game_plugins.py
 
       - name: Theme files validate
-        run: python scripts/validate_theme.py
+        shell: bash
+        run: python scripts/validate_theme.py romarr/themes/*.json
 
       - name: Whole suite
         shell: bash
@@ -125,3 +126,29 @@ jobs:
       - name: Boot ROMarr, install the preinstalled plugins and load each one
         shell: bash
         run: python scripts/prove_platform.py --plugins
+
+  homebrew:
+    # The Homebrew formula is how most Mac users install ROMarr, and nothing
+    # built it in CI: a broken resource or wrapper reached users with the
+    # release. This installs the formula exactly as the tap publishes it and
+    # runs its own `test do` block (start, health, state file).
+    name: Homebrew formula on macOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the formula from a local tap
+        run: |
+          brew tap-new --no-git local/romarr
+          cp packaging/homebrew/Formula/romarr.rb "$(brew --repository local/romarr)/Formula/romarr.rb"
+          brew install --build-from-source local/romarr/romarr
+
+      - name: Run the formula's own test
+        run: brew test local/romarr/romarr

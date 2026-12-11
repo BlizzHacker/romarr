@@ -14,7 +14,7 @@ def run_js(code):
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js is needed for onboarding interaction checks")
-    result = subprocess.run([node, "-e", code], text=True, capture_output=True, timeout=15)
+    result = subprocess.run([node, "-"], input=code, encoding="utf-8", text=True, capture_output=True, timeout=15)
     assert result.returncode == 0, result.stderr
 
 
