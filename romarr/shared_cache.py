@@ -117,7 +117,10 @@ class RedisClient:
         cfg = self.config
         sock = self._connect_fn((cfg["host"], cfg["port"]), timeout=CONNECT_TIMEOUT)
         if cfg["tls"]:
-            sock = ssl.create_default_context().wrap_socket(sock, server_hostname=cfg["host"])
+            context = ssl.create_default_context()
+            # TLS 1.2 or newer only; older versions are broken.
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            sock = context.wrap_socket(sock, server_hostname=cfg["host"])
         sock.settimeout(IO_TIMEOUT)
         self._sock = sock
         self._reader = _Reader(sock.makefile("rb"))
