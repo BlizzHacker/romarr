@@ -831,3 +831,49 @@ def test_a_shared_folder_file_still_being_written_is_held(tmp_path):
     # yet; it is neither read nor written over until it settles.
     assert set(found) == {"saves/old.srm"}
     assert "saves/new.srm" in remote.held
+
+
+def test_a_copy_being_filled_is_held_however_long_it_takes(tmp_path, monkeypatch):
+    share = tmp_path / "share"
+    target = share / "saves" / "game.srm"
+    target.parent.mkdir(parents=True)
+    remote = save_sync.FolderRemote(share, settle=0)
+    seen = {}
+
+    def no_links(*_args, **_kw):
+        raise PermissionError("this storage has no hard links")
+
+    real_fdopen = save_sync.os.fdopen
+
+    def stalled_fdopen(fd, mode):
+        handle = real_fdopen(fd, mode)
+        if mode == "wb" and target.exists() and not target.read_bytes():
+            # The writer stalls with the name made and no bytes in; even with
+            # no settling time, a scan now holds it instead of reading it.
+            seen["found"] = set(remote.list())
+            seen["held"] = set(remote.held)
+            seen["why"] = remote.held.get("saves/game.srm", "")
+        return handle
+
+    monkeypatch.setattr(save_sync.os, "link", no_links)
+    monkeypatch.setattr(save_sync.os, "fdopen", stalled_fdopen)
+    save_sync._atomic_create(target, b"whole save", None)
+    assert "still being written" in seen.pop("why")
+    assert seen == {"found": set(), "held": {"saves/game.srm"}}
+    assert target.read_bytes() == b"whole save"
+    assert not save_sync.writing_marker(target).exists()
+    assert set(remote.list()) == {"saves/game.srm"}
+
+
+def test_a_marker_left_by_a_stopped_sync_does_not_block_forever(tmp_path, monkeypatch):
+    monkeypatch.setattr(save_sync.os, "link", lambda *a, **k: (_ for _ in ()).throw(PermissionError()))
+    target = tmp_path / "game.srm"
+    marker = save_sync.writing_marker(target)
+    marker.write_bytes(b"")
+    with pytest.raises(save_sync.SaveConflict):
+        save_sync._atomic_create(target, b"from the other device", None)
+    old = time.time() - save_sync.ABANDONED_MARKER_SECONDS - 5
+    os.utime(marker, (old, old))
+    save_sync._atomic_create(target, b"from the other device", None)
+    assert target.read_bytes() == b"from the other device"
+    assert not marker.exists()

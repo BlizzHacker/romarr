@@ -290,6 +290,14 @@ class SaveFolders:
                         skipped.append(f"{rel}: still being written")
                         held.add(rel)
                         continue
+                    # Checked after the name was seen and before it is read:
+                    # a copy being filled always has its marker until it is whole.
+                    if writing_marker(path).exists():
+                        skipped.append(f"{rel}: still being written by a sync "
+                                       f"(if none is running, the copy is unfinished; "
+                                       f"remove {writing_marker(path).name} after checking it)")
+                        held.add(rel)
+                        continue
                     try:
                         sha = self._sha(path, info)
                     except OSError:
@@ -483,9 +491,12 @@ def _create_new(target: Path, data: bytes, mtime: float | None, *, link_from: Pa
 
     A hard link from the finished temporary file is used where the storage
     has them, so the name appears whole. Where it has none (some network
-    shares and phone storage), the name is created with O_EXCL, which also
-    fails when anything has taken it, and then filled; a reader skips it
-    until it has settled. Neither path ever replaces an existing file.
+    shares and phone storage, such as Android's shared storage), the name is
+    created with O_EXCL, which also fails when anything has taken it, and
+    then filled. A hidden marker beside it (:func:`writing_marker`) is made
+    first and removed only once every byte is in; any scan holds a file
+    while its marker is there, however long the writer takes. Neither path
+    ever replaces an existing file.
     """
     try:
         os.link(link_from, target)
@@ -494,20 +505,53 @@ def _create_new(target: Path, data: bytes, mtime: float | None, *, link_from: Pa
         raise SaveConflict("a save with this name appeared while syncing") from None
     except OSError:
         pass
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    marker = writing_marker(target)
     try:
-        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666)
+        os.close(os.open(marker, flags, 0o666))
     except FileExistsError:
-        raise SaveConflict("a save with this name appeared while syncing") from None
+        if target.exists() or not _abandoned(marker):
+            # Another device is writing this name right now.
+            raise SaveConflict("a save with this name is being written elsewhere") from None
+        # Left by a sync that stopped before it made the save; nothing to hold.
+        marker.unlink(missing_ok=True)
+        try:
+            os.close(os.open(marker, flags, 0o666))
+        except FileExistsError:
+            raise SaveConflict("a save with this name is being written elsewhere") from None
     try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if mtime:
-            os.utime(target, (mtime, mtime))
-    except BaseException:
-        target.unlink(missing_ok=True)
-        raise
+        try:
+            fd = os.open(target, flags, 0o666)
+        except FileExistsError:
+            raise SaveConflict("a save with this name appeared while syncing") from None
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            if mtime:
+                os.utime(target, (mtime, mtime))
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+    finally:
+        marker.unlink(missing_ok=True)
+
+
+WRITING_SUFFIX = ".romarr-writing"
+ABANDONED_MARKER_SECONDS = 600
+
+
+def writing_marker(target: Path) -> Path:
+    """The hidden file that says ``target`` is still being filled."""
+    return target.parent / f".{target.name}{WRITING_SUFFIX}"
+
+
+def _abandoned(marker: Path) -> bool:
+    try:
+        return time.time() - marker.stat().st_mtime > ABANDONED_MARKER_SECONDS
+    except FileNotFoundError:
+        return True
 
 
 def _atomic_create(target: Path, data: bytes, mtime: float | None) -> None:
@@ -744,8 +788,10 @@ class FolderRemote:
         # without hard links another device's copy appears by name before its
         # bytes are all in (see :func:`_create_new`), and a held file is
         # neither fetched nor written over.
-        found, _skipped, held = self._folders.scan_full(settle=self.settle)
-        self.held = {rel: f"too large or unreadable on {self.label}" for rel in held}
+        found, skipped, held = self._folders.scan_full(settle=self.settle)
+        reasons = dict(item.split(": ", 1) for item in skipped if ": " in item)
+        self.held = {rel: f"{reasons.get(rel, 'too large or unreadable')} on {self.label}"
+                     for rel in held}
         return found
 
     def fetch(self, entry: Entry) -> bytes:
