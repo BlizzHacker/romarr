@@ -48,6 +48,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/switch/gaps": ("GET", "Cached-only Switch gap summary; never downloads metadata or scans disk."),
     "/api/v1/switch/ignore": ("POST", "Set an explicit per-DLC ignore preference using tid and boolean ignored."),
     "/api/v1/switch/nsz": ("GET", "Built-in NSZ tools: converter backends, nsz tool and keys file presence (never key values), and recent jobs."),
+    "/api/v1/switch/package": ("POST", "Inspect one Switch package (NSP, NSZ, XCI or XCZ): its files, partitions, title IDs from tickets, and the built-in conversions it allows. Takes platform and file, or a confined path."),
+    "/api/v1/switch/package/run": ("POST", "Queue one Switch package job: convert (XCI to NSP, XCZ to XCI/NSP/NSZ, NSZ to NSP without keys; NSP/NSZ to XCI with the operator's keys file), verify, merge (base, updates and DLC into one NSP, or one XCI with keys), split for FAT32, join, or firmware (copy a card's update partition). Never overwrites or removes the source; never returns key values."),
     "/api/v1/switch/nsz/convert": ("POST", "Queue one NSZ job: action decompress (NSZ/NCZ to NSP/NCA, or XCZ with the nsz tool), verify, or compress (nsz tool and the operator's keys). Takes platform and file from the Switch report, or a confined path. Never overwrites or removes the source."),
     "/api/v1/file-reports": ("GET", "Local user reports and snapshot scanner evidence; authentication required."),
     "/api/v1/file-reports/submit": ("POST", "Report a relative library file and queue a bounded snapshot scan."),

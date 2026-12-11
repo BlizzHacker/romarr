@@ -725,6 +725,7 @@ class Outcome:
     bytes_in: int = 0
     bytes_out: int = 0
     seconds: float = 0.0
+    note: str = ""
 
     def to_dict(self) -> dict:
         return asdict(self)

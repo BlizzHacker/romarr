@@ -8137,7 +8137,7 @@ RENDER.media=()=>settingsPage('Media Management',
   +`<div id="s-xci-warn" class="help" style="color:var(--warn);${SETTINGS.compress_switch_xci?'':'display:none'}">
      ${esc(XCI_WARNING)}</div>`
   +fld('nsz_compression','NSZ compression (solid or block, level 1-22; XCZ always uses block)',SETTINGS.nsz_compression||'block:18','text','placeholder="block:18" pattern="(solid|block):([1-9]|1[0-9]|2[0-2])"')
-  +chk('decompress_switch_imports','Decompress Switch imports (NSZ to NSP) with ROMarr\'s built-in converter, for players and installers that cannot read NSZ. The NSZ is kept. Cannot be on together with compressing imports.',SETTINGS.decompress_switch_imports)
+  +chk('decompress_switch_imports','Decompress Switch imports (NSZ to NSP, XCZ to XCI) with ROMarr\'s built-in converter, for players and installers that cannot read NSZ. The compressed file is kept. Cannot be on together with compressing imports.',SETTINGS.decompress_switch_imports)
   +fld('switch_keys_path','Switch keys file: the path on this server to your own prod.keys (or its folder). Only the nsz tool reads it, to compress NSP/XCI and to decompress XCZ. NSZ to NSP needs no keys. ROMarr never ships, downloads or copies keys.',SETTINGS.switch_keys_path||'','text','placeholder="/config/prod.keys" autocomplete="off"')
   +chk('game_package_folders','In RomM libraries, file games with updates and DLC (PlayStation, 3DS, Wii U, Switch) as one game folder: base game in &lt;Title&gt;/, update in update/, DLC in dlc/',SETTINGS.game_package_folders!==false)
   +fld('keep_update_versions','Keep only the newest N updates of each game (0 keeps them all). Older updates in the game\'s folder are deleted when a newer one is imported; a file whose version cannot be read is never deleted.',SETTINGS.keep_update_versions||0,'number','min="0" max="99" step="1"')
@@ -8205,28 +8205,42 @@ RENDER.media=()=>settingsPage('Media Management',
     };
   });
 
-// NSZ tools on the Switch page: per-file actions and the job list (switch_nsz).
+// Switch package tools on the Switch page: per-file actions and the job list
+// (switch_nsz for NSZ and the nsz tool, switch_pack for XCI/XCZ/NSP/NSZ work).
 const nszButtons=(platform,file)=>{
   const ext=(String(file).match(/\.[^.\/]+$/)||[''])[0].toLowerCase();
-  const acts=ext==='.nsz'?[['decompress','Convert to NSP'],['verify','Verify']]
-    :ext==='.xcz'?[['decompress','Convert to XCI (nsz tool)']]
-    :(ext==='.nsp'||ext==='.xci')?[['compress','Compress (nsz tool)']]:[];
-  return acts.map(([a,label])=>` <button class="btn small nsz-run" data-platform="${esc(platform)}" data-file="${esc(file)}" data-action="${a}">${label}</button>`).join('');
+  const b=(endpoint,action,label,to='')=>` <button class="btn small nsz-run" data-endpoint="${endpoint}" data-platform="${esc(platform)}" data-file="${esc(file)}" data-action="${action}" data-to="${to}">${label}</button>`;
+  const out=[];
+  if(ext==='.nsz')out.push(b('package','convert','Convert to NSP','nsp'));
+  if(ext==='.nsp'||ext==='.nsz')out.push(b('package','convert','Make XCI (your keys)','xci'));
+  if(ext==='.xci')out.push(b('package','convert','Convert to NSP','nsp'));
+  if(ext==='.xcz')out.push(b('package','convert','Convert to XCI','xci'),b('package','convert','Convert to NSP','nsp'),b('package','convert','Convert to NSZ','nsz'));
+  if(ext==='.xci'||ext==='.xcz')out.push(b('package','firmware','Extract firmware'));
+  if(ext==='.nsp'||ext==='.xci')out.push(b('nsz','compress','Compress (nsz tool)'));
+  if(['.nsp','.nsz','.xci','.xcz'].includes(ext))out.push(b('package','verify','Verify'),b('package','split','Split for FAT32'));
+  return out.join('');
+};
+const mergeButton=row=>{
+  const files=(row.files||[]).filter(f=>/\.(nsp|nsz|xci|xcz)$/i.test(f));
+  if(files.length<2)return '';
+  const name=String(row.name||row.game||'Merged').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'').replace(/^\.+/,'').trim()+' (merged)';
+  return `<p><button class="btn small pkg-merge" data-platform="${esc(row.platform)}" data-files="${esc(JSON.stringify(files))}" data-name="${esc(name)}" data-to="nsp">Merge base, updates and DLC into one NSP</button> <button class="btn small pkg-merge" data-platform="${esc(row.platform)}" data-files="${esc(JSON.stringify(files))}" data-name="${esc(name)}" data-to="xci">Merge into one XCI (your keys)</button></p>`;
 };
 const nszTools=async(current)=>{
   let data;
-  try{data=await j('/api/v1/switch/nsz');}catch(error){if(current()&&$('#nsz-tools'))$('#nsz-tools').innerHTML=`<h2>NSZ tools</h2><p role="alert">${esc(error.message||'NSZ tools unavailable')}</p>`;return;}
+  try{data=await j('/api/v1/switch/nsz');}catch(error){if(current()&&$('#nsz-tools'))$('#nsz-tools').innerHTML=`<h2>Switch package tools</h2><p role="alert">${esc(error.message||'Switch package tools unavailable')}</p>`;return;}
   const box=$('#nsz-tools');
   if(!current()||!box)return;
   const eng=data.engine||{},keys=data.keys||{};
   const jobs=(data.jobs||[]).map(job=>{const r=job.result||{};
     const pct=job.total?Math.floor(100*job.done/job.total)+'%':'';
-    const state=job.state==='finished'?esc(r.status||'')+(r.error?': '+esc(r.error):''):esc(job.state)+' '+pct;
+    const state=job.state==='finished'?esc(r.status||'')+(r.error?': '+esc(r.error):'')+(r.note?' · '+esc(r.note):''):esc(job.state)+' '+pct;
     return `<li><strong>${esc(job.action)}</strong> ${esc(String(job.source).split(/[\\/]/).pop())} · ${state}</li>`;}).join('');
-  box.innerHTML=`<h2>NSZ tools</h2>
-    <p>Built-in NSZ to NSP converter: <strong>${eng.available?'ready':'unavailable'}</strong>${eng.available?` (zstd: ${esc(eng.zstd)}, AES: ${esc(eng.aes)})`:' · missing '+esc((eng.missing||[]).join('; '))}. It needs no keys and checks every rebuilt NCA against its ID before keeping the NSP. The NSZ is never changed or removed.</p>
+  box.innerHTML=`<h2>Switch package tools</h2>
+    <p>Convert XCI to NSP, XCZ to XCI, NSP or NSZ, merge a game with its updates and DLC, split for FAT32 and extract a card's firmware without keys. Making an XCI from an NSP or NSZ, and marking XCI content as downloaded for installers, uses the keys file set under Settings. New files go beside the source, which is never changed or removed.</p>
+    <p>Built-in NSZ/XCZ decompressor: <strong>${eng.available?'ready':'unavailable'}</strong>${eng.available?` (zstd: ${esc(eng.zstd)}, AES: ${esc(eng.aes)})`:' · missing '+esc((eng.missing||[]).join('; '))}. It needs no keys and checks every rebuilt NCA against its ID before keeping the NSP. The NSZ is never changed or removed.</p>
     <p>nsz tool (compress, XCZ): <strong>${data.nsz_tool?'installed':'not installed'}</strong> · keys file: <strong>${keys.configured?(keys.readable&&keys.has_header_key?'ready':esc(keys.error||'not usable')):'not set'}</strong></p>
-    ${jobs?`<ul>${jobs}</ul>`:'<p class="muted">No NSZ jobs yet. Use the buttons beside each inventory file.</p>'}`;
+    ${jobs?`<ul>${jobs}</ul>`:'<p class="muted">No jobs yet. Use the buttons beside each inventory file.</p>'}`;
   if((data.jobs||[]).some(job=>job.state!=='finished'))setTimeout(()=>{if(current())nszTools(current);},3000);
 };
 
@@ -8253,16 +8267,27 @@ RENDER.switch=async()=>{
           <code>${esc(row.base_tid)}</code><p>Update: <strong>${esc(row.update)}</strong> · installed ${esc(row.installed_version??'unknown')} / latest ${esc(row.latest_version??'unknown')}${row.base_present?'':' · base file missing'}</p>
           <p>${Number(row.dlc_installed)||0} installed DLC IDs · ${row.dlc_total===null?'catalogue coverage unknown':esc(row.dlc_total)+' known regional IDs'}${row.catalog_region?' ('+esc(row.catalog_region)+')':''}</p>
           ${[...(row.dlc_missing||[]).map(d=>({...d,ignored:false})),...(row.dlc_ignored||[]).map(d=>({...d,ignored:true}))].map(d=>`<p>${esc(d.name||d.tid)} <code>${esc(d.tid)}</code> <button class="btn small switch-ignore" data-tid="${esc(d.tid)}" data-ignore="${d.ignored?'false':'true'}">${d.ignored?'Resume tracking':'Ignore this DLC'}</button></p>`).join('')}
-          <details><summary>Inventory files</summary><ul>${row.files.map(f=>`<li>${esc(f)}${nszButtons(row.platform,f)}</li>`).join('')}</ul></details></article>`).join('')}</div></div>
-        <div class="card" id="nsz-tools"><h2>NSZ tools</h2><p class="muted">Loading…</p></div>`;
+          <details><summary>Inventory files</summary><ul>${row.files.map(f=>`<li>${esc(f)}${nszButtons(row.platform,f)}</li>`).join('')}</ul>${mergeButton(row)}</details></article>`).join('')}</div></div>
+        <div class="card" id="nsz-tools"><h2>Switch package tools</h2><p class="muted">Loading…</p></div>`;
       $('#switch-refresh').onclick=()=>load(true);
       document.querySelectorAll('.nsz-run').forEach(button=>button.onclick=async()=>{
         button.disabled=true;
         try{
-          await j('/api/v1/switch/nsz/convert',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({platform:button.dataset.platform,file:button.dataset.file,action:button.dataset.action})});
-          toast('Queued: '+button.dataset.file);
+          const d=button.dataset,payload={platform:d.platform,file:d.file,action:d.action};
+          if(d.to)payload.to=d.to;
+          await j(d.endpoint==='package'?'/api/v1/switch/package/run':'/api/v1/switch/nsz/convert',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+          toast('Queued: '+d.file);
           if(current())nszTools(current);
         }catch(error){if(current()){button.disabled=false;toast(error.message||'Could not queue that file');}}
+      });
+      document.querySelectorAll('.pkg-merge').forEach(button=>button.onclick=async()=>{
+        button.disabled=true;
+        try{
+          const d=button.dataset;
+          await j('/api/v1/switch/package/run',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'merge',platform:d.platform,files:JSON.parse(d.files),name:d.name,to:d.to})});
+          toast('Queued: '+d.name);
+          if(current())nszTools(current);
+        }catch(error){if(current()){button.disabled=false;toast(error.message||'Could not queue the merge');}}
       });
       nszTools(current);
       document.querySelectorAll('.switch-ignore').forEach(button=>button.onclick=async()=>{
