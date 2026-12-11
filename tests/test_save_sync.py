@@ -289,20 +289,28 @@ def pair(tmp_path, monkeypatch):
                   "LIBRARY_PATH": str(tmp_path / "pc_roms"), "ROMARR_API_KEY": "ak"})
     borb.scheduler.stop()
     ant.scheduler.stop()
-    servers = [ThreadingHTTPServer(("127.0.0.1", 0), make_handler(s)) for s in (borb, ant)]
-    for srv in servers:
-        threading.Thread(target=srv.serve_forever, daemon=True).start()
-    b_url, a_url = (f"http://127.0.0.1:{srv.server_port}" for srv in servers)
-    borb.federation.url, ant.federation.url = b_url, a_url
-    invite = borb.federation.invite("Server")
-    ant_peer = ant.federation.redeem(invite.blob())
-    borb_peer = borb.federation.accept(invite.peer_id, invite.secret, name="PC", url=a_url)
-    borb.federation.confirm(borb_peer.peer_id)
-    for service, side in ((borb, "server"), (ant, "pc")):
-        service.save_sync_configure({"enabled": True,
-                                     "saves_path": str(tmp_path / side / "my-saves"),
-                                     "states_path": str(tmp_path / side / "my-states")})
+    servers = []
     try:
+        # Each server is stopped at the end once it is serving, even when
+        # the setup after it fails.
+        for service in (borb, ant):
+            srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(service))
+            try:
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+            except BaseException:
+                srv.server_close()
+                raise
+            servers.append(srv)
+        b_url, a_url = (f"http://127.0.0.1:{srv.server_port}" for srv in servers)
+        borb.federation.url, ant.federation.url = b_url, a_url
+        invite = borb.federation.invite("Server")
+        ant_peer = ant.federation.redeem(invite.blob())
+        borb_peer = borb.federation.accept(invite.peer_id, invite.secret, name="PC", url=a_url)
+        borb.federation.confirm(borb_peer.peer_id)
+        for service, side in ((borb, "server"), (ant, "pc")):
+            service.save_sync_configure({"enabled": True,
+                                         "saves_path": str(tmp_path / side / "my-saves"),
+                                         "states_path": str(tmp_path / side / "my-states")})
         yield {"borb": borb, "ant": ant, "borb_peer": borb_peer, "ant_peer": ant_peer,
                "b_url": b_url, "a_url": a_url, "root": tmp_path}
     finally:
@@ -932,3 +940,205 @@ def test_a_stalled_writer_never_frees_or_takes_another_writers_copy(tmp_path, mo
     assert target.read_bytes() == b"from B"
     assert save_sync.writing_markers(target) == [paused]
     assert set(remote.list()) == {"saves/game.srm"}
+
+
+# -- the third review -----------------------------------------------------------------
+
+def test_the_backup_just_made_is_kept_even_when_the_clock_went_back(tmp_path):
+    device = _folders(tmp_path / "pc")
+    folder = device.backup_root / "Server" / "saves" / "a.srm"
+    folder.mkdir(parents=True)
+    for n in range(save_sync.BACKUPS_PER_FILE):
+        (folder / f"29990101T0000{n:02d}Z-{n:012x}-replaced.srm").write_bytes(b"later")
+    made = device.backup("Server", "saves/a.srm", b"the save just replaced")
+    assert made.read_bytes() == b"the save just replaced"
+    assert len(list(folder.iterdir())) == save_sync.BACKUPS_PER_FILE
+
+
+def test_a_write_through_a_handle_the_emulator_held_open_is_kept(tmp_path, monkeypatch):
+    device = _folders(tmp_path / "pc")
+    live = _write(tmp_path / "pc" / "saves" / "x.srm", b"A")
+    real_create = save_sync._atomic_create
+
+    def emulator_finishes_late(target, data, mtime):
+        # The emulator had the file open before the move, so its next write
+        # lands in the moved-aside file, under its new name.
+        [aside] = live.parent.glob(".save-aside-*")
+        aside.write_bytes(b"C")
+        return real_create(target, data, mtime)
+
+    monkeypatch.setattr(save_sync, "_atomic_create", emulator_finishes_late)
+    device.write("saves/x.srm", b"B", None, label="Server", expect=save_sync.sha256_bytes(b"A"))
+    assert live.read_bytes() == b"B"
+    kept = sorted((device.backup_root / b["id"]).read_bytes() for b in device.backups())
+    assert kept == [b"A", b"C"]
+    assert not list(live.parent.glob(".save-*"))
+
+
+def test_an_unfinished_copy_that_cannot_be_removed_keeps_its_marker(tmp_path, monkeypatch):
+    _no_links(monkeypatch)
+    target = tmp_path / "saves" / "game.srm"
+    target.parent.mkdir(parents=True)
+    real_fdopen, real_unlink = save_sync.os.fdopen, Path.unlink
+
+    def disk_full(fd, mode):
+        handle = real_fdopen(fd, mode)
+        if mode == "wb" and target.exists():
+            handle.close()
+            target.write_bytes(b"half")
+            raise OSError(28, "No space left on device")
+        return handle
+
+    def stuck(self, *args, **kw):
+        if self == target:
+            raise PermissionError("cannot remove")
+        return real_unlink(self, *args, **kw)
+
+    monkeypatch.setattr(save_sync.os, "fdopen", disk_full)
+    monkeypatch.setattr(Path, "unlink", stuck)
+    with pytest.raises(OSError):
+        save_sync._atomic_create(target, b"whole save", None)
+    monkeypatch.undo()
+    assert target.read_bytes() == b"half"
+    [marker] = save_sync.writing_markers(target)
+    remote = FolderRemote(tmp_path, settle=0)
+    assert not remote.list() and "saves/game.srm" in remote.held
+
+
+def test_a_copy_that_fails_is_reported_as_an_error(tmp_path, monkeypatch):
+    device = _folders(tmp_path / "pc")
+    _write(tmp_path / "pc" / "saves" / "a.srm", b"mine")
+    share = FolderRemote(tmp_path / "share", settle=0)
+    (tmp_path / "share" / "saves").mkdir(parents=True)
+
+    def disk_full(*_a, **_kw):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(save_sync, "_atomic_create", disk_full)
+    report = sync_once(device, share, Ledger(tmp_path / "l.json"), settle=0)
+    assert report.failed and "No space left" in report.failed[0]
+    assert not report.skipped
+    summary = save_sync.merge_reports([report])
+    assert any("saves/a.srm" in e and "No space left" in e for e in summary["errors"])
+
+
+def test_downloads_past_the_memory_budget_are_fetched_again_when_needed(tmp_path, monkeypatch):
+    monkeypatch.setattr(save_sync, "FETCH_KEEP_BYTES", 0)
+    fake = _FakeRomm()
+    reads = []
+    real_get = fake.get
+
+    def counting_get(url, **kw):
+        if url.endswith("/content"):
+            reads.append(url)
+        return real_get(url, **kw)
+
+    fake.get = counting_get
+    romm = RommRemote("http://romm.test", lambda: "tok", session=fake)
+    device = _folders(tmp_path / "pc")
+    (tmp_path / "pc" / "saves" / "snes9x").mkdir(parents=True)
+    report = sync_once(device, romm, Ledger(tmp_path / "l.json"), settle=0)
+    assert report.downloaded == ["saves/snes9x/Zelda (USA).srm"]
+    assert (tmp_path / "pc" / "saves" / "snes9x" / "Zelda (USA).srm").read_bytes() == b"argos"
+    assert len(reads) == 2, "read once to hash it and, not kept, again to copy it"
+
+
+def test_a_shared_folder_save_changed_after_the_check_is_not_replaced(tmp_path, monkeypatch):
+    share = FolderRemote(tmp_path / "share", settle=0)
+    live = _write(tmp_path / "share" / "saves" / "a.srm", b"A")
+    seen = Entry("saves/a.srm", 1, OLD, save_sync.sha256_bytes(b"A"), "")
+    real_replace = os.replace
+
+    def other_device_saves_first(src, dst):
+        if Path(src) == live:
+            live.write_bytes(b"C")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(save_sync.os, "replace", other_device_saves_first)
+    with pytest.raises(SaveConflict):
+        share.put("saves/a.srm", b"B", OLD, seen, seen.sha256)
+    assert live.read_bytes() == b"C"
+
+
+def test_an_upload_counts_only_when_the_other_romarr_confirms_it(tmp_path):
+    class _Peer:
+        peer_id, name = "p1", "Server"
+
+    answers = iter([_Response(302), _Response(200, {"ok": True}),
+                    _Response(200, {"sha256": save_sync.sha256_bytes(b"B")})])
+    remote = save_sync.PeerRemote(_Peer(), lambda *a, **k: next(answers))
+    for _ in range(2):
+        with pytest.raises(OSError):
+            remote.put("saves/a.srm", b"B", OLD, None, "")
+    assert remote.put("saves/a.srm", b"B", OLD, None, "").sha256 == save_sync.sha256_bytes(b"B")
+
+
+def test_serve_put_checks_again_as_it_swaps(tmp_path, monkeypatch):
+    device = _folders(tmp_path / "server")
+    live = _write(tmp_path / "server" / "saves" / "a.srm", b"A")
+    real_write = device.write
+
+    def emulator_saves_between(*args, **kw):
+        # After serve_put's own check and before the write reads the file.
+        live.write_bytes(b"C")
+        return real_write(*args, **kw)
+
+    monkeypatch.setattr(device, "write", emulator_saves_between)
+    with pytest.raises(SaveConflict):
+        serve_put(device, "saves/a.srm", b"B", mtime=OLD, claimed_sha="",
+                  expected_sha=save_sync.sha256_bytes(b"A"), label="PC")
+    assert live.read_bytes() == b"C"
+
+
+def test_each_romm_server_and_account_has_its_own_ledger():
+    ids = {RommRemote(url, lambda: "t", session=_FakeRomm(), account=who).id
+           for url, who in (("http://a.test", "wade"), ("http://b.test", "wade"),
+                            ("http://a.test", "kid"))}
+    assert len(ids) == 3 and "romm" not in ids
+    assert RommRemote("http://A.test/", lambda: "t", session=_FakeRomm(), account="wade").id \
+        == RommRemote("http://a.test", lambda: "t", session=_FakeRomm(), account="wade").id
+
+
+def test_romarrs_own_retroarch_setup_is_synced_where_it_saves(tmp_path):
+    from romarr.app import ROMarr
+    data = tmp_path / "data"
+    ra = data / "tools" / "retroarch"
+    (ra / "saves").mkdir(parents=True)
+    (ra / "romarr-retroarch.cfg").write_text(
+        f'libretro_directory = "{ra / "cores"}"\n'
+        f'savefile_directory = "{(ra / "saves").as_posix()}"\n'
+        f'savestate_directory = "{(ra / "states").as_posix()}"\n', encoding="utf-8")
+    service = ROMarr({"ROMARR_DATA": str(data / "romarr.json")})
+    service.scheduler.stop()
+    assert service.save_folders().roots == {"saves": ra / "saves", "states": ra / "states"}
+
+
+def test_settings_that_cannot_be_saved_are_not_changed(tmp_path, monkeypatch):
+    from romarr.app import ROMarr
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "data" / "romarr.json")})
+    service.scheduler.stop()
+
+    def full_disk(**_kw):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(service.store, "save", full_disk)
+    result = service.save_sync_configure({"enabled": True})
+    assert result["ok"] is False and "could not be saved" in result["error"]
+    assert "save_sync_enabled" not in service.store.settings
+
+
+def test_a_refused_upload_does_not_wait_for_a_body_that_never_comes(pair, monkeypatch):
+    import socket
+    from urllib.parse import urlparse
+    from romarr import app as app_module
+    monkeypatch.setattr(app_module, "REFUSAL_DRAIN_SECONDS", 0.5)
+    target = urlparse(pair["b_url"])
+    # No peer headers, a declared body, and none of it sent.
+    request = (b"PUT /api/v1/peer/saves?path=saves/x.srm HTTP/1.1\r\nHost: x\r\n"
+               b"Content-Length: 1000\r\n\r\n")
+    with socket.create_connection((target.hostname, target.port), timeout=5) as sock:
+        sock.sendall(request)
+        started = time.monotonic()
+        answer = sock.recv(4096)
+    assert b" 401 " in answer.split(b"\r\n", 1)[0]
+    assert time.monotonic() - started < 4

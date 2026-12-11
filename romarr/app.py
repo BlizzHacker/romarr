@@ -172,6 +172,9 @@ LIST_SYNC_FIELDS = ("owned_snapshot", "unmatched", "last_sync", "_epic_saved")
 
 log = logging.getLogger(__name__)
 
+#: How long a refused upload's body is waited on before the connection is dropped.
+REFUSAL_DRAIN_SECONDS = 5.0
+
 
 class PendingParts(NamedTuple):
     """The package parts an import should settle, and whether Wanted watches them."""
@@ -10096,11 +10099,14 @@ class ROMarr:
         Windows, macOS or Android is used instead when one is found.
         """
         from . import presets
-        from .save_sync import SaveFolders, retroarch_folders
+        from .save_sync import SaveFolders, retroarch_config_folders, retroarch_folders
         data = Path(self.store.path).parent
         settings = self.store.settings
         own = {"saves": Path(presets.get_directories(data)["saves_dir"]),
                "states": data / "tools" / "retroarch" / "states"}
+        # The RetroArch ROMarr sets up (presets and the core manager both
+        # write this file) saves where its configuration says.
+        own.update(retroarch_config_folders(data / "tools" / "retroarch" / "romarr-retroarch.cfg"))
         if not own["saves"].is_dir():
             found = retroarch_folders(android=os.environ.get("ROMARR_ANDROID") == "1"
                                       or host_platform.system() == "Android")
@@ -10148,7 +10154,8 @@ class ROMarr:
                 notes.append("RomM is switched on for save sync, but no RomM library is set up.")
             else:
                 remotes.append(RommRemote(romm._config.base_url, romm.assets_token,
-                                          timeout=romm._config.timeout))
+                                          timeout=romm._config.timeout,
+                                          account=str(getattr(romm._config, "username", "") or "")))
         share = str(settings.get("save_sync_share_folder") or "").strip()
         if share:
             remotes.append(FolderRemote(Path(share)))
@@ -10347,8 +10354,19 @@ class ROMarr:
             updates["save_sync_enabled"] = bool(body.get("enabled"))
         if body.get("romm") is not None:
             updates["save_sync_romm"] = bool(body.get("romm"))
+        missing = object()
+        previous = {key: self.store.settings.get(key, missing) for key in updates}
         self.store.settings.update(updates)
-        self.store.save()
+        try:
+            self.store.save(raise_on_error=True)
+        except OSError as err:
+            # Not saved, so not changed: the next start would read the old values.
+            for key, value in previous.items():
+                if value is missing:
+                    self.store.settings.pop(key, None)
+                else:
+                    self.store.settings[key] = value
+            return {"ok": False, "error": f"The settings could not be saved: {err}"}
         return {"ok": True, **self.save_sync_status()}
 
     def save_sync_restore(self, backup_id: str) -> dict:
@@ -14411,6 +14429,20 @@ def make_handler(service: ROMarr):
                 # worker sitting through the rest.
                 self.close_connection = True
 
+        def _refuse_body(self, length: int) -> None:
+            """Drop a body that is refused, waiting at most a few seconds for it.
+
+            Reading what has arrived lets the sender see the refusal instead
+            of a reset connection; a sender that declares a body and never
+            sends it no longer holds the worker. The connection then closes.
+            """
+            try:
+                self.connection.settimeout(REFUSAL_DRAIN_SECONDS)
+            except (AttributeError, OSError):
+                pass
+            self._discard(length)
+            self.close_connection = True
+
         def _authorised(self) -> bool:
             # Single sign-on first, when configured. `self.client_address` is
             # the socket peer -- the only trustworthy source. Reading it from
@@ -17791,12 +17823,12 @@ def make_handler(service: ROMarr):
                 self.headers.get("X-Peer-Id", ""),
                 self.headers.get("X-Peer-Token", ""))
             if peer is None or not peer.share_saves:
-                self._discard(length)
+                self._refuse_body(length)
                 return self._json(401 if peer is None else 403,
                                   {"error": "unknown peer" if peer is None
                                    else "save sync is not allowed for you here"})
             if length < 0 or length > save_sync.MAX_SAVE_BYTES:
-                self._discard(length)
+                self._refuse_body(length)
                 return self._json(413, {"error": "that save is too large"})
             data = self.rfile.read(length) if length else b""
             if len(data) != length:

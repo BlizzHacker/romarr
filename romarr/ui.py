@@ -5959,10 +5959,16 @@ async function saveSyncCard(){
   const statusBox=box.querySelector('#ss-status');
   const owns=()=>version===pageVersion&&box.isConnected&&statusBox.isConnected;
   let polling=false;
+  // Each status request is numbered; only the newest one's answer is drawn,
+  // so an older answer that arrives late never undoes a finished result.
+  let asked=0;
   // Only the status part is redrawn after a sync or a restore, so anything
-  // typed in the settings above is never thrown away.
+  // typed in the settings above is never thrown away. Returns the status,
+  // null when there was no answer, or false when a newer request took over.
   const status=async()=>{
+    const mine=++asked;
     const t=await j('/api/v1/saves').catch(()=>null);
+    if(mine!==asked) return false;
     if(!t||!owns()) return null;
     renderSaveSyncStatus(statusBox,t);
     return t;
@@ -5992,6 +5998,7 @@ async function saveSyncCard(){
         await new Promise(res=>setTimeout(res,wait));
         if(!owns()) break;
         const t=await status();
+        if(t===false) continue;
         if(t&&!t.running) break;
         wait=t?2000:Math.min(wait*2,30000);
       }
@@ -6001,11 +6008,18 @@ async function saveSyncCard(){
   status();
   if(s.running) poll();
   $('#ss-save').onclick=async()=>{
-    const r=await j('/api/v1/saves/settings',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({enabled:$('#ss-on').checked,romm:$('#ss-romm').checked,
+    const body=JSON.stringify({enabled:$('#ss-on').checked,romm:$('#ss-romm').checked,
         saves_path:$('#ss-saves').value.trim(),states_path:$('#ss-states').value.trim(),
-        share_folder:$('#ss-share').value.trim()})}).catch(()=>null);
+        share_folder:$('#ss-share').value.trim()});
+    // The settings can't be changed while they are being saved, so the card
+    // drawn again afterwards never throws away something typed meanwhile.
+    const controls=[...box.querySelectorAll('input,button:not([data-ssrestore])')];
+    const was=controls.map(c=>c.disabled);
+    controls.forEach(c=>{ c.disabled=true; });
+    const r=await j('/api/v1/saves/settings',{method:'POST',headers:{'content-type':'application/json'},
+      body}).catch(()=>null);
     if(!owns()) return;
+    if(!r||r.error) controls.forEach((c,i)=>{ c.disabled=was[i]; });
     if(!r){ toast('The settings could not be saved. Try again.'); return; }
     toast(r.error||'Save sync settings saved'); if(!r.error) saveSyncCard();
   };
@@ -6034,6 +6048,16 @@ function renderSaveSyncStatus(el,s){
         +((last.errors||[]).length?`, <span style="color:var(--bad)">${esc(last.errors[0])}</span>`:''):''}</div>
     ${(s.failed||{}).error&&!s.running?`<div style="font-size:12px;margin-top:4px;color:var(--bad)">The last
       sync did not run: ${esc(s.failed.error)}</div>`:''}
+    ${(()=>{
+      // Files left out of the last pass, with why: a copy still being
+      // written, one too large, or an unfinished copy whose marker to remove.
+      const rows=(last.remotes||[]).flatMap(r=>[...(r.failed||[]).map(x=>[r.remote,x,true]),
+        ...(r.skipped||[]).map(x=>[r.remote,x,false])]);
+      return rows.length?`<details style="margin-top:8px"><summary class="dim" style="font-size:12px">
+        Not synced last time (${rows.length})</summary><div class="compact-list">
+        ${rows.slice(0,100).map(([who,why,bad])=>`<div style="font-size:12px${bad?';color:var(--bad)':''}"
+          class="${bad?'':'dim'}">${esc(who)}: ${esc(why)}</div>`).join('')}</div></details>`:'';
+    })()}
     ${(last.conflict_list||[]).length?`<div style="margin-top:8px;font-size:12px"><b>Conflicts</b>
       ${last.conflict_list.slice(0,20).map(c=>`<div class="dim">${esc(c.path)}: kept ${esc(c.kept)}. ${esc(c.detail||'')}</div>`).join('')}</div>`:''}
     ${(s.backups||[]).length?`<details style="margin-top:8px"><summary class="dim" style="font-size:12px">

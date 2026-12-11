@@ -58,6 +58,8 @@ KINDS = ("saves", "states")
 
 #: The largest single file synced. Generous for save states of the biggest
 #: systems, and a ceiling on what a misbehaving peer can make this one store.
+#: The most downloaded save data one pass keeps in memory for reuse.
+FETCH_KEEP_BYTES = 256 * 1024 * 1024
 MAX_SAVE_BYTES = 128 * 1024 * 1024
 
 #: A file changed this recently may still be being written by an emulator,
@@ -329,8 +331,12 @@ class SaveFolders:
                 return existing
         target = folder / f"{utc_stamp()}-{digest[:12]}-{reason}{''.join(PurePosixPath(safe.name).suffixes[-1:])}"
         _atomic_write(target, data, None)
-        kept = sorted((p for p in folder.iterdir() if p.is_file()), key=lambda p: p.name)
-        for old in kept[:-BACKUPS_PER_FILE]:
+        # The copy just made is always kept, even when its name sorts first
+        # (the clock went back, say): the caller deletes its own copy of
+        # these bytes on the strength of it.
+        others = sorted((p for p in folder.iterdir() if p.is_file() and p != target),
+                        key=lambda p: p.name)
+        for old in others[:max(0, len(others) - (BACKUPS_PER_FILE - 1))]:
             old.unlink(missing_ok=True)
         return target
 
@@ -379,8 +385,10 @@ class SaveFolders:
         # The moved-aside copy is deleted only once it is live again or kept
         # as a backup. If neither can be done, it stays beside the save.
         safe = False
+        kept: set[str] = {sha256_bytes(old)}
         try:
             displaced = aside.read_bytes()
+            kept.add(sha256_bytes(displaced))
             if displaced != old:
                 try:
                     self.backup(label, rel, displaced)
@@ -409,10 +417,35 @@ class SaveFolders:
             raise
         finally:
             if safe:
+                safe = self._keep_late_write(label, rel, aside, kept)
+            if safe:
                 aside.unlink(missing_ok=True)
             elif aside.exists():
                 log.warning("kept %s beside %s; it could not be put back or backed up",
                             aside.name, target)
+
+    def _keep_late_write(self, label: str, rel: str, aside: Path, kept: set[str]) -> bool:
+        """Back up what an emulator wrote into the moved-aside file through a handle it held open.
+
+        Moving a file renames it; a program that already had it open keeps
+        writing to it under its new name. Whatever it holds now that was not
+        already kept becomes a backup of its own. False when it could not be
+        read or kept, so the moved-aside file is left where it is.
+        """
+        try:
+            late = aside.read_bytes()
+        except FileNotFoundError:
+            return True
+        except OSError:
+            return False
+        if sha256_bytes(late) in kept:
+            return True
+        try:
+            self.backup(label, rel, late, reason="late")
+            return True
+        except OSError:
+            log.warning("could not back up a late write to %s", rel)
+            return False
 
     def backups(self) -> list[dict]:
         """Every kept copy, newest first."""
@@ -512,6 +545,7 @@ def _create_new(target: Path, data: bytes, mtime: float | None, *, link_from: Pa
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     marker = writing_marker(target, secrets.token_hex(8))
     os.close(os.open(marker, flags, 0o666))
+    keep_marker = False
     try:
         try:
             fd = os.open(target, flags, 0o666)
@@ -531,10 +565,18 @@ def _create_new(target: Path, data: bytes, mtime: float | None, *, link_from: Pa
             if mtime:
                 os.utime(target, (mtime, mtime))
         except BaseException:
-            target.unlink(missing_ok=True)
+            try:
+                target.unlink(missing_ok=True)
+            except OSError:
+                # The unfinished copy is still there, so its marker stays
+                # and no scan ever reads it.
+                keep_marker = True
+                log.warning("could not remove the unfinished %s; %s keeps it held",
+                            target, marker.name)
             raise
     finally:
-        marker.unlink(missing_ok=True)
+        if not keep_marker:
+            marker.unlink(missing_ok=True)
 
 
 WRITING_SUFFIX = ".romarr-writing"
@@ -650,14 +692,17 @@ class Report:
     downloaded: list[str] = field(default_factory=list)
     conflicts: list[dict] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    #: Files whose copy failed (a full disk, a refused upload), unlike
+    #: ``skipped``, which are left for a later pass on purpose.
+    failed: list[str] = field(default_factory=list)
     unchanged: int = 0
     error: str = ""
 
     def as_dict(self) -> dict:
         return {"remote": self.remote, "uploaded": self.uploaded,
                 "downloaded": self.downloaded, "conflicts": self.conflicts,
-                "skipped": self.skipped[:50], "unchanged": self.unchanged,
-                "error": self.error, "finished": utc_stamp()}
+                "skipped": self.skipped[:50], "failed": self.failed[:50],
+                "unchanged": self.unchanged, "error": self.error, "finished": utc_stamp()}
 
 
 def sync_once(folders: SaveFolders, remote: Remote, ledger: Ledger, *,
@@ -710,8 +755,18 @@ def sync_once(folders: SaveFolders, remote: Remote, ledger: Ledger, *,
             report.skipped.append(f"{key}: {why}")
 
     # Give every remote entry a hash, downloading only what changed since the
-    # last agreed version.
+    # last agreed version. Downloads are kept for reuse only up to
+    # FETCH_KEEP_BYTES in all; past that each is hashed and dropped, and
+    # fetched again (and checked against that hash) when it is needed.
     fetched: dict[str, bytes] = {}
+    kept_bytes = 0
+
+    def keep(key: str, data: bytes) -> None:
+        nonlocal kept_bytes
+        if kept_bytes + len(data) <= FETCH_KEEP_BYTES:
+            fetched[key] = data
+            kept_bytes += len(data)
+
     for key, entry in list(remote_entries.items()):
         if entry.sha256:
             continue
@@ -726,15 +781,16 @@ def sync_once(folders: SaveFolders, remote: Remote, ledger: Ledger, *,
             remote_entries.pop(key)
             local.pop(key, None)
             continue
-        fetched[key] = data
+        keep(key, data)
         entry.sha256 = sha256_bytes(data)
+        del data
 
     base = {key: str(row.get("sha256") or "") for key, row in agreed.items()}
 
     def remote_bytes(entry: Entry) -> bytes:
-        if entry.key not in fetched:
-            fetched[entry.key] = remote.fetch(entry)
-        return fetched[entry.key]
+        if entry.key in fetched:
+            return fetched[entry.key]
+        return remote.fetch(entry)
 
     def push(key: str) -> None:
         rel = local_path[key]
@@ -793,7 +849,7 @@ def sync_once(folders: SaveFolders, remote: Remote, ledger: Ledger, *,
         except SaveConflict as err:
             report.skipped.append(f"{key}: {err}; it is tried again next time")
         except Exception as err:        # noqa: BLE001 - one file failing does not stop the rest
-            report.skipped.append(f"{key}: {err}")
+            report.failed.append(f"{key}: {err or err.__class__.__name__}")
     ledger.save()
     return report
 
@@ -845,11 +901,13 @@ class FolderRemote:
             # since (another device) is never replaced unseen.
             _atomic_create(target, data, mtime)
         else:
-            if target.is_file():
-                now = sha256_bytes(target.read_bytes())
-                if now != current.sha256:
-                    raise SaveConflict("it changed on the shared folder while syncing")
-            _atomic_write(target, data, mtime)
+            # Only the copy this pass compared is replaced: it is moved aside
+            # first and checked, so one another device wrote since stays.
+            try:
+                self._folders.write(path, data, mtime, label="replaced-here",
+                                    expect=current.sha256)
+            except SaveConflict:
+                raise SaveConflict("it changed on the shared folder while syncing") from None
         digest = sha256_bytes(data)
         return Entry(path, len(data), mtime, digest, version=digest)
 
@@ -911,9 +969,16 @@ class PeerRemote:
                                 "X-Save-Expected": expected})
         if response.status_code == 409:
             raise SaveConflict(f"it changed on {self.label} while syncing")
-        if not response.ok:
+        if response.status_code != 200:
             raise OSError(f"{self.label} answered HTTP {response.status_code}")
         digest = sha256_bytes(data)
+        try:
+            confirmed = str((response.json() or {}).get("sha256") or "")
+        except (ValueError, AttributeError):
+            confirmed = ""
+        if confirmed != digest:
+            # A proxy's answer, say, rather than the other ROMarr's.
+            raise OSError(f"{self.label} did not confirm it stored the save")
         return Entry(path, len(data), mtime, digest, version=digest)
 
     def local_path_for(self, entry, local):
@@ -948,7 +1013,9 @@ def serve_put(folders: SaveFolders, path: str, data: bytes, *, mtime: float,
                 raise SaveConflict("the save here changed since you last looked")
         elif expected_sha:
             raise SaveConflict("the save here was removed since you last looked")
-        folders.write(path, data, mtime or time.time(), label=label)
+        # The write checks again as it swaps, so a save the emulator writes
+        # after the check above is not replaced either.
+        folders.write(path, data, mtime or time.time(), label=label, expect=expected_sha)
     return {"ok": True, "path": path, "sha256": sha256_bytes(data)}
 
 
@@ -964,10 +1031,13 @@ class RommRemote:
     """
 
     def __init__(self, base_url: str, token: Callable[[], str | None], *,
-                 session=None, timeout: int = 30):
+                 session=None, timeout: int = 30, account: str = ""):
         import requests
         self.base_url = str(base_url or "").rstrip("/")
-        self.id = "romm"
+        # One ledger per server and account, so switching RomM never reuses
+        # hashes remembered for another one.
+        self.id = "romm:" + hashlib.sha256(
+            f"{self.base_url.lower()}\n{account}".encode()).hexdigest()[:16]
         self.label = "RomM"
         self._token = token
         self._session = session or requests.Session()
@@ -1186,6 +1256,29 @@ def retroarch_folders(*, home: Path | None = None, env: dict | None = None,
             for root in roots if (root / "saves").is_dir()]
 
 
+def retroarch_config_folders(config: Path) -> dict[str, Path]:
+    """The save and state folders a RetroArch configuration file names.
+
+    Only folders it names as full paths are given; a missing file, or a
+    setting left to RetroArch's default, gives nothing for that kind.
+    """
+    out: dict[str, Path] = {}
+    try:
+        text = Path(config).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return out
+    wanted = {"savefile_directory": "saves", "savestate_directory": "states"}
+    for line in text.splitlines():
+        key, sep, value = line.partition("=")
+        kind = wanted.get(key.strip())
+        if not sep or not kind:
+            continue
+        value = value.strip().strip('"').strip()
+        if value and value.lower() != "default" and Path(value).is_absolute():
+            out[kind] = Path(value)
+    return out
+
+
 def folder_status(roots: dict[str, Path]) -> list[dict]:
     """The save folders as the page shows them."""
     return [{"kind": kind, "path": str(path), "exists": path.is_dir()}
@@ -1201,7 +1294,8 @@ def merge_reports(reports: Iterable[Report]) -> dict:
             "conflicts": sum(len(r["conflicts"]) for r in rows),
             "conflict_list": [dict(c, remote=r["remote"]) for r in rows
                               for c in r["conflicts"]][:100],
-            "errors": [f"{r['remote']}: {r['error']}" for r in rows if r["error"]]}
+            "errors": [f"{r['remote']}: {r['error']}" for r in rows if r["error"]]
+                      + [f"{r['remote']}: {item}" for r in rows for item in r["failed"]]}
 
 
 __all__ = [
@@ -1209,5 +1303,5 @@ __all__ = [
     "RommRemote", "SaveConflict", "SaveFolders", "UNSUPPORTED_LIBRARIES", "game_stem",
     "is_rommable", "merge_reports", "plan", "read_limited", "safe_save_path", "serve_list",
     "serve_put",
-    "retroarch_folders", "sync_once",
+    "retroarch_config_folders", "retroarch_folders", "sync_once",
 ]

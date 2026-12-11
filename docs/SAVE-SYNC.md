@@ -18,8 +18,10 @@ overwritten without a copy being kept first.
 1. Open **Friends** and find **Game saves across devices** at the bottom.
 2. Tick **Sync game saves on this device**.
 3. Check the **Saves folder** and **States folder**. They default to the
-   folders ROMarr sets RetroArch up with (`tools/saves` and
-   `tools/retroarch/states` in ROMarr's data folder). Where ROMarr did not
+   folders named in the RetroArch configuration ROMarr writes
+   (`tools/retroarch/romarr-retroarch.cfg` in ROMarr's data folder), so a
+   RetroArch set up by ROMarr is synced where it actually saves
+   (`test_romarrs_own_retroarch_setup_is_synced_where_it_saves`). Where ROMarr did not
    set RetroArch up, they default to a RetroArch installed the usual way
    instead: `~/.config/retroarch` on Linux (or its Flatpak or Snap folder),
    `%APPDATA%\RetroArch` on Windows, `~/Library/Application Support/RetroArch`
@@ -94,6 +96,26 @@ goes back where it was and nothing is replaced
 (`test_a_save_stays_put_when_its_backup_cannot_be_written`). If it cannot
 go back either, it is kept beside the save as a hidden `.save-aside-` file
 and ROMarr logs where (`test_a_moved_save_is_kept_when_it_cannot_go_back`).
+An emulator that already had the save open keeps writing to the moved
+file; whatever it wrote there by the time the swap is done is kept as a
+backup of its own before the moved file is removed
+(`test_a_write_through_a_handle_the_emulator_held_open_is_kept`). A write it
+makes after that point goes to a file that no longer has a name, as it
+would after any other program replaced the save, so a sync waits until a
+save has not changed for a few seconds before touching it. The backup just
+made is never the one the per-file limit removes, even if the clock went
+back (`test_the_backup_just_made_is_kept_even_when_the_clock_went_back`).
+
+A copy that fails (a full disk, a refused upload) is reported as an error
+for that pass, not left as a note (`test_a_copy_that_fails_is_reported_as_an_error`).
+The Friends page lists every file the last pass left out, and why, under
+**Not synced last time**, including a marker to remove after an
+unfinished copy.
+
+Each RomM server and account has its own record of what was last agreed,
+so switching to another RomM never reuses what was remembered for the old
+one (`test_each_romm_server_and_account_has_its_own_ledger`). The first
+pass with the new one compares every file again.
 
 RomM has no way to say "replace this save only if it is still the copy I
 saw". ROMarr reads RomM's copy again just before it uploads and refuses
