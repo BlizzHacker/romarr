@@ -92,6 +92,7 @@ from .emulator_catalog import resource_catalog
 from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
 from . import conversion_api
+from . import linked_search
 from .decompress import run_batch as run_decompress_batch
 from . import switch_compress, switch_nsz
 from .switch_report import report as build_switch_report
@@ -3762,6 +3763,141 @@ class ROMarr:
             "timings": timings,
             "items": items,
         }
+
+    # -- your own and your friends' libraries as search sources -------------
+    #
+    # An indexer finds a release somebody else uploaded. Before that, the
+    # nearest copy is on your own disk, and the next nearest is on a ROMarr
+    # you linked, which hands over the exact files with no download from the
+    # internet. Interactive Search asks these first and shows them above
+    # every indexer result.
+
+    #: How long one search waits for all linked libraries together.
+    LINKED_SEARCH_BUDGET = 10.0
+    #: Rows kept from each library.
+    LINKED_PER_SOURCE = 10
+
+    def _linked_friend_rows(self, peer, game: str, slug: str) -> tuple[list[dict], str]:
+        """One friend's rows that answer a search, with fetchability, or an error."""
+        if peer.kind == "romm":
+            shelf = self.friend_shelf(peer.peer_id, q=game, platform=slug, limit=100)
+            if shelf.get("ok") and not shelf.get("items"):
+                # RomM searches by substring, so "final fantasy 7" misses
+                # "Final Fantasy VII". Ask again by the longest word.
+                words = sorted((w for w in linked_search.tokens(game) if not w.isdigit()),
+                               key=len, reverse=True)
+                if words and len(words[0]) >= 4:
+                    shelf = self.friend_shelf(peer.peer_id, q=words[0], platform=slug, limit=200)
+            if not shelf.get("ok"):
+                return [], str(shelf.get("error") or "did not answer")
+            rows = [{**row, "fetchable": bool(row.get("downloadable"))}
+                    for row in shelf.get("items") or []]
+            return rows, ""
+        shelf = self.friend_shelf(peer.peer_id, limit=1)
+        if not shelf.get("ok"):
+            return [], str(shelf.get("error") or "did not answer")
+        cached = self._friend_shelves.get(peer.peer_id)
+        rows = list(cached[0]) if cached else []
+        access = str(shelf.get("access") or "")
+        return [{**row, "fetchable": bool(row.get("fetchable")) or access == "fetch"}
+                for row in rows], ("" if not shelf.get("stale")
+                                   else str(shelf.get("error") or "showing their last list"))
+
+    def linked_candidates(self, game: str, platform_name: str = "") -> dict:
+        """Search your own library and every linked friend's for one game.
+
+        Your own copies come first, then copies a friend lets you copy, then
+        ones a friend only shows. Each friend's sharing settings decide what
+        is listed and what can be copied: rows come only from what they
+        share with you, and a copy is offered only where they allow it.
+        """
+        from concurrent.futures import ThreadPoolExecutor, wait
+
+        game = str(game or "").strip()
+        platform = resolve(platform_name) if platform_name else None
+        if platform_name and platform is None:
+            return {"error": f"unknown platform: {platform_name!r}", "items": []}
+        if not game:
+            return {"error": "game is required", "items": []}
+        slug = platform.slug if platform else ""
+
+        def canon(value) -> str:
+            plat = resolve(str(value or ""))
+            return plat.slug if plat is not None else str(value or "").strip().lower()
+
+        items: list[dict] = []
+        library, _, _ = self._library_cache
+        mine = [g for g in (library or []) if self._is_local(g)]
+        for points, g in linked_search.search(
+                mine, game, title=lambda g: getattr(g, "name", ""),
+                platform=slug, platform_of=self._slug_of, limit=self.LINKED_PER_SOURCE):
+            items.append({
+                "source": "library", "source_name": "Your library",
+                "library_name": str(getattr(g, "source", "") or ""),
+                "library_id": str(getattr(g, "library_id", "") or ""),
+                "id": str(getattr(g, "id", "") or ""),
+                "title": getattr(g, "name", ""), "platform": self._slug_of(g),
+                "file_name": str(getattr(g, "file_name", "") or ""),
+                "size": getattr(g, "size_bytes", None),
+                "verified": bool(getattr(g, "verified", False)),
+                "match": points, "have": True, "fetchable": False})
+
+        owned = self._owned_keys()
+        peers = [p for p in self.federation.peers.values()
+                 if p.confirmed and p.url and p.kind in ("romarr", "romm")]
+        checked, problems = [], []
+        if peers:
+            pool = ThreadPoolExecutor(max_workers=min(8, len(peers)),
+                                      thread_name_prefix="linked-search")
+            futures = {pool.submit(self._linked_friend_rows, p, game, slug): p for p in peers}
+            done, late = wait(futures, timeout=self.LINKED_SEARCH_BUDGET)
+            pool.shutdown(wait=False, cancel_futures=True)
+            for future in late:
+                problems.append({"friend": futures[future].name,
+                                 "error": "did not answer in time"})
+            for future in done:
+                peer = futures[future]
+                try:
+                    rows, err = future.result()
+                except Exception as exc:  # noqa: BLE001 - one friend must not sink the search
+                    rows, err = [], f"could not be searched: {type(exc).__name__}"
+                if err:
+                    problems.append({"friend": peer.name, "error": err})
+                if not rows and err:
+                    continue
+                checked.append(peer.name)
+                for points, row in linked_search.search(
+                        rows, game, platform=slug,
+                        platform_of=lambda r: canon(r.get("platform")),
+                        limit=self.LINKED_PER_SOURCE):
+                    plat = canon(row.get("platform"))
+                    title = str(row.get("title") or "")
+                    items.append({
+                        "source": "friend", "source_name": peer.name,
+                        "peer_id": peer.peer_id, "kind": peer.kind,
+                        "rom_id": str(row.get("rom_id") or ""),
+                        "title": title, "platform": plat,
+                        "year": row.get("year") or 0,
+                        "verified": bool(row.get("verified")),
+                        "match": points,
+                        "have": (self._title_key(title), plat.casefold()) in owned,
+                        "fetchable": bool(row.get("fetchable")) and bool(resolve(plat))})
+
+        def rank(item):
+            tier = (0 if item["source"] == "library"
+                    else 3 if item["have"]
+                    else 1 if item["fetchable"] else 2)
+            return (tier, -item["match"], not item["verified"], item["title"].casefold())
+
+        items.sort(key=rank)
+        for n, item in enumerate(items):
+            item["rank"] = n + 1
+            item["action"] = ("open" if item["source"] == "library"
+                              else "have" if item["have"]
+                              else "copy" if item["fetchable"] else "want")
+        return {"game": game, "platform": slug or None, "found": len(items),
+                "friends": len(peers), "friends_checked": sorted(checked),
+                "problems": problems, "items": items}
 
     @staticmethod
     def _accepts_timeout_arg(fn) -> bool:
@@ -15087,6 +15223,12 @@ def make_handler(service: ROMarr):
                     present=missing not in ("1", "true", "yes")))
             if route.path == "/api/queue":
                 return self._json(200, [asdict(i) for i in service.queue])
+            if route.path == "/api/v1/release/linked":
+                game = (query.get("game") or [""])[0].strip()
+                if not game:
+                    return self._json(400, {"error": "game is required", "items": []})
+                return self._json(200, service.linked_candidates(
+                    game, (query.get("platform") or [""])[0]))
             if route.path == "/api/v1/release":
                 game = (query.get("game") or [""])[0].strip()
                 if not game:

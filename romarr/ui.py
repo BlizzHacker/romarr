@@ -3502,7 +3502,9 @@ RENDER.search=async()=>{
   let searchRequest=0;
   $('#page').innerHTML=`<div class="card">
     <h3>Interactive search</h3>
-    <p class="help">Every release your indexers returned, scored, with the
+    <p class="help">Your own library and your linked friends’ libraries are
+      searched first and shown on top: a copy you already have, or one a friend
+      can hand you, needs no download. Below them is every release your indexers returned, scored, with the
       reasoning shown &mdash; and a Grab button, so you can overrule the ranking
       when you disagree with it. This is the page to reach for when a request
       took the wrong release: the reason it outranked the one you wanted is
@@ -3524,6 +3526,7 @@ RENDER.search=async()=>{
       and the client in <a href="#clients">Download Clients</a>. A torrent indexer is optional.</p>
       <p>Try a source that covers your platform. <a href="#hub">ROM Hub plugins</a> offer other
       supported sources, including direct downloads. Availability and source access vary.</p></details>
+    <div id="s-linked" style="margin-top:16px"></div>
     <div id="s-out" style="margin-top:16px"></div></div>`;
   enhancePlatformSelect($('#s-plat'));
 
@@ -3535,8 +3538,11 @@ RENDER.search=async()=>{
     const game=$('#s-name').value.trim(), platform=$('#s-plat').value;
     if(!game){toast('Enter a game name');return;}
     $('#s-out').innerHTML='<div class="empty">Searching enabled sources…</div>';
-    const d=await j(`/api/v1/release?game=${encodeURIComponent(game)}`
-      +`&platform=${encodeURIComponent(platform)}`);
+    $('#s-linked').innerHTML='<div class="empty">Looking in your library and your friends’ libraries…</div>';
+    const qs=`game=${encodeURIComponent(game)}&platform=${encodeURIComponent(platform)}`;
+    j('/api/v1/release/linked?'+qs).catch(()=>({error:'Could not search your linked libraries'}))
+      .then(l=>{ if(current()&&request===searchRequest) renderLinked(l); });
+    const d=await j('/api/v1/release?'+qs);
     if(!current()||request!==searchRequest)return;
     if(d.error){
       $('#s-out').innerHTML=`<p class="help" style="color:var(--warn)">${esc(d.error)}</p>`;
@@ -3627,6 +3633,57 @@ RENDER.search=async()=>{
       if(!r.ok) b.disabled=false;
       toast(r.ok?`Grabbed ${r.release}`:(r.error||'Could not grab that release'));
       refreshCounts();
+    });
+  };
+  const renderLinked=(l)=>{
+    const box=$('#s-linked');
+    if(!box) return;
+    if(l.error){ box.innerHTML=`<p class="help" style="color:var(--warn)">${esc(l.error)}</p>`; return; }
+    const rows=l.items||[];
+    const problems=(l.problems||[]).map(p=>esc(p.friend)+': '+esc(p.error)).join('; ');
+    const who=l.friends?`your library and ${l.friends} linked ${l.friends===1?'library':'libraries'}`:'your library';
+    if(!rows.length){
+      box.innerHTML=`<p class="help">Not found in ${who}.${problems?' Not searched: '+problems+'.':''}
+        ${l.friends?'':' <a href="#peers">Link a friend’s ROMarr</a> to search theirs too.'}</p>`;
+      return;
+    }
+    const top=rows[0];
+    const lead=top.action==='open'?`<b>You already have this.</b> It is in ${esc(top.library_name||'your library')}, so there is nothing to download.`
+      :top.action==='copy'?`<b>${esc(top.source_name)} has it.</b> Copy it straight from their ROMarr, with no download from an indexer.`
+      :top.action==='have'?'<b>You already have this.</b>'
+      :`<b>${esc(top.source_name)} has it</b> but only shows it. Add it to Wanted and your own sources look for it.`;
+    const label={open:'Open',have:'You have this',copy:'Copy to my library',want:'Add to Wanted'};
+    const row=r=>`<tr>
+        <td><span class="pill imported" title="Title match, out of 100">${r.match}</span></td>
+        <td>${esc(r.title)}${r.platform?` <span class="pill">${esc(r.platform)}</span>`:''}
+          ${r.verified?' <span class="pill" title="Matches a known good dump">verified</span>':''}
+          ${r.file_name?`<div class="help"><code>${esc(r.file_name)}</code></div>`:''}</td>
+        <td>${r.source==='library'?'<span class="pill imported">Your library</span>'
+          :`<span class="pill">${r.kind==='romm'?'RomM':'ROMarr'}: ${esc(r.source_name)}</span>`}</td>
+        <td style="white-space:nowrap">${r.size?mb(r.size):'—'}</td>
+        <td><div class="rowact">${r.action==='open'
+          ?`<a class="mini" href="${esc(gameHref(r.platform,r.id,r.title,r.library_name,r.library_id))}">Open</a>`
+          :r.action==='have'?'<span style="color:var(--dim);font-size:12px">You have this</span>'
+          :`<button data-linked="${esc(r.action)}" data-peer="${esc(r.peer_id)}" data-title="${esc(r.title)}"
+              data-plat="${esc(r.platform)}" data-rom="${esc(r.rom_id||'')}" data-src="${esc(r.source_name)}">${label[r.action]}</button>`}</div></td></tr>`;
+    box.innerHTML=`<div class="best-match">
+      <div class="help" style="margin:0 0 8px">${lead}</div>
+      <table><thead><tr><th>Match</th><th>Game</th><th>Where</th><th>Size</th><th></th></tr></thead>
+        <tbody>${rows.map(row).join('')}</tbody></table>
+      <p class="help" style="margin:8px 0 0">Searched ${who}. Each friend’s sharing settings decide what you see and what you can copy.
+        ${problems?'Not searched: '+problems+'.':''}</p></div>`;
+    box.querySelectorAll('[data-linked]').forEach(b=>b.onclick=async()=>{
+      const copy=b.dataset.linked==='copy';
+      b.disabled=true; b.textContent=copy?'Queueing…':'Adding…';
+      const res=await j(copy?'/api/v1/friends/fetch':'/api/v1/friends/want',{method:'POST',
+        headers:{'content-type':'application/json'},
+        body:JSON.stringify({peer_id:b.dataset.peer,title:b.dataset.title,
+          platform:b.dataset.plat,rom_id:b.dataset.rom})}).catch(()=>({ok:false,error:'Request failed'}));
+      b.textContent=res.ok?(copy?'Queued':'Added'):label[b.dataset.linked];
+      if(!res.ok) b.disabled=false;
+      toast(res.ok?(copy?'Copying from '+b.dataset.src+'. Follow it on the Friends page.'
+        :(res.detail||'Added to Wanted')):(res.error||'Could not do that'));
+      if(res.ok) refreshCounts();
     });
   };
   $('#s-go').onclick=run;

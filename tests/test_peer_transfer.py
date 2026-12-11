@@ -403,3 +403,69 @@ def test_missing_bios_are_copied_from_the_chosen_folder(tmp_path):
     assert (bios_dir / "scph5501.bin").read_bytes() == b"X" * 64
     assert (bios_dir / "scph5500.bin").read_bytes() == b"mine", "never replaced"
     assert "not-a-bios.bin" in result["missing"]
+
+
+# -- Interactive Search across linked libraries ---------------------------------
+
+def test_search_finds_a_game_a_linked_server_lets_you_copy(linked):
+    from romarr.libraries import Game
+
+    ant, borb_peer, ant_peer = (linked[k] for k in ("ant", "borb_peer", "ant_peer"))
+    borb_peer.scope, borb_peer.access = "all", "fetch"
+    ant._library_cache = ([Game(id="9", name="Final Fantasy VIII (USA)", platform="Sony PlayStation",
+                                platform_slug="psx")], 9e18, "")
+    found = ant.linked_candidates("final fantasy 7", "psx")
+    assert found["friends_checked"] == ["Server"], found
+    assert [i["title"] for i in found["items"]] == ["Final Fantasy VII (USA)"], \
+        "a different sequel in my own library is not a match"
+    row = found["items"][0]
+    assert (row["source"], row["action"], row["peer_id"]) == ("friend", "copy", ant_peer.peer_id)
+
+    # Queued through the same route the search page's button uses.
+    assert ant.friend_fetch(row["peer_id"], row["title"], row["platform"])["ok"]
+    assert _wait(ant)["state"] == "done"
+
+
+def test_search_puts_my_own_copy_first_and_respects_sharing(linked):
+    from romarr.libraries import Game
+
+    ant, borb_peer = linked["ant"], linked["borb_peer"]
+    borb_peer.scope, borb_peer.access = "all", "catalogue"
+    ant._library_cache = ([Game(id="7", name="Final Fantasy VII (Europe)", platform="Sony PlayStation",
+                                platform_slug="psx", origin="local")], 9e18, "")
+    found = ant.linked_candidates("Final Fantasy VII")
+    assert [(i["source"], i["action"]) for i in found["items"]] == [
+        ("library", "open"), ("friend", "want")], found["items"]
+
+    ant._friend_shelves.clear()
+    borb_peer.scope, borb_peer.libraries = "libraries", ("Someone else's",)
+    hidden = ant.linked_candidates("Final Fantasy VII")
+    assert [i["source"] for i in hidden["items"]] == ["library"], \
+        "a library the owner did not share is never searched"
+
+
+def test_search_says_which_friend_could_not_be_reached(linked):
+    ant, ant_peer = linked["ant"], linked["ant_peer"]
+    ant_peer.url = "http://127.0.0.1:9"
+    ant_peer.lan_url = ""
+    found = ant.linked_candidates("Final Fantasy VII")
+    assert found["items"] == []
+    assert found["problems"] and found["problems"][0]["friend"] == "Server"
+
+
+def test_the_linked_search_route_answers(linked):
+    ant = linked["ant"]
+    linked["borb_peer"].scope = "all"
+    from romarr.app import make_handler
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(ant))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_port}/api/v1/release/linked"
+        body = requests.get(url, params={"game": "final fantasy vii"},
+                            headers={"X-Api-Key": "ak"}, timeout=15).json()
+        assert body["items"] and body["items"][0]["source_name"] == "Server"
+        assert requests.get(url, headers={"X-Api-Key": "ak"}, timeout=5).status_code == 400
+    finally:
+        srv.shutdown()
+        srv.server_close()

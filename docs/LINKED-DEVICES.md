@@ -85,6 +85,23 @@ Sharing games and BIOS files with someone else is generally only lawful when
 they own the games themselves. Copying between your own devices is the
 normal case this feature is for.
 
+## Searching your library and your friends'
+
+**Interactive Search** looks in your own library and every linked ROMarr or
+RomM friend before it shows indexer results, and lists what it finds on top.
+A copy you already have opens in one click. A copy a friend lets you copy is
+queued with **Copy to my library** and arrives over the link, with no
+download from an indexer. A copy a friend only shows can be added to Wanted.
+
+The search forgives how titles are typed: "final fantasy 7" finds "Final
+Fantasy VII (USA)" and "pokemon red" finds "Pokémon Red Version". It does not
+mix up sequels, so "Super Mario Bros 3" never offers "Super Mario Bros. 2".
+Each friend's sharing settings decide what is searched. A friend who does not
+answer within ten seconds is named under the results and skipped.
+
+This runs on the ROMarr server and its web page, so it works the same on
+Windows, Linux and Android. The API is `GET /api/v1/release/linked?game=`.
+
 ## Not included
 
 ROMarrs do not find each other on your network by themselves: linking always
