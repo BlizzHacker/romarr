@@ -496,13 +496,13 @@ def test_a_live_nci_grants_its_loaded_platform_through_the_service(tmp_path):
     assert counts["stream"] >= 1
 
 
-def test_the_general_page_shows_the_nci_row(tmp_path):
+def test_the_status_page_shows_the_nci_row():
     from romarr.ui import page
     rendered = page()
     assert "retroarch_nci" in rendered
     assert "RETROARCH_NCI_HOST" in rendered
-    # The row's honest boundary, stated where the operator reads it.
-    assert "never which cores are installed" in rendered
+    assert "RetroArch (network commands)" in rendered
+    assert "Set RETROARCH_NCI_HOST" in rendered
 
 
 def test_nothing_secret_is_written_to_the_store(tmp_path):

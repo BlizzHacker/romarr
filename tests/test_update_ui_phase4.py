@@ -599,10 +599,10 @@ pending.then(()=>console.log(JSON.stringify(root.innerHTML)))
     assert json.loads(_node(script, {"version": "1.8.1"})) == "<div>New page</div>"
 
 
-def test_stats_and_status_use_same_verified_build_presentation():
-    """Cross-page UI should share one escaped build-identity presenter."""
+def test_stats_and_status_share_verified_build_metadata():
+    """Status shows the installed channel beside the version or build date."""
     source = ui.JS
-    assert "buildIdentityLine(h.build,h.version)" in source
+    assert "esc(statusVersionLabel(h.build,h.version,h.installed_channel,h))" in source
     assert "installedBuildIdentity(build,data.running_version,nightlyRevision)" in source
     assert "installedBuildIdentity(build,runningVersion)" in source
     assert "up.running_version===s.version?up.build:null,s.version" in source
@@ -634,7 +634,7 @@ const $=selector=>selector==='#page'?root:(controls[selector]??={
   innerHTML:'',textContent:'',style:{},value:'',querySelectorAll:()=>[]
 });
 const esc=s=>String(s??'');
-const buildIdentityLine=()=>'',ggrequestzCard=()=>'';
+const statusVersionLabel=(_,version)=>version,ggrequestzCard=()=>'';
 const playCard=()=>'',moonlightCard=()=>'';
 const wireGGRequestz=()=>{},wireMoonlight=()=>{};
 const health=[],formats=[];
@@ -671,7 +671,10 @@ const j=url=>new Promise(resolve=>{
 })().then(ok=>console.log(JSON.stringify({ok})))
   .catch(e=>{console.error(String(e));process.exitCode=1;});
 """
-    script = setup + ui.JS[start:stop] + exercise
+    toggle_start = ui.JS.index("const advancedToggleMarkup=")
+    toggle_stop = ui.JS.index("const displayStableVersion=", toggle_start)
+    toggle_helpers = ui.JS[toggle_start:toggle_stop]
+    script = setup + toggle_helpers + ui.JS[start:stop] + exercise
     assert json.loads(_node(script, {"phase": phase}))["ok"]
 
 
@@ -5458,3 +5461,87 @@ return {waiting,heading:heading.innerHTML,detail:note.textContent,cleared:pendin
         "waiting": True, "heading": "Update Failed",
         "detail": "ROMarr has been restored to the previous build.", "cleared": True,
     }
+
+
+def test_moonlight_pin_refresh_stays_with_its_status_view():
+    """A successful PIN submission may refresh only its originating Status view."""
+    start = ui.JS.index("const wireMoonlight=")
+    stop = ui.JS.index("\n};\n", start) + 4
+    setup = """
+const controls={'#ml-send':{},'#ml-pin':{value:'1234'},'#ml-msg':{}};
+const $=selector=>controls[selector];
+let refreshes=0, current=true, delayed;
+const RENDER={status:()=>refreshes++};
+const j=async()=>({ok:true});
+const setTimeout=callback=>{delayed=callback;};
+"""
+    exercise = """
+(async()=>{
+  wireMoonlight(()=>current);
+  await controls['#ml-send'].onclick();
+  delayed();
+  await controls['#ml-send'].onclick();
+  current=false;
+  delayed();
+  console.log(JSON.stringify(refreshes));
+})().catch(error=>{console.error(error);process.exitCode=1;});
+"""
+    assert json.loads(_node(setup + ui.JS[start:stop] + exercise, {})) == 1
+
+
+@pytest.mark.parametrize("outcome", ["success", "error", "rejected"])
+def test_status_restore_does_not_write_after_navigation(outcome):
+    """Only a successful restore schedules a reload after leaving Status."""
+    source = ui.JS
+    start = source.index("$('#bk-file').onchange=async")
+    end = source.index("  for(const select", start)
+    setup = """
+const data=JSON.parse(process.argv[2]);
+const field={value:'backup.json',files:[{name:'backup.json',text:async()=>'{}'}]};
+let complete, failure, active=true, reloads=0;
+const $=()=>field, current=()=>active, confirm=()=>true;
+const messages=[];
+const msg=(...details)=>{messages.push(details);};
+const j=()=>new Promise((resolve,reject)=>{complete=resolve;failure=reject;});
+const location={reload:()=>reloads++};
+const setTimeout=callback=>callback();
+"""
+    exercise = """
+(async()=>{
+  const pending=field.onchange({target:field});
+  await Promise.resolve();
+  active=false;
+  if(data.outcome==='rejected')failure(new Error('request failed'));
+  else complete(data.outcome==='success'?{ok:true}:{error:'restore failed'});
+  await pending;
+  console.log(JSON.stringify({messages,reloads,input:field.value}));
+})().catch(error=>{console.error(String(error));process.exitCode=1;});
+"""
+    result = json.loads(_node(setup + source[start:end] + exercise, {"outcome": outcome}))
+    assert result == {
+        "messages": [[True, "Restoring settings…"]],
+        "reloads": int(outcome == "success"),
+        "input": "",
+    }
+
+
+def test_status_nightly_label_prefers_the_checked_installed_date():
+    """Use the Update date formatter, with provenance and revision fallbacks."""
+    date_helpers = ui.JS[ui.JS.index("const _parseUtc="):ui.JS.index("let PLATFORMS=")]
+    result = json.loads(_node(date_helpers + _helpers() + """
+const official={type:'development',source_ref:'refs/heads/main',
+  source_repository:'BlizzHacker/romarr',source_revision:'a'.repeat(40)};
+const checked={installed_build_date:'2026-12-01'};
+const committed={...official,source_committed_at:'2026-12-02'};
+console.log(JSON.stringify({
+  checked:statusVersionLabel(committed,'0.0.0+unknown','nightly',checked),
+  committed:statusVersionLabel(committed,'0.0.0+unknown','nightly',{}),
+  revision:statusVersionLabel(official,'0.0.0+unknown','nightly',{}),
+  expectedChecked:'Nightly · '+publicationBuildDate('2026-12-01').label,
+  expectedCommitted:'Nightly · '+publicationBuildDate('2026-12-02').label
+}));
+""", {}))
+    assert result["expectedChecked"] != result["expectedCommitted"]
+    assert result["checked"] == result["expectedChecked"]
+    assert result["committed"] == result["expectedCommitted"]
+    assert result["revision"] == "Nightly · aaaaaaaa"
