@@ -555,6 +555,11 @@ def test_the_tasks_page_can_start_a_save_sync(tmp_path):
     service.scheduler.stop()
     assert "off" in service.run_command("SaveSync")["error"]
     service.save_sync_configure({"enabled": True, "saves_path": str(tmp_path / "s")})
+    # Nothing to sync with is said on the Tasks page, not lost in the background.
+    assert "Choose" in service.run_command("SaveSync")["error"]
+    assert "Choose" in service.save_sync_status()["failed"]["error"]
+    (tmp_path / "share").mkdir()
+    service.save_sync_configure({"share_folder": str(tmp_path / "share")})
     assert "message" in service.run_command("SaveSync")
 
 
@@ -573,3 +578,114 @@ def test_the_peer_save_upload_is_in_the_api_description():
     operations = spec()["paths"]["/api/v1/peer/saves"]
     assert {"get", "put"} <= set(operations)
     assert operations["get"]["operationId"] != operations["put"]["operationId"]
+    put = operations["put"]
+    assert put["security"] == [{"PeerId": [], "PeerToken": []}]
+    named = {(p["in"], p["name"]): p for p in put["parameters"]}
+    assert named[("query", "path")]["required"] is True
+    assert {("query", "mtime"), ("header", "X-Save-Sha256"),
+            ("header", "X-Save-Expected")} <= set(named)
+    schemes = spec()["components"]["securitySchemes"]
+    assert schemes["PeerId"]["name"] == "X-Peer-Id"
+    assert schemes["PeerToken"]["name"] == "X-Peer-Token"
+
+
+def test_a_save_the_emulator_writes_just_before_the_swap_is_kept(tmp_path, monkeypatch):
+    device = _folders(tmp_path / "pc")
+    live = _write(tmp_path / "pc" / "saves" / "x.srm", b"A")
+    real_replace = os.replace
+
+    def emulator_writes_first(src, dst):
+        # The emulator saves C after ROMarr read A, just before the move aside.
+        if Path(src) == live:
+            live.write_bytes(b"C")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(save_sync.os, "replace", emulator_writes_first)
+    with pytest.raises(SaveConflict):
+        device.write("saves/x.srm", b"B", None, label="Server",
+                     expect=save_sync.sha256_bytes(b"A"))
+    assert live.read_bytes() == b"C"
+    assert not list(live.parent.glob(".save-*"))
+
+
+def test_a_save_the_emulator_writes_just_after_the_move_is_kept(tmp_path, monkeypatch):
+    device = _folders(tmp_path / "pc")
+    live = _write(tmp_path / "pc" / "saves" / "x.srm", b"A")
+    real_replace = os.replace
+
+    def emulator_writes_after(src, dst):
+        result = real_replace(src, dst)
+        if Path(src) == live:
+            live.write_bytes(b"D")   # the emulator saves again into the empty name
+        return result
+
+    monkeypatch.setattr(save_sync.os, "replace", emulator_writes_after)
+    with pytest.raises(SaveConflict):
+        device.write("saves/x.srm", b"B", None, label="Server",
+                     expect=save_sync.sha256_bytes(b"A"))
+    assert live.read_bytes() == b"D"
+    [backup] = device.backups()
+    assert (device.backup_root / backup["id"]).read_bytes() == b"A"
+    assert not list(live.parent.glob(".save-*"))
+
+
+def test_a_replaced_copy_does_not_hide_a_conflict_copy_of_the_same_bytes(tmp_path):
+    device = _folders(tmp_path / "pc")
+    device.backup("Server", "saves/x.srm", b"A")
+    device.backup("Server", "saves/x.srm", b"A", reason="conflict-here")
+    device.backup("Server", "saves/x.srm", b"A", reason="conflict-here")
+    rows = device.backups()
+    assert sorted((r["reason"], r["side"]) for r in rows) == [
+        ("conflict", "this device"), ("replaced", "")]
+
+
+def test_a_stalled_home_address_falls_back_to_the_next_one(monkeypatch):
+    from types import SimpleNamespace
+    from romarr.app import ROMarr
+    tried = []
+
+    class Body:
+        def __init__(self, base, chunks):
+            self.base, self.chunks, self.ok, self.status_code = base, chunks, True, 200
+            self.closed = False
+
+        def iter_content(self, size):
+            for chunk in self.chunks:
+                if isinstance(chunk, Exception):
+                    raise chunk
+                yield chunk
+
+        def close(self):
+            self.closed = True
+
+    def request(method, url, **kwargs):
+        assert kwargs["stream"] is True
+        base = url.split("/api/")[0]
+        tried.append(base)
+        stall = requests.exceptions.ConnectionError("read timed out")
+        return Body(base, [b"par", stall] if base.startswith("http://192") else [b"whole"])
+
+    monkeypatch.setattr(requests, "request", request)
+    peer = SimpleNamespace(name="Server", lan_url="http://192.168.0.5:6868",
+                           addresses=lambda: ["http://192.168.0.5:6868", "https://server.example"],
+                           headers=lambda: {})
+    remote = save_sync.PeerRemote(SimpleNamespace(peer_id="p", name="Server"),
+                                  lambda *a, **k: ROMarr._peer_call(None, peer, *a, **k))
+    assert remote.fetch(_entry("x")) == b"whole"
+    assert tried == ["http://192.168.0.5:6868", "https://server.example"]
+
+
+def test_a_background_sync_that_stops_is_reported(tmp_path, monkeypatch):
+    from romarr.app import ROMarr
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json")})
+    service.scheduler.stop()
+
+    def broken():
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(service, "save_sync_run", broken)
+    service._save_sync_worker()
+    assert "disk full" in service.save_sync_status()["failed"]["error"]
+    monkeypatch.setattr(service, "save_sync_run", lambda: {"ok": True, "errors": []})
+    service._save_sync_worker()
+    assert service.save_sync_status()["failed"] == {}

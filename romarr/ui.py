@@ -5883,22 +5883,30 @@ async function saveSyncCard(){
     </div>
     <div id="ss-status"></div>
   </div>`;
-  const owns=()=>version===pageVersion&&box.isConnected;
+  // This drawing of the card owns its status box. Saving the settings draws
+  // the card again, which replaces the box, so a late answer meant for the
+  // old drawing is dropped instead of written into the new one.
+  const statusBox=box.querySelector('#ss-status');
+  const owns=()=>version===pageVersion&&box.isConnected&&statusBox.isConnected;
   let polling=false;
   // Only the status part is redrawn after a sync or a restore, so anything
   // typed in the settings above is never thrown away.
   const status=async()=>{
     const t=await j('/api/v1/saves').catch(()=>null);
     if(!t||!owns()) return null;
-    renderSaveSyncStatus(box.querySelector('#ss-status'),t);
-    box.querySelectorAll('[data-ssrestore]').forEach(b=>b.onclick=async()=>{
-      if(!confirm('Put this save back? The save it replaces is backed up first.')) return;
-      const r=await j('/api/v1/saves/restore',{method:'POST',headers:{'content-type':'application/json'},
-        body:JSON.stringify({id:b.dataset.ssrestore})});
-      if(!owns()) return;
-      toast(r.error||'Save restored'); status();
-    });
+    renderSaveSyncStatus(statusBox,t);
     return t;
+  };
+  // One handler on the box, so every Restore button works however the
+  // status was drawn, including from the first answer.
+  statusBox.onclick=async e=>{
+    const b=e.target.closest('[data-ssrestore]');
+    if(!b) return;
+    if(!confirm('Put this save back? The save it replaces is backed up first.')) return;
+    const r=await j('/api/v1/saves/restore',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({id:b.dataset.ssrestore})});
+    if(!owns()) return;
+    toast(r.error||'Save restored'); status();
   };
   const poll=async()=>{
     if(polling) return;
@@ -5911,7 +5919,7 @@ async function saveSyncCard(){
       }
     }finally{ polling=false; }
   };
-  renderSaveSyncStatus(box.querySelector('#ss-status'),s);
+  renderSaveSyncStatus(statusBox,s);
   status();
   if(s.running) poll();
   $('#ss-save').onclick=async()=>{
@@ -5943,6 +5951,8 @@ function renderSaveSyncStatus(el,s){
       :when?`Last sync ${esc(when)}: ${Number(last.uploaded||0)} sent, `
         +`${Number(last.downloaded||0)} received, ${Number(last.conflicts||0)} conflict(s)`
         +((last.errors||[]).length?`, <span style="color:var(--bad)">${esc(last.errors[0])}</span>`:''):''}</div>
+    ${(s.failed||{}).error&&!s.running?`<div style="font-size:12px;margin-top:4px;color:var(--bad)">The last
+      sync did not run: ${esc(s.failed.error)}</div>`:''}
     ${(last.conflict_list||[]).length?`<div style="margin-top:8px;font-size:12px"><b>Conflicts</b>
       ${last.conflict_list.slice(0,20).map(c=>`<div class="dim">${esc(c.path)}: kept ${esc(c.kept)}. ${esc(c.detail||'')}</div>`).join('')}</div>`:''}
     ${(s.backups||[]).length?`<details style="margin-top:8px"><summary class="dim" style="font-size:12px">

@@ -757,6 +757,31 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     paths["/api/v1/peer/saves"]["put"]["requestBody"] = {
         "required": True,
         "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}
+    # Peer-facing: a linked ROMarr signs these with its peer id and token,
+    # not with this ROMarr's API key.
+    peer_security = [{"PeerId": [], "PeerToken": []}]
+    save_path = {"name": "path", "in": "query",
+                 "description": "saves/... or states/..., relative to this ROMarr's save folders.",
+                 "schema": {"type": "string"}}
+    paths["/api/v1/peer/saves"]["get"]["security"] = peer_security
+    paths["/api/v1/peer/saves"]["get"]["parameters"] = [
+        {"name": "download", "in": "query",
+         "description": "1 to download the file named by path instead of listing.",
+         "schema": {"type": "string", "enum": ["1"]}},
+        save_path,
+    ]
+    paths["/api/v1/peer/saves"]["put"]["security"] = peer_security
+    paths["/api/v1/peer/saves"]["put"]["parameters"] = [
+        {**save_path, "required": True},
+        {"name": "mtime", "in": "query", "description": "When the sender's copy last changed, Unix seconds.",
+         "schema": {"type": "number"}},
+        {"name": "X-Save-Sha256", "in": "header",
+         "description": "SHA-256 of the body; the upload is refused when it does not match.",
+         "schema": {"type": "string"}},
+        {"name": "X-Save-Expected", "in": "header",
+         "description": "SHA-256 the sender last saw here, empty when it saw none.",
+         "schema": {"type": "string"}},
+    ]
     paths["/api/v1/peer/saves"]["put"]["responses"].update({
         "400": {"description": "Bad path, damaged or incomplete file."},
         "403": {"description": "This peer may not keep saves here."},
@@ -1009,6 +1034,10 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
             "securitySchemes": {
                 "ApiKey": {"type": "apiKey", "in": "header", "name": "X-Api-Key"},
                 "Bearer": {"type": "http", "scheme": "bearer"},
+                "PeerId": {"type": "apiKey", "in": "header", "name": "X-Peer-Id",
+                           "description": "A linked ROMarr's peer id (peer-facing endpoints)."},
+                "PeerToken": {"type": "apiKey", "in": "header", "name": "X-Peer-Token",
+                              "description": "The token for that peer id (peer-facing endpoints)."},
             }
         },
         "security": [{"ApiKey": []}, {"Bearer": []}],

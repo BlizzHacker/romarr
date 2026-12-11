@@ -61,6 +61,17 @@ Every save ROMarr replaces, here or on the other side, is backed up first.
 **Backups** lists them; **Restore** puts one back and backs up the save it
 replaces. Twenty backups are kept per save.
 
+An emulator can save at any moment, even while ROMarr is replacing that
+file. ROMarr first moves the live file aside, then checks it is still the
+copy it planned to replace. If the emulator saved in between, its save is
+put back and nothing is replaced; if the emulator saves again after the
+move, its new save stays and ROMarr's copy is not written. Either way the
+next sync sees the change. `test_a_save_the_emulator_writes_just_before_the_swap_is_kept`
+and `test_a_save_the_emulator_writes_just_after_the_move_is_kept` cover
+this. On storage without hard links (some network shares and phone storage)
+the last step is a check and then a write, so a save the emulator makes in
+that instant can still be lost. Nothing tests that case.
+
 ## RomM and Argosy
 
 ROMarr's RomM sync is tested against a stand-in for RomM's saves and states

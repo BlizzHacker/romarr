@@ -310,7 +310,12 @@ class SaveFolders:
         folder.mkdir(parents=True, exist_ok=True)
         digest = sha256_bytes(data)
         for existing in folder.iterdir():
-            if existing.is_file() and f"-{digest[:12]}-" in existing.name:
+            named = _BACKUP_NAME.match(existing.name)
+            # The same bytes kept for the same reason share one copy; a
+            # conflict copy keeps its own name, so the card can say which
+            # side it came from.
+            if (existing.is_file() and named and named.group(2) == digest[:12]
+                    and named.group(3) == reason):
                 return existing
         target = folder / f"{utc_stamp()}-{digest[:12]}-{reason}{''.join(PurePosixPath(safe.name).suffixes[-1:])}"
         _atomic_write(target, data, None)
@@ -334,12 +339,47 @@ class SaveFolders:
                 now = sha256_bytes(old) if old is not None else ""
                 if now != expect and old != data:
                     raise SaveConflict("it changed here while syncing")
-            if old is not None:
-                if old == data:
-                    return target
-                self.backup(label, rel, old)
-            _atomic_write(target, data, mtime)
+            if old is None:
+                _atomic_create(target, data, mtime)
+                return target
+            if old == data:
+                return target
+            self._replace(label, rel, target, old, data, mtime)
         return target
+
+    def _replace(self, label: str, rel: str, target: Path, old: bytes, data: bytes,
+                 mtime: float | None) -> None:
+        """Swap ``old`` for ``data`` without losing a save an emulator writes meanwhile.
+
+        The lock above keeps ROMarr's own writers apart, not the emulator. So
+        the live file is first moved aside, which is atomic: whatever it held
+        at that moment is now in hand. When that is not ``old``, the emulator
+        wrote after ROMarr looked, so it is put back and nothing is replaced.
+        The new copy then goes in only where no file has the name yet, so a
+        save the emulator writes after the move is never overwritten either.
+        """
+        fd, aside_name = tempfile.mkstemp(dir=target.parent, prefix=".save-aside-")
+        os.close(fd)
+        aside = Path(aside_name)
+        try:
+            os.replace(target, aside)
+            displaced = aside.read_bytes()
+            if displaced != old:
+                self.backup(label, rel, displaced)
+                _put_back(aside, target)
+                raise SaveConflict("it changed here while syncing")
+            self.backup(label, rel, old)
+            try:
+                _atomic_create(target, data, mtime)
+            except SaveConflict:
+                # A newer save was written after the move; it stays, and the
+                # one moved aside is already backed up.
+                raise SaveConflict("it changed here while syncing") from None
+            except BaseException:
+                _put_back(aside, target)
+                raise
+        finally:
+            aside.unlink(missing_ok=True)
 
     def backups(self) -> list[dict]:
         """Every kept copy, newest first."""
@@ -397,6 +437,17 @@ def _atomic_write(target: Path, data: bytes, mtime: float | None) -> None:
         os.replace(temp, target)
     finally:
         Path(temp).unlink(missing_ok=True)
+
+
+def _put_back(aside: Path, target: Path) -> None:
+    """Return a moved-aside save to its name, unless a newer one has taken it."""
+    try:
+        os.link(aside, target)
+    except FileExistsError:
+        pass
+    except OSError:
+        if not target.exists():
+            os.replace(aside, target)
 
 
 def _atomic_create(target: Path, data: bytes, mtime: float | None) -> None:
@@ -672,8 +723,9 @@ class PeerRemote:
         self.peer = peer
         self.id = f"peer:{peer.peer_id}"
         self.label = peer.name or "Linked ROMarr"
-        #: ``call(method, path_qs, data=None, headers=None)`` returns a
-        #: requests.Response, trying the home address first.
+        #: ``call(method, path_qs, data=None, headers=None, read=None)``
+        #: returns a requests.Response, or ``read(response)`` for a streamed
+        #: one, trying the home address first.
         self._call = call
 
     def key_for(self, path: str) -> str:
@@ -699,14 +751,14 @@ class PeerRemote:
 
     def fetch(self, entry: Entry) -> bytes:
         from urllib.parse import quote
-        response = self._call("GET", f"/api/v1/peer/saves?download=1&path={quote(entry.key)}",
-                              stream=True)
-        try:
+
+        def read(response) -> bytes:
             if not response.ok:
                 raise OSError(f"{self.label} answered HTTP {response.status_code}")
             return read_limited(response.iter_content(1 << 16))
-        finally:
-            response.close()
+
+        return self._call("GET", f"/api/v1/peer/saves?download=1&path={quote(entry.key)}",
+                          read=read)
 
     def put(self, path, data, mtime, current, base_sha):
         from urllib.parse import quote

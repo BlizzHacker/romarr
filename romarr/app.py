@@ -9847,8 +9847,14 @@ class ROMarr:
         return remotes, notes
 
     def _peer_call(self, peer, method: str, path_qs: str, data: bytes | None = None,
-                   headers: dict | None = None, stream: bool = False):
-        """One peer-facing request, home network first. Returns the response or raises."""
+                   headers: dict | None = None, read=None):
+        """One peer-facing request, home network first.
+
+        Returns the response, or with ``read`` the value ``read(response)``
+        gives for a streamed response. The body is read inside the loop, so a
+        home address that answers but stalls part way through the body is
+        given up for the next address, as one that never answers is.
+        """
         import requests as _rq
         from .federation import url_candidates
 
@@ -9856,12 +9862,21 @@ class ROMarr:
         last = ""
         for base in peer.addresses():
             try:
-                return _rq.request(method, base.rstrip("/") + path_qs,
-                                   headers={**peer.headers(), **(headers or {})}, data=data,
-                                   timeout=(3 if base in lan else 15, 120),
-                                   allow_redirects=False, stream=stream)
+                response = _rq.request(method, base.rstrip("/") + path_qs,
+                                       headers={**peer.headers(), **(headers or {})}, data=data,
+                                       timeout=(3 if base in lan else 15, 120),
+                                       allow_redirects=False, stream=read is not None)
             except _rq.RequestException as err:
                 last = str(err)
+                continue
+            if read is None:
+                return response
+            try:
+                return read(response)
+            except _rq.RequestException as err:
+                last = str(err)
+            finally:
+                response.close()
         raise OSError(f"could not reach {peer.name}: {last}" if last
                       else f"{peer.name} has no address to call")
 
@@ -9903,9 +9918,34 @@ class ROMarr:
         if self.save_sync_running():
             return {"ok": True, "started": False, "running": True,
                     "message": "Save sync is already running."}
-        threading.Thread(target=self.save_sync_run, name="save-sync", daemon=True).start()
+        remotes, notes = self.save_sync_remotes()
+        if not remotes:
+            # Said now, not after a background pass nobody is watching.
+            error = "Choose a linked ROMarr, RomM or a shared folder to sync with."
+            self._save_sync_failed(error)
+            return {"ok": False, "notes": notes, "error": error}
+        threading.Thread(target=self._save_sync_worker, name="save-sync", daemon=True).start()
         return {"ok": True, "started": True, "running": True,
                 "message": "Syncing game saves in the background."}
+
+    def _save_sync_worker(self) -> None:
+        """One background pass; a pass that could not run is kept for the Friends page."""
+        try:
+            result = self.save_sync_run()
+        except Exception as err:  # noqa: BLE001 - reported on the Friends page
+            log.exception("save sync stopped")
+            result = {"ok": False, "error": f"Save sync stopped: {err}"}
+        if "error" in result:
+            if result["error"] != "Save sync is already running.":
+                self._save_sync_failed(str(result["error"]))
+        else:
+            # A pass that ran (its own errors are in save_sync_last) clears the old failure.
+            if self.store.settings.pop("save_sync_failed", None) is not None:
+                self.store.save()
+
+    def _save_sync_failed(self, error: str) -> None:
+        self.store.settings["save_sync_failed"] = {"error": error, "at": time.time()}
+        self.store.save()
 
     def _save_sync_summary(self) -> str:
         # The scheduler runs every task on one thread; a slow linked device
@@ -9913,6 +9953,9 @@ class ROMarr:
         result = self.save_sync_start()
         if not result.get("ok"):
             return str(result.get("error") or "Save sync did not start.")
+        failed = self.store.settings.get("save_sync_failed") or {}
+        if failed.get("error"):
+            return f"{result.get('message') or ''}; the last pass did not run: {failed['error']}"
         last = self.store.settings.get("save_sync_last") or {}
         before = (f"; last pass: {last.get('uploaded', 0)} sent, {last.get('downloaded', 0)} "
                   f"received, {last.get('conflicts', 0)} conflicts") if last else ""
@@ -9938,6 +9981,7 @@ class ROMarr:
                       for p in self.federation.peers.values() if p.kind == "romarr"],
             "notes": notes,
             "last": settings.get("save_sync_last") or {},
+            "failed": settings.get("save_sync_failed") or {},
             "backups": folders.backups()[:200],
         }
 
