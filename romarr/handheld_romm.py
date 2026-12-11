@@ -6,15 +6,18 @@ collection, and add ROMs to the collection just created. Nothing here edits,
 renames or deletes anything in RomM; that is the promise the collection tools
 make, and keeping the write surface to two calls is how it is kept.
 
-Credentials come from ROMarr's own RomM library (its API token, or a token from
+Credentials come from ROMarr's own RomM library (its API token, or tokens from
 its username and password), or from a URL and token saved for the plugin.
-Collection writes need a token with ``collections.write``; RomM answers 403
-without it and the error says so.
+With a username and password the plugin asks RomM for its own read token with
+``firmware.read`` (the library's token has no reason to carry it), and for a
+separate ``collections.write`` token only when it is about to write. RomM
+answers 403 without the right scope and the error names it.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 from typing import Callable, Iterable
 from urllib.parse import quote
 
@@ -33,7 +36,14 @@ WRITE_SCOPES = READ_SCOPES + " collections.write"
 
 
 class RommError(RuntimeError):
-    """RomM refused or could not be reached; the message is safe to show."""
+    """RomM refused or could not be reached; the message is safe to show.
+
+    ``status`` is RomM's HTTP status, or None when RomM was not reached.
+    """
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.status = status
 
 
 class RommApi:
@@ -68,9 +78,13 @@ class RommApi:
             raise RommError(f"RomM could not be reached ({exc.__class__.__name__})") from exc
         if response.status_code == 403 and write:
             raise RommError("RomM refused the write (403): the token needs the "
-                            "collections.write scope")
+                            "collections.write scope", 403)
+        if response.status_code == 403 and path.startswith("/api/firmware"):
+            raise RommError("RomM refused the firmware read (403): the account or "
+                            "token needs the firmware.read scope", 403)
         if not response.ok:
-            raise RommError(f"RomM answered {response.status_code} for {method} {path.split('?')[0]}")
+            raise RommError(f"RomM answered {response.status_code} for {method} "
+                            f"{path.split('?')[0]}", response.status_code)
         return response
 
     def get(self, path: str, **params):
@@ -79,16 +93,28 @@ class RommApi:
     # -- reads -----------------------------------------------------------------
 
     def version(self) -> str:
+        """RomM's version, or "" when it answers without one.
+
+        When neither endpoint answers at all, RomM's own error is raised, so a
+        health check shows "could not be reached" or "401" rather than an
+        unknown version.
+        """
+        last: RommError | None = None
+        answered = False
         for path in ("/api/heartbeat", "/api/config"):
             try:
                 data = self.get(path)
-            except RommError:
+            except RommError as exc:
+                last = exc
                 continue
+            answered = True
             if isinstance(data, dict):
                 system = data.get("SYSTEM") if isinstance(data.get("SYSTEM"), dict) else {}
                 found = system.get("VERSION") or data.get("VERSION") or data.get("version")
                 if found:
                     return str(found)
+        if not answered and last is not None:
+            raise last
         return ""
 
     def platforms(self) -> list[dict]:
@@ -129,9 +155,12 @@ class RommApi:
         for kind, path in (("manual", "/api/collections"), ("smart", "/api/collections/smart")):
             try:
                 data = self.get(path)
-            except RommError:
-                if kind == "smart":
+            except RommError as exc:
+                if kind == "smart" and exc.status in (404, 405):
                     continue  # older RomM has no smart collections
+                # Anything else (503, a timeout) must not read as "no smart
+                # collections": a filter on one would then select nothing and
+                # an apply would remove what it projected before.
                 raise
             for col in (data.get("items", []) if isinstance(data, dict) else data) or []:
                 if not isinstance(col, dict) or col.get("id") is None:
@@ -225,17 +254,33 @@ def from_service(service, settings: dict | None = None) -> RommApi:
         return RommApi("", lambda write: None)
     api_token = str(getattr(config, "api_token", "") or "")
     cache: dict[str, str] = {}
+    refused: set[str] = set()
 
     def supply(write: bool) -> str | None:
         if api_token:
             return api_token
-        if not write:
-            return romm.token()
-        if "write" not in cache:
-            cache["write"] = _password_grant(base, config, WRITE_SCOPES) or ""
-        return cache["write"] or None
+        scope = WRITE_SCOPES if write else READ_SCOPES
+        token = cache.get(scope, "")
+        if token and not _expiring(token):
+            return token
+        if scope not in refused:
+            token = _password_grant(base, config, scope) or ""
+            if token:
+                cache[scope] = token
+                return token
+            refused.add(scope)
+        # Reads fall back to the library's own token, which covers platforms,
+        # ROMs and collections; only firmware then needs the scope RomM refused.
+        return None if write else romm.token()
 
     return RommApi(base, supply)
+
+
+def _expiring(token: str, margin: int = 60) -> bool:
+    """Whether a JWT's ``exp`` is within ``margin`` seconds (unread: never)."""
+    from .clients import Romm
+    expiry = Romm._jwt_expiry(token)
+    return expiry is not None and expiry - time.time() < margin
 
 
 def _password_grant(base: str, config, scope: str) -> str | None:
@@ -249,6 +294,7 @@ def _password_grant(base: str, config, scope: str) -> str | None:
     except requests.RequestException:
         return None
     if not response.ok:
-        log.warning("romm refused a collections.write token (status %s)", response.status_code)
+        # Never log the body: a refused grant can echo the credentials back.
+        log.warning("romm refused a token for %s (status %s)", scope, response.status_code)
         return None
     return response.json().get("access_token") or None
