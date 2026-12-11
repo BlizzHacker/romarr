@@ -227,6 +227,14 @@ def cmd_check_bump(args) -> None:
     print(f"PASS: {name} (versionCode {code}) moves forward from {latest or 'no release'}.")
 
 
+def cmd_next(args) -> None:
+    """Print the next tag to cut for a stage, from the version the source names."""
+    root = Path(args.root).resolve()
+    source = rel_versions.csproj_version(rel_versions.read(root, rel_versions.CSPROJ))
+    tag = rel_versions.next_tag(remote_tags(root), source or "", args.stage)
+    emit(tag=tag, prerelease=args.stage != "stable")
+
+
 def parser() -> argparse.ArgumentParser:
     top = argparse.ArgumentParser(description=__doc__)
     sub = top.add_subparsers(dest="command", required=True)
@@ -249,6 +257,10 @@ def parser() -> argparse.ArgumentParser:
     check = sub.add_parser("check-bump")
     check.add_argument("--root", default=".")
     check.set_defaults(handler=cmd_check_bump)
+    nxt = sub.add_parser("next")
+    nxt.add_argument("--root", default=".")
+    nxt.add_argument("--stage", required=True, choices=rel_versions.STAGES + ("stable",))
+    nxt.set_defaults(handler=cmd_next)
     notes = sub.add_parser("notes")
     notes.add_argument("--release-dir", required=True)
     notes.add_argument("--version", required=True)

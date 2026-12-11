@@ -319,3 +319,46 @@ def test_a_missing_managed_file_is_an_error_not_a_skip(packaging_tree):
     (packaging_tree / "packaging/ugreen/docker-compose.yml").unlink()
     with pytest.raises(ReleaseError, match="ugreen/docker-compose.yml is missing"):
         pkg.bump(packaging_tree, "99.0.0", facts())
+
+
+def test_a_prerelease_tag_matches_the_release_its_source_names(tmp_path):
+    """RomM-style: v1.5.0-beta.2 is cut from source that already says 1.5.0."""
+    source_tree(tmp_path, "1.5.0", 7)
+    assert versions.check_versions(tmp_path, "1.5.0-beta.2")["version"] == "1.5.0-beta.2"
+    source_tree(tmp_path, "1.5.0-beta.2", 7)
+    assert versions.check_versions(tmp_path, "1.5.0-beta.2")["version_code"] == 7
+
+
+def test_a_prerelease_tag_still_needs_the_same_numeric_core(tmp_path):
+    source_tree(tmp_path, "1.4.0", 7)
+    with pytest.raises(ReleaseError, match="the tag is 1.5.0-alpha.1"):
+        versions.check_versions(tmp_path, "1.5.0-alpha.1")
+
+
+def test_a_stable_tag_never_matches_prerelease_source(tmp_path):
+    source_tree(tmp_path, "1.5.0-rc.1", 7)
+    with pytest.raises(ReleaseError):
+        versions.check_versions(tmp_path, "1.5.0")
+
+
+@pytest.mark.parametrize("tags, stage, expected", [
+    ([], "alpha", "v1.5.0-alpha.1"),
+    (["v1.4.0", "v1.5.0-alpha.1", "v1.5.0-alpha.2"], "alpha", "v1.5.0-alpha.3"),
+    (["v1.4.0", "v1.5.0-alpha.2"], "beta", "v1.5.0-beta.1"),
+    (["v1.4.0", "v1.5.0-beta.1"], "rc", "v1.5.0-rc.1"),
+    (["v1.4.0", "v1.5.0-beta.3"], "stable", "v1.5.0"),
+    (["v1.4.0", "v1.4.1-alpha.4"], "alpha", "v1.5.0-alpha.1"),
+])
+def test_the_next_tag_walks_alpha_beta_rc_stable_like_romm(tags, stage, expected):
+    assert versions.next_tag(tags, "1.5.0", stage) == expected
+
+
+@pytest.mark.parametrize("tags, stage, problem", [
+    (["v1.5.0-beta.1"], "alpha", "would go backwards"),
+    (["v1.5.0"], "beta", "already released"),
+    (["v1.6.0"], "alpha", "older than the latest release"),
+    ([], "gamma", "stage must be"),
+])
+def test_the_next_tag_refuses_to_go_backwards(tags, stage, problem):
+    with pytest.raises(ReleaseError, match=problem):
+        versions.next_tag(tags, "1.5.0", stage)

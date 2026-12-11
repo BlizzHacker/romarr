@@ -41,6 +41,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from . import health_fixes as fixes
+from . import romm_compat
 from .support_bundle import scrub_text
 
 log = logging.getLogger(__name__)
@@ -169,6 +170,7 @@ def run_probes(service, deadline: float = PROBE_DEADLINE_SECONDS) -> dict:
         "queue": lambda: _stalled_probe(service),
         "disk": lambda: _disk_findings(service),
         "storage": lambda: _storage_findings(service),
+        "romm_versions": lambda: _romm_versions(service),
     }
     results: dict = {}
 
@@ -928,6 +930,60 @@ def _check_orphans(service, _probes) -> list[dict]:
     return out
 
 
+def _romm_versions(service) -> list[dict]:
+    """The version each connected RomM library reports, one unauthenticated call each."""
+    out = []
+    for cfg, backend in list(getattr(service, "game_libraries", []) or []):
+        ask = getattr(backend, "server_version", None)
+        if not callable(ask):
+            continue  # not a RomM library
+        name = cfg.get("name") or getattr(backend, "name", "") or "RomM"
+        out.append({"id": str(cfg.get("id") or name), "name": name, "version": ask()})
+    return out
+
+
+def _check_romm_version(_service, probes) -> list[dict]:
+    """Say when a RomM library runs a release ROMarr was not proved against.
+
+    RomM ships alpha, beta and stable builds often; the romm-compat workflow
+    tests each one and records the results in romarr/romm_compat.json.
+    """
+    out = []
+    for row in _value(probes, "romm_versions") or []:
+        seen = romm_compat.assess(row.get("version") or "")
+        version, name, ident = seen["version"], row["name"], row["id"]
+        status = seen["status"]
+        if status == "too_old":
+            out.append(finding(
+                f"romm-version:{ident}", "services", "warning",
+                f"{name} runs RomM {version}, older than ROMarr supports",
+                f"ROMarr is tested with RomM {seen['minimum']} and newer. Older RomM "
+                "refuses the library scans ROMarr requests after an import, so new "
+                "games can sit unseen until RomM's own schedule finds them.",
+                f"Update RomM to {seen['tested_stable'] or seen['minimum']} or newer.",
+                detail=version))
+        elif status == "broken":
+            out.append(finding(
+                f"romm-version:{ident}", "services", "warning",
+                f"RomM {version} is known to break part of ROMarr",
+                f"ROMarr's RomM checks failed against {version}, so some features "
+                f"that use {name} may not work until ROMarr catches up.",
+                f"Stay on RomM {seen['tested_stable']} if you can, or update ROMarr "
+                "once a release says it supports this RomM version.",
+                detail=version))
+        elif status in ("newer", "prerelease"):
+            kind = "a pre-release" if status == "prerelease" else "a newer release"
+            out.append(finding(
+                f"romm-version:{ident}", "services", "info",
+                f"{name} runs RomM {version}, not yet tested with ROMarr",
+                f"RomM {version} is {kind} than ROMarr was last proved against "
+                f"(RomM {seen['tested_stable'] or 'unknown'}). It will most likely work.",
+                "Nothing to do unless something RomM-related misbehaves; if it does, "
+                f"RomM {seen['tested_stable']} is the last version ROMarr was tested with.",
+                detail=version))
+    return out
+
+
 CHECKS = (
     ("clients", _check_clients), ("libraries", _check_libraries),
     ("search", _check_search_sources), ("services", _check_other_services),
@@ -935,6 +991,7 @@ CHECKS = (
     ("plugins", _check_plugins), ("jobs", _check_jobs), ("queue", _check_queue),
     ("disk", _check_disk_and_permissions), ("config", _check_config),
     ("update", _check_update_path), ("orphans", _check_orphans),
+    ("romm", _check_romm_version),
 )
 
 
