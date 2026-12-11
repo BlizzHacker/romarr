@@ -485,6 +485,19 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/friends/emulators/source": ("POST", "Choose the linked ROMarr that missing emulators "
                                                  "and BIOS are copied from, and whether copied games "
                                                  "are set up ready to play."),
+    "/api/v1/saves": ("GET", "Save sync status: whether it is on, the save and state "
+                             "folders, linked ROMarrs and RomM taking part, the last "
+                             "result and the backups kept before any save was replaced."),
+    "/api/v1/saves/settings": ("POST", "Turn save sync on or off for this device and choose "
+                                       "its saves folder, states folder, RomM and shared folder."),
+    "/api/v1/saves/sync": ("POST", "Sync game saves now with every linked ROMarr, RomM and "
+                                   "shared folder this device takes part with."),
+    "/api/v1/saves/restore": ("POST", "Put back a save from its backup; the save it replaces "
+                                      "is backed up first."),
+    "/api/v1/peer/saves": ("GET", "Peer-facing save sync: list this ROMarr's saves and states, "
+                                  "or download one; PUT stores one, backing up what it "
+                                  "replaces. Requires peer id + token and the owner's "
+                                  "permission to keep saves here."),
     "/api/v1/peer/emulators-folder": ("POST", "Choose this server's emulators folder shared "
                                               "with friends allowed to install emulators."),
     "/api/v1/peer/bios-folder": ("POST", "Choose the BIOS folder, such as a network share with "

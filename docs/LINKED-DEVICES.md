@@ -18,7 +18,8 @@ choose to show them, and copies only if you allow it.
 3. Back on the **server**, press **Confirm** next to the PC.
 4. Still on the server, press **Sharing** next to the PC and press
    **This is my own device**. That shares everything, allows copying, and lets
-   the PC install your emulators and BIOS files. If the PC can reach the
+   the PC install your emulators and BIOS files and keep its game saves
+   on the server. If the PC can reach the
    server on your home network, put the server's home address in
    **Their address on your home network** on the PC's side (for example
    `http://192.168.0.5:6868`): copies then run at home speed when you are
@@ -72,6 +73,12 @@ from the linked ROMarr you chose as the emulator source.
 
 On a server, the same folder is what friends allowed emulators and BIOS can
 copy from. Only file names a ROMarr system setup asks for can be copied.
+
+## Your game saves
+
+Linked ROMarrs can also keep your game saves the same on both devices, and
+with RomM so Argosy sees them too. It is off until you switch it on; see
+[SAVE-SYNC.md](SAVE-SYNC.md).
 
 ## Friends
 

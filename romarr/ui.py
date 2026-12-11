@@ -4956,7 +4956,9 @@ RENDER.peers=async()=>{
             ?`<div style="color:var(--dim);font-size:11.5px">${esc(p.platforms.join(', '))}</div>`:''}${
           p.scope==='libraries'&&(p.libraries||[]).length
             ?`<div style="color:var(--dim);font-size:11.5px">${esc(p.libraries.join(', '))}</div>`:''}${
-          p.share_emulators?' <span class="pill">emulators &amp; BIOS</span>':''}</td>
+          p.share_emulators?' <span class="pill">emulators &amp; BIOS</span>':''}${
+          p.share_saves?' <span class="pill">keeps saves here</span>':''}${
+          p.sync_saves?' <span class="pill">my saves sync</span>':''}</td>
         <td>${p.access==='fetch'?'<span class="pill imported">Download from me</span>':esc(accessLabel[p.access]||p.access)}${
           p.delegate_users?' <span class="pill">their users too</span>':''}</td>
         <td>${p.confirmed?'<span class="pill imported">confirmed</span>'
@@ -4989,7 +4991,9 @@ RENDER.peers=async()=>{
       <div id="p-transfers" style="margin-top:14px"></div>
       <div id="p-emus"></div>
       <div id="p-shelf"></div></div>`
-      :'<div class="empty">No friends yet. Invite someone, or paste an invitation they sent you.</div>'}`;
+      :'<div class="empty">No friends yet. Invite someone, or paste an invitation they sent you.</div>'}
+    <div id="p-saves"></div>`;
+  saveSyncCard();
 
   //: Two halves, shown as two halves. The link is safe to paste anywhere a
   //: link goes because it authorises nothing; the code is the credential and
@@ -5841,6 +5845,79 @@ function netplayVerdict(r, fetchCtx){
     ${extra}</div>`;
 }
 
+//: Save sync lives on the Friends page because the devices it syncs with are
+//: the friends listed above it (your own other ROMarrs), plus RomM. Nothing
+//: syncs until this device is switched on here AND a target is chosen.
+async function saveSyncCard(){
+  const version=pageVersion;
+  const box=$('#p-saves');
+  if(!box) return;
+  const s=await j('/api/v1/saves').catch(()=>null);
+  if(!s||version!==pageVersion||!box.isConnected) return;
+  const last=s.last||{};
+  const peers=(s.peers||[]).filter(p=>p.sync_saves);
+  const when=String(last.finished||'').replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d).*$/,'$1-$2-$3 $4:$5 UTC');
+  const folder=k=>((s.folders||[]).find(f=>f.kind===k)||{}).path||'';
+  box.innerHTML=`<div class="card"><h3>Game saves across devices</h3>
+    <p class="help">Keeps in-game saves and save states the same on every device that takes part.
+      A save changed on two devices since the last sync is never overwritten: both copies are
+      backed up and the newer one wins. Saves are never deleted.</p>
+    <label class="check"><input type="checkbox" id="ss-on"${s.enabled?' checked':''}>
+      <span>Sync game saves on this device</span></label>
+    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px">
+      <label for="ss-saves" class="dim">Saves folder</label>
+      <input type="text" id="ss-saves" style="flex:1;min-width:220px" value="${esc(s.saves_path||'')}"
+        placeholder="${esc(folder('saves'))}">
+      <label for="ss-states" class="dim">States folder</label>
+      <input type="text" id="ss-states" style="flex:1;min-width:220px" value="${esc(s.states_path||'')}"
+        placeholder="${esc(folder('states'))}">
+    </div>
+    <label class="check" style="margin-top:8px"><input type="checkbox" id="ss-romm"${s.romm?' checked':''}
+      ${s.romm_available?'':' disabled'}><span>Sync with RomM${s.romm_available?''
+      :' (add a RomM library first)'} so Argosy and other RomM apps see the same saves</span></label>
+    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px">
+      <label for="ss-share" class="dim">Shared saves folder (optional)</label>
+      <input type="text" id="ss-share" style="flex:1;min-width:240px" value="${esc(s.share_folder||'')}"
+        placeholder="\\\\nas\\games\\saves-sync">
+    </div>
+    <div class="dim" style="font-size:12px;margin-top:8px">Linked ROMarrs syncing: ${peers.length
+      ?peers.map(p=>esc(p.name)).join(', ')
+      :'none yet. Open <b>Sharing</b> on your own device above and tick <b>Sync my game saves</b>.'}</div>
+    ${(s.notes||[]).map(n=>`<div class="dim" style="font-size:12px;margin-top:4px">${esc(n)}</div>`).join('')}
+    <div class="row" style="gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">
+      <button class="btn" id="ss-save">Save</button>
+      <button class="btn ghost" id="ss-now"${s.enabled?'':' disabled'}>Sync now</button>
+      <span class="dim" style="font-size:12px">${when?`Last sync ${esc(when)}: ${Number(last.uploaded||0)} sent, `
+        +`${Number(last.downloaded||0)} received, ${Number(last.conflicts||0)} conflict(s)`
+        +((last.errors||[]).length?`, <span style="color:var(--bad)">${esc(last.errors[0])}</span>`:''):''}</span>
+    </div>
+    ${(last.conflict_list||[]).length?`<div style="margin-top:8px;font-size:12px"><b>Conflicts</b>
+      ${last.conflict_list.slice(0,20).map(c=>`<div class="dim">${esc(c.path)}: kept ${esc(c.kept)}. ${esc(c.detail||'')}</div>`).join('')}</div>`:''}
+    ${(s.backups||[]).length?`<details style="margin-top:8px"><summary class="dim" style="font-size:12px">
+      Backups (${s.backups.length})</summary><div class="compact-list">
+      ${s.backups.slice(0,100).map(b=>`<div class="row" style="gap:8px;align-items:center;font-size:12px">
+        <span style="flex:1">${esc(b.path)} <span class="dim">${esc(b.reason)}, ${esc(b.source)}</span></span>
+        <button class="mini" data-ssrestore="${esc(b.id)}">Restore</button></div>`).join('')}</div></details>`:''}
+  </div>`;
+  $('#ss-save').onclick=async()=>{
+    const r=await j('/api/v1/saves/settings',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({enabled:$('#ss-on').checked,romm:$('#ss-romm').checked,
+        saves_path:$('#ss-saves').value.trim(),states_path:$('#ss-states').value.trim(),
+        share_folder:$('#ss-share').value.trim()})});
+    toast(r.error||'Save sync settings saved'); if(!r.error) saveSyncCard();
+  };
+  $('#ss-now').onclick=async()=>{
+    const r=await j('/api/v1/saves/sync',{method:'POST'});
+    toast(r.error||'Syncing saves'); setTimeout(()=>{ if(version===pageVersion) saveSyncCard(); },4000);
+  };
+  box.querySelectorAll('[data-ssrestore]').forEach(b=>b.onclick=async()=>{
+    if(!confirm('Put this save back? The save it replaces is backed up first.')) return;
+    const r=await j('/api/v1/saves/restore',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({id:b.dataset.ssrestore})});
+    toast(r.error||'Save restored'); saveSyncCard();
+  });
+}
+
 function sharingEditor(peer){
   const m=document.createElement('div');
   m.className='modal';
@@ -5876,13 +5953,18 @@ function sharingEditor(peer){
     <label class="check"><input type="checkbox" data-f="share_emulators"
       ${peer.share_emulators?'checked':''}><span>They may install the emulators
       and BIOS files on this server</span></label>
+    ${peer.kind==='romm'?'':`<label class="check"><input type="checkbox" data-f="share_saves"
+      ${peer.share_saves?'checked':''}><span>They may keep their game saves here
+      (sync saves)</span></label>
+    <label class="check"><input type="checkbox" data-f="sync_saves"
+      ${peer.sync_saves?'checked':''}><span>Sync my game saves with this ROMarr</span></label>`}
     <div class="field"><label>Their address on your home network (optional)</label>
       <input type="text" data-f="lan_url" value="${esc(peer.lan_url||'')}"
         placeholder="http://192.168.1.20:6868">
       <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
         Tried first, so copies run at home-network speed when you are home.</div></div>
     <div class="foot">
-      <button class="btn ghost" id="p-mine" title="Share everything, allow downloads and emulators">This is my own device</button>
+      <button class="btn ghost" id="p-mine" title="Share everything, allow downloads, emulators and save sync">This is my own device</button>
       <button class="btn ghost sp" data-close>Cancel</button>
       <button class="btn" id="p-save">Save</button></div></div>`;
   document.body.append(m);
@@ -5899,6 +5981,7 @@ function sharingEditor(peer){
     m.querySelector('[data-f="scope"]').value='all';
     m.querySelector('[data-f="access"]').value='fetch';
     m.querySelector('[data-f="share_emulators"]').checked=true;
+    const keep=m.querySelector('[data-f="share_saves"]'); if(keep) keep.checked=true;
     toast('Set to share everything with your own device. Press Save to keep it.');
   };
   m.onclick=e=>{ if(e.target===m||e.target.dataset.close!==undefined) closeModal(); };
@@ -5909,6 +5992,7 @@ function sharingEditor(peer){
       body:JSON.stringify({peer_id:peer.peer_id,scope:f.scope,
         access:f.access,platforms:f.platforms,
         delegate_users:f.delegate_users,share_emulators:f.share_emulators,
+        ...(peer.kind==='romm'?{}:{share_saves:!!f.share_saves,sync_saves:!!f.sync_saves}),
         lan_url:f.lan_url||'',
         libraries:[...m.querySelectorAll('[data-lib]:checked')].map(x=>x.dataset.lib)})});
     closeModal(); toast(r.error||'Saved'); go('peers');

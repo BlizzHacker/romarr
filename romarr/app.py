@@ -72,6 +72,7 @@ from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
 from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, ui_themes, update_retention
 from . import retro_metadata, scrape_media
+from . import save_sync  # noqa: F401 - game saves across devices
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
@@ -1396,6 +1397,12 @@ class ROMarr:
             "HashIndex", "Read ROM hashes from the library for netplay",
             lambda: 86400 if self.store.settings.get("hash_index", True) else 0,
             lambda: self.start_hash_seed(quiet=True).get("detail", ""))
+        # Saves follow you between devices: every 15 minutes, only once save
+        # sync is switched on for this device.
+        self.scheduler.add(
+            "SaveSync", "Sync game saves with linked devices and RomM",
+            lambda: 900 if self.store.settings.get("save_sync_enabled") else 0,
+            self._save_sync_summary)
         self.scheduler.add(
             "LanCachePrefill", "Prefill configured LanCache providers",
             _hours(lancache.SCHEDULE_KEY),
@@ -9766,6 +9773,177 @@ class ROMarr:
         self.store.save()
         return {"ok": True, "source": peer_id}
 
+    # -- save sync ------------------------------------------------------------
+
+    def save_folders(self):
+        """This device's save folders: the ones set on the Friends page, else ROMarr's own.
+
+        The defaults are where ROMarr's own RetroArch setup keeps saves and
+        save states, so a desktop set up by ROMarr syncs with no paths typed.
+        """
+        from . import presets
+        from .save_sync import SaveFolders
+        data = Path(self.store.path).parent
+        settings = self.store.settings
+        defaults = presets.get_directories(data)
+        roots = {
+            "saves": Path(str(settings.get("save_sync_saves_path") or defaults["saves_dir"])),
+            "states": Path(str(settings.get("save_sync_states_path")
+                               or data / "tools" / "retroarch" / "states")),
+        }
+        with self._lock:
+            cached = getattr(self, "_save_folders", None)
+            if cached is None or cached.roots != roots:
+                cached = SaveFolders(roots, data)
+                self._save_folders = cached
+        return cached
+
+    def _save_sync_romm(self):
+        """The RomM this device syncs saves with: the first RomM library."""
+        backends = [backend for _cfg, backend in getattr(self, "game_libraries", None) or []]
+        for backend in backends + [self.romm]:
+            if isinstance(backend, Romm) and backend.configured:
+                return backend
+        return None
+
+    def save_sync_remotes(self) -> tuple[list, list[str]]:
+        """The places this device syncs saves with, and notes on ones it cannot."""
+        from functools import partial
+        from .libraries import GaseousLibrary, RetromLibrary
+        from .save_sync import UNSUPPORTED_LIBRARIES, FolderRemote, PeerRemote, RommRemote
+        settings = self.store.settings
+        remotes: list = []
+        notes: list[str] = []
+        for peer in list(self.federation.peers.values()):
+            if peer.kind == "romarr" and peer.confirmed and peer.sync_saves:
+                remotes.append(PeerRemote(peer, partial(self._peer_call, peer)))
+        if settings.get("save_sync_romm"):
+            romm = self._save_sync_romm()
+            if romm is None:
+                notes.append("RomM is switched on for save sync, but no RomM library is set up.")
+            else:
+                remotes.append(RommRemote(romm._config.base_url, romm.assets_token,
+                                          timeout=romm._config.timeout))
+        share = str(settings.get("save_sync_share_folder") or "").strip()
+        if share:
+            remotes.append(FolderRemote(Path(share)))
+        backends = [backend for _cfg, backend in getattr(self, "game_libraries", None) or []]
+        kinds = {("gaseous" if isinstance(b, GaseousLibrary) else
+                  "retrom" if isinstance(b, RetromLibrary) else "") for b in backends + [self.romm]}
+        notes += [UNSUPPORTED_LIBRARIES[kind] for kind in ("gaseous", "retrom") if kind in kinds]
+        return remotes, notes
+
+    def _peer_call(self, peer, method: str, path_qs: str, data: bytes | None = None,
+                   headers: dict | None = None):
+        """One peer-facing request, home network first. Returns the response or raises."""
+        import requests as _rq
+        from .federation import url_candidates
+
+        lan = set(url_candidates(peer.lan_url))
+        last = ""
+        for base in peer.addresses():
+            try:
+                return _rq.request(method, base.rstrip("/") + path_qs,
+                                   headers={**peer.headers(), **(headers or {})}, data=data,
+                                   timeout=(3 if base in lan else 15, 120),
+                                   allow_redirects=False)
+            except _rq.RequestException as err:
+                last = str(err)
+        raise OSError(f"could not reach {peer.name}: {last}" if last
+                      else f"{peer.name} has no address to call")
+
+    def save_sync_run(self) -> dict:
+        """Sync this device's saves with every place it is set to sync with."""
+        from .save_sync import Ledger, merge_reports, sync_once
+        settings = self.store.settings
+        if not settings.get("save_sync_enabled"):
+            return {"ok": False, "error": "Save sync is off on this device."}
+        with self._lock:
+            lock = getattr(self, "_save_sync_lock", None)
+            if lock is None:
+                lock = self._save_sync_lock = threading.Lock()
+        if not lock.acquire(blocking=False):
+            return {"ok": False, "error": "Save sync is already running."}
+        try:
+            remotes, notes = self.save_sync_remotes()
+            if not remotes:
+                return {"ok": False, "notes": notes,
+                        "error": "Choose a linked ROMarr, RomM or a shared folder to sync with."}
+            folders = self.save_folders()
+            ledger = Ledger(Path(self.store.path).parent / "save-sync" / "ledger.json")
+            summary = merge_reports(sync_once(folders, remote, ledger) for remote in remotes)
+            summary["notes"] = notes
+            self.store.settings["save_sync_last"] = summary
+            self.store.save()
+            return {"ok": not summary["errors"], **summary}
+        finally:
+            lock.release()
+
+    def save_sync_start(self) -> dict:
+        """Run one save sync in the background; the Friends page polls for the result."""
+        if not self.store.settings.get("save_sync_enabled"):
+            return {"ok": False, "error": "Save sync is off on this device."}
+        threading.Thread(target=self.save_sync_run, name="save-sync", daemon=True).start()
+        return {"ok": True, "started": True}
+
+    def _save_sync_summary(self) -> str:
+        result = self.save_sync_run()
+        if not result.get("ok") and result.get("error"):
+            return str(result["error"])
+        return (f"{result.get('uploaded', 0)} sent, {result.get('downloaded', 0)} received, "
+                f"{result.get('conflicts', 0)} conflicts")
+
+    def save_sync_status(self) -> dict:
+        """The save sync card on the Friends page."""
+        from .save_sync import folder_status
+        settings = self.store.settings
+        folders = self.save_folders()
+        _remotes, notes = self.save_sync_remotes()
+        return {
+            "enabled": bool(settings.get("save_sync_enabled")),
+            "folders": folder_status(folders.roots),
+            "saves_path": str(settings.get("save_sync_saves_path") or ""),
+            "states_path": str(settings.get("save_sync_states_path") or ""),
+            "romm": bool(settings.get("save_sync_romm")),
+            "romm_available": self._save_sync_romm() is not None,
+            "share_folder": str(settings.get("save_sync_share_folder") or ""),
+            "peers": [{"peer_id": p.peer_id, "name": p.name, "sync_saves": p.sync_saves,
+                       "share_saves": p.share_saves}
+                      for p in self.federation.peers.values() if p.kind == "romarr"],
+            "notes": notes,
+            "last": settings.get("save_sync_last") or {},
+            "backups": folders.backups()[:200],
+        }
+
+    def save_sync_configure(self, body: dict) -> dict:
+        """Switch save sync on or off for this device and choose what it syncs with."""
+        updates: dict = {}
+        for key, setting in (("saves_path", "save_sync_saves_path"),
+                             ("states_path", "save_sync_states_path"),
+                             ("share_folder", "save_sync_share_folder")):
+            if body.get(key) is None:
+                continue
+            value = str(body.get(key) or "").strip()
+            if value and not Path(value).is_absolute():
+                return {"ok": False, "error": f"{value} is not a full folder path"}
+            if value and key == "share_folder" and not Path(value).is_dir():
+                return {"ok": False, "error": f"{value} cannot be reached from this device"}
+            updates[setting] = value
+        if body.get("enabled") is not None:
+            updates["save_sync_enabled"] = bool(body.get("enabled"))
+        if body.get("romm") is not None:
+            updates["save_sync_romm"] = bool(body.get("romm"))
+        self.store.settings.update(updates)
+        self.store.save()
+        return {"ok": True, **self.save_sync_status()}
+
+    def save_sync_restore(self, backup_id: str) -> dict:
+        """Put a kept copy of a save back, keeping the current one as a backup too."""
+        try:
+            return self.save_folders().restore(str(backup_id or ""))
+        except ValueError as err:
+            return {"ok": False, "error": str(err)}
+
     def set_emulators_share_path(self, path: str) -> dict:
         """Choose this server's emulators folder ("" finds `emulators/` in a library)."""
         path = str(path or "").strip()
@@ -13638,6 +13816,7 @@ def make_handler(service: ROMarr):
                       # operator's session. Open to the session gate and
                       # closed to anyone without a valid peer token.
                       "/api/v1/peer/accept", "/api/v1/peer/shelf",
+                      "/api/v1/peer/saves",
                       "/api/v1/peer/netplay", "/api/v1/peer/netplay/invite")
 
         def _send_session(self, token: str, payload: dict):
@@ -14675,6 +14854,33 @@ def make_handler(service: ROMarr):
                         service._ext_dl_mgr = mgr
                 return self._json(200, mgr.get_status(
                     query.get("job_id", [""])[0]))
+            if route.path == "/api/v1/peer/saves":
+                # Peer-facing save sync: list this ROMarr's saves, or send one.
+                # Only for a linked ROMarr the operator allowed to keep saves here.
+                peer = service.federation.authenticate(
+                    self.headers.get("X-Peer-Id", ""),
+                    self.headers.get("X-Peer-Token", ""))
+                if peer is None:
+                    return self._json(401, {"error": "unknown peer"})
+                if not peer.share_saves:
+                    return self._json(403, {"error": "save sync is not allowed for you here"})
+                from . import save_sync
+                folders = service.save_folders()
+                if (query.get("download") or [""])[0] == "1":
+                    try:
+                        data = folders.read(str((query.get("path") or [""])[0]))
+                    except (ValueError, OSError):
+                        return self._json(404, {"error": "no such save"})
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("X-Save-Sha256", save_sync.sha256_bytes(data))
+                    self.end_headers()
+                    return self.wfile.write(data)
+                return self._json(200, {"version": 1, "origin": service.federation.name,
+                                        "items": save_sync.serve_list(folders)})
+            if route.path == "/api/v1/saves":
+                return self._json(200, service.save_sync_status())
             if route.path == "/api/v1/peer/shelf":
                 # Peer-facing. Authenticated by peer id + token, never by
                 # the operator's session -- a peer is not a user here.
@@ -15834,6 +16040,10 @@ def make_handler(service: ROMarr):
                                            (body.get("libraries") or ()) if str(name).strip())
                 if body.get("share_emulators") is not None:
                     peer.share_emulators = bool(body.get("share_emulators"))
+                if body.get("share_saves") is not None:
+                    peer.share_saves = bool(body.get("share_saves"))
+                if body.get("sync_saves") is not None:
+                    peer.sync_saves = bool(body.get("sync_saves"))
                 if body.get("delegate_users") is not None:
                     peer.delegate_users = bool(body.get("delegate_users"))
                 service.save_peers()
@@ -15843,6 +16053,8 @@ def make_handler(service: ROMarr):
                                         "access": peer.access,
                                         "libraries": list(peer.libraries),
                                         "share_emulators": peer.share_emulators,
+                                        "share_saves": peer.share_saves,
+                                        "sync_saves": peer.sync_saves,
                                         "lan_url": peer.lan_url})
             if route.path == "/api/v1/peer/netplay":
                 # A peer proposing a session. The answer is about bytes.
@@ -16046,6 +16258,12 @@ def make_handler(service: ROMarr):
                     return self._json(200, {"ok": True, "ready_to_play": service.ready_to_play_enabled()})
                 return self._json(200, {**service.set_emulator_source(str(body.get("peer_id") or "")),
                                         "ready_to_play": service.ready_to_play_enabled()})
+            if route.path == "/api/v1/saves/settings":
+                return self._json(200, service.save_sync_configure(body if isinstance(body, dict) else {}))
+            if route.path == "/api/v1/saves/sync":
+                return self._json(200, service.save_sync_start())
+            if route.path == "/api/v1/saves/restore":
+                return self._json(200, service.save_sync_restore(str(body.get("id") or "")))
             if route.path == "/api/v1/peer/emulators-folder":
                 return self._json(200, service.set_emulators_share_path(str(body.get("path") or "")))
             if route.path == "/api/v1/peer/bios-folder":
@@ -17087,6 +17305,41 @@ def make_handler(service: ROMarr):
                 return self._json(200 if removed else 404, {"deleted": removed})
             return self._json(404, {"error": "not found"})
 
+        def _peer_save_put(self, query, length: int):
+            """A linked ROMarr storing one save here (save sync).
+
+            The body is the file itself. Refused before it is read when the
+            peer is unknown, not allowed, or the file is too large.
+            """
+            from . import save_sync
+            peer = service.federation.authenticate(
+                self.headers.get("X-Peer-Id", ""),
+                self.headers.get("X-Peer-Token", ""))
+            if peer is None or not peer.share_saves:
+                self._discard(length)
+                return self._json(401 if peer is None else 403,
+                                  {"error": "unknown peer" if peer is None
+                                   else "save sync is not allowed for you here"})
+            if length < 0 or length > save_sync.MAX_SAVE_BYTES:
+                self._discard(length)
+                return self._json(413, {"error": "that save is too large"})
+            data = self.rfile.read(length) if length else b""
+            try:
+                mtime = float((query.get("mtime") or ["0"])[0] or 0)
+            except ValueError:
+                mtime = 0.0
+            try:
+                result = save_sync.serve_put(
+                    service.save_folders(), str((query.get("path") or [""])[0]), data,
+                    mtime=mtime, claimed_sha=self.headers.get("X-Save-Sha256", ""),
+                    expected_sha=self.headers.get("X-Save-Expected", ""),
+                    label=peer.name or "linked ROMarr")
+            except save_sync.SaveConflict as err:
+                return self._json(409, {"error": str(err)})
+            except (ValueError, OSError) as err:
+                return self._json(400, {"error": str(err)})
+            return self._json(200, result)
+
         def _put(self):
             route = urlparse(self.path)
             query_put = parse_qs(route.query)
@@ -17103,6 +17356,8 @@ def make_handler(service: ROMarr):
                 raw_body = self.rfile.read(min(length, 25 * 1024 * 1024)) if length > 0 else b""
                 return self._serve_portal_proxy(
                     target="", sub_path=self.path, method="PUT", body=raw_body)
+            if route.path == "/api/v1/peer/saves":
+                return self._peer_save_put(query_put, length)
             try:
                 body = json.loads(self.rfile.read(length) or b"{}")
             except json.JSONDecodeError:

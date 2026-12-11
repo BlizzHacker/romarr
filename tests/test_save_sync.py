@@ -1,0 +1,371 @@
+"""Game saves synced between devices: linked ROMarrs, RomM and shared folders.
+
+The promises proven here: a save changed on one side reaches the other; a
+save changed on both sides is a conflict that keeps both copies; nothing is
+ever deleted; anything replaced is backed up first and can be put back; and
+a linked ROMarr can only touch saves when the owner allowed it.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+import requests
+
+from romarr import save_sync
+from romarr.save_sync import (Entry, FolderRemote, Ledger, RommRemote, SaveConflict,
+                              SaveFolders, game_stem, is_rommable, plan, serve_put,
+                              sync_once)
+
+OLD = time.time() - 3600
+
+
+def _folders(root: Path) -> SaveFolders:
+    return SaveFolders({"saves": root / "saves", "states": root / "states"}, root / "data")
+
+
+def _write(path: Path, data: bytes, mtime: float = OLD) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    os.utime(path, (mtime, mtime))
+    return path
+
+
+def _entry(sha: str, mtime: float = 0.0) -> Entry:
+    return Entry("saves/x.srm", 1, mtime, sha, sha)
+
+
+# -- the decision table -------------------------------------------------------------
+
+def test_plan_moves_each_file_the_way_only_one_side_changed():
+    local = {"saves/a.srm": _entry("A"), "saves/b.srm": _entry("B2"),
+             "saves/c.srm": _entry("C"), "saves/d.srm": _entry("D")}
+    remote = {"saves/b.srm": _entry("B"), "saves/c.srm": _entry("C2"),
+              "saves/d.srm": _entry("D"), "saves/e.srm": _entry("E")}
+    base = {"saves/b.srm": "B", "saves/c.srm": "C"}
+    ops = {a.key: a.op for a in plan(local, remote, base)}
+    assert ops == {"saves/a.srm": "upload", "saves/b.srm": "upload",
+                   "saves/c.srm": "download", "saves/d.srm": "same",
+                   "saves/e.srm": "download"}
+
+
+def test_plan_calls_a_change_on_both_sides_a_conflict_and_the_newer_wins():
+    local = {"saves/x.srm": _entry("L", mtime=200)}
+    remote = {"saves/x.srm": _entry("R", mtime=100)}
+    [action] = plan(local, remote, {"saves/x.srm": "BASE"})
+    assert (action.op, action.winner) == ("conflict", "local")
+    [action] = plan(local, {"saves/x.srm": _entry("R", mtime=300)}, {})
+    assert (action.op, action.winner) == ("conflict", "remote"), (
+        "two different files never agreed on are a conflict too")
+
+
+def test_game_stem_and_what_romm_takes():
+    assert game_stem("Chrono Trigger (USA).srm") == "Chrono Trigger (USA)"
+    assert game_stem("Chrono Trigger (USA).state1") == "Chrono Trigger (USA)"
+    assert game_stem("Chrono Trigger (USA).state.auto") == "Chrono Trigger (USA)"
+    assert is_rommable("saves", "Zelda.srm")
+    assert not is_rommable("saves", "Zelda.png")
+    assert is_rommable("states", "Zelda.state3")
+    assert not is_rommable("states", "Zelda.srm")
+
+
+def test_a_path_from_the_other_side_cannot_leave_the_save_folders(tmp_path):
+    folders = _folders(tmp_path)
+    for bad in ("../x.srm", "saves/../../x.srm", "config/retroarch.cfg", "saves", "/etc/passwd"):
+        with pytest.raises(ValueError):
+            folders.path_of(bad)
+
+
+# -- a shared folder, end to end ------------------------------------------------------
+
+def test_two_devices_meet_through_a_shared_folder(tmp_path):
+    share = tmp_path / "share"
+    share.mkdir()
+    phone, tablet = _folders(tmp_path / "phone"), _folders(tmp_path / "tablet")
+    ledgers = [Ledger(tmp_path / "phone.json"), Ledger(tmp_path / "tablet.json")]
+    _write(tmp_path / "phone" / "saves" / "snes" / "Zelda.srm", b"phone save 1")
+
+    sync_once(phone, FolderRemote(share), ledgers[0], settle=0)
+    report = sync_once(tablet, FolderRemote(share), ledgers[1], settle=0)
+    assert report.downloaded == ["saves/snes/Zelda.srm"]
+    assert (tmp_path / "tablet" / "saves" / "snes" / "Zelda.srm").read_bytes() == b"phone save 1"
+
+    # The tablet plays on; the phone gets the newer save, and its old one is backed up.
+    _write(tmp_path / "tablet" / "saves" / "snes" / "Zelda.srm", b"tablet save 2", OLD + 60)
+    sync_once(tablet, FolderRemote(share), ledgers[1], settle=0)
+    report = sync_once(phone, FolderRemote(share), ledgers[0], settle=0)
+    assert report.downloaded == ["saves/snes/Zelda.srm"] and not report.conflicts
+    assert (tmp_path / "phone" / "saves" / "snes" / "Zelda.srm").read_bytes() == b"tablet save 2"
+    kept = phone.backups()
+    assert [b["path"] for b in kept] == ["saves/snes/Zelda.srm"]
+    assert (phone.backup_root / kept[0]["id"]).read_bytes() == b"phone save 1"
+
+    # Nothing changed: nothing moves.
+    report = sync_once(phone, FolderRemote(share), ledgers[0], settle=0)
+    assert (report.uploaded, report.downloaded, report.unchanged) == ([], [], 1)
+
+
+def test_a_save_changed_on_both_sides_keeps_both_copies(tmp_path):
+    share = tmp_path / "share"
+    share.mkdir()
+    device = _folders(tmp_path / "pc")
+    ledger = Ledger(tmp_path / "ledger.json")
+    _write(tmp_path / "pc" / "saves" / "Metroid.srm", b"start")
+    sync_once(device, FolderRemote(share), ledger, settle=0)
+
+    _write(tmp_path / "pc" / "saves" / "Metroid.srm", b"pc progress", OLD + 100)
+    _write(share / "saves" / "Metroid.srm", b"other progress", OLD + 200)
+    report = sync_once(device, FolderRemote(share), ledger, settle=0)
+    assert [c["path"] for c in report.conflicts] == ["saves/Metroid.srm"]
+    assert report.conflicts[0]["kept"] == "Shared folder", "the newer copy wins"
+    assert (tmp_path / "pc" / "saves" / "Metroid.srm").read_bytes() == b"other progress"
+    kept = {(device.backup_root / b["id"]).read_bytes() for b in device.backups()}
+    assert {b"pc progress", b"other progress"} <= kept, "both copies are kept"
+
+    # The losing copy can be put back, and the save it replaces is kept too.
+    mine = next(b for b in device.backups()
+                if (device.backup_root / b["id"]).read_bytes() == b"pc progress")
+    device.restore(mine["id"])
+    assert (tmp_path / "pc" / "saves" / "Metroid.srm").read_bytes() == b"pc progress"
+    assert any((device.backup_root / b["id"]).read_bytes() == b"other progress"
+               for b in device.backups())
+
+
+def test_deleting_a_save_is_never_synced(tmp_path):
+    share = tmp_path / "share"
+    share.mkdir()
+    device = _folders(tmp_path / "pc")
+    ledger = Ledger(tmp_path / "ledger.json")
+    save = _write(tmp_path / "pc" / "saves" / "Kirby.srm", b"kirby")
+    sync_once(device, FolderRemote(share), ledger, settle=0)
+    save.unlink()
+    report = sync_once(device, FolderRemote(share), ledger, settle=0)
+    assert report.downloaded == ["saves/Kirby.srm"], "a missing save comes back"
+    assert (share / "saves" / "Kirby.srm").read_bytes() == b"kirby"
+
+
+def test_a_save_still_being_written_waits(tmp_path):
+    device = _folders(tmp_path / "pc")
+    _write(tmp_path / "pc" / "saves" / "Live.srm", b"x", time.time())
+    found, skipped = device.scan(settle=5)
+    assert not found and skipped == ["saves/Live.srm: still being written"]
+
+
+def test_backups_are_capped_per_file(tmp_path):
+    device = _folders(tmp_path / "pc")
+    for n in range(save_sync.BACKUPS_PER_FILE + 5):
+        device.backup("RomM", "saves/a.srm", f"v{n}".encode())
+    assert len(device.backups()) == save_sync.BACKUPS_PER_FILE
+
+
+def test_serve_put_refuses_a_stale_upload(tmp_path):
+    device = _folders(tmp_path / "server")
+    _write(tmp_path / "server" / "saves" / "a.srm", b"server copy")
+    with pytest.raises(SaveConflict):
+        serve_put(device, "saves/a.srm", b"from pc", mtime=OLD, claimed_sha="",
+                  expected_sha=save_sync.sha256_bytes(b"something older"), label="PC")
+    with pytest.raises(ValueError):
+        serve_put(device, "saves/a.srm", b"from pc", mtime=OLD, claimed_sha="0" * 64,
+                  expected_sha="", label="PC")
+    serve_put(device, "saves/a.srm", b"from pc", mtime=OLD, claimed_sha="",
+              expected_sha=save_sync.sha256_bytes(b"server copy"), label="PC")
+    assert (tmp_path / "server" / "saves" / "a.srm").read_bytes() == b"from pc"
+    assert [b["path"] for b in device.backups()] == ["saves/a.srm"]
+
+
+# -- RomM -----------------------------------------------------------------------------
+
+class _Response:
+    def __init__(self, status=200, payload=None, content=b""):
+        self.status_code, self._payload, self.content = status, payload, content
+        self.ok = status < 400
+
+    def json(self):
+        return self._payload
+
+    def raise_for_status(self):
+        if not self.ok:
+            raise requests.HTTPError(f"HTTP {self.status_code}")
+
+
+class _FakeRomm:
+    """Just enough of RomM's saves and states API."""
+
+    def __init__(self):
+        self.saves = [{"id": 7, "rom_id": 3, "file_name": "Zelda (USA).srm",
+                       "emulator": "snes9x", "file_size_bytes": 5,
+                       "updated_at": "2026-12-01T10:00:00Z", "_data": b"argos"}]
+        self.posts = []
+        self.headers = []
+
+    def get(self, url, headers=None, params=None, timeout=None):
+        self.headers.append(headers)
+        path = url.split("://", 1)[1].split("/", 1)[1]
+        if path == "api/saves":
+            return _Response(payload=[{k: v for k, v in r.items() if k != "_data"}
+                                      for r in self.saves])
+        if path == "api/states":
+            return _Response(payload={"items": []})
+        if path.startswith("api/saves/") and path.endswith("/content"):
+            row = next(r for r in self.saves if str(r["id"]) == path.split("/")[2])
+            return _Response(content=row["_data"])
+        if path == "api/roms":
+            return _Response(payload={"items": [
+                {"id": 3, "fs_name": "Zelda (USA).sfc", "fs_name_no_ext": "Zelda (USA)"},
+                {"id": 4, "fs_name": "Metroid (USA).sfc", "fs_name_no_ext": "Metroid (USA)"}]})
+        return _Response(404)
+
+    def post(self, url, params=None, headers=None, files=None, timeout=None):
+        (field, (name, data, _mime)), = files.items()
+        self.posts.append((url.rsplit("/", 1)[1], dict(params), field, name, data))
+        row = {"id": 100 + len(self.posts), "rom_id": params["rom_id"], "file_name": name,
+               "emulator": params.get("emulator"), "file_size_bytes": len(data),
+               "updated_at": f"2026-12-02T10:00:0{len(self.posts)}Z", "_data": data}
+        self.saves = [r for r in self.saves if r["file_name"] != name] + [row]
+        return _Response(payload={k: v for k, v in row.items() if k != "_data"})
+
+
+def test_romm_saves_reach_this_device_and_new_ones_go_back(tmp_path):
+    fake = _FakeRomm()
+    romm = RommRemote("http://romm.test", lambda: "tok", session=fake)
+    device = _folders(tmp_path / "pc")
+    (tmp_path / "pc" / "saves" / "snes9x").mkdir(parents=True)
+    _write(tmp_path / "pc" / "saves" / "Metroid (USA).srm", b"metroid")
+    _write(tmp_path / "pc" / "saves" / "notes.txt", b"not a save RomM takes")
+    ledger = Ledger(tmp_path / "ledger.json")
+
+    report = sync_once(device, romm, ledger, settle=0)
+    assert report.downloaded == ["saves/snes9x/Zelda (USA).srm"], (
+        "a save from Argosy lands in the matching core folder")
+    assert (tmp_path / "pc" / "saves" / "snes9x" / "Zelda (USA).srm").read_bytes() == b"argos"
+    assert report.uploaded == ["saves/Metroid (USA).srm"]
+    [(kind, params, field, name, data)] = fake.posts
+    assert (kind, params, field, name, data) == (
+        "saves", {"rom_id": 4}, "saveFile", "Metroid (USA).srm", b"metroid")
+    assert fake.headers[0]["Authorization"] == "Bearer tok"
+
+    # Played on this device: the new save goes to the same RomM game and emulator.
+    _write(tmp_path / "pc" / "saves" / "snes9x" / "Zelda (USA).srm", b"pc zelda", OLD + 50)
+    report = sync_once(device, romm, ledger, settle=0)
+    assert report.uploaded == ["saves/snes9x/Zelda (USA).srm"] and not report.conflicts
+    assert fake.posts[-1][1] == {"rom_id": 3, "emulator": "snes9x"}
+
+    # Nothing changed: RomM's copies are not downloaded again.
+    calls = len(fake.headers)
+    report = sync_once(device, romm, ledger, settle=0)
+    assert (report.uploaded, report.downloaded) == ([], [])
+    assert len(fake.headers) - calls == 2, "only the two lists were read"
+
+
+def test_romm_without_a_token_says_why(tmp_path):
+    romm = RommRemote("http://romm.test", lambda: None, session=_FakeRomm())
+    report = sync_once(_folders(tmp_path), romm, Ledger(tmp_path / "l.json"), settle=0)
+    assert "assets" in report.error
+
+
+# -- two real ROMarrs -------------------------------------------------------------------
+
+@pytest.fixture
+def pair(tmp_path, monkeypatch):
+    """Borb is the owner's server; Ant is the owner's Windows PC."""
+    from romarr.app import ROMarr, make_handler
+
+    monkeypatch.delenv("ROMARR_DESKTOP", raising=False)
+    borb = ROMarr({"ROMARR_DATA": str(tmp_path / "server" / "romarr.json"),
+                   "LIBRARY_PATH": str(tmp_path / "server_roms"), "ROMARR_API_KEY": "bk"})
+    ant = ROMarr({"ROMARR_DATA": str(tmp_path / "pc" / "romarr.json"),
+                  "LIBRARY_PATH": str(tmp_path / "pc_roms"), "ROMARR_API_KEY": "ak"})
+    borb.scheduler.stop()
+    ant.scheduler.stop()
+    servers = [ThreadingHTTPServer(("127.0.0.1", 0), make_handler(s)) for s in (borb, ant)]
+    for srv in servers:
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+    b_url, a_url = (f"http://127.0.0.1:{srv.server_port}" for srv in servers)
+    borb.federation.url, ant.federation.url = b_url, a_url
+    invite = borb.federation.invite("Server")
+    ant_peer = ant.federation.redeem(invite.blob())
+    borb_peer = borb.federation.accept(invite.peer_id, invite.secret, name="PC", url=a_url)
+    borb.federation.confirm(borb_peer.peer_id)
+    for service, side in ((borb, "server"), (ant, "pc")):
+        service.save_sync_configure({"enabled": True,
+                                     "saves_path": str(tmp_path / side / "my-saves"),
+                                     "states_path": str(tmp_path / side / "my-states")})
+    try:
+        yield {"borb": borb, "ant": ant, "borb_peer": borb_peer, "ant_peer": ant_peer,
+               "b_url": b_url, "a_url": a_url, "root": tmp_path}
+    finally:
+        for srv in servers:
+            srv.shutdown()
+            srv.server_close()
+
+
+def test_a_linked_romarr_needs_the_owners_permission(pair):
+    ant_peer = pair["ant_peer"]
+    url = pair["b_url"] + "/api/v1/peer/saves"
+    assert requests.get(url, timeout=5).status_code == 401
+    assert requests.get(url, headers=ant_peer.headers(), timeout=5).status_code == 403
+    refused = requests.put(url, params={"path": "saves/x.srm"}, data=b"x",
+                           headers=ant_peer.headers(), timeout=5)
+    assert refused.status_code == 403
+    assert not (pair["root"] / "server" / "my-saves" / "x.srm").exists()
+
+    pair["ant"].federation.peers[ant_peer.peer_id].sync_saves = True
+    result = pair["ant"].save_sync_run()
+    assert not result["ok"] and "has not allowed save sync" in result["errors"][0]
+
+
+def test_saves_sync_both_ways_between_linked_romarrs(pair):
+    borb, ant, root = pair["borb"], pair["ant"], pair["root"]
+    # The owner allows it on the server (Sharing > "They may keep their saves
+    # here") and switches it on for the server on the PC.
+    response = requests.post(pair["b_url"] + "/api/v1/peer/policy",
+                             json={"peer_id": pair["borb_peer"].peer_id, "share_saves": True},
+                             headers={"X-Api-Key": "bk"}, timeout=5)
+    assert response.json()["share_saves"] is True
+    response = requests.post(pair["a_url"] + "/api/v1/peer/policy",
+                             json={"peer_id": pair["ant_peer"].peer_id, "sync_saves": True},
+                             headers={"X-Api-Key": "ak"}, timeout=5)
+    assert response.json()["sync_saves"] is True
+
+    _write(root / "pc" / "my-saves" / "Chrono Trigger (USA).srm", b"pc save")
+    _write(root / "server" / "my-states" / "duckstation" / "FF7.ss1", b"server state")
+    result = ant.save_sync_run()
+    assert result["ok"], result
+    assert (root / "server" / "my-saves" / "Chrono Trigger (USA).srm").read_bytes() == b"pc save"
+    assert (root / "pc" / "my-states" / "duckstation" / "FF7.ss1").read_bytes() == b"server state"
+
+    # A newer save on the server comes down; the PC's old one is kept as a backup.
+    _write(root / "server" / "my-saves" / "Chrono Trigger (USA).srm", b"server save 2", OLD + 30)
+    assert ant.save_sync_run()["ok"]
+    assert (root / "pc" / "my-saves" / "Chrono Trigger (USA).srm").read_bytes() == b"server save 2"
+    status = requests.get(pair["a_url"] + "/api/v1/saves", headers={"X-Api-Key": "ak"},
+                          timeout=5).json()
+    assert status["last"]["downloaded"] == 1
+    assert [p["name"] for p in status["peers"] if p["sync_saves"]] == ["Server"]
+    [backup] = status["backups"]
+    assert backup["path"] == "saves/Chrono Trigger (USA).srm"
+    restored = requests.post(pair["a_url"] + "/api/v1/saves/restore", json={"id": backup["id"]},
+                             headers={"X-Api-Key": "ak"}, timeout=5).json()
+    assert restored["ok"]
+    assert (root / "pc" / "my-saves" / "Chrono Trigger (USA).srm").read_bytes() == b"pc save"
+
+    # The server never lost its own copy either: the PC's first save, which
+    # its newer one replaced on the server, was not kept there because the
+    # server wrote the newer one itself. Its own folder still holds it.
+    assert (root / "server" / "my-saves" / "Chrono Trigger (USA).srm").read_bytes() == b"server save 2"
+    assert borb.save_sync_status()["enabled"] is True
+
+
+def test_save_sync_is_off_until_switched_on(tmp_path):
+    from romarr.app import ROMarr
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json")})
+    service.scheduler.stop()
+    assert service.save_sync_status()["enabled"] is False
+    assert service.save_sync_run() == {"ok": False, "error": "Save sync is off on this device."}
+    assert service.save_sync_configure({"saves_path": "relative/path"})["ok"] is False
+    assert service.save_sync_configure({"share_folder": str(tmp_path / "missing")})["ok"] is False

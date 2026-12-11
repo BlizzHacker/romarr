@@ -1,0 +1,102 @@
+# Keep game saves the same on every device
+
+Play a game on your PC, pick it up on your phone where you left off. ROMarr
+syncs your in-game saves and save states with:
+
+- **your other ROMarrs**, through the link on the **Friends** page (for
+  example the ROMarr on your Windows PC and the one on your home server);
+- **RomM**, through RomM's own saves API. That is where Argosy, Grout and
+  RomM's web player keep their saves, so a save made in ROMarr reaches your
+  phone and the other way round;
+- **a shared folder**, such as a network share another tool also writes to.
+
+Nothing syncs until you switch it on, and a save is never deleted or
+overwritten without a copy being kept first.
+
+## Switch it on
+
+1. Open **Friends** and find **Game saves across devices** at the bottom.
+2. Tick **Sync game saves on this device**.
+3. Check the **Saves folder** and **States folder**. They default to the
+   folders ROMarr sets RetroArch up with (`tools/saves` and
+   `tools/retroarch/states` in ROMarr's data folder). If your emulator keeps
+   them elsewhere, put the full path in.
+4. Choose what to sync with:
+   - **Another ROMarr of yours.** On the ROMarr that should keep the saves
+     (usually your server), press **Sharing** next to the other device and
+     tick **They may keep their game saves here**. On the other device, press
+     **Sharing** next to the server and tick **Sync my game saves with this
+     ROMarr**. **This is my own device** ticks the first of these, on the
+     side you press it. Tick the second on one device only: that device
+     does the syncing, and the other keeps the saves.
+   - **RomM.** Tick **Sync with RomM**. ROMarr uses the RomM library you
+     already added. The RomM account needs the `assets.read` and
+     `assets.write` permissions; a RomM API token with those works, and so
+     does the username and password ROMarr already signs in with.
+   - **A shared folder.** Put its full path in **Shared saves folder**. It is
+     laid out like ROMarr's own: a `saves` folder and a `states` folder.
+5. Press **Save**. ROMarr then syncs every 15 minutes, and **Sync now**
+   syncs straight away.
+
+## What happens to each save
+
+ROMarr remembers, for every save and every place it syncs with, the version
+both sides last agreed on.
+
+- Changed on one side only: that side's copy goes to the other.
+- Changed on both sides since the last sync: that is a **conflict**. The
+  newer copy becomes the current save on both sides, both copies are kept
+  under **Backups**, and the conflict is listed after the sync so you can
+  swap them.
+- Missing on one side: it is copied back from the other. Deleting a save is
+  never synced, because losing a save by accident is worse than keeping one.
+- Being written right now (changed in the last few seconds): it waits for
+  the next sync, so a half-written save is never copied.
+
+Every save ROMarr replaces, here or on the other side, is backed up first.
+**Backups** lists them; **Restore** puts one back and backs up the save it
+replaces. Twenty backups are kept per save.
+
+## RomM and Argosy
+
+RomM files every save under one game and one user. ROMarr matches a save to
+a RomM game by its file name: `Zelda (USA).srm` belongs to the game whose
+file is `Zelda (USA).sfc`. A save with no matching game in RomM stays on
+this device and is listed as skipped. A save that comes from RomM lands in
+the folder of the emulator that made it (for example `saves/snes9x/`) when
+that folder exists here, and in the saves folder otherwise.
+
+If saves made in Argosy on one device do not show up on another, check:
+
+1. **Save states are not in-game saves.** Argosy syncs in-game saves (the
+   game's own save, like a `.srm`). A quick-save state stays on the device
+   that made it.
+2. **Archived saves.** Saves Argosy uploaded before RomM had save slots show
+   under **Archived** in Argosy's save manager. Restore one and use
+   **Save As** to put it in the active slot, then it syncs.
+3. **The same RomM account.** RomM keeps saves per user, so every device
+   has to sign in to RomM as the same user.
+4. **Exit the game before switching devices.** Argosy uploads when you leave
+   a game and downloads when you start one. Close the game on the first
+   device, wait for the upload, then start it on the second.
+5. **RomM 4.9 or newer.** Argosy's per-device save sync was built against
+   RomM 4.9.
+6. **The same game file.** A different dump or region of a game is a
+   different game in RomM, with its own saves.
+7. **The same emulator setup.** Moving between Argosy's built-in emulator
+   and an external one (PPSSPP, for example), or RetroArch's "sort saves by
+   core" setting being different on two devices, puts the save in a
+   different place.
+
+## Gaseous and Retrom
+
+ROMarr does not sync saves with Gaseous or Retrom yet. Gaseous keeps the
+save states of its in-browser player in its own database, and Retrom's own
+client syncs its saves with the Retrom server through a part of Retrom's API
+ROMarr does not speak. When either is set up as a library, the save sync card
+says so. A shared folder or a linked ROMarr works alongside either.
+
+## How it works
+
+The technical details of the save sync requests between two ROMarrs are in
+[FEDERATION-PROTOCOL.md](FEDERATION-PROTOCOL.md#syncing-game-saves).

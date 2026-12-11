@@ -333,6 +333,33 @@ An emulator entry must be one that list names; a BIOS name must be one a
 ROMarr system setup asks for. Installer programs (`.msi`, `setup.exe`) are
 listed but never copied or run.
 
+## Syncing game saves
+
+A peer the owner allowed `share_saves` (off by default) may sync game saves
+with the owner. Paths are always `saves/…` or `states/…` relative to the
+owner's save folders, checked like manifest paths.
+
+```
+GET /peer/saves
+→ {"version": 1, "items": [{"path": "saves/Zelda (USA).srm", "size": 8192,
+   "mtime": 1765400000.0, "sha256": "…"}, …]}
+
+GET /peer/saves?download=1&path=saves/Zelda%20(USA).srm
+→ the bytes, with X-Save-Sha256
+
+PUT /peer/saves?path=saves/Zelda%20(USA).srm&mtime=1765400000.0
+X-Save-Sha256: <sha256 of the body>
+X-Save-Expected: <sha256 of the owner's copy the sender saw, or empty>
+→ {"ok": true, "path": "…", "sha256": "…"}; 409 when the owner's copy is no
+  longer the one the sender saw; 403 without share_saves
+```
+
+The owner keeps a backup of any save a `PUT` replaces, and never deletes
+one. The syncing side decides each file by comparing both hashes with the
+hash both sides last agreed on, so a save changed on both sides is a
+conflict that keeps both copies rather than a silent overwrite. Uploads are
+capped at 128 MiB.
+
 ## Netplay: agree on the bytes, not the title
 
 EmulatorJS can already coordinate a session. What it cannot do is establish
