@@ -133,6 +133,13 @@ would make federation impossible. Each authenticates differently instead:
   (off by default). Paths are checked against the saves and states folders
   only, uploads are capped at 128 MiB, and a save it replaces is backed up
   first, so a linked ROMarr can never delete or silently overwrite one.
+  Protected by `tests/test_save_sync.py`:
+  `test_a_linked_romarr_needs_the_owners_permission` (401 and 403),
+  `test_saves_sync_both_ways_between_linked_romarrs` (backup and restore),
+  `test_serve_put_refuses_a_stale_upload` (409),
+  `test_a_cut_off_upload_is_not_stored` (incomplete body) and
+  `test_a_path_from_the_other_side_cannot_leave_the_save_folders` (paths). Nothing tests the 413 for
+  a declared size over 128 MiB.
 
 **`/link` is open because it is a constant.** It takes no parameters, reads
 no invitation, touches no state and returns identical bytes to every caller.

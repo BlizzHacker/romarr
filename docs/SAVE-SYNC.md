@@ -63,6 +63,11 @@ replaces. Twenty backups are kept per save.
 
 ## RomM and Argosy
 
+ROMarr's RomM sync is tested against a stand-in for RomM's saves and states
+API (`tests/test_save_sync.py`), not yet against a real RomM server with
+Argosy on a phone. Until it has been, treat the RomM and Argosy parts of
+this page as unverified, and check that a save crosses before relying on it.
+
 RomM files every save under one game and one user. ROMarr matches a save to
 a RomM game by its file name: `Zelda (USA).srm` belongs to the game whose
 file is `Zelda (USA).sfc`. A save with no matching game in RomM stays on
@@ -83,8 +88,9 @@ If saves made in Argosy on one device do not show up on another, check:
 4. **Exit the game before switching devices.** Argosy uploads when you leave
    a game and downloads when you start one. Close the game on the first
    device, wait for the upload, then start it on the second.
-5. **RomM 4.9 or newer.** Argosy's per-device save sync was built against
-   RomM 4.9.
+5. **A recent RomM.** Argosy's per-device save sync needs a RomM with save
+   slots; Argosy's own notes name 4.9. ROMarr has not checked which RomM
+   versions work with it.
 6. **The same game file.** A different dump or region of a game is a
    different game in RomM, with its own saves.
 7. **The same emulator setup.** Moving between Argosy's built-in emulator
@@ -94,8 +100,11 @@ If saves made in Argosy on one device do not show up on another, check:
 
 ## Windows, Linux and Android
 
-Save sync is part of ROMarr itself, so it works the same on Windows, Linux
-(including Docker) and the ROMarr Android app. On a phone or tablet the
+Save sync is part of ROMarr itself, with no plugin, so the same code runs on
+Windows, Linux (including Docker) and the ROMarr Android app. The tests run
+on Linux; on Android only finding RetroArch's folders is tested
+(`test_a_retroarch_installed_outside_romarr_is_found_on_each_system`), not a
+sync on a real phone. On a phone or tablet the
 usual route is Argosy syncing with RomM, and ROMarr syncing with the same
 RomM; every device then meets there. The ROMarr Android app can sync its own
 folders too, but Android only lets it read folders it was given access to.

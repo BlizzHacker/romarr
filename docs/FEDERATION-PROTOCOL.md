@@ -337,7 +337,9 @@ listed but never copied or run.
 
 A peer the owner allowed `share_saves` (off by default) may sync game saves
 with the owner. Paths are always `saves/…` or `states/…` relative to the
-owner's save folders, checked like manifest paths.
+owner's save folders, checked like manifest paths. As everywhere in this
+document, `/peer/saves` is short for the path a ROMarr serves it at,
+`/api/v1/peer/saves`.
 
 ```
 GET /peer/saves
@@ -358,7 +360,16 @@ The owner keeps a backup of any save a `PUT` replaces, and never deletes
 one. The syncing side decides each file by comparing both hashes with the
 hash both sides last agreed on, so a save changed on both sides is a
 conflict that keeps both copies rather than a silent overwrite. Uploads are
-capped at 128 MiB.
+capped at 128 MiB, and a body shorter than its `Content-Length` is refused.
+
+These promises are checked by `tests/test_save_sync.py`: permission
+(`test_a_linked_romarr_needs_the_owners_permission`), the stale-copy `409`
+(`test_serve_put_refuses_a_stale_upload`), backups and
+conflicts (`test_saves_sync_both_ways_between_linked_romarrs`,
+`test_a_save_changed_on_both_sides_keeps_both_copies`), the cut-off
+body (`test_a_cut_off_upload_is_not_stored`) and the size limit on the
+receiving side (`test_oversized_saves_from_the_other_side_are_refused`). The
+`413` for a declared size over 128 MiB is not exercised by a test.
 
 ## Netplay: agree on the bytes, not the title
 

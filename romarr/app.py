@@ -9805,9 +9805,16 @@ class ROMarr:
         return cached
 
     def _save_sync_romm(self):
-        """The RomM this device syncs saves with: the first RomM library."""
-        backends = [backend for _cfg, backend in getattr(self, "game_libraries", None) or []]
-        for backend in backends + [self.romm]:
+        """The RomM this device syncs saves with: the first RomM library.
+
+        Only libraries that are set up now count. ``self.romm`` keeps the
+        last default even after its library is removed, so it is used only
+        before the library list has been read at all.
+        """
+        libraries = getattr(self, "game_libraries", None)
+        backends = ([backend for _cfg, backend in libraries] if libraries is not None
+                    else [self.romm])
+        for backend in backends:
             if isinstance(backend, Romm) and backend.configured:
                 return backend
         return None
@@ -9840,7 +9847,7 @@ class ROMarr:
         return remotes, notes
 
     def _peer_call(self, peer, method: str, path_qs: str, data: bytes | None = None,
-                   headers: dict | None = None):
+                   headers: dict | None = None, stream: bool = False):
         """One peer-facing request, home network first. Returns the response or raises."""
         import requests as _rq
         from .federation import url_candidates
@@ -9852,7 +9859,7 @@ class ROMarr:
                 return _rq.request(method, base.rstrip("/") + path_qs,
                                    headers={**peer.headers(), **(headers or {})}, data=data,
                                    timeout=(3 if base in lan else 15, 120),
-                                   allow_redirects=False)
+                                   allow_redirects=False, stream=stream)
             except _rq.RequestException as err:
                 last = str(err)
         raise OSError(f"could not reach {peer.name}: {last}" if last
@@ -9885,19 +9892,31 @@ class ROMarr:
         finally:
             lock.release()
 
+    def save_sync_running(self) -> bool:
+        lock = getattr(self, "_save_sync_lock", None)
+        return bool(lock is not None and lock.locked())
+
     def save_sync_start(self) -> dict:
         """Run one save sync in the background; the Friends page polls for the result."""
         if not self.store.settings.get("save_sync_enabled"):
             return {"ok": False, "error": "Save sync is off on this device."}
+        if self.save_sync_running():
+            return {"ok": True, "started": False, "running": True,
+                    "message": "Save sync is already running."}
         threading.Thread(target=self.save_sync_run, name="save-sync", daemon=True).start()
-        return {"ok": True, "started": True}
+        return {"ok": True, "started": True, "running": True,
+                "message": "Syncing game saves in the background."}
 
     def _save_sync_summary(self) -> str:
-        result = self.save_sync_run()
-        if not result.get("ok") and result.get("error"):
-            return str(result["error"])
-        return (f"{result.get('uploaded', 0)} sent, {result.get('downloaded', 0)} received, "
-                f"{result.get('conflicts', 0)} conflicts")
+        # The scheduler runs every task on one thread; a slow linked device
+        # must not hold up the others, so the sync runs on its own thread.
+        result = self.save_sync_start()
+        if not result.get("ok"):
+            return str(result.get("error") or "Save sync did not start.")
+        last = self.store.settings.get("save_sync_last") or {}
+        before = (f"; last pass: {last.get('uploaded', 0)} sent, {last.get('downloaded', 0)} "
+                  f"received, {last.get('conflicts', 0)} conflicts") if last else ""
+        return str(result.get("message") or "") + before
 
     def save_sync_status(self) -> dict:
         """The save sync card on the Friends page."""
@@ -9907,6 +9926,7 @@ class ROMarr:
         _remotes, notes = self.save_sync_remotes()
         return {
             "enabled": bool(settings.get("save_sync_enabled")),
+            "running": self.save_sync_running(),
             "folders": folder_status(folders.roots),
             "saves_path": str(settings.get("save_sync_saves_path") or ""),
             "states_path": str(settings.get("save_sync_states_path") or ""),
@@ -12609,6 +12629,12 @@ class ROMarr:
             return {"message": msg + ("; " + ", ".join(failed) if failed else "")}
         if name == "Decompress":
             return self.decompress_batch()
+        if name == "SaveSync":
+            started = self.save_sync_start()
+            if not started.get("ok"):
+                return {"error": started.get("error") or "Save sync did not start."}
+            return {"message": started.get("message") or "Syncing game saves.",
+                    "running": True}
         return {"error": f"unknown command: {name}"}
 
     def decompress_batch(self, directory: str = "", *,
@@ -17355,6 +17381,9 @@ def make_handler(service: ROMarr):
                 self._discard(length)
                 return self._json(413, {"error": "that save is too large"})
             data = self.rfile.read(length) if length else b""
+            if len(data) != length:
+                # The sender stopped early: a cut-off save is never stored.
+                return self._json(400, {"error": "the save arrived incomplete"})
             try:
                 mtime = float((query.get("mtime") or ["0"])[0] or 0)
             except ValueError:

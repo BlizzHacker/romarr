@@ -748,6 +748,21 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
         "/api/v1/mcp", "POST", "Stateless MCP JSON-RPC initialize, ping, tools/list and tools/call. Requires an explicit API-key header even when REST auth is disabled."))
     paths["/api/v1/mcp"]["post"]["requestBody"] = {
         "required": True, "content": {"application/json": {"schema": {"type": "object"}}}}
+    paths["/api/v1/peer/saves"].update(_operation(
+        "/api/v1/peer/saves", "PUT",
+        "Peer-facing save sync: store one save or save state here (?path=saves/...|states/..., "
+        "&mtime=). The body is the file. X-Save-Sha256 is its hash; X-Save-Expected is the hash "
+        "the sender last saw here (empty for none). The copy replaced is backed up first. "
+        "Needs a linked peer allowed to keep saves here."))
+    paths["/api/v1/peer/saves"]["put"]["requestBody"] = {
+        "required": True,
+        "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}
+    paths["/api/v1/peer/saves"]["put"]["responses"].update({
+        "400": {"description": "Bad path, damaged or incomplete file."},
+        "403": {"description": "This peer may not keep saves here."},
+        "409": {"description": "The save here changed since the sender last looked; nothing was replaced."},
+        "413": {"description": "Larger than 128 MB."},
+    })
     paths["/api/v1/backlog/journal"].update(_operation(
         "/api/v1/backlog/journal", "POST", "Add a play journal entry: {title, platform} or {game_key}, played_on (YYYY-MM-DD, default today), minutes (0-1440) and note. A note or a play time is required."))
     paths["/api/v1/backlog/screenshot"].update(_operation(

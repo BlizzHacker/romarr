@@ -81,6 +81,10 @@ _STATE_NAME = re.compile(r"\.(state\d*|ss\d+|st\d+|sstate|savestate|gqs|gqs\d+|m
                          r"(\.auto)?$", re.IGNORECASE)
 
 
+#: ``SaveFolders.write`` with no expectation about what is there now.
+_ANY = object()
+
+
 def utc_stamp(when: float | None = None) -> str:
     """A UTC timestamp that sorts and is safe in a file name."""
     moment = datetime.fromtimestamp(when if when is not None else time.time(), timezone.utc)
@@ -248,8 +252,19 @@ class SaveFolders:
 
     def scan(self, *, settle: float = SETTLE_SECONDS) -> tuple[dict[str, Entry], list[str]]:
         """Every syncable file, keyed ``kind/relative/path``; plus files skipped and why."""
+        found, skipped, _held = self.scan_full(settle=settle)
+        return found, skipped
+
+    def scan_full(self, *, settle: float = SETTLE_SECONDS
+                  ) -> tuple[dict[str, Entry], list[str], set[str]]:
+        """Like :meth:`scan`, plus the files that are here but left out this time.
+
+        A file still being written, too large or unreadable is *held*: it
+        exists, so nothing may be copied over it, but it is not compared yet.
+        """
         found: dict[str, Entry] = {}
         skipped: list[str] = []
+        held: set[str] = set()
         now = time.time()
         for kind, root in self.roots.items():
             if not root.is_dir():
@@ -269,18 +284,21 @@ class SaveFolders:
                         continue
                     if info.st_size > MAX_SAVE_BYTES:
                         skipped.append(f"{rel}: larger than {MAX_SAVE_BYTES // (1024 * 1024)} MB")
+                        held.add(rel)
                         continue
                     if settle and now - info.st_mtime < settle:
                         skipped.append(f"{rel}: still being written")
+                        held.add(rel)
                         continue
                     try:
                         sha = self._sha(path, info)
                     except OSError:
                         skipped.append(f"{rel}: could not be read")
+                        held.add(rel)
                         continue
                     found[rel] = Entry(rel, info.st_size, info.st_mtime, sha,
                                        version=sha, ref=rel)
-        return found, skipped
+        return found, skipped, held
 
     def read(self, rel: str) -> bytes:
         return self.path_of(rel).read_bytes()
@@ -301,12 +319,22 @@ class SaveFolders:
             old.unlink(missing_ok=True)
         return target
 
-    def write(self, rel: str, data: bytes, mtime: float | None, *, label: str) -> Path:
-        """Replace one save here, keeping the old copy as a backup first."""
+    def write(self, rel: str, data: bytes, mtime: float | None, *, label: str,
+              expect: object = _ANY) -> Path:
+        """Replace one save here, keeping the old copy as a backup first.
+
+        ``expect`` is the hash the caller last saw here (``""`` for no file).
+        When the file is now something else, it changed after the caller
+        looked, so it is left alone and :class:`SaveConflict` is raised.
+        """
         target = self.path_of(rel)
         with self._lock:
-            if target.is_file():
-                old = target.read_bytes()
+            old = target.read_bytes() if target.is_file() else None
+            if expect is not _ANY:
+                now = sha256_bytes(old) if old is not None else ""
+                if now != expect and old != data:
+                    raise SaveConflict("it changed here while syncing")
+            if old is not None:
                 if old == data:
                     return target
                 self.backup(label, rel, old)
@@ -327,9 +355,14 @@ class SaveFolders:
             if len(parts) < 4:
                 continue
             info = path.stat()
+            named = _BACKUP_NAME.match(parts[-1])
+            reason = named.group(3) if named else "replaced"
             out.append({"id": rel.as_posix(), "source": parts[0],
                         "path": "/".join(parts[1:-1]), "kept": parts[-1][:16],
-                        "reason": "conflict" if "-conflict" in parts[-1] else "replaced",
+                        "version": named.group(2) if named else "",
+                        "reason": "conflict" if reason.startswith("conflict") else "replaced",
+                        "side": ("this device" if reason == "conflict-here" else
+                                 "other side" if reason == "conflict-there" else ""),
                         "size": info.st_size})
         out.sort(key=lambda row: row["kept"], reverse=True)
         return out
@@ -343,6 +376,9 @@ class SaveFolders:
         save_rel = "/".join(rel.parts[1:-1])
         self.write(save_rel, source.read_bytes(), time.time(), label="restored")
         return {"ok": True, "path": save_rel}
+
+
+_BACKUP_NAME = re.compile(r"^(\d{8}T\d{6}Z)-([0-9a-f]{12})-([a-z-]+?)(?:\.|$)")
 
 
 def _slug(text: str) -> str:
@@ -361,6 +397,39 @@ def _atomic_write(target: Path, data: bytes, mtime: float | None) -> None:
         os.replace(temp, target)
     finally:
         Path(temp).unlink(missing_ok=True)
+
+
+def _atomic_create(target: Path, data: bytes, mtime: float | None) -> None:
+    """Write a file that must not exist yet; :class:`SaveConflict` if it appeared."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp = tempfile.mkstemp(dir=target.parent, prefix=".save-")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        if mtime:
+            os.utime(temp, (mtime, mtime))
+        try:
+            # A hard link is created only when nothing has that name yet.
+            os.link(temp, target)
+        except FileExistsError:
+            raise SaveConflict("a save with this name appeared while syncing") from None
+        except OSError:
+            # Some shares and phone storage have no hard links.
+            if target.exists():
+                raise SaveConflict("a save with this name appeared while syncing") from None
+            os.replace(temp, target)
+    finally:
+        Path(temp).unlink(missing_ok=True)
+
+
+def read_limited(chunks: Iterable[bytes], limit: int = MAX_SAVE_BYTES) -> bytes:
+    """Join streamed chunks, refusing more than ``limit`` bytes as they arrive."""
+    out = bytearray()
+    for chunk in chunks:
+        out += chunk
+        if len(out) > limit:
+            raise ValueError(f"larger than {limit // (1024 * 1024)} MB")
+    return bytes(out)
 
 
 # -- the ledger: what each side last agreed on --------------------------------------
@@ -412,7 +481,7 @@ def sync_once(folders: SaveFolders, remote: Remote, ledger: Ledger, *,
     """Sync this device's save folders with one remote, both ways."""
     report = Report(remote.label)
     try:
-        scanned, report.skipped = folders.scan(settle=settle)
+        scanned, report.skipped, held_here = folders.scan_full(settle=settle)
         remote_entries = remote.list()
     except Exception as err:            # noqa: BLE001 - one remote failing is reported, not raised
         report.error = str(err) or err.__class__.__name__
@@ -433,9 +502,28 @@ def sync_once(folders: SaveFolders, remote: Remote, ledger: Ledger, *,
             continue
         local[key] = Entry(key, entry.size, entry.mtime, entry.sha256, entry.version)
         local_path[key] = rel
+    # A file left out of this scan (still being written, say) still exists:
+    # nothing is copied either way for it until a pass can compare it.
+    held: dict[str, str] = {}
+    for rel in held_here:
+        key = remote.key_for(rel)
+        if key:
+            held.setdefault(key, "")
+            if key in local:
+                clashes.add(key)
     for key in clashes:
+        held[key] = "the same file name is in two of your save folders"
+    for key, why in dict(getattr(remote, "held", None) or {}).items():
+        held.setdefault(key, why)
+    for key, entry in remote_entries.items():
+        if entry.size > MAX_SAVE_BYTES:
+            held.setdefault(key, f"larger than {MAX_SAVE_BYTES // (1024 * 1024)} MB on {remote.label}")
+    for key, why in held.items():
         local.pop(key, None)
-        report.skipped.append(f"{key}: the same file name is in two of your save folders")
+        local_path.pop(key, None)
+        remote_entries.pop(key, None)
+        if why:
+            report.skipped.append(f"{key}: {why}")
 
     # Give every remote entry a hash, downloading only what changed since the
     # last agreed version.
@@ -483,7 +571,9 @@ def sync_once(folders: SaveFolders, remote: Remote, ledger: Ledger, *,
         if sha256_bytes(data) != entry.sha256:
             raise SaveConflict("it changed on the other side while syncing")
         rel = local_path.get(key) or remote.local_path_for(entry, folders)
-        folders.write(rel, data, entry.mtime, label=remote.label)
+        # Only replace the copy this pass compared; one written since wins.
+        seen_here = local[key].sha256 if key in local else ""
+        folders.write(rel, data, entry.mtime, label=remote.label, expect=seen_here)
         agreed[key] = {"sha256": entry.sha256, "version": entry.version}
         if not reason:
             report.downloaded.append(rel)
@@ -538,6 +628,7 @@ class FolderRemote:
         self.label = label
         self._folders = SaveFolders({kind: self.root / kind for kind in KINDS},
                                     self.root)
+        self.held: dict[str, str] = {}
 
     def key_for(self, path: str) -> str:
         return path
@@ -545,19 +636,28 @@ class FolderRemote:
     def list(self) -> dict[str, Entry]:
         if not self.root.is_dir():
             raise OSError(f"{self.root} cannot be reached")
-        found, _ = self._folders.scan(settle=0)
+        found, _skipped, held = self._folders.scan_full(settle=0)
+        self.held = {rel: f"too large or unreadable on {self.label}" for rel in held}
         return found
 
     def fetch(self, entry: Entry) -> bytes:
-        return self._folders.read(entry.key)
+        path = self._folders.path_of(entry.key)
+        if path.stat().st_size > MAX_SAVE_BYTES:
+            raise ValueError(f"larger than {MAX_SAVE_BYTES // (1024 * 1024)} MB")
+        return path.read_bytes()
 
     def put(self, path, data, mtime, current, base_sha):
         target = self._folders.path_of(path)
-        if target.is_file() and current is not None:
-            now = sha256_bytes(target.read_bytes())
-            if now != current.sha256:
-                raise SaveConflict("it changed on the shared folder while syncing")
-        _atomic_write(target, data, mtime)
+        if current is None:
+            # Nothing was there when this pass looked; one that appeared
+            # since (another device) is never replaced unseen.
+            _atomic_create(target, data, mtime)
+        else:
+            if target.is_file():
+                now = sha256_bytes(target.read_bytes())
+                if now != current.sha256:
+                    raise SaveConflict("it changed on the shared folder while syncing")
+            _atomic_write(target, data, mtime)
         digest = sha256_bytes(data)
         return Entry(path, len(data), mtime, digest, version=digest)
 
@@ -599,10 +699,14 @@ class PeerRemote:
 
     def fetch(self, entry: Entry) -> bytes:
         from urllib.parse import quote
-        response = self._call("GET", f"/api/v1/peer/saves?download=1&path={quote(entry.key)}")
-        if not response.ok:
-            raise OSError(f"{self.label} answered HTTP {response.status_code}")
-        return response.content
+        response = self._call("GET", f"/api/v1/peer/saves?download=1&path={quote(entry.key)}",
+                              stream=True)
+        try:
+            if not response.ok:
+                raise OSError(f"{self.label} answered HTTP {response.status_code}")
+            return read_limited(response.iter_content(1 << 16))
+        finally:
+            response.close()
 
     def put(self, path, data, mtime, current, base_sha):
         from urllib.parse import quote
@@ -676,6 +780,8 @@ class RommRemote:
         self._session = session or requests.Session()
         self.timeout = timeout
         self._rom_ids: dict[str, int | None] = {}
+        #: Keys not synced this pass, and why (see :func:`sync_once`).
+        self.held: dict[str, str] = {}
 
     def _headers(self) -> dict:
         token = self._token()
@@ -706,8 +812,15 @@ class RommRemote:
             return ""
         return f"{kind}/{name}"
 
+    @staticmethod
+    def _version(row: dict) -> str:
+        stamp = str(row.get("updated_at") or row.get("created_at") or "")
+        return f"{row.get('id')}:{stamp}:{row.get('file_size_bytes')}"
+
     def list(self) -> dict[str, Entry]:
         out: dict[str, Entry] = {}
+        owners: dict[str, set] = {}
+        self.held = {}
         for kind in KINDS:
             rows = self._rows(self._get(f"/api/{kind}").json())
             for row in rows:
@@ -715,14 +828,39 @@ class RommRemote:
                 if not name or row.get("missing_from_fs"):
                     continue
                 key = f"{kind}/{name}"
+                owners.setdefault(key, set()).add((row.get("rom_id"), row.get("emulator") or ""))
                 stamp = str(row.get("updated_at") or row.get("created_at") or "")
                 entry = Entry(key, int(row.get("file_size_bytes") or 0), _parse_time(stamp),
-                              version=f"{row.get('id')}:{stamp}:{row.get('file_size_bytes')}",
-                              ref=row)
+                              version=self._version(row), ref=row)
                 older = out.get(key)
                 if older is None or entry.mtime >= older.mtime:
                     out[key] = entry
+        for key, owner in owners.items():
+            if len(owner) > 1:
+                # One file name filed under two games or emulators on RomM:
+                # which one this device's file is cannot be told, so neither
+                # is touched.
+                out.pop(key, None)
+                self.held[key] = "RomM has this file name for more than one game or emulator"
         return out
+
+    def _now(self, kind: str, rom_id, name: str, row_id=None) -> dict | None:
+        """RomM's row for this save as it is right now, or None if it has none.
+
+        With ``row_id`` that row; otherwise any row of this game with this
+        file name, since RomM would replace it.
+        """
+        rows = self._rows(self._get(f"/api/{kind}", rom_id=rom_id).json())
+        for row in rows:
+            if row.get("missing_from_fs"):
+                continue
+            if row_id is not None:
+                if str(row.get("id")) == str(row_id):
+                    return row
+            elif (str(row.get("file_name") or "") == name
+                    and str(row.get("rom_id")) == str(rom_id)):
+                return row
+        return None
 
     def fetch(self, entry: Entry) -> bytes:
         row = entry.ref if isinstance(entry.ref, dict) else {}
@@ -734,10 +872,13 @@ class RommRemote:
         last = ""
         for path in tries:
             response = self._session.get(self.base_url + path, headers=self._headers(),
-                                         timeout=self.timeout)
-            if response.ok:
-                return response.content
-            last = f"HTTP {response.status_code}"
+                                         timeout=self.timeout, stream=True)
+            try:
+                if response.ok:
+                    return read_limited(response.iter_content(1 << 16))
+                last = f"HTTP {response.status_code}"
+            finally:
+                response.close()
         raise OSError(f"RomM did not send the file ({last})")
 
     def _rom_id(self, name: str) -> int | None:
@@ -768,6 +909,14 @@ class RommRemote:
         emulator = row.get("emulator") or parent
         if emulator and emulator != ".":
             params["emulator"] = emulator
+        # RomM replaces a save of the same name without asking, so look at
+        # it once more: if it is no longer the copy this pass saw (and backed
+        # up), another device wrote it meanwhile and it is left alone.
+        now = self._now(kind, rom_id, name, row.get("id") if current is not None else None)
+        if current is None and now is not None:
+            raise SaveConflict("a save with this name appeared on RomM while syncing")
+        if current is not None and (now is None or self._version(now) != current.version):
+            raise SaveConflict("it changed on RomM while syncing")
         field_name = "saveFile" if kind == "saves" else "stateFile"
         response = self._session.post(self.base_url + f"/api/{kind}", params=params,
                                       headers=self._headers(),
@@ -783,10 +932,8 @@ class RommRemote:
         if isinstance(stored, dict) and isinstance(stored.get("saves") or stored.get("states"), list):
             items = stored.get("saves") or stored.get("states")
             stored = next((r for r in items if r.get("file_name") == name), items[-1] if items else {})
-        stamp = str((stored or {}).get("updated_at") or "")
         return Entry(f"{kind}/{name}", len(data), mtime, sha256_bytes(data),
-                     version=f"{(stored or {}).get('id')}:{stamp}:{(stored or {}).get('file_size_bytes')}",
-                     ref=stored)
+                     version=self._version(stored or {}), ref=stored)
 
     def local_path_for(self, entry: Entry, local: SaveFolders) -> str:
         kind, _, name = entry.key.partition("/")
@@ -867,6 +1014,7 @@ def merge_reports(reports: Iterable[Report]) -> dict:
 __all__ = [
     "Action", "Entry", "FolderRemote", "KINDS", "Ledger", "PeerRemote", "Report",
     "RommRemote", "SaveConflict", "SaveFolders", "UNSUPPORTED_LIBRARIES", "game_stem",
-    "is_rommable", "merge_reports", "plan", "safe_save_path", "serve_list", "serve_put",
+    "is_rommable", "merge_reports", "plan", "read_limited", "safe_save_path", "serve_list",
+    "serve_put",
     "retroarch_folders", "sync_once",
 ]

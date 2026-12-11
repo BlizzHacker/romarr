@@ -5854,9 +5854,6 @@ async function saveSyncCard(){
   if(!box) return;
   const s=await j('/api/v1/saves').catch(()=>null);
   if(!s||version!==pageVersion||!box.isConnected) return;
-  const last=s.last||{};
-  const peers=(s.peers||[]).filter(p=>p.sync_saves);
-  const when=String(last.finished||'').replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d).*$/,'$1-$2-$3 $4:$5 UTC');
   const folder=k=>((s.folders||[]).find(f=>f.kind===k)||{}).path||'';
   box.innerHTML=`<div class="card"><h3>Game saves across devices</h3>
     <p class="help">Keeps in-game saves and save states the same on every device that takes part.
@@ -5880,42 +5877,81 @@ async function saveSyncCard(){
       <input type="text" id="ss-share" style="flex:1;min-width:240px" value="${esc(s.share_folder||'')}"
         placeholder="\\\\nas\\games\\saves-sync">
     </div>
-    <div class="dim" style="font-size:12px;margin-top:8px">Linked ROMarrs syncing: ${peers.length
-      ?peers.map(p=>esc(p.name)).join(', ')
-      :'none yet. Open <b>Sharing</b> on your own device above and tick <b>Sync my game saves</b>.'}</div>
-    ${(s.notes||[]).map(n=>`<div class="dim" style="font-size:12px;margin-top:4px">${esc(n)}</div>`).join('')}
     <div class="row" style="gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">
       <button class="btn" id="ss-save">Save</button>
       <button class="btn ghost" id="ss-now"${s.enabled?'':' disabled'}>Sync now</button>
-      <span class="dim" style="font-size:12px">${when?`Last sync ${esc(when)}: ${Number(last.uploaded||0)} sent, `
-        +`${Number(last.downloaded||0)} received, ${Number(last.conflicts||0)} conflict(s)`
-        +((last.errors||[]).length?`, <span style="color:var(--bad)">${esc(last.errors[0])}</span>`:''):''}</span>
     </div>
-    ${(last.conflict_list||[]).length?`<div style="margin-top:8px;font-size:12px"><b>Conflicts</b>
-      ${last.conflict_list.slice(0,20).map(c=>`<div class="dim">${esc(c.path)}: kept ${esc(c.kept)}. ${esc(c.detail||'')}</div>`).join('')}</div>`:''}
-    ${(s.backups||[]).length?`<details style="margin-top:8px"><summary class="dim" style="font-size:12px">
-      Backups (${s.backups.length})</summary><div class="compact-list">
-      ${s.backups.slice(0,100).map(b=>`<div class="row" style="gap:8px;align-items:center;font-size:12px">
-        <span style="flex:1">${esc(b.path)} <span class="dim">${esc(b.reason)}, ${esc(b.source)}</span></span>
-        <button class="mini" data-ssrestore="${esc(b.id)}">Restore</button></div>`).join('')}</div></details>`:''}
+    <div id="ss-status"></div>
   </div>`;
+  const owns=()=>version===pageVersion&&box.isConnected;
+  let polling=false;
+  // Only the status part is redrawn after a sync or a restore, so anything
+  // typed in the settings above is never thrown away.
+  const status=async()=>{
+    const t=await j('/api/v1/saves').catch(()=>null);
+    if(!t||!owns()) return null;
+    renderSaveSyncStatus(box.querySelector('#ss-status'),t);
+    box.querySelectorAll('[data-ssrestore]').forEach(b=>b.onclick=async()=>{
+      if(!confirm('Put this save back? The save it replaces is backed up first.')) return;
+      const r=await j('/api/v1/saves/restore',{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({id:b.dataset.ssrestore})});
+      if(!owns()) return;
+      toast(r.error||'Save restored'); status();
+    });
+    return t;
+  };
+  const poll=async()=>{
+    if(polling) return;
+    polling=true;
+    try{
+      for(let i=0;i<300&&owns();i++){
+        await new Promise(res=>setTimeout(res,2000));
+        const t=await status();
+        if(!t||!t.running) break;
+      }
+    }finally{ polling=false; }
+  };
+  renderSaveSyncStatus(box.querySelector('#ss-status'),s);
+  status();
+  if(s.running) poll();
   $('#ss-save').onclick=async()=>{
     const r=await j('/api/v1/saves/settings',{method:'POST',headers:{'content-type':'application/json'},
       body:JSON.stringify({enabled:$('#ss-on').checked,romm:$('#ss-romm').checked,
         saves_path:$('#ss-saves').value.trim(),states_path:$('#ss-states').value.trim(),
         share_folder:$('#ss-share').value.trim()})});
+    if(!owns()) return;
     toast(r.error||'Save sync settings saved'); if(!r.error) saveSyncCard();
   };
   $('#ss-now').onclick=async()=>{
     const r=await j('/api/v1/saves/sync',{method:'POST'});
-    toast(r.error||'Syncing saves'); setTimeout(()=>{ if(version===pageVersion) saveSyncCard(); },4000);
+    if(!owns()) return;
+    toast(r.error||r.message||'Syncing saves'); if(!r.error) poll();
   };
-  box.querySelectorAll('[data-ssrestore]').forEach(b=>b.onclick=async()=>{
-    if(!confirm('Put this save back? The save it replaces is backed up first.')) return;
-    const r=await j('/api/v1/saves/restore',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({id:b.dataset.ssrestore})});
-    toast(r.error||'Save restored'); saveSyncCard();
-  });
+}
+
+function renderSaveSyncStatus(el,s){
+  if(!el) return;
+  const last=s.last||{};
+  const peers=(s.peers||[]).filter(p=>p.sync_saves);
+  const stamp=v=>String(v||'').replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)?.*$/,'$1-$2-$3 $4:$5 UTC');
+  const when=stamp(last.finished);
+  el.innerHTML=`<div class="dim" style="font-size:12px;margin-top:8px">Linked ROMarrs syncing: ${peers.length
+      ?peers.map(p=>esc(p.name)).join(', ')
+      :'none yet. Open <b>Sharing</b> on your own device above and tick <b>Sync my game saves</b>.'}</div>
+    ${(s.notes||[]).map(n=>`<div class="dim" style="font-size:12px;margin-top:4px">${esc(n)}</div>`).join('')}
+    <div class="dim" style="font-size:12px;margin-top:8px">${s.running?'Syncing now…'
+      :when?`Last sync ${esc(when)}: ${Number(last.uploaded||0)} sent, `
+        +`${Number(last.downloaded||0)} received, ${Number(last.conflicts||0)} conflict(s)`
+        +((last.errors||[]).length?`, <span style="color:var(--bad)">${esc(last.errors[0])}</span>`:''):''}</div>
+    ${(last.conflict_list||[]).length?`<div style="margin-top:8px;font-size:12px"><b>Conflicts</b>
+      ${last.conflict_list.slice(0,20).map(c=>`<div class="dim">${esc(c.path)}: kept ${esc(c.kept)}. ${esc(c.detail||'')}</div>`).join('')}</div>`:''}
+    ${(s.backups||[]).length?`<details style="margin-top:8px"><summary class="dim" style="font-size:12px">
+      Backups (${s.backups.length})</summary><div class="compact-list">
+      ${s.backups.slice(0,100).map(b=>`<div class="row" style="gap:8px;align-items:center;font-size:12px">
+        <span style="flex:1">${esc(b.path)} <span class="dim">kept ${esc(stamp(b.kept))}, version
+          ${esc(b.version||'?')}, ${b.reason==='conflict'?`conflict copy from ${b.side==='this device'
+          ?'this device':esc(b.source)}`:`replaced, from ${esc(b.source)}`}</span></span>
+        <button class="mini" data-ssrestore="${esc(b.id)}">Restore</button></div>`).join('')}</div></details>`:''}`;
 }
 
 function sharingEditor(peer){

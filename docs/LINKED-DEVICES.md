@@ -77,8 +77,10 @@ copy from. Only file names a ROMarr system setup asks for can be copied.
 ## Your game saves
 
 Linked ROMarrs can also keep your game saves the same on both devices, and
-with RomM so Argosy sees them too. It is off until you switch it on; see
-[SAVE-SYNC.md](SAVE-SYNC.md).
+with RomM, which is where Argosy keeps its saves. It is off until you switch
+it on; see [SAVE-SYNC.md](SAVE-SYNC.md). The RomM side is tested against a
+stand-in for RomM's saves API, not yet against a real RomM server and
+Argosy, so treat that part as unverified until you have seen a save cross.
 
 ## Friends
 
