@@ -93,6 +93,7 @@ from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
 from . import conversion_api
 from . import linked_search
+from . import release_push  # Paste a link (#593)
 from .decompress import run_batch as run_decompress_batch
 from . import switch_compress, switch_nsz, switch_pack
 from .switch_report import report as build_switch_report
@@ -3592,6 +3593,26 @@ class ROMarr:
         if not ok:
             result["error"] = failure_detail
         return result
+
+    def push_release(self, body) -> tuple[int, dict]:
+        """Grab one pasted link or magnet (`POST /api/v1/release/push`, #593).
+
+        The link becomes a release from the "pasted link" indexer and goes
+        through `grab`, like a Grab press in Interactive Search: queue,
+        History, retries and import all apply. Everything a request can get
+        wrong is refused before any download client is called.
+        """
+        try:
+            push = release_push.parse(body)
+        except release_push.PushError as err:
+            return 400, {"ok": False, "error": str(err)}
+        platform = resolve(push.platform)
+        if platform is None:
+            return 400, {"ok": False, "error": f"unknown platform: {push.platform!r}"}
+        result = self.grab(push.release(), push.game, platform.slug, manual=True)
+        out = {**result, "title": push.title, "game": push.game,
+               "protocol": push.protocol, "platform": platform.slug}
+        return (200 if result.get("ok") else 400), out
 
     def grab_arcade_punks(self, url: str, game: str = "", platform_slug: str = "") -> dict:
         """Send one pasted Arcade Punks link to the client that can take it.
@@ -16736,6 +16757,9 @@ def make_handler(service: ROMarr):
                 if result.get("ok"):
                     service.reload_clients()
                 return self._json(200 if result.get("ok") else 400, result)
+            if route.path == "/api/v1/release/push":
+                code, result = service.push_release(body)
+                return self._json(code, result)
             if route.path == "/api/v1/arcade-punks/grab":
                 payload = body if isinstance(body, dict) else {}
                 fields = {k: payload.get(k, "") for k in ("url", "game", "platform")}
