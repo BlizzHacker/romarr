@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "spectrum",
+  "name": "Spectrum Analyzer",
+  "author": "ROMarr",
+  "description": "Black glass and neon bars from green to red, like a music visualizer.",
+  "base": "dark",
+  "radius": "sharp",
+  "font": "mono",
+  "style": "neon",
+  "texture": "grid",
+  "colors": {
+    "bg": "#050608",
+    "surface": "#0d0f13",
+    "surface-2": "#14171c",
+    "surface-3": "#1e2229",
+    "rail": "#030405",
+    "rail-2": "#12151a",
+    "line": "#252a33",
+    "line-soft": "#171b21",
+    "fg": "#e8f4e8",
+    "fg-2": "#aac8aa",
+    "dim": "#7f9a7f",
+    "ok": "#39ff6a",
+    "warn": "#f8e71c",
+    "bad": "#ff3b3b",
+    "info": "#39c6ff",
+    "art": "#000000",
+    "accent": "#39ff6a"
+  }
+}

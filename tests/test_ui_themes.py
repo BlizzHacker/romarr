@@ -467,3 +467,291 @@ def test_applying_a_plain_mode_uses_the_mode_and_a_pack_uses_the_pack():
   assert.deepEqual(Object.keys(file),['romarr_theme','id','name','author','description','base','radius','colors']);
 })().catch(e=>{console.error(e);process.exit(1);});
 """)
+
+
+# ---- fonts, looks and textures (1.30) ----
+
+def test_font_look_and_texture_are_words_from_a_list_and_defaults_are_left_out():
+    theme = th.normalize(good(font="mono", style="bevel", texture="grid"))
+    assert (theme["font"], theme["style"], theme["texture"]) == ("mono", "bevel", "grid")
+    assert list(theme) == ["romarr_theme", "id", "name", "author", "description",
+                           "base", "radius", "font", "style", "texture", "colors"]
+    plain = th.normalize(good(font="system", style="flat", texture="none"))
+    assert not {"font", "style", "texture"} & set(plain), "defaults stay out of the file"
+    with pytest.raises(th.ThemeError) as exc:
+        th.normalize(good(font="Comic Sans", style="url(x)", texture=1))
+    joined = " ".join(exc.value.problems)
+    assert "font must be one of" in joined and "style must be one of" in joined
+    assert "texture must be one of" in joined
+
+
+def test_every_word_has_a_rule_in_the_stylesheet():
+    for field, words in th.CHOICES.items():
+        for word in words[1:]:
+            assert f'[data-theme-{field}="{word}"]' in ui.CSS, (field, word)
+
+
+def test_the_stylesheet_steps_aside_for_system_settings():
+    for query in ("prefers-reduced-transparency:reduce", "prefers-contrast:more",
+                  "pointer:coarse"):
+        assert query in ui.CSS
+    # Safari before 18 only knows the prefixed blur.
+    assert "-webkit-backdrop-filter:blur(16px)" in ui.CSS
+    # System fonts only: a theme never makes the page download anything.
+    theme_css = ui.CSS[ui.CSS.index('[data-theme-font="rounded"]'):]
+    assert "@font-face" not in theme_css and "url(" not in theme_css
+
+
+def test_a_readability_problem_names_a_colour_that_passes():
+    bad = good()
+    bad["colors"]["dim"] = "#202226"
+    with pytest.raises(th.ThemeError) as exc:
+        th.normalize(bad)
+    (problem,) = exc.value.problems
+    hint = re.search(r"try (#[0-9a-f]{6}) for dim", problem).group(1)
+    assert th.contrast(hint, bad["colors"]["surface"]) >= 3.0
+    fixed, changed = th.autofix(bad)
+    assert changed == ["dim"] and fixed["colors"]["dim"] == hint
+    # Same hue: only the lightness moved.
+    import colorsys
+    h1 = colorsys.rgb_to_hls(*(c / 255 for c in th._rgb(bad["colors"]["dim"])))[0]
+    h2 = colorsys.rgb_to_hls(*(c / 255 for c in th._rgb(hint)))[0]
+    assert abs(h1 - h2) < 0.02
+
+
+def test_autofix_walks_darker_on_light_themes_and_leaves_good_themes_alone():
+    light = json.loads((th.THEME_DIR / "light.json").read_text(encoding="utf-8"))
+    light["colors"]["fg-2"] = "#c8ccd4"
+    fixed, changed = th.autofix(light)
+    assert changed == ["fg-2"]
+    assert th.luminance(fixed["colors"]["fg-2"]) < th.luminance("#c8ccd4")
+    assert th.autofix(good()) == (th.normalize(good()), [])
+    # Anything but contrast is still the author's to fix.
+    with pytest.raises(th.ThemeError):
+        th.autofix(good(base="neon"))
+
+
+def test_api_fix_returns_the_readable_theme_without_saving(server):
+    base, _ = server
+    bad = good()
+    bad["colors"]["fg-2"] = "#303030"
+    code, out = call(base, "/api/v1/themes", {"theme": bad, "fix": True})
+    assert code == 200 and out["changed"] == ["fg-2"]
+    assert th.normalize(out["theme"]) == out["theme"]
+    assert call(base, "/api/v1/themes")[1]["custom"] == []
+    assert call(base, "/api/v1/themes", {"theme": good(base="x"), "fix": True})[0] == 400
+
+
+def test_listing_names_the_choices():
+    out = th.listing({})
+    assert [c["id"] for c in out["choices"]["style"]] == list(th.STYLES)
+    assert out["choices"]["font"][0] == {"id": "system", "label": "System"}
+
+
+@pytest.mark.parametrize("path", THEME_FILES, ids=lambda p: p.name)
+def test_every_theme_draws_a_well_formed_preview(path):
+    import xml.etree.ElementTree as ET
+    svg = th.preview_svg(th.parse(path.read_bytes()))
+    ET.fromstring(svg)
+    assert "<script" not in svg and "href" not in svg
+
+
+def test_the_preview_escapes_the_name():
+    svg = th.preview_svg(th.normalize(good(name="Tom & Jerry")))
+    assert "Tom &amp; Jerry" in svg and "Tom & Jerry" not in svg
+
+
+def test_ink_and_accent_text_match_the_head_script():
+    assert th.ink("#f2a33c") == "#141414" and th.ink("#000080") == "#ffffff"
+    walked = th.accent_text("#000080", "#12141a")
+    assert th.contrast(walked, "#12141a") >= 4.5
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_boot_paints_the_words_and_refuses_an_unknown_one():
+    run_node(r"""
+const p=JSON.parse(JSON.stringify(PACK));
+p.font='mono'; p.style='glass'; p.texture='glow';
+store['romarr.themePack']=JSON.stringify(p);
+boot();
+assert.equal(attrs['data-theme-font'],'mono');
+assert.equal(attrs['data-theme-style'],'glass');
+assert.equal(attrs['data-theme-texture'],'glow');
+// Leaving the theme puts every word back to its default.
+ROMTHEME.set('light',null);
+assert.equal(attrs['data-theme-font'],'system');
+assert.equal(attrs['data-theme-style'],'flat');
+assert.equal(attrs['data-theme-texture'],'none');
+// A pack without the words gets the defaults; a word off the list is refused.
+assert.equal(ROMTHEME.setPack(PACK),true);
+assert.equal(attrs['data-theme-style'],'flat');
+const bad=JSON.parse(JSON.stringify(PACK)); bad.style='url(x)';
+assert.equal(ROMTHEME.setPack(bad),false);
+const proto=JSON.parse(JSON.stringify(PACK)); proto.font='constructor';
+assert.equal(ROMTHEME.setPack(proto),false);
+""")
+
+
+# ---- the submission check that replies on an issue ----
+
+def _issue_check():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    try:
+        import check_theme_issue
+    finally:
+        sys.path.pop(0)
+    return check_theme_issue
+
+
+def _issue(theme) -> str:
+    text = theme if isinstance(theme, str) else json.dumps(theme, indent=2)
+    return ("### Theme file\n\n```json\n" + text + "\n```\n\n### Screenshot\n\n"
+            "_No response_\n\n### Before submitting\n\n- [X] I made this theme\n")
+
+
+def test_issue_check_passes_a_good_theme_with_the_file_to_add():
+    check = _issue_check()
+    out = check.comment(_issue(good(id="sunrise", style="neon")))
+    assert out.startswith(check.MARKER)
+    assert "passes every check" in out and "romarr/themes/sunrise.json" in out
+    assert th.dumps(th.normalize(good(id="sunrise", style="neon"))).rstrip() in out
+    assert "`#000000`" in out  # the colour table GitHub draws swatches for
+
+
+def test_issue_check_offers_the_readable_version_when_only_contrast_is_off():
+    check = _issue_check()
+    bad = good(id="sunrise")
+    bad["colors"]["dim"] = "#202226"
+    out = check.comment(_issue(bad))
+    assert "needs a change" in out and "try #" in out
+    fixed, _ = th.autofix(bad)
+    assert th.dumps(fixed).rstrip() in out
+
+
+def test_issue_check_refuses_a_builtin_id_and_never_echoes_backticks():
+    check = _issue_check()
+    assert "already a built-in theme" in check.comment(_issue(good(id="midnight")))
+    hostile = '{"romarr_theme": 1, "`@everyone` [x](https://evil.example)": 1}'
+    out = check.comment(_issue(hostile))
+    body = out.split("```text", 1)[1].split("```", 1)[0]
+    assert "`" not in body and "unknown field" in body
+    fenced = check.comment(_issue('{"a```": 1}'))
+    assert fenced.count("```") % 2 == 0
+    assert "not valid JSON" in check.comment("### Theme file\n\nnothing here")
+
+
+def test_issue_check_reads_the_event_file(tmp_path, capsys):
+    check = _issue_check()
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"issue": {"body": _issue(good(id="sunrise"))}}),
+                     encoding="utf-8")
+    assert check.main([str(event)]) == 0
+    assert "passes every check" in capsys.readouterr().out
+
+
+def test_issue_workflow_keeps_issue_text_out_of_the_shell():
+    flow = (ROOT / ".github" / "workflows" / "theme-submission.yml").read_text(encoding="utf-8")
+    assert "permissions: {}" in flow and "issues: write" in flow
+    assert "persist-credentials: false" in flow
+    run_blocks = re.findall(r"run: \|?\n?(.*?)(?=\n      - |\Z)", flow, re.S)
+    for block in run_blocks:
+        assert "github.event.issue" not in block, block
+    form = (ROOT / ".github" / "ISSUE_TEMPLATE" / "theme_submission.yml").read_text(encoding="utf-8")
+    assert "id: theme" in form and "Theme file" in form
+    assert 'title: "Theme: "' in form
+
+
+def test_validator_fixes_and_draws_previews(tmp_path):
+    bad = good(id="faint")
+    bad["colors"]["dim"] = "#202226"
+    path = tmp_path / "faint.json"
+    path.write_text(json.dumps(bad), encoding="utf-8")
+    script = str(ROOT / "scripts" / "validate_theme.py")
+    out = subprocess.run([sys.executable, script, str(path)], capture_output=True,
+                         text=True, cwd=ROOT, timeout=60)
+    assert out.returncode == 1 and "try #" in out.stdout and "THEMES.md" in out.stdout
+    out = subprocess.run([sys.executable, script, "--fix", "--preview", str(tmp_path / "pv"),
+                          str(path)], capture_output=True, text=True, cwd=ROOT, timeout=60)
+    assert out.returncode == 0, out.stdout
+    assert th.parse(path.read_bytes())["id"] == "faint"
+    assert (tmp_path / "pv" / "faint.svg").read_text().startswith("<svg")
+
+
+def test_the_template_is_a_complete_valid_theme():
+    raw = json.loads((ROOT / "docs" / "theme-template.json").read_text(encoding="utf-8"))
+    assert set(raw) == set(th.FIELDS)
+    assert set(raw["colors"]) == set(th.TOKENS)
+    th.normalize(raw)
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_share_offers_copy_and_a_prefilled_submission():
+    run_page(r"""
+(async()=>{
+  await RENDER.themes();
+  const html=$('#page').innerHTML;
+  assert.ok(html.includes('data-tshare='));
+  assert.ok(!html.includes('data-tdown='));
+  const t=LISTING.builtin.find(x=>x.id==='midnight');
+  themeShare(t);
+  const share=$('#t-share').innerHTML;
+  assert.equal($('#t-share').hidden,false);
+  const url=themeSubmitUrl(t);
+  assert.ok(url.startsWith(THEMES_SUBMIT+'&title=Theme%3A%20Midnight&theme='));
+  const filled=decodeURIComponent(url.split('&theme=')[1]);
+  assert.deepEqual(JSON.parse(filled),themeFile(t));
+  assert.ok(share.includes(esc(url)));
+  assert.ok(share.includes('t-share-copy')&&share.includes('readonly'));
+  // Words at their default stay out of the file; others go in, in order.
+  const words=themeFile(Object.assign({},t,{font:'mono',style:'flat',texture:'grid'}));
+  assert.deepEqual(Object.keys(words),['romarr_theme','id','name','author','description','base','radius','font','texture','colors']);
+  // A huge theme falls back to the empty form rather than a broken link.
+  assert.equal(themeSubmitUrl(Object.assign({},t,{name:'x'.repeat(9000)})),THEMES_SUBMIT);
+})().catch(e=>{console.error(e);process.exit(1);});
+""")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_copy_falls_back_when_the_clipboard_is_not_there():
+    run_page(r"""
+(async()=>{
+  globalThis.window={isSecureContext:false};
+  globalThis.navigator={};
+  let selected=false, copied=false;
+  globalThis.document={execCommand:c=>{copied=c==='copy';return true;}};
+  const box={focus(){},select(){selected=true;}};
+  assert.equal(await themeCopy('{}',box),true);
+  assert.ok(selected&&copied);
+  globalThis.document={execCommand:()=>false};
+  assert.equal(await themeCopy('{}',box),false);
+  assert.equal(toasts.at(-1),'Select the text and copy it');
+})().catch(e=>{console.error(e);process.exit(1);});
+""")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_gallery_filters_and_tags():
+    run_page(r"""
+(async()=>{
+  await RENDER.themes();
+  let html=$('#page').innerHTML;
+  assert.ok(html.includes('data-tfilter="yours"'));
+  assert.ok(html.includes('<span>Frosted glass</span>'));
+  THEME_ED.filter='light';
+  await RENDER.themes();
+  html=$('#page').innerHTML;
+  assert.ok(html.includes('<h4>Paperback'));
+  assert.ok(!html.includes('<h4>Midnight'));
+  THEME_ED.filter='yours';
+  await RENDER.themes();
+  html=$('#page').innerHTML;
+  assert.equal((html.match(/class="pcard theme-card/g)||[]).length,1);
+})().catch(e=>{console.error(e);process.exit(1);});
+""")
+
+
+def test_issue_check_reads_a_fenced_theme_with_backticks_inside():
+    check = _issue_check()
+    body = ("### Theme name\n\nX\n\n### Theme file\n\n```json\n"
+            '{"romarr_theme": 1, "a```b": 1}\n```\n\n### Notes\n\n_No response_\n')
+    assert check.theme_text(body) == '{"romarr_theme": 1, "a```b": 1}'

@@ -273,7 +273,6 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
 .tp-main{flex:1;padding:10px}
 .tp-card{background:var(--tp-surface);border:1px solid var(--tp-line);border-radius:6px;
   padding:8px;display:flex;flex-direction:column;gap:5px;height:100%}
-.tp-card b{display:block;height:8px;width:55%;border-radius:4px;background:var(--tp-fg)}
 .tp-card span{display:block;height:6px;width:85%;border-radius:3px;background:var(--tp-fg-2);opacity:.7}
 .tp-card span.short{width:60%;background:var(--tp-dim)}
 .tp-row{display:flex;gap:5px;margin-top:auto;align-items:center}
@@ -1083,7 +1082,8 @@ THEME_BOOT = r"""
 (function(){
   var MODES=['dark','light','sepia'], KEY='romarr.theme', AKEY='romarr.accent',
       FALLBACK='ACCENT_FALLBACK', root=document.documentElement,
-      PKEY='romarr.themePack', TOKENS=THEME_TOKENS, RADII=THEME_RADII;
+      PKEY='romarr.themePack', TOKENS=THEME_TOKENS, RADII=THEME_RADII,
+      CHOICES=THEME_CHOICES;
 
   function store(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }
   function recall(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } }
@@ -1105,13 +1105,25 @@ THEME_BOOT = r"""
       colours[TOKENS[i]]=v.toLowerCase();
     }
     var radius=Object.prototype.hasOwnProperty.call(RADII,p.radius)?p.radius:'default';
-    return {id:id,name:String(p.name||id).slice(0,40),base:p.base,
-            radius:radius,colors:colours};
+    var out={id:id,name:String(p.name||id).slice(0,40),base:p.base,
+             radius:radius,colors:colours};
+    // Font, look and texture are words from fixed lists: left out means the
+    // first word, anything not on the list refuses the pack like a bad colour.
+    for(var f in CHOICES){
+      if(!Object.prototype.hasOwnProperty.call(CHOICES,f)) continue;
+      var v=p[f]===undefined?CHOICES[f][0]:p[f];
+      if(CHOICES[f].indexOf(v)<0) return null;
+      out[f]=v;
+    }
+    return out;
   }
   function paintPack(p){
     for(var i=0;i<TOKENS.length;i++)
       if(TOKENS[i]!=='accent') root.style.removeProperty('--'+TOKENS[i]);
     ['--r-sm','--r-md','--r-lg'].forEach(function(k){ root.style.removeProperty(k); });
+    for(var f in CHOICES)
+      if(Object.prototype.hasOwnProperty.call(CHOICES,f))
+        root.setAttribute('data-theme-'+f,p?p[f]:CHOICES[f][0]);
     if(!p){ root.removeAttribute('data-theme-pack'); return; }
     for(var j=0;j<TOKENS.length;j++)
       if(TOKENS[j]!=='accent') root.style.setProperty('--'+TOKENS[j],p.colors[TOKENS[j]]);
@@ -1307,7 +1319,8 @@ THEME_BOOT = r"""
 })();
 """.replace("ACCENT_FALLBACK", ACCENTS[0][0]).replace(
     "THEME_TOKENS", json.dumps(list(ui_themes.TOKENS))).replace(
-    "THEME_RADII", json.dumps(ui_themes.RADII))
+    "THEME_RADII", json.dumps(ui_themes.RADII)).replace(
+    "THEME_CHOICES", json.dumps(ui_themes.CHOICES))
 
 
 def _theme_control_html() -> str:
@@ -3502,7 +3515,9 @@ RENDER.search=async()=>{
   let searchRequest=0;
   $('#page').innerHTML=`<div class="card">
     <h3>Interactive search</h3>
-    <p class="help">Every release your indexers returned, scored, with the
+    <p class="help">Your own library and your linked friends’ libraries are
+      searched first and shown on top: a copy you already have, or one a friend
+      can hand you, needs no download. Below them is every release your indexers returned, scored, with the
       reasoning shown &mdash; and a Grab button, so you can overrule the ranking
       when you disagree with it. This is the page to reach for when a request
       took the wrong release: the reason it outranked the one you wanted is
@@ -3524,6 +3539,7 @@ RENDER.search=async()=>{
       and the client in <a href="#clients">Download Clients</a>. A torrent indexer is optional.</p>
       <p>Try a source that covers your platform. <a href="#hub">ROM Hub plugins</a> offer other
       supported sources, including direct downloads. Availability and source access vary.</p></details>
+    <div id="s-linked" style="margin-top:16px"></div>
     <div id="s-out" style="margin-top:16px"></div></div>`;
   enhancePlatformSelect($('#s-plat'));
 
@@ -3535,8 +3551,11 @@ RENDER.search=async()=>{
     const game=$('#s-name').value.trim(), platform=$('#s-plat').value;
     if(!game){toast('Enter a game name');return;}
     $('#s-out').innerHTML='<div class="empty">Searching enabled sources…</div>';
-    const d=await j(`/api/v1/release?game=${encodeURIComponent(game)}`
-      +`&platform=${encodeURIComponent(platform)}`);
+    $('#s-linked').innerHTML='<div class="empty">Looking in your library and your friends’ libraries…</div>';
+    const qs=`game=${encodeURIComponent(game)}&platform=${encodeURIComponent(platform)}`;
+    j('/api/v1/release/linked?'+qs).catch(()=>({error:'Could not search your linked libraries'}))
+      .then(l=>{ if(current()&&request===searchRequest) renderLinked(l); });
+    const d=await j('/api/v1/release?'+qs);
     if(!current()||request!==searchRequest)return;
     if(d.error){
       $('#s-out').innerHTML=`<p class="help" style="color:var(--warn)">${esc(d.error)}</p>`;
@@ -3627,6 +3646,57 @@ RENDER.search=async()=>{
       if(!r.ok) b.disabled=false;
       toast(r.ok?`Grabbed ${r.release}`:(r.error||'Could not grab that release'));
       refreshCounts();
+    });
+  };
+  const renderLinked=(l)=>{
+    const box=$('#s-linked');
+    if(!box) return;
+    if(l.error){ box.innerHTML=`<p class="help" style="color:var(--warn)">${esc(l.error)}</p>`; return; }
+    const rows=l.items||[];
+    const problems=(l.problems||[]).map(p=>esc(p.friend)+': '+esc(p.error)).join('; ');
+    const who=l.friends?`your library and ${l.friends} linked ${l.friends===1?'library':'libraries'}`:'your library';
+    if(!rows.length){
+      box.innerHTML=`<p class="help">Not found in ${who}.${problems?' Not searched: '+problems+'.':''}
+        ${l.friends?'':' <a href="#peers">Link a friend’s ROMarr</a> to search theirs too.'}</p>`;
+      return;
+    }
+    const top=rows[0];
+    const lead=top.action==='open'?`<b>You already have this.</b> It is in ${esc(top.library_name||'your library')}, so there is nothing to download.`
+      :top.action==='copy'?`<b>${esc(top.source_name)} has it.</b> Copy it straight from their ROMarr, with no download from an indexer.`
+      :top.action==='have'?'<b>You already have this.</b>'
+      :`<b>${esc(top.source_name)} has it</b> but only shows it. Add it to Wanted and your own sources look for it.`;
+    const label={open:'Open',have:'You have this',copy:'Copy to my library',want:'Add to Wanted'};
+    const row=r=>`<tr>
+        <td><span class="pill imported" title="Title match, out of 100">${r.match}</span></td>
+        <td>${esc(r.title)}${r.platform?` <span class="pill">${esc(r.platform)}</span>`:''}
+          ${r.verified?' <span class="pill" title="Matches a known good dump">verified</span>':''}
+          ${r.file_name?`<div class="help"><code>${esc(r.file_name)}</code></div>`:''}</td>
+        <td>${r.source==='library'?'<span class="pill imported">Your library</span>'
+          :`<span class="pill">${r.kind==='romm'?'RomM':'ROMarr'}: ${esc(r.source_name)}</span>`}</td>
+        <td style="white-space:nowrap">${r.size?mb(r.size):'—'}</td>
+        <td><div class="rowact">${r.action==='open'
+          ?`<a class="mini" href="${esc(gameHref(r.platform,r.id,r.title,r.library_name,r.library_id))}">Open</a>`
+          :r.action==='have'?'<span style="color:var(--dim);font-size:12px">You have this</span>'
+          :`<button data-linked="${esc(r.action)}" data-peer="${esc(r.peer_id)}" data-title="${esc(r.title)}"
+              data-plat="${esc(r.platform)}" data-rom="${esc(r.rom_id||'')}" data-src="${esc(r.source_name)}">${label[r.action]}</button>`}</div></td></tr>`;
+    box.innerHTML=`<div class="best-match">
+      <div class="help" style="margin:0 0 8px">${lead}</div>
+      <table><thead><tr><th>Match</th><th>Game</th><th>Where</th><th>Size</th><th></th></tr></thead>
+        <tbody>${rows.map(row).join('')}</tbody></table>
+      <p class="help" style="margin:8px 0 0">Searched ${who}. Each friend’s sharing settings decide what you see and what you can copy.
+        ${problems?'Not searched: '+problems+'.':''}</p></div>`;
+    box.querySelectorAll('[data-linked]').forEach(b=>b.onclick=async()=>{
+      const copy=b.dataset.linked==='copy';
+      b.disabled=true; b.textContent=copy?'Queueing…':'Adding…';
+      const res=await j(copy?'/api/v1/friends/fetch':'/api/v1/friends/want',{method:'POST',
+        headers:{'content-type':'application/json'},
+        body:JSON.stringify({peer_id:b.dataset.peer,title:b.dataset.title,
+          platform:b.dataset.plat,rom_id:b.dataset.rom})}).catch(()=>({ok:false,error:'Request failed'}));
+      b.textContent=res.ok?(copy?'Queued':'Added'):label[b.dataset.linked];
+      if(!res.ok) b.disabled=false;
+      toast(res.ok?(copy?'Copying from '+b.dataset.src+'. Follow it on the Friends page.'
+        :(res.detail||'Added to Wanted')):(res.error||'Could not do that'));
+      if(res.ok) refreshCounts();
     });
   };
   $('#s-go').onclick=run;
@@ -8137,7 +8207,7 @@ RENDER.media=()=>settingsPage('Media Management',
   +`<div id="s-xci-warn" class="help" style="color:var(--warn);${SETTINGS.compress_switch_xci?'':'display:none'}">
      ${esc(XCI_WARNING)}</div>`
   +fld('nsz_compression','NSZ compression (solid or block, level 1-22; XCZ always uses block)',SETTINGS.nsz_compression||'block:18','text','placeholder="block:18" pattern="(solid|block):([1-9]|1[0-9]|2[0-2])"')
-  +chk('decompress_switch_imports','Decompress Switch imports (NSZ to NSP) with ROMarr\'s built-in converter, for players and installers that cannot read NSZ. The NSZ is kept. Cannot be on together with compressing imports.',SETTINGS.decompress_switch_imports)
+  +chk('decompress_switch_imports','Decompress Switch imports (NSZ to NSP, XCZ to XCI) with ROMarr\'s built-in converter, for players and installers that cannot read NSZ. The compressed file is kept. Cannot be on together with compressing imports.',SETTINGS.decompress_switch_imports)
   +fld('switch_keys_path','Switch keys file: the path on this server to your own prod.keys (or its folder). Only the nsz tool reads it, to compress NSP/XCI and to decompress XCZ. NSZ to NSP needs no keys. ROMarr never ships, downloads or copies keys.',SETTINGS.switch_keys_path||'','text','placeholder="/config/prod.keys" autocomplete="off"')
   +chk('game_package_folders','In RomM libraries, file games with updates and DLC (PlayStation, 3DS, Wii U, Switch) as one game folder: base game in &lt;Title&gt;/, update in update/, DLC in dlc/',SETTINGS.game_package_folders!==false)
   +fld('keep_update_versions','Keep only the newest N updates of each game (0 keeps them all). Older updates in the game\'s folder are deleted when a newer one is imported; a file whose version cannot be read is never deleted.',SETTINGS.keep_update_versions||0,'number','min="0" max="99" step="1"')
@@ -8205,28 +8275,42 @@ RENDER.media=()=>settingsPage('Media Management',
     };
   });
 
-// NSZ tools on the Switch page: per-file actions and the job list (switch_nsz).
+// Switch package tools on the Switch page: per-file actions and the job list
+// (switch_nsz for NSZ and the nsz tool, switch_pack for XCI/XCZ/NSP/NSZ work).
 const nszButtons=(platform,file)=>{
   const ext=(String(file).match(/\.[^.\/]+$/)||[''])[0].toLowerCase();
-  const acts=ext==='.nsz'?[['decompress','Convert to NSP'],['verify','Verify']]
-    :ext==='.xcz'?[['decompress','Convert to XCI (nsz tool)']]
-    :(ext==='.nsp'||ext==='.xci')?[['compress','Compress (nsz tool)']]:[];
-  return acts.map(([a,label])=>` <button class="btn small nsz-run" data-platform="${esc(platform)}" data-file="${esc(file)}" data-action="${a}">${label}</button>`).join('');
+  const b=(endpoint,action,label,to='')=>` <button class="btn small nsz-run" data-endpoint="${endpoint}" data-platform="${esc(platform)}" data-file="${esc(file)}" data-action="${action}" data-to="${to}">${label}</button>`;
+  const out=[];
+  if(ext==='.nsz')out.push(b('package','convert','Convert to NSP','nsp'));
+  if(ext==='.nsp'||ext==='.nsz')out.push(b('package','convert','Make XCI (your keys)','xci'));
+  if(ext==='.xci')out.push(b('package','convert','Convert to NSP','nsp'));
+  if(ext==='.xcz')out.push(b('package','convert','Convert to XCI','xci'),b('package','convert','Convert to NSP','nsp'),b('package','convert','Convert to NSZ','nsz'));
+  if(ext==='.xci'||ext==='.xcz')out.push(b('package','firmware','Extract firmware'));
+  if(ext==='.nsp'||ext==='.xci')out.push(b('nsz','compress','Compress (nsz tool)'));
+  if(['.nsp','.nsz','.xci','.xcz'].includes(ext))out.push(b('package','verify','Verify'),b('package','split','Split for FAT32'));
+  return out.join('');
+};
+const mergeButton=row=>{
+  const files=(row.files||[]).filter(f=>/\.(nsp|nsz|xci|xcz)$/i.test(f));
+  if(files.length<2)return '';
+  const name=String(row.name||row.game||'Merged').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'').replace(/^\.+/,'').trim()+' (merged)';
+  return `<p><button class="btn small pkg-merge" data-platform="${esc(row.platform)}" data-files="${esc(JSON.stringify(files))}" data-name="${esc(name)}" data-to="nsp">Merge base, updates and DLC into one NSP</button> <button class="btn small pkg-merge" data-platform="${esc(row.platform)}" data-files="${esc(JSON.stringify(files))}" data-name="${esc(name)}" data-to="xci">Merge into one XCI (your keys)</button></p>`;
 };
 const nszTools=async(current)=>{
   let data;
-  try{data=await j('/api/v1/switch/nsz');}catch(error){if(current()&&$('#nsz-tools'))$('#nsz-tools').innerHTML=`<h2>NSZ tools</h2><p role="alert">${esc(error.message||'NSZ tools unavailable')}</p>`;return;}
+  try{data=await j('/api/v1/switch/nsz');}catch(error){if(current()&&$('#nsz-tools'))$('#nsz-tools').innerHTML=`<h2>Switch package tools</h2><p role="alert">${esc(error.message||'Switch package tools unavailable')}</p>`;return;}
   const box=$('#nsz-tools');
   if(!current()||!box)return;
   const eng=data.engine||{},keys=data.keys||{};
   const jobs=(data.jobs||[]).map(job=>{const r=job.result||{};
     const pct=job.total?Math.floor(100*job.done/job.total)+'%':'';
-    const state=job.state==='finished'?esc(r.status||'')+(r.error?': '+esc(r.error):''):esc(job.state)+' '+pct;
+    const state=job.state==='finished'?esc(r.status||'')+(r.error?': '+esc(r.error):'')+(r.note?' · '+esc(r.note):''):esc(job.state)+' '+pct;
     return `<li><strong>${esc(job.action)}</strong> ${esc(String(job.source).split(/[\\/]/).pop())} · ${state}</li>`;}).join('');
-  box.innerHTML=`<h2>NSZ tools</h2>
-    <p>Built-in NSZ to NSP converter: <strong>${eng.available?'ready':'unavailable'}</strong>${eng.available?` (zstd: ${esc(eng.zstd)}, AES: ${esc(eng.aes)})`:' · missing '+esc((eng.missing||[]).join('; '))}. It needs no keys and checks every rebuilt NCA against its ID before keeping the NSP. The NSZ is never changed or removed.</p>
+  box.innerHTML=`<h2>Switch package tools</h2>
+    <p>Convert XCI to NSP, XCZ to XCI, NSP or NSZ, merge a game with its updates and DLC, split for FAT32 and extract a card's firmware without keys. Making an XCI from an NSP or NSZ, and marking XCI content as downloaded for installers, uses the keys file set under Settings. New files go beside the source, which is never changed or removed.</p>
+    <p>Built-in NSZ/XCZ decompressor: <strong>${eng.available?'ready':'unavailable'}</strong>${eng.available?` (zstd: ${esc(eng.zstd)}, AES: ${esc(eng.aes)})`:' · missing '+esc((eng.missing||[]).join('; '))}. It needs no keys and checks every rebuilt NCA against its ID before keeping the NSP. The NSZ is never changed or removed.</p>
     <p>nsz tool (compress, XCZ): <strong>${data.nsz_tool?'installed':'not installed'}</strong> · keys file: <strong>${keys.configured?(keys.readable&&keys.has_header_key?'ready':esc(keys.error||'not usable')):'not set'}</strong></p>
-    ${jobs?`<ul>${jobs}</ul>`:'<p class="muted">No NSZ jobs yet. Use the buttons beside each inventory file.</p>'}`;
+    ${jobs?`<ul>${jobs}</ul>`:'<p class="muted">No jobs yet. Use the buttons beside each inventory file.</p>'}`;
   if((data.jobs||[]).some(job=>job.state!=='finished'))setTimeout(()=>{if(current())nszTools(current);},3000);
 };
 
@@ -8253,16 +8337,27 @@ RENDER.switch=async()=>{
           <code>${esc(row.base_tid)}</code><p>Update: <strong>${esc(row.update)}</strong> · installed ${esc(row.installed_version??'unknown')} / latest ${esc(row.latest_version??'unknown')}${row.base_present?'':' · base file missing'}</p>
           <p>${Number(row.dlc_installed)||0} installed DLC IDs · ${row.dlc_total===null?'catalogue coverage unknown':esc(row.dlc_total)+' known regional IDs'}${row.catalog_region?' ('+esc(row.catalog_region)+')':''}</p>
           ${[...(row.dlc_missing||[]).map(d=>({...d,ignored:false})),...(row.dlc_ignored||[]).map(d=>({...d,ignored:true}))].map(d=>`<p>${esc(d.name||d.tid)} <code>${esc(d.tid)}</code> <button class="btn small switch-ignore" data-tid="${esc(d.tid)}" data-ignore="${d.ignored?'false':'true'}">${d.ignored?'Resume tracking':'Ignore this DLC'}</button></p>`).join('')}
-          <details><summary>Inventory files</summary><ul>${row.files.map(f=>`<li>${esc(f)}${nszButtons(row.platform,f)}</li>`).join('')}</ul></details></article>`).join('')}</div></div>
-        <div class="card" id="nsz-tools"><h2>NSZ tools</h2><p class="muted">Loading…</p></div>`;
+          <details><summary>Inventory files</summary><ul>${row.files.map(f=>`<li>${esc(f)}${nszButtons(row.platform,f)}</li>`).join('')}</ul>${mergeButton(row)}</details></article>`).join('')}</div></div>
+        <div class="card" id="nsz-tools"><h2>Switch package tools</h2><p class="muted">Loading…</p></div>`;
       $('#switch-refresh').onclick=()=>load(true);
       document.querySelectorAll('.nsz-run').forEach(button=>button.onclick=async()=>{
         button.disabled=true;
         try{
-          await j('/api/v1/switch/nsz/convert',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({platform:button.dataset.platform,file:button.dataset.file,action:button.dataset.action})});
-          toast('Queued: '+button.dataset.file);
+          const d=button.dataset,payload={platform:d.platform,file:d.file,action:d.action};
+          if(d.to)payload.to=d.to;
+          await j(d.endpoint==='package'?'/api/v1/switch/package/run':'/api/v1/switch/nsz/convert',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+          toast('Queued: '+d.file);
           if(current())nszTools(current);
         }catch(error){if(current()){button.disabled=false;toast(error.message||'Could not queue that file');}}
+      });
+      document.querySelectorAll('.pkg-merge').forEach(button=>button.onclick=async()=>{
+        button.disabled=true;
+        try{
+          const d=button.dataset;
+          await j('/api/v1/switch/package/run',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'merge',platform:d.platform,files:JSON.parse(d.files),name:d.name,to:d.to})});
+          toast('Queued: '+d.name);
+          if(current())nszTools(current);
+        }catch(error){if(current()){button.disabled=false;toast(error.message||'Could not queue the merge');}}
       });
       nszTools(current);
       document.querySelectorAll('.switch-ignore').forEach(button=>button.onclick=async()=>{
@@ -14416,43 +14511,100 @@ RENDER.logs=async()=>{
 };
 
 // --- Themes ----------------------------------------------------------------
-/* The gallery, the importer and the editor. Every theme on this page came
-   through the server's checker (romarr/ui_themes.py), and the head script
+/* The gallery, the importer, the editor and sharing. Every theme on this page
+   came through the server's checker (romarr/ui_themes.py), and the head script
    checks each value again before painting it, so the page itself only has to
-   escape what it prints. */
+   escape what it prints. Sharing never depends on a file download, because
+   the Android app cannot save one: the theme's text can always be copied, and
+   the submission form opens with that text already filled in. */
 const THEMES_GUIDE='https://github.com/BlizzHacker/romarr/blob/main/docs/THEMES.md';
 const THEMES_SUBMIT='https://github.com/BlizzHacker/romarr/issues/new?template=theme_submission.yml';
-const THEME_ED={draft:null,meta:null,timer:null,seq:0};
+const THEME_ED={draft:null,meta:null,timer:null,seq:0,filter:'all',ok:false};
 const themeHex=v=>/^#[0-9a-f]{6}$/i.test(String(v||''))?String(v).toLowerCase():'#888888';
+const THEME_FIELDS=['font','style','texture'];
+// The first word of each list is the default a theme gets by leaving it out.
+function themeChoice(field){
+  const list=THEME_ED.meta?.choices?.[field]||[];
+  return list;
+}
+function themeDefault(field){return (themeChoice(field)[0]||{}).id||'';}
+function themeWord(t,field){
+  const v=t[field];
+  return themeChoice(field).some(c=>c.id===v)?v:themeDefault(field);
+}
 function themePreviewHtml(t){
   const c=t.colors||{};
-  const vars=['bg','surface','surface-2','rail','rail-2','line','fg','fg-2','dim','accent','ok','bad']
+  const vars=['bg','surface','surface-2','rail','rail-2','line','fg','fg-2','dim','accent','ok','bad','info']
     .map(k=>'--tp-'+k+':'+themeHex(c[k])).join(';');
-  return '<div class="theme-prev" style="'+vars+'" aria-hidden="true">'
+  const words=THEME_FIELDS.map(f=>' data-'+f+'="'+esc(themeWord(t,f))+'"').join('');
+  return '<div class="theme-prev" style="'+vars+'"'+words+' aria-hidden="true">'
     +'<div class="tp-rail"><i></i><i class="on"></i><i></i><i></i></div>'
-    +'<div class="tp-main"><div class="tp-card"><b></b><span></span><span class="short"></span>'
+    +'<div class="tp-main"><div class="tp-card"><span class="tp-aa">Aa</span><span></span><span class="short"></span>'
     +'<div class="tp-row"><em></em><u class="ok"></u><u class="bad"></u></div></div></div></div>';
 }
+function themeTags(t){
+  const base={dark:'Dark',light:'Light',sepia:'Warm'}[t.base]||t.base;
+  const tags=[base];
+  THEME_FIELDS.forEach(f=>{
+    const v=themeWord(t,f);
+    if(v!==themeDefault(f)){
+      const label=(themeChoice(f).find(c=>c.id===v)||{}).label||v;
+      tags.push(label);
+    }
+  });
+  return '<div class="theme-tags">'+tags.map(x=>'<span>'+esc(x)+'</span>').join('')+'</div>';
+}
+// The canonical file: the same key order the server writes, and the three
+// optional words only when they are not the default, so a colours-only theme
+// still opens in ROMarr releases older than those words.
 function themeFile(t){
   const out={romarr_theme:1,id:t.id,name:t.name};
   if(t.author) out.author=t.author;
   if(t.description) out.description=t.description;
-  out.base=t.base; out.radius=t.radius||'default'; out.colors={};
+  out.base=t.base; out.radius=t.radius||'default';
+  THEME_FIELDS.forEach(f=>{
+    const v=themeWord(t,f);
+    if(v&&v!==themeDefault(f)) out[f]=v;
+  });
+  out.colors={};
   (THEME_ED.meta?.tokens||[]).forEach(x=>{out.colors[x.id]=themeHex((t.colors||{})[x.id]);});
   return out;
 }
+function themeText(t){return JSON.stringify(themeFile(t),null,2)+'\n';}
 function themeDownload(t){
-  const blob=new Blob([JSON.stringify(themeFile(t),null,2)+'\n'],{type:'application/json'});
+  const blob=new Blob([themeText(t)],{type:'application/json'});
   const a=document.createElement('a');
   a.href=URL.createObjectURL(blob); a.download=(t.id||'theme')+'.json';
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+// The submission form, opened with the theme already pasted in. GitHub fills
+// an issue form's field from the query parameter named after its id.
+function themeSubmitUrl(t){
+  const url=THEMES_SUBMIT+'&title='+encodeURIComponent('Theme: '+t.name)
+    +'&theme='+encodeURIComponent(themeText(t));
+  return url.length<=7500?url:THEMES_SUBMIT;
+}
+// Clipboard first; on plain-http installs and in webviews without it, select
+// the text and fall back to the older copy command; failing both, the text is
+// selected and the person is told to copy it.
+async function themeCopy(text,box){
+  try{
+    if(navigator.clipboard&&window.isSecureContext){await navigator.clipboard.writeText(text);toast('Copied');return true;}
+  }catch(e){}
+  if(box){box.focus();box.select();}
+  try{if(document.execCommand&&document.execCommand('copy')){toast('Copied');return true;}}catch(e){}
+  toast('Select the text and copy it');
+  return false;
 }
 async function themePost(body){
   const r=await fetch('/api/v1/themes',{method:'POST',
     headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
   const data=await r.json().catch(()=>({}));
   return {ok:r.ok,data};
+}
+function themeReadability(data){
+  return (Array.isArray(data.problems)?data.problems:[]).some(p=>/ to stay readable/.test(String(p)));
 }
 function themeProblems(data){
   const list=Array.isArray(data.problems)&&data.problems.length?data.problems:[data.error||'That theme did not validate'];
@@ -14468,6 +14620,30 @@ function themeSlug(name){
   const s=String(name||'').toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'').slice(0,40);
   return s.length>=2?s:'my-theme';
 }
+function themeShare(t){
+  const box=$('#t-share'); if(!box) return;
+  box.hidden=false;
+  box.innerHTML='<h3>Share '+esc(t.name)+'</h3>'
+    +'<ol class="theme-steps"><li>Press <b>Submit to the gallery</b>. A form on GitHub opens with this theme already filled in.</li>'
+    +'<li>Add a screenshot if you like, tick the two boxes and send it. A check replies on the form within a minute or two.</li>'
+    +'<li>Or copy the text below and send it to a friend: they paste it under <b>Import a theme</b>.</li></ol>'
+    +'<textarea id="t-share-text" rows="8" readonly aria-label="Theme text">'+esc(themeText(t))+'</textarea>'
+    +'<div class="row" style="margin-top:8px">'
+    +'<a class="btn" id="t-share-submit" href="'+esc(themeSubmitUrl(t))+'" target="_blank" rel="noopener noreferrer">Submit to the gallery</a>'
+    +'<button class="btn ghost" id="t-share-copy">Copy</button>'
+    +'<button class="btn ghost" id="t-share-down">Download</button>'
+    +'<button class="btn ghost" id="t-share-close">Close</button></div>';
+  $('#t-share-copy').onclick=()=>themeCopy(themeText(t),$('#t-share-text'));
+  $('#t-share-down').onclick=()=>themeDownload(t);
+  $('#t-share-close').onclick=()=>{box.hidden=true;box.innerHTML='';};
+  box.scrollIntoView({behavior:'smooth'});
+}
+function themeMatches(t,filter){
+  if(filter==='dark') return t.base==='dark';
+  if(filter==='light') return t.base!=='dark';
+  if(filter==='yours') return t.source==='custom';
+  return true;
+}
 RENDER.themes=async()=>{
   const version=pageVersion;
   if(typeof ROMTHEME!=='undefined'&&ROMTHEME.endPreview) ROMTHEME.endPreview();
@@ -14481,7 +14657,10 @@ RENDER.themes=async()=>{
   const active=ROMTHEME.pack();
   const activeId=active?active.id:ROMTHEME.mode();
   const all=[...d.builtin,...d.custom];
+  if(THEME_ED.filter==='yours'&&!d.custom.length) THEME_ED.filter='all';
+  const filter=THEME_ED.filter;
   const card=(t,i)=>{
+    if(!themeMatches(t,filter)) return '';
     const on=t.id===activeId&&(!!active===!t.plain);
     return '<div class="pcard theme-card'+(on?' on':'')+'">'
       +themePreviewHtml(t)
@@ -14489,37 +14668,45 @@ RENDER.themes=async()=>{
       +(t.source==='custom'?' <span class="pill">Yours</span>':'')+'</h4>'
       +(t.author?'<div class="by">by '+esc(t.author)+'</div>':'')
       +(t.description?'<div class="desc">'+esc(t.description)+'</div>':'')
+      +themeTags(t)
       +'<div class="meta">'
       +'<button class="mini accent" data-tapply="'+i+'"'+(on?' disabled':'')+'>'+(on?'Applied':'Apply')+'</button>'
       +'<button class="mini" data-tedit="'+i+'">'+(t.source==='custom'?'Edit':'Edit a copy')+'</button>'
-      +'<button class="mini" data-tdown="'+i+'">Download</button>'
+      +'<button class="mini" data-tshare="'+i+'">Share</button>'
       +(t.source==='custom'?'<button class="mini" data-tdel="'+i+'">Delete</button>':'')
       +'</div></div>';
   };
+  const chip=(id,label)=>'<button class="mini" data-tfilter="'+id+'" aria-pressed="'+(filter===id)+'">'+label+'</button>';
   $('#page').innerHTML='<div class="card"><h3>Themes</h3>'
-    +'<p class="help">Pick how ROMarr looks in this browser. A theme only changes colours and corner '
-    +'roundness, so it can never break a page or run code. Dark, Light and Warm in the sidebar are '
-    +'themes too, and an accent you pick there sits on top of any theme.</p>'
+    +'<p class="help">Pick how ROMarr looks in this browser. A theme changes colours, and can add a font, '
+    +'a look (bevelled, glass or neon) and a background texture, so it can never break a page or run code. '
+    +'Dark, Light and Warm in the sidebar are themes too, and an accent you pick there sits on top of any theme.</p>'
     +'<div class="row" style="margin:0 0 12px"><button class="btn" id="t-new">New theme</button>'
     +'<button class="btn ghost" id="t-import-open">Import a theme</button></div>'
+    +'<div class="theme-filter" role="group" aria-label="Show">'+chip('all','All')+chip('dark','Dark')+chip('light','Light')
+    +(d.custom.length?chip('yours','Yours'):'')+'</div>'
     +'<div class="pgrid theme-grid">'+all.map(card).join('')+'</div></div>'
     +'<div class="card" id="t-import" hidden><h3>Import a theme</h3>'
     +'<p class="help">Choose a theme file someone shared, or paste its text. ROMarr checks it before '
-    +'saving: colours only, and text that stays readable.</p>'
-    +'<div class="row"><input type="file" id="t-file" accept=".json,application/json" aria-label="Theme file"></div>'
+    +'saving: colours and a few fixed words only, and text that stays readable.</p>'
+    +'<div class="row"><input type="file" id="t-file" accept=".json,application/json,text/plain" aria-label="Theme file"></div>'
     +'<textarea id="t-paste" rows="6" placeholder="{ &quot;romarr_theme&quot;: 1, … }" aria-label="Theme text" style="width:100%;margin-top:8px;font-family:monospace"></textarea>'
     +'<div id="t-import-msg"></div>'
-    +'<div class="row" style="margin-top:8px"><button class="btn" id="t-import-save">Add to my themes</button></div></div>'
+    +'<div class="row" style="margin-top:8px"><button class="btn" id="t-import-save">Add to my themes</button>'
+    +'<button class="btn ghost" id="t-import-fix" hidden>Fix readability and add</button></div></div>'
     +'<div class="card" id="t-editor" hidden></div>'
+    +'<div class="card theme-share" id="t-share" hidden></div>'
     +'<div class="card"><h3>Share a theme</h3>'
-    +'<p class="help">Made something good? Download it and share it with everyone: '
-    +'<a href="'+THEMES_SUBMIT+'" target="_blank" rel="noopener noreferrer">submit it in a theme request</a> '
-    +'or add the file to <code>romarr/themes</code> in a pull request. The '
+    +'<p class="help">Made something good? Press <b>Share</b> on it, then <b>Submit to the gallery</b>: the form opens '
+    +'with your theme already filled in, and a check replies to say whether it is ready. You can also paste a theme file into the '
+    +'<a href="'+THEMES_SUBMIT+'" target="_blank" rel="noopener noreferrer">empty submission form</a>, or add the file to '
+    +'<code>romarr/themes</code> in a pull request. The '
     +'<a href="'+THEMES_GUIDE+'" target="_blank" rel="noopener noreferrer">theme guide</a> '
-    +'explains the format and the readability checks. Accepted themes ship to every ROMarr install.</p></div>';
+    +'explains every field. Accepted themes ship to every ROMarr install.</p></div>';
   const page=$('#page');
+  page.querySelectorAll('[data-tfilter]').forEach(b=>b.onclick=()=>{THEME_ED.filter=b.dataset.tfilter;RENDER.themes();});
   page.querySelectorAll('[data-tapply]').forEach(b=>b.onclick=()=>themeApply(all[+b.dataset.tapply]));
-  page.querySelectorAll('[data-tdown]').forEach(b=>b.onclick=()=>themeDownload(all[+b.dataset.tdown]));
+  page.querySelectorAll('[data-tshare]').forEach(b=>b.onclick=()=>themeShare(all[+b.dataset.tshare]));
   page.querySelectorAll('[data-tedit]').forEach(b=>b.onclick=()=>{
     const t=all[+b.dataset.tedit];
     if(t.source==='custom') themeEditor(JSON.parse(JSON.stringify(t)),true);
@@ -14537,9 +14724,11 @@ RENDER.themes=async()=>{
   });
   $('#t-new').onclick=()=>{
     const base=active||all.find(t=>t.id===ROMTHEME.mode())||d.builtin[0];
-    themeEditor({id:'my-theme',name:'My theme',author:'',description:'',
+    const draft={id:'my-theme',name:'My theme',author:'',description:'',
       base:base.base,radius:base.radius||'default',
-      colors:Object.assign({},base.colors,{accent:ROMTHEME.accent()})},false);
+      colors:Object.assign({},base.colors,{accent:ROMTHEME.accent()})};
+    THEME_FIELDS.forEach(f=>{draft[f]=themeWord(base,f);});
+    themeEditor(draft,false);
   };
   $('#t-import-open').onclick=()=>{const box=$('#t-import');box.hidden=false;box.scrollIntoView({behavior:'smooth'});};
   $('#t-file').onchange=async()=>{
@@ -14547,50 +14736,70 @@ RENDER.themes=async()=>{
     if(f.size>8192){$('#t-import-msg').innerHTML=themeProblems({error:'A theme file is at most 8 KB'});return;}
     $('#t-paste').value=await f.text();
   };
-  $('#t-import-save').onclick=async()=>{
+  const importTheme=async fix=>{
     let theme;
     try{theme=JSON.parse($('#t-paste').value);}catch(e){
-      $('#t-import-msg').innerHTML=themeProblems({error:'That is not valid theme text (JSON)'});return;}
+      $('#t-import-msg').innerHTML=themeProblems({error:'That is not valid theme text (JSON). Paste the whole theme, from { to }.'});return;}
+    if(fix){
+      const f=await themePost({theme,fix:true});
+      if(!f.ok){$('#t-import-msg').innerHTML=themeProblems(f.data);return;}
+      theme=f.data.theme;
+    }
     const r=await themePost({theme});
-    if(!r.ok){$('#t-import-msg').innerHTML=themeProblems(r.data);return;}
+    if(!r.ok){
+      $('#t-import-msg').innerHTML=themeProblems(r.data);
+      $('#t-import-fix').hidden=!themeReadability(r.data);
+      return;
+    }
     toast('Added '+r.data.saved.name);
     RENDER.themes();
   };
+  $('#t-import-save').onclick=()=>importTheme(false);
+  $('#t-import-fix').onclick=()=>importTheme(true);
 };
 function themeEditor(draft,existing){
   const meta=THEME_ED.meta; if(!meta) return;
-  THEME_ED.draft=draft;
+  THEME_ED.draft=draft; THEME_ED.ok=false;
   const box=$('#t-editor'); if(!box) return;
   box.hidden=false;
   const opt=(list,sel,label)=>list.map(v=>'<option value="'+esc(v)+'"'+(v===sel?' selected':'')+'>'+esc(label?label(v):v)+'</option>').join('');
+  const words=f=>themeChoice(f).map(c=>'<option value="'+esc(c.id)+'"'+(c.id===themeWord(draft,f)?' selected':'')+'>'+esc(c.label)+'</option>').join('');
   const baseLabel=v=>({dark:'Dark',light:'Light',sepia:'Warm'}[v]||v);
   box.innerHTML='<h3>'+(existing?'Edit theme':'New theme')+'</h3>'
-    +'<p class="help">The whole page previews your changes as you make them. Nothing is kept until you save.</p>'
+    +'<p class="help">The whole page previews your changes as you make them. Nothing is kept until you save. '
+    +'If some text gets hard to read, ROMarr says which colour and offers to fix it.</p>'
     +'<div class="theme-ed-meta">'
     +'<label>Name<input id="te-name" maxlength="40" value="'+esc(draft.name)+'"></label>'
     +'<label>ID<input id="te-id" maxlength="40" value="'+esc(draft.id)+'"'+(existing?' readonly':'')+'></label>'
     +'<label>Author<input id="te-author" maxlength="40" value="'+esc(draft.author||'')+'"></label>'
     +'<label>Base<select id="te-base">'+opt(meta.bases,draft.base,baseLabel)+'</select></label>'
     +'<label>Corners<select id="te-radius">'+opt(meta.radii,draft.radius||'default',v=>v[0].toUpperCase()+v.slice(1))+'</select></label>'
+    +'<label>Font<select id="te-font" data-word="font">'+words('font')+'</select></label>'
+    +'<label>Look<select id="te-style" data-word="style">'+words('style')+'</select></label>'
+    +'<label>Texture<select id="te-texture" data-word="texture">'+words('texture')+'</select></label>'
     +'<label class="wide">Description<input id="te-desc" maxlength="160" value="'+esc(draft.description||'')+'"></label>'
     +'</div><div class="theme-ed-colours">'
     +meta.tokens.map(t=>'<label class="theme-ed-col"><input type="color" data-tok="'+esc(t.id)+'" value="'+themeHex(draft.colors[t.id])+'">'
       +'<span>'+esc(t.label)+'<small>'+esc(t.id)+'</small></span></label>').join('')
     +'</div><div id="te-msg"></div>'
     +'<div class="row" style="margin-top:10px"><button class="btn" id="te-save">Save theme</button>'
-    +'<button class="btn ghost" id="te-down">Download</button>'
+    +'<button class="btn ghost" id="te-fix" hidden>Fix readability</button>'
+    +'<button class="btn ghost" id="te-share" disabled title="Share is ready once the theme passes the check">Share</button>'
     +'<button class="btn ghost" id="te-cancel">Cancel</button></div>';
   const read=()=>{
     const out={romarr_theme:1,id:$('#te-id').value.trim(),name:$('#te-name').value.trim(),
       author:$('#te-author').value.trim(),description:$('#te-desc').value.trim(),
       base:$('#te-base').value,radius:$('#te-radius').value,colors:{}};
+    box.querySelectorAll('[data-word]').forEach(s=>{
+      if(s.value!==themeDefault(s.dataset.word)) out[s.dataset.word]=s.value;});
     box.querySelectorAll('[data-tok]').forEach(i=>{out.colors[i.dataset.tok]=i.value.toLowerCase();});
     if(!out.author) delete out.author;
     if(!out.description) delete out.description;
     return out;
   };
   const check=()=>{
-    const t=read(); THEME_ED.draft=t;
+    const t=read(); THEME_ED.draft=t; THEME_ED.ok=false;
+    $('#te-share').disabled=true;
     ROMTHEME.preview(t);
     clearTimeout(THEME_ED.timer);
     const seq=++THEME_ED.seq;
@@ -14598,7 +14807,10 @@ function themeEditor(draft,existing){
       const r=await themePost({theme:t,check:true}).catch(()=>null);
       if(!r||seq!==THEME_ED.seq||activePage!=='themes') return;
       const msg=$('#te-msg'); if(!msg) return;
+      THEME_ED.ok=r.ok;
       msg.innerHTML=r.ok?'<p class="okt">Readable everywhere it needs to be.</p>':themeProblems(r.data);
+      const fix=$('#te-fix'); if(fix) fix.hidden=r.ok||!themeReadability(r.data);
+      const share=$('#te-share'); if(share) share.disabled=!r.ok;
     },350);
   };
   if(!existing) $('#te-name').oninput=()=>{$('#te-id').value=themeSlug($('#te-name').value);check();};
@@ -14607,7 +14819,16 @@ function themeEditor(draft,existing){
     el.addEventListener(el.type==='color'?'input':'change',check);
   });
   $('#te-cancel').onclick=()=>{ROMTHEME.endPreview();box.hidden=true;box.innerHTML='';};
-  $('#te-down').onclick=()=>themeDownload(read());
+  $('#te-share').onclick=()=>{if(THEME_ED.ok) themeShare(read());};
+  $('#te-fix').onclick=async()=>{
+    const r=await themePost({theme:read(),fix:true});
+    if(!r.ok){$('#te-msg').innerHTML=themeProblems(r.data);return;}
+    const fixed=r.data.theme.colors||{};
+    box.querySelectorAll('[data-tok]').forEach(i=>{if(fixed[i.dataset.tok]) i.value=fixed[i.dataset.tok];});
+    const names=(r.data.changed||[]).map(k=>(meta.tokens.find(x=>x.id===k)||{}).label||k);
+    toast(names.length?'Adjusted '+names.join(', '):'Nothing needed fixing');
+    check();
+  };
   $('#te-save').onclick=async()=>{
     const t=read();
     const r=await themePost({theme:t});
@@ -15481,6 +15702,126 @@ CSS += """
 #release-announcement li,#release-announcement p{margin:8px 0}
 #release-announcement ul{padding-left:20px}
 #release-announcement .row{gap:8px;margin-top:16px;flex-wrap:wrap}
+"""
+
+# What a theme's font, look and texture words mean (romarr/ui_themes.py lists
+# them). Declared last so a theme's look wins any tie with the component rules
+# above. Everything is drawn from the theme's own colour tokens and the
+# platform's own fonts: nothing is downloaded, so a theme looks the same in a
+# browser, the desktop and phone apps, and with no internet at all. Each effect
+# steps aside for the operator's system settings -- reduced transparency gets
+# solid panels, more contrast drops the textures, and touch screens get a
+# background that scrolls instead of a fixed one, which phones repaint badly.
+CSS += """
+:root[data-theme-font="rounded"] body{font-family:ui-rounded,"SF Pro Rounded",
+  "Nunito","Varela Round","Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+:root[data-theme-font="serif"] body{font-family:ui-serif,"Iowan Old Style",
+  "Palatino Linotype",Palatino,"Book Antiqua",Georgia,"Noto Serif",serif}
+:root[data-theme-font="mono"] body{font-family:ui-monospace,"Cascadia Mono",
+  "SF Mono",Menlo,Consolas,"DejaVu Sans Mono","Roboto Mono",monospace;
+  letter-spacing:-.01em}
+:root[data-theme-font="mono"] #brand{letter-spacing:-.04em}
+
+/* Bevelled: the raised and sunken edges of a classic desktop, made from white
+   and black mixed into whatever the surface is, so it works on any colours. */
+:root[data-theme-style="bevel"]{
+  --bevel-hi:color-mix(in srgb,#fff 55%,transparent);
+  --bevel-lo:color-mix(in srgb,#000 45%,transparent);
+  --bevel-up:inset 1px 1px 0 var(--bevel-hi),inset -1px -1px 0 var(--bevel-lo);
+  --bevel-down:inset 1px 1px 0 var(--bevel-lo),inset -1px -1px 0 var(--bevel-hi)}
+:root[data-theme-style="bevel"] :is(.card,.pcard,.btn,.btn.ghost,.mini,.thm,
+  .nav.on,#rail){box-shadow:var(--bevel-up)}
+:root[data-theme-style="bevel"] :is(.btn,.btn.ghost,.mini,.thm):active,
+:root[data-theme-style="bevel"] .thm[aria-pressed="true"],
+:root[data-theme-style="bevel"] :is(input:not([type=color]):not([type=range]):not([type=checkbox]):not([type=radio]),
+  select,textarea){box-shadow:var(--bevel-down)}
+:root[data-theme-style="bevel"] .btn:active{transform:none}
+:root[data-theme-style="bevel"] .pcard:hover{transform:none;box-shadow:var(--bevel-up)}
+
+/* Frosted glass: panels let a little of the background through, blurred.
+   Without backdrop-filter, or with reduced transparency, they stay solid. */
+@supports ((-webkit-backdrop-filter:blur(1px)) or (backdrop-filter:blur(1px))){
+  :root[data-theme-style="glass"] :is(.card,.pcard,#rail){
+    background:color-mix(in srgb,var(--surface) 80%,transparent);
+    -webkit-backdrop-filter:blur(16px) saturate(140%);
+    backdrop-filter:blur(16px) saturate(140%)}
+  :root[data-theme-style="glass"] #rail{
+    background:color-mix(in srgb,var(--rail) 78%,transparent)}
+  :root[data-theme-style="glass"] .card{border-color:color-mix(in srgb,var(--fg) 12%,transparent)}
+}
+:root[data-theme-style="glass"] .card{box-shadow:var(--shadow-2),inset 0 1px 0 color-mix(in srgb,#fff 8%,transparent)}
+
+/* Neon: the accent glows on the things you press and the page you are on. */
+:root[data-theme-style="neon"] .btn:where(:not(.ghost):not(.danger)){
+  box-shadow:0 0 0 1px var(--accent),0 0 16px -2px color-mix(in srgb,var(--accent) 70%,transparent)}
+:root[data-theme-style="neon"] .nav.on{box-shadow:inset 0 0 0 1px var(--accent-line),
+  0 0 14px -4px color-mix(in srgb,var(--accent) 60%,transparent)}
+:root[data-theme-style="neon"] :is(.card,.pcard){
+  border-color:color-mix(in srgb,var(--accent) 30%,var(--line));
+  box-shadow:0 0 22px -10px color-mix(in srgb,var(--accent) 55%,transparent)}
+:root[data-theme-style="neon"] #brand span{
+  text-shadow:0 0 10px color-mix(in srgb,var(--accent) 65%,transparent)}
+
+/* Textures are painted on the page background itself, under everything, so
+   they show between cards and never behind text. */
+:root[data-theme-texture="glow"] body{background-image:
+  radial-gradient(1100px 640px at 12% -8%,color-mix(in srgb,var(--accent) 22%,transparent),transparent 62%),
+  radial-gradient(900px 620px at 108% 108%,color-mix(in srgb,var(--info) 18%,transparent),transparent 60%);
+  background-attachment:fixed}
+:root[data-theme-texture="grid"] body{background-image:
+  linear-gradient(color-mix(in srgb,var(--accent) 9%,transparent) 1px,transparent 1px),
+  linear-gradient(90deg,color-mix(in srgb,var(--accent) 9%,transparent) 1px,transparent 1px),
+  linear-gradient(to top,color-mix(in srgb,var(--accent) 14%,transparent),transparent 45%);
+  background-size:32px 32px,32px 32px,100% 100%;background-attachment:fixed}
+:root[data-theme-texture="dots"] body{background-image:
+  radial-gradient(color-mix(in srgb,var(--dim) 35%,transparent) 1px,transparent 1.6px);
+  background-size:18px 18px;background-attachment:fixed}
+:root[data-theme-texture="scanlines"] body{background-image:
+  repeating-linear-gradient(0deg,rgba(0,0,0,.2) 0 1px,transparent 1px 3px);
+  background-attachment:fixed}
+@media (pointer:coarse){
+  :root:not([data-theme-texture="none"]) body{background-attachment:scroll}
+}
+@media (prefers-contrast:more){
+  :root:not([data-theme-texture="none"]) body{background-image:none}
+  :root[data-theme-style="glass"] :is(.card,.pcard,#rail){background:var(--surface);
+    -webkit-backdrop-filter:none;backdrop-filter:none}
+  :root[data-theme-style="glass"] #rail{background:var(--rail)}
+}
+@media (prefers-reduced-transparency:reduce){
+  :root[data-theme-style="glass"] :is(.card,.pcard,#rail){background:var(--surface);
+    -webkit-backdrop-filter:none;backdrop-filter:none}
+  :root[data-theme-style="glass"] #rail{background:var(--rail)}
+}
+
+/* The gallery's little previews show the same look and font. */
+.theme-prev[data-font="rounded"]{font-family:ui-rounded,"SF Pro Rounded","Nunito","Segoe UI",sans-serif}
+.theme-prev[data-font="serif"]{font-family:ui-serif,"Iowan Old Style","Palatino Linotype",Georgia,serif}
+.theme-prev[data-font="mono"]{font-family:ui-monospace,Menlo,Consolas,monospace}
+.tp-card span.tp-aa{background:none;height:auto;width:auto;opacity:1;border-radius:0;
+  color:var(--tp-fg);font-size:13px;font-weight:700;line-height:1}
+.theme-prev[data-style="bevel"] .tp-card,.theme-prev[data-style="bevel"] .tp-rail{
+  box-shadow:inset 1px 1px 0 rgba(255,255,255,.5),inset -1px -1px 0 rgba(0,0,0,.45)}
+.theme-prev[data-style="glass"] .tp-card{background:color-mix(in srgb,var(--tp-surface) 78%,transparent)}
+.theme-prev[data-style="neon"] .tp-row em{box-shadow:0 0 8px var(--tp-accent)}
+.theme-prev[data-texture="glow"] .tp-main{background:
+  radial-gradient(circle at 15% 0%,color-mix(in srgb,var(--tp-accent) 30%,transparent),transparent 70%),
+  radial-gradient(circle at 100% 100%,color-mix(in srgb,var(--tp-info) 26%,transparent),transparent 65%)}
+.theme-prev[data-texture="grid"] .tp-main{background:
+  linear-gradient(color-mix(in srgb,var(--tp-accent) 14%,transparent) 1px,transparent 1px) 0 0/12px 12px,
+  linear-gradient(90deg,color-mix(in srgb,var(--tp-accent) 14%,transparent) 1px,transparent 1px) 0 0/12px 12px}
+.theme-prev[data-texture="dots"] .tp-main{background:
+  radial-gradient(color-mix(in srgb,var(--tp-dim) 50%,transparent) 1px,transparent 1.5px) 0 0/9px 9px}
+.theme-prev[data-texture="scanlines"] .tp-main{background:
+  repeating-linear-gradient(0deg,rgba(0,0,0,.25) 0 1px,transparent 1px 3px)}
+.theme-tags{display:flex;gap:5px;flex-wrap:wrap}
+.theme-tags span{font-size:10.5px;color:var(--dim);border:1px solid var(--line-soft);
+  border-radius:var(--r-pill);padding:1px 7px}
+.theme-filter{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
+.theme-filter button[aria-pressed="true"]{border-color:var(--accent-line);color:var(--accent-text);
+  background:var(--accent-soft)}
+.theme-share textarea{width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
+.theme-steps{margin:6px 0 10px 18px;line-height:1.7;color:var(--fg-2);font-size:13px}
 """
 
 LOGIN_CSS = """

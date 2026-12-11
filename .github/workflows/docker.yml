@@ -10,6 +10,15 @@ on:
   pull_request:
   workflow_dispatch:
 
+# A new push to a pull request cancels that pull request's older run, so a
+# busy evening of pushes does not spend the repository's hourly API quota on
+# images nobody will look at (CodeQL then fails with "API rate limit exceeded
+# for installation"). Pushes to main and tags each keep their own run, because
+# every one of them publishes.
+concurrency:
+  group: docker-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 # Jobs that publish ask for packages: write themselves; nothing else needs it.
 permissions:
   contents: read

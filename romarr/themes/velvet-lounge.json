@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "velvet-lounge",
+  "name": "Velvet Lounge",
+  "author": "ROMarr",
+  "description": "Plum velvet and rose under a soft glow, like a late-night screening room.",
+  "base": "dark",
+  "radius": "round",
+  "style": "glass",
+  "texture": "glow",
+  "colors": {
+    "bg": "#190f1e",
+    "surface": "#24162b",
+    "surface-2": "#2d1d35",
+    "surface-3": "#3b2645",
+    "rail": "#130b18",
+    "rail-2": "#2a1b31",
+    "line": "#3e2a48",
+    "line-soft": "#2a1d31",
+    "fg": "#f8edf8",
+    "fg-2": "#d6c1da",
+    "dim": "#a790ac",
+    "ok": "#6ee7a8",
+    "warn": "#f6c65b",
+    "bad": "#ff6b86",
+    "info": "#7db9ff",
+    "art": "#0e0812",
+    "accent": "#e45aa8"
+  }
+}

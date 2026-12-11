@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "cassette-deck",
+  "name": "Cassette Deck",
+  "author": "ROMarr",
+  "description": "Bevelled gunmetal panels and green readout text, after the classic desktop music player.",
+  "base": "dark",
+  "radius": "sharp",
+  "font": "mono",
+  "style": "bevel",
+  "texture": "scanlines",
+  "colors": {
+    "bg": "#15161c",
+    "surface": "#262836",
+    "surface-2": "#2f3244",
+    "surface-3": "#40445c",
+    "rail": "#1b1c25",
+    "rail-2": "#30334a",
+    "line": "#4a4e69",
+    "line-soft": "#2c2e3e",
+    "fg": "#5cff6e",
+    "fg-2": "#cfd2e6",
+    "dim": "#9ca0bf",
+    "ok": "#5cff6e",
+    "warn": "#ffd23c",
+    "bad": "#ff6b5c",
+    "info": "#6cc6ff",
+    "art": "#0b0b10",
+    "accent": "#ffd23c"
+  }
+}
