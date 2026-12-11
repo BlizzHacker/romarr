@@ -18,7 +18,6 @@ broken fence. Exits 0 either way; the comment is the answer.
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -28,17 +27,21 @@ from romarr import ui_themes  # noqa: E402
 
 MARKER = "<!-- romarr-theme-check -->"
 GUIDE = "https://github.com/BlizzHacker/romarr/blob/main/docs/THEMES.md"
-_SECTION = re.compile(r"^###\s+Theme file\s*$(.*?)(?=^###\s|\Z)", re.M | re.S)
-_FENCE = re.compile(r"```[a-zA-Z]*\s*\n(.*?)```", re.S)
 
 
 def theme_text(body: str) -> str:
     """The text pasted into the form's Theme file box, without its fence."""
-    found = _SECTION.search(body or "")
-    text = found.group(1) if found else (body or "")
-    fenced = _FENCE.search(text)
-    if fenced:
-        text = fenced.group(1)
+    lines = (body or "").splitlines()
+    heads = [i for i, line in enumerate(lines)
+             if line.startswith("###") and line[3:].strip() == "Theme file"]
+    if heads:
+        rest = lines[heads[0] + 1:]
+        ends = [i for i, line in enumerate(rest) if line.startswith("###")]
+        lines = rest[:ends[0]] if ends else rest
+    fences = [i for i, line in enumerate(lines) if line.lstrip().startswith("```")]
+    if len(fences) >= 2:
+        lines = lines[fences[0] + 1:fences[1]]
+    text = "\n".join(lines)
     start, end = text.find("{"), text.rfind("}")
     return text[start:end + 1] if 0 <= start < end else text.strip()
 

@@ -748,3 +748,10 @@ def test_gallery_filters_and_tags():
   assert.equal((html.match(/class="pcard theme-card/g)||[]).length,1);
 })().catch(e=>{console.error(e);process.exit(1);});
 """)
+
+
+def test_issue_check_reads_a_fenced_theme_with_backticks_inside():
+    check = _issue_check()
+    body = ("### Theme name\n\nX\n\n### Theme file\n\n```json\n"
+            '{"romarr_theme": 1, "a```b": 1}\n```\n\n### Notes\n\n_No response_\n')
+    assert check.theme_text(body) == '{"romarr_theme": 1, "a```b": 1}'
