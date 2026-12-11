@@ -1,0 +1,359 @@
+"""The opt-in FitGirl and DODI repack unpacker.
+
+A fake innoextract stands in for the real one so each test controls what the
+"installer" holds; it is a small Python script that writes files, never an
+installer. A fake scanner stands in for ClamAV so each test controls the
+verdict on the unpacked files.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+from romarr import app as app_module
+from romarr import repack_unpack as ru
+from romarr.app import ROMarr
+from romarr.clamav import Finding, ScanUnavailable
+from romarr.store import DEFAULT_SETTINGS, QueueItem
+
+INNO = b"MZ" + b"\0" * 4096 + b"Inno Setup Setup Data (5.6.2) (u)" + b"\0" * 64
+NAME = "Hollow Quest [FitGirl Repack]"
+
+posix_only = pytest.mark.skipif(os.name != "posix", reason="fake tools are POSIX scripts")
+
+
+def _tool(tmp_path: Path, body: str, name: str = "fake-innoextract") -> str:
+    """Write a fake extraction tool: a Python script given innoextract's arguments."""
+    folder = tmp_path / "tools"
+    folder.mkdir(exist_ok=True)
+    script = folder / name
+    script.write_text(f"#!{sys.executable}\n" + textwrap.dedent(body))
+    script.chmod(script.stat().st_mode | stat.S_IXUSR)
+    return str(script)
+
+
+GOOD_TOOL = """
+import sys
+from pathlib import Path
+out = Path(sys.argv[sys.argv.index("--output-dir") + 1])
+(out / "app" / "data").mkdir(parents=True)
+(out / "app" / "HollowQuest.exe").write_bytes(b"MZgame")
+(out / "app" / "data" / "level1.pak").write_bytes(b"level" * 100)
+"""
+
+
+def _repack(tmp_path: Path, *, data: bytes = b"idska32\x1a" + b"\0" * 64,
+            name: str = NAME) -> Path:
+    download = tmp_path / "dl" / name
+    (download / "MD5").mkdir(parents=True)
+    (download / "setup.exe").write_bytes(INNO)
+    (download / "fg-01.bin").write_bytes(data)
+    (download / "MD5" / "fitgirl-bins.md5").write_text("hashes")
+    return download
+
+
+# -- detection ---------------------------------------------------------------
+
+@pytest.mark.parametrize("text, who", [
+    ("Hollow Quest [FitGirl Repack]", "fitgirl"),
+    ("Baldurs.Gate.3-DODI.Repack", "dodi"),
+    ("Kodiak Adventure-CODEX", None),
+    ("fitgirlish-pack", None),
+    ("dodie mod", None),
+])
+def test_repacker_is_matched_as_a_whole_word(text, who):
+    assert ru.repacker(text) == who
+
+
+def test_a_repacks_plugin_row_counts_without_a_marker():
+    assert ru.repacker("Hollow Quest", indexer="hub:repacks") == "repacks"
+    assert ru.repacker("Hollow Quest", indexer="hub:other") is None
+
+
+def test_installer_is_the_game_setup_not_a_redistributable(tmp_path):
+    download = tmp_path / "game"
+    (download / "_CommonRedist" / "vcredist").mkdir(parents=True)
+    (download / "_CommonRedist" / "vcredist" / "setup.exe").write_bytes(b"x")
+    (download / "setup.exe").write_bytes(b"x")
+    (download / "unrelated.exe").write_bytes(b"x")
+    assert ru.find_installer(download) == download / "setup.exe"
+
+
+def test_inno_marker_is_found_past_the_first_read(tmp_path):
+    exe = tmp_path / "setup.exe"
+    exe.write_bytes(b"MZ" + b"\0" * (3 * 1024 * 1024 + 7) + b"rDlPtS" + b"\0" * 10)
+    assert ru.is_inno_installer(exe)
+    plain = tmp_path / "plain.exe"
+    plain.write_bytes(b"MZ" + b"\0" * 10_000)
+    assert not ru.is_inno_installer(plain)
+
+
+@pytest.mark.parametrize("head, kind", [
+    (b"ArC\x01xxxx", "freearc"), (b"idska32\x1axx", "inno-slice"),
+    (b"7z\xbc\xaf\x27\x1cxx", "7z"), (b"Rar!\x1a\x07\x01\x00", "rar"),
+    (b"PK\x03\x04xxxx", "zip"), (b"\x00\x11\x22\x33", "unknown"),
+])
+def test_data_files_are_classified_by_their_bytes(tmp_path, head, kind):
+    path = tmp_path / "fg-01.bin"
+    path.write_bytes(head)
+    assert ru.classify(path) == kind
+
+
+def test_a_non_inno_setup_is_not_unpacked(tmp_path):
+    download = _repack(tmp_path)
+    (download / "setup.exe").write_bytes(b"MZ" + b"\0" * 100)
+    with pytest.raises(ru.UnpackSkipped, match="not an Inno Setup installer"):
+        ru.plan(download)
+
+
+# -- unpacking ---------------------------------------------------------------
+
+@posix_only
+@pytest.mark.parametrize("sandbox", [True, False], ids=["bwrap-if-present", "limits-only"])
+def test_unpack_writes_the_game_folder_under_its_key(tmp_path, monkeypatch, sandbox):
+    if not sandbox:
+        monkeypatch.setattr(ru, "_bwrap", lambda: None)
+    monkeypatch.setattr(ru, "innoextract_path", lambda: _tool(tmp_path, GOOD_TOOL))
+    download = _repack(tmp_path)
+    key = ru.staging_key(str(download), "r")
+    game = ru.unpack(download, tmp_path / "lib" / "win", key=key, name=download.name)
+    assert game == tmp_path / "lib" / "win" / key / NAME
+    assert (game / "HollowQuest.exe").read_bytes() == b"MZgame"
+    assert (game / "data" / "level1.pak").exists()
+    assert not (game / "setup.exe").exists()
+    assert key.startswith(".romarr-import-"), "Health must see a leftover unpack"
+
+
+def test_freearc_data_is_reported_not_unpacked(tmp_path, monkeypatch):
+    monkeypatch.setattr(ru, "innoextract_path", lambda: "/nonexistent/innoextract")
+    download = _repack(tmp_path, data=b"ArC\x01" + b"\0" * 64)
+    with pytest.raises(ru.UnpackSkipped, match="FreeArc"):
+        ru.unpack(download, tmp_path / "lib", key=ru.staging_key("x"))
+    assert not (tmp_path / "lib" / ru.staging_key("x")).exists()
+
+
+def test_missing_innoextract_is_reported(tmp_path, monkeypatch):
+    monkeypatch.setattr(ru, "innoextract_path", lambda: None)
+    with pytest.raises(ru.UnpackSkipped, match="innoextract is not installed"):
+        ru.unpack(_repack(tmp_path), tmp_path / "lib", key=ru.staging_key("x"))
+
+
+@posix_only
+def test_a_link_in_the_output_discards_everything(tmp_path, monkeypatch):
+    tool = _tool(tmp_path, GOOD_TOOL + """
+import os
+os.symlink("/etc/passwd", out / "app" / "passwd")
+""")
+    monkeypatch.setattr(ru, "innoextract_path", lambda: tool)
+    key = ru.staging_key("link")
+    with pytest.raises(ru.UnpackSkipped, match="link"):
+        ru.unpack(_repack(tmp_path), tmp_path / "lib", key=key)
+    assert not (tmp_path / "lib" / key).exists()
+
+
+@posix_only
+def test_an_installer_with_no_game_files_is_reported(tmp_path, monkeypatch):
+    tool = _tool(tmp_path, """
+import sys
+from pathlib import Path
+Path(sys.argv[sys.argv.index("--output-dir") + 1], "tmp").mkdir(parents=True)
+""")
+    monkeypatch.setattr(ru, "innoextract_path", lambda: tool)
+    with pytest.raises(ru.UnpackSkipped, match="no game files"):
+        ru.unpack(_repack(tmp_path), tmp_path / "lib", key=ru.staging_key("empty"))
+
+
+@posix_only
+def test_a_failing_tool_is_reported_with_its_last_line(tmp_path, monkeypatch):
+    tool = _tool(tmp_path, """
+import sys
+print("Not a supported Inno Setup installer!", file=sys.stderr)
+print("Done with 1 error.", file=sys.stderr)
+sys.exit(2)
+""")
+    monkeypatch.setattr(ru, "innoextract_path", lambda: tool)
+    with pytest.raises(ru.UnpackSkipped, match="Not a supported Inno Setup installer"):
+        ru.unpack(_repack(tmp_path), tmp_path / "lib", key=ru.staging_key("bad"))
+
+
+@posix_only
+def test_a_tool_that_overruns_its_time_is_stopped(tmp_path):
+    tool = _tool(tmp_path, "import time\ntime.sleep(30)\n")
+    work = tmp_path / "work"
+    work.mkdir()
+    with pytest.raises(ru.UnpackSkipped, match="did not finish"):
+        ru.run_restricted([tool], work, timeout=1)
+
+
+@posix_only
+def test_the_tool_gets_a_minimal_environment_and_no_input(tmp_path, monkeypatch):
+    monkeypatch.setenv("ROMARR_API_KEY", "secret-value")
+    tool = _tool(tmp_path, """
+import os, sys
+print(sorted(os.environ))
+print(sys.stdin.read() == "")
+""")
+    work = tmp_path / "work"
+    work.mkdir()
+    output = ru.run_restricted([tool], work, timeout=60)
+    assert "ROMARR_API_KEY" not in output
+    assert "True" in output
+
+
+@posix_only
+def test_posix_runs_are_limited_before_the_tool_starts(tmp_path):
+    command = ru.restricted_command(["innoextract", "x"], tmp_path, timeout=120)
+    at = command.index(sys.executable)
+    assert command[at + 1] == "-I" and "setrlimit" in command[at + 3]
+    assert command[at + 4] == "120"
+    assert command[-2:] == ["innoextract", "x"]
+
+
+def test_staging_key_is_stable():
+    assert ru.staging_key("a", "b") == ru.staging_key("a", "b") != ru.staging_key("a", "c")
+
+
+# -- the import sweep --------------------------------------------------------
+
+class FakeClient:
+    """A download client that reports one finished download."""
+    name = "fake"
+    protocol = "torrent"
+    configured = True
+
+    def __init__(self, rows):
+        self._rows = rows
+
+    def completed(self):
+        return list(self._rows)
+
+
+@pytest.fixture
+def verdicts(monkeypatch):
+    """Record every scan target; `verdict` decides what unpacked files get."""
+    seen = {"targets": [], "verdict": "clean"}
+
+    def fake_scan(settings, env, target, session=None):
+        target = Path(target)
+        seen["targets"].append(target)
+        unpacked = any(part.startswith(ru.STAGING_PREFIX) for part in target.parts)
+        if unpacked and seen["verdict"] == "infected":
+            return [Finding(str(target / "HollowQuest.exe"), "Win.Trojan.Fixture")], []
+        if unpacked and seen["verdict"] == "unavailable":
+            raise ScanUnavailable("scanner went away")
+        return [], []
+
+    monkeypatch.setattr(app_module.scanners, "scan", fake_scan)
+    return seen
+
+
+def _sweep(tmp_path, monkeypatch, *, data=b"idska32\x1a" + b"\0" * 64, **settings):
+    root = tmp_path / "roms"
+    root.mkdir()
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"),
+                      "LIBRARY_KIND": "folder", "LIBRARY_PATH": str(root)})
+    service.store.settings.update(settings)
+    monkeypatch.setattr(ru, "innoextract_path", lambda: _tool(tmp_path, GOOD_TOOL))
+    download = _repack(tmp_path, data=data)
+    row = QueueItem("Hollow Quest", "win", NAME, 5, "grabbed",
+                    release_id="btih:" + "e" * 40, indexer="hub:repacks")
+    service.queue.append(row)
+    service.clients = [FakeClient([{"name": NAME, "content_path": str(download)}])]
+    results = service.import_finished(retry_failed=False)
+    return service, root, row, results, download
+
+
+SCANNER = {"clamav_enabled": True, "clamav_address": "tcp://x:3310"}
+
+
+def _unpack_events(service):
+    return [e.detail for e in service.store.events if e.kind == "unpack"]
+
+
+@posix_only
+def test_an_opted_in_repack_imports_as_its_unpacked_game(tmp_path, monkeypatch, verdicts):
+    service, root, row, results, download = _sweep(
+        tmp_path, monkeypatch, unpack_pc_repacks=True, **SCANNER)
+    game = root / "win" / NAME
+    assert row.state == "imported", results
+    assert (game / "HollowQuest.exe").read_bytes() == b"MZgame"
+    assert (game / "data" / "level1.pak").exists()
+    assert not (game / "setup.exe").exists()
+    assert any(ru.STAGING_PREFIX in str(t) for t in verdicts["targets"]), "unpacked files not scanned"
+    assert not [p for p in (root / "win").iterdir() if p.name.startswith(".romarr-import-")]
+    assert (download / "setup.exe").exists(), "the download must stay intact for seeding"
+    assert any("Unpacked the FitGirl repack" in d for d in _unpack_events(service))
+
+
+def test_the_unpacker_is_off_by_default(tmp_path, monkeypatch, verdicts):
+    assert DEFAULT_SETTINGS["unpack_pc_repacks"] is False
+    service, root, row, _, _ = _sweep(tmp_path, monkeypatch, **SCANNER)
+    assert row.state == "imported"
+    assert (root / "win" / NAME / "setup.exe").exists()
+    assert not _unpack_events(service)
+
+
+def test_no_scanner_means_no_unpack(tmp_path, monkeypatch):
+    service, root, row, _, _ = _sweep(tmp_path, monkeypatch, unpack_pc_repacks=True)
+    assert row.state == "imported"
+    assert (root / "win" / NAME / "setup.exe").exists()
+    assert any("malware scanner" in d for d in _unpack_events(service))
+
+
+def test_freearc_repack_still_imports_as_the_installer(tmp_path, monkeypatch, verdicts):
+    service, root, row, _, _ = _sweep(tmp_path, monkeypatch, data=b"ArC\x01" + b"\0" * 64,
+                                      unpack_pc_repacks=True, **SCANNER)
+    assert row.state == "imported"
+    assert (root / "win" / NAME / "setup.exe").exists()
+    assert (root / "win" / NAME / "fg-01.bin").exists()
+    assert any("FreeArc" in d for d in _unpack_events(service))
+
+
+@posix_only
+def test_infected_unpacked_files_are_refused(tmp_path, monkeypatch, verdicts):
+    verdicts["verdict"] = "infected"
+    _service, root, row, results, _ = _sweep(tmp_path, monkeypatch,
+                                            unpack_pc_repacks=True, **SCANNER)
+    assert (row.state, row.release_fault) == ("import-failed", True)
+    assert "Malware scan after unpacking" in str(results)
+    assert not (root / "win" / NAME).exists()
+    assert not [p for p in (root / "win").iterdir() if p.name.startswith(".romarr-import-")]
+
+
+@posix_only
+def test_no_verdict_on_unpacked_files_waits(tmp_path, monkeypatch, verdicts):
+    verdicts["verdict"] = "unavailable"
+    _service, root, row, results, _ = _sweep(tmp_path, monkeypatch,
+                                            unpack_pc_repacks=True, **SCANNER)
+    assert row.state == "grabbed", "the download waits for the next sweep"
+    assert "waiting for a malware scan" in str(results)
+    assert not (root / "win" / NAME).exists()
+
+
+def test_other_pc_releases_are_left_alone(tmp_path, monkeypatch, verdicts):
+    root = tmp_path / "roms"
+    root.mkdir()
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"),
+                      "LIBRARY_KIND": "folder", "LIBRARY_PATH": str(root)})
+    service.store.settings.update(unpack_pc_repacks=True, **SCANNER)
+    name = "Hollow Quest-CODEX"
+    download = _repack(tmp_path, name=name)
+    service.queue.append(QueueItem("Hollow Quest", "win", name, 5, "grabbed",
+                                   release_id="btih:" + "f" * 40))
+    service.clients = [FakeClient([{"name": name, "content_path": str(download)}])]
+    service.import_finished(retry_failed=False)
+    assert (root / "win" / name / "setup.exe").exists()
+    assert not _unpack_events(service)
+
+
+@pytest.mark.parametrize("value", ["yes", 1, None])
+def test_the_setting_must_be_true_or_false(tmp_path, value):
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json")})
+    with pytest.raises(ValueError):
+        service.store.update_settings({"unpack_pc_repacks": value})

@@ -85,6 +85,7 @@ from . import health, support_bundle  # Health page, redacted support bundle
 from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it)
 from .discord_bot import DiscordBot
 from . import clamav, scanners, nup, mdm
+from . import repack_unpack
 from .emulators import EmulatorHub
 from .libretro import CoreHub
 from .cartridge import CartridgeHub
@@ -12556,6 +12557,94 @@ class ROMarr:
         stamps[key] = stamp
         return False
 
+    #: Settings that turn on a malware scanner. An unpacked repack is only
+    #: ever imported after one of them has judged it.
+    _SCANNER_KEYS = ("clamav_enabled", "scanner_defender_enabled",
+                     "scanner_mwm_enabled", "scanner_vt_enabled")
+
+    def _unpack_repack(self, path: Path, name: str, platform, queue_item, target_cfg, *,
+                       notify=None) -> tuple:
+        """Unpack a finished FitGirl or DODI repack, when the operator opted in.
+
+        Returns `(folder, None)` to import the unpacked game folder instead of
+        the download, `(None, None)` to import the download as before, or
+        `(None, result)` when the import stops: an enabled scanner could not
+        judge the unpacked files (the download waits for the next sweep), or
+        found something in them (refused as the release's fault). See
+        `repack_unpack` for how the unpack is done and what it cannot read.
+        """
+        settings = self.store.settings
+        if (not settings.get(repack_unpack.SETTING)
+                or getattr(platform, "media", "") != "digital" or not path.is_dir()):
+            return None, None
+        release = str(getattr(queue_item, "release", "") or "")
+        who = repack_unpack.repacker(name, release, path.name,
+                                     indexer=str(getattr(queue_item, "indexer", "") or ""))
+        if who is None:
+            return None, None
+        game = (getattr(queue_item, "game", "") or name) if queue_item is not None else name
+
+        def skipped(reason: str) -> tuple:
+            log.info("%s was not unpacked: %s", name, reason)
+            self.store.record(Event(kind="unpack", game=game, platform=platform.slug,
+                                    release=release or name,
+                                    detail=f"Not unpacked, imported as the installer: {reason}"))
+            return None, None
+
+        if not any(settings.get(key) for key in self._SCANNER_KEYS):
+            return skipped("turn on a malware scanner first, because unpacked "
+                           "files are always scanned before import")
+        root = platform_dir(self.library_root(target_cfg), platform,
+                            layout=self.library_layout(target_cfg),
+                            platform_folders=self.platform_folders(target_cfg))
+        key = repack_unpack.staging_key(
+            str(path), release, str(getattr(queue_item, "download_id", "") or ""))
+        try:
+            folder = repack_unpack.unpack(path, root, key=key, name=path.name)
+        except repack_unpack.UnpackSkipped as err:
+            return skipped(str(err))
+        except OSError as err:
+            return skipped(f"the unpacked files could not be written: {err}")
+        staged = getattr(self, "_unpack_staging", None)
+        if staged is None:
+            staged = self._unpack_staging = []
+        staged.append(root / key)
+        try:
+            found, _ = scanners.scan(settings, self._env, folder)
+        except (scanners.ScanUnavailable, OSError) as err:
+            # Fail closed, like the download scan: try again next sweep.
+            self._forget_review_stamp(queue_item, path)
+            reason = f"waiting for a malware scan of the unpacked files: {err}"
+            log.warning("%s %s", name, reason)
+            return None, {"name": name, "ok": False, "reason": reason}
+        if found:
+            detail = "Malware scan after unpacking: " + "; ".join(
+                f"{f.signature} in {Path(f.path).name}" for f in found)
+            self.store.record(Event(kind="failed", game=game, platform=platform.slug,
+                                    detail=detail))
+            req_id = getattr(queue_item, "external_request_id", "") if queue_item is not None else ""
+            (notify or self.notify)(failed(name, detail, platform=platform.slug,
+                                           external_request_id=req_id))
+            if queue_item is not None:
+                queue_item.state = "import-failed"
+                queue_item.release_fault = True
+                queue_item.detail = detail
+            return None, {"name": name, "ok": False, "reason": detail}
+        label = {"fitgirl": "FitGirl", "dodi": "DODI"}.get(who, "FitGirl or DODI")
+        self.store.record(Event(kind="unpack", game=game, platform=platform.slug,
+                                release=release or name,
+                                detail=f"Unpacked the {label} repack into {folder.name} "
+                                       "with innoextract and scanned it"))
+        return folder, None
+
+    def _remove_unpacked(self) -> None:
+        """Remove the private folders this sweep unpacked repacks into."""
+        staged = getattr(self, "_unpack_staging", None) or []
+        self._unpack_staging = []
+        from .library import remove_staging
+        for folder in staged:
+            remove_staging(folder)
+
     def _virus_check(self, path: Path, name: str, platform, queue_item, *,
                      notify=None) -> dict | None:
         """None when a finished download may be imported, else why not.
@@ -12672,6 +12761,7 @@ class ROMarr:
             try:
                 return self._import_finished(retry_failed=retry_failed, messages=messages)
             finally:
+                self._remove_unpacked()
                 with self._collection_source_lock:
                     self._import_sweeps -= 1
                 for event in (ON_FAILURE, ON_BAD_DUMP):
@@ -12877,6 +12967,17 @@ class ROMarr:
             target_cfg, target_lib = target
             label = target_cfg.get("name") or getattr(target_lib, "name", "library")
 
+            # A FitGirl or DODI repack, with the unpacker turned on, becomes
+            # its unpacked game folder from here on. When it cannot be
+            # unpacked the download is imported as the installer set it is.
+            unpacked, refused = self._unpack_repack(path, name, platform, queue_item,
+                                                    target_cfg, notify=notify)
+            if refused is not None:
+                results.append(refused)
+                continue
+            if unpacked is not None:
+                path, members = unpacked, None
+
             target_folders = self.platform_folders(target_cfg)
             selected_primaries = None
             bundle_routes = None
@@ -12960,7 +13061,10 @@ class ROMarr:
                     require_verified=self._require_verified_import(platform),
                     disc_client=self._disc_match_client(platform.slug),
                     rename=bool(self.store.settings.get("rename_on_import", True)),
-                    prefer_hardlinks=bool(self.store.settings.get("prefer_hardlinks", False)),
+                    # A private unpack folder is linked, not copied: nothing else
+                    # writes to it and it is removed after the sweep.
+                    prefer_hardlinks=(unpacked is not None
+                                      or bool(self.store.settings.get("prefer_hardlinks", False))),
                     switch_extras=bool(self.store.settings.get("switch_attach_extras", True)),
                     package_folders=self._package_folders(target_cfg),
                     game_title=getattr(queue_item, "game", "") or "",
