@@ -25,6 +25,6 @@ Use System → Update as the reference for shared controls, cards, spacing, and 
 
 ## Review the Result
 
-- Pin the revision and compare the actual rendered page with Update using the approved Playwright runner. Start with targeted checks for the page and any shared controls touched. Verify enabled, disabled, hover, keyboard, selection, and mobile wrapping states as applicable.
+- Pin the revision and use [Playwright for Python](https://playwright.dev/python/docs/intro) to compare the rendered page with Update. Follow the installation guide to set up pytest and the browser binaries. Start with targeted checks for the page and any shared controls touched. Verify enabled, disabled, hover, keyboard, selection, and mobile wrapping states as applicable.
 - Use safe sample data in HTML previews. Show Advanced open for review when asked, and make simulated actions clear. Check live behavior through the real app renderer before drawing conclusions from a preview.
 - Keep this guide current when a later page confirms a reusable pattern. Record page-specific work with that change.
