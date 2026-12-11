@@ -228,3 +228,24 @@ def test_a_symlinked_folder_cannot_carry_writes_or_deletes_outside(library, tmp_
     assert sorted(x.name for x in elsewhere.iterdir()) == ["old.gba"]
     assert any(e.startswith("gba/") and "linked folder" in e for e in result["errors"])
     assert (target / "snes").is_dir()  # the rest of the projection still went through
+
+
+def test_temp_files_never_follow_a_symlink(library, tmp_path):
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep")
+    target = tmp_path / "out" / "Dev"
+    (target / "gba").mkdir(parents=True)
+    (target / "gba" / ".Advance Wars (USA).gba.hs-tmp").symlink_to(victim)
+    (target / f".{hp.ROM_MANIFEST}.hs-tmp").symlink_to(victim)
+    result = hp.apply_roms(plan(library, tmp_path))
+    assert not result["errors"]
+    assert victim.read_text() == "keep"
+    fw = [{"id": 1, "file_name": "scph5501.bin", "platform_slug": "psx", "md5_hash": ""}]
+    bios = tmp_path / "out" / "Bios"
+    (bios / "psx").mkdir(parents=True)
+    (bios / "psx" / ".scph5501.bin.hs-tmp").symlink_to(victim)
+    bp = hp.plan_bios(fw, target=bios, table={"psx": "psx"})
+    assert bp.adds == ["psx/scph5501.bin"]
+    assert not hp.apply_bios(bp, lambda f: b"data")["errors"]
+    assert (bios / "psx" / "scph5501.bin").read_bytes() == b"data"
+    assert victim.read_text() == "keep"

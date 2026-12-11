@@ -166,3 +166,31 @@ def test_collection_builder_creates_a_romm_collection(svc):
     job = wait(sync)
     assert job["state"] == "done" and job["result"]["created"]["roms"] == 1
     assert svc.fake.created == ["Pocket picks"]
+
+
+def test_purge_waits_for_jobs_and_keeps_other_files(svc, tmp_path):
+    import threading
+    from romarr import handheld_projection as hp
+    sync = on(svc)
+    root = tmp_path / "Projections"
+    assert post(svc, "/api/v1/handheld/settings", {"projections_root": str(root)})[0] == 200
+    (root / "Dev" / "gba").mkdir(parents=True)
+    (root / "Dev" / hp.ROM_MANIFEST).write_text("{}")
+    ours = root / "Dev" / "gba" / ".Game.gba.hs-tmp"
+    ours.write_text("x")
+    theirs = [root / "Dev" / "notes.hs-tmp", root / "Other" / ".x.hs-tmp"]
+    theirs[1].parent.mkdir()
+    for path in theirs:
+        path.write_text("keep")
+    gate = threading.Event()
+    sync.start("slow", lambda job: gate.wait(5))
+    assert post(svc, "/api/v1/handheld/job/reset", {})[0] == 200
+    assert post(svc, "/api/v1/handheld/purge", {})[0] == 409  # reset, but still writing
+    gate.set()
+    for _ in range(200):
+        if not any(w.is_alive() for w in sync._workers):
+            break
+        time.sleep(0.02)
+    code, body = post(svc, "/api/v1/handheld/purge", {})
+    assert code == 200 and body["temp_files_removed"] == 1
+    assert not ours.exists() and all(p.read_text() == "keep" for p in theirs)

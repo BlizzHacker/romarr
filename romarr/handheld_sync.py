@@ -33,8 +33,8 @@ from .handheld_deploy import run as deploy_run
 from .handheld_deploy import test as deploy_test
 from .handheld_profiles import PROFILES, MappingStore, safe_folder
 from .handheld_projection import (Cancelled, apply_bios, apply_roms, arcade_sources,
-                                  homonyms, plan_bios, plan_roms, read_manifest,
-                                  select_roms, target_folder)
+                                  homonyms, owned_temp_files, plan_bios, plan_roms,
+                                  read_manifest, select_roms, target_folder)
 from .handheld_romm import MIN_VERSION, RommApi, RommError, from_service, version_tuple
 
 SLUG = "handheld-sync"
@@ -64,6 +64,7 @@ class HandheldSync:
         self.mappings = MappingStore(self.root)
         self.secrets = SecretStore(self.root / "secrets.json")
         self._job_lock = threading.Lock()
+        self._workers: set[threading.Thread] = set()
         self._job: dict | None = None
         self._cancel = threading.Event()
         self._history: list[dict] = []
@@ -288,7 +289,10 @@ class HandheldSync:
             except Exception as exc:  # noqa: BLE001 - a job must always end
                 self._finish(job, "failed", message=f"{exc.__class__.__name__}: {exc}")
 
-        threading.Thread(target=runner, name=f"handheld-{name}", daemon=True).start()
+        worker = threading.Thread(target=runner, name=f"handheld-{name}", daemon=True)
+        with self._job_lock:
+            self._workers = {w for w in self._workers if w.is_alive()} | {worker}
+        worker.start()
         return {"ok": True, "job": dict(job)}
 
     def _finish(self, job: dict, state: str, *, result=None, message: str = "") -> None:
@@ -328,9 +332,12 @@ class HandheldSync:
         with self._job_lock:
             if self._job and self._job["state"] == "running":
                 raise Busy(f"{self._job['name']} is running")
+            if any(w.is_alive() for w in self._workers):
+                # A job that was reset may still be writing: wait until it exits.
+                raise Busy("an earlier job is still finishing")
             root = self.projections_root()
             if root is not None and root.is_dir():
-                for tmp in root.rglob("*.hs-tmp"):
+                for tmp in owned_temp_files(root):
                     try:
                         tmp.unlink()
                         removed += 1

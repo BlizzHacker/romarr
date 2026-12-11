@@ -43,6 +43,7 @@ from .handheld_profiles import ALWAYS_PROTECTED, is_protected, safe_folder
 
 ROM_MANIFEST = ".handheld-manifest.json"
 BIOS_MANIFEST = ".handheld-bios-manifest.json"
+TEMP_SUFFIX = ".hs-tmp"
 
 ARCADE_PLATFORMS = frozenset({"arcade", "fbneo", "fba", "mame", "mame-advmame",
                               "neogeomvs", "neogeoaes", "cps1", "cps2", "cps3"})
@@ -407,13 +408,39 @@ def _confine(root: Path, path: Path) -> Path:
     return path
 
 
+def _fresh_tmp(dest: Path) -> Path:
+    """The temp file beside ``dest``, removed first so nothing old is followed."""
+    tmp = dest.with_name(f".{dest.name}{TEMP_SUFFIX}")
+    if os.path.lexists(tmp):
+        tmp.unlink()
+    return tmp
+
+
+def _write_new(tmp: Path, data: bytes) -> None:
+    """Create ``tmp`` and write it; refuses an existing file or symlink there."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(tmp, flags, 0o644)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+
+
+def owned_temp_files(root: Path):
+    """Temp files Handheld Sync left behind: ``.<name>.hs-tmp`` inside a folder
+    that has one of its manifests, never anything else that happens to match."""
+    for manifest in [*root.glob(f"*/{ROM_MANIFEST}"), *root.glob(f"*/{BIOS_MANIFEST}")]:
+        folder = manifest.parent
+        if folder.is_symlink():
+            continue
+        for tmp in folder.rglob(f".*{TEMP_SUFFIX}"):
+            if tmp.is_file() or tmp.is_symlink():
+                yield tmp
+
+
 def _link(src: Path, dest: Path, root: Path | None = None) -> None:
     if root is not None:
         _confine(root, dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f".{dest.name}.hs-tmp")
-    if tmp.exists():
-        tmp.unlink()
+    tmp = _fresh_tmp(dest)
     try:
         os.link(src, tmp)
     except OSError as exc:
@@ -428,8 +455,8 @@ def _write_text(dest: Path, text: str, root: Path | None = None) -> None:
     if root is not None:
         _confine(root, dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(f".{dest.name}.hs-tmp")
-    tmp.write_text(text, encoding="utf-8")
+    tmp = _fresh_tmp(dest)
+    _write_new(tmp, text.encode("utf-8"))
     os.replace(tmp, dest)
 
 
@@ -503,7 +530,7 @@ def inventory_rows(target: Path) -> list[tuple[str, str]]:
         for name in sorted(filenames):
             if rel == "." and name.startswith(".handheld-"):
                 continue
-            if name.endswith(".hs-tmp"):
+            if name.endswith(TEMP_SUFFIX):
                 continue
             rows.append(("" if rel == "." else rel, name))
     return rows
@@ -631,8 +658,8 @@ def apply_bios(plan: Plan, fetch: Callable[[dict], bytes], *,
         try:
             _confine(target, path)
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(f".{path.name}.hs-tmp")
-            tmp.write_bytes(data)
+            tmp = _fresh_tmp(path)
+            _write_new(tmp, data)
             os.replace(tmp, path)
         except OSError as exc:
             errors.append(f"{dest}: {exc.strerror or exc}")
@@ -652,12 +679,15 @@ def apply_bios(plan: Plan, fetch: Callable[[dict], bytes], *,
     if not (cancel is not None and cancel.is_set()):
         for dest in plan.deletes:
             try:
-                _confine(target, target / dest).unlink()
-                removed += 1
-                _prune_empty((target / dest).parent, target)
+                path = _confine(target, target / dest)
+                if os.path.lexists(path):
+                    path.unlink()
+                    removed += 1
+                files.pop(dest, None)
+                _prune_empty(path.parent, target)
             except OSError as exc:
+                # Keep the entry so a later run can still remove it.
                 errors.append(f"{dest}: {exc.strerror or exc}")
-            files.pop(dest, None)
     _write_text(manifest_path, json.dumps({"version": 1, "files": files}, indent=1, sort_keys=True))
     return {"written": done, "removed": removed, "errors": errors[:200],
             "inventory": write_inventory(target),
