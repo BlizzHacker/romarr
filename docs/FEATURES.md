@@ -165,6 +165,7 @@ Release grabs use the ID returned by search so clients do not need indexer downl
 
 - [ROM Hub plugins](PLUGINS.md)
 - [Federation protocol](FEDERATION-PROTOCOL.md)
+- [Copy games between your own ROMarrs, and with friends](LINKED-DEVICES.md)
 - [Dated test evidence and known gaps](PROOF.md)
 - [Roadmap and community requests](../ROADMAP.md)
 

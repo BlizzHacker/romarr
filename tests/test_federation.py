@@ -326,7 +326,7 @@ def test_status_never_includes_a_token():
 
 
 def test_the_vocabularies_are_what_the_design_says():
-    assert SCOPES == ("none", "platforms", "verified", "all")
+    assert SCOPES == ("none", "platforms", "verified", "libraries", "all")
     assert ACCESS == ("catalogue", "stream", "fetch")
 
 

@@ -447,6 +447,21 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                          "and recent P2P friend transfers."),
     "/api/v1/friends/transfers/cancel": ("POST", "Cancel one or all active/queued "
                                                  "P2P friend transfers."),
+    "/api/v1/friends/transfers/retry": ("POST", "Retry a failed P2P friend transfer, "
+                                                "resuming from the files already received."),
+    "/api/v1/friends/emulators": ("GET", "List the emulator packages a linked ROMarr "
+                                         "shares, marked installed and fitting this computer."),
+    "/api/v1/friends/emulators/install": ("POST", "Copy one (or every missing) emulator package "
+                                                  "from a linked ROMarr, verify it and install it here."),
+    "/api/v1/friends/emulators/source": ("POST", "Choose the linked ROMarr that missing emulators "
+                                                 "and BIOS are copied from, and whether copied games "
+                                                 "are set up ready to play."),
+    "/api/v1/peer/emulators-folder": ("POST", "Choose this server's emulators folder shared "
+                                              "with friends allowed to install emulators."),
+    "/api/v1/peer/bios-folder": ("POST", "Choose the BIOS folder, such as a network share with "
+                                         "one folder per platform. Missing BIOS files are copied "
+                                         "from it when a system is set up, and it is shared with "
+                                         "friends allowed emulators and BIOS."),
     "/api/v1/ecosystem": ("GET", "The projects ROMarr stands on: library "
                                  "servers, players, indexers, DAT databases "
                                  "-- repo, site and install command for each."),
