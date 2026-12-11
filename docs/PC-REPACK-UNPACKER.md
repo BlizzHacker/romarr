@@ -31,6 +31,12 @@ The unpacker needs about twice the repack's size free beside the library.
 - `innoextract` on `PATH`. The official Docker images ship it. On Debian/Ubuntu: `apt install innoextract`; Alpine: `apk add innoextract`; macOS: `brew install innoextract`; Windows: put `innoextract.exe` from its [releases](https://constexpr.org/innoextract/) on `PATH`.
 - `bsdtar` for repacks whose data is a 7z, ZIP or RAR archive (see [INSTALL.md](INSTALL.md)).
 
+## Platforms
+
+- **Linux and Docker:** supported. The official images ship `innoextract` and `bsdtar`; a source install needs both on `PATH`. When `bwrap` (bubblewrap) is installed, extraction also runs without network access.
+- **Windows:** supported with `innoextract.exe` on `PATH`. Resource limits come from the timeout and size checks only.
+- **Android app:** the APK does not bundle `innoextract`, so repacks keep importing as the installer set there. Unpack them on a Linux, Docker or Windows ROMarr instead.
+
 ## Credits
 
 - **innoextract** by Daniel Scharrer, zlib licence: <https://constexpr.org/innoextract/>, <https://github.com/dscharrer/innoextract>.
