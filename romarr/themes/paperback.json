@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "paperback",
+  "name": "Paperback",
+  "author": "ROMarr",
+  "description": "Cream paper, dark ink and an oxblood accent, set in a book typeface.",
+  "base": "light",
+  "radius": "default",
+  "font": "serif",
+  "colors": {
+    "bg": "#f3eee4",
+    "surface": "#fffdf8",
+    "surface-2": "#f8f3ea",
+    "surface-3": "#ebe3d4",
+    "rail": "#eee6d8",
+    "rail-2": "#e3d9c7",
+    "line": "#ddd2bf",
+    "line-soft": "#ebe3d4",
+    "fg": "#2b2620",
+    "fg-2": "#4f473c",
+    "dim": "#776d5f",
+    "ok": "#2f7d3a",
+    "warn": "#8a5a00",
+    "bad": "#b3261e",
+    "info": "#2b5f99",
+    "art": "#e6dccb",
+    "accent": "#9c3d2e"
+  }
+}

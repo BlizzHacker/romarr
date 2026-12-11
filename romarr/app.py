@@ -15452,8 +15452,10 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/themes":
                 # One route, like saved Discover filters: {"theme"} saves or
                 # replaces a theme of your own, {"theme", "check": true} only
-                # validates it (the editor's live readability check), and
-                # {"id", "delete": true} removes one.
+                # validates it (the editor's live readability check),
+                # {"theme", "fix": true} returns it with unreadable text
+                # colours moved to their nearest readable shade (nothing is
+                # saved), and {"id", "delete": true} removes one.
                 if not isinstance(body, dict):
                     return self._json(400, {"error": "expected a JSON object"})
                 try:
@@ -15461,6 +15463,10 @@ def make_handler(service: ROMarr):
                         themes = ui_themes.delete(service.store.settings, body.get("id"))
                         service.store.update_settings({ui_themes.SETTING_KEY: themes})
                         return self._json(200, {"custom": themes})
+                    if body.get("fix"):
+                        fixed, changed = ui_themes.autofix(body.get("theme"))
+                        return self._json(200, {"ok": True, "theme": fixed,
+                                                "changed": changed})
                     if body.get("check"):
                         return self._json(200, {"ok": True,
                                                 "theme": ui_themes.normalize(body.get("theme"))})

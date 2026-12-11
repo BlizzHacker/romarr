@@ -6,22 +6,29 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for making a theme. Build it under **Settings → Themes** in ROMarr, press **Download**, and paste the file below. A maintainer (or you, in a pull request) adds it to `romarr/themes`, where CI checks it again. The [theme guide](https://github.com/BlizzHacker/romarr/blob/main/docs/THEMES.md) explains the format and the readability checks.
+        Thanks for making a theme! The easy way: in ROMarr open **Settings → Themes**, press **Share** on your theme, then **Submit to the gallery**. This form then opens with your theme already filled in below.
+
+        Within a minute or two a check replies on this issue: either **passes every check**, or exactly what to change. Edit the issue and it checks again. The [theme guide](https://github.com/BlizzHacker/romarr/blob/main/docs/THEMES.md) explains every field, and [`docs/theme-template.json`](https://github.com/BlizzHacker/romarr/blob/main/docs/theme-template.json) is a complete starter.
   - type: textarea
     id: theme
     attributes:
       label: Theme file
-      description: The whole downloaded file, starting with `{ "romarr_theme": 1`.
+      description: The whole theme, from the first `{` to the last `}`. ROMarr fills this in for you when you use Share → Submit to the gallery.
       render: json
+      placeholder: |
+        {
+          "romarr_theme": 1,
+          "id": "my-theme",
+          "name": "My theme",
+          ...
+        }
     validations:
       required: true
   - type: textarea
     id: screenshot
     attributes:
       label: Screenshot
-      description: A screenshot of ROMarr with the theme applied (drag the image in).
-    validations:
-      required: true
+      description: Optional. A screenshot of ROMarr with the theme applied (drag the image in). The check lists the theme's colours, so you can skip this.
   - type: textarea
     id: notes
     attributes:
@@ -32,7 +39,7 @@ body:
     attributes:
       label: Before submitting
       options:
-        - label: I made this theme, or I have the right to share it, and I am happy for it to ship under ROMarr's license.
+        - label: I made this theme, or I have the right to share it, it copies no logos or artwork from other apps, and I am happy for it to ship under ROMarr's license.
           required: true
-        - label: ROMarr accepted it when I imported it (it passed the readability check).
+        - label: I tried the theme in ROMarr and it looks the way I want.
           required: true

@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "modern-deck",
+  "name": "Modern Deck",
+  "author": "ROMarr",
+  "description": "Charcoal and bright orange, after the sleek modern skin of the classic player.",
+  "base": "dark",
+  "radius": "round",
+  "colors": {
+    "bg": "#131315",
+    "surface": "#1e1e22",
+    "surface-2": "#27272c",
+    "surface-3": "#33333a",
+    "rail": "#0f0f11",
+    "rail-2": "#26262b",
+    "line": "#34343b",
+    "line-soft": "#242429",
+    "fg": "#f2f2f2",
+    "fg-2": "#c4c4cb",
+    "dim": "#90909a",
+    "ok": "#63d471",
+    "warn": "#f5b83d",
+    "bad": "#ff6464",
+    "info": "#5fb4ff",
+    "art": "#0a0a0b",
+    "accent": "#ff8a1f"
+  }
+}
