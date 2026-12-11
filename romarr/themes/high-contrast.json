@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "high-contrast",
+  "name": "High Contrast",
+  "author": "ROMarr",
+  "description": "Black, white and yellow with strong borders, for low vision.",
+  "base": "dark",
+  "radius": "sharp",
+  "colors": {
+    "bg": "#000000",
+    "surface": "#0a0a0a",
+    "surface-2": "#141414",
+    "surface-3": "#262626",
+    "rail": "#000000",
+    "rail-2": "#1a1a1a",
+    "line": "#8a8a8a",
+    "line-soft": "#4d4d4d",
+    "fg": "#ffffff",
+    "fg-2": "#f0f0f0",
+    "dim": "#c8c8c8",
+    "ok": "#4ef07c",
+    "warn": "#ffd23f",
+    "bad": "#ff6b6b",
+    "info": "#6cc4ff",
+    "art": "#000000",
+    "accent": "#ffd23f"
+  }
+}

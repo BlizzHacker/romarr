@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "midnight",
+  "name": "Midnight",
+  "author": "ROMarr",
+  "description": "True black for OLED screens, so dark pixels switch off.",
+  "base": "dark",
+  "radius": "default",
+  "colors": {
+    "bg": "#000000",
+    "surface": "#0c0d10",
+    "surface-2": "#14161b",
+    "surface-3": "#1e2128",
+    "rail": "#000000",
+    "rail-2": "#121419",
+    "line": "#1f232b",
+    "line-soft": "#15181e",
+    "fg": "#eceef3",
+    "fg-2": "#b9bfcc",
+    "dim": "#8b92a1",
+    "ok": "#3ecf6d",
+    "warn": "#f0a92c",
+    "bad": "#f4645f",
+    "info": "#5aa2e8",
+    "art": "#050608",
+    "accent": "#5aa2f0"
+  }
+}

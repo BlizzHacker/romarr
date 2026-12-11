@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "fjord",
+  "name": "Fjord",
+  "author": "ROMarr",
+  "description": "Cool arctic blue-grey with frosty accents.",
+  "base": "dark",
+  "radius": "default",
+  "colors": {
+    "bg": "#242933",
+    "surface": "#2e3440",
+    "surface-2": "#353c4a",
+    "surface-3": "#3e4656",
+    "rail": "#1f232b",
+    "rail-2": "#2e3440",
+    "line": "#434c5e",
+    "line-soft": "#3b4252",
+    "fg": "#eceff4",
+    "fg-2": "#d0d6e0",
+    "dim": "#a3acbd",
+    "ok": "#a3be8c",
+    "warn": "#ebcb8b",
+    "bad": "#e0818a",
+    "info": "#88c0d0",
+    "art": "#1c2028",
+    "accent": "#88c0d0"
+  }
+}

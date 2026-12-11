@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "mint",
+  "name": "Mint",
+  "author": "ROMarr",
+  "description": "A soft light mode with a cool green tint.",
+  "base": "light",
+  "radius": "round",
+  "colors": {
+    "bg": "#eef5f2",
+    "surface": "#ffffff",
+    "surface-2": "#f4f9f7",
+    "surface-3": "#e2ece8",
+    "rail": "#ffffff",
+    "rail-2": "#e9f2ee",
+    "line": "#d3e2dc",
+    "line-soft": "#e5eeea",
+    "fg": "#13221d",
+    "fg-2": "#3b4f48",
+    "dim": "#5f7169",
+    "ok": "#12a150",
+    "warn": "#a86b00",
+    "bad": "#cc3633",
+    "info": "#2b6fbd",
+    "art": "#e0ebe6",
+    "accent": "#0f9d7a"
+  }
+}
