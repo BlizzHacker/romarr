@@ -268,6 +268,7 @@ The image includes archive tools. **ROM Hub is included on amd64/arm64; it is un
 - Game pages, a wishlist that saves games without searching, and monitoring you can switch on or off later. [Monitoring guide](docs/MONITORING.md).
 - Game soundtracks found by title or picked from your music folder, uploaded into RomM's Jukebox with exact undo. [Soundtracks guide](docs/SOUNDTRACKS.md).
 - A Switch Updates & DLC report; new updates and DLC are filed inside their game's folder where RomM finds them; plus NTSC/PAL and preferred-format release preferences. [Switch guide](docs/SWITCH-INVENTORY.md).
+- NSZ to NSP conversion built in (no keys needed, every NCA verified), on demand from the Switch page or on import, plus NSP/XCI compression with your own keys through nsz. [NSZ tools](docs/SWITCH-NSZ.md).
 - Base game, update and DLC handling for PlayStation 3/4/5, PSP, Vita, 3DS, Wii U, Switch, Xbox 360 and PC: search tells packs, updates and DLC apart, requests can ask for the update and DLC too, and imports file `<Title>/`, `update/` and `dlc/` the way RomM reads them. [Updates and DLC guide](docs/UPDATES-AND-DLC.md).
 - ZIP, 7z, RAR and compressed TAR downloads, read without extracting unsafe paths.
 - PS4, PS5 and PS Vita search/import formats, with [explicit playback and installation limits](docs/MODERN-CONSOLES.md).
@@ -343,6 +344,8 @@ Source plugins live in [ROM Hub](https://github.com/BlizzHacker/rom-hub); see it
 ### Acknowledgements
 
 Thanks to the library, emulator and preservation projects ROMarr works with, and to [Radarr](https://github.com/Radarr/Radarr), [Sonarr](https://github.com/Sonarr/Sonarr), [Questarr](https://github.com/Doezer/Questarr) and [gamarr](https://github.com/JeremiahM37/gamarr) for ideas and familiar workflows.
+
+NSZ to NSP conversion is built in and needs no keys; its file layouts follow [nsz](https://github.com/nicoboss/nsz) by Nico Bosshard and Blake Warner (MIT), with no nsz code included. Compressing to NSZ with your own `prod.keys` runs nsz itself when you install it: see [Switch NSZ tools](docs/SWITCH-NSZ.md).
 
 Batch decompression and opt-in Switch NSZ/XCZ compression hand files to [Compressatorium](https://github.com/pacnpal/compressatorium) by pacnpal over its HTTP API, through the preinstalled [Compressatorium plugin](https://git.romarr.app/romarr/rom-hub-compressatorium); no Compressatorium code is included.
 
