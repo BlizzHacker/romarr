@@ -93,7 +93,7 @@ from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
 from . import conversion_api
 from .decompress import run_batch as run_decompress_batch
-from . import switch_compress
+from . import switch_compress, switch_nsz
 from .switch_report import report as build_switch_report
 from .titled import classify_tid, TitleDBIndex, build_index as build_titled_index, validate_switch_rom
 from .downloaders import (
@@ -4558,13 +4558,7 @@ class ROMarr:
 
     def switch_updates(self, refresh=False, *, cached_only=False):
         """Bounded read-only report for the effective routed Switch shelves."""
-        roots = {}
-        for slug in ("switch", "switch-2"):
-            target = self.library_for(slug)
-            cfg = target[0] if target else {}
-            roots[slug] = platform_dir(self.library_root(cfg), slug,
-                                      layout=self.library_layout(cfg),
-                                      platform_folders=self.platform_folders(cfg))
+        roots = self._switch_roots()
         key = tuple((slug, str(path)) for slug, path in roots.items())
         if not self._switch_lock.acquire(blocking=not cached_only):
             return {"ready": False, "games_with_gaps": 0}
@@ -4618,6 +4612,104 @@ class ROMarr:
             self.store.settings["ignored_dlc"] = sorted(values)
             self.store.save()
         return {"ok": True}
+
+    # -- built-in NSZ tools (switch_nsz) -----------------------------------
+
+    def _nsz_jobs(self) -> switch_nsz.Jobs:
+        with self._lock:
+            jobs = getattr(self, "_nsz_job_board", None)
+            if jobs is None:
+                jobs = self._nsz_job_board = switch_nsz.Jobs(on_done=self._record_nsz)
+            return jobs
+
+    def _switch_roots(self) -> dict[str, Path]:
+        """The routed Switch and Switch 2 shelves, as the Switch report reads them."""
+        roots = {}
+        for slug in ("switch", "switch-2"):
+            target = self.library_for(slug)
+            cfg = target[0] if target else {}
+            roots[slug] = platform_dir(self.library_root(cfg), slug,
+                                      layout=self.library_layout(cfg),
+                                      platform_folders=self.platform_folders(cfg))
+        return roots
+
+    def switch_nsz_status(self) -> dict:
+        """What the NSZ tools can do here; never includes a key value."""
+        keys = str(self.store.settings.get("switch_keys_path") or "")
+        return {"engine": switch_nsz.engine_status(),
+                "nsz_tool": bool(switch_nsz.find_nsz_tool(self._env)),
+                "keys": switch_nsz.keys_status(keys),
+                "jobs": self._nsz_jobs().list()}
+
+    def _nsz_source(self, body: dict) -> Path:
+        """The file a convert request names, confined to the folders ROMarr uses."""
+        from .path_guard import confined, env_roots
+        platform = str(body.get("platform") or "")
+        relative = str(body.get("file") or "")
+        if platform or relative:
+            roots = self._switch_roots()
+            if platform not in roots or not relative:
+                raise ValueError("Supply platform (switch or switch-2) and file")
+            root = roots[platform]
+            candidate = root / relative
+            try:
+                return Path(confined(str(candidate), [str(root)]))
+            except ValueError:
+                raise PermissionError("that file is outside the Switch library") from None
+        text = str(body.get("path") or "").strip()
+        if not text:
+            raise ValueError("Supply path, or platform and file")
+        roots = list(self._host_roots()) + env_roots(self._env, "ROMARR_IMPORT_ROOTS")
+        try:
+            return Path(confined(text, roots))
+        except ValueError:
+            raise PermissionError("that path is outside the folders ROMarr is configured to use "
+                                  "(libraries, downloads, data, ROMARR_IMPORT_ROOTS)") from None
+
+    def switch_nsz_convert(self, body) -> dict:
+        """Queue one NSZ tool job: decompress, verify or compress."""
+        if not isinstance(body, dict):
+            raise ValueError("Use a JSON object")
+        action = str(body.get("action") or "decompress")
+        if action not in switch_nsz.ACTIONS:
+            raise ValueError("action must be decompress, verify or compress")
+        source = self._nsz_source(body)
+        if not source.is_file():
+            raise ValueError("that file does not exist")
+        return self._queue_nsz(source, action)
+
+    def _queue_nsz(self, source: Path, action: str) -> dict:
+        suffix = source.suffix.lower()
+        keys = str(self.store.settings.get("switch_keys_path") or "")
+        if action in ("decompress", "verify") and suffix in switch_nsz.DECOMPRESS_SUFFIX:
+            verify_only = action == "verify"
+
+            def runner(progress):
+                return switch_nsz.decompress(source, verify_only=verify_only, progress=progress)
+        elif suffix in switch_nsz.TOOL_SUFFIX.get(action, {}):
+            compression = str(self.store.settings.get("nsz_compression")
+                              or switch_compress.DEFAULT_COMPRESSION)
+            env = dict(self._env)
+
+            def runner(progress):
+                return switch_nsz.run_nsz_tool(source, action, keys_path=keys,
+                                               compression=compression, env=env)
+        else:
+            raise ValueError(f"cannot {action} a {suffix or 'file'}: decompress and verify take "
+                             ".nsz or .ncz (and .xcz with the nsz tool); compress takes .nsp or .xci")
+        return self._nsz_jobs().submit(source, action, runner)
+
+    def _record_nsz(self, outcome) -> None:
+        """Note a finished NSZ job in History and let the Switch report rescan."""
+        if outcome.status == "converted":
+            self._switch_cache = None
+        detail = (f"{outcome.status}: {Path(outcome.output).name}" if outcome.output and not outcome.error
+                  else f"{outcome.status}: {outcome.error}")
+        if outcome.files:
+            detail += f" ({outcome.verified} of {outcome.files} NCAs verified)"
+        self.store.record(Event(kind="nsz", game=Path(outcome.source).stem, platform="switch",
+                                release=Path(outcome.source).name, detail=detail))
+        log.info("nsz: %s %s", Path(outcome.source).name, detail)
 
     # -- the queue ----------------------------------------------------------
 
@@ -8807,6 +8899,16 @@ class ROMarr:
     def _compress_after_import(self, destination, platform: str, game: str,
                                library_cfg: dict | None = None) -> None:
         """Queue an eligible Switch import after its library references are saved."""
+        if (platform == "switch" and destination
+                and self.store.settings.get("decompress_switch_imports") is True):
+            # NSZ to NSP on import is the opposite of compressing it, so the
+            # two settings never both run (the store refuses both on).
+            if Path(destination).suffix.lower() == ".nsz":
+                try:
+                    self._queue_nsz(Path(destination), "decompress")
+                except (OSError, ValueError):
+                    log.warning("nsz: could not queue %s", Path(destination).name, exc_info=True)
+            return
         if platform != "switch" or not destination or self.store.settings.get("compress_switch_imports") is not True:
             return
         path = Path(destination)
@@ -14633,6 +14735,8 @@ def make_handler(service: ROMarr):
                 return self._json(200, service.switch_updates((query.get("refresh") or [""])[0] == "1"))
             if route.path == "/api/v1/switch/gaps":
                 return self._json(200, service.switch_updates(cached_only=True))
+            if route.path == "/api/v1/switch/nsz":
+                return self._json(200, service.switch_nsz_status())
             if route.path == "/api/v1/file-reports":
                 return self._json(200, service.report_manager().list())
             if route.path == "/api/v1/setup/status":
@@ -16195,6 +16299,13 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/switch/ignore":
                 try:
                     return self._json(200, service.switch_ignore(body))
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+            if route.path == "/api/v1/switch/nsz/convert":
+                try:
+                    return self._json(202, service.switch_nsz_convert(body))
+                except PermissionError as exc:
+                    return self._json(403, {"error": str(exc)})
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
             if route.path in ("/api/v1/file-reports/submit", "/api/v1/file-reports/quarantine",
