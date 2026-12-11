@@ -4,8 +4,8 @@ ROMarr can turn Switch `.nsz` files back into `.nsp` itself, for the players and
 
 ## Where to find it
 
-- **Switch page → NSZ tools.** Every `.nsz` in the inventory has **Convert to NSP** and **Verify** buttons; `.nsp`/`.xci` have **Compress** and `.xcz` has **Convert to XCI** when the nsz tool is installed (below). The card shows whether the converter is ready and lists recent jobs with their progress and result.
-- **On import.** Settings → Media Management → *Decompress Switch imports (NSZ to NSP)* (`decompress_switch_imports`, off by default) converts each imported `.nsz` after it lands. It can't be on together with *Compress Switch imports*, which does the opposite.
+- **Switch page → Switch package tools.** Every `.nsz` in the inventory has **Convert to NSP** and **Verify** buttons, and `.nsp`/`.xci` have **Compress** when the nsz tool is installed (below). The card shows whether the converter is ready and lists recent jobs with their progress and result. XCI, XCZ, merging, splitting and firmware are covered in [Switch package tools](SWITCH-TOOLS.md).
+- **On import.** Settings → Media Management → *Decompress Switch imports* (`decompress_switch_imports`, off by default) converts each imported `.nsz` to `.nsp`, and each `.xcz` to `.xci`, after it lands. It can't be on together with *Compress Switch imports*, which does the opposite.
 - **API.** `GET /api/v1/switch/nsz` reports readiness and jobs; `POST /api/v1/switch/nsz/convert` with `{"platform": "switch", "file": "<path from the Switch report>", "action": "decompress"}` (or `verify`, `compress`) queues a job. A `path` inside the folders ROMarr already uses works too.
 
 ## What it does, and what it never does
@@ -19,7 +19,7 @@ The rebuilt NSP keeps the NSZ's header layout, which is how nsz rebuilds the ori
 
 ## Your keys, for the conversions that need them
 
-Compressing NSP/XCI to NSZ/XCZ and turning an XCZ back into an XCI need your console's keys. ROMarr runs the [`nsz`](https://github.com/nicoboss/nsz) tool for those:
+Compressing NSP/XCI to NSZ/XCZ needs your console's keys. ROMarr runs the [`nsz`](https://github.com/nicoboss/nsz) tool for that (turning an XCZ back into an XCI is built in and needs no keys):
 
 1. Install it on the ROMarr server: `pip3 install --upgrade nsz` (or point `ROMARR_NSZ_PATH` at it).
 2. Put **your own** `prod.keys` on the server and set Settings → Media Management → *Switch keys file* (`switch_keys_path`) to it, or to the folder holding it.
@@ -34,10 +34,10 @@ The converter needs zstd and AES-128-CTR, found at run time so ROMarr stays depe
 
 | | Used first | Then |
 | --- | --- | --- |
-| zstd | `compression.zstd` (Python 3.14+, the Docker image) | the `zstandard` package, then the system `libzstd` |
-| AES | the OpenSSL `libcrypto` Python already loads | the `cryptography` package |
+| zstd | `compression.zstd` (Python 3.14+, the Docker image) | the `zstandard` package, then the system `libzstd`, then ROMarr's own Python decoder |
+| AES | the OpenSSL `libcrypto` Python already loads | the `cryptography` package, then ROMarr's own Python AES |
 
-Each one passes a known-answer self-test before it's used. If one is missing, the NSZ tools card names what to install and conversions are refused rather than run slowly. On Windows with Python 3.13 or older, install `zstandard` or use Python 3.14+.
+Each one passes a known-answer self-test before it's used, and the card names the ones in use. ROMarr's own decoder and AES are plain Python, so they work everywhere, including the Android app (whose Python has no zstd) and minimal Linux installs, but they are slow: roughly 5 to 12 MB/s for zstd and about 1 MB/s for AES. They only run when nothing faster is available. On Windows with Python 3.13 or older, install `zstandard` or use Python 3.14+ for full speed.
 
 ## Credits
 

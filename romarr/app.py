@@ -93,7 +93,7 @@ from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
 from . import conversion_api
 from .decompress import run_batch as run_decompress_batch
-from . import switch_compress, switch_nsz
+from . import switch_compress, switch_nsz, switch_pack
 from .switch_report import report as build_switch_report
 from .titled import classify_tid, TitleDBIndex, build_index as build_titled_index, validate_switch_rom
 from .downloaders import (
@@ -4681,7 +4681,13 @@ class ROMarr:
     def _queue_nsz(self, source: Path, action: str) -> dict:
         suffix = source.suffix.lower()
         keys = str(self.store.settings.get("switch_keys_path") or "")
-        if action in ("decompress", "verify") and suffix in switch_nsz.DECOMPRESS_SUFFIX:
+        if action == "decompress" and suffix == ".xcz":
+            def runner(progress):
+                return switch_pack.convert(source, "xci", progress=progress)
+        elif action == "verify" and suffix in switch_pack.PACKAGE_SUFFIXES:
+            def runner(progress):
+                return switch_pack.verify(source, progress=progress)
+        elif action in ("decompress", "verify") and suffix in switch_nsz.DECOMPRESS_SUFFIX:
             verify_only = action == "verify"
 
             def runner(progress):
@@ -4695,8 +4701,8 @@ class ROMarr:
                 return switch_nsz.run_nsz_tool(source, action, keys_path=keys,
                                                compression=compression, env=env)
         else:
-            raise ValueError(f"cannot {action} a {suffix or 'file'}: decompress and verify take "
-                             ".nsz or .ncz (and .xcz with the nsz tool); compress takes .nsp or .xci")
+            raise ValueError(f"cannot {action} a {suffix or 'file'}: decompress takes .nsz, .ncz or "
+                             ".xcz; verify takes any Switch package; compress takes .nsp or .xci")
         return self._nsz_jobs().submit(source, action, runner)
 
     def _record_nsz(self, outcome) -> None:
@@ -4707,9 +4713,77 @@ class ROMarr:
                   else f"{outcome.status}: {outcome.error}")
         if outcome.files:
             detail += f" ({outcome.verified} of {outcome.files} NCAs verified)"
+        if getattr(outcome, "note", ""):
+            detail += f". {outcome.note}"
         self.store.record(Event(kind="nsz", game=Path(outcome.source).stem, platform="switch",
                                 release=Path(outcome.source).name, detail=detail))
         log.info("nsz: %s %s", Path(outcome.source).name, detail)
+
+    # -- Switch package tools (switch_pack) --------------------------------
+
+    def _package_source(self, body: dict, *, folder: bool = False) -> Path:
+        """One package a request names; a split NSP folder too when `folder`."""
+        source = self._nsz_source(body)
+        if not (source.is_file() or (folder and source.is_dir())):
+            raise ValueError("that file does not exist")
+        return source
+
+    def switch_package_info(self, body) -> dict:
+        """What one NSP, NSZ, XCI or XCZ holds and what it can be converted to."""
+        if not isinstance(body, dict):
+            raise ValueError("Use a JSON object")
+        try:
+            return switch_pack.inspect(self._package_source(body))
+        except switch_nsz.NszError as exc:
+            raise ValueError(str(exc)) from None
+        except OSError as exc:
+            raise ValueError(f"could not read that file ({type(exc).__name__})") from None
+
+    def switch_package_run(self, body) -> dict:
+        """Queue one package job: convert, verify, merge, split, join or firmware."""
+        if not isinstance(body, dict):
+            raise ValueError("Use a JSON object")
+        action = str(body.get("action") or "")
+        if action not in switch_pack.ACTIONS:
+            raise ValueError("action must be one of " + ", ".join(switch_pack.ACTIONS))
+        if action == "merge":
+            platform = str(body.get("platform") or "")
+            files = body.get("files")
+            paths = body.get("paths")
+            names = files if isinstance(files, list) else paths if isinstance(paths, list) else None
+            if not names or len(names) > 64 or not all(isinstance(n, str) for n in names):
+                raise ValueError("Supply files (with platform) or paths: two to 64 packages")
+            sources = [self._package_source({"platform": platform, "file": n} if files else {"path": n})
+                       for n in names]
+            stem = str(body.get("name") or "").strip()
+            decompress = body.get("decompress") is True
+            to = str(body.get("to") or "nsp")
+            keys = str(self.store.settings.get("switch_keys_path") or "")
+
+            def runner(progress):
+                return switch_pack.merge(sources, stem, to=to, decompress=decompress,
+                                         keys_path=keys, progress=progress)
+            return self._nsz_jobs().submit(sources[0], "merge", runner)
+        source = self._package_source(body, folder=action == "join")
+        if action == "convert":
+            to = str(body.get("to") or "")
+            keys = str(self.store.settings.get("switch_keys_path") or "")
+
+            def runner(progress):
+                return switch_pack.convert(source, to, keys_path=keys, progress=progress)
+        elif action == "verify":
+            def runner(progress):
+                return switch_pack.verify(source, progress=progress)
+        elif action == "split":
+            def runner(progress):
+                return switch_pack.split(source, progress=progress)
+        elif action == "join":
+            def runner(progress):
+                return switch_pack.join(source, progress=progress)
+        else:
+            def runner(progress):
+                return switch_pack.extract_firmware(source, progress=progress)
+        return self._nsz_jobs().submit(source, action, runner)
 
     # -- the queue ----------------------------------------------------------
 
@@ -8903,7 +8977,7 @@ class ROMarr:
                 and self.store.settings.get("decompress_switch_imports") is True):
             # NSZ to NSP on import is the opposite of compressing it, so the
             # two settings never both run (the store refuses both on).
-            if Path(destination).suffix.lower() == ".nsz":
+            if Path(destination).suffix.lower() in (".nsz", ".xcz"):
                 try:
                     self._queue_nsz(Path(destination), "decompress")
                 except (OSError, ValueError):
@@ -16305,6 +16379,15 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/switch/ignore":
                 try:
                     return self._json(200, service.switch_ignore(body))
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+            if route.path in ("/api/v1/switch/package", "/api/v1/switch/package/run"):
+                try:
+                    if route.path == "/api/v1/switch/package":
+                        return self._json(200, service.switch_package_info(body))
+                    return self._json(202, service.switch_package_run(body))
+                except PermissionError as exc:
+                    return self._json(403, {"error": str(exc)})
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
             if route.path == "/api/v1/switch/nsz/convert":
