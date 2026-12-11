@@ -247,6 +247,9 @@ class SaveFolders:
             return cached[1]
         digest = hashlib.sha256()
         with path.open("rb") as handle:
+            # The name may have been given to a new copy since it was looked at.
+            if not _same_file(os.fstat(handle.fileno()), info):
+                raise _Changed(path)
             for chunk in iter(lambda: handle.read(1 << 20), b""):
                 digest.update(chunk)
         value = digest.hexdigest()
@@ -304,8 +307,19 @@ class SaveFolders:
                         continue
                     try:
                         sha = self._sha(path, info)
+                        # Looked at again once read: a writer that replaced the
+                        # file meanwhile has a new copy there, or a marker for it.
+                        changed = not _same_file(path.stat(), info)
+                        late = None if changed else _marker_holding(
+                            path, info, os.listdir(path.parent), time.time())
+                    except _Changed:
+                        changed, late = True, None
                     except OSError:
                         skipped.append(f"{rel}: could not be read")
+                        held.add(rel)
+                        continue
+                    if changed or late is not None:
+                        skipped.append(f"{rel}: changed while it was read")
                         held.add(rel)
                         continue
                     found[rel] = Entry(rel, info.st_size, info.st_mtime, sha,
@@ -587,6 +601,15 @@ ABANDONED_MARKER_SECONDS = 600
 def writing_marker(target: Path, token: str) -> Path:
     """The hidden file one writer keeps while it fills ``target``."""
     return target.parent / f".{target.name}{WRITING_SUFFIX}.{token}"
+
+
+class _Changed(OSError):
+    """The file at a name is no longer the one that was looked at."""
+
+
+def _same_file(now: os.stat_result, seen: os.stat_result) -> bool:
+    return (now.st_ino == seen.st_ino and now.st_dev == seen.st_dev
+            and now.st_size == seen.st_size and now.st_mtime_ns == seen.st_mtime_ns)
 
 
 def writing_markers(target: Path) -> list[Path]:

@@ -87,7 +87,11 @@ sync stops partway, its marker stays and the unfinished copy is never read;
 the Friends page names the marker to remove once the file is checked. A
 marker left before its writer made a copy stops holding the name after ten
 minutes, and one that names an earlier copy holds nothing
-(`test_a_marker_left_by_a_stopped_sync_does_not_block_forever`). A shared
+(`test_a_marker_left_by_a_stopped_sync_does_not_block_forever`). A scan
+reads the file it looked at and nothing else: it checks that the open file
+is still that one, and after reading it looks at the name and its markers
+again, so a save replaced while it was being read is left until the next
+sync (`test_a_save_replaced_while_a_scan_reads_it_is_held`). A shared
 folder file changed in the last few seconds is also left until the next
 sync (`test_a_shared_folder_file_still_being_written_is_held`).
 

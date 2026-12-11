@@ -942,6 +942,55 @@ def test_a_stalled_writer_never_frees_or_takes_another_writers_copy(tmp_path, mo
     assert set(remote.list()) == {"saves/game.srm"}
 
 
+def _replace_and_pause(target):
+    """A writer on storage with no hard links: moves the save aside, makes its
+    marker, makes the new name, and stops before any bytes are in."""
+    os.rename(target, target.with_name(".aside-" + target.name))
+    marker = save_sync.writing_marker(target, "w")
+    marker.write_bytes(b"")
+    fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    marker.write_text(str(os.fstat(fd).st_ino), encoding="ascii")
+    os.close(fd)
+
+
+@pytest.mark.parametrize("when", ["before_read", "after_read"])
+def test_a_save_replaced_while_a_scan_reads_it_is_held(tmp_path, monkeypatch, when):
+    share = tmp_path / "share"
+    target = _write(share / "saves" / "game.srm", b"settled save")
+    old = time.time() - 60
+    os.utime(target, (old, old))
+    remote = save_sync.FolderRemote(share, settle=0)
+    done = []
+    if when == "before_read":
+        # The scan has looked at the file and its markers, then pauses.
+        real = save_sync._marker_holding
+
+        def checked_then_replaced(path, info, names, now):
+            found = real(path, info, names, now)
+            if not done:
+                done.append(True)
+                _replace_and_pause(target)
+            return found
+
+        monkeypatch.setattr(save_sync, "_marker_holding", checked_then_replaced)
+    else:
+        # The scan has read the old bytes whole; the name changes right after.
+        real_sha = save_sync.SaveFolders._sha
+
+        def read_then_replaced(self, path, info):
+            value = real_sha(self, path, info)
+            if not done:
+                done.append(True)
+                _replace_and_pause(target)
+            return value
+
+        monkeypatch.setattr(save_sync.SaveFolders, "_sha", read_then_replaced)
+    found = remote.list()
+    assert done
+    assert "saves/game.srm" not in found
+    assert "saves/game.srm" in remote.held
+
+
 # -- the third review -----------------------------------------------------------------
 
 def test_the_backup_just_made_is_kept_even_when_the_clock_went_back(tmp_path):
