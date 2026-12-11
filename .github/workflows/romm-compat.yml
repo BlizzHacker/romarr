@@ -78,8 +78,9 @@ jobs:
         with:
           python-version: "3.13"
       - name: Install
-        # Hash-pinned: every package and file hash is in locks/ci.txt.
-        run: pip install --require-hashes -r locks/ci.txt
+        # Hash-pinned: every package and file hash is in locks/ci.txt. Wheels
+        # only, so no setup script runs, except rom-hub's pinned source archive.
+        run: pip install --require-hashes --only-binary :all: --no-binary rom-hub -r locks/ci.txt
       - name: Start RomM ${{ matrix.romm }}
         env:
           ROMM_TAG: ${{ matrix.romm }}
@@ -150,13 +151,13 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           issue=$(gh issue list --state open --search "\"$TITLE\" in:title" --json number --jq '.[0].number // empty')
-          if [ -n "$BROKEN" ]; then
+          if [[ -n "$BROKEN" ]]; then
             body="ROMarr's RomM clients fail against RomM $BROKEN. Run: $RUN_URL
 
           Each check's result is in the run's summary and in its romm-contract-* artifact. Users on that RomM version will see a warning on ROMarr's health page once it is listed in romarr/romm_compat.json under known_broken."
-            if [ -n "$issue" ]; then gh issue comment "$issue" --body "$body"
+            if [[ -n "$issue" ]]; then gh issue comment "$issue" --body "$body"
             else gh issue create --title "$TITLE" --body "$body"; fi
-          elif [ -n "$issue" ]; then
+          elif [[ -n "$issue" ]]; then
             gh issue close "$issue" --comment "Fixed: $RUN_URL passed against every RomM build it tested."
           fi
       - name: Record what was tested
@@ -164,7 +165,7 @@ jobs:
         if: needs.discover.outputs.new != '' || steps.broken.outputs.broken != ''
         run: |
           set -- reports/*.json
-          args=""; for f in "$@"; do [ -f "$f" ] && args="$args --report $f"; done
+          args=""; for f in "$@"; do [[ -f "$f" ]] && args="$args --report $f"; done
           # shellcheck disable=SC2086 # one --report per file
           python3 scripts/romm_contract/romm_releases.py record $args
       - name: Open a pull request with the record
@@ -176,7 +177,7 @@ jobs:
           BASE: ${{ github.event.repository.default_branch }}
         run: |
           set -eu
-          if [ -z "$GH_TOKEN" ]; then
+          if [[ -z "$GH_TOKEN" ]]; then
             echo "::warning::RELEASE_PAT is not set, so romm_compat.json was not updated ($CHANGES). See docs/ROMM-COMPATIBILITY.md."
             exit 0
           fi

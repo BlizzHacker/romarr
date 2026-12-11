@@ -42,10 +42,10 @@ docker run -d --name romm-contract-db --network "$net" \
 
 for _ in $(seq 1 60); do
   state=$(docker inspect -f '{{.State.Health.Status}}' romm-contract-db)
-  [ "$state" = healthy ] && break
+  [[ "$state" = healthy ]] && break
   sleep 2
 done
-[ "$state" = healthy ] || { docker logs romm-contract-db | tail -40; echo "MariaDB never became healthy" >&2; exit 1; }
+[[ "$state" = healthy ]] || { docker logs romm-contract-db | tail -40; echo "MariaDB never became healthy" >&2; exit 1; }
 
 docker pull -q "$image" >/dev/null
 docker run -d --name romm-contract --network "$net" -p "127.0.0.1:${port}:8080" \

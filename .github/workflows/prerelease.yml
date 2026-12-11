@@ -53,8 +53,8 @@ jobs:
           runs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?per_page=100" \
             --jq '[.check_runs[] | select(.name | test("^cut the next") | not)]')
           bad=$(jq -r '[.[] | select(.status != "completed" or (.conclusion | IN("success","skipped","neutral") | not)) | .name] | join(", ")' <<<"$runs")
-          if [ "$(jq length <<<"$runs")" -eq 0 ]; then echo "::error::No checks ran on $SHA yet."; exit 1; fi
-          if [ -n "$bad" ]; then echo "::error::Not green on $SHA: $bad"; exit 1; fi
+          if [[ "$(jq length <<<"$runs")" -eq 0 ]]; then echo "::error::No checks ran on $SHA yet."; exit 1; fi
+          if [[ -n "$bad" ]]; then echo "::error::Not green on $SHA: $bad"; exit 1; fi
           echo "All $(jq length <<<"$runs") checks passed on $SHA."
       - name: Publish the pre-release
         env:
@@ -66,7 +66,7 @@ jobs:
           STAGE: ${{ inputs.stage }}
         run: |
           set -eu
-          if [ -z "$GH_TOKEN" ]; then echo "::error::RELEASE_PAT is not set; see docs/RELEASING.md."; exit 1; fi
+          if [[ -z "$GH_TOKEN" ]]; then echo "::error::RELEASE_PAT is not set; see docs/RELEASING.md."; exit 1; fi
           version="${TAG#v}"
           printf '%s\n' "## ROMarr $version (pre-release)" "" \
             "A $STAGE build for testing. Docker: \`ghcr.io/blizzhacker/romarr:$STAGE\` or \`:$version\`." \

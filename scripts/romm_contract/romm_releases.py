@@ -131,7 +131,7 @@ def _emit(name: str, value: str) -> None:
             handle.write(f"{name}={value}\n")
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     m = sub.add_parser("matrix")
@@ -154,7 +154,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, indent=2))
         _emit("matrix", json.dumps({"include": result["include"]}))
         _emit("new", " ".join(result["new"]))
-        return 0
+        return
 
     reports = [json.loads(p.read_text(encoding="utf-8")) for p in args.report if p.is_file()]
     updated, changes = record_results(load_record(), reports)
@@ -162,8 +162,7 @@ def main(argv: list[str] | None = None) -> int:
         COMPAT.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8")
     print("\n".join(changes) or "nothing to record")
     _emit("changes", "; ".join(changes))
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
