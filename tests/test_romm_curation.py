@@ -99,3 +99,31 @@ def test_linear_parsers_match_the_old_patterns():
     assert _list_line("[snes] a|b") == ("snes", "a|b", "")
     assert _list_line("[snes]") is None
     assert _cue_files('FILE "Track 01.bin" BINARY\n  file t2.bin WAVE\nTRACK 01 AUDIO') == ["Track 01.bin", "t2.bin"]
+
+
+def test_a_named_arcade_source_is_required_not_preferred():
+    entries, _ = rc.parse_list("[fbneo/cps2] sf2.zip\n[fbneo/cps1] sf2.zip\n")
+    found = rc.match_list(entries, ROMS)
+    assert [r["id"] for r in found["found"]] == [3]
+    assert found["not_found"] == ["[fbneo] sf2.zip"]
+    assert rc.match_list(entries[:1], ROMS, strict=True)["not_found"]
+
+
+def test_non_latin_titles_stay_apart_in_editorial_mode():
+    a, b = rom(20, "gba", "将棋.gba"), rom(21, "gba", "囲碁.gba")
+    assert rc.key(a, "editorial") != rc.key(b, "editorial")
+    tagged = [rom(22, "gba", "(Japan).gba"), rom(23, "gba", "[!].gba")]
+    assert rc.key(tagged[0], "editorial") != rc.key(tagged[1], "editorial")
+
+
+def test_taiwan_is_a_region_not_a_translation():
+    assert rc._HACK.search("Game (Taiwan).nes") is None
+    assert rc._HACK.search("Game (Turkey).nes") is None
+    for tagged in ("Mother 2 (Japan) [T-En].sfc", "Game [T+Eng v1.1].nes", "Game (Hack).nes"):
+        assert rc._HACK.search(tagged), tagged
+
+
+def test_a_tsv_list_may_start_with_blank_lines():
+    entries, errors = rc.parse_list("\n\n# picks\nplatform\tfile\ttitle\ngba\tMystery.gba\t\n"
+                                    "gba\t\t\n")
+    assert entries[0]["file"] == "Mystery.gba" and errors == ["line 6: needs a platform and a file or title"]

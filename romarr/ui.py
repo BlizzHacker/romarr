@@ -6479,7 +6479,7 @@ RENDER.agents=async()=>{
 // Handheld Sync: the built-in plugin that brings RetroBridge's curate, project
 // and deploy workflow to ROMarr. Every RomM read, projection and push is a job
 // on the server; this page starts jobs and polls /api/v1/handheld/job.
-let HH_TIMER=null, HH_TAB='overview';
+let HH_TIMER=null, HH_TAB='overview', HH_TABLE='', HH_LAST_JOB=null;
 const hhCur=v=>activePage==='handheld'&&pageVersion===v;
 const hhPost=(url,body)=>fetch(url,{method:'POST',headers:{'content-type':'application/json'},
   body:JSON.stringify(body||{})}).then(async r=>{const d=await r.json().catch(()=>({}));
@@ -6490,7 +6490,15 @@ RENDER.handheld=async()=>{
   const version=pageVersion;
   if(HH_TIMER){clearInterval(HH_TIMER);HH_TIMER=null;}
   $('#page').innerHTML='<div class="empty">Loading Handheld Sync…</div>';
-  const cat=await j('/api/v1/plugins/builtin').catch(()=>({plugins:[]}));
+  let cat;
+  try{ cat=await j('/api/v1/plugins/builtin'); if(cat&&cat.error) throw new Error(cat.error); }
+  catch(e){
+    // A failed read is not the same as "switched off": say what went wrong.
+    if(hhCur(version)){ $('#page').innerHTML=`<div class="empty">Could not load Handheld Sync: ${esc(e.message)}
+      <div class="row" style="justify-content:center"><button class="btn" id="hh-retry">Try again</button></div></div>`;
+      $('#hh-retry').onclick=()=>{ if(hhCur(version)) RENDER.handheld(); }; }
+    return;
+  }
   if(!hhCur(version)) return;
   const plugin=(cat.plugins||[]).find(p=>p.slug==='handheld-sync')||{};
   const about=`<p class="help">${esc(plugin.summary||'')}</p>
@@ -6499,7 +6507,8 @@ RENDER.handheld=async()=>{
     $('#page').innerHTML=`<div class="card"><h3>Handheld Sync</h3>${about}
       <div class="row"><button class="btn" id="hh-on">Turn on Handheld Sync</button>
       <a class="btn ghost" href="${esc(plugin.upstream_url||'https://github.com/gerpy/retrobridge')}" target="_blank" rel="noopener noreferrer">RetroBridge on GitHub</a></div></div>`;
-    $('#hh-on').onclick=async()=>{try{await hhPost('/api/v1/plugins/builtin/toggle',{slug:'handheld-sync',enabled:true});toast('Handheld Sync is on');RENDER.handheld();}catch(e){toast(e.message);}};
+    $('#hh-on').onclick=async()=>{try{await hhPost('/api/v1/plugins/builtin/toggle',{slug:'handheld-sync',enabled:true});
+      toast('Handheld Sync is on'); if(hhCur(version)) RENDER.handheld();}catch(e){toast(e.message);}};
     return;
   }
   let st, presets, tables;
@@ -6508,7 +6517,11 @@ RENDER.handheld=async()=>{
     if(st.error) throw new Error(st.error);
   }catch(e){ if(hhCur(version)) $('#page').innerHTML=`<div class="empty">Could not load Handheld Sync: ${esc(e.message)}</div>`; return; }
   if(!hhCur(version)) return;
-  const names=(tables.tables||[]).map(t=>t.name);
+  let names=(tables.tables||[]).map(t=>t.name);
+  let paintSeq=0;
+  // True while the same page and the same tab view are on screen: a late
+  // answer must not write into a view the user has left.
+  const still=seq=>hhCur(version)&&seq===paintSeq;
   const opts=(list,sel)=>list.map(n=>`<option value="${esc(n)}"${n===sel?' selected':''}>${esc(n)}</option>`).join('');
   const tabs=[['overview','Overview'],['project','Projections'],['deploy','Deploy'],['mappings','Mappings'],['tools','Collection tools'],['audits','Audits']];
   const jobBox=`<div class="card" id="hh-job-card"><h3>Current job</h3><div id="hh-job" class="help">No job yet.</div>
@@ -6552,7 +6565,8 @@ RENDER.handheld=async()=>{
       <label>LAN port and bandwidth limit<input id="${kind}-lanport" placeholder="22, off"></label>
       <label>WAN host (Tailscale etc.)<input id="${kind}-wanhost"></label>
       <label>WAN port and bandwidth limit<input id="${kind}-wanport" placeholder="22, 2M"></label>
-      ${kind==='deploy-rom'?`<label>Stop if more than this many deletes<input id="${kind}-maxdel" type="number" value="200"></label>`:''}
+      <label>SSH host keys (required; one line per address, from <code>ssh-keyscan host</code>)<textarea id="${kind}-keys" rows="2" spellcheck="false" placeholder="192.168.1.50 ssh-ed25519 AAAA..."></textarea></label>
+      ${kind==='deploy-rom'?`<label>Stop once this many files are deleted (0 or more; rclone may delete up to this many before it stops)<input id="${kind}-maxdel" type="number" min="0" step="1" value="200"></label>`:''}
       <label>Exclude templates<span>${Object.keys(st.templates||{}).map(t=>`<label class="inline"><input type="checkbox" data-hh-tpl="${kind}" value="${esc(t)}"> ${esc(t)}</label>`).join(' ')}</span></label>
     </div>
     <label>Per-system excludes (JSON, optional)<textarea id="${kind}-excl" rows="3" placeholder='{"psx":["*.sbi"]}'></textarea></label>
@@ -6560,12 +6574,13 @@ RENDER.handheld=async()=>{
   const table=(kind,title,cols)=>`<div class="card"><h3>${title}</h3>
     <table class="tbl"><thead><tr><th>Name</th><th>${cols[0]}</th><th>${cols[1]}</th><th></th></tr></thead><tbody>${presetRows(kind)}</tbody></table>
     ${kind.startsWith('project')?projectForm(kind):deployForm(kind)}</div>`;
-  const s=st.settings||{};
+  let s=st.settings||{};
   const views={
     overview:()=>`<div class="card"><h3>Handheld Sync</h3>${about}
       <div class="grid2"><label>Projections folder (same disk as the library)<input id="hh-root" value="${esc(s.projections_root)}" placeholder="${esc(s.suggested_projections_root)}"></label>
       <label>RomM address (optional; ROMarr's RomM is used when empty)<input id="hh-romm" value="${esc(s.romm_url)}"></label>
       <label>RomM API token (optional, needs collections.write to create collections)<input id="hh-token" type="password" autocomplete="off" placeholder="${s.romm_token_set?'saved; type to replace':''}"></label></div>
+      ${s.secrets_problem?`<div class="panel-note">${esc(s.secrets_problem)}</div>`:''}
       <div class="row"><button class="btn" id="hh-save-settings">Save</button>
       <button class="btn ghost" id="hh-health">Run health check</button><button class="btn ghost" id="hh-purge">Purge temp files and history</button>
       <button class="btn ghost" id="hh-off">Turn off Handheld Sync</button></div>
@@ -6575,7 +6590,8 @@ RENDER.handheld=async()=>{
       +table('deploy-rom','ROM deploys',['Pushes','Host'])+table('deploy-bios','BIOS deploys',['Pushes','Host']),
     mappings:()=>`<div class="card"><h3>OS folder mapping tables</h3>
       <p class="help">One line per platform: RomM slug, a tab, the device folder. BIOS tables use <code>.</code> for the BIOS root and <code>-</code> to skip.</p>
-      <div class="row"><select id="hh-table">${opts(names)}</select><input id="hh-newtable" placeholder="roms-mydevice"></div>
+      <div class="row"><select id="hh-table">${opts(names,HH_TABLE)}</select><input id="hh-newtable" placeholder="roms-mydevice"></div>
+      <div id="hh-table-note" class="help"></div>
       <textarea id="hh-table-text" rows="16" spellcheck="false"></textarea>
       <div class="row"><button class="btn" id="hh-table-save">Save table</button><button class="btn ghost" id="hh-table-restore">Restore default</button>
       <button class="btn ghost" id="hh-table-del">Delete table</button></div></div>
@@ -6608,11 +6624,14 @@ RENDER.handheld=async()=>{
       <div class="row"><button class="btn" data-hh-audit="arcade">Compare arcade sources</button></div></div>`,
   };
   const paint=()=>{
-    $('#page').innerHTML=`<div class="card"><div class="cat-bar" style="border-bottom:0;margin-bottom:0;padding-bottom:0">${tabs.map(([id,label])=>
-      `<span class="chip${HH_TAB===id?' on':''}" data-hh-tab="${id}">${esc(label)}</span>`).join('')}</div></div>${views[HH_TAB]()}${jobBox}`;
+    paintSeq++;
+    $('#page').innerHTML=`<div class="card"><div class="cat-bar" role="tablist" aria-label="Handheld Sync" style="border-bottom:0;margin-bottom:0;padding-bottom:0">${tabs.map(([id,label])=>
+      `<button type="button" role="tab" class="chip${HH_TAB===id?' on':''}" aria-selected="${HH_TAB===id}" data-hh-tab="${id}">${esc(label)}</button>`).join('')}</div></div>${views[HH_TAB]()}${jobBox}`;
     wire();
+    if(HH_LAST_JOB) showJob(HH_LAST_JOB);
   };
   const showJob=d=>{
+    HH_LAST_JOB=d;
     const el=$('#hh-job'); if(!el) return;
     const job=d.job;
     if(!job){el.textContent='No job yet.';return;}
@@ -6633,8 +6652,13 @@ RENDER.handheld=async()=>{
     if(!d.job||d.job.state!=='running'){clearInterval(HH_TIMER);HH_TIMER=null;}
   };
   const startPoll=()=>{if(HH_TIMER) clearInterval(HH_TIMER); HH_TIMER=setInterval(poll,2000); poll();};
-  const go2=async(url,body,msg)=>{try{const d=await hhPost(url,body); if(msg) toast(msg); startPoll(); return d;}catch(e){toast(e.message);}};
-  const reload=async()=>{presets=await j('/api/v1/handheld/presets'); tables=await j('/api/v1/handheld/mappings'); if(hhCur(version)) paint();};
+  const go2=async(url,body,msg)=>{try{const d=await hhPost(url,body); if(!hhCur(version)) return d; if(msg) toast(msg); startPoll(); return d;}catch(e){if(hhCur(version)) toast(e.message);}};
+  const reload=async()=>{
+    try{ const [p,t]=await Promise.all([j('/api/v1/handheld/presets'),j('/api/v1/handheld/mappings')]);
+      if(!hhCur(version)) return;
+      presets=p; tables=t; names=(tables.tables||[]).map(x=>x.name); paint();
+    }catch(e){ if(hhCur(version)) toast(e.message); }
+  };
   const fill=(kind,p)=>{
     const set=(id,v)=>{const el=$('#'+kind+'-'+id); if(el) el.value=v==null?'':v;};
     set('name',p.name);
@@ -6649,6 +6673,7 @@ RENDER.handheld=async()=>{
       set('lanhost',lan.host); set('lanport',[lan.port||22,lan.bwlimit||''].filter(Boolean).join(', '));
       set('wanhost',wan.host); set('wanport',[wan.port||22,wan.bwlimit||''].filter(Boolean).join(', '));
       set('maxdel',p.max_delete??200); set('excl',p.excludes?JSON.stringify(p.excludes):'');
+      set('keys',p.known_hosts||'');
       document.querySelectorAll(`[data-hh-tpl="${kind}"]`).forEach(c=>c.checked=(p.templates||[]).includes(c.value));
     }
     const det=$('#'+kind+'-name').closest('details'); if(det) det.open=true;
@@ -6656,6 +6681,7 @@ RENDER.handheld=async()=>{
   };
   const collect=kind=>{
     const v=id=>{const el=$('#'+kind+'-'+id); return el?el.value.trim():'';};
+    const raw=id=>{const el=$('#'+kind+'-'+id); return el?el.value:'';};
     const p={name:v('name')};
     if(kind.startsWith('project')){
       Object.assign(p,{target:v('target')||v('name'),mapping:v('mapping'),platforms:{mode:v('pmode'),slugs:hhList(v('pslugs'))}});
@@ -6666,20 +6692,27 @@ RENDER.handheld=async()=>{
     Object.assign(p,{source:v('source'),user:v('user'),remote_path:v('path'),use:v('use'),
       endpoints:{lan:ep(v('lanhost'),v('lanport')),wan:ep(v('wanhost'),v('wanport'))},
       templates:[...document.querySelectorAll(`[data-hh-tpl="${kind}"]:checked`)].map(c=>c.value),
-      excludes:hhJson(v('excl'),{})});
-    if(kind==='deploy-rom') p.max_delete=Number(v('maxdel')||200);
-    if(v('pass')) p.password=v('pass');
+      excludes:hhJson(v('excl'),{}),known_hosts:v('keys')});
+    if(kind==='deploy-rom'){
+      const md=v('maxdel');
+      if(md!==''&&!/^\d+$/.test(md)) throw new Error('Stop once this many files are deleted: give a whole number, 0 or more');
+      p.max_delete=md===''?200:Number(md);
+    }
+    // The password is sent exactly as typed: spaces are part of it.
+    if(raw('pass')) p.password=raw('pass');
     return p;
   };
   const tool=body=>go2('/api/v1/handheld/tools',body,'Started');
   const wire=()=>{
+    const seq=paintSeq;
     document.querySelectorAll('[data-hh-tab]').forEach(el=>el.onclick=()=>{HH_TAB=el.dataset.hhTab;paint();});
     $('#hh-cancel').onclick=()=>hhPost('/api/v1/handheld/job/cancel').then(()=>toast('Asked the job to stop')).catch(e=>toast(e.message));
     $('#hh-reset').onclick=()=>hhPost('/api/v1/handheld/job/reset').then(()=>{toast('Job reset');poll();}).catch(e=>toast(e.message));
     document.querySelectorAll('[data-hh-save]').forEach(el=>el.onclick=async()=>{
       const kind=el.dataset.hhSave; let preset;
-      try{preset=collect(kind);}catch(e){toast('The JSON box is not valid JSON');return;}
-      try{await hhPost('/api/v1/handheld/presets/save',{kind,preset,previous_name:$('#'+kind+'-name').dataset.previous||''});toast('Saved');reload();}catch(e){toast(e.message);}
+      try{preset=collect(kind);}catch(e){toast(e instanceof SyntaxError?'The JSON box is not valid JSON':e.message);return;}
+      try{await hhPost('/api/v1/handheld/presets/save',{kind,preset,previous_name:$('#'+kind+'-name').dataset.previous||''});
+        if(hhCur(version)){toast('Saved');reload();}}catch(e){if(hhCur(version)) toast(e.message);}
     });
     document.querySelectorAll('[data-hh-edit]').forEach(el=>el.onclick=()=>{
       const kind=el.dataset.hhEdit; const p=(presets[kind]||[]).find(x=>x.name===el.dataset.name); if(p) fill(kind,p);});
@@ -6705,24 +6738,43 @@ RENDER.handheld=async()=>{
     if(HH_TAB==='overview'){
       $('#hh-save-settings').onclick=async()=>{const body={projections_root:$('#hh-root').value.trim(),romm_url:$('#hh-romm').value.trim()};
         if($('#hh-token').value) body.romm_api_token=$('#hh-token').value;
-        try{await hhPost('/api/v1/handheld/settings',body);toast('Saved');}catch(e){toast(e.message);}};
+        try{const saved=await hhPost('/api/v1/handheld/settings',body);
+          if(!hhCur(version)) return;
+          // Keep what the server saved, so another tab and back shows it.
+          s=saved; st.settings=saved; toast('Saved'); if(still(seq)) paint();
+        }catch(e){if(hhCur(version)) toast(e.message);}};
       $('#hh-health').onclick=async()=>{const d=await j('/api/v1/handheld/health').catch(e=>({checks:[],error:e.message}));
-        if(!hhCur(version)) return;
-        $('#hh-health-out').innerHTML=`<table class="tbl"><tbody>${(d.checks||[]).map(c=>`<tr><td>${esc(c.check)}</td><td>${esc(c.state)}</td><td>${esc(c.detail)}</td></tr>`).join('')}</tbody></table>`;};
-      $('#hh-purge').onclick=()=>hhPost('/api/v1/handheld/purge').then(d=>toast(`Removed ${d.temp_files_removed} temporary files`)).catch(e=>toast(e.message));
-      $('#hh-off').onclick=async()=>{try{await hhPost('/api/v1/plugins/builtin/toggle',{slug:'handheld-sync',enabled:false});RENDER.handheld();}catch(e){toast(e.message);}};
+        if(!still(seq)) return;
+        $('#hh-health-out').innerHTML=d.error?`<div class="panel-note">${esc(d.error)}</div>`:
+          `<table class="tbl"><tbody>${(d.checks||[]).map(c=>`<tr><td>${esc(c.check)}</td><td>${esc(c.state)}</td><td>${esc(c.detail)}</td></tr>`).join('')}</tbody></table>`;};
+      $('#hh-purge').onclick=()=>hhPost('/api/v1/handheld/purge').then(d=>{if(hhCur(version)) toast(`Removed ${d.temp_files_removed} temporary files`);}).catch(e=>{if(hhCur(version)) toast(e.message);});
+      $('#hh-off').onclick=async()=>{try{await hhPost('/api/v1/plugins/builtin/toggle',{slug:'handheld-sync',enabled:false}); if(hhCur(version)) RENDER.handheld();}catch(e){if(hhCur(version)) toast(e.message);}};
     }
     if(HH_TAB==='mappings'){
-      const load=async()=>{const n=$('#hh-table').value; if(!n) return; const d=await j('/api/v1/handheld/mapping?name='+encodeURIComponent(n)).catch(()=>({text:''})); if(hhCur(version)) $('#hh-table-text').value=d.text||'';};
+      // Each read gets a number; only the newest one for this view may fill
+      // the editor, and a failed read leaves Save off so a blank box can
+      // never be written over a table.
+      let loadSeq=0, loaded=false;
+      const saveBtn=$('#hh-table-save'), note=$('#hh-table-note');
+      const load=async()=>{const n=$('#hh-table').value; if(!n) return; HH_TABLE=n;
+        const mine=++loadSeq; loaded=false; saveBtn.disabled=!$('#hh-newtable').value.trim(); note.textContent='Loading…';
+        let d;
+        try{ d=await j('/api/v1/handheld/mapping?name='+encodeURIComponent(n)); if(d&&d.error) throw new Error(d.error); }
+        catch(e){ if(still(seq)&&mine===loadSeq){ note.textContent=`Could not read ${n}: ${e.message}. Save stays off until it loads.`; $('#hh-table-text').value=''; } return; }
+        if(!still(seq)||mine!==loadSeq) return;
+        $('#hh-table-text').value=d.text||''; note.textContent=''; loaded=true; saveBtn.disabled=false;};
       $('#hh-table').onchange=load; load();
-      j('/api/v1/handheld/protected').then(d=>{if(hhCur(version)) $('#hh-prot').value=d.text||'';});
+      // A new table name saves the box as a new table, so it needs no read.
+      $('#hh-newtable').oninput=()=>{ saveBtn.disabled=!($('#hh-newtable').value.trim()||loaded); };
+      j('/api/v1/handheld/protected').then(d=>{if(still(seq)) $('#hh-prot').value=d.text||'';}).catch(e=>{if(still(seq)) toast(e.message);});
       const tname=()=>$('#hh-newtable').value.trim()||$('#hh-table').value;
-      $('#hh-table-save').onclick=async()=>{try{const d=await hhPost('/api/v1/handheld/mappings/save',{name:tname(),text:$('#hh-table-text').value});
-        if(d.ok===false){toast((d.errors||[]).slice(0,3).join('; '));return;} toast('Saved');reload();}catch(e){toast(e.message);}};
-      $('#hh-table-restore').onclick=async()=>{try{const d=await hhPost('/api/v1/handheld/mappings/restore',{name:$('#hh-table').value});if(d.ok===false) toast(d.error); else load();}catch(e){toast(e.message);}};
-      $('#hh-table-del').onclick=async()=>{if(!confirm('Delete this table?')) return; try{await hhPost('/api/v1/handheld/mappings/delete',{name:$('#hh-table').value});reload();}catch(e){toast(e.message);}};
-      $('#hh-prot-save').onclick=()=>hhPost('/api/v1/handheld/protected/save',{text:$('#hh-prot').value}).then(()=>toast('Saved')).catch(e=>toast(e.message));
-      $('#hh-prot-restore').onclick=()=>hhPost('/api/v1/handheld/protected/restore').then(()=>{toast('Restored');paint();}).catch(e=>toast(e.message));
+      saveBtn.onclick=async()=>{const name=tname(); try{const d=await hhPost('/api/v1/handheld/mappings/save',{name,text:$('#hh-table-text').value});
+        if(!hhCur(version)) return;
+        if(d.ok===false){toast((d.errors||[]).slice(0,3).join('; '));return;} toast('Saved'); HH_TABLE=name; reload();}catch(e){if(hhCur(version)) toast(e.message);}};
+      $('#hh-table-restore').onclick=async()=>{try{const d=await hhPost('/api/v1/handheld/mappings/restore',{name:$('#hh-table').value}); if(!still(seq)) return; if(d.ok===false) toast(d.error); else load();}catch(e){if(hhCur(version)) toast(e.message);}};
+      $('#hh-table-del').onclick=async()=>{if(!confirm('Delete this table?')) return; try{await hhPost('/api/v1/handheld/mappings/delete',{name:$('#hh-table').value}); if(hhCur(version)){HH_TABLE=''; reload();}}catch(e){if(hhCur(version)) toast(e.message);}};
+      $('#hh-prot-save').onclick=()=>hhPost('/api/v1/handheld/protected/save',{text:$('#hh-prot').value}).then(()=>{if(hhCur(version)) toast('Saved');}).catch(e=>{if(hhCur(version)) toast(e.message);});
+      $('#hh-prot-restore').onclick=()=>hhPost('/api/v1/handheld/protected/restore').then(()=>{if(!hhCur(version)) return; toast('Restored'); if(still(seq)) paint();}).catch(e=>{if(hhCur(version)) toast(e.message);});
     }
     if(HH_TAB==='tools'){
       const sel=id=>{try{return hhJson($('#'+id).value,null);}catch(e){toast('Selection '+id.slice(-1).toUpperCase()+' is not valid JSON');throw e;}};

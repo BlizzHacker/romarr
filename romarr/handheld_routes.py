@@ -91,6 +91,9 @@ def _call(table: dict, service, path: str, arg: dict) -> tuple[int, dict]:
         return 400, {"error": str(err) or "not found"}
     except (KeyError, TypeError, ValueError) as err:
         return 400, {"error": f"invalid request: {err}"}
+    except OSError as err:
+        # A disk problem (full, read-only, permissions): say so, never "Saved".
+        return 500, {"error": err.strerror or str(err)}
 
 
 def get_route(service, path: str, query: dict) -> tuple[int, dict]:

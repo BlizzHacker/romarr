@@ -34,6 +34,7 @@ import errno
 import hashlib
 import json
 import os
+import secrets
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -43,6 +44,14 @@ from .handheld_profiles import ALWAYS_PROTECTED, is_protected, safe_folder
 
 ROM_MANIFEST = ".handheld-manifest.json"
 BIOS_MANIFEST = ".handheld-bios-manifest.json"
+#: Written after an apply that finished with no error and was not cancelled;
+#: removed first thing by the next apply. A real (non dry-run) ROM push needs it.
+BUILT_MARKER = ".handheld-built"
+#: Handheld Sync's own staging folder inside each projection. Every temp file
+#: it makes goes here under a random name, so purge removes only files in a
+#: folder Handheld Sync made, never something of the operator's that happens
+#: to match a pattern.
+STAGE_DIR = ".handheld-tmp"
 TEMP_SUFFIX = ".hs-tmp"
 
 ARCADE_PLATFORMS = frozenset({"arcade", "fbneo", "fba", "mame", "mame-advmame",
@@ -59,6 +68,26 @@ class Cancelled(Exception):
     """The operator stopped the job."""
 
 
+class ManifestError(ValueError):
+    """A projection's manifest exists but cannot be trusted; nothing is changed."""
+
+
+def protected_path(rel: str, protected) -> bool:
+    """Whether a destination sits in a protected folder.
+
+    The operator's protected packs apply to the top-level folder only (that is
+    how packs are written). ``ALWAYS_PROTECTED`` folders (saves, states,
+    media...) are protected at any depth, so ``gba/saves`` is as safe as
+    ``saves``.
+    """
+    parts = [p for p in str(rel).replace("\\", "/").split("/") if p]
+    if not parts:
+        return False
+    if is_protected(parts[0], protected):
+        return True
+    return any(is_protected(part, ALWAYS_PROTECTED) for part in parts[:-1])
+
+
 @dataclass
 class Plan:
     """What a projection would change in one target folder."""
@@ -70,6 +99,9 @@ class Plan:
     adds: list[str] = field(default_factory=list)
     updates: list[str] = field(default_factory=list)
     deletes: list[str] = field(default_factory=list)
+    #: manifest names that now only differ in case from a wanted name and are
+    #: the same file on disk: dropped from the manifest, never deleted.
+    renamed: list[str] = field(default_factory=list)
     unchanged: int = 0
     warnings: list[str] = field(default_factory=list)
     missing_on_disk: list[str] = field(default_factory=list)
@@ -227,18 +259,28 @@ def _m3u(lines: list[str]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _game_entries(src: Path, folder: str, layout: str, disc_dir: str) -> tuple[dict, dict]:
-    """(links, texts) for one game: relative destination -> source / playlist."""
+def _game_entries(src: Path, folder: str, layout: str, disc_dir: str) -> tuple[dict, dict, str]:
+    """(links, texts, note) for one game: relative destination -> source / playlist.
+
+    ``note`` is set when the layout had to change, e.g. a flat layout that
+    would put two files with one name (``Disc 1/Game.cue``, ``Disc 2/Game.cue``)
+    on the same path keeps the game in its own folder instead.
+    """
     links: dict[str, str] = {}
     texts: dict[str, str] = {}
     if src.is_file():
         links[f"{folder}/{src.name}"] = str(src)
-        return links, texts
+        return links, texts, ""
     files = sorted(p for p in src.rglob("*") if p.is_file() and p.name.lower() not in _JUNK)
     discs = _disc_files(src)
     has_playlist = bool(discs) and discs[0].suffix.lower() == ".m3u"
     name = src.name
     if layout == "flat":
+        flat_names = [p.name.lower() for p in files]
+        if len(set(flat_names)) != len(flat_names):
+            links, texts, _ = _game_entries(src, folder, "folder", disc_dir)
+            return links, texts, (f"{folder}/{name}: two files share a name, so the game "
+                                  "keeps its own folder instead of the flat layout")
         for path in files:
             links[f"{folder}/{path.name}"] = str(path)
         if len(discs) > 1 and not has_playlist:
@@ -263,7 +305,7 @@ def _game_entries(src: Path, folder: str, layout: str, disc_dir: str) -> tuple[d
             else:
                 entries = [f"{disc_dir}/{name}/{d.relative_to(src).as_posix()}" for d in discs]
             texts[f"{folder}/{name}.m3u"] = _m3u(entries)
-    return links, texts
+    return links, texts, ""
 
 
 def read_manifest(path: Path) -> dict:
@@ -272,16 +314,28 @@ def read_manifest(path: Path) -> dict:
     The manifest says which files a projection may replace or remove, so an
     entry that climbs out of the folder (``../``) or is absolute is dropped:
     a hand-edited manifest must never point a delete outside the projection.
+    No manifest is a first run and reads as empty; a manifest that is there
+    but unreadable or malformed raises ``ManifestError`` before anything is
+    planned, so a bad hand edit stops the job instead of changing files.
     """
+    where = f"{path.parent.name}/{path.name}"
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return {}
-    if not isinstance(data, dict):
-        return {}
-    files = data.get("files")
-    if isinstance(files, dict):
-        data["files"] = {k: v for k, v in files.items() if isinstance(k, str) and _inside(k)}
+    except OSError as exc:
+        raise ManifestError(f"{where} cannot be read ({exc.strerror or exc})") from exc
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise ManifestError(f"{where} is not valid JSON; fix it, or remove it to start "
+                            "that projection's ownership over") from exc
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or not isinstance(files if files is not None else {}, dict):
+        raise ManifestError(f"{where} is not a Handheld Sync manifest (\"files\" must be "
+                            "an object); fix it, or remove it to start over")
+    data["files"] = {k: v for k, v in (files or {}).items()
+                     if isinstance(k, str) and _inside(k) and isinstance(v, dict)}
     return data
 
 
@@ -327,14 +381,16 @@ def plan_roms(roms: list[dict], collections: list[dict], *, library_root: Path,
         if not safe_folder(folder):
             plan.warnings.append(f"{folder!r} is not a safe device folder; skipped")
             continue
-        if is_protected(folder.split("/")[0], protected):
+        if protected_path(folder + "/x", protected):
             plan.warnings.append(f"{folder} is a protected folder; nothing is written there")
             continue
         src = rom_source_path(library_root, rom)
         if src is None:
             plan.missing_on_disk.append(f"{rom.get('fs_path')}/{rom.get('fs_name')}")
             continue
-        links, texts = _game_entries(src, folder, layout, disc_dir)
+        links, texts, note = _game_entries(src, folder, layout, disc_dir)
+        if note:
+            plan.warnings.append(note)
         source = arcade_source(rom)
         for dest, path in links.items():
             prior = owner.get(dest.lower())
@@ -381,11 +437,21 @@ def plan_roms(roms: list[dict], collections: list[dict], *, library_root: Path,
                 plan.updates.append(dest)
             else:
                 plan.warnings.append(f"{dest} exists and was not made by Handheld Sync; left as it is")
-    wanted = {d.lower() for d in (*plan.links, *plan.texts)}
+    wanted = {*plan.links, *plan.texts}
+    folded = {d.lower(): d for d in wanted}
     for dest in sorted(previous):
-        if dest.lower() not in wanted and not is_protected(dest.split("/")[0], protected):
-            if (target / dest).exists() or (target / dest).is_symlink():
-                plan.deletes.append(dest)
+        if dest in wanted or protected_path(dest, protected):
+            continue
+        path = target / dest
+        if not (path.exists() or path.is_symlink()):
+            continue
+        twin = folded.get(dest.lower())
+        if twin is not None and _same_file(path, target / twin):
+            # A case-only mapping change on a case-insensitive filesystem:
+            # the old and new names are one file, so it stays.
+            plan.renamed.append(dest)
+            continue
+        plan.deletes.append(dest)
     return plan
 
 
@@ -408,12 +474,19 @@ def _confine(root: Path, path: Path) -> Path:
     return path
 
 
-def _fresh_tmp(dest: Path) -> Path:
-    """The temp file beside ``dest``, removed first so nothing old is followed."""
-    tmp = dest.with_name(f".{dest.name}{TEMP_SUFFIX}")
-    if os.path.lexists(tmp):
-        tmp.unlink()
-    return tmp
+def stage_dir(target: Path) -> Path:
+    """The projection's own staging folder, made if needed; never a symlink."""
+    stage = target / STAGE_DIR
+    if stage.is_symlink():
+        raise OSError(errno.EPERM, f"{STAGE_DIR} is a link; remove it and apply again")
+    stage.mkdir(exist_ok=True)
+    if stage.is_symlink() or not stage.is_dir():
+        raise OSError(errno.EPERM, f"{STAGE_DIR} is not a folder; remove it and apply again")
+    return stage
+
+
+def _tmp_name(stage: Path) -> Path:
+    return stage / f"{secrets.token_hex(8)}{TEMP_SUFFIX}"
 
 
 def _write_new(tmp: Path, data: bytes) -> None:
@@ -424,23 +497,32 @@ def _write_new(tmp: Path, data: bytes) -> None:
         handle.write(data)
 
 
+def _publish(tmp: Path, dest: Path) -> None:
+    try:
+        os.replace(tmp, dest)
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def owned_temp_files(root: Path):
-    """Temp files Handheld Sync left behind: ``.<name>.hs-tmp`` inside a folder
-    that has one of its manifests, never anything else that happens to match."""
-    for manifest in [*root.glob(f"*/{ROM_MANIFEST}"), *root.glob(f"*/{BIOS_MANIFEST}")]:
-        folder = manifest.parent
-        if folder.is_symlink():
+    """Temp files Handheld Sync left behind: files in a projection's own
+    ``.handheld-tmp`` staging folder, never anything else that happens to match."""
+    for child in sorted(root.iterdir()):
+        if child.is_symlink() or not child.is_dir():
             continue
-        for tmp in folder.rglob(f".*{TEMP_SUFFIX}"):
-            if tmp.is_file() or tmp.is_symlink():
+        stage = child / STAGE_DIR
+        if stage.is_symlink() or not stage.is_dir():
+            continue
+        for tmp in stage.iterdir():
+            if tmp.name.endswith(TEMP_SUFFIX) and (tmp.is_symlink() or tmp.is_file()):
                 yield tmp
 
 
-def _link(src: Path, dest: Path, root: Path | None = None) -> None:
-    if root is not None:
-        _confine(root, dest)
+def _link(src: Path, dest: Path, root: Path, stage: Path) -> None:
+    _confine(root, dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = _fresh_tmp(dest)
+    tmp = _tmp_name(stage)
     try:
         os.link(src, tmp)
     except OSError as exc:
@@ -448,16 +530,20 @@ def _link(src: Path, dest: Path, root: Path | None = None) -> None:
             raise OSError(errno.EXDEV, "The projections folder must be on the same "
                           "filesystem as the library for hardlinks") from exc
         raise
-    os.replace(tmp, dest)
+    _publish(tmp, dest)
 
 
-def _write_text(dest: Path, text: str, root: Path | None = None) -> None:
+def _write_text(dest: Path, text: str, stage: Path, root: Path | None = None) -> None:
     if root is not None:
         _confine(root, dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = _fresh_tmp(dest)
-    _write_new(tmp, text.encode("utf-8"))
-    os.replace(tmp, dest)
+    tmp = _tmp_name(stage)
+    try:
+        _write_new(tmp, text.encode("utf-8"))
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        raise
+    _publish(tmp, dest)
 
 
 def apply_roms(plan: Plan, *, cancel: threading.Event | None = None,
@@ -466,30 +552,41 @@ def apply_roms(plan: Plan, *, cancel: threading.Event | None = None,
     target = plan.target
     target.mkdir(parents=True, exist_ok=True)
     manifest_path = target / ROM_MANIFEST
-    previous = read_manifest(manifest_path).get("files") or {}
-    files = {k: v for k, v in previous.items()}
+    files = dict(read_manifest(manifest_path).get("files") or {})
+    stage = stage_dir(target)
+    # Until this apply finishes cleanly the folder is not a complete build,
+    # and a real push must not mirror it onto a device.
+    built = _confine(target, target / BUILT_MARKER)
+    if os.path.lexists(built):
+        built.unlink()
     todo = [*plan.adds, *plan.updates]
-    done = 0
+    done = written = 0
     errors = []
+    fatal = False
     for dest in todo:
         if cancel is not None and cancel.is_set():
             break
         try:
             if dest in plan.links:
-                _link(Path(plan.links[dest]), target / dest, target)
+                _link(Path(plan.links[dest]), target / dest, target, stage)
                 files[dest] = {"kind": "link", "src": plan.links[dest]}
             else:
-                _write_text(target / dest, plan.texts[dest], target)
+                _write_text(target / dest, plan.texts[dest], stage, target)
                 files[dest] = {"kind": "m3u"}
+            written += 1
         except OSError as exc:
             errors.append(f"{dest}: {exc.strerror or exc}")
             if exc.errno == errno.EXDEV:
+                fatal = True  # every later link would fail the same way
                 break
         done += 1
         if progress:
             progress(done, len(todo))
     removed = 0
-    if not (cancel is not None and cancel.is_set()):
+    cancelled = bool(cancel is not None and cancel.is_set())
+    # After a cancel or a hardlink failure the new files are not all there, so
+    # the old ones they replace are kept: pruning waits for a complete run.
+    if not cancelled and not fatal:
         for dest in plan.deletes:
             path = target / dest
             try:
@@ -501,10 +598,17 @@ def apply_roms(plan: Plan, *, cancel: threading.Event | None = None,
                 _prune_empty(path.parent, target)
             except OSError as exc:
                 errors.append(f"{dest}: {exc.strerror or exc}")
-    _write_text(manifest_path, json.dumps({"version": 1, "files": files}, indent=1, sort_keys=True))
-    inventory = write_inventory(target)
-    return {"written": done - len(errors), "removed": removed, "errors": errors[:200],
-            "inventory": inventory, "cancelled": bool(cancel is not None and cancel.is_set())}
+        for dest in plan.renamed:
+            files.pop(dest, None)
+    _write_text(manifest_path, json.dumps({"version": 1, "files": files}, indent=1,
+                                          sort_keys=True), stage, target)
+    inventory = write_inventory(target, stage)
+    complete = not errors and not cancelled
+    if complete:
+        _write_text(built, "complete\n", stage, target)
+    return {"written": written, "removed": removed, "errors": errors[:200],
+            "error_count": len(errors), "inventory": inventory, "cancelled": cancelled,
+            "complete": complete}
 
 
 def _prune_empty(folder: Path, stop: Path) -> None:
@@ -521,8 +625,9 @@ def inventory_rows(target: Path) -> list[tuple[str, str]]:
     rows = []
     skip = {name.lower() for name in ALWAYS_PROTECTED}
     for dirpath, dirnames, filenames in os.walk(target):
-        dirnames[:] = sorted(d for d in dirnames if d.lower() not in skip)
         rel = Path(dirpath).relative_to(target).as_posix()
+        dirnames[:] = sorted(d for d in dirnames if d.lower() not in skip
+                             and not (rel == "." and d == STAGE_DIR))
         for name in sorted(filenames):
             if rel == "." and name.startswith(".handheld-"):
                 continue
@@ -532,11 +637,11 @@ def inventory_rows(target: Path) -> list[tuple[str, str]]:
     return rows
 
 
-def write_inventory(target: Path) -> str:
+def write_inventory(target: Path, stage: Path) -> str:
     """``<target>.tsv`` beside the projection: one ``folder<TAB>file`` row each."""
     path = target.with_name(target.name + ".tsv")
     lines = ["folder\tfile"] + [f"{a}\t{b}" for a, b in inventory_rows(target)]
-    _write_text(path, "\n".join(lines) + "\n")
+    _write_text(path, "\n".join(lines) + "\n", stage)
     return str(path)
 
 
@@ -556,6 +661,8 @@ def bios_destination(fw: dict, table: dict[str, str]) -> str | None:
         if rule is not None:
             if rule == "-":
                 return None
+            if rule == ".":
+                return name  # this file, under its own name, at the BIOS root
             return rule if safe_folder(rule) else None
     for slug in (fw.get("platform_slug"), fw.get("platform_fs_slug")):
         sub = table.get(str(slug or "").lower())
@@ -584,6 +691,7 @@ def plan_bios(firmware: list[dict], *, target: Path, table: dict[str, str],
     plan = Plan(target=target)
     previous = read_manifest(target / BIOS_MANIFEST).get("files") or {}
     chosen: dict[str, dict] = {}
+    taken: set[str] = set()
     unmapped = set()
     for fw in firmware:
         if not in_step_a(fw, platforms):
@@ -595,9 +703,13 @@ def plan_bios(firmware: list[dict], *, target: Path, table: dict[str, str],
             if slug and slug.lower() not in table:
                 unmapped.add(slug)
             continue
-        if dest.lower() in {d.lower() for d in chosen}:
+        if protected_path(dest, ()):
+            plan.warnings.append(f"{dest} is in a protected folder; skipped")
+            continue
+        if dest.lower() in taken:
             plan.warnings.append(f"{dest}: two firmware files map here; kept the first")
             continue
+        taken.add(dest.lower())
         chosen[dest] = fw
     if unmapped:
         plan.warnings.append("Not in the BIOS table, skipped: " + ", ".join(sorted(unmapped)))
@@ -621,7 +733,7 @@ def plan_bios(firmware: list[dict], *, target: Path, table: dict[str, str],
         else:
             plan.warnings.append(f"{dest} exists and was not made by Handheld Sync; left as it is")
     for dest in sorted(previous):
-        if dest not in chosen and (target / dest).exists():
+        if dest not in chosen and not protected_path(dest, ()) and (target / dest).exists():
             plan.deletes.append(dest)
     return plan
 
@@ -634,6 +746,7 @@ def apply_bios(plan: Plan, fetch: Callable[[dict], bytes], *,
     target.mkdir(parents=True, exist_ok=True)
     manifest_path = target / BIOS_MANIFEST
     files = dict(read_manifest(manifest_path).get("files") or {})
+    stage = stage_dir(target)
     todo = [*plan.adds, *plan.updates]
     errors = []
     done = 0
@@ -654,9 +767,13 @@ def apply_bios(plan: Plan, fetch: Callable[[dict], bytes], *,
         try:
             _confine(target, path)
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = _fresh_tmp(path)
-            _write_new(tmp, data)
-            os.replace(tmp, path)
+            tmp = _tmp_name(stage)
+            try:
+                _write_new(tmp, data)
+            except OSError:
+                tmp.unlink(missing_ok=True)
+                raise
+            _publish(tmp, path)
         except OSError as exc:
             errors.append(f"{dest}: {exc.strerror or exc}")
             continue
@@ -679,9 +796,10 @@ def apply_bios(plan: Plan, fetch: Callable[[dict], bytes], *,
             except OSError as exc:
                 # Keep the entry so a later run can still remove it.
                 errors.append(f"{dest}: {exc.strerror or exc}")
-    _write_text(manifest_path, json.dumps({"version": 1, "files": files}, indent=1, sort_keys=True))
+    _write_text(manifest_path, json.dumps({"version": 1, "files": files}, indent=1,
+                                          sort_keys=True), stage, target)
     return {"written": done, "removed": removed, "errors": errors[:200],
-            "inventory": write_inventory(target),
+            "error_count": len(errors), "inventory": write_inventory(target, stage),
             "cancelled": bool(cancel is not None and cancel.is_set())}
 
 

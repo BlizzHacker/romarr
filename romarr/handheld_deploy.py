@@ -42,10 +42,13 @@ from pathlib import Path
 from typing import Callable
 
 from .handheld_profiles import ALWAYS_PROTECTED
+from .handheld_projection import BIOS_MANIFEST, BUILT_MARKER, ROM_MANIFEST, STAGE_DIR
 
 SYSTEM_EXCLUDES = (".DS_Store", "._*", "Thumbs.db", "desktop.ini", "@eaDir/**",
-                   "#recycle/**", ".stversions/**", "*.hs-tmp",
-                   "/.handheld-manifest.json", "/.handheld-bios-manifest.json")
+                   "#recycle/**", ".stversions/**", "*.hs-tmp", f"/{STAGE_DIR}/**",
+                   f"/{ROM_MANIFEST}", f"/{BIOS_MANIFEST}", f"/{BUILT_MARKER}")
+#: Seconds rclone gets to stop after a cancel before it is killed.
+STOP_GRACE = 10
 
 #: Ready-made per-system exclude sets an operator can tick.
 EXCLUDE_TEMPLATES = {
@@ -63,6 +66,9 @@ _USER = re.compile(r"^[A-Za-z0-9._\-]{1,64}$")
 _BWLIMIT = re.compile(r"^(off|\d+(\.\d+)?[BKMGbkmg]?(:\d+(\.\d+)?[BKMGbkmg]?)?)$")
 _SKIPPED = re.compile(r"Skipped (copy|delete|update modification time|make directory|remove directory)"
                       r" as --dry-run is set")
+_KEYTYPE = re.compile(r"^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|"
+                      r"sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com)$")
+_B64 = re.compile(r"^[A-Za-z0-9+/]{16,}={0,2}$")
 _TEXT_LINE = re.compile(r"^\S+ \S+ NOTICE: (.+?): Skipped (copy|delete) as --dry-run is set")
 
 
@@ -70,8 +76,29 @@ class DeployError(Exception):
     """An operator-fixable problem with a deploy preset."""
 
 
+class SecretsUnreadable(DeployError):
+    """The secret store exists but cannot be read; nothing is written over it."""
+
+
 def rclone_binary() -> str:
+    """The rclone to run: ``$ROMARR_RCLONE`` when it names a program, then PATH.
+
+    The same order Cloud Storage uses, so one install serves both.
+    """
+    configured = os.environ.get("ROMARR_RCLONE", "")
+    if configured and os.path.isfile(configured) and os.access(configured, os.X_OK):
+        return configured
     return shutil.which("rclone") or ""
+
+
+def max_delete(preset: dict) -> int:
+    """The preset's ``--max-delete`` cap: a whole number, 0 or more."""
+    raw = preset.get("max_delete", 200)
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 0:
+        return raw
+    if isinstance(raw, str) and raw.strip().isdigit():
+        return int(raw.strip())
+    raise DeployError("max-delete must be a whole number, 0 or more")
 
 
 def rclone_version() -> str:
@@ -107,14 +134,39 @@ class SecretStore:
         self._lock = threading.Lock()
 
     def _load(self) -> dict:
+        """The stored secrets; a missing file is an empty store.
+
+        Any other failure raises ``SecretsUnreadable``: saving one password
+        over a file that could not be read would wipe every other one.
+        """
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            text = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             return {}
-        return data if isinstance(data, dict) else {}
+        except OSError as exc:
+            raise SecretsUnreadable(f"{self.path} cannot be read ({exc.strerror or exc}); "
+                                    "fix its permissions, then try again") from None
+        try:
+            data = json.loads(text)
+        except ValueError:
+            data = None
+        if not isinstance(data, dict):
+            raise SecretsUnreadable(f"{self.path} is damaged; move it aside to start over "
+                                    "(saved passwords will need entering again)")
+        return data
+
+    def problem(self) -> str:
+        try:
+            self._load()
+        except SecretsUnreadable as exc:
+            return str(exc)
+        return ""
 
     def has(self, key: str) -> bool:
-        return bool(self._load().get(key))
+        try:
+            return bool(self._load().get(key))
+        except SecretsUnreadable:
+            return False
 
     def get(self, key: str) -> str:
         return str(self._load().get(key) or "")
@@ -127,11 +179,15 @@ class SecretStore:
             else:
                 data.pop(key, None)
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_name(self.path.name + ".tmp")
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(data, handle)
-            os.replace(tmp, self.path)
+            fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".secrets-", suffix=".tmp")
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                    json.dump(data, handle)
+                os.replace(tmp, self.path)
+            except OSError:
+                Path(tmp).unlink(missing_ok=True)
+                raise
             os.chmod(self.path, 0o600)
 
     def rename(self, old: str, new: str) -> None:
@@ -204,9 +260,49 @@ def _env(preset: dict, point: dict, password: str) -> dict:
                 "RCLONE_SFTP_DISABLE_HASHCHECK": "true"})
     if password:
         env["RCLONE_SFTP_PASS"] = password
-    if preset.get("known_hosts_file"):
-        env["RCLONE_SFTP_KNOWN_HOSTS_FILE"] = str(preset["known_hosts_file"])
     return env
+
+
+def host_keys(preset: dict, point: dict) -> str:
+    """The known_hosts lines that pin this endpoint's SSH server key.
+
+    A password is only ever sent to a server whose key matches, so a
+    look-alike on the network cannot collect it. The preset holds one or more
+    ``ssh-keyscan``-style lines (``host key-type base64-key``); a line for the
+    host itself (or ``[host]:port``) is required for the endpoint in use.
+    """
+    text = str(((preset.get("endpoints") or {}).get(point["name"]) or {}).get("host_key")
+               or preset.get("known_hosts") or "").strip()
+    if not text:
+        raise DeployError(f"Add the handheld's SSH host key for the {point['name'].upper()} "
+                          "address (run ssh-keyscan on it, or copy its line from known_hosts)")
+    lines = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) < 3 or not _KEYTYPE.match(parts[1]) or not _B64.match(parts[2]):
+            raise DeployError("Each host key line must look like: host ssh-ed25519 AAAA...")
+        lines.append(" ".join(parts[:3]))
+    if not lines:
+        raise DeployError("The SSH host key is empty")
+    host = point["host"]
+    names = {host, f"[{host}]:{point['port']}"}
+    if not any(names & set(line.split()[0].split(",")) or line.split()[0].startswith("|1|")
+               for line in lines):
+        raise DeployError(f"None of the host key lines is for {host}; "
+                          f"add one that starts with {host}")
+    return "\n".join(lines) + "\n"
+
+
+def _trust_file(preset: dict, point: dict) -> Path:
+    """A private known_hosts file for one rclone run; the caller removes it."""
+    content = host_keys(preset, point)
+    fd, name = tempfile.mkstemp(prefix="romarr-handheld-", suffix=".known_hosts")
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(content)
+    return Path(name)
 
 
 def build_command(preset: dict, *, source: Path, kind: str, protected: list[str],
@@ -222,13 +318,7 @@ def build_command(preset: dict, *, source: Path, kind: str, protected: list[str]
             "--ignore-case", "--use-json-log", "-v", "--stats", "2s",
             "--stats-log-level", "NOTICE", "--transfers", "2", "--checkers", "4"]
     if kind == "rom":
-        argv.append("--delete-after")
-        try:
-            max_delete = int(preset.get("max_delete", 200))
-        except (TypeError, ValueError):
-            max_delete = 200
-        if max_delete >= 0:
-            argv += ["--max-delete", str(max_delete)]
+        argv += ["--delete-after", "--max-delete", str(max_delete(preset))]
     if point["bwlimit"]:
         argv += ["--bwlimit", point["bwlimit"]]
     if dry_run:
@@ -275,63 +365,107 @@ def parse_line(line: str) -> dict | None:
     return None
 
 
+def _stop(proc: subprocess.Popen) -> int:
+    """Ask rclone to stop, kill it if it does not, and reap it."""
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            return proc.wait(timeout=STOP_GRACE)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    return proc.wait()
+
+
 def run(preset: dict, *, source: Path, kind: str, protected: list[str], password: str,
         dry_run: bool, which: str | None = None, cancel: threading.Event | None = None,
         progress: Callable[[dict], None] | None = None) -> dict:
-    """Run one deploy (or its dry run) and summarise what rclone did."""
+    """Run one deploy (or its dry run) and summarise what rclone did.
+
+    rclone is always stopped and reaped before this returns, whether the run
+    ends, is cancelled (watched apart from its log, so a quiet rclone still
+    stops) or something here raises.
+    """
     source = Path(source)
     if not source.is_dir():
         raise DeployError(f"{source} does not exist yet; build the projection first")
+    if kind == "rom" and not dry_run and not (source / BUILT_MARKER).is_file():
+        # A push mirrors the folder and deletes what is not in it, so it
+        # needs a projection that finished: not one that failed or was stopped.
+        raise DeployError(f"{source.name} has no complete build: the last apply failed, was "
+                          "stopped or has not run. Apply the projection again, then push.")
+    point = endpoint(preset, which)
     filter_file = write_filter(exclude_rules(preset, protected, kind=kind))
+    trust = None
+    proc = None
     try:
         argv, point = build_command(preset, source=source, kind=kind, protected=protected,
                                     dry_run=dry_run, filter_file=filter_file, which=which)
         env = _env(preset, point, password)
+        trust = _trust_file(preset, point)
+        env["RCLONE_SFTP_KNOWN_HOSTS_FILE"] = str(trust)
         copies, deletes, errors, other = [], [], [], []
         stats: dict = {}
         proc = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE,  # noqa: S603
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 text=True, errors="replace")
         assert proc.stdout is not None
-        for raw in proc.stdout:
-            if cancel is not None and cancel.is_set():
-                proc.terminate()
-                break
-            event = parse_line(raw)
-            if not event:
-                continue
-            if "stats" in event:
-                stats = event["stats"]
-                if progress:
-                    progress(stats)
-            elif event.get("skipped") == "copy":
-                copies.append(event["object"])
-            elif event.get("skipped") == "delete":
-                deletes.append(event["object"])
-            elif "error" in event:
-                errors.append(event["error"])
-            elif "text" in event and len(other) < 50:
-                other.append(event["text"])
+        done = threading.Event()
+        if cancel is not None:
+            running = proc
+
+            def watch():
+                while not done.is_set():
+                    if cancel.wait(0.5):
+                        if running.poll() is None:
+                            running.terminate()
+                        return
+
+            threading.Thread(target=watch, name="handheld-deploy-cancel", daemon=True).start()
+        try:
+            for raw in proc.stdout:
+                event = parse_line(raw)
+                if not event:
+                    continue
+                if "stats" in event:
+                    stats = event["stats"]
+                    if progress:
+                        progress(stats)
+                elif event.get("skipped") == "copy":
+                    copies.append(event["object"])
+                elif event.get("skipped") == "delete":
+                    deletes.append(event["object"])
+                elif "error" in event:
+                    errors.append(event["error"])
+                elif "text" in event and len(other) < 50:
+                    other.append(event["text"])
+        finally:
+            done.set()
         try:
             code = proc.wait(timeout=30)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            code = proc.wait()
+            code = _stop(proc)
     finally:
+        if proc is not None and proc.poll() is None:
+            _stop(proc)
         filter_file.unlink(missing_ok=True)
+        if trust is not None:
+            trust.unlink(missing_ok=True)
     cancelled = bool(cancel is not None and cancel.is_set())
     result = {"ok": code == 0 and not cancelled, "exit_code": code, "dry_run": dry_run,
               "endpoint": point["name"], "host": point["host"], "verb": argv[1],
-              "stats": stats, "errors": errors[:200], "log": other[:50], "cancelled": cancelled}
+              "stats": stats, "errors": errors[:200], "error_count": len(errors),
+              "log": other[:50], "cancelled": cancelled}
     if dry_run:
         result.update({"would_copy": len(copies), "would_delete": len(deletes),
-                       "copy_list": copies[:500], "delete_list": deletes[:500]})
+                       "copy_list": copies[:500], "delete_list": deletes[:500],
+                       "lists_cut": len(copies) > 500 or len(deletes) > 500})
         if deletes:
             result["warning"] = (f"A real run would delete {len(deletes)} file(s) on the device "
                                  "that are not in the projection.")
     if any("max-delete" in e.lower() or "max delete" in e.lower() for e in errors):
-        result["warning"] = ("rclone stopped: the run would delete more files than this preset's "
-                             "max-delete allows. Check the dry run, then raise the limit if it is right.")
+        result["warning"] = ("rclone stopped at this preset's max-delete limit. It may already "
+                             "have deleted up to that many files: the limit caps a run, it does "
+                             "not check first. Look at a dry run, then raise the limit if it is right.")
     return result
 
 
@@ -343,23 +477,32 @@ def test(preset: dict, *, password: str, which: str | None = None) -> dict:
     point = endpoint(preset, which)
     base = ":sftp:" + remote_path(preset)
     env = _env(preset, point, password)
+    trust = _trust_file(preset, point)
+    env["RCLONE_SFTP_KNOWN_HOSTS_FILE"] = str(trust)
     sentinel = f"{base.rstrip('/')}/.romarr-handheld-test-{secrets.token_hex(4)}"
     steps = []
-    for label, argv in (("list", [binary, "lsf", "--max-depth", "1", base]),
-                        ("write", [binary, "mkdir", sentinel]),
-                        ("clean up", [binary, "rmdir", sentinel])):
-        done = subprocess.run(argv + ["--contimeout", "10s", "--timeout", "20s"],  # noqa: S603
-                              env=env, capture_output=True, text=True, timeout=60,
-                              check=False, stdin=subprocess.DEVNULL)
-        ok = done.returncode == 0
-        detail = ""
-        if label == "list" and ok:
-            detail = f"{len([x for x in done.stdout.splitlines() if x.strip()])} entries"
-        elif not ok:
-            tail = (done.stderr or done.stdout).strip().splitlines()
-            detail = tail[-1][:300] if tail else f"exit {done.returncode}"
-        steps.append({"step": label, "ok": ok, "detail": detail})
-        if not ok:
-            break
+    try:
+        for label, argv in (("list", [binary, "lsf", "--max-depth", "1", base]),
+                            ("write", [binary, "mkdir", sentinel]),
+                            ("clean up", [binary, "rmdir", sentinel])):
+            try:
+                done = subprocess.run(argv + ["--contimeout", "10s", "--timeout", "20s"],  # noqa: S603
+                                      env=env, capture_output=True, text=True, timeout=60,
+                                      check=False, stdin=subprocess.DEVNULL)
+            except subprocess.TimeoutExpired:
+                steps.append({"step": label, "ok": False, "detail": "timed out after 60s"})
+                break
+            ok = done.returncode == 0
+            detail = ""
+            if label == "list" and ok:
+                detail = f"{len([x for x in done.stdout.splitlines() if x.strip()])} entries"
+            elif not ok:
+                tail = (done.stderr or done.stdout).strip().splitlines()
+                detail = tail[-1][:300] if tail else f"exit {done.returncode}"
+            steps.append({"step": label, "ok": ok, "detail": detail})
+            if not ok:
+                break
+    finally:
+        trust.unlink(missing_ok=True)
     return {"ok": all(s["ok"] for s in steps) and len(steps) == 3, "endpoint": point["name"],
             "host": point["host"], "steps": steps}

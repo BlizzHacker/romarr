@@ -26,7 +26,11 @@ from .handheld_projection import (ARCADE_PLATFORMS, arcade_source, membership,
                                   platform_keys, rom_source_path)
 
 _DISC = re.compile(r"\((?:disc|disk|cd)\s*\d[^)]*\)", re.I)
-_HACK = re.compile(r"[\(\[](t[-+ ]?[a-z]{2,3}[^\)\]]*|hack[^\)\]]*|translat[^\)\]]*)[\)\]]", re.I)
+#: A translation tag is ``T``, an optional ``-``/``+``, a 2-3 letter language
+#: code and then a delimiter or the closing bracket: ``[T-En]``, ``(T+Eng v1.1)``.
+#: ``(Taiwan)`` and ``(Turkey)`` are regions, not translations.
+_HACK = re.compile(r"[\(\[](t[-+ ]?[a-z]{2,3}(?:[ ,_+\-][^\)\]]*)?|hack[^\)\]]*|translat[^\)\]]*)"
+                   r"[\)\]]", re.I)
 
 
 def _strip_tags(name: str) -> str:
@@ -62,10 +66,13 @@ HOME_50_60 = frozenset({"nes", "snes", "genesis", "genesis-slash-megadrive", "me
 
 
 def fold(text: str) -> str:
-    """Lower case, accents off, punctuation to single spaces."""
+    """Lower case, accents off, punctuation to single spaces.
+
+    Letters and digits of every script stay, so 将棋 and 囲碁 are two titles.
+    """
     text = unicodedata.normalize("NFKD", str(text or ""))
     text = "".join(c for c in text if not unicodedata.combining(c)).lower()
-    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+    return re.sub(r"[\W_]+", " ", text).strip()
 
 
 def base_title(rom: dict) -> str:
@@ -96,7 +103,12 @@ def key(rom: dict, mode: str = "strict"):
     if is_arcade(rom):
         stem = re.sub(r"\.(zip|7z)$", "", str(rom.get("fs_name") or "").lower())
         return ("arcade", stem)
-    return (platform_of(rom), base_title(rom))
+    title = base_title(rom)
+    if not title:
+        # Nothing left once tags are gone: fall back to the file itself, so two
+        # such games never become one.
+        return (platform_of(rom), "", str(rom.get("fs_name") or rom.get("id") or "").lower())
+    return (platform_of(rom), title)
 
 
 # -- lists --------------------------------------------------------------------
@@ -238,12 +250,15 @@ def parse_list(text: str) -> tuple[list[dict], list[str]]:
     """Entries of a txt list or a TSV with a platform column; plus line errors."""
     entries, errors = [], []
     lines = [ln for ln in str(text or "").splitlines()]
-    first = next((ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")), "")
+    records = [(n, ln) for n, ln in enumerate(lines, start=1)
+               if ln.strip() and not ln.lstrip().startswith("#")]
+    first = records[0][1] if records else ""
     if "\t" in first and "platform" in [c.strip().lower() for c in first.split("\t")]:
-        reader = csv.DictReader(io.StringIO("\n".join(
-            ln for ln in lines if not ln.lstrip().startswith("#"))), delimiter="\t")
-        for number, row in enumerate(reader, start=2):
-            row = {str(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+        header = [c.strip().lower() for c in next(csv.reader([first], delimiter="\t"))]
+        for number, line in records[1:]:
+            cells = next(csv.reader([line], delimiter="\t"), [])
+            row = {name: (cells[i] if i < len(cells) else "").strip()
+                   for i, name in enumerate(header)}
             if not row.get("platform") or not (row.get("file") or row.get("title")):
                 errors.append(f"line {number}: needs a platform and a file or title")
                 continue
@@ -278,13 +293,17 @@ def match_list(entries: list[dict], roms: list[dict], *, strict: bool = False) -
                     by_title[(slug, fold(rom["name"]))].append(rom)
     found, missing, ambiguous = [], [], []
     for entry in entries:
-        hits = by_file.get((entry["platform"], entry["file"].lower()), [])
-        if entry["subfolder"] and len(hits) > 1:
-            hits = [r for r in hits if subfolder(r) == entry["subfolder"]] or hits
+        want = str(entry.get("subfolder") or "").lower()
+
+        def in_place(found, want=want):
+            # A named source ([fbneo/cps2]) is a requirement, not a preference.
+            return [r for r in found if subfolder(r).lower() == want] if want else found
+
+        hits = in_place(by_file.get((entry["platform"], entry["file"].lower()), []))
         if not hits and not strict:
             for probe in (base_title({"fs_name": entry["file"]}), fold(entry["title"])):
                 if probe:
-                    hits = by_title.get((entry["platform"], probe), [])
+                    hits = in_place(by_title.get((entry["platform"], probe), []))
                     if hits:
                         break
         unique = {int(r["id"]): r for r in hits}
