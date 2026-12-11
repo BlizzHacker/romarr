@@ -4404,11 +4404,19 @@ class ROMarr:
     def status(self) -> dict:
         """Everything the System status page reports on."""
         up = int(time.monotonic() - self._started)
+        installed_channel = self._installed_update_channel()
+        check = {}
+        if (installed_channel not in (None, "stable")
+                and self.store.settings.get("_update_last_success_installed_build_date")):
+            check = self._update_check_view()
         return {
             "clients": self.download_clients(),
             "ggrequestz": self.ggrequestz(),
             "version": VERSION,
             "build": get_build_info(VERSION),
+            "installed_channel": installed_channel,
+            "installed_build_date": check.get("installed_build_date", ""),
+            "installed_build_at": check.get("installed_build_at", ""),
             "prowlarr": bool(self.prowlarr._config.api_key),
             "prowlarr_url": self.store.settings.get("_prowlarr_url", ""),
             "qbittorrent": self.qbit.reachable(),

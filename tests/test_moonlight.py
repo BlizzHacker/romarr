@@ -599,4 +599,6 @@ def test_the_status_page_renders_the_host_and_the_manual_step():
     assert "moonlightCard" in rendered
     assert "/api/v1/moonlight/pin" in rendered
     # The UI must never call it "Paired" off the back of a submission.
-    assert "cannot start the stream for you" in rendered
+    assert "PIN sent. Check Moonlight to confirm pairing." in rendered
+    assert "Connect with Moonlight" in rendered
+    assert "m.connect_hint" in rendered

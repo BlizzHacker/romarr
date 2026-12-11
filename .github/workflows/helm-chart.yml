@@ -35,6 +35,9 @@ env:
 jobs:
   chart:
     name: lint, package and publish the chart
+    # Pre-releases (-alpha/-beta/-rc) never get a packaging PR, so there is
+    # nothing to wait for; they ship as Docker images only, as RomM's do.
+    if: ${{ !(github.event_name == 'release' && github.event.release.prerelease) }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:

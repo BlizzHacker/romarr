@@ -103,11 +103,18 @@ def check_versions(root: Path, version: str, previous_gradle: str | None = None)
     does not increase, so it must not go backwards or repeat.
     """
     problems = []
+    # A pre-release tag (v1.26.0-beta.1) is cut from source that already names
+    # the release it leads to, the way RomM tags X.Y.Z-beta.N without editing
+    # its version files, so the numeric core is enough there. The Windows
+    # packager applies the same rule (scripts/desktop-version.ps1).
+    accepted = {version}
+    if "-" in version:
+        accepted.add(version.split("-", 1)[0])
     project = csproj_version(read(root, CSPROJ))
-    if project != version:
+    if project not in accepted:
         problems.append(f"{CSPROJ} <Version> is {project}, the tag is {version}")
     name, code = gradle_defaults(read(root, GRADLE))
-    if name != version:
+    if name not in accepted:
         problems.append(f"{GRADLE} default versionName is {name}, the tag is {version}")
     if code is None:
         problems.append(f"{GRADLE} has no default versionCode the pipeline can read")
@@ -168,3 +175,40 @@ def check_forward(csproj_text: str, gradle_text: str, latest_tag: str | None,
     elif latest_code is not None and code < latest_code:
         problems.append(f"versionCode {code} is below {latest_version}'s {latest_code}")
     return problems
+
+
+STAGES = ("alpha", "beta", "rc")
+
+
+def next_tag(tags: list[str], source_version: str, stage: str) -> str:
+    """The next tag to cut from source that names ``source_version``, RomM-style.
+
+    RomM walks one release through ``X.Y.Z-alpha.N``, then ``-beta.N``, then
+    (rarely) ``-rc.N``, then ``X.Y.Z``. ``stage`` is one of alpha, beta, rc or
+    stable. A stage never goes backwards (no alpha after a beta of the same
+    release), and nothing is cut for a release that is already out.
+    """
+    if stage not in STAGES + ("stable",):
+        raise ReleaseError(f"stage must be one of {', '.join(STAGES)} or stable, not {stage!r}")
+    core = parse_tag("v" + source_version.split("-", 1)[0])["core"]
+    version = ".".join(map(str, core))
+    seen = []
+    for tag in tags:
+        try:
+            parts = parse_tag(tag)
+        except ReleaseError:
+            continue
+        if parts["core"] == core:
+            seen.append(tag)
+    if f"v{version}" in seen:
+        raise ReleaseError(f"v{version} is already released; raise the version in the release PR first.")
+    latest = latest_stable_tag(tags)
+    if latest and parse_tag(latest)["core"] > core:
+        raise ReleaseError(f"{version} is older than the latest release {latest[1:]}.")
+    if stage == "stable":
+        return f"v{version}"
+    reached = max((STAGES.index(t.split("-", 1)[1].split(".")[0]) for t in seen), default=-1)
+    if STAGES.index(stage) < reached:
+        raise ReleaseError(f"{version} already has a {STAGES[reached]}; a {stage} would go backwards.")
+    numbers = [int(t.rsplit(".", 1)[1]) for t in seen if t.startswith(f"v{version}-{stage}.")]
+    return f"v{version}-{stage}.{max(numbers, default=0) + 1}"

@@ -683,8 +683,14 @@ class RommApi:
             offset += 500
 
     def iter_track(self, rom_id: str, file_id: str, name: str) -> Iterator[bytes]:
-        """The bytes of one stored soundtrack file, streamed from RomM's file-content endpoint."""
-        r = self._request("GET", f"/api/roms/{int(rom_id)}/files/{int(file_id)}/content/{quote(name, safe='')}",
+        """The bytes of one stored soundtrack file, streamed from RomM's file-content endpoint.
+
+        RomM serves a file's bytes at ``/api/roms/{file_id}/files/content/{name}``:
+        the id in that path is the *file's* id, not the ROM's, and there is no
+        ``/files/{file_id}/content`` route in any RomM release. ``rom_id`` is kept
+        in the signature for callers and error messages.
+        """
+        r = self._request("GET", f"/api/roms/{int(file_id)}/files/content/{quote(name, safe='')}",
                           timeout=600, stream=True)
         try:
             if not r.ok:
