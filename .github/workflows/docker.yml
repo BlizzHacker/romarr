@@ -335,7 +335,7 @@ jobs:
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
 
-  # The browser edition: Debian + the Playwright client, for the Headless
+  # The browser edition: Ubuntu + the Playwright client, for the Headless
   # Browser download client. The default image is Alpine, where Playwright
   # cannot be installed at all (issue #35), so this is a separate tag rather
   # than a flag. No Chromium inside: it talks to a `playwright run-server`.

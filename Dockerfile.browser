@@ -1,4 +1,5 @@
-# ROMarr, browser edition -- the same app on Debian, with the Playwright client.
+# syntax=docker/dockerfile:1.7.1
+# ROMarr, browser edition -- the same app on Ubuntu 26.04, with the Playwright client.
 #
 # Why this exists: the default image is Alpine (musl), and Playwright ships only
 # glibc wheels, so `pip install playwright` inside it can never succeed ("no
@@ -13,61 +14,93 @@
 # Tag: ghcr.io/blizzhacker/romarr:browser  (and :<version>-browser)
 
 # Both editions build Igir from the same pinned npm dependency graph.
-FROM node:26.13.1-bookworm-slim@sha256:0042e17d232a87a2cd485be1da7900fca4d10a4ad11b29e9285da1d2e54798c9 AS igir-builder
+FROM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS igir-builder
 
 COPY docker/igir/package.json docker/igir/package-lock.json /opt/romarr/igir/
 RUN npm ci --prefix /opt/romarr/igir --omit=dev --ignore-scripts --engine-strict --no-audit --no-fund
 
-FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
+# Playwright 1.62 supports Ubuntu 26.04 on amd64 and arm64. Canonical
+# backports the SQLite fixes to this LTS (USN-9259-1); no cross-distro packages.
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS browser-base
 
-ARG TARGETARCH
-# Must match the playwright run-server you point at (client/server skew is the
-# first thing to check if the connection stops working). See docs/PROOF.md.
-ARG PLAYWRIGHT_VERSION=1.62.0
-
-# gosu is su-exec's Debian twin and takes the same "uid:gid cmd" arguments, so
-# the shared entrypoint runs unchanged under the su-exec name.
-# unar joins split RAR releases during import. 7zip is used for ZIP
-# codecs such as Deflate64. ZIP/7z/RAR audit also uses libarchive bsdtar.
-# innoextract reads Inno Setup installers for the opt-in repack unpacker.
-RUN apt-get update \
+# gosu takes su-exec's "uid:gid cmd" arguments, so the shared entrypoint
+# remains unchanged. Preserve the archive tools and the Node runtime's libs.
+# Verify vendor patch floors for the SQLite, glibc and (if present) D-Bus alerts.
+RUN export DEBIAN_FRONTEND=noninteractive \
+ && apt-get update \
  && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends \
-        gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar 7zip innoextract libstdc++6 libatomic1 \
+        gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar 7zip innoextract \
+        libstdc++6 libatomic1 libsqlite3-0 python3 \
+ && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libsqlite3-0)" ge 3.46.1-9ubuntu0.5 \
+ && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge 2.43-2ubuntu2.8 \
+ && { ! dpkg-query -W libdbus-1-3 >/dev/null 2>&1 \
+      || dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libdbus-1-3)" ge 1.16.2-2ubuntu4.1; } \
  && ln -s "$(command -v gosu)" /usr/local/bin/su-exec \
  && rm -rf /var/lib/apt/lists/*
 
+ENV VIRTUAL_ENV=/opt/romarr-browser-venv
+ENV PATH="$VIRTUAL_ENV/bin:$PATH"
+
+# Build the venv on the identical distro Python used at runtime. Keep apt's
+# venv/pip wheel packages and the Python package installer out of the image.
+FROM browser-base AS browser-dependencies
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends "python3-venv=$(dpkg-query -W -f='${Version}' python3)" \
+ && python3 -c 'import sys; assert sys.version_info[:2] == (3, 14), "refresh browser locks for the distro Python ABI"' \
+ && python3 -m venv "$VIRTUAL_ENV" \
+ && rm -rf /var/lib/apt/lists/*
+
+# Only hash-locked wheels from PyPI. Resolve both sets together when enabled.
+ARG ROMARR_WITH_DISCORD=0
+COPY locks/browser-runtime.txt locks/browser-discord.txt /tmp/
+RUN set -- -r /tmp/browser-runtime.txt \
+ && if [ "$ROMARR_WITH_DISCORD" = "1" ]; then set -- "$@" -r /tmp/browser-discord.txt; fi \
+ && python -m pip install --isolated --no-cache-dir --index-url https://pypi.org/simple --only-binary :all: --require-hashes "$@"
+
+# Authenticate the pinned ROM Hub archive, then build with an isolated,
+# hash-locked backend and no network or dependency resolution.
+COPY locks/browser-build.txt /tmp/browser-build.txt
+RUN python3 -m venv /tmp/rom-hub-build \
+ && /tmp/rom-hub-build/bin/python -m pip install --isolated --no-cache-dir --index-url https://pypi.org/simple --only-binary :all: --require-hashes -r /tmp/browser-build.txt
+ADD --checksum=sha256:3e783a5d43b946113b1e87a5494622cf44dd5c463df1f420b1635ef41b27a8fd https://codeload.github.com/BlizzHacker/rom-hub/tar.gz/985ddf50373dc42fcab578ee2792537f02333814 /tmp/rom-hub.tar.gz
+RUN --network=none /tmp/rom-hub-build/bin/python -m pip wheel --isolated \
+      --no-cache-dir --no-index --no-deps --no-build-isolation \
+      --wheel-dir /tmp/rom-hub-wheel /tmp/rom-hub.tar.gz \
+ && wheel=/tmp/rom-hub-wheel/rom_hub-0.1.0-py3-none-any.whl \
+ && printf '%s --hash=sha256:%s\n' "$wheel" "$(sha256sum "$wheel" | cut -d ' ' -f 1)" > /tmp/rom-hub-local.txt \
+ && python -m pip install --isolated --no-cache-dir --no-index --no-deps --only-binary :all: --require-hashes -r /tmp/rom-hub-local.txt \
+ && python -m pip check
+
+# The upstream wheel ships a separate Node executable. Drop it before the
+# venv enters any final-image layer; use the same patched Node as Igir.
+RUN driver="$(python -c 'import pathlib, playwright; print(pathlib.Path(playwright.__file__).parent / "driver" / "node")')" \
+ && test -f "$driver" \
+ && rm -- "$driver"
+
+RUN rm -rf "$VIRTUAL_ENV"/lib/python*/site-packages/pip \
+           "$VIRTUAL_ENV"/lib/python*/site-packages/pip-*.dist-info \
+           "$VIRTUAL_ENV"/lib/python*/site-packages/setuptools \
+           "$VIRTUAL_ENV"/lib/python*/site-packages/setuptools-*.dist-info \
+           "$VIRTUAL_ENV"/lib/python*/site-packages/pkg_resources \
+           "$VIRTUAL_ENV"/lib/python*/site-packages/wheel \
+           "$VIRTUAL_ENV"/lib/python*/site-packages/wheel-*.dist-info \
+           "$VIRTUAL_ENV"/bin/pip*
+
+FROM browser-base
+COPY --from=browser-dependencies /opt/romarr-browser-venv /opt/romarr-browser-venv
 # npm stays in the builder. This keeps Igir's runtime dependencies in the
 # image SBOM and applies the same security overrides as the default image.
 COPY --from=igir-builder /usr/local/bin/node /usr/local/bin/node
+ENV PLAYWRIGHT_NODEJS_PATH=/usr/local/bin/node
+# Start the driver's protocol connection without installing or launching Chromium.
+RUN python -m playwright --version \
+ && python -c 'from playwright.sync_api import sync_playwright; exec("with sync_playwright() as p:\n context = p.request.new_context()\n context.dispose()")'
 COPY --from=igir-builder /usr/local/LICENSE /usr/share/licenses/node/LICENSE
 COPY --from=igir-builder /opt/romarr/igir /opt/romarr/igir
 RUN ln -s /opt/romarr/igir/node_modules/.bin/igir /usr/local/bin/igir \
  && version="$(node -p 'require("/opt/romarr/igir/node_modules/igir/package.json").version')" \
  && igir --help >/tmp/igir-help && grep -Fq "v$version" /tmp/igir-help && rm /tmp/igir-help
-
-COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir -r /tmp/requirements.txt \
- && pip install --no-cache-dir "playwright==${PLAYWRIGHT_VERSION}" \
- && if [ "$TARGETARCH" != "arm" ]; then \
-      pip install --no-cache-dir \
-        "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"; \
-    fi
-
-ARG ROMARR_WITH_DISCORD=0
-COPY requirements-discord.txt /tmp/requirements-discord.txt
-RUN if [ "$ROMARR_WITH_DISCORD" = "1" ]; then \
-      pip install --no-cache-dir -r /tmp/requirements-discord.txt; \
-    fi \
- && rm -rf /usr/local/lib/python*/ensurepip \
-           /usr/local/lib/python*/site-packages/pip \
-           /usr/local/lib/python*/site-packages/pip-*.dist-info \
-           /usr/local/lib/python*/site-packages/setuptools \
-           /usr/local/lib/python*/site-packages/setuptools-*.dist-info \
-           /usr/local/lib/python*/site-packages/pkg_resources \
-           /usr/local/lib/python*/site-packages/wheel \
-           /usr/local/lib/python*/site-packages/wheel-*.dist-info \
-           /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.*
 
 WORKDIR /app
 COPY romarr/ /app/romarr/
@@ -104,7 +137,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD python -c "import os,urllib.request;urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('ROMARR_PORT','6868')+'/api/health',timeout=4)"
 
 LABEL org.opencontainers.image.title="ROMarr (browser edition)" \
-      org.opencontainers.image.description="ROMarr on Debian with the Playwright client, for the Headless Browser download client" \
+      org.opencontainers.image.description="ROMarr on Ubuntu 26.04 with the Playwright client, for the Headless Browser download client" \
       org.opencontainers.image.source="https://github.com/BlizzHacker/romarr" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.revision="${ROMARR_SOURCE_REVISION}"
