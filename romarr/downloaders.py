@@ -5770,6 +5770,10 @@ def build_client(cfg: dict, *, data_dir: str = ""):
     spec = CLIENT_TYPES.get(kind)
     if spec is None:
         return None
+    builder = _MODULE_BUILDERS.get(kind)
+    if builder is not None:
+        # Clients kept in their own dl_*.py module build and stamp themselves.
+        return builder(cfg, data_dir=data_dir)
     url = base_url_for(cfg)
     category = cfg.get("category") or "romarr"
 
@@ -5987,3 +5991,24 @@ def merge_secrets(new: dict, old: dict | None) -> dict:
         if new.get(name) in (SECRET_PLACEHOLDER, "", None):
             new[name] = old.get(name, "")
     return new
+
+
+# --------------------------------------------------- clients in own modules --
+#
+# Newer clients live in their own `dl_<kind>.py` module, each exporting its
+# CLIENT_TYPES rows and a `build(cfg, data_dir=...)`. They are imported here,
+# after everything they import from this module exists, so `CLIENT_TYPES`,
+# `build_client`, `redact` and `merge_secrets` see them like any other row.
+from . import (  # noqa: E402
+    dl_easydebrid, dl_highway, dl_megadebrid, dl_qnap, dl_rqbit, dl_tribler,
+)
+
+_MODULE_BUILDERS: dict = {}
+for _module in (dl_tribler, dl_rqbit, dl_qnap,
+                dl_easydebrid, dl_highway, dl_megadebrid):
+    for _kind, _spec in _module.CLIENT_TYPES.items():
+        if _kind in CLIENT_TYPES:
+            raise RuntimeError(f"download client kind {_kind!r} is defined twice")
+        CLIENT_TYPES[_kind] = _spec
+        _MODULE_BUILDERS[_kind] = _module.build
+del _module, _kind, _spec
