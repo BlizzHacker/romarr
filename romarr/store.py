@@ -725,6 +725,44 @@ class Store:
                     except OSError:
                         pass
 
+    def item_tags(self) -> dict[str, list[str]]:
+        """Take a snapshot for a whole page, filter, or export."""
+        with self._lock:
+            return {key: list(value) for key, value in
+                    (self.settings.get("_tags") or {}).items()}
+
+    def item_tags_for(self, item_id: str) -> list[str]:
+        with self._lock:
+            return list((self.settings.get("_tags") or {}).get(item_id) or ())
+
+    def update_item_tags(self, item_ids: list[str], add=None, remove=None) -> dict[str, list[str]]:
+        """Persist a whole selection atomically, or leave it unchanged."""
+        from .upgrade import merge_tags
+
+        with self._lock:
+            previous = self.settings.get("_tags")
+            tags = dict(previous or {})
+            updated = {}
+            for key in dict.fromkeys(item_ids):
+                result = merge_tags(tags.get(key), add, remove)
+                if result:
+                    tags[key] = result
+                else:
+                    tags.pop(key, None)
+                updated[key] = result
+            if tags == (previous or {}):
+                return updated
+            self.settings["_tags"] = tags
+            try:
+                self.save(raise_on_error=True)
+            except OSError:
+                if previous is None:
+                    self.settings.pop("_tags", None)
+                else:
+                    self.settings["_tags"] = previous
+                raise
+            return updated
+
     def track_switch_compression(self, job: SwitchCompressionJob) -> None:
         """Persist the conversion before the service may remove the source."""
         with self._lock:

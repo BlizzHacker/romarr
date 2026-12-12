@@ -740,6 +740,13 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     for path in sorted(DESCRIPTIONS):
         method, summary = DESCRIPTIONS[path]
         paths[path] = _operation(path, method, summary)
+    paths["/api/v1/tag"].update(_operation(
+        "/api/v1/tag", "POST", "Add or remove tag labels on one id or up to 500 ids from a Games selection. Use tag_id from a game row; add and remove are arrays of labels."))
+    paths["/api/v1/game"]["get"]["parameters"] = [
+        *paths["/api/v1/game"]["get"].get("parameters", []),
+        {"name": "tag", "in": "query", "schema": {"type": "string"},
+         "description": "Only return games with this tag."},
+    ]
     paths["/api/v1/mcp"].update(_operation(
         "/api/v1/mcp", "POST", "Stateless MCP JSON-RPC initialize, ping, tools/list and tools/call. Requires an explicit API-key header even when REST auth is disabled."))
     paths["/api/v1/mcp"]["post"]["requestBody"] = {
