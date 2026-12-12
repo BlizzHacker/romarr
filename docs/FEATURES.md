@@ -121,7 +121,7 @@ Connect Google Drive, OneDrive, Dropbox, MEGA, Box, pCloud, S3/B2/Wasabi/R2 and 
 
 ## Handheld Sync
 
-A built-in plugin, off until you switch it on in **Hub → Handheld Sync**. It builds a folder per handheld OS from RomM (ROMs hardlinked, BIOS files downloaded and MD5-checked), pushes it to the device over SFTP with rclone, and adds RomM collection tools and catalogue audits. The workflow comes from [RetroBridge](https://github.com/gerpy/retrobridge) by Tokumeino, rewritten for ROMarr. See [Handheld Sync](HANDHELD-SYNC.md).
+A built-in plugin, off until you switch it on in **Hub → Handheld Sync**. It builds a folder per handheld OS from RomM (ROMs hardlinked, BIOS files downloaded and checked against RomM's MD5 when RomM has one), pushes it to the device over SFTP with rclone, and adds RomM collection tools and catalogue audits. The workflow comes from [RetroBridge](https://github.com/gerpy/retrobridge) by Tokumeino, rewritten for ROMarr. See [Handheld Sync](HANDHELD-SYNC.md).
 
 ## Notifications
 
@@ -180,6 +180,7 @@ Release grabs use the ID returned by search so clients do not need indexer downl
 - [Unpacking FitGirl and DODI PC repacks](PC-REPACK-UNPACKER.md)
 - [Federation protocol](FEDERATION-PROTOCOL.md)
 - [Copy games between your own ROMarrs, and with friends](LINKED-DEVICES.md)
+- [Keep game saves the same on every device](SAVE-SYNC.md)
 - [Dated test evidence and known gaps](PROOF.md)
 - [Roadmap and community requests](../ROADMAP.md)
 

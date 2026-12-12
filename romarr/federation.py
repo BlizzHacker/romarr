@@ -201,6 +201,13 @@ class Peer:
     #: my emulators folder. Separate from `access` because "you may download
     #: my games" and "you may install my tools" are different decisions.
     share_emulators: bool = False
+    #: Outbound: whether this peer may keep its game saves here and read them
+    #: back (save sync). Off by default: a friend storing files on my server
+    #: is a decision, and my own devices are the case it exists for.
+    share_saves: bool = False
+    #: Inbound: whether I sync my saves with this peer. Off by default, so a
+    #: device only syncs with the ROMarr it was told to.
+    sync_saves: bool = False
     #: Inbound: their address on my home network, tried before `url`. My own
     #: desktop talks to my own server over the LAN at home and over the
     #: internet away from it, with one relationship rather than two.
@@ -746,6 +753,7 @@ class Federation:
              "access": p.access, "delegate_users": p.delegate_users,
              "libraries": list(p.libraries),
              "share_emulators": p.share_emulators, "lan_url": p.lan_url,
+             "share_saves": p.share_saves, "sync_saves": p.sync_saves,
              "confirmed": p.confirmed, "created": p.created}
             for p in self.peers.values()
         ]

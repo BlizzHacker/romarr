@@ -22,6 +22,7 @@ import json
 import os
 import re
 import secrets
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -31,8 +32,9 @@ from .handheld_deploy import (EXCLUDE_TEMPLATES, DeployError, SecretStore, obscu
                               rclone_binary, rclone_version)
 from .handheld_deploy import run as deploy_run
 from .handheld_deploy import test as deploy_test
-from .handheld_profiles import PROFILES, MappingStore, safe_folder
-from .handheld_projection import (Cancelled, apply_bios, apply_roms, arcade_sources,
+from .handheld_profiles import ALWAYS_PROTECTED, PROFILES, MappingStore, is_protected, safe_folder
+from .handheld_projection import (BIOS_MANIFEST, ROM_MANIFEST, Cancelled, ManifestError,
+                                  apply_bios, apply_roms, arcade_sources, protected_path,
                                   homonyms, owned_temp_files, plan_bios, plan_roms,
                                   read_manifest, select_roms, target_folder)
 from .handheld_romm import MIN_VERSION, RommApi, RommError, from_service, version_tuple
@@ -43,6 +45,19 @@ KINDS = ("project-rom", "project-bios", "deploy-rom", "deploy-bios")
 _PRESET = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._()\-]{0,63}$")
 CATALOGUE_SECONDS = 180
 HISTORY = 20
+
+
+def _failure_message(result: dict) -> str:
+    """One line on why a push or SFTP test did not work."""
+    for step in result.get("steps") or []:
+        if not step.get("ok"):
+            return f"SFTP {step.get('step')} failed: {step.get('detail') or 'no detail'}"
+    if result.get("warning"):
+        return str(result["warning"])
+    errors = result.get("errors") or []
+    if errors:
+        return str(errors[0])
+    return f"rclone exited with code {result.get('exit_code')}"
 
 
 class Busy(Exception):
@@ -64,11 +79,17 @@ class HandheldSync:
         self.mappings = MappingStore(self.root)
         self.secrets = SecretStore(self.root / "secrets.json")
         self._job_lock = threading.Lock()
+        self._settings_lock = threading.Lock()
         self._workers: set[threading.Thread] = set()
         self._job: dict | None = None
-        self._cancel = threading.Event()
+        #: One cancel event per job, so a job that was reset can never pick up
+        #: a later job's event and run on after it was told to stop.
+        self._events: dict[str, threading.Event] = {}
         self._history: list[dict] = []
         self._catalogue: tuple[float, dict] | None = None
+        #: Bumped whenever the RomM catalogue may have changed; a read that
+        #: started before a bump is not cached.
+        self._catalogue_gen = 0
 
     # -- settings --------------------------------------------------------------
 
@@ -98,9 +119,17 @@ class HandheldSync:
                 "suggested_projections_root": self.suggested_root(),
                 "romm_url": s.get("romm_url") or "",
                 "romm_token_set": self.secrets.has("romm:api_token"),
+                "secrets_problem": self.secrets.problem(),
                 "library_root": str(self.library_root())}
 
     def save_settings(self, body: dict) -> dict:
+        """Validate, then save; a failed write is reported and nothing changes.
+
+        The RomM token lives in the secret store and the rest in ROMarr's
+        state file. The token is written first; if the state file then cannot
+        be written, the token goes back to what it was, so the two never
+        disagree and the page never says Saved for something that was not.
+        """
         current = self.settings
         if "projections_root" in body:
             value = str(body.get("projections_root") or "").strip()
@@ -112,12 +141,33 @@ class HandheldSync:
             if value and not re.match(r"^https?://[^\s/]+", value):
                 raise SyncError("The RomM address must start with http:// or https://")
             current["romm_url"] = value
-            self._catalogue = None
+        token = None
         if "romm_api_token" in body:
             token = str(body.get("romm_api_token") or "").strip()
-            self.secrets.set("romm:api_token", token or None)
-            self._catalogue = None
-        self.service.store.update_settings({SETTINGS_KEY: current})
+            if "\n" in token or "\r" in token:
+                raise SyncError("The RomM API token must be one line")
+        store = self.service.store
+        with self._settings_lock:
+            old_token = self.secrets.get("romm:api_token") if token is not None else None
+            if token is not None:
+                self.secrets.set("romm:api_token", token or None)
+            with store._lock:
+                before = store.settings.get(SETTINGS_KEY)
+                store.settings[SETTINGS_KEY] = current
+            try:
+                store.save(raise_on_error=True)
+            except OSError as err:
+                with store._lock:
+                    if before is None:
+                        store.settings.pop(SETTINGS_KEY, None)
+                    else:
+                        store.settings[SETTINGS_KEY] = before
+                if token is not None:
+                    self.secrets.set("romm:api_token", old_token or None)
+                raise OSError(err.errno, f"The settings could not be saved: "
+                                         f"{err.strerror or err}") from None
+        if "romm_url" in body or token is not None:
+            self._forget_catalogue()
         return self.public_settings()
 
     def romm(self) -> RommApi:
@@ -182,6 +232,11 @@ class HandheldSync:
             platforms = data.get("platforms") or {}
             if platforms.get("mode", "all") not in ("all", "include", "exclude"):
                 raise SyncError("Platforms mode must be all, include or exclude")
+            disc_dir = str(data.get("disc_dir") or "").strip()
+            if disc_dir and (not safe_folder(disc_dir) or any(
+                    is_protected(part, ALWAYS_PROTECTED) for part in disc_dir.split("/"))):
+                raise SyncError("The disc folder must be a plain folder that is not a "
+                                "protected one such as saves or media")
         else:
             source = str(data.get("source") or "").strip()
             if not source or "/" in source or not safe_folder(source):
@@ -191,32 +246,70 @@ class HandheldSync:
             if not isinstance(endpoints, dict) or not any(
                     (endpoints.get(k) or {}).get("host") for k in ("lan", "wan")):
                 raise SyncError("Give the handheld's LAN or WAN address")
-            from .handheld_deploy import endpoint, remote_path
+            from .handheld_deploy import endpoint, host_keys, max_delete, remote_path
+            data["known_hosts"] = str(data.get("known_hosts") or "").strip()[:20000]
             for which in ("lan", "wan"):
                 if (endpoints.get(which) or {}).get("host"):
-                    endpoint(data, which)
+                    # The server key is checked before any password is sent.
+                    host_keys(data, endpoint(data, which))
             remote_path(data)
+            if kind == "deploy-rom":
+                data["max_delete"] = max_delete(data)
             unknown = set(data.get("templates") or []) - set(EXCLUDE_TEMPLATES)
             if unknown:
                 raise SyncError("Unknown exclude template: " + ", ".join(sorted(unknown)))
         return data
 
+    @staticmethod
+    def _obscured(password: str) -> str | None:
+        """The stored form of a new SSH password; checked before anything changes."""
+        if not password:
+            return None
+        if "\n" in password or "\r" in password:
+            # rclone obscure reads one line, so the rest would be lost silently.
+            raise SyncError("The SSH password cannot contain a line break")
+        return obscure(password)
+
     def save_preset(self, body: dict) -> dict:
         kind = str(body.get("kind") or "")
         data = self._validate(kind, dict(body.get("preset") or {}))
         previous = str(body.get("previous_name") or "").strip()
+        if previous:
+            previous = self._check_name(previous)
+        new_secret = False
+        obscured = None
+        if kind.startswith("deploy-") and "password" in (body.get("preset") or {}):
+            new_secret = True
+            obscured = self._obscured(str(body["preset"]["password"] or ""))
         folder = self._preset_dir(kind)
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{data['name']}.json"
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
-        os.replace(tmp, path)
-        if previous and previous != data["name"]:
-            (folder / f"{self._check_name(previous)}.json").unlink(missing_ok=True)
-            self.secrets.rename(f"{kind}:{previous}", f"{kind}:{data['name']}")
-        if kind.startswith("deploy-") and "password" in (body.get("preset") or {}):
-            password = str(body["preset"]["password"] or "")
-            self.secrets.set(f"{kind}:{data['name']}", obscure(password) if password else None)
+        renaming = bool(previous) and previous != data["name"]
+        if renaming and path.exists():
+            raise SyncError(f"A preset named {data['name']} already exists; pick another name")
+        fd, tmp_name = tempfile.mkstemp(dir=folder, prefix=".preset-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(data, indent=2, sort_keys=True))
+            os.replace(tmp_name, path)
+        except OSError:
+            Path(tmp_name).unlink(missing_ok=True)
+            raise
+        # The new password is stored before anything old is removed, so a
+        # failed save never leaves the preset with no password at all.
+        if new_secret:
+            try:
+                self.secrets.set(f"{kind}:{data['name']}", obscured)
+            except BaseException:
+                if renaming:  # the old preset stays as it was, password and all
+                    path.unlink(missing_ok=True)
+                raise
+        if renaming:
+            if not new_secret:
+                self.secrets.rename(f"{kind}:{previous}", f"{kind}:{data['name']}")
+            else:
+                self.secrets.set(f"{kind}:{previous}", None)
+            (folder / f"{previous}.json").unlink(missing_ok=True)
         return {"ok": True, "kind": kind, "name": data["name"]}
 
     def delete_preset(self, body: dict) -> dict:
@@ -255,9 +348,9 @@ class HandheldSync:
         if not kind.startswith("deploy-"):
             raise SyncError("Only deploy presets have a password")
         self.preset(kind, name)
-        password = str(body.get("password") or "")
-        self.secrets.set(f"{kind}:{name}", obscure(password) if password else None)
-        return {"ok": True, "password_set": bool(password)}
+        obscured = self._obscured(str(body.get("password") or ""))
+        self.secrets.set(f"{kind}:{name}", obscured)
+        return {"ok": True, "password_set": bool(obscured)}
 
     # -- jobs ------------------------------------------------------------------
 
@@ -267,36 +360,65 @@ class HandheldSync:
             history = [dict(h) for h in self._history]
         return {"job": current, "history": history}
 
-    def start(self, name: str, work) -> dict:
-        """Run ``work(job)`` on a thread; refuse if a job is already running."""
+    def _cancel_for(self, job: dict) -> threading.Event:
+        """This job's own cancel event."""
+        with self._job_lock:
+            return self._events.setdefault(job["id"], threading.Event())
+
+    def start(self, name: str, work, *, fail_when_not_ok: bool = False) -> dict:
+        """Run ``work(job)`` on a thread; refuse while any job's worker is alive.
+
+        The slot is held until the worker has returned, not just until its job
+        is reset, so two jobs never write the same projection at once. With
+        ``fail_when_not_ok`` a result of ``{"ok": False}`` (a push or SFTP test
+        that did not work) is recorded as failed, keeping its details.
+        """
         with self._job_lock:
             if self._job and self._job["state"] == "running":
                 raise Busy(f"{self._job['name']} is running")
-            self._cancel = threading.Event()
+            self._workers = {w for w in self._workers if w.is_alive()}
+            if self._workers:
+                raise Busy("an earlier job is still finishing; try again in a moment")
             job = {"id": secrets.token_hex(6), "name": name, "state": "running",
                    "started": time.time(), "progress": None, "message": "", "result": None}
+            cancel = threading.Event()
+            self._events = {job["id"]: cancel}
             self._job = job
 
-        def runner():
-            try:
-                result = work(job)
-                state = "cancelled" if self._cancel.is_set() else "done"
-                self._finish(job, state, result=result)
-            except Cancelled:
-                self._finish(job, "cancelled")
-            except (SyncError, DeployError, RommError, OSError, ValueError) as exc:
-                self._finish(job, "failed", message=str(exc))
-            except Exception as exc:  # noqa: BLE001 - a job must always end
-                self._finish(job, "failed", message=f"{exc.__class__.__name__}: {exc}")
+            def runner():
+                try:
+                    result = work(job)
+                    if cancel.is_set():
+                        self._finish(job, "cancelled", result=result)
+                    elif fail_when_not_ok and isinstance(result, dict) and result.get("ok") is False:
+                        self._finish(job, "failed", result=result,
+                                     message=_failure_message(result))
+                    else:
+                        self._finish(job, "done", result=result)
+                except Cancelled:
+                    self._finish(job, "cancelled")
+                except (SyncError, DeployError, RommError, OSError, ValueError) as exc:
+                    self._finish(job, "failed", message=str(exc))
+                except Exception as exc:  # noqa: BLE001 - a job must always end
+                    self._finish(job, "failed", message=f"{exc.__class__.__name__}: {exc}")
+                finally:
+                    with self._job_lock:
+                        self._events.pop(job["id"], None)
 
-        worker = threading.Thread(target=runner, name=f"handheld-{name}", daemon=True)
-        with self._job_lock:
-            self._workers = {w for w in self._workers if w.is_alive()} | {worker}
-        worker.start()
+            worker = threading.Thread(target=runner, name=f"handheld-{name}", daemon=True)
+            self._workers.add(worker)
+            try:
+                worker.start()
+            except RuntimeError:
+                self._workers.discard(worker)
+                self._job = None
+                raise
         return {"ok": True, "job": dict(job)}
 
     def _finish(self, job: dict, state: str, *, result=None, message: str = "") -> None:
         with self._job_lock:
+            if job.get("state") == "reset":
+                state = "reset"  # the operator gave up on it; keep saying so
             job.update(state=state, finished=time.time(), result=result,
                        message=message or job.get("message", ""))
             self._history.insert(0, {k: job[k] for k in ("id", "name", "state", "started",
@@ -310,17 +432,25 @@ class HandheldSync:
                 job["message"] = message
 
     def cancel(self) -> dict:
-        self._cancel.set()
+        with self._job_lock:
+            for event in self._events.values():
+                event.set()
         return {"ok": True}
 
     def reset(self) -> dict:
-        """Forget a job that never finished, so a new one can start."""
-        self._cancel.set()
+        """Stop and forget the current job.
+
+        Its worker is told to stop, but the slot stays taken until the worker
+        has actually returned: until then a new job is refused as busy.
+        """
         with self._job_lock:
+            for event in self._events.values():
+                event.set()
             if self._job and self._job["state"] == "running":
                 self._job.update(state="reset", finished=time.time())
             self._job = None
-        return {"ok": True}
+            finishing = any(w.is_alive() for w in self._workers)
+        return {"ok": True, "finishing": finishing}
 
     def purge(self) -> dict:
         """Remove leftover temp files and history; refused while a job runs.
@@ -344,13 +474,20 @@ class HandheldSync:
                     except OSError:
                         pass
             self._history.clear()
-        self._catalogue = None
+        self._forget_catalogue()
         return {"ok": True, "temp_files_removed": removed}
 
     # -- RomM catalogue -------------------------------------------------------
 
+    def _forget_catalogue(self) -> None:
+        with self._job_lock:
+            self._catalogue_gen += 1
+            self._catalogue = None
+
     def catalogue(self, job: dict | None = None, *, fresh: bool = False) -> dict:
-        cached = self._catalogue
+        with self._job_lock:
+            cached = self._catalogue
+            generation = self._catalogue_gen
         if cached and not fresh and time.time() - cached[0] < CATALOGUE_SECONDS:
             return cached[1]
         api = self.romm()
@@ -367,7 +504,11 @@ class HandheldSync:
             self._progress(job, None, "Reading collections from RomM")
         collections = api.collections()
         data = {"platforms": platforms, "roms": roms, "collections": collections}
-        self._catalogue = (time.time(), data)
+        with self._job_lock:
+            # A change made while this read ran (a new collection, another
+            # RomM) wins: this copy is used once but not kept.
+            if generation == self._catalogue_gen:
+                self._catalogue = (time.time(), data)
         return data
 
     def _target(self, name: str) -> Path:
@@ -387,17 +528,18 @@ class HandheldSync:
         preset = self.preset("project-rom", name)
 
         def work(job):
+            cancel = self._cancel_for(job)
             cat = self.catalogue(job)
             self._progress(job, None, "Planning")
             plan = plan_roms(cat["roms"], cat["collections"], library_root=self.library_root(),
                              target=self._target(preset["target"]),
                              mapping=self.mappings.table(preset["mapping"]), preset=preset,
-                             protected=self._protected(preset), cancel=self._cancel)
+                             protected=self._protected(preset), cancel=cancel)
             report = plan.report()
-            if not apply:
+            if not apply or cancel.is_set():
                 return report
             self._progress(job, [0, len(plan.adds) + len(plan.updates)], "Writing hardlinks")
-            report["applied"] = apply_roms(plan, cancel=self._cancel, progress=lambda d, t:
+            report["applied"] = apply_roms(plan, cancel=cancel, progress=lambda d, t:
                                            self._progress(job, [d, t], f"Linked {d}/{t}"))
             return report
 
@@ -407,6 +549,7 @@ class HandheldSync:
         preset = self.preset("project-bios", name)
 
         def work(job):
+            cancel = self._cancel_for(job)
             api = self.romm()
             if not api.configured:
                 raise SyncError("Connect RomM first")
@@ -417,8 +560,8 @@ class HandheldSync:
                              table=self.mappings.table(preset["mapping"]),
                              platforms=preset.get("platforms"))
             report = plan.report()
-            if apply:
-                report["applied"] = apply_bios(plan, api.firmware_bytes, cancel=self._cancel,
+            if apply and not cancel.is_set():
+                report["applied"] = apply_bios(plan, api.firmware_bytes, cancel=cancel,
                                                progress=lambda d, t: self._progress(
                                                    job, [d, t], f"Downloaded {d}/{t}"))
             return report
@@ -437,16 +580,18 @@ class HandheldSync:
             self._progress(job, None, "Starting rclone")
             return deploy_run(preset, source=source, kind=kind.split("-")[1],
                               protected=protected, password=password, dry_run=dry_run,
-                              which=which, cancel=self._cancel,
+                              which=which, cancel=self._cancel_for(job),
                               progress=lambda stats: self._progress(job, stats))
 
-        return self.start(f"{'Dry run' if dry_run else 'Push'} {name}", work)
+        return self.start(f"{'Dry run' if dry_run else 'Push'} {name}", work,
+                          fail_when_not_ok=True)
 
     def run_test(self, kind: str, name: str, which: str | None = None) -> dict:
         preset = self.preset(kind, name)
         password = self.secrets.get(f"{kind}:{name}")
         return self.start(f"Test SFTP {name}",
-                          lambda job: deploy_test(preset, password=password, which=which))
+                          lambda job: deploy_test(preset, password=password, which=which),
+                          fail_when_not_ok=True)
 
     def run_tool(self, body: dict) -> dict:
         """Lists, set maths, collection builder and list import, as one job each."""
@@ -504,9 +649,17 @@ class HandheldSync:
         api = self.romm()
         self._progress(job, None, "Creating the collection in RomM")
         created = api.create_collection(name, str(body.get("description") or ""))
-        added = api.add_to_collection(int(created["id"]), [int(r["id"]) for r in roms])
-        self._catalogue = None
-        return {"created": {"id": created.get("id"), "name": name, "roms": added}}
+        # RomM has the collection now, whatever happens next: a retry must see
+        # it rather than make a second one.
+        self._forget_catalogue()
+        cid = int(created["id"])
+        try:
+            added = api.add_to_collection(cid, [int(r["id"]) for r in roms])
+        except (RommError, OSError) as exc:
+            raise SyncError(f"RomM made the collection {name!r} (id {cid}) but adding its ROMs "
+                            f"failed: {exc}. Add them to that collection in RomM rather than "
+                            "making it again.") from exc
+        return {"created": {"id": cid, "name": name, "roms": added}}
 
     def run_audit(self, body: dict) -> dict:
         kind = str(body.get("audit") or "")
@@ -542,8 +695,11 @@ class HandheldSync:
                 mapping = self.mappings.table(preset["mapping"])
             except (OSError, ValueError, KeyError):
                 continue
+            protected = self._protected(preset)
             for rom in select_roms(cat["roms"], cat["collections"], preset):
-                if target_folder(rom, mapping, preset):
+                folder = target_folder(rom, mapping, preset)
+                # A protected folder is never written, so it covers nothing.
+                if folder and not protected_path(folder + "/x", protected):
                     ids.add(int(rom["id"]))
         return ids
 
@@ -610,14 +766,21 @@ class HandheldSync:
         add("Arcade sources", "warn" if overridden else "ok",
             "Unsafe arcade target folders: " + ", ".join(overridden[:5]) if overridden
             else "Arcade routing is valid")
-        built = []
+        built, broken = [], []
         if root is not None and root.is_dir():
             for child in sorted(root.iterdir()):
-                if child.is_dir():
-                    manifest = read_manifest(child / ".handheld-manifest.json") or read_manifest(
-                        child / ".handheld-bios-manifest.json")
-                    built.append(f"{child.name} ({len(manifest.get('files') or {})} files)")
-        add("Projections", "ok" if built else "warn",
+                if child.is_dir() and not child.is_symlink():
+                    count, damaged = 0, False
+                    for name in (ROM_MANIFEST, BIOS_MANIFEST):
+                        try:
+                            count += len(read_manifest(child / name).get("files") or {})
+                        except ManifestError as exc:
+                            broken.append(str(exc))
+                            damaged = True
+                    if not damaged:
+                        built.append(f"{child.name} ({count} files)")
+        add("Projections", "fail" if broken else "ok" if built else "warn",
+            "; ".join(broken[:3]) if broken else
             ", ".join(built[:8]) or "No projection built yet")
         version = rclone_version()
         add("rclone", "ok" if version else "warn",

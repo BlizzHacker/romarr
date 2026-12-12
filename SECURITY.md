@@ -92,7 +92,7 @@ Constant public assets (`/favicon.ico`, `/favicon.svg`, `/manifest.webmanifest`,
 `/service-worker.js`, `/app-icon-192.png`, `/app-icon-512.png`) contain no user
 data. The service worker does not intercept requests or cache responses.
 
-Exactly fourteen routes answer without a credential, apart from constant static assets (this count is
+Exactly fifteen routes answer without a credential, apart from constant static assets (this count is
 asserted against the code, not maintained by hand):
 
 | Route | Why |
@@ -108,6 +108,7 @@ asserted against the code, not maintained by hand):
 | `/oidc/callback` | The IdP's redirect back. Cross-site by nature, so the `SameSite=Strict` session cookie does not ride it; it authenticates with the state/nonce/PKCE cookies instead — see below. |
 | `/api/v1/peer/accept` | A peer redeeming an invitation you minted. Carries the one-time secret or the claim code. |
 | `/api/v1/peer/shelf` | A peer reading what you share. Requires peer id + token. |
+| `/api/v1/peer/saves` | A linked ROMarr syncing its game saves. Requires peer id + token, and only answers a peer you allowed to keep saves here. |
 | `/api/v1/peer/netplay`, `/api/v1/peer/netplay/invite` | A peer proposing a session. Requires peer id + token. |
 | `/api/v1/cloud/oauth/callback` | Google's or Microsoft's redirect back from a built-in cloud sign-in that uses this ROMarr's own address. Cross-site by nature, so the `SameSite=Strict` session cookie does not ride it; it completes only a sign-in this ROMarr started, matched by its single-use, unguessable `state` (with PKCE), and its query string is kept out of the access log. |
 
@@ -127,6 +128,18 @@ would make federation impossible. Each authenticates differently instead:
   in constant time. An unconfirmed peer authenticates as nobody, and a
   confirmed peer with the default `scope: none` sees an empty shelf, so
   neither route leaks anything by existing.
+- `/api/v1/peer/saves` requires the same peer id + token pair, and answers
+  `403` unless you ticked "They may keep their saves here" for that peer
+  (off by default). Paths are checked against the saves and states folders
+  only, uploads are capped at 128 MiB, and a save it replaces is backed up
+  first, so a linked ROMarr can never delete or silently overwrite one.
+  Protected by `tests/test_save_sync.py`:
+  `test_a_linked_romarr_needs_the_owners_permission` (401 and 403),
+  `test_saves_sync_both_ways_between_linked_romarrs` (backup and restore),
+  `test_serve_put_refuses_a_stale_upload` (409),
+  `test_a_cut_off_upload_is_not_stored` (incomplete body) and
+  `test_a_path_from_the_other_side_cannot_leave_the_save_folders` (paths) and
+  `test_a_declared_upload_over_the_limit_is_refused` (413 for a declared size over 128 MiB).
 
 **`/link` is open because it is a constant.** It takes no parameters, reads
 no invitation, touches no state and returns identical bytes to every caller.
@@ -289,9 +302,16 @@ controlled.
 - Handheld Sync keeps its SFTP passwords and optional RomM token in
   `handheld/secrets.json` beside `romarr.json` (mode 0600), never in settings.
   Passwords are obscured by rclone, which is reversible encoding rather than
-  encryption, so the file's permissions are what protect them. rclone gets a
-  password through `RCLONE_SFTP_PASS`, never on its command line, and no API
-  response returns one.
+  encryption, so the file's permissions are what protect them
+  (`tests/test_handheld_deploy.py::test_secret_store_is_private`). A secrets
+  file that cannot be read is reported and never overwritten
+  (`test_a_secret_store_that_cannot_be_read_is_never_overwritten`). rclone gets
+  a password through `RCLONE_SFTP_PASS`, never on its command line
+  (`test_password_goes_in_the_environment_never_argv`), and no API response
+  returns one (`tests/test_handheld_sync.py::test_deploy_preset_password_is_never_returned`).
+  Every deploy preset carries the device's SSH host key, and rclone refuses a
+  device whose key does not match, so the password only goes to that device
+  (`tests/test_handheld_deploy.py::test_the_server_key_is_required_and_pinned`).
 
 ## Plugins — read this before installing one
 
@@ -304,8 +324,11 @@ folder inside the projection that is a symlink to somewhere else
 (`tests/test_handheld_projection.py::test_a_tampered_manifest_cannot_reach_outside_the_projection`,
 `test_a_symlinked_folder_cannot_carry_writes_or_deletes_outside` and
 `test_temp_files_never_follow_a_symlink`). Its temp files are created fresh
-and never written through an existing symlink, and purge removes only its
-own `.<name>.hs-tmp` files inside folders that hold its manifest
+under random names in its own `.handheld-tmp` folder inside the projection,
+never written through an existing symlink
+(`test_temp_files_live_in_the_projections_own_staging_folder`), and purge
+removes only `*.hs-tmp` files directly inside a projection's `.handheld-tmp`
+folder, so a file of yours elsewhere that happens to end in `.hs-tmp` is left alone
 (`tests/test_handheld_sync.py::test_purge_waits_for_jobs_and_keeps_other_files`).
 
 **ROM Hub plugins are code. Confinement is real but partial — read what it
