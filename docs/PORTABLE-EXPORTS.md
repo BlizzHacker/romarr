@@ -58,3 +58,31 @@ Specification references: [RetroArch playlists](https://docs.libretro.com/guides
 [Pegasus metadata](https://pegasus-frontend.org/docs/user-guide/meta-files/),
 [Desktop Entry Exec syntax](https://specifications.freedesktop.org/desktop-entry/1.4/exec-variables.html),
 and [Steam Deck Desktop Mode](https://help.steampowered.com/en/faqs/view/671A-4453-E8D2-323C).
+
+### Account-specific Steam Deck preview (local, read-only)
+
+Give the preview tool the actual Linux Steam root (not a symlink), your explicit
+Steam userdata account ID, and the ROMarr export ZIP. For example:
+
+```sh
+python3 scripts/steam_deck_plan.py ./romarr-steam-deck-snes.zip \
+  --steam-root /home/deck/.local/share/Steam --account 12345678
+```
+
+This only reports the target directory identity, original/proposed VDF hashes,
+and candidate shortcut IDs. An optional `--art-folder` includes preselected
+local PNG candidates named after those IDs: `<id>p.png`, `<id>_hero.png`,
+`<id>_logo.png`, and `<id>_icon.png`. Existing image names are not proposed for
+replacement. Optional `--handoff /absolute/new.zip` saves a new private ZIP
+containing the original backup, proposed output, and proposed artwork. The ZIP
+may contain other existing Steam shortcut names or commands; keep it local.
+No artwork is downloaded, no VDF or art is installed, and no Steam
+account is discovered automatically. Candidate ID and artwork recognition
+still require native Steam Deck verification.
+
+Before handing off a candidate, repeat your account/root/export/art inputs and
+add `--verify-handoff /absolute/new.zip --handoff-sha256 HASH`, where HASH is
+the SHA-256 printed when the ZIP was created. This read-only check rejects a
+changed bundle, account/config directory, shortcuts snapshot, proposed bytes,
+or artwork plan. A verification receipt is not an install or a permission to
+overwrite an existing file. Re-run the preview if anything changed.

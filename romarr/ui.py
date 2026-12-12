@@ -2401,7 +2401,7 @@ RENDER.hub=async()=>{
 
   // State lives here rather than in the DOM: a filter that has to be read
   // back out of the markup drifts from what is actually displayed.
-  let q='', cap='', inst='', actionError='';
+  let q='', cap='', inst='', actionError='', communityStatus='', unofficialOnly=false;
 
   const load=async()=>{
     const qs=new URLSearchParams();
@@ -2588,7 +2588,8 @@ RENDER.hub=async()=>{
         ? '<div class="panel-note" style="border-left:3px solid var(--ok)"><b>FlareSolverr configured.</b> Cloudflare-challenged sources (GameFAQs, ModDB, CurseForge web) can fall back automatically through your host solver. Configure in <a href="#general">Settings &rarr; General</a>.</div>'
         : '<div class="panel-note"><b>Optional FlareSolverr support:</b> Set a FlareSolverr URL in <a href="#general">Settings &rarr; General</a> to unlock Cloudflare-protected sources like GameFAQs and ModDB alongside open APIs (StrategyWiki, Modrinth, Thunderstore, GameBanana, Nexus Mods, GitHub, YouTube).</div>');
 
-    const items=d.items||[];
+    const items=(d.items||[]).filter(item=>!unofficialOnly
+      ||(item.origin==='catalogue'&&item.catalogue==='unofficial'));
     const facets=(d.facets&&d.facets.capabilities)||[];
     const chips=facets.map(([name,n])=>
       '<span class="chip'+(cap===name?' on':'')+'" data-cap="'+esc(name)+'">'
@@ -2647,6 +2648,11 @@ RENDER.hub=async()=>{
       +'<h3 style="margin:0">Plugin Catalog <span class="pill" style="margin-left:6px">'+items.length+' of '+(d.total||0)+'</span></h3>'
       +'</div>'
       +pluginSources(d)
+      +(d.runtime===false?'':'<div class="panel" style="margin:8px 0"><b>Unofficial community plugins</b>'
+        +'<p class="help">Add the maintained unofficial catalog to browse more plugins. Adding the catalog does not install or run plugins. Review each plugin before installing it.</p>'
+        +'<button class="mini" type="button" id="hub-add-unofficial">Add unofficial catalog</button>'
+        +(unofficialOnly?'<button class="mini" type="button" id="hub-all-catalogues">Show all catalogs</button>':'')
+        +'<p class="help" id="hub-unofficial-status" role="status">'+esc(communityStatus)+'</p></div>')
       +(d.runtime===false?'<div class="panel-note" role="status">'+esc(d.notice||'This build cannot run ROM Hub plugins.')+'</div>':'')
       +'<div class="cat-bar">'
       +'<input id="pq" placeholder="Search plugins by name, author or description…" value="'+esc(q)+'">'
@@ -2765,6 +2771,32 @@ RENDER.hub=async()=>{
 
     $('#hub-connect').onclick=()=>editItem('downloadclient',{type:'hub'},()=>RENDER.hub());
     $('#hub-search').onclick=()=>go('search');
+    const unofficial=$('#hub-add-unofficial');
+    if(unofficial)unofficial.onclick=async()=>{
+      unofficial.disabled=true;
+      const status=$('#hub-unofficial-status');
+      status.textContent='Adding the unofficial catalog.';
+      const result=await j('/api/v1/hub/catalog/preset',{method:'POST',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({presets:['unofficial']})}).catch(()=>({ok:false,error:'ROMarr could not add the catalog.'}));
+      if(!current()||!unofficial.isConnected)return;
+      if(!result||result.ok!==true){
+        communityStatus=result?.error||'ROMarr could not add the catalog.';
+        status.textContent=communityStatus;
+        unofficial.disabled=false;
+        return;
+      }
+      communityStatus='Unofficial catalog registered. No plugins were installed.';
+      q='';cap='';inst='';unofficialOnly=true;
+      render(await load());
+      if(current())$('#hub-all-catalogues')?.focus();
+    };
+    const allCatalogues=$('#hub-all-catalogues');
+    if(allCatalogues)allCatalogues.onclick=()=>{
+      unofficialOnly=false;
+      render(d);
+      if(current())$('#hub-add-unofficial')?.focus();
+    };
     const copyQbit=$('#hub-copy-qbit-plugin');
     if(copyQbit)copyQbit.onclick=async()=>{
       const url='https://raw.githubusercontent.com/BlizzHacker/romarr-qbittorrent-plugin/main/romarr_games.py';
@@ -5523,14 +5555,14 @@ RENDER.peers=async()=>{
         <div class="row" style="gap:8px;align-items:center">
           <h3 style="margin:0">Community Finder</h3>
           <div class="row" style="gap:4px">
-            <button type="button" class="chip on" id="dd-tab-discords">Discords (1,200+)</button>
+            <button type="button" class="chip on" id="dd-tab-discords">Discords</button>
             <button type="button" class="chip" id="dd-tab-web">Reddits, Forums &amp; Sites</button>
             <button type="button" class="chip" id="dd-tab-trailers">Game Trailers</button>
           </div>
         </div>
         <button type="button" class="btn ghost" id="dd-toggle-submit">+ Submit a Community</button>
       </div>
-      <p class="help">Search 1,200+ curated &amp; live-verified Discords, Subreddits, Forums, PCGamingWiki, StrategyWiki, and Steam Hubs for any game or your library.</p>
+      <p class="help">Find Discords, subreddits, forums, wikis, and Steam hubs for a game or your library. Available results depend on the installed community sources.</p>
       <details class="disclosure" id="dd-submit-box">
         <summary>Submit your Discord, Subreddit, Forum, Wiki, or Fan Site</summary>
         <div class="panels" style="margin-top:6px">
@@ -11807,7 +11839,7 @@ RENDER.setup=async()=>{
       +'<div class="pick"><button data-setup-mode="organize" '+(profileLocked?'disabled':'')+' aria-pressed="'+(!mustChoose&&SETUP.mode==='organize')+'">ROMarr Lite - I already have ROMs<small>Organize, import, and verify files you already have. Starts with a library-focused menu; you can reveal integration tools at any time.</small></button>'
       +'<button data-setup-mode="download" '+(profileLocked?'disabled':'')+' aria-pressed="'+(!mustChoose&&SETUP.mode==='download')+'">ROMarr Full - Find and download games<small>Choose a library, download client, and search sources. Nothing connects or starts downloading just because you choose Full.</small></button></div>'
       +'<p class="help" style="margin-top:16px"><b>ROMarr finds, checks and organizes games.</b> Your emulator plays them. <b>RomM</b> is an optional library frontend with playback support for supported systems. If you already use Sonarr or Radarr, the search-and-import workflow will feel familiar.</p>';
-    content+='<p><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></p><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p><p class="help">If a full ROMarr server feels like a bit much, you’re always welcome to use our <a href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">standalone qBittorrent plugin ↗</a> directly with qBittorrent instead.</p>';
+    content+='<div class="row" style="margin:12px 0 16px"><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></div><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p><p class="help">If a full ROMarr server feels like a bit much, you’re always welcome to use our <a href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">standalone qBittorrent plugin ↗</a> directly with qBittorrent instead.</p>';
   }else if(active===1){
     content='<h3>Where should your ROMs live?</h3><p class="help">Use a plain folder, or connect RomM, Jellyfin / JellyEmu, Gaseous, Retrom, or another supported library. Your existing files stay in place when you add a library.</p>'
       +added(state.libraries)

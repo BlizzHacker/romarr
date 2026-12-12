@@ -3182,6 +3182,9 @@ def connect_forge_presets(presets: list[str] | tuple[str, ...], *, home: Path | 
     for name in dict.fromkeys(names):
         url = PRIVATE_FORGE_CATALOGS[name]
         if name in existing:
+            if name == "unofficial" and existing[name].location != url:
+                errors.append("unofficial: an existing source uses a different URL; review it before connecting the preset")
+                continue
             results.append({"name": name, "url": url, "status": "present"})
             continue
         try:

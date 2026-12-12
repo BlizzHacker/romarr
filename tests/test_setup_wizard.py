@@ -466,3 +466,49 @@ def test_profile_post_validation_and_persistence_failure(server, monkeypatch):
     monkeypatch.setattr(svc.store, "save", fail)
     assert request(base, endpoint, "POST", {"profile": "full"}, "testkey")[0] == 503
     assert svc.setup_status()["profile"] == "lite"
+
+
+def test_unofficial_hub_opt_in_adds_only_preset_through_http(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from romarr import hub, preinstalled_plugins
+    from romarr.catalogue import PRIVATE_FORGE_CATALOGS
+
+    svc = service(tmp_path)
+    sources = []
+    added = []
+    monkeypatch.setattr(hub, "HOME", tmp_path)
+    monkeypatch.setattr(hub, "available", lambda: True)
+    def add_source(root, name, url):
+        assert root == tmp_path
+        added.append((name, url))
+        sources.append(SimpleNamespace(name=name, location=url))
+    monkeypatch.setattr(hub, "_import", lambda: (SimpleNamespace(
+        read_sources=lambda root: list(sources), add_source=add_source), None))
+    def unexpected_install(**kwargs):
+        raise AssertionError("catalogue opt-in must never install plugins")
+    monkeypatch.setattr(preinstalled_plugins, "preinstall_defaults", unexpected_install)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(svc))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{srv.server_address[1]}/api/v1/hub/catalog/preset",
+        data=b'{"presets":["unofficial"]}',
+        headers={"Content-Type": "application/json", "X-Api-Key": "testkey"},
+        method="POST",
+    )
+    try:
+        for status in ("added", "present"):
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                assert json.load(resp)["sources"] == [{
+                    "name": "unofficial", "url": PRIVATE_FORGE_CATALOGS["unofficial"], "status": status}]
+        assert added == [("unofficial", PRIVATE_FORGE_CATALOGS["unofficial"])]
+        sources[0].location = "https://example.invalid/catalog.json"
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req, timeout=10)
+        assert exc.value.code == 400
+        assert "different URL" in json.load(exc.value)["error"]
+        assert sources[0].location == "https://example.invalid/catalog.json"
+        assert len(added) == 1
+    finally:
+        srv.shutdown()
+        srv.server_close()

@@ -90,8 +90,10 @@ def break_chunk(base, identifier, offset, declared, actual):
 
 def test_authenticated_resume_preview_and_review_use_normal_import(upload_server):
     base, http, svc, library = upload_server
-    assert http.post(base + PREFIX + "start", json={"files": [file()]}, timeout=3).status_code == 401
-    assert http.put(base + PREFIX + "start", data=b"a", headers=RAW, timeout=3).status_code == 405
+    # These gates respond without consuming a body. Use bodyless probes so
+    # Windows can deliver the response instead of resetting with unread data.
+    assert http.post(base + PREFIX + "start", timeout=3).status_code == 401
+    assert http.put(base + PREFIX + "start", headers=RAW, timeout=3).status_code == 405
     receipt = start(base, http, [file()])
     assert receipt.status_code == 201
     data = receipt.json()
@@ -250,6 +252,53 @@ def test_browser_resumes_after_committed_response_is_lost(upload_server, monkeyp
             browser.close()
 
 
+def _checked_resumable_chunk(base, http, identifier, offset, data, *, pause=time.sleep):
+    """Retry transport interruption only after authenticated offset reconciliation."""
+    end = offset + len(data)
+    for attempt in range(3):
+        try:
+            response = chunk(base, http, identifier, offset, data)
+        except (requests.exceptions.ConnectionError, requests.exceptions.Timeout):
+            if attempt == 2:
+                raise
+            pause(0.25 * (attempt + 1))
+            receipt = state(base, http, identifier)
+            receipt.raise_for_status()
+            saved = receipt.json()["files"][0]["offset"]
+            if saved == end:
+                return end
+            assert saved == offset, "Unexpected durable offset after reconnect"
+        else:
+            assert response.status_code == 200, response.text
+            assert response.json()["offset"] == end
+            return end
+    raise AssertionError("Upload retry loop exhausted")
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_chunk_reconciles_transport_failure_without_duplicate_writes(upload_server, monkeypatch, committed):
+    base, http, _, _ = upload_server
+    payload = b"small synthetic reconnect test"
+    identifier = start(base, http, [file("Test.iso", len(payload))]).json()["id"]
+    original = chunk
+    attempts = []
+
+    def transport(*args):
+        attempts.append(1)
+        if len(attempts) == 1:
+            if committed:
+                assert original(*args).status_code == 200
+            raise requests.exceptions.ConnectionError("synthetic lost connection")
+        return original(*args)
+
+    monkeypatch.setitem(globals(), "chunk", transport)
+    assert _checked_resumable_chunk(base, http, identifier, 0, payload, pause=lambda _: None) == len(payload)
+    assert len(attempts) == (1 if committed else 2)
+    directory = control(base, http, "finish", identifier).json()["directory"]
+    assert (Path(directory) / "Test.iso").read_bytes() == payload
+    assert control(base, http, "discard", identifier).status_code == 200
+
+
 @pytest.mark.skipif(os.environ.get("ROMARR_TEST_LARGE_UPLOAD") != "1",
                     reason="optional 4 GiB loopback payload")
 def test_four_gib_upload_resumes_and_preserves_exact_bytes(upload_server):
@@ -266,9 +315,7 @@ def test_four_gib_upload_resumes_and_preserves_exact_bytes(upload_server):
         if index == 12:
             break_chunk(base, identifier, offset, size, data[:32768])
             assert state(base, http, identifier).json()["files"][0]["offset"] == offset
-        response = chunk(base, http, identifier, offset, data)
-        assert response.status_code == 200
-        assert response.json()["offset"] == offset + size
+        assert _checked_resumable_chunk(base, http, identifier, offset, data) == offset + size
         checksum.update(data)
     directory = control(base, http, "finish", identifier).json()["directory"]
     staged = Path(directory) / "Synthetic Disc.iso"

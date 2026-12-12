@@ -1,5 +1,6 @@
 """Real Igir MAME-layout integration plus preview and confinement regressions."""
 import hashlib
+import os
 import shutil
 import subprocess
 import threading
@@ -142,7 +143,10 @@ def test_real_igir_split_to_nonmerged_and_back(setup):
     try:
         ar._binary()
     except (ar.RebuildError, OSError, subprocess.TimeoutExpired) as err:
-        pytest.skip(f"Requires Igir {ar.IGIR_VERSION}: {err}")
+        message = f"Requires Igir {ar.IGIR_VERSION}: {err}"
+        if os.environ.get("ROMARR_REQUIRE_REAL_IGIR_FIXTURE") == "1":
+            pytest.fail(message, pytrace=False)
+        pytest.skip(message)
     library, _, source, state, args = setup
     original = {p.name: p.read_bytes() for p in source.iterdir()}
     preview = invoke(setup, args)
