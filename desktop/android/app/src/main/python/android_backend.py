@@ -4,6 +4,7 @@ import logging
 import os
 import threading
 import secrets
+import sys
 from pathlib import Path
 from http.server import ThreadingHTTPServer
 
@@ -26,6 +27,8 @@ def start(root):
                 "ROMARR_ANDROID": "1", "ROMARR_ANDROID_FILES_ROOT": str(root),
                 "ROMARR_ANDROID_FILES_ID": json.dumps([anchor.st_dev, anchor.st_ino]),
             }
+            if "android_plugin_proof" in sys.modules:
+                native_env["ROM_HUB_HOME"] = str(root / "rom-hub")
             # Only the native Context supplies this private directory trust anchor.
             os.environ.update(native_env)
             env = dict(os.environ)

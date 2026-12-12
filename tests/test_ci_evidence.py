@@ -275,6 +275,29 @@ def _quota_spent(request_url="https://api.github.com/x"):
     return HTTPError(request_url, 403, "rate limit", headers, None)
 
 
+def test_rate_limited_finalization_reports_passed_tests_but_rejects_source(args, monkeypatch, capsys):
+    live = ci.live
+    prepared(args, monkeypatch)
+    monkeypatch.setattr(ci, "live", live)
+    monkeypatch.setenv("CI_EVIDENCE_PUBLIC_PR", "true")
+
+    def rate_limit(request, *, timeout):
+        error = _quota_spent(request.full_url)
+        error.headers["X-RateLimit-Reset"] = "1797106454"
+        raise error
+
+    monkeypatch.setattr(ci, "urlopen", rate_limit)
+    ci.finalize(args)
+
+    summary = ci.read(args.public / "summary.json")
+    assert summary["test"] == "PASS"
+    assert summary["source"] == "STALE_OR_UNVERIFIED"
+    assert not ci.gate(args)
+    diagnostic = capsys.readouterr().err
+    assert "Test outcome: PASS. GitHub rate-limited source verification." in diagnostic
+    assert "CI metadata rate limit resets at Unix time 1797106454" in diagnostic
+
+
 def test_a_spent_quota_reads_a_branch_over_git():
     """Busy CI spending the token's hourly quota must not fail a push to main."""
     def fetch(path):

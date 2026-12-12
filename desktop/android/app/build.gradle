@@ -39,16 +39,44 @@ tasks.register('stageROMarr', Sync) {
   new File(destinationDir, '_version.py').text = "__version__ = '${android.defaultConfig.versionName}'\n"
  }
 }
+// The emulator proof uses an opt-in debug build with an embedded ROM Hub.
+def starterPluginTest = providers.gradleProperty('romarrStarterPluginTest').orNull == 'true'
+def androidWheels = file('../wheels')
+if (starterPluginTest) {
+ android.sourceSets.androidTest.java.srcDir 'src/starterPluginTest/java'
+ androidComponents.beforeVariants(androidComponents.selector().withBuildType('release')) { variant ->
+  variant.enable = false
+ }
+ tasks.register('checkAndroidWheels') {
+  doLast {
+   ['arm64_v8a', 'x86_64'].each { abi ->
+    if (!new File(androidWheels, "pydantic_core-2.50.5-cp313-cp313-android_24_${abi}.whl").isFile()) {
+     throw new GradleException("Missing Android wheel for ${abi}. Run scripts/build-android-wheels.sh first.")
+    }
+   }
+  }
+ }
+}
 chaquopy {
  defaultConfig {
   version = '3.13'
   if (System.getenv('ROMARR_BUILD_PYTHON')) buildPython System.getenv('ROMARR_BUILD_PYTHON')
-  pip { install 'requests==2.32.5'; install 'urllib3==2.8.0'; install 'idna==3.20'; install 'charset-normalizer==3.5.2'; install 'certifi==2026.10.23' }
+  pip {
+   install 'requests==2.32.5'; install 'urllib3==2.8.0'; install 'idna==3.20'; install 'charset-normalizer==3.5.2'; install 'certifi==2026.10.23'
+   if (starterPluginTest) {
+    options '--find-links', androidWheels.absolutePath
+    install '-r', file('requirements-plugins.txt').absolutePath
+   }
+  }
   extractPackages 'romarr'
  }
- sourceSets { main { srcDir layout.buildDirectory.dir('generated/python') } }
+ sourceSets {
+  main { srcDir layout.buildDirectory.dir('generated/python') }
+  if (starterPluginTest) debug { srcDir 'src/starterPluginTest/python' }
+ }
 }
 tasks.configureEach {
+ if (starterPluginTest && (name.startsWith('generate') || name.startsWith('install')) && name.endsWith('PythonRequirements')) dependsOn 'checkAndroidWheels'
  if (name.startsWith('merge') && name.endsWith('PythonSources')) dependsOn 'stageROMarr'
 }
 dependencies { implementation 'androidx.core:core:1.17.0'; implementation 'androidx.activity:activity:1.11.0'; androidTestImplementation 'androidx.test:runner:1.7.0'; androidTestImplementation 'androidx.test.ext:junit:1.3.0'; androidTestImplementation 'androidx.test:core:1.7.0'; androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0' }

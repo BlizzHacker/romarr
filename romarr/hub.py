@@ -196,7 +196,7 @@ def _import():
 
 def available() -> bool:
     """Report whether this runtime can use the separately installed plugin host."""
-    if os.environ.get("ROMARR_ANDROID") == "1":
+    if os.environ.get("ROMARR_ANDROID") == "1" and "android_plugin_proof" not in sys.modules:
         return False
     try:
         _import()
