@@ -42,3 +42,27 @@ def test_widget_always_requires_api_key_header(server, auth_enabled):
     assert get(url + "?apikey=testkey")[0] == 401
     assert get(url, key="testkey")[0] == 200
     assert get(url, key="testkey", method="POST", body={})[0] in (404, 405)
+
+
+def test_shipped_homarr_example_uses_only_a_secret_free_read_request():
+    """Keep the importable definition aligned with the authenticated widget contract."""
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[1] / "contrib" / "dashboard" / "homarr-romarr-widget.json"
+    definition = json.loads(path.read_text(encoding="utf-8"))
+    assert definition["$schema"] == "homarr-custom-widget-v2"
+    assert definition["sources"] == {"default": {
+        "name": "ROMarr",
+        "baseUrl": "https://romarr.example.invalid",
+        "auth": {"type": "apiKeyHeader", "name": "X-Api-Key"},
+    }}
+    assert definition["requests"] == {"counts": {
+        "method": "GET",
+        "path": "/api/v1/widget",
+        "permission": "view",
+        "cacheSeconds": 0,
+    }}
+    assert definition["options"] == {}
+    assert set(definition) == {"$schema", "name", "description", "sources", "requests", "options", "template"}
+    for field in ("games", "wanted", "queued", "failed", "last_import"):
+        assert f"data.counts.{field}" in definition["template"]

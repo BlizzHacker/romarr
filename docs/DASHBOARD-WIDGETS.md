@@ -46,23 +46,28 @@ See [Homepage's Custom API widget](https://gethomepage.dev/widgets/services/cust
 
 ## Homarr
 
-In **Management → Custom Widgets**, create a [Custom API definition](https://homarr.dev/docs/widgets/custom-api/) on a Homarr version that supports Custom JSX v2:
+On Homarr 2.x with Custom Widgets v2, import the
+[ROMarr widget definition](../contrib/dashboard/homarr-romarr-widget.json)
+from **Management → Custom Widgets → Import**.
 
-1. Add an HTTP source named `default` with the ROMarr base URL. Select API-key header authentication, set the header name to `X-Api-Key`, and enter the key as a source secret.
-2. Add a query named `counts` using that source. Set it to `GET /api/v1/widget`, run on load, and require at least board view permission. Keep the board private if these counts should not be public.
-3. Use this template and run **Test and preview**. Add the saved Custom API widget to your board with a refresh interval of 60 seconds or longer.
+1. In Import Review, replace the example **Base URL** with the origin of your
+   ROMarr server, such as `https://romarr.example.com`. The Homarr server must
+   be able to reach it. Do not include the API path or an API key in that URL.
+2. Enter the ROMarr key in the **API key or token** field. The definition sends
+   it in the `X-Api-Key` header as a Homarr source secret. The JSON itself
+   contains no credentials. Review the single `GET` request and **View**
+   permission, then import the widget.
+3. Edit the imported definition and choose **Test and preview**. Add the
+   **Custom API** widget to your board, select **ROMarr overview**, and use a
+   refresh interval of 60 seconds or longer. Keep the board private if the
+   counts should not be visible to anonymous visitors.
 
-```jsx
-<Card>
-  {status.counts?.loading ? <Text>Loading ROMarr…</Text> :
-    data.counts ? (
-      <Stack>
-        <Text>Games: {data.counts.games ?? "—"}</Text>
-        <Text>Wanted: {data.counts.wanted}</Text>
-        <Text>Queued: {data.counts.queued}</Text>
-        <Text>Failed: {data.counts.failed}</Text>
-        <Text>Last import (UTC): {data.counts.last_import ?? "None recorded"}</Text>
-      </Stack>
-    ) : <Text>ROMarr counts unavailable</Text>}
-</Card>
-```
+The widget displays the four counts and the last import time. If the server
+can't be reached or the key is invalid, it displays **ROMarr counts
+unavailable**. Update a changed key under **Configure sources**, not by
+editing or exporting the JSON. This uses a custom widget and does not
+require a Homarr integration or Workshop account.
+
+Verified with Homarr v2.16.0 against an isolated ROMarr fixture. Homarr
+rendered the counts with a valid key and the fallback after ROMarr returned
+HTTP 401. Homarr's exported definition did not contain the source key.
