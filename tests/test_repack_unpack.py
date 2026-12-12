@@ -534,7 +534,7 @@ def test_a_row_waiting_for_review_is_not_unpacked(tmp_path, monkeypatch):
     """Queue reviews the installer set, so a review row imports that tree."""
     calls = []
     monkeypatch.setattr(ru, "unpack", lambda *a, **k: calls.append(a))
-    _service, _root, row, _results, _ = _sweep(
+    _service, _root, _row, _results, _ = _sweep(
         tmp_path, monkeypatch, unpack_pc_repacks=True,
         before=lambda service, r: setattr(r, "state", "import-review"), **SCANNER)
     assert calls == []
@@ -543,6 +543,7 @@ def test_a_row_waiting_for_review_is_not_unpacked(tmp_path, monkeypatch):
 def test_reconciliation_skips_private_unpack_stages():
     """A stage that never imported must not fulfil Wanted (review thread)."""
     import inspect
+
     from romarr.app import ROMarr as Service
     source = inspect.getsource(Service)
     assert "repack_unpack.STAGING_PREFIX" in source.split("def reconcile_platform", 1)[1].split("\n    def ", 1)[0]

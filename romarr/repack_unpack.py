@@ -521,7 +521,7 @@ class UnpackJobs:
                 reason = str(err)
             except OSError as err:
                 reason = f"the unpacked files could not be written: {err}"
-            except Exception as err:  # noqa: BLE001 - a job must always finish
+            except Exception as err:  # a job must always finish
                 log.exception("unpacking %s failed", key)
                 reason = f"unpacking failed: {err}"
             finally:
