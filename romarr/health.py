@@ -847,6 +847,11 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     unmapped: list[dict] = []
     staging: list[dict] = []
+    # Stages a repack unpack still owns: running, finished and waiting for a
+    # sweep, or being scanned and imported by one. Those are not interrupted
+    # imports.
+    owned = getattr(service, "_unpack_owned_stages", None)
+    live = owned() if callable(owned) else set()
     for cfg, _backend in getattr(service, "game_libraries", []) or []:
         try:
             root = Path(service.library_root(cfg))
@@ -870,6 +875,8 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
                     for child in _listing(sub, ORPHAN_SCAN_LIMIT):
                         if not child.name.startswith(".romarr-import-"):
                             continue
+                        if str(Path(child.path)) in live:
+                            continue  # a repack unpack still owns it
                         try:
                             age = now - child.stat(follow_symlinks=False).st_mtime
                         except OSError:

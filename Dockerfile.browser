@@ -29,7 +29,7 @@ RUN export DEBIAN_FRONTEND=noninteractive \
  && apt-get update \
  && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends \
-        gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar 7zip \
+        gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar 7zip innoextract \
         libstdc++6 libatomic1 libsqlite3-0 python3 \
  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libsqlite3-0)" ge 3.46.1-9ubuntu0.5 \
  && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libc6)" ge 2.43-2ubuntu2.8 \

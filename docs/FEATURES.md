@@ -177,6 +177,7 @@ Release grabs use the ID returned by search so clients do not need indexer downl
 ## Further reading
 
 - [ROM Hub plugins](PLUGINS.md)
+- [Unpacking FitGirl and DODI PC repacks](PC-REPACK-UNPACKER.md)
 - [Federation protocol](FEDERATION-PROTOCOL.md)
 - [Copy games between your own ROMarrs, and with friends](LINKED-DEVICES.md)
 - [Dated test evidence and known gaps](PROOF.md)

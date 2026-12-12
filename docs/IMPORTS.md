@@ -10,6 +10,8 @@ ROMarr never changes download file permissions to make a link work. Files with p
 
 Files are staged on the library filesystem, checked, then published without overwriting a racing destination. Existing zero-byte destinations require inspection. If a set partially publishes before an error, reconcile the completed members before retrying; existing files are never blindly accepted as successful imports.
 
+PC repacks from FitGirl and DODI can optionally be unpacked into a game folder before import, without running their installers. See [PC-REPACK-UNPACKER.md](PC-REPACK-UNPACKER.md).
+
 ## Request another game from a retained MiNERVA collection
 
 ROMarr reuses the existing client/infohash only when its persisted ownership, category, tags and earlier file identities match. Requesting game B adds B without resetting A or any other nonzero file priority. It does not delete/re-add or pause/resume a running torrent. Each requested file imports as soon as that file is complete, even if another selected file is still downloading.
