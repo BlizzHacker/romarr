@@ -247,3 +247,17 @@ def test_browser_image_preserves_a_client_only_venv_and_sqlite_fix():
     assert "COPY --from=browser-dependencies /opt/romarr-browser-venv" in runtime
     assert "RUN python -m playwright --version" in runtime
     assert not re.search(r"^(?!\s*#).*playwright\s+install(?:\s|$)", browser, re.M)
+
+
+def test_pull_request_image_reports_unfixed_findings_without_changing_the_gate():
+    """The PR summary shows the runtime packages and previously omitted alerts."""
+    workflow = (ROOT / ".github" / "workflows" / "trivy.yml").read_text(encoding="utf-8")
+    published, pr = workflow.split("\n  pull-request:")
+    report, gate = pr.split("- name: Scan the built image")
+    assert "node --version" in report and "sqlite3.sqlite_version" in report
+    assert "dpkg-query -W libsqlite3-0" in report
+    assert "--severity HIGH,CRITICAL --format table --exit-code 0" in report
+    assert "--ignore-unfixed" not in report
+    assert "GITHUB_STEP_SUMMARY" in report and "continue-on-error: true" in report
+    assert "--severity CRITICAL --ignore-unfixed" in gate and "--exit-code 1" in gate
+    assert "upload-sarif" in published and "upload-sarif" not in pr

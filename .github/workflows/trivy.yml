@@ -170,6 +170,34 @@ jobs:
           cache-from: ${{ matrix.scope == '' && 'type=gha' || format('type=gha,scope={0}', matrix.scope) }}
           provenance: false
 
+      - name: Report rebuilt runtime and all HIGH and CRITICAL findings
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/trivy-cache"
+          {
+            printf '%s\n' '### Rebuilt image runtime (linux/amd64)' '```text'
+            if ! docker run --rm --network none --entrypoint /bin/sh romarr:scan -ec '
+              node --version
+              python -c "import sqlite3; print(\"Python SQLite runtime: \", sqlite3.sqlite_version, sep=\"\")"
+              if command -v apk >/dev/null 2>&1; then
+                apk info -v nodejs sqlite-libs
+              else
+                dpkg-query -W libsqlite3-0
+              fi
+            '; then
+              echo 'Could not read rebuilt runtime versions.'
+            fi
+            printf '%s\n' '```' '### Trivy HIGH and CRITICAL, including findings without a fix' '```text'
+            if ! docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+                -v "$RUNNER_TEMP/trivy-cache:/root/.cache" \
+                -e TRIVY_DB_REPOSITORY -e TRIVY_JAVA_DB_REPOSITORY "$TRIVY_IMAGE" \
+                image --quiet --scanners vuln --severity HIGH,CRITICAL --format table --exit-code 0 romarr:scan; then
+              echo 'The informational scan failed; do not interpret this as a clean scan.'
+            fi
+            printf '%s\n' '```'
+          } 2>&1 | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Scan the built image
         run: |
           set -eu
@@ -179,9 +207,6 @@ jobs:
               -v "$RUNNER_TEMP/trivy-cache:/root/.cache" \
               -e TRIVY_DB_REPOSITORY -e TRIVY_JAVA_DB_REPOSITORY "$TRIVY_IMAGE" "$@"
           }
-          echo "--- HIGH and CRITICAL with a fix available (informational) ---"
-          run_trivy image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed \
-            --format table --exit-code 0 romarr:scan
           echo "--- gate: CRITICAL with a fix available ---"
           run_trivy image --quiet --scanners vuln --severity CRITICAL --ignore-unfixed \
             --format table --exit-code 1 romarr:scan
