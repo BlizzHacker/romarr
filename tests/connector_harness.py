@@ -161,24 +161,30 @@ class RawServer:
                 def handle(self):
                     got = b""
                     self.request.settimeout(5)
-                    if owner.script is not None:
-                        greeting = owner.script(b"")
-                        if greeting:
-                            self.request.sendall(greeting)
-                    while True:
-                        try:
-                            chunk = self.request.recv(65536)
-                        except (socket.timeout, OSError):
-                            break
-                        if not chunk:
-                            break
-                        got += chunk
+                    # A client may hang up mid-dialogue (a TLS handshake it
+                    # gives up on): what arrived so far is still recorded.
+                    try:
                         if owner.script is not None:
-                            answer = owner.script(got)
-                            if answer:
-                                self.request.sendall(answer)
-                    owner.received.append(got)
-                    owner._event.set()
+                            greeting = owner.script(b"")
+                            if greeting:
+                                self.request.sendall(greeting)
+                        while True:
+                            try:
+                                chunk = self.request.recv(65536)
+                            except (socket.timeout, OSError):
+                                break
+                            if not chunk:
+                                break
+                            got += chunk
+                            if owner.script is not None:
+                                answer = owner.script(got)
+                                if answer:
+                                    self.request.sendall(answer)
+                    except OSError:
+                        pass
+                    finally:
+                        owner.received.append(got)
+                        owner._event.set()
             self._srv = socketserver.ThreadingTCPServer(("127.0.0.1", 0), TCPHandler)
         self._srv.daemon_threads = True
         self._thread = threading.Thread(target=self._srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
