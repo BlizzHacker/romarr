@@ -615,6 +615,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 .group-title{flex:1}
 .navlinks{margin-left:36px;padding:3px 0 5px;border-left:1px solid var(--line-soft)}
 .navgroup:not([open]) .navlinks{display:none}
+.nav-subgroup-title{margin:9px 12px 3px 18px;color:var(--dim);font-size:11px;
+  font-weight:700;letter-spacing:.025em}
 .navlinks .nav{margin:1px 10px 1px 9px;padding:7px 9px;min-height:34px;
   font-size:13px;text-decoration:none}
 .navlinks .nav.on::before{left:-11px;top:4px;bottom:4px;width:4px}
@@ -1520,6 +1522,7 @@ NAV = [
         ('missing', 'Missing', 'missing'),
         ('lists', 'Lists', None),
         ('calendar', 'Calendar', None),
+        ('collections', 'Collections', None),
     ]),
     ('Activity', [
         ('queue', 'Queue', 'queued'),
@@ -1527,6 +1530,7 @@ NAV = [
         ('blocklist', 'Blocklist', None),
         ('reports', 'Reports & Help', None),
         ('switch', 'Switch Updates & DLC', 'switch_gaps'),
+        ('manualimport', 'Manual Import', None),
     ]),
     ('Hub', [
         ('hub', 'Plugins', None),
@@ -1534,9 +1538,9 @@ NAV = [
         ('portal', 'Library & Devices', None),
         ('handheld', 'Handheld Sync', None),
         ('peers', 'Friends', None),
-        ('ecosystem', 'Ecosystem', None),
         ('agents', 'AI Agents', None),
         ('assistant', 'Chat Agent', None),
+        ('ecosystem', 'Ecosystem', None),
     ]),
     ('Settings', [
         ('general', 'General', None),
@@ -1550,7 +1554,6 @@ NAV = [
         ('connections', 'Connections', None),
         ('metadata', 'Metadata', None),
         ('setup', 'Setup Guide', None),
-        ('getstarted', 'Get Started', None),
     ]),
     ('System', [
         ('status', 'Status', None),
@@ -1558,12 +1561,17 @@ NAV = [
         ('stats', 'Stats', None),
         ('update', 'Update', None),
         ('platforms', 'Platforms', None),
-        ('collections', 'Collections', None),
-        ('manualimport', 'Manual Import', None),
         ('tasks', 'Tasks', None),
         ('logs', 'Logs', None),
     ]),
 ]
+
+HUB_SUBGROUPS = {
+    "hub": ("plugins", "Plugins & Emulators"),
+    "portal": ("devices", "Devices"),
+    "agents": ("ai", "AI"),
+    "ecosystem": None,
+}
 
 GROUP_ICONS = {
     "Library": "▦", "Wanted": "⌕", "Activity": "◷",
@@ -1585,11 +1593,7 @@ SETTINGS_ICON = (
 )
 
 def _nav_html() -> str:
-    """Render native category disclosures and canonical route links."""
-    """Native details keep sidebar categories expandable without JavaScript.
-
-    ROMarr's go(page) and RENDER registry still require JavaScript to render pages.
-    """
+    """Render native category disclosures, subgroups, and canonical route links."""
     out = []
     for group, items in NAV:
         ident = group.lower()
@@ -1611,12 +1615,28 @@ def _nav_html() -> str:
                 'aria-label="Queued downloads"></b>'
             )
         out.append(f'</summary><div class="navlinks" id="navlinks-{ident}">')
+        subgroup_open = False
         for page, label, count in items:
+            if group == "Hub" and page in HUB_SUBGROUPS:
+                if subgroup_open:
+                    out.append('</div>')
+                subgroup = HUB_SUBGROUPS[page]
+                subgroup_open = subgroup is not None
+                if subgroup:
+                    slug, title = subgroup
+                    label_id = f'nav-subgroup-{slug}'
+                    out.append(
+                        f'<div role="group" aria-labelledby="{label_id}">'
+                        f'<div id="{label_id}" class="nav-subgroup-title" data-i18n>'
+                        f'{escape(title)}</div>'
+                    )
             badge = f'<b class="ct" data-ct="{count}"></b>' if count else ""
             out.append(
                 f'<a id="nav-{page}" class="nav" href="#{page}" data-page="{page}">'
                 f'<span class="lbl">{escape(label)}</span>{badge}</a>'
             )
+        if subgroup_open:
+            out.append('</div>')
         out.append('</div></details>')
     return ''.join(out)
 
@@ -2017,6 +2037,9 @@ function go(pageSpec){
   let page=parts[0];
   ROUTE_ARGS=parts.slice(1).map(x=>{try{return decodeURIComponent(x);}catch{return x;}});
   ROUTE_SPEC=String(pageSpec);
+  // Old Quick Start bookmarks open the corresponding section of Setup Guide.
+  // Keep the original hash so Back does not get stuck on a redirect.
+  if(page==='getstarted'){page='setup';ROUTE_ARGS=['quick-start'];}
   // Hashes are untrusted input; inherited Object properties are not renderers.
   if(!Object.prototype.hasOwnProperty.call(RENDER,page)){page='library';pageSpec='library';ROUTE_ARGS=[];ROUTE_SPEC='library';}
   if(typeof RENDER!=='undefined'&&RENDER._queueTimer){clearInterval(RENDER._queueTimer);RENDER._queueTimer=null;}
@@ -2039,7 +2062,7 @@ function go(pageSpec){
     blocklist:'Blocklist',connections:'Connections',metadata:'Metadata',
     calendar:'Release Calendar',manualimport:'Manual Import',
     collections:'Collections \u2014 full sets and 1G1R',
-    getstarted:'Get Started',setup:'Setup Guide',reports:'Reports & Help',
+    setup:'Setup Guide',reports:'Reports & Help',
     hub:'ROM Hub — Plugins',emulators:'Emulator Hub',portal:'Library & Devices',assistant:'Chat Agent',cloud:'Cloud & File Hosts',agents:'AI Agents (MCP)'};
   $('#top h1').textContent=t(titles[page]||'ROMarr');
   $('#search').classList.toggle('hide', page !== 'library');
@@ -10913,6 +10936,7 @@ const setupDatState=state=>state.dat_loading
 RENDER.setup=async()=>{
   const version=typeof pageVersion==='number'?pageVersion:null;
   const current=()=>version===null||(version===pageVersion&&activePage==='setup');
+  if(ROUTE_ARGS[0]==='quick-start')return renderSetupQuickStart(current);
   const state=await j('/api/v1/setup/status').catch(()=>null);
   if(!current())return;
   if(state&&state.dat_loading){
@@ -10928,7 +10952,7 @@ RENDER.setup=async()=>{
     setTimeout(poll,3000);
   }
   if(!state||state.error){
-    $('#page').innerHTML='<div class="card"><h3>Setup Guide</h3><p class="help">We could not read your setup. Refresh this page to try again.</p></div>';
+    $('#page').innerHTML='<div class="card"><h3>Setup Guide</h3><p class="help">We could not read your setup. Refresh this page to try again.</p><a class="btn ghost" href="#setup/quick-start">Quick Start reference</a></div>';
     return;
   }
   if(!SETUP.initialized){SETUP.mode=state.mode||'organize';SETUP.initialized=true;}
@@ -11019,7 +11043,7 @@ RENDER.setup=async()=>{
       +'<div class="row" style="flex-wrap:wrap"><a class="btn ghost" href="https://groups.google.com/g/romarr-testers" target="_blank" rel="noopener">📲 1. Join the Android testers group</a><a class="btn ghost" href="https://play.google.com/apps/testing/org.romarr.android" target="_blank" rel="noopener noreferrer">2. Become a tester on Google Play</a><a class="btn ghost" href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Join ROMarr Discord</a><a class="btn ghost" href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Support on Open Collective</a></div>'
       +'<p class="help">Stuck? You do not need to know the technical terms. Tell us the last step you reached. <a href="https://github.com/BlizzHacker/romarr/issues" target="_blank" rel="noopener">Open a GitHub issue</a> with your ROMarr version, what you expected, and the relevant error. Remove passwords and API keys from logs.</p>';
   }
-  $('#page').innerHTML='<div class="card" style="max-width:900px"><div class="row" style="justify-content:space-between"><span class="help">Setup Guide</span><button class="btn ghost" id="setup-dismiss">Set up later</button></div>'
+  $('#page').innerHTML='<div class="card" style="max-width:900px"><div class="row" style="justify-content:space-between"><span class="help">Setup Guide</span><div class="row"><a class="btn ghost" href="#setup/quick-start">Quick Start reference</a><button class="btn ghost" id="setup-dismiss">Set up later</button></div></div>'
     +proofBar
     +'<div class="row" style="flex-wrap:wrap;gap:6px;margin:12px 0 24px">'+order.map((step,n)=>
       '<button class="chip '+(step===active?'on':'')+'" data-setup-step="'+step+'">'+(n+1)+'. '+titles[step]+'</button>').join('')+'</div>'
@@ -11123,7 +11147,7 @@ RENDER.setup=async()=>{
   });
 };
 
-RENDER.getstarted=async()=>{
+async function renderSetupQuickStart(current){
   // The question a capable new self-hoster actually asked: "if I host ROMs,
   // where do I play them?" ROMarr acquires and files; something else plays.
   // Saying so plainly beats implying ROMarr is a frontend it is not.
@@ -11133,6 +11157,7 @@ RENDER.getstarted=async()=>{
     j('/api/v1/library').catch(()=>({items:[]})),
     j('/api/platforms').catch(()=>({platforms:[]}))
   ]);
+  if(!current())return;
   const items=libs.items||[];
   const platforms=plat.platforms||[];
   const ok=x=>x?'<span class="pill" style="background:var(--ok);color:#08210d">ready</span>'
@@ -11172,10 +11197,10 @@ RENDER.getstarted=async()=>{
      +'<td class="help" style="margin:0">'+what+'</td></tr>':'';
 
   $('#page').innerHTML=
-    '<div class="card"><h3>Quick Start</h3>'
+    '<div class="card"><h3>Get Started</h3>'
     +'<p class="help">Find, verify, and organize your games in minutes. Press <b>Ctrl+K</b> (or <b>⌘K</b>) anywhere to jump to any game, search, or setting.</p>'
     +'<div class="row" style="flex-wrap:wrap;gap:10px;margin:12px 0">'
-    +'<a class="btn" href="#setup">Open Setup Guide</a>'
+    +'<a class="btn" href="#setup">Back to setup steps</a>'
     +'<a class="btn ghost" href="#search">Interactive Search</a>'
     +'<a class="btn ghost" href="#hub">Starter Plugins</a>'
     +'<a class="btn ghost" href="#manualimport">Adopt Existing ROMs</a>'
@@ -11247,7 +11272,7 @@ RENDER.getstarted=async()=>{
     +'If you want a whole system at once, <a href="#collections">Collections</a> '
     +'compares a DAT against your shelf and requests only what is missing.'
     +'</p></div>';
-};
+}
 
 // Shared torrent clients also hold films and TV. The picker lists only
 // game-looking torrents; the rest are fetched too but stay hidden until
