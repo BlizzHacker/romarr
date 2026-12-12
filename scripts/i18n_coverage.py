@@ -119,9 +119,13 @@ def build_report(ui_path: Path, locale_dir: Path) -> tuple[dict, dict]:
     ui = ui_path.read_text(encoding="utf-8").replace(r"\u2014", "\u2014")
     pages, settings = renderer_pages(ui)
     source = read_catalog(locale_dir / "en.json")
-    decoded = html.unescape(ui).replace(r"\'", "'")
+    # Send-to controls live beside their target renderer.
+    target_page = ui_path.parent / "targets" / "ui_page.py"
+    target_source = target_page.read_text(encoding="utf-8") if target_page.is_file() else ""
+    validation_source = ui + "\n" + target_source
+    decoded = html.unescape(validation_source).replace(r"\'", "'")
     for key, val in source.items():
-        if key != val or (key not in ui and key not in decoded):
+        if key != val or (key not in validation_source and key not in decoded):
             raise ValueError(f"en.json: key is not an exact UI string: {key!r}")
     locales = {}
     for path in sorted(locale_dir.glob("*.json")):
