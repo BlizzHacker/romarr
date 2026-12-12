@@ -409,3 +409,100 @@ def test_the_next_tag_walks_alpha_beta_rc_stable_like_romm(tags, stage, expected
 def test_the_next_tag_refuses_to_go_backwards(tags, stage, problem):
     with pytest.raises(ReleaseError, match=problem):
         versions.next_tag(tags, "1.5.0", stage)
+
+
+def test_rc_tags_are_atomic_and_cannot_be_used_as_stable_references(packaging_tree):
+    v = "1.30.0-rc.1"
+    assert pkg.swap(f"1.30.0 {v}", "1.30.0", "2.0.0") == f"2.0.0 {v}"
+    pkg.bump(packaging_tree, v, facts())
+    assert pkg.verify(packaging_tree, v, facts()) == []
+    aur = (packaging_tree / pkg.AUR).read_text()
+    assert "pkgver=1.30.0rc1\n" in aur
+    assert "_upstream_version=1.30.0-rc.1\n" in aur
+    assert 'cd "$srcdir/romarr-$_upstream_version"' in aur
+    assert "v1.30.0-rc.1.tar.gz" in (packaging_tree / pkg.AUR_INFO).read_text()
+    assert any(v in p and "still points" in p for p in pkg.verify(packaging_tree, "1.30.0"))
+    pkg.bump(packaging_tree, "1.30.0", facts())
+    assert pkg.verify(packaging_tree, "1.30.0", facts()) == []
+
+
+@pytest.mark.parametrize("channel, old, new", [
+    (pkg.SCOOP, "ROMarr-1.30.0-rc.1-win-x64.zip", "WRONG-1.30.0-rc.1-win-x64.zip"),
+    (pkg.CHOCO_INSTALL, "ROMarr-1.30.0-rc.1-win-x64.zip", "ROMarr-1.30.0-rc.2-win-x64.zip"),
+    (pkg.COSMOS, "sha256:" + "d" * 64, "sha256:" + "c" * 64),
+])
+def test_rc_verification_refuses_wrong_asset_name_or_hash(packaging_tree, channel, old, new):
+    v = "1.30.0-rc.1"
+    pkg.bump(packaging_tree, v, facts())
+    path = packaging_tree / channel
+    original = path.read_text()
+    assert old in original
+    path.write_text(original.replace(old, new), encoding="utf-8")
+    assert any(problem.startswith(channel + ":") for problem in pkg.verify(packaging_tree, v, facts()))
+
+
+def test_prerelease_receipt_verifies_exact_signed_assets_offline(tmp_path, monkeypatch):
+    import hashlib
+    from release_cli import asset_names, verify_prerelease_receipt
+
+    tag = "v1.30.0-rc.1"
+    names = asset_names(tag[1:])
+    zip_file = tmp_path / names["zip"]
+    zip_file.write_bytes(b"synthetic Windows asset; this test never signs")
+    pin = hashlib.sha256(zip_file.read_bytes()).hexdigest()
+    sum_file = tmp_path / names["sums"]
+    sum_file.write_text(f"{pin}  {zip_file.name}\n")
+    record = {"tag": tag, "prerelease": True}
+    sums = {zip_file.name: pin}
+    for file in (sum_file, zip_file):
+        file.with_name(file.name + ".sigstore.json").write_text("{}")
+    calls = []
+
+    def check(command, **kwargs):
+        calls.append(command)
+        assert command[:3] == ["cosign", "verify-blob", "--offline"]
+        assert re.fullmatch(command[6], "https://github.com/BlizzHacker/romarr/.github/workflows/"
+                            "sign-release-assets.yml@refs/tags/" + tag)
+        assert not re.fullmatch(command[6], "https://github.com/BlizzHacker/romarr/.github/workflows/"
+                                "sign-release-assets.yml@refs/tags/v1.30.0")
+        assert kwargs["check"] is True
+
+    monkeypatch.setattr("release_cli.subprocess.run", check)
+    verify_prerelease_receipt(tag, tmp_path, record, sums)
+    assert [cmd[-1] for cmd in calls] == list(map(str, (sum_file, zip_file)))
+    original_sums = sum_file.read_text()
+    sum_file.write_text(original_sums * 2)
+    with pytest.raises(ReleaseError, match="name the exact pre-release ZIP once"):
+        verify_prerelease_receipt(tag, tmp_path, record, sums)
+    sum_file.write_text(original_sums)
+
+    def bad_signature(command, **kwargs):
+        raise subprocess.CalledProcessError(1, command)
+
+    with monkeypatch.context() as mocked:
+        mocked.setattr("release_cli.subprocess.run", bad_signature)
+        with pytest.raises(ReleaseError, match="Offline signature verification"):
+            verify_prerelease_receipt(tag, tmp_path, record, sums)
+    with pytest.raises(ReleaseError, match="exact pre-release"):
+        verify_prerelease_receipt(tag, tmp_path, {**record, "tag":"v1.30.0"}, sums)
+    zip_file.write_bytes(b"changed bytes")
+    with pytest.raises(ReleaseError, match="SHA-256"):
+        verify_prerelease_receipt(tag, tmp_path, record, sums)
+    zip_file.with_name(zip_file.name + ".sigstore.json").unlink()
+    with pytest.raises(ReleaseError, match="Missing regular local signed"):
+        verify_prerelease_receipt(tag, tmp_path, record, sums)
+
+
+def test_pre_rendered_rc_still_requires_authenticated_receipt(packaging_tree, monkeypatch):
+    from argparse import Namespace
+    from release_cli import cmd_bump
+
+    pkg.bump(packaging_tree, "1.30.0-rc.1", facts())
+
+    def missing_receipt(*_):
+        raise ReleaseError("offline RC receipt not verified")
+
+    monkeypatch.setattr("release_cli.build_facts", missing_receipt)
+    args = Namespace(tag="v1.30.0-rc.1", root=str(packaging_tree), release_dir=str(packaging_tree))
+    with pytest.raises(ReleaseError, match="offline RC receipt"):
+        cmd_bump(args)

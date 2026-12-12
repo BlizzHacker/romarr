@@ -1,5 +1,6 @@
 pkgname=romarr
 pkgver=1.24.5
+_upstream_version=1.24.5
 pkgrel=1
 pkgdesc='Find, verify and file games into your library'
 arch=('any')
@@ -7,16 +8,16 @@ url='https://romarr.app'
 license=('MIT')
 depends=('bash' 'python' 'python-requests' 'libarchive')
 optdepends=('7zip: import 7z and split RAR archives')
-source=("$pkgname-$pkgver.tar.gz::https://github.com/BlizzHacker/romarr/archive/refs/tags/v$pkgver.tar.gz"
+source=("$pkgname-$_upstream_version.tar.gz::https://github.com/BlizzHacker/romarr/archive/refs/tags/v$_upstream_version.tar.gz"
         'romarr')
 sha256sums=('2ac423283b2c83e6d948976a6de7655677ea9a73834f44ba11a7998137d3829e'
             '7d83a4f7b47cb5064677284563742c73e63cba1097bc774df288b974b5eebd8e')
 
 package() {
-  cd "$srcdir/romarr-$pkgver"
+  cd "$srcdir/romarr-$_upstream_version"
   install -d "$pkgdir/usr/lib/romarr" "$pkgdir/usr/bin"
   cp -a romarr "$pkgdir/usr/lib/romarr/"
-  printf '__version__ = "%s"\n' "$pkgver" > "$pkgdir/usr/lib/romarr/romarr/_version.py"
+  printf '__version__ = "%s"\n' "$_upstream_version" > "$pkgdir/usr/lib/romarr/romarr/_version.py"
   sed -e 's|@romarr_lib@|/usr/lib/romarr|g' -e 's|@romarr_python@|/usr/bin/python|g' \
     "$srcdir/romarr" > "$pkgdir/usr/bin/romarr"
   chmod 755 "$pkgdir/usr/bin/romarr"

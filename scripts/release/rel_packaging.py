@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rel_notes import metainfo_release, winget_notes
-from rel_versions import ReleaseError
+from rel_versions import ReleaseError, parse_tag
 
 AUR = "packaging/aur/PKGBUILD"
 AUR_INFO = "packaging/aur/.SRCINFO"
@@ -66,12 +66,23 @@ OPTIONAL = ("scripts/build-windows-desktop.ps1",)
 HISTORICAL = (ASUSTOR_LOG, METAINFO, "packaging/asustor/README.md", "packaging/qnap/README.md")
 SCAN_ROOTS = ("packaging", "homeassistant")
 _SCAN_SUFFIXES = {".yml", ".yaml", ".json", ".cfg", ".sh", ".md", ".rb", ".xml", ".txt", ".nix", ".nuspec", ".ps1"}
-_SEMVER = r"\d+\.\d+\.\d+"
+# Capture the entire version-like token, never the stable prefix of an RC.
+# Unknown numeric tags are rejected as stale rather than treated as "latest".
 _REFERENCES = (
-    re.compile(rf"blizzhacker/romarr:({_SEMVER})"),
-    re.compile(rf"refs/tags/v({_SEMVER})\.tar\.gz"),
-    re.compile(rf"releases/download/v({_SEMVER})/"),
+    re.compile(r"blizzhacker/romarr:(\d[0-9A-Za-z_.-]*[0-9A-Za-z_-])(?=[\s`@\"'/?#),;<]|\.(?![0-9A-Za-z_.-])|$)"),
+    re.compile(r"refs/tags/v(\d[^/\s\"'<>]*?)\.tar\.gz(?=[\s\"'/?#),;<]|$)"),
+    re.compile(r"releases/download/v(\d[^/\s\"'<>]*)/"),
 )
+
+
+def aur_pkgver(version: str) -> str:
+    """Arch rejects a hyphen; an adjacent prerelease suffix sorts below stable."""
+    parts = parse_tag("v" + version)
+    if not parts["prerelease"]:
+        return version
+    upstream, _, prerelease = version.partition("-")
+    return upstream + prerelease.replace(".", "")
+
 
 
 @dataclass(frozen=True)
@@ -139,7 +150,7 @@ def detect_version(root: Path) -> str:
 
 def swap(text: str, old: str, new: str) -> str:
     """Replace a whole version number, never part of a longer one (1.17.0 vs 1.17.01)."""
-    return re.sub(rf"(?<![0-9.]){re.escape(old)}(?![0-9]|\.[0-9])", new, text)
+    return re.sub(rf"(?<![0-9.]){re.escape(old)}(?![0-9]|\.[0-9]|-(?:alpha|beta|rc)\.[0-9])", new, text)
 
 
 def _require(text: str, pattern: str, where: str) -> None:
@@ -252,6 +263,9 @@ def bump(root: Path, new: str, facts: Facts, old: str | None = None) -> list[str
     tree = Tree(root)
     for relative in VERSIONED:
         tree.edit(relative, lambda text: swap(_pin_digests(text, old, new, facts.digest), old, new))
+    # The upstream tag/archive and Arch's pkgver are distinct for pre-releases.
+    for relative, pattern in ((AUR, r"^(pkgver=)\S+$"), (AUR_INFO, r"^(\tpkgver = )\S+$")):
+        tree.edit(relative, lambda text: re.sub(pattern, lambda m: m[1] + aur_pkgver(new), text, count=1, flags=re.M))
     for relative in OPTIONAL:
         if tree.exists(relative):
             tree.edit(relative, lambda text: swap(text, old, new))
@@ -287,14 +301,14 @@ def verify(root: Path, version: str, facts: Facts | None = None) -> list[str]:
     tree = Tree(root)
     problems: list[str] = []
 
-    def expect(relative: str, pattern: str, label: str) -> str | None:
+    def expect(relative: str, pattern: str, label: str, expected: str = version) -> str | None:
         try:
             found = _first(tree.read(relative), pattern)
         except ReleaseError as error:
             problems.append(str(error))
             return None
-        if found != version:
-            problems.append(f"{relative}: {label} is {found}, expected {version}")
+        if found != expected:
+            problems.append(f"{relative}: {label} is {found}, expected {expected}")
         return found
 
     expect(QPKG, r'^QPKG_VER="([^"]+)"$', "QPKG_VER")
@@ -310,8 +324,11 @@ def verify(root: Path, version: str, facts: Facts | None = None) -> list[str]:
     expect(FORMULA, r"archive/refs/tags/v(\S+?)\.tar\.gz", "source tag")
     expect(ASUSTOR_LOG, r"\A(\S+)\n", "top changelog entry")
     expect(METAINFO, r'<release version="([^"]+)"', "newest <release>")
+    expect(AUR, r"^pkgver=(\S+)$", "Arch package version", aur_pkgver(version))
+    expect(AUR_INFO, r"^\tpkgver = (\S+)$", "Arch package version", aur_pkgver(version))
+    expect(AUR, r"^_upstream_version=(\S+)$", "upstream source version")
+    expect(AUR_INFO, r"refs/tags/v(\S+?)\.tar\.gz", "upstream source tag")
     for path, pattern in (
-        (AUR, r"^pkgver=(\S+)$"), (AUR_INFO, r"^\tpkgver = (\S+)$"),
         (NIX, r'^\s*version = "([^"]+)";$'), (SCOOP, r'"version": "([^"]+)"'),
         (CHOCO_SPEC, r"<version>([^<]+)</version>"),
         (CHOCO_INSTALL, r"/releases/download/v([^/]+)/"),
@@ -359,6 +376,14 @@ def _check_facts(tree: Tree, version: str, facts: Facts) -> list[str]:
                      "packaging/truenas/ix-dev/community/romarr/ix_values.yaml", COSMOS):
         if facts.digest not in tree.read(relative):
             problems.append(f"{relative}: image digest is not {facts.digest}")
+    cosmos_image = _first(tree.read(COSMOS), r'"image": "(ghcr\.io/blizzhacker/romarr:[^"]+)"')
+    if cosmos_image != f"ghcr.io/blizzhacker/romarr:{version}@{facts.digest}":
+        problems.append(f"{COSMOS}: exact image tag and digest disagree with published release")
+    expected_zip = f"https://github.com/BlizzHacker/romarr/releases/download/v{version}/ROMarr-{version}-win-x64.zip"
+    for relative, pattern in ((SCOOP, r'^\s*"url": "([^"]+)",?$'),
+                              (CHOCO_INSTALL, r"^\s*Url64bit = '([^']+)'$")):
+        if _first(tree.read(relative), pattern) != expected_zip:
+            problems.append(f"{relative}: exact Windows ZIP URL disagrees with published release")
     for relative, pattern, checksum in _channel_checksums(facts):
         if _first(tree.read(relative), pattern) != checksum:
             problems.append(f"{relative}: checksum disagrees with published release")

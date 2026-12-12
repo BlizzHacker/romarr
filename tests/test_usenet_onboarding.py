@@ -22,13 +22,14 @@ def test_setup_choices_open_existing_protocol_editors_and_ignore_late_saves():
     """Each shortcut opens the correct existing editor, and navigation stays put."""
     assert {"builtin_nzb", "mdm_torrent", "mdm_http", "hub"} <= CLIENT_TYPES.keys()
     assert "newznab" in INDEXER_TYPES
-    script = ui.JS[ui.JS.index("const SETUP="):ui.JS.index("async function renderSetupQuickStart(")]
+    profile = ui.JS[ui.JS.index("let appProfile="):ui.JS.index("function sidebarSyncNav(")]
+    script = profile + ui.JS[ui.JS.index("const SETUP="):ui.JS.index("async function renderSetupQuickStart(")]
     harness = r"""
 const assert=require('assert'),RENDER={},nodes={},ROUTE_ARGS=[],opened=[],calls=[];
 let pageVersion=1,activePage='setup';
-const state={libraries:[],download_clients:[],indexers:[],dat_path:'',dat_loaded:0,hub_available:true,mode:'download'};
+const state={profile:'full',profile_source:'saved',libraries:[],download_clients:[],indexers:[],dat_path:'',dat_loaded:0,hub_available:true,mode:'download'};
 const $=selector=>nodes[selector]||(nodes[selector]={innerHTML:'',value:'',className:'',disabled:false});
-const document={querySelectorAll:()=>[]};
+const document={querySelector:()=>null,querySelectorAll:()=>[]};
 const j=async url=>{calls.push(url);return state;};
 const esc=x=>String(x??''),fmt=x=>String(x),toast=()=>{},go=()=>{};
 const editItem=(kind,item,afterSave)=>opened.push({kind,item,afterSave});

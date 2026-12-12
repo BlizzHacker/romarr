@@ -8,8 +8,10 @@ a message meant for the maintainer, not a traceback.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -104,10 +106,51 @@ def load_record(directory: Path) -> tuple[dict, dict]:
     return record, sums
 
 
+def verify_prerelease_receipt(tag: str, directory: Path, record: dict, sums: dict) -> None:
+    """Only rehearse from an exact, locally signed pre-release asset receipt."""
+    parts = rel_versions.parse_tag(tag)
+    if not parts["prerelease"] or record.get("tag") != tag or record.get("prerelease") is not True:
+        raise ReleaseError("The local release record does not name this exact pre-release.")
+    names = asset_names(parts["version"])
+    expected = rel_sources.required_sum(sums, names["zip"])
+    sum_file = directory / names["sums"]
+    zip_file = directory / names["zip"]
+    selected = [line.split(None, 1) for line in sum_file.read_text(encoding="utf-8").splitlines()
+                if line.strip()]
+    entries = [name for _hash, name in (entry for entry in selected if len(entry) == 2)
+               if name.lstrip("*") == names["zip"]]
+    if len(entries) != 1:
+        raise ReleaseError("The signed checksum list must name the exact pre-release ZIP once.")
+    identity = (r"^https://github\.com/BlizzHacker/romarr/\.github/workflows/"
+                r"sign-release-assets\.yml@refs/(tags/" + re.escape(tag) + r"|heads/main)$")
+    for file in (sum_file, zip_file):
+        bundle = file.with_name(file.name + ".sigstore.json")
+        for required in (file, bundle):
+            if not required.is_file() or required.is_symlink():
+                raise ReleaseError(f"Missing regular local signed pre-release input: {required.name}")
+        if file == zip_file:
+            with file.open("rb") as stream:
+                actual = hashlib.file_digest(stream, "sha256").hexdigest()
+            if actual != expected:
+                raise ReleaseError("The exact pre-release ZIP bytes do not match its signed SHA-256.")
+        try:
+            subprocess.run([
+                "cosign", "verify-blob", "--offline", "--bundle", str(bundle),
+                "--certificate-identity-regexp", identity,
+                "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com",
+                str(file),
+            ], check=True, timeout=60, capture_output=True)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise ReleaseError(f"Offline signature verification did not pass for {file.name}.") from exc
+
+
 def build_facts(tag: str, directory: Path) -> rel_packaging.Facts:
     """Gather every fact the packaging repeats, from the published release."""
-    version = rel_versions.parse_tag(tag)["version"]
+    parts = rel_versions.parse_tag(tag)
+    version = parts["version"]
     record, sums = load_record(directory)
+    if parts["prerelease"]:
+        verify_prerelease_receipt(tag, directory, record, sums)
     return rel_packaging.Facts(
         source=rel_sources.source_hashes(version),
         digest=rel_sources.image_digest(version),
@@ -125,10 +168,11 @@ def summarise(label: str, files: list[str]) -> None:
 
 def cmd_bump(args) -> None:
     """Rewrite the packaging tree for the tag. A tree already at the tag is left alone."""
-    version = rel_versions.parse_tag(args.tag)["version"]
+    parts = rel_versions.parse_tag(args.tag)
+    version = parts["version"]
     root = Path(args.root)
     current = rel_packaging.detect_version(root)
-    if current == version:
+    if current == version and not parts["prerelease"]:
         print(f"Packaging already names {version}; nothing to do.")
         emit(changed=0)
         return
