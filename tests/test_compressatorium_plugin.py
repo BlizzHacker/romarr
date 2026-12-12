@@ -231,8 +231,9 @@ def test_configure_replaces_the_key_without_touching_the_url(home, bundled):
     ("http://user:pw@comp:8080", "API key in its own field"),
     ("http://comp:8080/?x=1", "no query"),
 ])
-def test_configure_refuses_a_url_it_cannot_use(home, bundled, url, why):
-    cp.preinstall(home=home, env={"ROMARR_BUNDLED_PLUGINS": str(bundled)})
+def test_configure_refuses_a_url_it_cannot_use(home, monkeypatch, url, why):
+    """Check URL validation with the plugin already present."""
+    monkeypatch.setattr(_registry.Registry, "get", lambda self, slug: object())
 
     result = cp.configure(url=url, home=home)
 
