@@ -138,13 +138,14 @@ def test_competing_provider_posts_publish_latest_chain(tmp_path, monkeypatch):
     original_metadata = app_module.Metadata
     original_put = service.store.put_item
 
-    def gated_metadata(providers):
+    def gated_metadata(providers, *, launchbox_catalog):
         """Pause the first provider-chain rebuild at an explicit barrier."""
         names = {p.get("name") for p in providers}
         if "First" in names and "Second" not in names:
             entered.set()
             assert release.wait(8), "First provider reload never released"
-        return original_metadata(providers)
+        assert launchbox_catalog is service.launchbox_catalog
+        return original_metadata(providers, launchbox_catalog=launchbox_catalog)
 
     def tracked_put(key, item, **kwargs):
         """Signal when the competing provider write reaches Store."""
