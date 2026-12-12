@@ -1562,6 +1562,7 @@ NAV = [
         ('manualimport', 'Manual Import', None),
         ('tasks', 'Tasks', None),
         ('logs', 'Logs', None),
+        ('conversion', 'Conversion', None),
     ]),
 ]
 
@@ -2037,7 +2038,7 @@ function go(pageSpec){
     status:'System Status',health:'Health',platforms:'Platforms',tasks:'Tasks',logs:'Logs',
     update:'Update',
     blocklist:'Blocklist',connections:'Connections',metadata:'Metadata',
-    calendar:'Release Calendar',manualimport:'Manual Import',
+    calendar:'Release Calendar',manualimport:'Manual Import',conversion:'Conversion',
     collections:'Collections \u2014 full sets and 1G1R',
     getstarted:'Get Started',setup:'Setup Guide',reports:'Reports & Help',
     hub:'ROM Hub — Plugins',emulators:'Emulator Hub',portal:'Library & Devices',assistant:'Chat Agent',cloud:'Cloud & File Hosts',agents:'AI Agents (MCP)'};
@@ -2409,8 +2410,8 @@ RENDER.hub=async()=>{
         +'<div style="margin-top:12px"><b>Format preview</b>'
         +'<p class="help">See which format each file would become for a platform and player, '
         +'what cannot be done and why, and the estimated saving. Read-only: nothing is converted, '
-        +'written or removed. Running a conversion and cleaning up originals are separate API '
-        +'requests (see docs/CONVERSION.md).</p>'
+        +'written or removed. Open <a href="#conversion">Conversion</a> to run a previewed conversion '
+        +'or review a recorded run before choosing whether to clean up originals.</p>'
         +'<form id="fp-form" autocomplete="off"><div class="row">'
         +'<input id="fp-dir" placeholder="/library/psx" maxlength="1024" required>'
         +'<input id="fp-platform" placeholder="platform, e.g. psx" maxlength="64">'
@@ -11732,6 +11733,270 @@ function wireCollectionPlanRows(root,titles){
   next.onclick=()=>{offset+=pageSize;draw();};
   refresh();
 }
+
+let conversionWork=null, conversionCleanup=null;
+RENDER.conversion=()=>{
+  const version=pageVersion, current=()=>activePage==='conversion'&&pageVersion===version;
+  const page=$('#page');
+  page.innerHTML=`<section class="card"><h3>Plan a conversion</h3>
+    <p class="help">Preview a folder before writing anything. A run converts selected items through Compressatorium and keeps every original. <a href="#hub">Manage Compressatorium in Plugins</a>.</p>
+    <form id="cv-form">
+      <fieldset id="cv-fields" style="border:0;padding:0;margin:0">
+        <div class="row">
+          <label>Source folder <input id="cv-dir" placeholder="/library/psx" maxlength="1024" required></label>
+          <label>Output folder (optional) <input id="cv-output" placeholder="Beside the originals" maxlength="1024"></label>
+        </div>
+        <div class="row">
+          <label>Platform <select id="cv-platform" aria-label="Platform"><option value="">Detect from folder</option></select></label>
+          <label>Player <select id="cv-player" aria-label="Player" disabled><option value="">Platform default</option></select></label>
+          <label>Target format <select id="cv-format" aria-label="Target format" disabled><option value="">Recommend for player</option></select></label>
+          <button type="submit" class="btn">Preview conversion</button>
+        </div>
+      </fieldset>
+    </form>
+    <p id="cv-message" class="help" role="status"></p>
+    <div id="cv-plan"></div>
+  </section>
+  <section class="card"><h3>Run history</h3>
+    <div class="row">
+      <label>Recorded run <select id="cv-runs" aria-label="Recorded run"><option value="">Choose a run</option></select></label>
+      <button type="button" id="cv-refresh" class="btn ghost">Refresh history</button>
+    </div>
+    <p id="cv-history-status" class="help" role="status"></p>
+    <div id="cv-detail"></div>
+  </section>`;
+  const q=s=>page.querySelector(s);
+  const platform=q('#cv-platform'), player=q('#cv-player'), format=q('#cv-format');
+  const plans=q('#cv-plan'), messages=q('#cv-message'), detail=q('#cv-detail');
+  const history=q('#cv-runs'), histStatus=q('#cv-history-status');
+  const post=(verb,body)=>j('/api/v1/conversion/'+verb,{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const params=()=>({directory:q('#cv-dir').value.trim(),output_dir:q('#cv-output').value.trim(),
+    platform:platform.value,player:player.value,format:format.value});
+  const opts=(rows,label)=>'<option value="">'+esc(label)+'</option>'
+    +rows.map(([value,text])=>'<option value="'+esc(value)+'">'+esc(text)+'</option>').join('');
+  const counts=c=>Object.entries(c||{}).map(([k,v])=>fmt(v)+' '+k).join(' · ')||'No items';
+  const table=(headers,rows)=>`<div style="overflow-x:auto"><table><thead><tr>${headers.map(h=>'<th scope="col">'+esc(h)+'</th>').join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  let formatRows=[], planSeq=0, formatSeq=0, historySeq=0, detailSeq=0;
+  let previewing=false, formatsLoading=false, loadingHistory=false;
+  const sync=()=>{
+    q('#cv-fields').disabled=Boolean(conversionWork)||Boolean(conversionCleanup)||previewing||formatsLoading;
+    history.disabled=Boolean(conversionCleanup)||loadingHistory;
+    q('#cv-refresh').disabled=Boolean(conversionCleanup)||loadingHistory;
+    const go=q('#cv-run');
+    if(go)go.disabled=Boolean(conversionWork)||Boolean(conversionCleanup)||!plans.querySelector('.cv-source:checked');
+    detail.querySelectorAll('.cv-original').forEach(c=>{c.disabled=Boolean(conversionCleanup);});
+    const clean=q('#cv-clean');
+    if(clean)clean.disabled=Boolean(conversionWork)||Boolean(conversionCleanup)||!detail.querySelector('.cv-original:checked');
+  };
+  const clearPlan=()=>{
+    ++planSeq;
+    plans.innerHTML='';
+    messages.textContent='';
+  };
+  q('#cv-dir').oninput=clearPlan;
+  q('#cv-output').oninput=clearPlan;
+  format.onchange=clearPlan;
+  const updateTargets=()=>{
+    const picked=formatRows.find(p=>p.player===player.value)||formatRows.find(p=>p.selected);
+    format.disabled=!picked;
+    format.innerHTML=opts((picked?.formats||[]).filter(f=>f.supported).map(f=>[f.id,f.label]),
+      'Recommend for player');
+  };
+  player.onchange=()=>{clearPlan();updateTargets();};
+  platform.onchange=async()=>{
+    clearPlan();
+    const ticket=++formatSeq, slug=platform.value;
+    formatRows=[];
+    player.innerHTML=opts([],'Platform default');
+    player.disabled=true;
+    updateTargets();
+    if(!slug)return;
+    formatsLoading=true;
+    sync();
+    try{
+      const result=await j('/api/v1/conversion/formats?platform='+encodeURIComponent(slug),undefined,true);
+      if(!current()||ticket!==formatSeq)return;
+      formatRows=result.players||[];
+      player.innerHTML=opts(formatRows.map(p=>[p.player,p.label]),'Platform default');
+      player.disabled=!formatRows.length;
+      updateTargets();
+    }catch{
+      if(current()&&ticket===formatSeq)messages.textContent='Could not load players and formats. The preview can use platform defaults.';
+    }finally{
+      if(current()&&ticket===formatSeq){formatsLoading=false;sync();}
+    }
+  };
+  j('/api/v1/conversion/formats',undefined,true).then(data=>{
+    if(!current())return;
+    const labels=new Map(PLATFORMS.map(p=>[p.slug,p.name]));
+    const slugs=[...new Set([...labels.keys(),...data.platforms])];
+    const rows=slugs.map(slug=>[slug,labels.get(slug)||slug]).sort((a,b)=>a[1].localeCompare(b[1]));
+    platform.innerHTML=opts(rows,'Detect from folder');
+  }).catch(()=>{
+    if(!current())return;
+    platform.innerHTML=opts(PLATFORMS.map(p=>[p.slug,p.name]),'Detect from folder');
+  });
+
+  const readRun=async id=>{
+    const ticket=++detailSeq;
+    detail.innerHTML='';
+    if(!id)return;
+    histStatus.textContent='Reading the run…';
+    try{
+      const data=await j('/api/v1/conversion/runs?id='+encodeURIComponent(id),undefined,true);
+      if(!current()||ticket!==detailSeq)return;
+      histStatus.textContent='';
+      showRun(data);
+    }catch{
+      if(current()&&ticket===detailSeq)histStatus.textContent='Could not read this run. Refresh history and try again.';
+    }
+  };
+  const refreshHistory=async selected=>{
+    const ticket=++historySeq;
+    loadingHistory=true;
+    sync();
+    try{
+      const data=await j('/api/v1/conversion/runs',undefined,true);
+      if(!current()||ticket!==historySeq)return;
+      const rows=(data.runs||[]).filter(r=>r.run_id).map(r=>[r.run_id,
+        fmtDateTime(r.created)+' · '+r.root+' · '+counts(r.counts)]);
+      history.innerHTML=opts(rows,rows.length?'Choose a run':'No recorded runs');
+      history.value=rows.some(r=>r[0]===selected)?selected:'';
+      histStatus.textContent='';
+      if(history.value)await readRun(history.value);
+    }catch{
+      if(current()&&ticket===historySeq)histStatus.textContent='Could not refresh run history.';
+    }finally{
+      if(current()&&ticket===historySeq){loadingHistory=false;sync();}
+    }
+  };
+  history.onchange=()=>{histStatus.textContent='';readRun(history.value);};
+  q('#cv-refresh').onclick=()=>refreshHistory(history.value);
+
+  function showRun(data){
+    const rows=(data.items||[]).map((item,i)=>{
+      const eligible=item.status==='verified'&&item.cleanup?.eligible&&!item.cleanup.done;
+      const files=(item.payload||[]).map(file=>file.path);
+      const summary=item.cleanup?.done?'Originals already cleaned up':item.error||item.cleanup?.reason||'';
+      return `<tr><td>${eligible&&files.length?`<label><input type="checkbox" class="cv-original" data-index="${i}" aria-label="Select originals for ${esc(item.source)}"> Select</label>`:'—'}</td>
+        <td>${esc(item.source)}${files.length?`<details><summary>Original files (${fmt(files.length)})</summary><ul>${files.map(f=>'<li>'+esc(f)+'</li>').join('')}</ul></details>`:''}</td>
+        <td>${esc(item.status)}</td><td>${esc(item.output||'—')}</td><td>${esc(summary)}</td></tr>`;
+    }).join('');
+    const cleanupLog=(data.cleanup_log||[]).flatMap(l=>[...(l.results||[]),...(l.playlists||[])]
+      .map(r=>[l.at,r]));
+    detail.innerHTML=`<p class="help"><strong>${esc(data.run_id)}</strong> · ${esc(counts(data.counts))}</p>
+      ${data.error?'<p role="alert">'+esc(data.error)+'</p>':''}
+      ${rows?table(['Cleanup','Source','Result','Output','Notes'],rows):'<p class="help">No recorded items.</p>'}
+      ${cleanupLog.length?`<details open><summary>Cleanup log</summary><ul>${cleanupLog.map(([at,r])=>
+        `<li>${esc(fmtDateTime(at))}: ${esc(r.status)} · ${esc(r.source||r.playlist)}${r.reason?' · '+esc(r.reason):''}</li>`).join('')}</ul></details>`:''}
+      ${(data.items||[]).some(i=>i.status==='verified'&&i.cleanup?.eligible&&!i.cleanup.done&&i.payload?.length)?
+        '<p class="help">Cleanup permanently removes selected originals. ROMarr rechecks that the verified outputs and originals have not changed. Completed multi-disc sets may update their original playlists.</p><button type="button" id="cv-clean" class="btn danger" disabled>Remove selected originals…</button>':''}`;
+    detail.querySelectorAll('.cv-original').forEach(c=>c.onchange=sync);
+    const clean=q('#cv-clean');
+    if(clean)clean.onclick=()=>{
+      if(Boolean(conversionCleanup)||conversionWork||!current())return;
+      const selected=[...detail.querySelectorAll('.cv-original:checked')].map(c=>data.items[Number(c.dataset.index)]);
+      if(!selected.length)return;
+      const originals=selected.reduce((n,i)=>n+i.payload.length,0);
+      if(!confirm(`Permanently remove ${originals} original file(s) from ${selected.length} selected conversion(s)? Verified outputs stay. This cannot be undone.`))return;
+      const work={id:data.run_id};
+      work.request=post('cleanup',{run_id:work.id,only:selected.map(i=>i.source),authorize:true})
+        .finally(()=>{if(conversionCleanup===work)conversionCleanup=null;});
+      conversionCleanup=work;
+      watchCleanup(work);
+      sync();
+    };
+    sync();
+  }
+
+  function watchCleanup(work){
+    histStatus.textContent='Rechecking selected originals and verified outputs…';
+    work.request.then(async res=>{
+      if(!current())return;
+      if(!res.ok){histStatus.textContent=res.error||'Cleanup was refused.';return;}
+      const summary=Object.create(null);
+      for(const item of res.results||[])summary[item.status]=(summary[item.status]||0)+1;
+      await refreshHistory(work.id);
+      if(current())histStatus.textContent='Cleanup result: '+counts(summary)+'. See the cleanup log for each item.';
+    }).catch(()=>{
+      if(current())histStatus.textContent='Cleanup result unavailable. Check history before retrying.';
+    }).finally(()=>{if(current())sync();});
+  }
+
+  function showPlan(data,body,ticket){
+    const totals=data.totals||{}, savings=totals.estimated_saving_bytes||[0,0];
+    const items=data.items||[];
+    const ready=items.filter(i=>i.status==='ready').length;
+    const rows=items.map((item,i)=>`<tr>
+      <td>${item.status==='ready'?`<label><input type="checkbox" class="cv-source" data-index="${i}" aria-label="Select ${esc(item.source)}"> Select</label>`:'—'}</td>
+      <td>${esc(item.source)}</td><td>${esc(item.status)}</td><td>${esc(item.expected_output||item.format||'—')}</td>
+      <td>${[item.reason,item.verification,...(item.warnings||[])].filter(Boolean).map(esc).join('<br>')}</td>
+      </tr>`).join('');
+    plans.innerHTML=`<p class="help">${esc(data.platform||'Unknown platform')} · ${esc(data.player||'Default player')} · ${esc(counts(totals.by_status))}.
+      ${ready?'Estimated savings for all ready items: '+fmtBytes(savings[0])+' to '+fmtBytes(savings[1])+'. ':''}No files were written.</p>
+      ${(data.notes||[]).map(n=>'<p class="help">'+esc(n)+'</p>').join('')}
+      ${rows?table(['Convert','Source','Plan','Target','Verification / notes'],rows):'<p class="help">No files were found.</p>'}
+      ${(data.sets||[]).length?'<details><summary>Multi-disc sets</summary><ul>'+data.sets.map(s=>'<li>'+esc(s.title)+': '+esc((s.problems||[]).join('; ')||'Playlist groups the discs')+'</li>').join('')+'</ul></details>':''}
+      ${ready?'<div class="row"><button type="button" id="cv-all" class="btn ghost">Select all ready</button><button type="button" id="cv-run" class="btn" disabled>Run selected conversions</button></div>':''}`;
+    plans.querySelectorAll('.cv-source').forEach(c=>c.onchange=sync);
+    const all=q('#cv-all');
+    if(all)all.onclick=()=>{plans.querySelectorAll('.cv-source').forEach(c=>{c.checked=true;});sync();};
+    const run=q('#cv-run');
+    if(run)run.onclick=()=>{
+      if(!current()||ticket!==planSeq||conversionWork||Boolean(conversionCleanup))return;
+      const only=[...plans.querySelectorAll('.cv-source:checked')].map(c=>items[Number(c.dataset.index)].source);
+      if(!only.length)return;
+      plans.innerHTML='';
+      messages.textContent='Conversion request in progress. The server does not report per-file progress. Originals are kept.';
+      const work=post('run',{...body,only,dry_run:false}).finally(()=>{if(conversionWork===work)conversionWork=null;});
+      conversionWork=work;
+      sync();
+      watchRun(work);
+    };
+    sync();
+  }
+  function watchRun(work){
+    work.then(async data=>{
+      if(!current())return;
+      messages.textContent=data.error?(data.run_id?'Run stopped: ':'Conversion was not started: ')+data.error:
+        'Run finished: '+counts(data.counts)+'. No originals were removed by the run.';
+      await refreshHistory(data.run_id||history.value);
+    }).catch(()=>{
+      if(!current())return;
+      messages.textContent='Run result unavailable. Check run history before retrying. The server may still be working.';
+      refreshHistory(history.value);
+    }).finally(()=>{if(current())sync();});
+  }
+  q('#cv-form').onsubmit=async e=>{
+    e.preventDefault();
+    if(previewing||conversionWork||Boolean(conversionCleanup)||formatsLoading)return;
+    const body=params();
+    clearPlan();
+    const ticket=planSeq;
+    if(!body.directory){messages.textContent='Enter a source folder.';return;}
+    previewing=true;
+    messages.textContent='Reading the folder…';
+    sync();
+    try{
+      const data=await post('preview',body);
+      if(!current()||ticket!==planSeq)return;
+      if(data.error){messages.textContent=data.error;return;}
+      messages.textContent='';
+      showPlan(data,body,ticket);
+    }catch{
+      if(current()&&ticket===planSeq)messages.textContent='Could not preview the folder.';
+    }finally{
+      if(current()){previewing=false;sync();}
+    }
+  };
+  if(conversionWork){
+    messages.textContent='Conversion request in progress. The server does not report per-file progress.';
+    watchRun(conversionWork);
+  }
+  if(conversionCleanup){watchCleanup(conversionCleanup);sync();}
+  else refreshHistory('');
+};
 
 RENDER.manualimport=async()=>{
   $('#page').innerHTML='<div class="card"><h3>Manual Import</h3>'
