@@ -70,4 +70,14 @@ The bot posts a success message after ROMarr confirms that the completed downloa
 
 To turn off the bot, set `ROMARR_DISCORD_ENABLED=0` and restart ROMarr. Remove the app from your Discord server to remove its command menu.
 
+## Show what you are playing (Rich Presence)
+
+ROMarr can set your Discord status to the game it launched on the same computer, with the platform and how long you have played. It clears the status when the emulator closes.
+
+1. Make an application in the Discord developer portal and copy its Application ID.
+2. In ROMarr, open Settings, General, **Discord, friends and shared cache**.
+3. Tick **Show what I am playing in Discord** and paste the Application ID.
+
+It needs the Discord desktop app open on the same computer that runs the game. It works on Windows, macOS and Linux, including the Flatpak and Snap builds of Discord. Android cannot show it, because Discord on Android has no local connection for other apps. Nothing is sent anywhere but your own Discord app.
+
 The search and request flows were inspired by [RomM-ComM](https://github.com/idio-sync/romm-comm).

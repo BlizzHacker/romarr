@@ -7303,6 +7303,17 @@ RENDER.stats=async()=>{
         <option value="shelved,playing">From both</option></select>
         <button class="btn" id="rl-go">Pick my next game</button></div>
       <div id="rl-out" style="margin-top:8px"></div></div>
+    <div class="card"><h3>Stats card and friends</h3>
+      <p class="help">Download a card of your library to share wherever you like. Nothing is posted for you.
+        Friends you have linked on the Peers page see a leaderboard only if they turn on
+        <b>Share my stats with friends</b> under Settings, General.</p>
+      <div class="row"><button class="btn" id="sc-dark">Download card (dark)</button>
+        <button class="btn ghost" id="sc-light">Download card (light)</button></div>
+      <div class="row" style="margin-top:8px"><select id="lb-sort" aria-label="Rank friends by">
+        <option value="completed">Rank by completed</option><option value="hours">Rank by hours</option>
+        <option value="games">Rank by games</option><option value="platforms">Rank by platforms</option></select>
+        <button class="btn ghost" id="lb-go">Show leaderboard</button></div>
+      <div id="lb-out" style="margin-top:8px"></div></div>
     <details class="adv"><summary>Advanced maintenance: Library audit &amp; Fix existing filenames</summary>
     <div class="card"><h3>Library audit</h3>
       <p class="help">Verify what is already on the shelf: every file hashed
@@ -7330,6 +7341,26 @@ RENDER.stats=async()=>{
       <div id="rn-journals" style="margin-top:10px"></div></div></details>`;
   enhancePlatformSelect($('#au-plat'), 'Select a platform');
   enhancePlatformSelect($('#rn-plat'), 'Select a platform');
+  const statsCard=async theme=>{
+    const r=await fetch('/api/v1/stats/card.svg?theme='+theme,
+      {headers:typeof authHeaders==='function'?authHeaders():{}});
+    if(!r.ok){toast('The card could not be made.');return;}
+    const url=URL.createObjectURL(await r.blob());
+    const a=document.createElement('a');a.href=url;a.download='romarr-stats.svg';
+    document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+  const scd=document.getElementById('sc-dark'); if(scd)scd.onclick=()=>statsCard('dark');
+  const scl=document.getElementById('sc-light'); if(scl)scl.onclick=()=>statsCard('light');
+  const lb=document.getElementById('lb-go');
+  if(lb)lb.onclick=async()=>{
+    const out=document.getElementById('lb-out'); if(!out)return;
+    out.innerHTML='<span class="help">Asking your friends…</span>';
+    const b=await j('/api/v1/leaderboard?sort='+encodeURIComponent($('#lb-sort').value)).catch(()=>({items:[]}));
+    const rows=b.items||[];
+    out.innerHTML=rows.length<2&&!rows.some(r=>!r.me)?'<span class="help">Link a friend on the Peers page to compare.</span>':
+      '<table class="tbl"><tr><th>#</th><th>Server</th><th>Completed</th><th>Hours</th><th>Games</th><th>Platforms</th></tr>'
+      +rows.map(r=>'<tr><td>'+(r.rank??'—')+'</td><td>'+esc(r.name||'')+(r.me?' <span class="help">(you)</span>':'')
+        +'</td>'+(r.shared?['completed','hours','games','platforms'].map(k=>'<td>'+esc(String(r[k]??0))+'</td>').join('')
+        :'<td colspan="4" class="help">'+esc(r.note||'Not shared')+'</td>')+'</tr>').join('')+'</table>';};
   const rl=document.getElementById('rl-go');
   if(rl)rl.onclick=async()=>{
     const out=document.getElementById('rl-out');
@@ -8417,6 +8448,7 @@ const nszButtons=(platform,file)=>{
   if(ext==='.xci'||ext==='.xcz')out.push(b('package','firmware','Extract firmware'));
   if(ext==='.nsp'||ext==='.xci')out.push(b('nsz','compress','Compress (nsz tool)'));
   if(['.nsp','.nsz','.xci','.xcz'].includes(ext))out.push(b('package','verify','Verify'),b('package','split','Split for FAT32'));
+  if(['.nsp','.nsz','.xci','.xcz'].includes(ext))out.push(` <button class="btn small ghost dbi-send" data-platform="${esc(platform)}" data-file="${esc(file)}">Install with DBI</button>`);
   return out.join('');
 };
 const mergeButton=row=>{
@@ -8424,6 +8456,19 @@ const mergeButton=row=>{
   if(files.length<2)return '';
   const name=String(row.name||row.game||'Merged').replace(/[\\/:*?"<>|\u0000-\u001f]/g,'').replace(/^\.+/,'').trim()+' (merged)';
   return `<p><button class="btn small pkg-merge" data-platform="${esc(row.platform)}" data-files="${esc(JSON.stringify(files))}" data-name="${esc(name)}" data-to="nsp">Merge base, updates and DLC into one NSP</button> <button class="btn small pkg-merge" data-platform="${esc(row.platform)}" data-files="${esc(JSON.stringify(files))}" data-name="${esc(name)}" data-to="xci">Merge into one XCI (your keys)</button></p>`;
+};
+// DBI USB installs (#581): ROMarr serves the file, DBI on the Switch installs it.
+const dbiTools=async(current)=>{
+  const box=$('#dbi-tools'); if(!box||!current())return;
+  let d; try{d=await j('/api/v1/switch/dbi');}catch(error){box.innerHTML='<h2>DBI over USB</h2><p role="alert">'+esc(error.message||'unavailable')+'</p>';return;}
+  if(!current())return;
+  box.innerHTML=`<h2>DBI over USB</h2>
+    <p>Plug the Switch into the computer running ROMarr, open DBI and choose <strong>Install title from DBIbackend</strong>. Then press <strong>Install with DBI</strong> beside a file above.</p>
+    <p>USB: <strong>${d.usb_ready?'ready':'not ready'}</strong>${d.usb_ready?'':' · '+esc(d.usb_message||'')}. Works on Linux, Windows and macOS; on Android the Switch cannot be reached over USB.</p>
+    <p>${d.running?'Running':'Idle'}${d.message?' · '+esc(d.message):''}${d.sent_bytes?' · '+Math.round(d.sent_bytes/1048576)+' MB sent':''}</p>
+    ${d.running?'<button class="btn small" id="dbi-stop">Stop</button>':''}`;
+  const stop=$('#dbi-stop'); if(stop)stop.onclick=async()=>{await j('/api/v1/switch/dbi/stop',{method:'POST'}).catch(()=>null);dbiTools(current);};
+  if(d.running)setTimeout(()=>{if(current())dbiTools(current);},3000);
 };
 const nszTools=async(current)=>{
   let data;
@@ -8467,8 +8512,17 @@ RENDER.switch=async()=>{
           <p>${Number(row.dlc_installed)||0} installed DLC IDs · ${row.dlc_total===null?'catalogue coverage unknown':esc(row.dlc_total)+' known regional IDs'}${row.catalog_region?' ('+esc(row.catalog_region)+')':''}</p>
           ${[...(row.dlc_missing||[]).map(d=>({...d,ignored:false})),...(row.dlc_ignored||[]).map(d=>({...d,ignored:true}))].map(d=>`<p>${esc(d.name||d.tid)} <code>${esc(d.tid)}</code> <button class="btn small switch-ignore" data-tid="${esc(d.tid)}" data-ignore="${d.ignored?'false':'true'}">${d.ignored?'Resume tracking':'Ignore this DLC'}</button></p>`).join('')}
           <details><summary>Inventory files</summary><ul>${row.files.map(f=>`<li>${esc(f)}${nszButtons(row.platform,f)}</li>`).join('')}</ul>${mergeButton(row)}</details></article>`).join('')}</div></div>
-        <div class="card" id="nsz-tools"><h2>Switch package tools</h2><p class="muted">Loading…</p></div>`;
+        <div class="card" id="nsz-tools"><h2>Switch package tools</h2><p class="muted">Loading…</p></div>
+        <div class="card" id="dbi-tools"><h2>DBI over USB</h2><p class="muted">Loading…</p></div>`;
       $('#switch-refresh').onclick=()=>load(true);
+      dbiTools(current);
+      document.querySelectorAll('.dbi-send').forEach(button=>button.onclick=async()=>{
+        try{
+          await j('/api/v1/switch/dbi/start',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({platform:button.dataset.platform,files:[button.dataset.file]})});
+          toast('Offered to DBI: '+button.dataset.file);
+          if(current())dbiTools(current);
+        }catch(error){toast(error.message||'DBI could not start');}
+      });
       document.querySelectorAll('.nsz-run').forEach(button=>button.onclick=async()=>{
         button.disabled=true;
         try{
@@ -9512,9 +9566,28 @@ RENDER.general=async()=>{
     <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
       <button class="btn ghost" type="button" id="g-lccheck">Check the cache is used</button>
       <span id="g-lccheckmsg" class="help" style="margin:0"></span></div>
-    <pre id="g-prefillout" style="display:none;max-height:260px;overflow:auto"></pre></details>`,
+    <pre id="g-prefillout" style="display:none;max-height:260px;overflow:auto"></pre></details>`
+  +`<details class="card" style="margin-top:12px"><summary><b>Discord, friends and shared cache</b></summary>
+    <p class="help">Discord status shows the game ROMarr launches on this computer while it runs. It needs the
+      Discord desktop app open on the same computer, and a Discord application ID from the Discord developer portal.
+      Android cannot show it.</p>`
+  +chk('discord_presence_enabled','Show what I am playing in Discord',!!SETTINGS.discord_presence_enabled)
+  +fld('discord_presence_client_id','Discord application ID',SETTINGS.discord_presence_client_id||'',
+       'text','inputmode="numeric" placeholder="123456789012345678"')
+  +`<p class="help">Friends you have linked on the Peers page can see a few counts (games, completed, playing,
+      hours, platforms) on their leaderboard when this is on. Nothing is public.</p>`
+  +chk('share_stats_with_friends','Share my stats with friends',!!SETTINGS.share_stats_with_friends)
+  +`<p class="help">Several ROMarr instances can share lookups through Redis or Valkey. Leave blank to keep
+      the cache in memory. To keep state in SQLite, PostgreSQL or MariaDB instead of romarr.json, set
+      <code>ROMARR_DATABASE_URL</code> before starting ROMarr; see the docs.</p>`
+  +fld('redis_url','Redis address',SETTINGS.redis_url||'','text','placeholder="redis://redis:6379/0"')
+  +fld('redis_password','Redis password (optional)',SETTINGS.redis_password||'','password','autocomplete="new-password"')
+  +`<p class="help" id="g-storage"></p></details>`,
   ()=>{
     wireLancachePrefill();
+    j('/api/v1/system/storage').then(st=>{const n=$('#g-storage');if(n)n.textContent=
+      'State: '+(st.state||'')+' · Cache: '+((st.cache||{}).backend||'memory')
+      +((st.cache||{}).error?' ('+st.cache.error+')':'');}).catch(()=>{});
     $('#g-key').onclick=async()=>{
       const d=await j('/api/v1/system/apikey').catch(()=>({}));
       $('#g-keyout').textContent=d.api_key||'could not read it';
