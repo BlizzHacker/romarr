@@ -53,7 +53,7 @@ class Push:
         """The release `ROMarr.grab` takes."""
         return Release(title=self.title, size=self.size, seeders=0, categories=(),
                        download_url=self.download_url, protocol=self.protocol,
-                       indexer=INDEXER)
+                       indexer=INDEXER, torrent_privacy_unknown=self.protocol == "torrent")
 
 
 def _has_unsafe_characters(text: str) -> bool:

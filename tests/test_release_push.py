@@ -164,3 +164,81 @@ def test_no_client_for_the_link_leaves_a_failed_queue_row(tmp_path, monkeypatch)
     assert "no download client configured for torrent" in result["error"]
     rows = [item for item in service.store.queue if item.release == "Lost"]
     assert rows and rows[0].state == "failed"
+
+
+@pytest.mark.parametrize("url", [
+    "magnet:?xt=urn:btih:" + "d" * 40 + "&dn=Fixture",
+    "https://example.org/Fixture.torrent",
+])
+def test_pasted_torrent_does_not_claim_a_public_tracker(url):
+    pick = parse({"download_url": url, "platform": "snes", "private": False}).release()
+    assert pick.torrent_privacy_unknown is True
+    assert parse({"download_url": "https://example.org/Fixture.zip",
+                  "platform": "snes"}).release().torrent_privacy_unknown is False
+
+
+@pytest.fixture
+def privacy_routes(tmp_path, monkeypatch):
+    from romarr.app import ROMarr
+    from romarr.downloaders import build_client
+
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"), "ROMARR_API_KEY": "fixture"})
+    received = []
+
+    def submit(client, pick, game, platform, manual, external_request_id, asked):
+        received.append((client, pick))
+        return {"ok": True}
+
+    monkeypatch.setattr(service, "_submit_grab", submit)
+    torbox = build_client({"type": "torbox", "api_token": "fixture", "save_path": str(tmp_path), "enable": True})
+    torbox_opted_in = build_client({"type": "torbox", "api_token": "fixture", "save_path": str(tmp_path), "allow_private": True,
+                                   "enable": True})
+    local = build_client({"type": "qbittorrent", "host": "https://client.example.org", "enable": True})
+    return service, received, torbox, torbox_opted_in, local
+
+
+def test_unknown_torrent_skips_torbox_when_a_managed_client_is_available(privacy_routes):
+    service, received, torbox, _, local = privacy_routes
+    assert torbox.configured and local.configured
+    service.clients = [torbox, local]
+    code, _ = service.push_release({"download_url": "https://example.org/Fixture.torrent",
+                                    "platform": "snes"})
+    assert code == 200
+    assert [row[0] for row in received] == [local]
+
+
+def test_unknown_torrent_refusal_does_not_queue_or_retry(privacy_routes):
+    service, received, torbox, _, _ = privacy_routes
+    service.clients = [torbox]
+    code, result = service.push_release({"download_url": "magnet:?xt=urn:btih:" + "e" * 40,
+                                         "platform": "snes", "private": False})
+    assert code == 400 and "privacy is unknown" in result["error"]
+    assert received == [] and service.store.queue == [] and service.store.wanted == []
+
+
+def test_unknown_torrent_keeps_explicit_operator_opt_in(privacy_routes):
+    service, received, _, torbox_opted_in, _ = privacy_routes
+    assert torbox_opted_in.allows_private_torrents
+    service.clients = [torbox_opted_in]
+    code, _ = service.push_release({"download_url": "magnet:?xt=urn:btih:" + "f" * 40,
+                                    "platform": "snes"})
+    assert code == 200 and [row[0] for row in received] == [torbox_opted_in]
+
+
+def test_opaque_client_is_not_assumed_to_be_operator_managed(privacy_routes):
+    service, received, _, _, _ = privacy_routes
+    service.clients = [type("Opaque", (), {"protocol": "torrent", "configured": True})()]
+    code, result = service.push_release({"download_url": "https://example.org/Fixture.torrent",
+                                         "platform": "snes"})
+    assert code == 400 and "privacy is unknown" in result["error"]
+    assert not received
+
+
+def test_known_public_indexer_result_keeps_existing_client_route(privacy_routes):
+    from romarr.selection import Release
+    service, received, torbox, _, _ = privacy_routes
+    service.clients = [torbox]
+    public = Release("Fixture", 4, 1, (), "magnet:?xt=urn:btih:" + "1" * 40,
+                     "torrent", indexer="Fixture indexer")
+    assert service.grab(public, "Fixture", "snes")["ok"] is True
+    assert [row[0] for row in received] == [torbox]

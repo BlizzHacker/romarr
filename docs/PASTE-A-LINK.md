@@ -47,3 +47,15 @@ Every check is made before any download client is called. A refused request retu
 The last three follow the same rules as a [Hydra source](HYDRA.md)'s links. If no client is configured for the link, ROMarr records a failed Queue row saying so, without blocklisting the link, just as for any other grab.
 
 The release is recorded from the `pasted link` indexer, so you can tell pasted grabs apart in Queue and History.
+
+### Tracker privacy
+
+A pasted magnet or `.torrent` URL does not establish whether the tracker is
+public or private. ROMarr routes these links to a configured operator-managed
+torrent client. The TorBox exception requires the operator to have explicitly
+enabled **Allow private tracker torrents** in that client's settings; TorBox
+still accepts only the torrent inputs it normally supports. Other cloud or
+unclassified torrent clients do not receive these links. When only those
+clients are available, ROMarr refuses the paste before scheduling a retry.
+This does not change configured indexers' existing privacy handling or the
+routing of non-torrent links.
