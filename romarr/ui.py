@@ -338,6 +338,7 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
 .empty-cat{text-align:center;padding:48px 20px;color:var(--dim)}
 .empty-cat b{display:block;color:var(--fg);margin-bottom:6px;font-size:15px}
 .hide{display:none !important}
+.profile-concealed{display:none !important}
 
 /* ---- shared ---- */
 .btn{padding:8px 16px;background:var(--accent);color:var(--accent-ink);
@@ -1904,7 +1905,42 @@ async function loadI18n(lang=''){
   applyI18n();
   watchI18n();
 }
+let appProfile='legacy', integrationNav=false;
+const integrationPages=new Set(['search','missing','lists','discover','indexers','clients','hub','connections','cloud','agents']);
+const profileName=p=>p==='lite'?'ROMarr Lite':p==='full'?'ROMarr Full':'Classic setup';
+function presentSetupProfile(state){
+  const next=state&&state.profile;
+  if(next!=='lite'&&next!=='full'&&next!=='legacy')return;
+  if(next!==appProfile)integrationNav=false;
+  appProfile=next;
+  syncProfileNav();
+}
+function syncProfileNav(page=activePage){
+  const focus=appProfile==='lite'&&!integrationNav;
+  for(const link of document.querySelectorAll('.nav[data-page]'))
+    link.classList.toggle('profile-concealed',focus&&integrationPages.has(link.dataset.page)&&page!==link.dataset.page);
+  for(const group of document.querySelectorAll('.navgroup[data-group="wanted"]'))
+    group.classList.toggle('profile-concealed',focus&&!group.querySelector('.nav[data-page="'+(integrationPages.has(page)?page:'library')+'"]'));
+  const first=document.querySelector('.navgroup');
+  if(!first)return;
+  let row=$('#profile-nav');
+  if(!row&&appProfile!=='legacy'){
+    row=document.createElement('div');row.id='profile-nav';row.className='row';
+    row.innerHTML='<a class="btn ghost" href="#setup" id="profile-setup-name"></a><button type="button" class="btn ghost" id="profile-integration-nav"></button>';
+    first.before(row);
+    $('#profile-integration-nav').onclick=()=>{integrationNav=!integrationNav;syncProfileNav();};
+  }
+  if(row){
+    row.classList.toggle('hide',appProfile==='legacy');
+    $('#profile-setup-name').textContent=profileName(appProfile);
+    const toggle=$('#profile-integration-nav');
+    toggle.classList.toggle('hide',appProfile!=='lite');
+    toggle.textContent=integrationNav?'Focus on library':'Show integration tools';
+    toggle.setAttribute('aria-pressed',String(integrationNav));
+  }
+}
 function sidebarSyncNav(page){
+  syncProfileNav(page);
   const current = [...document.querySelectorAll('.nav[data-page]')]
     .find(link=>link.dataset.page===page);
   const parent = current ? current.closest('.navgroup') : null;
@@ -11707,7 +11743,7 @@ RENDER.reports=async()=>{
 };
 
 // The optional guide uses the same editors and connection checks as Settings.
-const SETUP={step:0,mode:'organize',initialized:false};
+const SETUP={step:0,mode:'organize',initialized:false,picked:false,automatic:false,automaticTouched:false};
 const setupDatState=state=>state.dat_loading
   ?'<p class="help"><b>Loading DATs…</b> Verification starts when they are ready.</p>'
   :(state.dat_loaded?'<p class="help"><b>'+fmt(state.dat_loaded)+' DAT(s) loaded</b> · '+fmt(state.dat_games)+' games</p>':'');
@@ -11733,12 +11769,23 @@ RENDER.setup=async()=>{
     $('#page').innerHTML='<div class="card"><h3>Setup Guide</h3><p class="help">We could not read your setup. Refresh this page to try again.</p><a class="btn ghost" href="#setup/quick-start">Quick Start reference</a></div>';
     return;
   }
-  if(!SETUP.initialized){SETUP.mode=state.mode||'organize';SETUP.initialized=true;}
+  presentSetupProfile(state);
+  const profileLocked=state.profile_source==='environment';
+  const effective=state.profile==='full'?'download':state.profile==='lite'?'organize':state.mode||'organize';
+  if(!SETUP.initialized){SETUP.mode=effective;SETUP.initialized=true;SETUP.automatic=state.automatic_downloads===true;}
+  if(profileLocked){SETUP.mode=effective;if(!SETUP.automaticTouched)SETUP.automatic=state.automatic_downloads===true;}
+  const mustChoose=!profileLocked&&!['lite','full'].includes(state.profile)&&!SETUP.picked;
+  if(mustChoose)SETUP.step=0;
+  const selectedProfile=SETUP.mode==='organize'?'lite':'full';
+  const shownProfile=profileName(selectedProfile);
+  const profileStatus='<p class="help"><b>Active: '+profileName(state.profile)+'</b>'
+    +(profileLocked?' (profile set by server operator; automatic downloads can be changed separately).':'. A different profile takes effect only when you finish.')
+    +'</p>';
   const titles=['Start here','Your library','Downloads','Search sources','Optional extras','Your next step'];
   const order=SETUP.mode==='organize'?[0,1,4,5]:[0,1,2,3,4,5];
   const active=SETUP.step;
   const added=rows=>rows.length?'<ul style="padding-left:20px;margin:12px 0">'
-    +rows.map(row=>'<li><b>'+esc(row.name)+'</b>'+(row.enabled?' <span class="pill" style="background:var(--ok);color:#08210d">✓ Proven &amp; Ready</span>':' <span class="help">(disabled)</span>')+'</li>').join('')+'</ul>':'';
+    +rows.map(row=>'<li><b>'+esc(row.name)+'</b>'+(row.enabled?' <span class="pill">Configured</span>':' <span class="help">(disabled)</span>')+'</li>').join('')+'</ul>':'';
   const action=(id,label)=>'<button class="btn ghost" id="'+id+'">'+label+'</button>';
   const hasLib=(state.libraries||[]).some(r=>r&&r.enabled!==false);
   const hasClient=(state.download_clients||[]).some(r=>r&&r.enabled!==false);
@@ -11746,7 +11793,7 @@ RENDER.setup=async()=>{
   const hasDat=(state.dat_loaded||0)>0;
   const proofPill=(ok,label)=>'<span class="proof-pill'+(ok?' ok':'')+'">'+(ok?'✓ ':'○ ')+'<b>'+label+'</b></span>';
   const proofBar='<div class="proof-bar"><div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">'
-    +'<span><b>Live Readiness Proof</b></span>'
+    +'<span><b>Setup checklist</b><small> Configured or loaded only; connections and playback are not tested here.</small></span>'
     +'<div class="row" style="flex-wrap:wrap;gap:6px">'
     +proofPill(hasLib,'Library')
     +(SETUP.mode==='download'?proofPill(hasClient,'Downloads')+proofPill(hasSource,'Search Sources'):'')
@@ -11755,8 +11802,10 @@ RENDER.setup=async()=>{
   let content='';
   if(active===0){
     content='<h3>Welcome to ROMarr</h3><p class="help">Let’s get one game into your library. Choose a starting point; you can add more connections later.</p>'
-      +'<div class="pick"><button data-setup-mode="organize" aria-pressed="'+(SETUP.mode==='organize')+'">ROMarr Lite · I already have ROMs<small>Use your own folders or connect a library you already run. Add search, downloads, or integrations whenever you need them.</small></button>'
-      +'<button data-setup-mode="download" aria-pressed="'+(SETUP.mode==='download')+'">Find and download games<small>Choose a library, a download client, and a search source. Use built-in engines or services you already run.</small></button></div>'
+      +profileStatus
+      +(mustChoose?'<p class="help">Choose Lite or Full to continue, or set up later to keep your current setup.</p>':'')
+      +'<div class="pick"><button data-setup-mode="organize" '+(profileLocked?'disabled':'')+' aria-pressed="'+(!mustChoose&&SETUP.mode==='organize')+'">ROMarr Lite - I already have ROMs<small>Organize, import, and verify files you already have. Starts with a library-focused menu; you can reveal integration tools at any time.</small></button>'
+      +'<button data-setup-mode="download" '+(profileLocked?'disabled':'')+' aria-pressed="'+(!mustChoose&&SETUP.mode==='download')+'">ROMarr Full - Find and download games<small>Choose a library, download client, and search sources. Nothing connects or starts downloading just because you choose Full.</small></button></div>'
       +'<p class="help" style="margin-top:16px"><b>ROMarr finds, checks and organizes games.</b> Your emulator plays them. <b>RomM</b> is an optional library frontend with playback support for supported systems. If you already use Sonarr or Radarr, the search-and-import workflow will feel familiar.</p>';
     content+='<p><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></p><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p><p class="help">If a full ROMarr server feels like a bit much, you’re always welcome to use our <a href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">standalone qBittorrent plugin ↗</a> directly with qBittorrent instead.</p>';
   }else if(active===1){
@@ -11798,7 +11847,7 @@ RENDER.setup=async()=>{
       +'<div id="setup-dat-state">'+setupDatState(state)+'</div>'
       +'<div class="field"><label for="setup-dat-path">Folder containing your DAT files</label><input id="setup-dat-path" value="'+esc(state.dat_path)+'" placeholder="/dats"></div>'
       +action('setup-dats','Check and load DATs')+'<div id="setup-dat-result" role="status" class="testline"></div>'
-      +'<h4 style="margin-top:22px">Connect Your Plugins (Self-Hosted Forges)</h4>'
+      +(SETUP.mode==='download'?'<h4 style="margin-top:22px">Connect Your Plugins (Self-Hosted Forges)</h4>'
       +'<p class="help"><b>ROMarr ships completely independent</b> with zero preinstalled plugins. Plugin repositories are hosted on dedicated self-hosted Git forges (<code>git.romarr.app</code>, <code>git.moveweight.com</code>, and <code>git.blizzhackers.net</code>) so your sources stay independent, fast, and always available.</p>'
       +(state.hub_available
         ?'<div class="row" style="flex-wrap:wrap;gap:8px;margin:10px 0">'
@@ -11809,12 +11858,13 @@ RENDER.setup=async()=>{
           +'<div id="setup-hub-result" role="status" class="testline"></div>'
           +'<p class="help"><b>Official starter pack</b> connects <code>git.romarr.app</code> and installs 5 freeware/homebrew sources (Archive.org, Homebrew Hub, Libretro Content, ScummVM Freeware, Universal-DB). <b>Community &amp; Unofficial catalogs</b> adds the MoveWeight, BlizzHackers, and Unofficial listings (all 60 plugins, including separated downloaders). See the <a href="https://github.com/BlizzHacker/rom-hub/wiki/Unofficial-search-plugins" target="_blank" rel="noopener">Unofficial Plugins Wiki</a> or <a href="https://romarr.app/#plugin-contact" target="_blank" rel="noopener">contact the maintainer</a>.</p>'
         :'<a class="btn ghost" href="#hub">Browse ROM Hub plugins</a>'
-          +'<p class="help">ROM Hub is not available in this installation. The Plugins page explains how to add it; your folder and indexer setup can still work.</p>');
+          +'<p class="help">ROM Hub is not available in this installation. The Plugins page explains how to add it; your folder and indexer setup can still work.</p>'):'');
   }else{
-    content='<h3>Choose your first small task</h3><p class="help">You’re ready to try one small task. Finishing this guide saves your choices; check History after your first import to confirm it worked. You can reopen this guide from <b>Settings → Setup Guide</b> whenever you need it.</p>'
+    content='<h3>'+shownProfile+': choose a first task</h3>'+profileStatus+'<p class="help">Finish to save the selected setup. Check History after your first import to confirm it worked.</p>'
       +(SETUP.mode==='organize'
         ?'<p><a class="btn" href="#manualimport">Preview existing ROMs</a></p><p class="help">Manual Import shows what ROMarr recognizes before you import. For missing games and DAT comparison, open <a href="#collections">Collections</a>. Exact duplicate cleanup starts with an audit under <a href="#stats">Stats</a>.</p>'
         :'<p><a class="btn" href="#search">Preview a game search</a></p><p class="help">Interactive Search shows the available releases before you choose one. Follow its progress in <a href="#queue">Queue</a>. If you prefer to start with files you already have, use <a href="#manualimport">Manual Import</a>.</p>')
+      +(((state.profile==='legacy'||!state.profile)&&!SETUP.picked)?'':'<label><input type="checkbox" id="setup-auto-downloads" '+(SETUP.automatic?'checked':'')+'> Allow automatic downloads</label><p class="help">Optional. Manual actions still require you to choose what to do.</p>')
       +'<h4 style="margin-top:22px">Want a dedicated player?</h4><p class="help">Cartridge is an optional companion for a RomM library. Choose the version for your device; ROMarr works without it.</p>'
       +'<div class="row" style="flex-wrap:wrap"><a class="btn ghost" href="https://github.com/BlizzHacker/romarr/releases/download/v1.8.0/Cartridge-Windows-Portable-0.2.0-x64.exe" target="_blank" rel="noopener">Cartridge for Windows</a><a class="btn ghost" href="https://apps.microsoft.com/detail/9MXC51W17LH4" target="_blank" rel="noopener">Cartridge for Xbox</a></div>'
       +'<h4 style="margin-top:22px">Mobile App Beta &amp; Community</h4><p class="help">Help ROMarr reach Google Play: join the testers group with the Google account you use on Play, then tap Become a tester. You can connect with the community on Discord or back ROMarr on Open Collective.</p>'
@@ -11824,26 +11874,38 @@ RENDER.setup=async()=>{
   $('#page').innerHTML='<div class="card" style="max-width:900px"><div class="row" style="justify-content:space-between"><span class="help">Setup Guide</span><div class="row"><a class="btn ghost" href="#setup/quick-start">Quick Start reference</a><button class="btn ghost" id="setup-dismiss">Set up later</button></div></div>'
     +proofBar
     +'<div class="row" style="flex-wrap:wrap;gap:6px;margin:12px 0 24px">'+order.map((step,n)=>
-      '<button class="chip '+(step===active?'on':'')+'" data-setup-step="'+step+'">'+(n+1)+'. '+titles[step]+'</button>').join('')+'</div>'
+      '<button class="chip '+(step===active?'on':'')+'" data-setup-step="'+step+'" '+(mustChoose&&step!==0?'disabled':'')+'>'+(n+1)+'. '+titles[step]+'</button>').join('')+'</div>'
     +content+'<div class="row" style="margin-top:24px;justify-content:space-between">'
     +'<button class="btn ghost" id="setup-back" '+(active===0?'disabled':'')+'>Back</button>'
     +'<span class="row">'+(active>0&&active<5?'<button class="btn ghost" id="setup-skip">Skip this step</button>':'')
-    +'<button class="btn" id="setup-next">'+(active===5?'Finish guide':'Continue')+'</button></span></div></div>';
-  const finish=async()=>{
+    +'<button class="btn" id="setup-next" '+(mustChoose?'disabled':'')+'>'+(active===5?'Finish guide':'Continue')+'</button></span></div></div>';
+  const finish=async(applyProfile=true)=>{
+    const body={mode:applyProfile?SETUP.mode:state.mode||'organize'};
+    if(applyProfile){
+      if(SETUP.picked&&!profileLocked)body.profile=selectedProfile;
+      if(SETUP.automaticTouched)body.automatic_downloads=SETUP.automatic;
+    }
     const result=await j('/api/v1/setup/complete',{method:'POST',
-      headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:SETUP.mode})}).catch(()=>({error:'Could not save. Please try again.'}));
-    if(result.error){toast(result.error);return;}
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).catch(()=>({error:'Could not save. Please try again.'}));
+    if(!result||result.error){toast(result?.error||'Could not save setup.');return;}
+    presentSetupProfile(result);
+    SETUP.initialized=false;SETUP.picked=false;SETUP.automaticTouched=false;SETUP.step=0;
     go('library');
   };
-  $('#setup-dismiss').onclick=finish;
+  $('#setup-dismiss').onclick=()=>finish(false);
+  const auto=$('#setup-auto-downloads');
+  if(auto)auto.onchange=()=>{SETUP.automatic=auto.checked;SETUP.automaticTouched=true;};
   $('#setup-back').onclick=()=>{SETUP.step=order[Math.max(0,order.indexOf(active)-1)];RENDER.setup();};
-  const next=()=>{if(active===5){finish();return;}SETUP.step=order[order.indexOf(active)+1];RENDER.setup();};
+  const next=()=>{if(mustChoose)return;if(active===5){finish();return;}SETUP.step=order[order.indexOf(active)+1];RENDER.setup();};
   $('#setup-next').onclick=next;
   const skip=$('#setup-skip');if(skip)skip.onclick=next;
   document.querySelectorAll('[data-setup-step]').forEach(btn=>btn.onclick=()=>{
+    if(mustChoose)return;
     SETUP.step=Number(btn.dataset.setupStep);RENDER.setup();});
   document.querySelectorAll('[data-setup-mode]').forEach(btn=>btn.onclick=()=>{
-    SETUP.mode=btn.dataset.setupMode;RENDER.setup();});
+    if(profileLocked)return;
+    if(SETUP.mode!==btn.dataset.setupMode){SETUP.automatic=btn.dataset.setupMode===effective&&state.automatic_downloads===true;SETUP.automaticTouched=false;}
+    SETUP.mode=btn.dataset.setupMode;SETUP.picked=true;RENDER.setup();});
   const bind=(id,fn)=>{const button=$('#'+id);if(button)button.onclick=fn;};
   const saved=()=>{if(current())RENDER.setup();};
   bind('setup-folder',()=>editItem('library',{type:'folder',name:'My ROMs',path:state.library_path,is_default:true},saved));
@@ -16434,6 +16496,7 @@ async function refreshCounts(){
     j('/api/v1/setup/status').catch(()=>({}))]);
   PLATFORMS.sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base',numeric:true}));
   await loadI18n();
+  presentSetupProfile(setupState);
   go(location.hash.slice(1)||(setupState.suggested?'setup':'library'));
   refreshCounts(); setInterval(refreshCounts,15000);
 })();

@@ -96,7 +96,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                      "connection probes. Established installs "
                                      "are not sent through the guide."),
     "/api/v1/setup/complete": ("POST", "Dismiss or finish the optional Setup Guide. "
-                                        "Stores the organize/download choice; "
+                                        "Stores the guide choice and optional installation profile and automatic-download preference; "
                                         "the guide remains available in Settings."),
     "/api/v1/setup/dats": ("POST", "Check and load an optional No-Intro or Redump "
                                     "DAT folder visible to ROMarr. Reports missing "
@@ -725,7 +725,9 @@ def _guide_contracts(paths: dict) -> None:
     inputs = {
         "/api/v1/setup/complete": (
             {"mode": {"type": "string", "enum": ["organize", "download"],
-                      "default": "organize"}}, []),
+                      "default": "organize"},
+             "profile": {"type": "string", "enum": ["lite", "full"]},
+             "automatic_downloads": {"type": "boolean"}}, []),
         "/api/v1/setup/dats": (
             {"directory": {"type": "string", "minLength": 1,
                            "description": "DAT folder as seen by the ROMarr process."}},

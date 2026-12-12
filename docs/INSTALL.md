@@ -807,7 +807,9 @@ Do not set both names for the same thing — the new one wins.
 
 ## ROMarr Lite and private administration
 
-Choose **ROMarr Lite** in the setup guide to organize folders or connect a library you already use. To start a fresh server in Lite mode, set `ROMARR_INSTALL_PROFILE=lite`. It defaults a new installation to a folder library and skips automatic ROM Hub plugin installation. Set `LIBRARY_KIND` explicitly to use another library and add individual plugins or services from Settings or Hub.
+ROMarr uses one package. **Lite** and **Full** are server profiles, not separate downloads. Lite is for organizing, importing and verifying existing files; it keeps automatic downloads off unless you opt in. Full shows the acquisition and integration setup, but does not itself configure a connector, install a plugin or turn on automatic downloads. Neither choice deletes or replaces existing library paths or credentials.
+
+Choose the profile in the Setup Guide. Administrators may set `ROMARR_INSTALL_PROFILE=lite` or `ROMARR_INSTALL_PROFILE=full` to control the effective profile from the environment; it takes precedence over the saved choice. A fresh environment-configured Lite install defaults to a folder library unless `LIBRARY_KIND` is set. Installations without an explicit profile retain their previous behavior. Simple and Advanced are browser display preferences, not server profiles.
 
 On a direct install, set `ROMARR_PRIVATE_ACCESS=1` to bind ROMarr to IPv4 loopback. Access it locally or via a trusted private tunnel. In Docker, use a loopback host port such as `127.0.0.1:6868:6868` for local administration, or a dedicated private Docker network for connections from other containers. Keep authentication enabled and verify the admin port is inaccessible from outside your private network.
 

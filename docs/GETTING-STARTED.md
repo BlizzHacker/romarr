@@ -4,7 +4,7 @@ Returning to games after a long break? Start with [your first game](FIRST-GAME.m
 
 The first useful result is one imported ROM in the folder you expected. Start there before adding a large collection or scheduling downloads.
 
-After installing, open ROMarr, set a password and choose **Settings → Setup Guide** (`/#setup`). Choose **I already have ROMs** or **Find and download games**. The existing-ROM path skips download and indexer setup; both paths offer optional DAT/ROM Hub steps. Each step can be skipped, and you can return later.
+After installing, open ROMarr, set a password and choose **Settings → Setup Guide** (`/#setup`). Choose **Lite** to organize and verify files you already have, or **Full** if you want to set up acquisition and integrations. Both use the same ROMarr app and save the profile on the server. You can keep using manual imports in Lite; automatic downloads are off unless you expressly turn them on. Choosing Full alone does not connect a downloader or turn on automatic downloads.
 
 ## Choose what you want to do
 

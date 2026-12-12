@@ -2883,6 +2883,25 @@ class ROMarr:
         except Exception:                          # noqa: BLE001 - exiting anyway
             pass
 
+    def effective_install_profile(self) -> dict:
+        """Report operator override, persisted owner choice, or unchanged legacy defaults."""
+        explicit = str(getattr(self, "_env", {}).get("ROMARR_INSTALL_PROFILE") or "").strip().lower()
+        stored = self.store.settings.get("_installation_profile") or {}
+        if explicit in {"lite", "full"}:
+            profile, source = explicit, "environment"
+        elif stored.get("profile") in {"lite", "full"}:
+            profile, source = stored["profile"], "saved"
+        else:
+            profile, source = "legacy", "legacy"
+        automatic = stored.get("automatic_downloads")
+        if type(automatic) is not bool:
+            automatic = profile == "legacy"
+        return {"profile": profile, "profile_source": source, "automatic_downloads": automatic,
+                "recommended_library_kind": "folder" if profile == "lite" else "romm"}
+
+    def _automatic_downloads_allowed(self) -> bool:
+        return self.effective_install_profile()["automatic_downloads"]
+
     def setup_status(self) -> dict:
         """A quick setup checklist, without probing services or returning secrets."""
         def rows(key):
@@ -2898,8 +2917,10 @@ class ROMarr:
         guide = self.store.settings.get("_setup_guide") or {}
         established = bool(libraries or clients or indexers
                            or self.store.events or self.store.wanted)
+        profile = self.effective_install_profile()
         return {
-            "suggested": (not established or self.lite_profile)
+            **profile,
+            "suggested": (not established or profile["profile"] == "lite")
                          and not bool(guide.get("dismissed")),
             "dismissed": bool(guide.get("dismissed")),
             "mode": guide.get("mode", "organize"),
@@ -2915,14 +2936,48 @@ class ROMarr:
             "hub_available": hub.available(),
         }
 
-    def finish_setup_guide(self, mode: str = "organize") -> dict:
-        """Remember Skip or Finish; the guide remains available in Settings."""
-        self.store.settings["_setup_guide"] = {
-            "dismissed": True,
-            "mode": mode if mode in {"organize", "download"} else "organize",
-        }
-        self.store.save()
-        return {"ok": True}
+    def finish_setup_guide(self, mode: str = "organize", *, profile=None,
+                           automatic_downloads=None) -> dict:
+        """Persist an owner choice without creating or changing any connections."""
+        if profile is not None and (not isinstance(profile, str) or profile not in {"lite", "full"}):
+            raise ValueError("Choose the Lite or Full installation profile.")
+        if automatic_downloads is not None and type(automatic_downloads) is not bool:
+            raise ValueError("Automatic downloads must be true or false.")
+        with self.store._lock:
+            settings = self.store.settings
+            current = self.effective_install_profile()
+            if (profile is not None and current["profile_source"] == "environment"
+                    and profile != current["profile"]):
+                raise PermissionError("The installation profile is managed by ROMARR_INSTALL_PROFILE.")
+            if automatic_downloads is not None and profile is None and current["profile"] == "legacy":
+                raise ValueError("Choose an installation profile before changing automatic downloads.")
+            previous_guide = settings.get("_setup_guide")
+            previous_profile = settings.get("_installation_profile")
+            settings["_setup_guide"] = {
+                "dismissed": True,
+                "mode": mode if mode in {"organize", "download"} else "organize",
+            }
+            if profile is not None or automatic_downloads is not None:
+                candidate = dict(previous_profile or {})
+                if profile is not None and current["profile_source"] != "environment":
+                    candidate["profile"] = profile
+                if automatic_downloads is not None:
+                    candidate["automatic_downloads"] = automatic_downloads
+                elif "automatic_downloads" not in candidate and current["profile_source"] == "legacy":
+                    candidate["automatic_downloads"] = False
+                if candidate:
+                    settings["_installation_profile"] = candidate
+            try:
+                self.store.save(raise_on_error=True)
+            except OSError:
+                for key, previous in (("_setup_guide", previous_guide),
+                                      ("_installation_profile", previous_profile)):
+                    if previous is None:
+                        settings.pop(key, None)
+                    else:
+                        settings[key] = previous
+                raise
+            return {"ok": True, **self.effective_install_profile()}
 
     def claim_setup(self, password: str) -> str | None:
         """Hash outside the claim lock, then atomically persist and claim ownership."""
@@ -3686,6 +3741,9 @@ class ROMarr:
     def _automatic_request(self, game: str, platform_name: str,
                            external_request_id: str = "") -> dict:
         """Request a replacement from a background sweep at most once."""
+        if not self._automatic_downloads_allowed():
+            return {"ok": False, "skipped": True, "automation_disabled": True,
+                    "error": "Automatic downloads are off."}
         platform = resolve(platform_name)
         if platform is None:
             return self.request(game, platform_name, external_request_id)
@@ -3704,6 +3762,9 @@ class ROMarr:
 
     def _automatic_grab(self, pick, game: str, platform_slug: str) -> dict:
         """Hand an RSS-selected release off only if no download is in flight."""
+        if not self._automatic_downloads_allowed():
+            return {"ok": False, "skipped": True, "automation_disabled": True,
+                    "error": "Automatic downloads are off."}
         key = self._reserve_automatic_grab(game, platform_slug)
         if key is None:
             return {"ok": False, "skipped": True,
@@ -7597,6 +7658,8 @@ class ROMarr:
             return {"error": "no such batch"}
         if batch.status == BATCH_PAUSED:
             return {"paused": True, **batch.progress()}
+        if not self._automatic_downloads_allowed():
+            return {**batch.progress(), "paused": True, "message": "Automatic downloads are off."}
 
         if not resolve(batch.platform or ""):
             guess = self._dat_platform(batch.dat)
@@ -7615,7 +7678,8 @@ class ROMarr:
             self.store.save()
             return {**batch.progress(), "waited": True}
         batch.waiting = ""
-        for name in batch.take(min(batch.per_pass, room)):
+        names = batch.take(min(batch.per_pass, room))
+        for index, name in enumerate(names):
             if not resolve(batch.platform or ""):
                 batch.record(name, ok=False,
                              reason="this set has no platform; cancel it and "
@@ -7633,6 +7697,11 @@ class ROMarr:
             # `request` reports most failures in its result rather than
             # raising. Counting those as done showed a set as complete when
             # nothing had been grabbed.
+            if isinstance(result, dict) and result.get("automation_disabled"):
+                batch.queue[:0] = names[index:]
+                self.store.put_item("batches", batch.to_dict())
+                self.store.save()
+                return {**batch.progress(), "paused": True, "message": "Automatic downloads are off."}
             if isinstance(result, dict) and result.get("skipped"):
                 # Already on its way. Counted as requested, never as failed.
                 batch.record(name, ok=True)
@@ -7673,6 +7742,8 @@ class ROMarr:
     def collection_tick(self) -> dict:
         """One scheduled pass: the next slice of every set that is not paused."""
         from .collections import BATCH_PENDING, BATCH_RUNNING
+        if not self._automatic_downloads_allowed():
+            return {"stepped": 0, "message": "Automatic downloads are off."}
         stepped, requested, failed, waiting = 0, 0, 0, 0
         for batch in list(self._batches().values()):
             if batch.status not in (BATCH_PENDING, BATCH_RUNNING) or not batch.queue:
@@ -12303,6 +12374,9 @@ class ROMarr:
         on every sweep -- hammering indexers for games that were not there
         this morning is how trackers hand out bans.
         """
+        if auto and not self._automatic_downloads_allowed():
+            return {"searched": 0, "grabbed": 0, "skipped": 0, "skipped_in_flight": 0,
+                    "message": "Automatic downloads are off."}
         searched = grabbed_count = skipped = skipped_in_flight = 0
         for item in list(self.store.wanted):
             if not item.monitored:
@@ -12340,6 +12414,8 @@ class ROMarr:
         between missing-search sweeps: a release that appears an hour after
         you asked is grabbed within the hour, not at the next sweep.
         """
+        if not self._automatic_downloads_allowed():
+            return "Automatic downloads are off."
         if not self.store.wanted:
             return "nothing wanted, nothing to match"
         wanted = [w for w in self.store.wanted if w.monitored]
@@ -18543,8 +18619,22 @@ def make_handler(service: ROMarr):
                 except OSError:
                     return self._json(400, {"error": "File unavailable or operation not permitted; no existing destination was overwritten"})
             if route.path == "/api/v1/setup/complete":
-                return self._json(200, service.finish_setup_guide(
-                    str(body.get("mode") or "organize")))
+                if ("profile" in body and not isinstance(body["profile"], str)
+                        or "automatic_downloads" in body and type(body["automatic_downloads"]) is not bool):
+                    return self._json(400, {"error": "Invalid installation profile settings."})
+                try:
+                    result = service.finish_setup_guide(
+                        str(body.get("mode") or "organize"), profile=body.get("profile"),
+                        automatic_downloads=body.get("automatic_downloads"))
+                except PermissionError as exc:
+                    return self._json(409, {"error": str(exc)})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                except OSError:
+                    return self._json(503, {"error": "Installation profile could not be saved."})
+                if "profile" not in body and "automatic_downloads" not in body:
+                    result = {"ok": True}
+                return self._json(200, result)
             if route.path == "/api/v1/setup/dats":
                 result = service.setup_dats(str(body.get("directory") or ""))
                 return self._json(200 if result.get("ok") else 400, result)
