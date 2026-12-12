@@ -305,6 +305,7 @@ You can use Cartridge alongside your existing setup or keep using your favorite 
 | Installation, Windows, backups, updates and environment variables | [Install guide](docs/INSTALL.md) |
 | Update channels, Nightly requirements and PR previews | [Update channels guide](docs/UPDATE-CHANNELS.md) |
 | Plugin availability and installation | [ROM Hub guide](docs/PLUGINS.md) |
+| Homepage and Homarr dashboard setup | [Dashboard widgets](docs/DASHBOARD-WIDGETS.md) |
 | API, library routing, players and browser downloads | [Feature reference](docs/FEATURES.md) |
 | Current work and requested features | [Roadmap](ROADMAP.md) |
 | Test evidence and known validation gaps | [Proof notes](docs/PROOF.md) — dated records, not a guarantee for every integration |

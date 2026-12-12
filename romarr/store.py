@@ -594,6 +594,22 @@ class Store:
         with self._lock:
             return sum(1 for q in self.queue if q.state not in self.TERMINAL_QUEUE_STATES)
 
+    def widget_counts(self) -> dict:
+        """Read dashboard scalars from one in-memory snapshot."""
+        with self._lock:
+            queued = failed = 0
+            for row in self.queue:
+                if row.state in ("failed", "import-failed"):
+                    failed += 1
+                elif row.state not in self.TERMINAL_QUEUE_STATES:
+                    queued += 1
+            last_import = next(
+                (event.at for event in reversed(self.events) if event.kind == "imported"),
+                None,
+            )
+            return {"wanted": len(self.wanted), "queued": queued, "failed": failed,
+                    "last_import": last_import}
+
     @property
     def queue_room(self) -> int:
         """How many more downloads fit under the queue cap."""
