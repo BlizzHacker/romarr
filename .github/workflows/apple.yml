@@ -35,10 +35,13 @@ jobs:
     name: Build and test (no signing)
     runs-on: macos-26
     timeout-minutes: 45
+    env:
+      ROMARR_APPLE_RC_ARTIFACTS: ${{ github.event_name == 'pull_request' && github.head_ref == 'integration/1.30.0' && github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: ${{ env.ROMARR_APPLE_RC_ARTIFACTS == 'true' && 2 || 1 }}
       - name: Show the toolchain
         run: |
           sw_vers
@@ -48,7 +51,20 @@ jobs:
       - name: Unit tests on the Mac
         run: scripts/apple/build.sh test
       - name: Release builds for iPhone, iPad and Mac
+        if: env.ROMARR_APPLE_RC_ARTIFACTS != 'true'
         run: scripts/apple/build.sh unsigned
+      - name: Retain unsigned 1.30.0 app bundles and proof
+        if: env.ROMARR_APPLE_RC_ARTIFACTS == 'true'
+        env:
+          ROMARR_APPLE_SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: scripts/apple/build.sh unsigned-artifacts 1.30.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.ROMARR_APPLE_RC_ARTIFACTS == 'true'
+        with:
+          name: ROMarr-1.30.0-Apple-unsigned
+          path: ${{ runner.temp }}/romarr-apple-unsigned/
+          if-no-files-found: error
+          retention-days: 7
 
   app-store:
     name: Upload to App Store Connect (TestFlight)
