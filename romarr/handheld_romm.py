@@ -259,6 +259,9 @@ def from_service(service, settings: dict | None = None) -> RommApi:
     def supply(write: bool) -> str | None:
         if api_token:
             return api_token
+        # RomM 5.x enforces firmware.read, which ROMarr's ordinary library
+        # token lacks. Request separate read and write scopes so read-only
+        # users keep BIOS access without being granted collection writes.
         scope = WRITE_SCOPES if write else READ_SCOPES
         token = cache.get(scope, "")
         if token and not _expiring(token):

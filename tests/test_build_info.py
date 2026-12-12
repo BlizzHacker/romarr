@@ -293,13 +293,40 @@ def test_update_and_status_apis_expose_same_build_metadata(tmp_path, monkeypatch
     """Both read-only system APIs return identical provenance for the running build."""
     from romarr.app import ROMarr
 
-    monkeypatch.setattr(build_info, "_generated", lambda: generated())
+    monkeypatch.setattr(build_info, "_generated", lambda: generated(repository="BlizzHacker/romarr"))
     monkeypatch.setattr("romarr.scheduler.Scheduler.start", lambda self: None)
     service = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json"),
                       "LIBRARY_PATH": str(tmp_path / "roms")})
     expected = build_info.get_build_info(service.update_status()["running_version"])
     assert expected["source_revision"] == SHA
-    assert service.status()["build"] == service.update_status()["build"] == expected
+    status = service.status()
+    assert status["build"] == service.update_status()["build"] == expected
+    assert status["installed_channel"] == "nightly"
+
+
+def test_status_build_date_only_uses_the_matching_nightly_check(tmp_path, monkeypatch):
+    """Show the checked build date for the exact installed Nightly revision."""
+    from romarr.app import ROMarr
+
+    monkeypatch.setattr(build_info, "_generated", lambda: generated(repository="BlizzHacker/romarr"))
+    monkeypatch.setattr("romarr.scheduler.Scheduler.start", lambda self: None)
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json"),
+                      "LIBRARY_PATH": str(tmp_path / "roms")})
+    service.store.settings.update({
+        "_update_last_success_channel": "nightly",
+        "_update_last_success_running_version": service.status()["version"],
+        "_update_last_success_running_revision": SHA,
+        "_update_last_success_installed_build_date": "2026-12-01",
+        "_update_last_success_installed_build_at": "2026-12-01T12:00:00Z",
+    })
+    matching = service.status()
+    assert matching["installed_build_date"] == "2026-12-01"
+    assert matching["installed_build_at"] == "2026-12-01T12:00:00Z"
+
+    service.store.settings["_update_last_success_running_revision"] = "f" * 40
+    unmatched = service.status()
+    assert unmatched["installed_build_date"] == ""
+    assert unmatched["installed_build_at"] == ""
 
 
 def test_development_branch_ref_requires_a_name(monkeypatch):

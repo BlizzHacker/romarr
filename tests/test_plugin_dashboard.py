@@ -270,3 +270,30 @@ def test_manual_sync_requires_an_enabled_capability(env):
     env.plugin.enabled = False
     assert not pd.start_sync("demozoo")["ok"]
     assert not pd.start_sync("unknown-plugin")["ok"]
+
+
+def test_detail_shows_whats_new_and_an_update(env):
+    (env.plugin.path / "README.md").write_text(
+        README + "\n## What's new in 0.2.1\n\n- **Faster** search across 2 mirrors\n- Retries on HTTP 429\n\n## Install\n",
+        encoding="utf-8")
+    d = pd.detail("demozoo")
+    assert d["whats_new"]["version"] == "0.2.1"
+    assert d["whats_new"]["items"][1] == "Retries on HTTP 429"
+    assert d["update_available"] is False
+    orig = hub.plugins
+    hub.plugins = lambda: {"items": [{"slug": "demozoo", "version": "0.3.0"}]}
+    try:
+        d = pd.detail("demozoo")
+    finally:
+        hub.plugins = orig
+    assert d["catalogue_version"] == "0.3.0" and d["update_available"] is True
+
+
+def test_whats_new_and_update_work_without_the_shared_card(env, monkeypatch):
+    monkeypatch.setattr(pd, "_plugin_card", lambda: None)
+    text = "## What's new in 1.2.0\n\n- One\n- Two\n\n## What it does\n"
+    assert pd._whats_new(text, "1.2.0") == {"version": "1.2.0", "items": ["One", "Two"]}
+    assert pd._whats_new("no section", "1.0.0") == {}
+    assert pd._update_available("1.2.0", "1.10.0") is True
+    assert pd._update_available("1.2.0", "1.2.0") is False
+    assert pd._update_available("", "1.0.0") is False
