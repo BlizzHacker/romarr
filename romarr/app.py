@@ -106,6 +106,7 @@ from .indexers import Prowlarr, ProwlarrConfig, ProwlarrDownloadError, parse_pro
 from .library import _custom_platform_folder, import_rom, map_remote_path, mapped_download_members, platform_dir
 from .selective_import import selected_import_path
 from .collections import is_translation
+from . import account_roles
 from .auth import DISABLED as AUTH_DISABLED
 from .auth import MIN_PASSWORD, SESSION_COOKIE, Auth, new_api_key, parse_cookies
 from .capture import MAX_BODY_BYTES as CAPTURE_MAX_BODY
@@ -1123,6 +1124,10 @@ class ROMarr:
                 # week older than the running process.
                 self.store.save()
         mode = e.get("ROMARR_AUTH", "").strip().lower()
+        self.forward_roles = account_roles.load_roles(e.get("ROMARR_FORWARD_ROLES"), mode)
+        self.account_inbox = (account_roles.Inbox(self.store.path.with_name(
+                                  self.store.path.name + ".account-requests.sqlite3"))
+                              if self.forward_roles is not None else None)
         self.auth = Auth(
             api_key=api_key,
             password_hash=self.store.settings.get("_password_hash", ""),
@@ -14107,7 +14112,95 @@ def make_handler(service: ROMarr):
                 # worker sitting through the rest.
                 self.close_connection = True
 
+        def _account_identity(self):
+            if hasattr(self, "_role_identity"):
+                return self._role_identity
+            result = ("", "")
+            if service.sso is not None and trusted_peer(
+                    self.client_address[0], service.sso.trusted_proxies):
+                # Accept exactly one identity header from a verified proxy.
+                values = self.headers.get_all(service.sso.user_header, [])
+                if len(values) == 1 and "," not in values[0]:
+                    identity = service.sso.identify(self.headers, peer=self.client_address[0])
+                    # An asserted proxy identity wins over any stale owner
+                    # cookie, even if it failed the proxy's required group.
+                    result = (service.forward_roles.get(identity.user, "unassigned")
+                              if identity.ok else "unassigned", identity.user)
+                elif values:
+                    result = ("unassigned", "")
+            if not result[0]:
+                query = parse_qs(urlparse(self.path).query)
+                token = parse_cookies(self.headers.get("Cookie", "")).get(SESSION_COOKIE)
+                if (service.auth.authorised(self.headers, query, {})
+                        or (service.auth.check_session(token)
+                            and not service.auth.session_subject(token))):
+                    result = ("admin", "")
+            self._role_identity = result
+            return result
+
+        def _account_payload(self, code, payload):
+            return self._send(code, json.dumps(payload).encode(), "application/json",
+                              [("Cache-Control", "no-store")])
+
+        def _account_route(self, path, role, username):
+            if path == account_roles.ACCOUNT:
+                if self.command != "GET":
+                    return self._account_payload(405, {"error": "Method not allowed"})
+                return self._account_payload(200, {"role": role, "username": username})
+            if path == "/api/v1/account-platforms":
+                if self.command != "GET":
+                    return self._account_payload(405, {"error": "Method not allowed"})
+                return self._account_payload(200, {"platforms": [
+                    {"slug": p.slug, "name": p.name} for p in PLATFORMS]})
+
+            inbox = service.account_inbox
+            if self.command == "GET":
+                return self._account_payload(200, {"items": inbox.list(
+                    None if role == "admin" else username)})
+            if not ((role == "admin" and self.command == "DELETE")
+                    or (role in account_roles.SCOPED and self.command == "POST")):
+                return self._account_payload(405, {"error": "Method not allowed"})
+
+            # Not a browser-simple request. No cross-origin CORS is offered.
+            self.close_connection = True
+            lengths = self.headers.get_all("Content-Length", [])
+            try:
+                length = int(lengths[0]) if len(lengths) == 1 else 0
+            except ValueError:
+                length = 0
+            if not 0 < length <= 2048 or self.headers.get("Transfer-Encoding"):
+                return self._account_payload(400, {"error": "Invalid request body size"})
+            if (self.headers.get("X-ROMarr-Request") != "1"
+                    or self.headers.get_content_type() != "application/json"
+                    or self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}):
+                return self._account_payload(403, {"error": "Request was not same-origin JSON"})
+            try:
+                body = json.loads(self.rfile.read(length))
+            except (UnicodeError, ValueError, RecursionError):
+                body = None
+            if not isinstance(body, dict):
+                return self._account_payload(400, {"error": "Expected a JSON object"})
+            if role == "admin":
+                item_id = body.get("id")
+                if set(body) != {"id"} or not isinstance(item_id, str) or not re.fullmatch("[a-f0-9]{32}", item_id):
+                    return self._account_payload(400, {"error": "Invalid request id"})
+                if not inbox.remove(item_id):
+                    return self._account_payload(404, {"error": "Request not found"})
+                return self._account_payload(200, {"ok": True})
+            title, platform = body.get("title"), body.get("platform")
+            if (set(body) != {"title", "platform"}
+                    or not isinstance(title, str) or not 1 <= len(title.strip()) <= 160
+                    or not title.isprintable() or not isinstance(platform, str)
+                    or not any(platform == p.slug for p in PLATFORMS)):
+                return self._account_payload(400, {"error": "Expected a title and valid platform slug"})
+            item = inbox.add(username, title.strip(), platform)
+            if item is None:
+                return self._account_payload(409, {"error": "Duplicate request or inbox full"})
+            return self._account_payload(201, {"item": item})
+
         def _authorised(self) -> bool:
+            if service.forward_roles is not None:
+                return self._account_identity()[0] == "admin"
             # Single sign-on first, when configured. `self.client_address` is
             # the socket peer -- the only trustworthy source. Reading it from
             # X-Forwarded-For would let anybody claim to be the proxy, which
@@ -14167,6 +14260,23 @@ def make_handler(service: ROMarr):
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     return self.wfile.write(body)
+            if service.forward_roles is not None:
+                role, username = self._account_identity()
+                pair = (self.command, path)
+                if path in (account_roles.ACCOUNT, account_roles.INBOX, "/api/v1/account-platforms"):
+                    if role == "admin" or pair in account_roles.SCOPED.get(role, ()):
+                        return self._guard(lambda: self._account_route(path, role, username))
+                elif role == "admin" or pair in account_roles.PUBLIC:
+                    if pair[0] == "GET" and path in {"/", "/login"} and role in account_roles.SCOPED:
+                        return self._send(200, b"<!doctype html><title>ROMarr account</title>"
+                                          b"<h1>ROMarr account</h1><p>This account can submit requests via "
+                                          b"the account API.</p><a href='/api/v1/account-requests'>My requests</a>",
+                                          "text/html; charset=utf-8", [("Cache-Control", "no-store")])
+                    return self._guard(handler)
+                # Opt-in role deployments do not inherit any public wildcard
+                # or legacy integration exemptions, including the portal proxy.
+                self.close_connection = True
+                return self._account_payload(403 if role else 401, {"error": "Access denied"})
             if (path in self.OPEN_PATHS
                     or path in ("/favicon.ico", "/favicon.svg", "/manifest.webmanifest",
                                 "/service-worker.js", "/app-icon-192.png", "/app-icon-512.png")
@@ -14190,6 +14300,8 @@ def make_handler(service: ROMarr):
             if urlparse(self.path).path == "/api/v1/mcp":
                 from . import mcp
                 # MCP always checks an explicit API header, even with REST auth disabled.
+                if service.forward_roles is not None:
+                    return self._gate(lambda: mcp.http(self, service))
                 return self._guard(lambda: mcp.http(self, service))
             return self._gate(self._post)
 
@@ -16610,13 +16722,13 @@ def make_handler(service: ROMarr):
                 # holding it in the page where any script can read it.
                 supplied = str(body.get("apikey") or "")
                 password = str(body.get("password") or "")
-                if not (service.auth.check_key(supplied)
-                        or service.auth.check_password(password)):
+                valid_key = service.auth.check_key(supplied)
+                if not (valid_key or service.auth.check_password(password)):
                     return self._json(401, {"error": "unauthorised"})
                 # The second factor gates the session, not the API key: a key
                 # is already a high-entropy secret and a script cannot be
                 # prompted. What 2FA protects is the interactive login.
-                if service.auth.totp.enabled and not supplied:
+                if service.auth.totp.enabled and not valid_key:
                     if not service.auth.totp.verify(body.get("totp")):
                         return self._json(401, {"error": "unauthorised",
                                                 "detail": "two-factor code "
