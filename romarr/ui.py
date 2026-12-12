@@ -9692,7 +9692,7 @@ RENDER.status=async()=>{
     </div><p class="help"><a href="https://romarr.app/privacy" target="_blank" rel="noopener noreferrer">Privacy policy</a> · <a href="mailto:me@romarr.app">Contact support</a> · <a href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Discord</a> · <a href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Open Collective</a> · <a href="https://github.com/BlizzHacker/romarr" target="_blank" rel="noopener noreferrer">GitHub</a></p></div>
     <section class="card status-advanced" id="status-advanced-card" aria-labelledby="status-advanced-heading" hidden><h3 id="status-advanced-heading">Advanced Options</h3>
     <div class="card status-section"><h3>Backup and Export</h3>
-    <div class="status-action-group"><div><p class="help">Download a backup or restore settings from a file. The standard backup excludes credentials.</p></div>
+    <div class="status-action-group"><div><p class="help">Download a backup or restore settings from a file. The standard backup excludes credentials. If state encryption is enabled, credential backups are encrypted and need the original key, which is not included.</p></div>
     <div class="row" style="flex-wrap:wrap;gap:8px">
       <button class="btn ghost accent-label" id="bk-dl">Download Settings Backup</button>
       <button class="btn ghost" id="bk-dls">Download Backup with Credentials</button>
@@ -9731,7 +9731,7 @@ RENDER.status=async()=>{
 
   $('#bk-dl').onclick=()=>save('/api/v1/backup','romarr-backup.json');
   $('#bk-dls').onclick=()=>{
-    if(confirm('This file contains sensitive credentials, including your ROMarr API key.\n\nDownload it?'))
+    if(confirm('This backup includes sensitive credentials, including your ROMarr API key. If state encryption is enabled, they are encrypted and the key is not included.\n\nDownload it?'))
       save('/api/v1/backup?secrets=1','romarr-backup-with-credentials.json');
   };
   $('#bk-rs').onclick=()=>$('#bk-file').click();
