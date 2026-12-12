@@ -146,10 +146,10 @@ def test_existing_rom_path_skips_download_steps_and_finish_is_optional():
     if not node:
         pytest.skip("Node.js needed for the guide interaction check")
     start = ui.JS.index("const SETUP=")
-    end = ui.JS.index("RENDER.getstarted=", start)
+    end = ui.JS.index("async function renderSetupQuickStart(", start)
     harness = r"""
 const assert=require('assert');
-const RENDER={},nodes={},modes=['organize','download'].map(mode=>({dataset:{setupMode:mode}}));
+const RENDER={},nodes={},ROUTE_ARGS=[],modes=['organize','download'].map(mode=>({dataset:{setupMode:mode}}));
 const state={libraries:[],download_clients:[],indexers:[],dat_path:'',dat_loaded:0,hub_available:false,mode:'organize'};
 const calls=[];
 const $=selector=>nodes[selector]||(nodes[selector]={innerHTML:'',value:'',className:'',disabled:false});
@@ -163,6 +163,7 @@ const editItem=()=>{};const addItem=()=>{};
 (async()=>{
  await RENDER.setup();
  assert($('#page').innerHTML.includes('I already have ROMs'));
+ assert($('#page').innerHTML.includes('href="#setup/quick-start"'));
  assert(!$('#page').innerHTML.includes('3. Downloads'));
  $('#setup-next').onclick(); await new Promise(setImmediate);
  assert($('#page').innerHTML.includes('Where should your ROMs live?'));
@@ -260,7 +261,7 @@ def test_explicit_dat_selection_survives_environment_default_on_restart(tmp_path
     assert restarted.dats.dats[0].name == "Chosen"
 
 
-def test_get_started_reads_current_client_and_indexer_shapes_and_legacy_status(tmp_path):
+def test_setup_quick_start_reads_current_and_legacy_status_and_ignores_stale_response():
     import shutil
     import subprocess
     from romarr import ui
@@ -268,7 +269,7 @@ def test_get_started_reads_current_client_and_indexer_shapes_and_legacy_status(t
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js needed for the guide interaction check")
-    start = ui.JS.index("RENDER.getstarted=async()=>{")
+    start = ui.JS.index("async function renderSetupQuickStart(current){")
     end = ui.JS.index("\nRENDER.collections=", start)
     harness = r"""
 const assert=require('assert');
@@ -281,7 +282,8 @@ async function render(status,setup){
  responses['/api/v1/setup/status']=setup;
  responses['/api/v1/library']={items:[]};
  responses['/api/platforms']={platforms:[]};
- await RENDER.getstarted();
+ await renderSetupQuickStart(()=>true);
+ assert($('#page').innerHTML.includes('<h3>Get Started</h3>'));
  return $('#page').innerHTML;
 }
 """
@@ -298,6 +300,14 @@ async function render(status,setup){
    {clients:[{configured:true,ok:false}],prowlarr:false},
    {download_clients:[{enabled:true}],indexers:[{type:'torznab',enabled:false}]});
  assert(!offline.includes('>ready</span>'),offline);
+ assert(offline.includes('href="#setup">Back to setup steps'));
+ let active=true;
+ const pending=renderSetupQuickStart(()=>active);
+ active=false;
+ $('#page').innerHTML='Other route';
+ await pending;
+ assert.equal($('#page').innerHTML,'Other route');
+
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
     result = subprocess.run([node, "-"], input=harness + ui.JS[start:end] + checks, encoding="utf-8",
