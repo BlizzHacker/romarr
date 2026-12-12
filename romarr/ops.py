@@ -233,30 +233,62 @@ def _backup_settings(settings: dict) -> dict:
             if key not in ("_latest_version", "_preview_check") and not key.startswith("_update_")}
 
 
-def make_backup(settings: dict, *, include_secrets: bool = False) -> dict:
-    """A restorable snapshot of the configuration.
+# Safe to export when encrypted state is enabled. Do not include free-text
+# strings, nested records, URLs, or unknown/future settings. Plain booleans
+# and bounded operational counts cannot be mistaken for connection secrets.
+_PUBLIC_BACKUP_TYPES = {
+    "allow_beta": bool,
+    "allow_rom_hacks": bool,
+    "blocklist_failed_downloads": bool,
+    "collection_batch_interval_minutes": int,
+    "hash_index": bool,
+    "list_sync_interval_hours": int,
+    "max_queue": int,
+    "stalled_timeout_minutes": int,
+}
 
-    Credentials are stripped unless explicitly asked for, and the result says
-    which it is -- so a restore can warn that the download clients will need
-    their passwords again rather than silently producing an install that
-    cannot log in to anything.
-    """
+
+def make_backup(settings: dict, *, include_secrets: bool = False, cipher=None) -> dict:
+    """Build a restorable export; a protected credential export is always sealed."""
     body = _backup_settings(settings)
     if not include_secrets:
-        body = _strip_secrets(body)
-    return {
+        if cipher is None:
+            body = _strip_secrets(body)
+        else:
+            body = {key: value for key, value in body.items()
+                    if type(value) is _PUBLIC_BACKUP_TYPES.get(key)
+                    and (type(value) is bool or 0 <= value <= 2_147_483_647)}
+    payload = {
         "kind": "romarr-backup",
         "version": 1,
         "created_at": int(time.time()),
         "contains_secrets": bool(include_secrets),
         "settings": body,
     }
+    if cipher is not None and include_secrets:
+        from .state_crypto import BACKUP_MARKER
+        return {"kind": "romarr-sealed-backup", "version": 1,
+                "contains_secrets": True, "encrypted": True,
+                "contains_encryption_key": False,
+                "sealed": cipher.seal(json.dumps(payload), BACKUP_MARKER)}
+    if cipher is not None:
+        payload["encrypted"] = False
+        payload["contains_encryption_key"] = False
+        payload["limited"] = True
+    return payload
 
 
-def read_backup(payload) -> tuple[dict, str]:
-    """(settings, warning). Raises ValueError on anything that is not a backup."""
+def read_backup(payload, *, cipher=None) -> tuple[dict, str]:
+    """Open a backup; encrypted credentials require the original state key."""
     if isinstance(payload, (str, bytes)):
         payload = json.loads(payload)
+    if isinstance(payload, dict) and payload.get("kind") == "romarr-sealed-backup":
+        if cipher is None:
+            raise ValueError("This encrypted backup requires ROMARR_ENCRYPT_STATE=1 and the original key.")
+        if type(payload.get("version")) is not int or payload["version"] != 1:
+            raise ValueError("Unsupported encrypted backup format.")
+        from .state_crypto import BACKUP_MARKER
+        payload = json.loads(cipher.open(payload.get("sealed"), BACKUP_MARKER))
     if not isinstance(payload, dict) or payload.get("kind") != "romarr-backup":
         raise ValueError("not a ROMarr backup")
     settings = payload.get("settings")
@@ -264,9 +296,13 @@ def read_backup(payload) -> tuple[dict, str]:
         raise ValueError("backup contains no settings")
     warning = ""
     if not payload.get("contains_secrets"):
-        warning = ("This backup was taken without credentials. Download "
-                   "clients, indexers and libraries will need their passwords "
-                   "and API keys entered again.")
+        if payload.get("limited"):
+            warning = ("This protected export only contains basic preferences. "
+                       "Connections and credentials were not exported or restored.")
+        else:
+            warning = ("This backup was taken without credentials. Download "
+                       "clients, indexers and libraries will need their passwords "
+                       "and API keys entered again.")
     settings = _backup_settings(settings)
     if type(payload.get("version")) is int and payload["version"] == 1:
         from .store import normalize_legacy_update_toggles

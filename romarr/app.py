@@ -984,9 +984,7 @@ class ROMarr:
         # History, Wanted and settings survive a restart. Without this a restart
         # lost everything you had asked for, which is the difference between a
         # tool and a demo.
-        from .state_db import from_env as database_from_env
-        self.store = Store(e.get("ROMARR_DATA", "/opt/romarr/romarr.json"),
-                           database=database_from_env(e))
+        self.store = Store(e.get("ROMARR_DATA", "/opt/romarr/romarr.json"), env=e)
         try:
             self.configure_shared_cache()
         except Exception:  # noqa: BLE001 - a bad Redis address must not stop startup
@@ -14691,7 +14689,8 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/backup":
                 include = query.get("secrets", ["0"])[0] in ("1", "true", "yes")
                 return self._json(200, make_backup(service.store.settings,
-                                                   include_secrets=include))
+                                                   include_secrets=include,
+                                                   cipher=service.store.state_crypto))
             if route.path == "/api/v1/export":
                 what = (query.get("what", ["library"])[0] or "library").lower()
                 rows = {
@@ -16041,7 +16040,10 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"error": str(exc)})
             if route.path == "/api/v1/restore":
                 try:
-                    settings, warning = read_backup(body)
+                    if service.store.state_crypto is None:
+                        settings, warning = read_backup(body)
+                    else:
+                        settings, warning = read_backup(body, cipher=service.store.state_crypto)
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 with service._metadata_lock:
@@ -17671,7 +17673,9 @@ def make_handler(service: ROMarr):
                         try:
                             updated = service.store.update_settings(body)
                         except OSError:
-                            return self._json(503, {"error": "Could not save settings to the state database; retry after it is available."})
+                            return self._json(503, {"error": ("Could not save settings to the state database; retry after it is available."
+                                                              if service.store.database is not None
+                                                              else "Could not save encrypted settings; check state storage.")})
                         if "redis_url" in body or "redis_password" in body:
                             service.configure_shared_cache()
                         if "flaresolverr_url" in body:

@@ -1075,3 +1075,71 @@ On the first start ROMarr copies `romarr.json` into the database and keeps the f
 ## Share a cache between instances
 
 Several ROMarr instances can share lookups, such as time-to-beat answers, through Redis or Valkey. Set **Redis address** (for example `redis://redis:6379/0`, or `rediss://` for TLS) and an optional password under Settings, General. If Redis stops answering, ROMarr carries on with its in-memory cache and tries Redis again after 30 seconds.
+
+### Opt-in encrypted state (Linux/POSIX preview)
+
+This encrypts the entire persisted state document, including connection settings,
+tokens, queue metadata and history. It uses AES-256-GCM with a separate key file.
+It does not encrypt other applications, service logs, environment variables,
+rclone/plugin stores outside the ROMarr state document, or older files and
+database pages that were previously written in plaintext.
+
+Use a source install (or an image you build with the optional dependency) and
+install `requirements-state-encryption.txt` into the ROMarr environment. Stock
+images do not explicitly install the optional encryption requirements. This
+preview requires POSIX ownership and permission checks; **native Windows is
+not supported**. Unsupported hosts or installs missing the optional package
+refuse encryption before resolving or creating the key path, or opening state
+storage. Installing the optional dependency does not enable Windows support.
+Run the following as the account that runs ROMarr:
+
+```sh
+python -m romarr.state_crypto --create-key /private/romarr-keys
+```
+
+Set `ROMARR_KEYS_DIR=/private/romarr-keys` and `ROMARR_ENCRYPT_STATE=1` in the
+service environment. The directory must be owned by the service account and
+private (0700); the key must be a regular owner-only file (0600 or 0400). Keep
+a separate protected copy of the key before changing the state. This command
+does not overwrite an existing key. **Do not regenerate a missing key for an
+existing encrypted store. Restore its original key instead.**
+
+If `ROMARR_KEYS_DIR` is omitted the default is `keys/` next to the configured
+state file. Use a separate directory or dedicated volume outside the data
+backup scope when your backup system captures the entire config directory. A
+filesystem backup that copies both the ciphertext and the key does not provide
+this separation. Keep key and data backup access distinct.
+
+- **Existing JSON:** Stop ROMarr and other writers. Make a rollback copy of
+  the plaintext file in an appropriately protected location, not a hardlink.
+  Use a regular state file, not a symlink. Only when you are ready, add `ROMARR_MIGRATE_PLAINTEXT_STATE=1` for one startup. The service
+  validates the original document and atomically replaces it with ciphertext.
+  Remove the migration flag afterward. The state key is still required.
+- **Database:** Use a fresh, dedicated database. A fresh database can be
+  initialized without a file or seeded from an authenticated, encrypted JSON
+  file; the latter remains unchanged. This preview refuses in-place
+  conversion of a plaintext database. Old database pages, WAL/binlogs and
+  prior backups may retain plaintext even if a logical row is later replaced.
+  SQLite was exercised in the preview; PostgreSQL and MariaDB use the same
+  encrypted Store format but have not been integration-tested here. Use a
+  single ROMarr writer during migration.
+- **Backups:** The standard settings download and scheduled cloud settings
+  exports in protected mode include only a limited set of basic
+  preferences. Download **Backup with Credentials** for a sealed settings
+  backup that requires the original key. Health snapshots contain the
+  authenticated ciphertext from the currently used file or database. None
+  includes the encryption key. For disaster recovery, test both the backup
+  and the independently stored key on an isolated installation. A health
+  snapshot is a state file, not a settings import.
+- **Rollback and recovery:** Do not downgrade an encrypted store to a
+  release without this feature, or disable encryption while using that
+  store. Keep and secure the original rollback copy until your recovery
+  test passes. Restoring the prior version requires using a separate copy
+  of the original plaintext data; it will not include changes made since
+  migration. There is no automatic plaintext downgrade or key recovery.
+  The built-in LXC updater's plaintext queue preflight is not compatible
+  with this preview; use a separately tested manual update and stay on a
+  release that understands encrypted state.
+
+An unreadable, unauthenticated or unsupported encrypted document fails startup
+without being reset to an unclaimed install.

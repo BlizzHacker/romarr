@@ -1,0 +1,2 @@
+# Optional AEAD implementation for opt-in state-file encryption.
+cryptography==50.0.2
