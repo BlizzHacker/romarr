@@ -48,6 +48,11 @@ jobs:
         # (regenerate with scripts/lock-requirements.sh).
         run: pip install --require-hashes -r locks/ci.txt
 
+      - name: Report and validate locale coverage
+        run: |
+          python scripts/i18n_coverage.py --locale de --page settings
+          python scripts/i18n_coverage.py --locale de --page general --min-translated 50
+
       - name: Release versions only move forward
         # Google Play refuses a reused versionCode, so a version bump without a
         # versionCode bump must not reach main.

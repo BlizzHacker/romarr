@@ -1,10 +1,10 @@
 # Translating ROMarr
 
-ROMarr's web UI reads its strings from one JSON file per language in
+ROMarr's web UI reads one flat JSON file per language in
 `romarr/locales/`, named by the language code (`de.json` is German).
-
-Each key is the English text exactly as the UI shows it, and its value is the
-translation:
+The English source catalog is `romarr/locales/en.json`. Its keys and values
+are the exact English strings. This file is a translation template, not a
+runtime language dictionary.
 
 ```json
 {
@@ -14,34 +14,66 @@ translation:
 }
 ```
 
-- `_language` is the language's own name, shown in Settings > General >
-  Language. Other keys that start with `_` are notes and are ignored.
-- A string with no translation stays in English, so a partial file is fine.
-- The language is picked in this order: Settings > General > Language, then
-  the browser's language, then English.
+- Keep the English keys unchanged. `_language` is the native language name
+  shown in Settings > General > Language. Other underscore keys are metadata.
+- Missing translations display English; omit an untranslated key instead of
+  committing an empty value. Technical terms can keep their English spelling.
+- Settings > General > Language overrides the browser; English is the final
+  fallback.
 
-## What is translated
+## Find and add missing strings
 
-Twenty-four languages ship, each with the same 480 strings: German, Spanish,
-French, Portuguese, Italian, Dutch, Danish, Swedish, Norwegian (Bokmål),
-Finnish, Polish, Czech, Hungarian, Romanian, Greek, Russian, Ukrainian,
-Turkish, Japanese, Chinese, Korean, Vietnamese, Indonesian and Hindi. They
-cover the sidebar, page titles, buttons, form labels, table headers,
-menus, help lines, empty states, toasts, and the placeholder, tooltip and
-screen-reader text of controls.
+```sh
+python scripts/i18n_coverage.py --locale de --page settings
+python scripts/i18n_coverage.py --locale de --page general --missing
+python scripts/i18n_coverage.py --locale de --page clients --json
+python -m pytest tests/test_i18n.py tests/test_i18n_dom.py tests/test_i18n_coverage.py
+```
 
-Pages are written in English. The browser swaps any of those elements whose
-whole text is a key in the language file, as pages render, so adding a string
-needs no change to `romarr/ui.py`: add its exact English text as a key. Data
-such as game names, table cells and tiles is never matched, and anything
-inside an element marked `data-no-i18n` is left alone. A string built from
-pieces (a count, a name) is not translated until the page renders it as one
-whole string.
+Use a renderer slug such as `general`, `clients`, or `libraries`; `settings`
+combines the current Settings navigation pages. The report considers literal
+`t()` calls, common Settings field helpers, and static text and accessibility
+attributes in page-renderer source. It is an approximate checklist, **not** a
+live-browser completeness score: shared helpers, conditional states, nested
+HTML, dynamic messages and proper names may need manual review. The report
+counts a value equal to the English key as a fallback, including deliberately
+unchanged names. CI validates the registered JSON catalogs and guards the
+measured German General Settings translation count against regressions.
 
-## Adding a language
+To add a supported string, first check it in the rendered UI. Add the exact
+English text as both key and value in `en.json`, then add the localized value
+with the same key to the target locale. The DOM already localizes supported
+controls, labels and help text, including `placeholder`, `title` and
+`aria-label`. Use an existing `t()` or `data-i18n` pattern for an unmarked
+surface; never localize game names or dynamic records. Leave
+`data-no-i18n` content alone, and preserve meaningful placeholders.
 
-1. Copy `romarr/locales/de.json` to `romarr/locales/<code>.json`, where
-   `<code>` is a two- or three-letter language code such as `fr` or `pt-br`.
-2. Set `_language` and translate the values. Keep the keys as they are.
-3. Run `python -m pytest tests/test_i18n.py`. It checks that every key is a
-   string the UI really shows.
+To add a language, copy the template to `<code>.json`, set `_language` to its
+native name, translate the common navigation and controls, and remove
+untranslated entries. Check the result in a browser and run the tests above.
+
+## Optional community translation hosting
+
+No hosted project is linked yet. Use **one** provider and send translation
+changes through a reviewed pull request. Leave the English template
+maintainer-owned and preserve every locale's native `_language` value.
+
+- **Weblate:** create a component using the Git repository and integration
+  branch, format **JSON file**, mask `romarr/locales/*.json`, monolingual base
+  file `romarr/locales/en.json`. Review the preview to ensure generated
+  changes retain locale filenames and metadata. [Weblate JSON setup](https://docs.weblate.org/en/latest/formats/json.html)
+- **Crowdin:** use the following map as a starting point. Set English as the
+  source language, use the existing runtime language codes (map variants
+  explicitly where needed), and skip untranslated strings in exports.
+  [Crowdin file maps](https://support.crowdin.com/developer/configuration-file/)
+
+```yaml
+files:
+  - source: /romarr/locales/en.json
+    translation: /romarr/locales/%two_letters_code%.json
+```
+
+Before enabling synchronization, review how the provider handles untranslated
+strings, language aliases and the metadata field. Never commit credentials,
+enable direct writes to `main`, or publish a provider integration from an
+unreviewed export.
