@@ -9,14 +9,14 @@ With **Settings → Media Management → Advanced: Antivirus & hash reputation s
 1. A finished download for the PC platform counts as a repack when its name or release names FitGirl or DODI (as whole words), or when it came from the ROM Hub **FitGirl & DODI Repacks** (`repacks`) plugin.
 2. ROMarr finds the repack's own `setup.exe` (support installers under `_CommonRedist` and similar folders are ignored), checks that it is an Inno Setup installer, and looks at the first bytes of each data file (`.bin`, `.doi`, `.arc`, `.7z`, `.zip`, `.rar`) to see what format it really is.
 3. [innoextract](https://constexpr.org/innoextract/) reads the installer and writes the files it would install. Data files that are plain 7z, ZIP or single RAR archives are read with libarchive's `bsdtar`, which ROMarr already uses.
-4. The output is checked: a link of any kind, or a path that leaves the work folder, discards all of it.
+4. The output is checked: a symbolic link, a file with more than one hard link, or a path that leaves the work folder discards all of it.
 5. Your enabled malware scanners scan the unpacked game folder. An infection refuses the import and blocklists the release, as for any infected download. When a scanner cannot give a verdict, the download waits for the next import sweep.
 6. The game folder is imported, then the private work folder is removed. The original download is never changed, so it keeps seeding.
 
 ## Safety
 
 - **The installer is never run.** Nothing in a download is executed on the ROMarr host. innoextract and bsdtar only read the files.
-- Each tool runs with a minimal environment, no input, a wall-clock timeout, and on Linux/macOS CPU and file-size limits. A memory limit is also set where the system allows it; macOS often refuses it, and the tool then runs without one. On Linux, when [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`) is installed and allowed to create a sandbox, the tool also runs with no network and a read-only view of everything except its own work folder. Docker usually forbids that sandbox, so the other limits apply there.
+- Each tool runs with a minimal environment, no input, a wall-clock timeout, and on Linux/macOS CPU and file-size limits. A memory limit is also requested, but it is best-effort: when the system refuses it (macOS often does) the tool runs without one, and nothing reports that. On Linux, when [bubblewrap](https://github.com/containers/bubblewrap) (`bwrap`) is installed and allowed to create a sandbox, the tool also runs with no network and a read-only view of everything except its own work folder. Docker usually forbids that sandbox, so the other limits apply there.
 - The unpacker only runs when at least one malware scanner (ClamAV, Microsoft Defender, MoveWeight Manager or VirusTotal) is turned on.
 - The work folder lives in the platform's library folder, named `.romarr-import-unpack-…`, so the unpacked files can be hardlinked into place on the same disk. Health reports one left behind by a crash.
 
@@ -26,7 +26,7 @@ Most current FitGirl and DODI releases store their data as FreeArc archives pack
 
 The unpacker needs about twice the repack's size free beside the library.
 
-Unpacking runs inside the import sweep, so a large repack delays the sweep and other scheduled jobs until it finishes (each tool run is capped at six hours). A download you already confirmed in Queue is imported as the installer set you reviewed, without unpacking.
+Unpacking runs on its own background worker, one repack at a time, never inside the import sweep: other imports and scheduled jobs carry on, and the repack imports on the first sweep after its unpack finishes (each tool run is capped at six hours). Queue always reviews the download as the installer set, so a download waiting for that review, or one you already confirmed, is imported as the installer set you reviewed, without unpacking.
 
 ## Requirements
 
@@ -35,8 +35,8 @@ Unpacking runs inside the import sweep, so a large repack delays the sweep and o
 
 ## Platforms
 
-- **Linux and Docker:** supported. The official images ship `innoextract` and `bsdtar`; a source install needs both on `PATH`. When `bwrap` (bubblewrap) is installed, extraction also runs without network access.
-- **Windows:** expected to work with `innoextract.exe` on `PATH`, but not yet tested there. Only the wall-clock timeout limits the tool; there are no CPU, file-size or memory limits.
+- **Linux and Docker:** supported. The official images ship `innoextract` and `bsdtar`; a source install needs both on `PATH`. When `bwrap` (bubblewrap) is installed and able to create its sandbox, extraction also runs without network access; Docker usually forbids that sandbox, so there it runs with network access.
+- **Windows:** untested. The code path is the same with `innoextract.exe` on `PATH`, but no Windows run has been verified, so treat it as unsupported until one is. Only the wall-clock timeout limits the tool there: there are no CPU, file-size, memory or network limits.
 - **Android app:** the APK does not bundle `innoextract`, so repacks keep importing as the installer set there. Unpack them on a Linux, Docker or Windows ROMarr instead.
 
 ## Credits

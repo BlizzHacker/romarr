@@ -40,6 +40,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -203,12 +204,28 @@ def _files(download: Path, depth: int = 2) -> list[Path]:
     return out
 
 
-def find_installer(download: Path) -> Path | None:
-    """The repack's own `setup.exe`: shallowest first, support installers last."""
+def _only_members(paths: list[Path], members) -> list[Path]:
+    """`paths` limited to the files the download client reported, when it did.
+
+    A multi-file torrent's content folder can hold files the torrent never
+    delivered (Transmission reports `member_paths` for exactly that reason),
+    so an unrelated `setup.exe` beside the repack must not be the one read.
+    """
+    if members is None:
+        return paths
+    wanted = {Path(m) for m in members}
+    return [p for p in paths if p in wanted]
+
+
+def find_installer(download: Path, members=None) -> Path | None:
+    """The repack's own `setup.exe`: shallowest first, support installers last.
+
+    With `members`, only a reported file can be the installer.
+    """
     if not download.is_dir():
         return None
     candidates = []
-    for path in _files(download):
+    for path in _only_members(_files(download), members):
         name = path.name.casefold()
         if not name.endswith(".exe"):
             continue
@@ -220,15 +237,19 @@ def find_installer(download: Path) -> Path | None:
     return min(candidates)[-1] if candidates else None
 
 
-def plan(download: Path) -> Plan:
-    """Work out what to read, or raise `UnpackSkipped` saying why not."""
-    installer = find_installer(download)
+def plan(download: Path, members=None) -> Plan:
+    """Work out what to read, or raise `UnpackSkipped` saying why not.
+
+    With `members` (the files the download client reported), only those are
+    the installer or its data files.
+    """
+    installer = find_installer(download, members)
     if installer is None:
         raise UnpackSkipped("no setup.exe in the download")
     if not is_inno_installer(installer):
         raise UnpackSkipped(f"{installer.name} is not an Inno Setup installer")
     data = []
-    for path in _files(installer.parent, depth=1):
+    for path in _only_members(_files(installer.parent, depth=1), members):
         if path == installer:
             continue
         name = path.name.casefold()
@@ -333,8 +354,11 @@ def run_restricted(cmd: list[str], workdir: Path, *, timeout: int = TIMEOUT_SECO
 def check_tree(root: Path) -> tuple[int, int]:
     """Files and bytes under `root`, after refusing anything unsafe in it.
 
-    A link of any kind, or a path that resolves outside `root`, means the
-    output cannot be trusted and nothing of it is used.
+    A symbolic link, a file with more than one hard link, or a path that
+    resolves outside `root` means the output cannot be trusted and nothing of
+    it is used. A hard link is refused because the import links unpacked
+    files into the library: one that shares an inode with a file elsewhere
+    would put that file there.
     """
     base = root.resolve()
     files = size = 0
@@ -348,8 +372,12 @@ def check_tree(root: Path) -> tuple[int, int]:
         for name in names:
             path = Path(current) / name
             if path.is_file():
+                info = path.stat()
+                if info.st_nlink > 1:
+                    raise UnpackSkipped(f"the unpacked files hold a hard link ({name}), "
+                                        "so none were used")
                 files += 1
-                size += path.stat().st_size
+                size += info.st_size
     return files, size
 
 
@@ -369,14 +397,15 @@ def _safe_name(name: str) -> str:
     return cleaned or "game"
 
 
-def unpack(download: Path, staging_root: Path, *, key: str, name: str | None = None) -> Path:
+def unpack(download: Path, staging_root: Path, *, key: str, name: str | None = None,
+           members=None) -> Path:
     """Unpack the repack in `download` and return its game folder.
 
     Writes only under `staging_root/key`, which the caller removes when the
     import is done. On any problem that folder is removed and `UnpackSkipped`
     says why, so the caller can import the download as before.
     """
-    repack = plan(download)
+    repack = plan(download, members)
     unreadable = repack.unreadable
     if unreadable:
         kinds = sorted({d.kind for d in unreadable})
@@ -425,3 +454,88 @@ def unpack(download: Path, staging_root: Path, *, key: str, name: str | None = N
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)
         raise
+
+
+@dataclass
+class UnpackJob:
+    """One repack unpack running, or finished, off the import sweep."""
+
+    key: str
+    owner: tuple
+    state: str = "running"      # running | done | skipped
+    folder: Path | None = None
+    reason: str = ""
+
+
+class UnpackJobs:
+    """Repack unpacks on their own bounded worker threads.
+
+    An unpack can take hours (each tool run is capped at six), so it never
+    runs inside the import sweep, which holds the collection lock and would
+    stall every other import and scheduled job. The sweep starts a job and
+    moves on; a later sweep collects the result.
+
+    A job is owned by one download: its staging key (from the download's path,
+    release and client id) names it, and its `owner` records the queue row it
+    was started for. Only a sweep that finds the same key and owner consumes
+    it, and a running job's folder is never handed out or removed.
+    """
+
+    def __init__(self, workers: int = 1):
+        self._lock = threading.Lock()
+        self._jobs: dict[str, UnpackJob] = {}
+        self._slots = threading.BoundedSemaphore(max(1, int(workers)))
+
+    def get(self, key: str, owner: tuple) -> UnpackJob | None:
+        """The job for `key` started for `owner`, or None."""
+        with self._lock:
+            job = self._jobs.get(key)
+            return job if job is not None and job.owner == owner else None
+
+    def busy(self, key: str) -> bool:
+        """Whether a job for `key` is still running, whoever owns it."""
+        with self._lock:
+            job = self._jobs.get(key)
+            return job is not None and job.state == "running"
+
+    def start(self, key: str, owner: tuple, work) -> UnpackJob | None:
+        """Start `work()` for `key`, or None when every worker is busy.
+
+        `work` returns the unpacked game folder or raises `UnpackSkipped` or
+        `OSError`; either becomes the job's `skipped` reason.
+        """
+        with self._lock:
+            existing = self._jobs.get(key)
+            if existing is not None:
+                return existing if existing.owner == owner else None
+            if not self._slots.acquire(blocking=False):
+                return None
+            job = self._jobs[key] = UnpackJob(key, owner)
+
+        def run() -> None:
+            state, folder, reason = "skipped", None, ""
+            try:
+                folder = work()
+                state = "done"
+            except UnpackSkipped as err:
+                reason = str(err)
+            except OSError as err:
+                reason = f"the unpacked files could not be written: {err}"
+            except Exception as err:  # noqa: BLE001 - a job must always finish
+                log.exception("unpacking %s failed", key)
+                reason = f"unpacking failed: {err}"
+            finally:
+                with self._lock:
+                    job.state, job.folder, job.reason = state, folder, reason
+                self._slots.release()
+
+        threading.Thread(target=run, name=f"repack-unpack-{key[-8:]}", daemon=True).start()
+        return job
+
+    def finish(self, key: str, owner: tuple) -> UnpackJob | None:
+        """Take a finished job for `key` and `owner` out of the table."""
+        with self._lock:
+            job = self._jobs.get(key)
+            if job is None or job.owner != owner or job.state == "running":
+                return None
+            return self._jobs.pop(key)
