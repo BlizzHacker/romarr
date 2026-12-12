@@ -268,8 +268,30 @@ def _sweep(tmp_path, monkeypatch, *, data=b"idska32\x1a" + b"\0" * 64, before=No
     service.clients = [FakeClient([{"name": NAME, "content_path": str(download)}])]
     if before is not None:
         before(service, row)
-    results = service.import_finished(retry_failed=False)
+    results = _sweep_until_settled(service)
     return service, root, row, results, download
+
+
+def _wait_for_unpacks(service, timeout=30.0):
+    """Block until no background unpack job is running."""
+    import time
+    jobs = getattr(service, "_unpack_job_table", None)
+    deadline = time.monotonic() + timeout
+    while jobs is not None and any(j.state == "running" for j in list(jobs._jobs.values())):
+        if time.monotonic() > deadline:
+            raise AssertionError("an unpack job never finished")
+        time.sleep(0.02)
+
+
+def _sweep_until_settled(service, sweeps=4):
+    """Import sweeps until no result is waiting on a background unpack."""
+    results = service.import_finished(retry_failed=False)
+    for _ in range(sweeps):
+        if not any(r.get("waiting") for r in results):
+            break
+        _wait_for_unpacks(service)
+        results = service.import_finished(retry_failed=False)
+    return results
 
 
 SCANNER = {"clamav_enabled": True, "clamav_address": "tcp://x:3310"}
@@ -340,7 +362,7 @@ def test_no_verdict_on_unpacked_files_waits(tmp_path, monkeypatch, verdicts):
 
 
 @posix_only
-def test_turning_scanners_off_mid_unpack_still_scans(tmp_path, monkeypatch, verdicts):
+def test_turning_scanners_off_mid_unpack_never_imports_unscanned_files(tmp_path, monkeypatch, verdicts):
     real = ru.unpack
     seen = {}
 
@@ -354,9 +376,15 @@ def test_turning_scanners_off_mid_unpack_still_scans(tmp_path, monkeypatch, verd
         tmp_path, monkeypatch, unpack_pc_repacks=True,
         before=lambda service, _row: seen.update(service=service), **SCANNER)
     assert row.state == "imported", results
-    unpacked = [s for t, s in zip(verdicts["targets"], verdicts["settings"])
-                if ru.STAGING_PREFIX in str(t)]
-    assert unpacked and all(s.get("clamav_enabled") for s in unpacked)
+    # The unpack finishes off the sweep, and the sweep that collects it reads
+    # its own settings snapshot. With every scanner off by then, the unpacked
+    # files are never imported unscanned and their stage is removed: the
+    # installer set imports instead.
+    assert [t for t in verdicts["targets"] if ru.STAGING_PREFIX in str(t)] == []
+    game = _root / "win" / NAME
+    assert (game / "setup.exe").exists()
+    assert not (game / "HollowQuest.exe").exists()
+    assert not [p for p in (_root / "win").iterdir() if p.name.startswith(".romarr-import-")]
 
 
 def test_a_download_confirmed_in_queue_keeps_its_installer_review(tmp_path, monkeypatch, verdicts):
@@ -397,3 +425,124 @@ def test_the_setting_must_be_true_or_false(tmp_path, value):
     service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json")})
     with pytest.raises(ValueError):
         service.store.update_settings({"unpack_pc_repacks": value})
+
+
+
+# --- review follow-ups: background jobs, ownership, members, hard links -----
+
+@posix_only
+def test_the_first_sweep_only_starts_the_unpack_and_does_not_wait(tmp_path, monkeypatch, verdicts):
+    """The sweep holds the collection lock; it must hand the unpack to a worker."""
+    import threading
+    gate = threading.Event()
+    real = ru.unpack
+
+    def slow_unpack(*args, **kwargs):
+        gate.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ru, "unpack", slow_unpack)
+    root = tmp_path / "roms"
+    root.mkdir()
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"),
+                      "LIBRARY_KIND": "folder", "LIBRARY_PATH": str(root)})
+    service.store.settings.update(unpack_pc_repacks=True, **SCANNER)
+    monkeypatch.setattr(ru, "innoextract_path", lambda: _tool(tmp_path, GOOD_TOOL))
+    download = _repack(tmp_path)
+    row = QueueItem("Hollow Quest", "win", NAME, 5, "grabbed",
+                    release_id="btih:" + "e" * 40, indexer="hub:repacks")
+    service.queue.append(row)
+    service.clients = [FakeClient([{"name": NAME, "content_path": str(download)}])]
+    results = service.import_finished(retry_failed=False)
+    assert row.state == "grabbed"
+    assert results and results[0]["waiting"] is True
+    assert "background" in results[0]["reason"]
+    # A second sweep while it still runs neither waits nor starts another job.
+    again = service.import_finished(retry_failed=False)
+    assert again[0]["waiting"] is True
+    assert len(service._unpack_job_table._jobs) == 1
+    gate.set()
+    _wait_for_unpacks(service)
+    service.import_finished(retry_failed=False)
+    assert row.state == "imported"
+
+
+def test_jobs_are_bounded_and_owned(tmp_path):
+    import threading
+    jobs = ru.UnpackJobs(workers=1)
+    release = threading.Event()
+    first = jobs.start("k1", ("c", "1"), lambda: release.wait(10) and tmp_path)
+    assert first is not None and first.state == "running"
+    # Every worker busy: a second download waits instead of queueing a thread.
+    assert jobs.start("k2", ("c", "2"), lambda: tmp_path) is None
+    # Another owner can neither see nor take the job.
+    assert jobs.get("k1", ("c", "other")) is None
+    assert jobs.start("k1", ("c", "other"), lambda: tmp_path) is None
+    assert jobs.finish("k1", ("c", "1")) is None, "a running job is never handed out"
+    release.set()
+    for _ in range(500):
+        if not jobs.busy("k1"):
+            break
+        threading.Event().wait(0.01)
+    done = jobs.finish("k1", ("c", "1"))
+    assert done is not None and done.state == "done" and done.folder == tmp_path
+    assert jobs.get("k1", ("c", "1")) is None
+
+
+def test_a_failed_job_carries_its_reason(tmp_path):
+    jobs = ru.UnpackJobs()
+
+    def boom():
+        raise ru.UnpackSkipped("no setup.exe in the download")
+
+    jobs.start("k", ("o",), boom)
+    for _ in range(500):
+        if not jobs.busy("k"):
+            break
+        __import__("time").sleep(0.01)
+    job = jobs.finish("k", ("o",))
+    assert job.state == "skipped" and job.reason == "no setup.exe in the download"
+
+
+def test_only_reported_members_can_be_the_installer(tmp_path):
+    """An unrelated setup.exe the torrent never delivered is not read."""
+    download = tmp_path / "dl"
+    (download / "Game").mkdir(parents=True)
+    stray = download / "setup.exe"
+    stray.write_bytes(b"MZ stray")
+    real = download / "Game" / "setup.exe"
+    real.write_bytes(b"MZ real")
+    assert ru.find_installer(download) == stray
+    assert ru.find_installer(download, [real, download / "Game" / "readme.txt"]) == real
+    assert ru.find_installer(download, [download / "Game" / "readme.txt"]) is None
+
+
+@posix_only
+def test_a_hard_link_in_the_output_discards_it(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    outside = tmp_path / "elsewhere.txt"
+    outside.write_text("secret")
+    (out / "game.exe").write_bytes(b"MZ")
+    import os
+    os.link(outside, out / "linked.txt")
+    with pytest.raises(ru.UnpackSkipped, match="hard link"):
+        ru.check_tree(out)
+
+
+def test_a_row_waiting_for_review_is_not_unpacked(tmp_path, monkeypatch):
+    """Queue reviews the installer set, so a review row imports that tree."""
+    calls = []
+    monkeypatch.setattr(ru, "unpack", lambda *a, **k: calls.append(a))
+    _service, _root, row, _results, _ = _sweep(
+        tmp_path, monkeypatch, unpack_pc_repacks=True,
+        before=lambda service, r: setattr(r, "state", "import-review"), **SCANNER)
+    assert calls == []
+
+
+def test_reconciliation_skips_private_unpack_stages():
+    """A stage that never imported must not fulfil Wanted (review thread)."""
+    import inspect
+    from romarr.app import ROMarr as Service
+    source = inspect.getsource(Service)
+    assert "repack_unpack.STAGING_PREFIX" in source.split("def reconcile_platform", 1)[1].split("\n    def ", 1)[0]
