@@ -93,6 +93,8 @@ Quarantine rechecks the selected bytes and keeper before moving files and writes
 
 Quarantine is reversible storage; it is not permanent deletion. Keep the quarantine directory and manifests together if moving or backing up your library.
 
+[LaunchBox and MobyGames metadata catalogs](METADATA-CATALOGS.md) can identify compatible games by platform and title.
+
 ## Multiple libraries
 
 **Settings → Libraries** can hold more than one destination. Mark a default and use platform rules to route particular systems elsewhere. Every destination needs its own path as ROMarr sees it, even if its server API is reachable.

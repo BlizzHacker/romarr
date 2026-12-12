@@ -69,6 +69,7 @@ import requests
 
 from .backlog import BacklogStore, pc_intel_links
 from . import arcade_rebuild
+from .catalog_metadata import LaunchBoxCatalog
 from .scene_feed import SceneFeed
 from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
@@ -525,7 +526,7 @@ def _identity_row(info) -> dict:
         "genres": list(info.genres), "cover_url": info.cover_url,
         "developer": info.developer, "screenshot_url": info.screenshot_url,
         "marquee_url": info.marquee_url,
-        "source": info.source, "matched_by": info.matched_by,
+        "source": info.source, "source_url": info.source_url, "matched_by": info.matched_by,
         "identified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
 
@@ -1239,6 +1240,7 @@ class ROMarr:
             self._dats_ready.clear()
         else:
             self.reload_dats(dat_dir)
+        self.launchbox_catalog = LaunchBoxCatalog(self.store.path.parent / "metadata-cache" / "launchbox.sqlite3")
         self.reload_metadata()
         from .custom_script import from_env as custom_script_from_env
         self.custom_script, self.custom_script_message = custom_script_from_env(
@@ -1387,6 +1389,11 @@ class ROMarr:
         self.manual_uploads = manual_upload.ManualUploads(self.store.path.parent)
         self.scheduler.add("ManualUploadCleanup", "Remove expired browser uploads",
                            lambda: 3600, self.manual_uploads.prune)
+        self.scheduler.add(
+            "LaunchBoxMetadata", "Refresh LaunchBox Games Database",
+            lambda: 3600 if self._launchbox_enabled() else 0,
+            lambda: self.launchbox_catalog.schedule() if self._launchbox_enabled()
+            else "LaunchBox metadata is disabled")
         self.scheduler.add("SoundtrackTorrents", "Add finished soundtrack torrents to RomM",
                            lambda: 30 if self._soundtracks_watching() else 0,
                            self.soundtrack_watch_tick)
@@ -5481,6 +5488,7 @@ class ROMarr:
         row_library_id = row.library_id if row is not None else library_id
         rom_id = str(row.id) if row is not None else ""
         romm = self._romm_link_base(row_source, row_library_id) if rom_id else ""
+        identity = self._stored_identity(slug, Path(row.file_name).stem, row.name) if row is not None else {}
         return {"platform": slug, "platform_name": platform.name if platform else slug,
                 "title": name, "source": row_source if row is not None else "",
                 "library_id": row_library_id if row is not None else "",
@@ -5490,6 +5498,7 @@ class ROMarr:
                 "in_library": row is not None and self._is_local(row),
                 "item": asdict(row) if row is not None else None,
                 "rom_id": rom_id, "wanted": wanted, "queue": queue, "history": history,
+                "identity": identity,
                 "meta": (self.store.game_meta(str(getattr(row, "platform", "") or slug), name)
                          if name else {}),
                 "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else "",
@@ -7866,9 +7875,13 @@ class ROMarr:
             return {"error": "unknown action"}
         return self._source_job_progress(job)
 
+    def _launchbox_enabled(self) -> bool:
+        return any(row.get("enable", True) and row.get("type") == "launchbox"
+                   for row in self.store.list_items("metadata_providers"))
+
     def _prepare_metadata(self, providers: list[dict]) -> tuple[Metadata, list[dict]]:
         """Build a provider chain and a deep snapshot without publishing either."""
-        return Metadata(deepcopy(providers)), deepcopy(providers)
+        return Metadata(deepcopy(providers), launchbox_catalog=self.launchbox_catalog), deepcopy(providers)
 
     def reload_metadata(self) -> None:
         """Publish a complete Metadata chain, snapshot and revision together."""
@@ -7887,6 +7900,16 @@ class ROMarr:
         with self._metadata_lock:
             providers = self.store.list_items("metadata_providers")
             candidate = dict(cfg)
+            kind = str(candidate.get("type") or "").lower()
+            if kind in {"launchbox", "mobygames"}:
+                # These cloud endpoints and file locations are constants, never
+                # editable URLs or file paths in an API-written provider row.
+                allowed = {"id", "type", "name", "enable"} | ({"api_key"} if kind == "mobygames" else set())
+                candidate = {key: value for key, value in candidate.items() if key in allowed}
+                candidate["type"] = kind
+                key = candidate.get("api_key", "")
+                if not isinstance(key, str) or len(key) > 300:
+                    raise ValueError("invalid MobyGames API key")
             incoming_id = str(candidate.get("id") or "")
             if not incoming_id:
                 # Mirror Store's short random identifier, before staging the
@@ -7916,6 +7939,8 @@ class ROMarr:
             if changed:
                 self.metadata, self._metadata_provider_snapshot, self.metadata_revision = (
                     metadata, snapshot, revision)
+            if candidate.get("type") == "launchbox" and candidate.get("enable", True):
+                self.launchbox_catalog.schedule()
             return saved
 
     def delete_metadata_provider(self, provider_id: str) -> bool:
@@ -7954,6 +7979,7 @@ class ROMarr:
             "genres": list(info.genres),
             "cover_url": info.cover_url,
             "source": info.source,
+            "source_url": info.source_url,
             "matched_by": info.matched_by,
             "developer": info.developer,
             "screenshot_url": info.screenshot_url,
@@ -15907,7 +15933,8 @@ def make_handler(service: ROMarr):
                 return self._json(200, {"providers": [
                     {"name": name, "label": spec["label"],
                      "fields": list(spec["fields"]), "help": spec["help"]}
-                    for name, spec in METADATA_PROVIDERS.items()]})
+                    for name, spec in METADATA_PROVIDERS.items()],
+                    "launchbox": service.launchbox_catalog.status() if service._launchbox_enabled() else None})
             if route.path == "/api/v1/metadata/lookup":
                 # A caller holding a verified dump's hashes (and its DAT name)
                 # passes them, and hash-aware providers such as ScreenScraper
@@ -17218,6 +17245,7 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"ok": False,
                                             "message": "unknown provider"})
                 cfg = dict(body or {})
+                moby_saved = False
                 if cfg.get("id"):
                     old_cfg = service.store.get_item("metadata_providers",
                                                      str(cfg["id"])) or {}
@@ -17227,13 +17255,23 @@ def make_handler(service: ROMarr):
                         # that is stored rather than on an empty one.
                         if cfg.get(key, "") in ("********", ""):
                             cfg[key] = old_cfg.get(key, "")
+                            if key == "api_key" and old_cfg.get("type") == "mobygames":
+                                moby_saved = spec is _MP.get("mobygames")
                     # Identity fields that are not secret (ScreenScraper's
                     # dev_id, a username) come back too when the request left
                     # them out; a value the form sent is kept as sent.
                     for key, value in old_cfg.items():
                         cfg.setdefault(key, value)
                 try:
-                    info = (spec["lookup"](cfg, "Chrono Trigger", {"platform": "snes"})
+                    context = {"platform": "snes"}
+                    if moby_saved:
+                        context["moby_configured"] = True
+                    if cfg.get("type") == "launchbox":
+                        context["launchbox_catalog"] = service.launchbox_catalog
+                        if not service.launchbox_catalog.status()["available"]:
+                            return self._json(200, {"ok": False, "message":
+                                "Enable LaunchBox and wait for the first background index to finish."})
+                    info = (spec["lookup"](cfg, "Chrono Trigger", context)
                             if spec.get("context") else
                             spec["lookup"](cfg, "Chrono Trigger"))
                 except Exception as exc:
@@ -17243,7 +17281,8 @@ def make_handler(service: ROMarr):
                 found = bool(getattr(info, "found", False))
                 return self._json(200, {
                     "ok": found,
-                    "message": ("found Chrono Trigger -- the key works"
+                    "message": (("Found Chrono Trigger in the local LaunchBox index."
+                                 if cfg.get("type") == "launchbox" else "found Chrono Trigger -- the key works")
                                 if found else
                                 "the provider answered but found nothing -- "
                                 "check the key")})

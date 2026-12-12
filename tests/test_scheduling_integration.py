@@ -24,10 +24,31 @@ def test_the_service_registers_its_jobs(tmp_path):
                          "ListSync", "UpdateCheck", "PluginUpdateCheck", "PluginUpdate", "HashIndex",
                          "FailedDownloads", "SoundtrackTorrents", "CloudJobs",
                          "CollectionSets", "SwitchCompression", "FreeGameCollector", "LanCachePrefill",
-                         "SaveSync", "ManualUploadCleanup"}
+                         "SaveSync", "ManualUploadCleanup", "LaunchBoxMetadata"}
+    assert not jobs["LaunchBoxMetadata"]["enabled"]
     assert not jobs["SwitchCompression"]["enabled"]
     assert not jobs["SaveSync"]["enabled"], "save sync is off until it is switched on"
     assert jobs["FreeGameCollector"]["interval_seconds"] == 1800
+
+
+def test_launchbox_schedule_tracks_provider_opt_in(tmp_path, monkeypatch):
+    """A saved provider enables refresh, and disabling it prevents further refreshes."""
+    s = svc(tmp_path)
+    scheduled = []
+    monkeypatch.setattr(s.launchbox_catalog, "schedule",
+                        lambda: scheduled.append(True) or "Fixture refresh")
+    job = next(job for job in s.scheduler._jobs if job.name == "LaunchBoxMetadata")
+    assert job.interval() == 0
+    assert s.scheduler.run_now("LaunchBoxMetadata")["last_result"] == "LaunchBox metadata is disabled"
+    assert not scheduled
+    saved = s.save_metadata_provider({"type": "launchbox", "enable": True})
+    assert job.interval() == 3600
+    assert s.scheduler.run_now("LaunchBoxMetadata")["last_result"] == "Fixture refresh"
+    assert scheduled == [True, True]  # first save, then the explicit clock command
+    s.save_metadata_provider({**saved, "enable": False})
+    assert job.interval() == 0
+    assert s.scheduler.run_now("LaunchBoxMetadata")["last_result"] == "LaunchBox metadata is disabled"
+    assert scheduled == [True, True]
 
 
 def test_collection_sets_job_is_off_until_a_set_is_queued(tmp_path):
