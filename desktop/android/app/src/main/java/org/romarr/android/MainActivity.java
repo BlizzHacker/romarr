@@ -124,6 +124,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   menu.getMenu().add(0,4,3,"Play a local file…");
   menu.getMenu().add(0,5,4,"Connection details");
   menu.getMenu().add(0,6,5,"Privacy policy");
+  menu.getMenu().add(0,7,6,"Paste pairing invitation…");
   menu.setOnMenuItemClickListener(item -> {
    switch(item.getItemId()) {
     case 1: local();break;
@@ -134,11 +135,37 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
      .setMessage(wantLocal ? "Your private local library is available while ROMarr is running. Use Servers for an always-on library." : origin)
      .setPositiveButton("Done",null).show();break;
     case 6: openPrivacyPolicy();break;
+    case 7: pastePairingInvitation();break;
     default:return false;
    }
    return true;
   });
   menu.show();
+ }
+ private void pastePairingInvitation() {
+  EditText text=new EditText(this);
+  text.setHint("romarr://pair?server=…");text.setSingleLine(true);
+  text.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
+  new AlertDialog.Builder(this).setTitle("Paste pairing invitation").setView(text)
+   .setNegativeButton("Cancel",null).setPositiveButton("Review",(dialog,button) -> {
+    try { reviewPairingInvitation(profileOrigin(PairingLink.origin(text.getText().toString().trim()))); }
+    catch (Exception invalid) { message("Paste a valid ROMarr HTTPS pairing invitation. Nothing was saved."); }
+   }).show();
+ }
+ private void reviewPairingInvitation(String address) {
+  EditText name=new EditText(this);name.setSingleLine(true);name.setHint("Profile name");
+  new AlertDialog.Builder(this).setTitle("Review server address")
+   .setMessage(address+"\n\nSave this address only. ROMarr will not connect or sign in.")
+   .setView(name).setNegativeButton("Cancel",null)
+   .setPositiveButton("Save address",(dialog,button) -> {
+    String label=name.getText().toString().trim();
+    SharedPreferences prefs=getSharedPreferences("servers",MODE_PRIVATE);
+    if (label.isEmpty() || label.length()>80 || prefs.contains(label)) {
+     message("Choose a new profile name. No saved address was replaced.");return;
+    }
+    prefs.edit().putString(label,address).apply();
+    message("Address saved. Choose it in Servers when you’re ready to connect.");
+   }).show();
  }
  private void openPrivacyPolicy() {
   try { startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://romarr.app/privacy"))); }
