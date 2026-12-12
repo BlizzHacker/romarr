@@ -33,6 +33,7 @@ public sealed class MainWindow : Form
     readonly HashSet<string> signInOrigins = new(StringComparer.OrdinalIgnoreCase);
     string? resumedSignInUrl;
     TaskCompletionSource? remoteLoadReady;
+    CancellationTokenSource? remoteLoadLifetime;
     string preferredMode = "local";
     string savedServerOrigin = "";
     readonly Button stop = new() { Text = "Stop", AutoSize = true, Enabled = false };
@@ -416,7 +417,16 @@ public sealed class MainWindow : Form
         remoteSessionVersion++;
         remoteSessionActive = false; remoteTrustPending = false;
         signInOrigins.Clear(); resumedSignInUrl = null;
-        remoteLoadReady?.TrySetCanceled(); remoteLoadReady = null;
+        var pendingLoad = remoteLoadLifetime;
+        var pendingReady = remoteLoadReady;
+        remoteLoadLifetime = null;
+        remoteLoadReady = null;
+        if (pendingLoad is not null)
+        {
+            var pendingToken = pendingLoad.Token;
+            pendingLoad.Cancel();
+            pendingReady?.TrySetCanceled(pendingToken);
+        }
     }
 
     /// <summary>Rejects callbacks belonging to a closed or previously selected server view.</summary>
@@ -592,7 +602,10 @@ public sealed class MainWindow : Form
             serverAddress.Text = savedServerOrigin = target;
             if (!CurrentRemoteSession(sessionVersion, target, browser)) return;
             var selectedBrowser = browser;
-            var ready = new TaskCompletionSource(); remoteLoadReady = ready;
+            using var loadLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            remoteLoadLifetime = loadLifetime;
+            remoteLoadReady = ready;
             ulong? expectedNavigation = null;
             void RemoteStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
             {
@@ -637,7 +650,11 @@ public sealed class MainWindow : Form
             {
                 selectedBrowser.CoreWebView2.NavigationStarting -= RemoteStarting;
                 selectedBrowser.NavigationCompleted -= RemoteLoaded;
-                if (ReferenceEquals(remoteLoadReady, ready)) remoteLoadReady = null;
+                if (ReferenceEquals(remoteLoadReady, ready))
+                {
+                    remoteLoadReady = null;
+                    remoteLoadLifetime = null;
+                }
             }
             if (!CurrentRemoteSession(sessionVersion, target, selectedBrowser)) return;
             remoteConnected = true; preferredMode = "remote";
@@ -752,7 +769,12 @@ public sealed class MainWindow : Form
         finally
         {
             fixtureLifetime.Cancel();
-            try { await worker.WaitAsync(TimeSpan.FromSeconds(5)); }
+            using var shutdownDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try { await worker.WaitAsync(shutdownDeadline.Token); }
+            catch (OperationCanceledException) when (shutdownDeadline.IsCancellationRequested)
+            {
+                throw new TimeoutException("The remote smoke fixture did not stop within five seconds.");
+            }
             catch (OperationCanceledException) when (fixtureToken.IsCancellationRequested) { }
         }
         await StartBackend();

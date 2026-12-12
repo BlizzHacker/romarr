@@ -2255,12 +2255,8 @@ class ROMarr:
             label = "Patched " + name.suffix[1:].upper()
             output_base = directory / source.name
             destination = rom_patches.variant_path(output_base, name, label=label)
-            with rom_patches.patch_directory(source) as source_fd:
-                if source_fd is None:
-                    raise rom_patches.PatchError("This host cannot safely open patch import files.")
-                base = rom_patches.read_file(source, rom_patches.MAX_ROM, source_fd)
-                patch = rom_patches.read_file(source.with_name(name.name), rom_patches.MAX_PATCH, source_fd)
-                result = rom_patches.apply(base, patch, name.suffix.lower(), expected.strip())
+            base, patch = rom_patches.read_import_pair(source, name)
+            result = rom_patches.apply(base, patch, name.suffix.lower(), expected.strip())
             if not result or result == base or len(result) > platform.max_size:
                 raise rom_patches.PatchError("Patched output is unchanged, empty, or too large for this platform.")
             info = {
@@ -2269,7 +2265,10 @@ class ROMarr:
                 "patch_sha256": hashlib.sha256(patch).hexdigest(),
                 "output_sha256": hashlib.sha256(result).hexdigest(),
             }
+            target_identity = rom_patches.import_destination_identity(root)
             plan = [str(source), str(destination), platform.slug, *info.values()]
+            if target_identity is not None:
+                plan.append(target_identity)
             def sign(expiry):
                 message = json.dumps([expiry, plan], ensure_ascii=True).encode()
                 return hmac.new(self._patch_review_key, message, hashlib.sha256).hexdigest()
@@ -2297,8 +2296,8 @@ class ROMarr:
                     refusal = self._virus_check(staged, staged.name, platform, None)
                     if refusal is not None:
                         raise rom_patches.PatchError(str(refusal["reason"]))
-                with rom_patches.import_destination(root, directory) as output_fd:
-                    rom_patches.write_variant(output_base, name, result, output_fd, label=label)
+                rom_patches.write_import_variant(
+                    root, output_base, name, result, label, expected_target=target_identity)
                 warning = ""
                 try:
                     self.store.record(Event(

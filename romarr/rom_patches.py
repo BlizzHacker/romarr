@@ -10,6 +10,7 @@ import hmac
 import os
 import re
 import stat
+import sys
 import tempfile
 import threading
 import uuid
@@ -244,15 +245,71 @@ def read_file(path: Path, limit: int, folder_fd: int | None = None) -> bytes:
     descriptor = (os.open(path, flags) if folder_fd is None else
                   os.open(path.name, flags, dir_fd=folder_fd))
     with os.fdopen(descriptor, "rb") as handle:
-        info = os.fstat(handle.fileno())
-        if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
-            raise PatchError("Input file is empty, not regular, or exceeds its size limit.")
-        data = handle.read(limit + 1)
-        after = os.fstat(handle.fileno())
-        if len(data) != info.st_size or (info.st_size, info.st_mtime_ns) != (
-                after.st_size, after.st_mtime_ns):
-            raise PatchError("Input file changed during the read.")
-        return data
+        return _read_bounded(handle, limit)
+
+
+def _read_bounded(handle, limit: int) -> bytes:
+    info = os.fstat(handle.fileno())
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= limit:
+        raise PatchError("Input file is empty, not regular, or exceeds its size limit.")
+    data = handle.read(limit + 1)
+    after = os.fstat(handle.fileno())
+    if len(data) != info.st_size or (info.st_size, info.st_mtime_ns) != (
+            after.st_size, after.st_mtime_ns):
+        raise PatchError("Input file changed during the read.")
+    return data
+
+
+def read_import_pair(source: Path, name: Path) -> tuple[bytes, bytes]:
+    if sys.platform == "win32":
+        from .file_reports import _PinnedLibrary
+        try:
+            with _PinnedLibrary(source.parent) as pins:
+                location = pins.parent(source.name)
+                patch_location = location[0], location[1], name.name
+                with pins.open(location) as base, pins.open(patch_location) as patch:
+                    data = _read_bounded(base, MAX_ROM), _read_bounded(patch, MAX_PATCH)
+                    pins.validate()
+                    return data
+        except PatchError:
+            raise
+        except ValueError as exc:
+            raise PatchError("Patch inputs must be regular files in the pinned import directory.") from exc
+    with patch_directory(source) as source_fd:
+        if source_fd is None:
+            raise PatchError("This host cannot safely open patch import files.")
+        return read_file(source, MAX_ROM, source_fd), read_file(source.with_name(name.name), MAX_PATCH, source_fd)
+
+
+def import_destination_identity(root: Path) -> tuple[int, str] | None:
+    """Bind a Windows review to the exact validated library directory object."""
+    if sys.platform != "win32":
+        return None
+    from .file_reports import _PinnedLibrary
+    try:
+        with _PinnedLibrary(root) as pins:
+            return pins.windows_root_id()
+    except ValueError as exc:
+        raise PatchError("Patch destination is not a pinned Windows library.") from exc
+
+
+def write_import_variant(root: Path, base: Path, name: Path, result: bytearray, label: str,
+                         *, expected_target: tuple[int, str] | None = None):
+    if sys.platform == "win32":
+        from .file_reports import _PinnedLibrary
+        try:
+            destination = variant_path(base, name, label=label).relative_to(root).as_posix()
+            with _PinnedLibrary(root) as pins:
+                if expected_target is None or pins.windows_root_id() != expected_target:
+                    raise PatchError("Patch destination directory changed. Preview again.")
+                pins.publish_new_windows(destination, result, create_parents=True)
+        except PatchError:
+            raise
+        except ValueError as exc:
+            raise PatchError("Patched output could not be published to the pinned library.") from exc
+        return
+    with import_destination(root, base.parent) as output_fd:
+        write_variant(base, name, result, output_fd, label=label)
 
 
 def variant_path(base: Path, name: Path, *, label: str | None = None) -> Path:

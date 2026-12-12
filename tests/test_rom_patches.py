@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import os
+import stat
+import subprocess
+import sys
 import threading
 import zlib
 from http.server import ThreadingHTTPServer
@@ -14,6 +18,15 @@ from romarr.app import ROMarr, make_handler
 from romarr import rom_patches as rp
 from romarr.libraries import FolderConfig, FolderLibrary, Game
 from romarr.store import Store
+
+def windows_junction(link, target):
+    # Pass paths as data, not interpolated PowerShell syntax.
+    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                    "$ErrorActionPreference='Stop'; New-Item -ItemType Junction "
+                    "-Path $env:ROMARR_TEST_LINK -Target $env:ROMARR_TEST_TARGET | Out-Null"],
+                   env={**os.environ, "ROMARR_TEST_LINK": str(link), "ROMARR_TEST_TARGET": str(target)},
+                   capture_output=True, check=True, timeout=10)
+
 
 
 def number(value: int) -> bytes:
@@ -283,15 +296,66 @@ def test_manual_patch_refuses_changed_review_and_symlinks(manual_patch_http, tmp
 
     outside = tmp_path / "outside"
     outside.mkdir()
-    (lib / "nes").symlink_to(outside, target_is_directory=True)
+    target_link = lib / "nes"
+    if sys.platform == "win32":
+        windows_junction(target_link, outside)
+        assert target_link.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    else:
+        target_link.symlink_to(outside, target_is_directory=True)
     preview = send(body).json()
     assert send({**body, "confirm": True, "review": preview["review"]}).status_code == 400
     assert not list(outside.iterdir())
     untrusted = outside / sidecar.name
     sidecar.rename(untrusted)
-    sidecar.symlink_to(untrusted)
-    assert send(body).status_code == 400
+    try:
+        sidecar.symlink_to(untrusted)
+    except OSError as exc:
+        if sys.platform != "win32" or exc.winerror != 1314:
+            raise
+        # An unprivileged runner cannot create file symlinks. A real NTFS
+        # reparse directory still proves the submitted source cannot escape.
+        (outside / src.name).write_bytes(BASE)
+        linked_source = src.parent / "linked-source"
+        windows_junction(linked_source, outside)
+        assert linked_source.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        assert send({**body, "path": str(linked_source / src.name)}).status_code == 400
+    else:
+        assert send(body).status_code == 400
     assert send({**body, "sidecar": "Other.ups"}).status_code == 400
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows directory identity binding")
+@pytest.mark.parametrize("when", ["between_request", "after_scan"])
+def test_manual_patch_bound_destination_rejects_stale_directory(manual_patch_http, monkeypatch, when):
+    svc, api, src, lib, auth = manual_patch_http
+    sidecar = src.with_suffix(".ups")
+    sidecar.write_bytes(ups(BASE, TARGET_IPS))
+    body = {"path": str(src), "platform": "nes", "sidecar": sidecar.name}
+
+    def send(data):
+        return requests.post(api + "/patch", json=data, headers=auth, timeout=3)
+
+    receipt = send(body).json()
+    assert receipt["ok"]
+    old = lib.with_name("prior-library")
+    # Model an ordinary operator replacing the synthetic configured folder.
+    def replace_library():
+        lib.rename(old)
+        lib.mkdir()
+        (lib / "keep.txt").write_text("replacement")
+
+    if when == "between_request":
+        replace_library()
+    else:
+        def checks_then_folder_rotation(*args):
+            replace_library()
+            return None
+        monkeypatch.setattr(svc, "_virus_check", checks_then_folder_rotation)
+    rejected = send({**body, "confirm": True, "review": receipt["review"]})
+    assert rejected.status_code == 400
+    assert "changed" in rejected.json()["error"]
+    assert [p.name for p in lib.iterdir()] == ["keep.txt"]
+    assert list(old.iterdir()) == []
 
 
 def test_normal_manual_import_does_not_apply_sidecar(manual_patch_http):
