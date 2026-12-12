@@ -41,7 +41,7 @@ THEME_FILES = sorted(th.THEME_DIR.glob("*.json"))
 
 def test_the_gallery_ships_the_three_modes_and_more():
     ids = [t["id"] for t in th.builtin()]
-    assert ids[:3] == ["dark", "light", "sepia"]
+    assert ids[:4] == ["sauron", "dark", "light", "sepia"]
     assert len(ids) >= 8
     assert len(ids) == len(THEME_FILES)
 
@@ -342,7 +342,8 @@ assert.equal(ROMTHEME.preview(PACK),true);
 assert.equal(props['--bg'],'#000000');
 assert.equal(store['romarr.themePack'],undefined);
 ROMTHEME.endPreview();
-assert.equal(props['--bg'],undefined);
+assert.equal(attrs['data-theme-pack'],'sauron');
+assert.equal(props['--bg'],'#101319');
 const round=JSON.parse(JSON.stringify(PACK)); round.radius='round';
 ROMTHEME.setPack(round);
 assert.equal(props['--r-md'],'16px');

@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "celadon-tray",
+  "name": "Celadon Tray",
+  "author": "ROMarr",
+  "description": "Soft workstation plastic with chromatic edge rules and bright paperlike workspace.",
+  "base": "light",
+  "radius": "default",
+  "font": "rounded",
+  "style": "bevel",
+  "texture": "grid",
+  "colors": {
+    "bg": "#edf5f0",
+    "surface": "#f3f9f5",
+    "surface-2": "#e1efe7",
+    "surface-3": "#cce4d9",
+    "rail": "#e4f1e6",
+    "rail-2": "#d3e7db",
+    "line": "#79b791",
+    "line-soft": "#9ecba9",
+    "fg": "#121f16",
+    "fg-2": "#243d2c",
+    "dim": "#3e6049",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#d7e9e1",
+    "accent": "#8f791e"
+  }
+}

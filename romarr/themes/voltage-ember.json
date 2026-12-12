@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "voltage-ember",
+  "name": "Voltage Ember",
+  "author": "ROMarr",
+  "description": "Dimmed instrument bays inspired by bench meters and calibration consoles.",
+  "base": "dark",
+  "radius": "sharp",
+  "font": "mono",
+  "style": "bevel",
+  "texture": "grid",
+  "colors": {
+    "bg": "#130d0c",
+    "surface": "#1e1513",
+    "surface-2": "#2a1e1b",
+    "surface-3": "#3c2c27",
+    "rail": "#150e0e",
+    "rail-2": "#2a201b",
+    "line": "#6a4e44",
+    "line-soft": "#4b3031",
+    "fg": "#faf5f4",
+    "fg-2": "#eadad7",
+    "dim": "#cba9a4",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#18160f",
+    "accent": "#f0e284"
+  }
+}

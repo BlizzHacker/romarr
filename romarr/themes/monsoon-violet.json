@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "monsoon-violet",
+  "name": "Monsoon Violet",
+  "author": "ROMarr",
+  "description": "Glazed panels and horizons drawn from the last light of evening.",
+  "base": "dark",
+  "radius": "round",
+  "style": "glass",
+  "texture": "dots",
+  "colors": {
+    "bg": "#110f20",
+    "surface": "#15152d",
+    "surface-2": "#1c1c3c",
+    "surface-3": "#252851",
+    "rail": "#101123",
+    "rail-2": "#261c3c",
+    "line": "#453778",
+    "line-soft": "#272a55",
+    "fg": "#f5f4fa",
+    "fg-2": "#d9d7ea",
+    "dim": "#a8a4cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#14201e",
+    "accent": "#84f0e0"
+  }
+}
