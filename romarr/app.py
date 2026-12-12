@@ -91,7 +91,7 @@ from .cartridge import CartridgeHub
 from .emulator_catalog import resource_catalog
 from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
-from . import conversion_api
+from . import conversion_api, manual_upload
 from . import linked_search
 from .decompress import run_batch as run_decompress_batch
 from . import switch_compress, switch_nsz, switch_pack
@@ -1325,6 +1325,9 @@ class ROMarr:
         self._switch_reconcile_offset = 0
         self._switch_reconcile_thread: threading.Thread | None = None
         self.scheduler = Scheduler()
+        self.manual_uploads = manual_upload.ManualUploads(self.store.path.parent)
+        self.scheduler.add("ManualUploadCleanup", "Remove expired browser uploads",
+                           lambda: 3600, self.manual_uploads.prune)
         self.scheduler.add("SoundtrackTorrents", "Add finished soundtrack torrents to RomM",
                            lambda: 30 if self._soundtracks_watching() else 0,
                            self.soundtrack_watch_tick)
@@ -6032,7 +6035,10 @@ class ROMarr:
         from .sniff import identify_file, looks_hollow
 
         try:
-            result = scan_directory(directory, PLATFORMS, self.dats, offset=offset, limit=limit, dat_platform=self._dat_platform)
+            with self.manual_uploads.review_scope(directory):
+                result = scan_directory(directory, PLATFORMS, self.dats, offset=offset, limit=limit, dat_platform=self._dat_platform)
+        except manual_upload.UploadError as exc:
+            return {"candidates": [], "error": str(exc)}
         except Exception as exc:  # noqa: BLE001 - never fail silently with 500
             log.warning("manual import scan failed for %r: %s", directory, exc, exc_info=True)
             return {
@@ -6169,8 +6175,12 @@ class ROMarr:
         with lxc_update.manual_import_slot(self.store.path) as admitted:
             if not admitted:
                 return {"ok": False, "reason": "An LXC update is stopping ROMarr. Try again later."}
-            return self._adopt(path, platform_slug, force=force, require_verified=require_verified,
-                               friend_request=friend_request)
+            try:
+                with self.manual_uploads.review_scope(path):
+                    return self._adopt(path, platform_slug, force=force, require_verified=require_verified,
+                                       friend_request=friend_request)
+            except manual_upload.UploadError as exc:
+                return {"ok": False, "reason": str(exc)}
 
     def _adopt(self, path: str, platform_slug: str = "", *,
                force: bool = False, require_verified: bool = False,
@@ -13895,6 +13905,72 @@ def make_handler(service: ROMarr):
                 return self._json(400, {"error": "message is required"})
             return self._chat_stream(chat_agent.chat(service, self._chat_identity(), body["message"]))
 
+        def _upload(self, action: str, query: dict):
+            """Handle the upload protocol outside the standard JSON body decoder."""
+            self.close_connection = True
+            def parameter(key):
+                """Read a single unambiguous URL parameter."""
+                values = query.get(key) or [""]
+                return values[0] if len(values) == 1 else ""
+
+            uploads = service.manual_uploads
+            previous = self.connection.gettimeout()
+            try:
+                if action == "status":
+                    data = uploads.status(parameter("id"))
+                    code = 200
+                else:
+                    transfer = self.headers.get_all("Transfer-Encoding") or []
+                    lengths = self.headers.get_all("Content-Length") or []
+                    if transfer or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,10}", lengths[0]):
+                        raise manual_upload.UploadError(411, "Send one fixed Content-Length.")
+                    length = int(lengths[0])
+                    media_type = "application/octet-stream" if action == "chunk" else "application/json"
+                    if self.headers.get_content_type() != media_type:
+                        raise manual_upload.UploadError(415, "Incorrect upload content type.")
+                    self.connection.settimeout(manual_upload.READ_TIMEOUT)
+                    if action == "chunk":
+                        index, offset = parameter("index"), parameter("offset")
+                        if not re.fullmatch(r"[0-9]{1,2}", index) or not re.fullmatch(r"[0-9]{1,10}", offset):
+                            raise manual_upload.UploadError(400, "An upload chunk needs a file index and byte offset.")
+                        data = uploads.chunk(parameter("id"), int(index), int(offset), length, self.rfile)
+                        code = 200
+                    else:
+                        if not 0 < length <= manual_upload.MAX_CONTROL_BYTES:
+                            raise manual_upload.UploadError(413, "Upload metadata exceeds its size limit.")
+                        raw = bytearray()
+                        until = time.monotonic() + manual_upload.READ_TIMEOUT
+                        while len(raw) < length:
+                            if time.monotonic() >= until:
+                                raise manual_upload.UploadError(408, "Upload metadata did not arrive in time.")
+                            chunk = self.rfile.read1(length - len(raw))
+                            if not chunk:
+                                raise manual_upload.UploadError(400, "Upload metadata ended early.")
+                            raw.extend(chunk)
+                        try:
+                            body = json.loads(raw)
+                        except (ValueError, RecursionError):
+                            raise manual_upload.UploadError(400, "Invalid upload metadata.") from None
+                        if not isinstance(body, dict):
+                            raise manual_upload.UploadError(400, "Send an upload metadata object.")
+                        identifier = body.get("id") if isinstance(body.get("id"), str) else ""
+                        if action == "start":
+                            data, code = uploads.start(body), 201
+                        elif action == "finish":
+                            data, code = uploads.finish(identifier), 200
+                        else:
+                            data, code = uploads.discard(identifier), 200
+            except manual_upload.UploadError as exc:
+                code, data = exc.status, {"error": str(exc)}
+            except TimeoutError:
+                code, data = 408, {"error": "Upload request timed out."}
+            except OSError:
+                code, data = 507, {"error": "Upload storage is unavailable. Check the data folder and free space."}
+            finally:
+                self.connection.settimeout(previous)
+            return self._send(code, json.dumps(data).encode(), "application/json",
+                              (("Cache-Control", "private, no-store"),))
+
         def _guard(self, handler):
             """Turn an unhandled failure into a reply instead of a dead socket.
 
@@ -14131,6 +14207,15 @@ def make_handler(service: ROMarr):
             downloads end up answering strangers.
             """
             path = urlparse(self.path).path
+            is_upload = path.startswith("/api/v1/manualimport/upload/")
+            if is_upload:
+                self.close_connection = True
+                if not service.auth.enabled:
+                    return self._json(403, {"error": "Browser uploads require ROMarr authentication."})
+                upload_action = path.rsplit("/", 1)[-1]
+                if (manual_upload.METHODS.get(upload_action) != self.command
+                        or path != "/api/v1/manualimport/upload/" + upload_action):
+                    return self._json(405, {"error": "This upload route does not accept this method."})
             # A dot-segment path can satisfy an open prefix such as /assets/
             # here and then be resolved to somewhere else entirely by the
             # library server it is relayed to (GHSA-rqvw-wx7h-5xq2). Nothing
@@ -14158,7 +14243,10 @@ def make_handler(service: ROMarr):
                     # aborts the connection so the caller never sees the 429 --
                     # which is precisely the caller who most needs to be told to
                     # slow down, and who will otherwise retry immediately.
-                    self._drain()
+                    if is_upload:
+                        self.close_connection = True
+                    else:
+                        self._drain()
                     self.send_response(429)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Retry-After", str(retry))
@@ -14175,7 +14263,10 @@ def make_handler(service: ROMarr):
                     or path.startswith("/api/v1/netplay/public/")
                     or self._authorised()):
                 return self._guard(handler)
-            self._drain()
+            if is_upload:
+                self.close_connection = True
+            else:
+                self._drain()
             return self._json(401, {
                 "error": "unauthorised",
                 "detail": "Send your key as the X-Api-Key header, as "
@@ -14717,6 +14808,8 @@ def make_handler(service: ROMarr):
                     sub_path=(query.get("path") or [""])[0],
                     method="GET",
                 )
+            if route.path == "/api/v1/manualimport/upload/status":
+                return self._upload("status", query)
             if route.path == "/api/v1/manualimport":
                 try:
                     offset = int(query.get("offset", ["0"])[0])
@@ -15598,6 +15691,10 @@ def make_handler(service: ROMarr):
             """Dispatch POST requests, coordinating configuration writes and reloads."""
             route = urlparse(self.path)
             query = parse_qs(route.query)
+            if route.path in ("/api/v1/manualimport/upload/start",
+                              "/api/v1/manualimport/upload/finish",
+                              "/api/v1/manualimport/upload/discard"):
+                return self._upload(route.path.rsplit("/", 1)[-1], query)
             length = int(self.headers.get("Content-Length") or 0)
             if route.path.startswith("/api/v1/update/lxc/") and not 0 < length <= 4096:
                 return self._json(413, {"error": "Invalid LXC update request size"})
@@ -17440,6 +17537,8 @@ def make_handler(service: ROMarr):
         def _put(self):
             route = urlparse(self.path)
             query_put = parse_qs(route.query)
+            if route.path == "/api/v1/manualimport/upload/chunk":
+                return self._upload("chunk", query_put)
             length = int(self.headers.get("Content-Length") or 0)
             if route.path == "/api/v1/portal/proxy":
                 raw_body = self.rfile.read(min(length, 25 * 1024 * 1024)) if length > 0 else b""
