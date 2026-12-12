@@ -74,7 +74,7 @@ from .scene_feed import SceneFeed
 from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
 from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, ui_themes, update_retention
-from . import retro_metadata, scrape_media
+from . import retro_metadata, retroachievements, scrape_media
 from . import save_sync  # noqa: F401 - game saves across devices
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
@@ -1042,6 +1042,8 @@ class ROMarr:
             self.configure_shared_cache()
         except Exception:  # noqa: BLE001 - a bad Redis address must not stop startup
             log.warning("Shared cache: Redis settings could not be applied; using memory")
+        self._ra_key = str(e.get(retroachievements.KEY_ENV) or "").strip()
+        self._ra_catalogue = retroachievements.Catalogue()
         self.free_game_collector = FreeGameCollector(
             region=e.get("ROMARR_GIVEAWAY_COUNTRY", "US"), store=self.store)
         self._remember_collection_owners()
@@ -5509,6 +5511,8 @@ class ROMarr:
                 "identity": identity,
                 "tag_id": self.game_tag_id(row) if row is not None else "",
                 "tags": self.tags_for(self.game_tag_id(row)) if row is not None else [],
+                "retroachievements_check": bool(getattr(self, "_ra_key", "") and row is not None
+                                               and self._is_local(row) and slug in retroachievements.SYSTEMS),
                 "meta": (self.store.game_meta(str(getattr(row, "platform", "") or slug), name)
                          if name else {}),
                 "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else "",
@@ -5666,6 +5670,56 @@ class ROMarr:
         if mode == "retrobat":
             name = location[1].stem + "-manual.pdf"
         return data, name, mode in ("esde", "retrobat")
+    def retroachievements_check(self, slug: str, game_id: str, source: str, library_id: str) -> dict:
+        """Only hash the exact resolved owned media row, never an arbitrary path."""
+        if not getattr(self, "_ra_key", ""):
+            return {"status": "disabled"}
+        if slug not in retroachievements.SYSTEMS or not game_id:
+            return {"status": "unsupported"}
+        rows = self._library_cache[0]
+        matches = [g for g in (rows or ()) if str(g.id) == game_id and self._slug_of(g) == slug
+                   and self._is_local(g) and (g.library_id == library_id if library_id
+                                             else not source or g.source == source)]
+        if len(matches) != 1:
+            return {"status": "unavailable"}
+        row = matches[0]
+        entry = self._library_source(row.source, row.library_id)
+        if entry is None and (self.game_libraries or row.source or row.library_id):
+            return {"status": "unavailable"}
+        cfg = entry[0] if entry else {}
+        # A remote server's filenames only identify local bytes if the operator
+        # explicitly mounted that library and did not rely on a global fallback.
+        if not row.local_path and not cfg.get("path"):
+            return {"status": "unreadable"}
+        catalogue = self._ra_catalogue
+        if not catalogue.hash_slots.acquire(blocking=False):
+            return {"status": "busy"}
+        try:
+            root = self.library_root(cfg).resolve(strict=True)
+            wanted = Path(row.local_path or row.file_name)
+            if row.local_path:
+                candidates = [wanted if wanted.is_absolute() else root / wanted]
+            else:
+                if not row.file_name or wanted.name != row.file_name or "\\" in row.file_name:
+                    return {"status": "unreadable"}
+                folder = platform_dir(root, slug, layout=self.library_layout(cfg),
+                                      platform_folders=self.platform_folders(cfg))
+                candidates = [folder / wanted]
+            valid = []
+            for candidate in candidates:
+                resolved = candidate.resolve()
+                if resolved.is_relative_to(root) and resolved.is_file():
+                    valid.append(resolved)
+            if len(valid) != 1:
+                return {"status": "unreadable"}
+            digest = retroachievements.rom_hash(valid[0], slug, root)
+            if digest is None:
+                return {"status": "unsupported"}
+            return catalogue.check(slug, self._ra_key, digest)
+        except (OSError, RuntimeError, ValueError):
+            return {"status": "unreadable"}
+        finally:
+            catalogue.hash_slots.release()
 
     def _library_key(self, cfg: dict, backend: object) -> str:
         """The key a library failure is recorded under: its ID, else its name."""
@@ -15661,6 +15715,12 @@ def make_handler(service: ROMarr):
                 return self._manual_response(service.search_manuals, {k: v[0] for k, v in query.items()})
             if route.path == "/api/v1/game/manual/pdf":
                 return self._manual_response(service.manual_pdf, {k: v[0] for k, v in query.items()}, binary=True)
+            if route.path == "/api/v1/game/retroachievements":
+                return self._json(200, service.retroachievements_check(
+                    (query.get("platform") or [""])[0],
+                    (query.get("id") or [""])[0],
+                    (query.get("source") or [""])[0],
+                    (query.get("library_id") or [""])[0]))
             if route.path == "/api/v1/game/detail":
                 return self._json(200, service.game_detail(
                     (query.get("platform") or [""])[0],

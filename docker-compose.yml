@@ -49,6 +49,9 @@ services:
       # proxy as the authority and verifies requests came through it. See
       # .env.example for the full set of forward-auth variables.
 
+      # Optional exact-dump RetroAchievements checks; use a private .env file.
+      ROMARR_RETROACHIEVEMENTS_API_KEY: ${ROMARR_RETROACHIEVEMENTS_API_KEY:-}
+
       # Igir may need more time to verify large collections.
       ROMARR_IGIR_TIMEOUT: ${ROMARR_IGIR_TIMEOUT:-600}
       ROMARR_IGIR_CACHE: ${ROMARR_IGIR_CACHE:-}
