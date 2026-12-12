@@ -95,7 +95,7 @@ from .cartridge import CartridgeHub
 from .emulator_catalog import resource_catalog
 from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
-from . import conversion_api
+from . import conversion_api, lan_discovery
 from . import linked_search
 from . import release_push  # Paste a link (#593)
 from .decompress import run_batch as run_decompress_batch
@@ -18778,9 +18778,17 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
         signal.signal(signal.SIGTERM, _terminate)
     except (ValueError, AttributeError, OSError):   # not the main thread, or no SIGTERM
         pass
-    service.discord_bot.start()
+    advertisement = None
     try:
+        if lan_discovery.enabled(bind_env):
+            advertisement = lan_discovery.advertise(
+                bind_env, httpd.server_address, scheme=scheme,
+                authenticated=service.auth.enabled and service.claimed,
+                tls_requested=bool(cert or key))
+        service.discord_bot.start()
         httpd.serve_forever()
     finally:
+        if advertisement is not None:
+            advertisement.close()
         service.discord_bot.stop()
         httpd.server_close()

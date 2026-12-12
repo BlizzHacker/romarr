@@ -362,6 +362,45 @@ ZIP handling is built in. Install `bsdtar` for supported `.7z` and `.rar` archiv
 
 `.env.example` documents additional environment options. Python does not automatically load a `.env` file; source it or supply an environment file through your service manager. Configure connections in the UI after first startup.
 
+## Optional Bonjour/mDNS LAN advertising
+
+Source installs can opt into announcing the server as `_romarr._tcp.local.`
+on one LAN interface. It is off by default. With the same Python environment
+that runs ROMarr:
+
+```sh
+python -m pip install -r requirements-mdns.txt
+```
+
+Set `ROMARR_MDNS=1` and `ROMARR_MDNS_ADDRESS` to the server's **actual private
+LAN IPv4 address**. The HTTP listener must bind that address or all IPv4
+interfaces; loopback-only and private-access mode do not advertise. Claim the
+install and keep ROMarr authentication enabled before advertising. Use only a
+LAN you trust. Use HTTPS where possible, and verify the server's identity
+before entering credentials: mDNS records are discovery hints, not proof of
+identity. If ROMarr was configured to use native HTTPS but falls back to HTTP,
+advertising is refused.
+
+The record contains one LAN address, the actual listener port, scheme and
+root path. It contains no account, library details, pairing code or API key.
+It creates no additional HTTP route and does not change firewall, router,
+authentication or proxy settings. Clients on the same multicast segment
+can see the record; VLANs, isolated Wi-Fi and Docker bridge networks may
+block it. Do not forward or reflect it beyond the intended network.
+
+The stock image and native bundles do not install the optional **server**
+dependency. In the Windows desktop app, open **Connections**, then **Find on LAN**
+to ask Windows for local ROMarr advertisements. Pick an address you recognize
+and choose **Use address** to fill the address field, then choose **Connect to
+server** separately. Discovery neither connects nor signs in, and does not
+override certificate checks. When an HTTPS service uses a DNS-name certificate,
+enter its verified hostname manually rather than using the discovered IP.
+Use the same manual path if network policy prevents discovery.
+
+Android discovery and QR pairing are not implemented here. The Windows client
+has fixture coverage for converting discovery results into address suggestions;
+live discovery across physical devices has not been verified.
+
 ## Windows app
 
 ![ROMarr Windows Desktop App showing Cartridge menu and Emulator Hub](img/editions/romarr-windows-edition.png)

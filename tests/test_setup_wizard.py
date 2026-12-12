@@ -133,6 +133,8 @@ def test_explicit_loopback_preserves_container_default(monkeypatch, env, host):
                         lambda address, handler: calls.append(address)
                         or SimpleNamespace(serve_forever=lambda: lifecycle.append("serve HTTP"),
                                            server_close=lambda: lifecycle.append("close HTTP")))
+    monkeypatch.setattr(app.lan_discovery, "advertise", lambda *_args, **_kw: pytest.fail(
+        "default-off discovery cannot invoke the provider"))
     app.serve(6868, env)
     assert calls == [(host, 6868)]
     assert lifecycle == ["start bot", "serve HTTP", "stop bot", "close HTTP"]

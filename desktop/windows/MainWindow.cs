@@ -24,6 +24,8 @@ public sealed class MainWindow : Form
     readonly Button start = new() { Text = "Start ROMarr", AutoSize = true };
     readonly TextBox serverAddress = new() { Width = 280, PlaceholderText = "https://romarr.example.com" };
     readonly Button connect = new() { Text = "Connect to server", AutoSize = true };
+    readonly Button findLanServers = new() { Text = "Find on LAN", AutoSize = true };
+    readonly CancellationTokenSource lanDiscoveryLifetime = new();
     bool remoteConnected;
     bool remoteSessionActive;
     bool remoteTrustPending;
@@ -104,7 +106,7 @@ public sealed class MainWindow : Form
         options.Controls.Add(new Label { Text = "Port", AutoSize = true, Padding = new Padding(8,8,0,0) });
         options.Controls.Add(port); options.Controls.Add(start); options.Controls.Add(stop);
         options.Controls.Add(new Label { Text = "Or server", AutoSize = true, Padding = new Padding(8,8,0,0) });
-        options.Controls.Add(serverAddress); options.Controls.Add(connect);
+        options.Controls.Add(serverAddress); options.Controls.Add(connect); options.Controls.Add(findLanServers);
         foreach (Control control in options.Controls)
         {
             control.Margin = new Padding(4, 5, 4, 5);
@@ -124,7 +126,9 @@ public sealed class MainWindow : Form
         start.Click += async (_,_) => await StartWithMessage();
         stop.Click += (_,_) => { if (remoteConnected) DisconnectServer(); else StopBackend(); };
         connect.Click += async (_,_) => await ConnectServerWithMessage();
-        FormClosing += (_,_) => { closing = true; ClearRemoteSignIn(); StopBackend(); http.Dispose(); };
+        findLanServers.Click += async (_,_) => await FindLanServers();
+        FormClosed += (_,_) => lanDiscoveryLifetime.Dispose();
+        FormClosing += (_,_) => { closing = true; lanDiscoveryLifetime.Cancel(); ClearRemoteSignIn(); StopBackend(); http.Dispose(); };
         Shown += async (_,_) =>
         {
             if (smokeRoot is not null) await Smoke();
@@ -134,6 +138,52 @@ public sealed class MainWindow : Form
                 else await StartWithMessage();
             }
         };
+    }
+
+    /// <summary>Offers one-time address suggestions; selecting one only fills the address field.</summary>
+    async Task FindLanServers()
+    {
+        findLanServers.Enabled = false;
+        try
+        {
+            var addresses = await LanServerDiscovery.BrowseAsync(lanDiscoveryLifetime.Token);
+            if (closing) return;
+            if (addresses.Length == 0)
+            {
+                MessageBox.Show(this, "No servers advertised on this local network. You can still enter an address manually.",
+                    "Find on LAN", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            using var picker = new Form { Text = "ROMarr addresses found nearby", AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink, StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false };
+            var layout = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false,
+                Padding = new Padding(12), AutoSize = true, Dock = DockStyle.Fill };
+            layout.Controls.Add(new Label { Text = "LAN advertisements are not verified.\nUse only an address you recognize. This does not connect or sign in.\nUse a verified HTTPS address when entering credentials.",
+                AutoSize = true });
+            var list = new ListBox { Width = 410, Height = 170, AccessibleName = "Discovered server addresses" };
+            list.Items.AddRange(addresses);
+            layout.Controls.Add(list);
+            var useAddress = new Button { Text = "Use address", AutoSize = true, Enabled = false, DialogResult = DialogResult.OK };
+            var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
+            var actions = new FlowLayoutPanel { AutoSize = true };
+            actions.Controls.Add(useAddress); actions.Controls.Add(cancel); layout.Controls.Add(actions);
+            list.SelectedIndexChanged += (_,_) => useAddress.Enabled = list.SelectedIndex >= 0;
+            picker.CancelButton = cancel;
+            picker.Controls.Add(layout);
+            if (picker.ShowDialog(this) == DialogResult.OK && list.SelectedItem is string selected)
+                serverAddress.Text = selected;
+        }
+        catch (Exception) when (closing) { }
+        catch (Exception)
+        {
+            MessageBox.Show(this, "Could not complete LAN discovery. Enter your server address manually.",
+                "Find on LAN", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        finally
+        {
+            if (!closing) findLanServers.Enabled = true;
+        }
     }
 
     [DllImport("dwmapi.dll", EntryPoint = "DwmSetWindowAttribute")]
