@@ -35,6 +35,7 @@ import base64
 import binascii
 import gzip
 import hashlib
+import hmac
 import inspect
 import dataclasses
 import json
@@ -59,7 +60,7 @@ from datetime import date, datetime, timezone
 from http import client as http_client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, unquote, unquote_plus, urlparse, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, urljoin, unquote, unquote_plus, urlparse, urlsplit, urlunsplit
 
 import time
 import unicodedata
@@ -76,7 +77,7 @@ from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
     FolderScanError, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
-    initial_library_kind, lite_install, load_backend_plugins, merge_library_secrets, redact_library, rom_file_extensions, route_library,
+    initial_library_kind, jellyfin_auth_headers, library_credential_origin, library_environment_profile, lite_install, load_backend_plugins, preserve_jellyfin_auth, merge_library_secrets, redact_library, rom_file_extensions, route_library,
 )
 from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, RommConfig
 from . import soundtracks as soundtracks_mod
@@ -534,6 +535,41 @@ def _verification_note(verdict) -> str:
     return " — unverified: not in any loaded DAT"
 
 
+_PORTAL_JAR_MAX_AGE = 8 * 60 * 60
+
+
+@dataclass(frozen=True, repr=False, eq=False)
+class _PortalProfileScope:
+    """Private credential references for equivalence only, not hashes or cache keys."""
+
+    identity: tuple[str, str, str]
+    secret: tuple[str, str, str]
+
+    @classmethod
+    def from_profile(cls, profile: dict) -> _PortalProfileScope:
+        """Capture one already selected profile without persisting a second credential."""
+        return cls(
+            (profile["profile_id"], profile["profile_target"], profile["type"]),
+            (profile["username"], profile["password"], profile["api_key"]),
+        )
+
+    def matches(self, other: _PortalProfileScope) -> bool:
+        """Compare original authenticator values without deriving a digest."""
+        return self.identity == other.identity and all([
+            hmac.compare_digest(left.encode("utf-8"), right.encode("utf-8"))
+            for left, right in zip(self.secret, other.secret, strict=True)
+        ])
+
+
+@dataclass(frozen=True, repr=False, eq=False)
+class _PortalCookieJar:
+    """Opaque generation: an admitted request never publishes its jar back into the cache."""
+
+    profile: _PortalProfileScope
+    session: requests.Session
+    expires_at: float
+
+
 class ROMarr:
     """The service. Holds config, clients, and the in-flight queue."""
 
@@ -972,6 +1008,9 @@ class ROMarr:
         self._switch_cache = None
         # Coordinates provider writes, reloads and revision-bearing reads.
         self._metadata_lock = threading.RLock()
+        # Each origin entry additionally binds the live cookie jar to profile
+        # identity and authenticator state, never just the remote hostname.
+        self._portal_sessions: dict[str, _PortalCookieJar] = {}
         self._collection_source_lock = threading.RLock()
         self._mdm_lock = threading.Lock()
         self._list_sync_lock = threading.Lock()
@@ -1889,11 +1928,11 @@ class ROMarr:
             return
         self.store.settings["_seeded_libraries"] = True
 
-        url = e.get("LIBRARY_URL") or e.get("ROMM_URL", "")
         kind = self.initial_library_kind
-        is_lite_folder = self.lite_profile and kind == "folder"
-        if is_lite_folder:
-            url = ""
+        profile = library_environment_profile(kind, e)
+        if self.lite_profile and kind == "folder":
+            profile = dict.fromkeys(profile, "")
+        url = profile["url"]
         # A folder library has no server, so requiring a URL would silently
         # leave the one kind that needs no configuration with nothing
         # configured. Its path is the whole of it.
@@ -1908,10 +1947,7 @@ class ROMarr:
             "type": kind,
             "name": LIBRARY_TYPES.get(kind, {}).get("label", kind.title()),
             "enable": True,
-            "url": url,
-            "username": "" if is_lite_folder else e.get("LIBRARY_USERNAME") or e.get("ROMM_USERNAME", ""),
-            "password": "" if is_lite_folder else e.get("LIBRARY_PASSWORD") or e.get("ROMM_PASSWORD", ""),
-            "api_key": "" if is_lite_folder else e.get("LIBRARY_API_KEY") or e.get("ROMM_API_TOKEN", ""),
+            **profile,
             "path": str(self.library),
             "is_default": True,
             "platforms": [],
@@ -1942,6 +1978,7 @@ class ROMarr:
             if backend is not None:
                 built.append((cfg, backend))
         self.game_libraries = built
+        self._prune_portal_sessions()
 
         # Keep the single-library attributes pointed at the default, so the
         # status page, the health check and anything else reading them keep
@@ -12204,31 +12241,28 @@ class ROMarr:
         from urllib.parse import urlsplit
 
         targets: dict[str, dict] = {}
-        env_user = str(self._env.get("LIBRARY_USERNAME") or self._env.get("ROMM_USERNAME") or "")
-        env_pass = str(self._env.get("LIBRARY_PASSWORD") or self._env.get("ROMM_PASSWORD") or "")
-        env_key = str(self._env.get("LIBRARY_API_KEY") or self._env.get("ROMM_API_TOKEN") or "")
-
         def register(raw_url: str, cfg: dict | None = None) -> None:
-            b = urlsplit(str(raw_url or "").strip())
-            if b.scheme not in ("http", "https") or not b.netloc:
+            if library_credential_origin(raw_url) is None:
                 return
-            origin = f"{b.scheme}://{b.netloc}"
-            c = cfg or {}
-            existing = targets.get(origin) or {}
-            username = str(c.get("username") or existing.get("username") or env_user)
-            password = str(c.get("password") or existing.get("password") or env_pass)
-            api_key = str(c.get("api_key") or existing.get("api_key") or env_key)
-            if username == "********":
-                username = existing.get("username") or env_user
-            if password == "********":
-                password = existing.get("password") or env_pass
-            if api_key == "********":
-                api_key = existing.get("api_key") or env_key
+            url = urlsplit(raw_url.strip())
+            origin = f"{url.scheme}://{url.netloc}"
+            if origin in targets:
+                return
+            profile = cfg or {}
+            kind = str(profile.get("type") or "").strip().lower()
+
+            def credential(key: str) -> str:
+                value = str(profile.get(key) or "")
+                return "" if value == "********" else value
+
             targets[origin] = {
                 "origin": origin,
-                "username": username,
-                "password": password,
-                "api_key": api_key,
+                "profile_id": str(profile.get("id") or ""),
+                "profile_target": raw_url.strip().rstrip("/"),
+                "type": kind,
+                "username": "" if kind == "jellyemu" else credential("username"),
+                "password": "" if kind == "jellyemu" else credential("password"),
+                "api_key": credential("api_key"),
             }
 
         for cfg in self.store.list_items("libraries"):
@@ -12237,22 +12271,68 @@ class ROMarr:
             base = str(cfg.get("url") or "") or str(
                 getattr(getattr(backend, "_config", None), "base_url", "") or "")
             register(base, cfg)
-        for extra in (
-            getattr(self, "ggrequestz_url", ""),
-            self.store.settings.get("_romm_url", ""),
-            self._env.get("ROMM_URL", ""),
-            self._env.get("ROMM_PUBLIC_URL", ""),
-            self._env.get("GGREQUESTZ_URL", ""),
-        ):
-            if extra:
-                register(str(extra))
+
+        # Legacy environment authentication belongs only to its explicitly
+        # configured RomM origin; never borrow it for a distinct library/alias.
+        romm = str(self._env.get("ROMM_URL") or "")
+        generic_origin = library_credential_origin(self._env.get("LIBRARY_URL"))
+        romm_origin = library_credential_origin(romm)
+        use_generic = (self.initial_library_kind == "romm" and romm_origin is not None
+                       and generic_origin == romm_origin)
+        register(romm, {
+            "type": "romm",
+            "username": (self._env.get("LIBRARY_USERNAME") if use_generic else "") or self._env.get("ROMM_USERNAME"),
+            "password": (self._env.get("LIBRARY_PASSWORD") if use_generic else "") or self._env.get("ROMM_PASSWORD"),
+            "api_key": (self._env.get("LIBRARY_API_KEY") if use_generic else "") or self._env.get("ROMM_API_TOKEN"),
+        })
+        register(str(self._env.get("ROMM_PUBLIC_URL") or ""))
+        register(str(getattr(self, "ggrequestz_url", "") or self._env.get("GGREQUESTZ_URL") or ""),
+                 {"type": "ggrequestz"})
         def on_moveweight(url: str) -> bool:
-            host = (urlsplit(url).hostname or "") if "://" in url else ""
-            return host == "moveweight.com" or host.endswith(".moveweight.com")
+            origin = library_credential_origin(url)
+            return origin is not None and (origin[1] == "moveweight.com" or origin[1].endswith(".moveweight.com"))
 
         if on_moveweight(str(self._env.get("GGREQUESTZ_URL", ""))) or on_moveweight(str(self._env.get("ROMM_URL", ""))):
             register("https://romm.moveweight.com")
         return targets
+
+    def _prune_portal_sessions(self) -> None:
+        """Retire changed/deleted jars; old in-flight requests keep only their retired object."""
+        with self._metadata_lock:
+            if not self._portal_sessions:
+                return
+            targets = self._portal_targets()
+            now = time.monotonic()
+            for origin, jar in list(self._portal_sessions.items()):
+                current = targets.get(origin)
+                if (current is None or now >= jar.expires_at
+                        or not jar.profile.matches(_PortalProfileScope.from_profile(current))):
+                    del self._portal_sessions[origin]
+
+    def _portal_auth_context(self, origin: str, *, expected: dict | None = None,
+                             create: bool = False) -> tuple[dict | None, requests.Session | None]:
+        """Atomically admit a portal request against the current saved profile and its jar."""
+        with self._metadata_lock:
+            current = self._portal_targets().get(origin)
+            if current is None:
+                return None, None
+            profile = _PortalProfileScope.from_profile(current)
+            if expected is not None and not profile.matches(_PortalProfileScope.from_profile(expected)):
+                return None, None
+            old = self._portal_sessions.get(origin)
+            now = time.monotonic()
+            if old is not None and now < old.expires_at and old.profile.matches(profile):
+                return current, old.session
+            if old is not None:
+                del self._portal_sessions[origin]
+            if not create:
+                return current, None
+            session = requests.Session()
+            adapter = requests.adapters.HTTPAdapter(pool_connections=64, pool_maxsize=64, max_retries=3)
+            session.mount("http://", adapter)
+            session.mount("https://", adapter)
+            self._portal_sessions[origin] = _PortalCookieJar(profile, session, now + _PORTAL_JAR_MAX_AGE)
+            return current, session
 
     def active_portal_url(self) -> str:
         """The currently active portal origin, or the first configured library origin."""
@@ -12444,6 +12524,7 @@ class ROMarr:
         if explicit_url:
             self._active_portal_url = origin
         creds = targets[origin]
+        is_jellyfin = creds.get("type") == "jellyemu"
         sub_path = str(path or "").strip()
         if not sub_path:
             sub_path = parts.path or "/"
@@ -12454,42 +12535,25 @@ class ROMarr:
         if has_unsafe_path_segments(sub_path):
             return 400, "application/json", b'{"error":"invalid path"}'
 
-        sessions = getattr(self, "_portal_sessions", None)
-        if sessions is None:
-            sessions = {}
-            self._portal_sessions = sessions
-        session = sessions.get(origin)
-        if session is None:
+        if with_credentials:
+            current, session = self._portal_auth_context(origin, expected=creds, create=True)
+            if current is None or session is None:
+                return 403, "application/json", b'{"error":"library configuration changed"}'
+            creds = current
+        else:
+            # A fresh session must not include the signed-in library's cookies.
             session = _requests.Session()
-            adapter = _requests.adapters.HTTPAdapter(
-                pool_connections=64,
-                pool_maxsize=64,
-                max_retries=3,
-            )
-            session.mount("http://", adapter)
-            session.mount("https://", adapter)
-            sessions[origin] = session
 
         auth = None
-        if with_credentials:
-            if creds.get("username") and creds.get("password"):
-                auth = (creds["username"], creds["password"])
-            session.auth = auth
-        else:
-            # A fresh session: no stored credential and none of the signed-in
-            # library session's cookies. trust_env=False also stops requests
-            # from reading ~/.netrc, which would otherwise attach Basic auth
-            # for the library host; proxies and the CA bundle the environment
-            # configures are carried over explicitly.
-            session = _requests.Session()
-            session.trust_env = False
-            # get_environ_proxies applies NO_PROXY for this exact URL, as the
-            # environment-trusting session would have.
-            session.proxies.update(
-                _requests.utils.get_environ_proxies(origin + sub_path))
-            bundle = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")
-            if bundle:
-                session.verify = bundle
+        if with_credentials and not is_jellyfin and creds.get("username") and creds.get("password"):
+            auth = (creds["username"], creds["password"])
+        # Use only credentials chosen for this profile, not an ambient netrc.
+        # Preserve the operator's configured proxies and trust store.
+        session.trust_env = False
+        session.proxies.update(_requests.utils.get_environ_proxies(origin + sub_path))
+        bundle = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")
+        if bundle:
+            session.verify = bundle
 
         headers: dict[str, str] = {}
         if content_type:
@@ -12499,27 +12563,47 @@ class ROMarr:
         if range_header:
             headers["Range"] = range_header
         if with_credentials and creds.get("api_key") and not auth:
-            headers["X-Api-Key"] = creds["api_key"]
-            headers["X-Emby-Token"] = creds["api_key"]
-            headers["Authorization"] = f"Bearer {creds['api_key']}"
+            if is_jellyfin:
+                try:
+                    headers.update(jellyfin_auth_headers(creds["api_key"]))
+                except ValueError:
+                    return 400, "application/json", b'{"error":"invalid Jellyfin credential"}'
+                auth = preserve_jellyfin_auth
+            else:
+                headers["X-Api-Key"] = creds["api_key"]
+                headers["X-Emby-Token"] = creds["api_key"]
+                headers["Authorization"] = f"Bearer {creds['api_key']}"
         csrf = session.cookies.get("romm_csrftoken") if with_credentials else None
         if csrf:
             headers["X-CSRFToken"] = csrf
 
         upstream_url = origin + sub_path
         try:
-            response = session.request(
-                method.upper(),
-                upstream_url,
-                data=body if method.upper() in ("POST", "PUT", "PATCH", "DELETE") else None,
-                headers=headers,
-                auth=auth,
-                timeout=30,
-                allow_redirects=True,
-                stream=True,
-            )
-        except _requests.RequestException as err:
-            log.warning("portal proxy fetch failed for %s: %s", upstream_url, err)
+            upstream_method = method.upper()
+            payload = body if upstream_method in ("POST", "PUT", "PATCH", "DELETE") else None
+            for hop in range(6):
+                response = session.request(
+                    upstream_method, upstream_url, data=payload, headers=headers, auth=auth,
+                    timeout=30, allow_redirects=False, stream=True,
+                )
+                status = response.status_code
+                if status not in (301, 302, 303, 307, 308):
+                    break
+                location = response.headers.get("Location")
+                response.close()
+                if not location or hop == 5 or (is_jellyfin and upstream_method not in ("GET", "HEAD")):
+                    return 502, "application/json", b'{"error":"unsupported library redirect"}'
+                redirected = urljoin(upstream_url, location)
+                if library_credential_origin(redirected) != library_credential_origin(origin):
+                    return 502, "application/json", b'{"error":"library redirected outside its configured origin"}'
+                if (status in (302, 303) and upstream_method != "HEAD") or (status == 301 and upstream_method == "POST"):
+                    upstream_method = "GET"
+                if status not in (307, 308):
+                    payload = None
+                    headers.pop("Content-Type", None)
+                upstream_url = redirected
+        except (ValueError, _requests.RequestException) as err:
+            log.warning("library portal fetch failed: %s", type(err).__name__)
             return 502, "application/json", b'{"error":"library unreachable"}'
         with response:
             ctype = response.headers.get("Content-Type") or "application/octet-stream"
@@ -15723,7 +15807,7 @@ def make_handler(service: ROMarr):
             except ValueError:
                 return self._json(400, {"error": "invalid library WebSocket request"})
             origin = f"{parts.scheme}://{parts.netloc}"
-            credentials = service._portal_targets().get(origin)
+            credentials, session = service._portal_auth_context(origin)
             if credentials is None:
                 return self._json(403, {"error": "not a configured library origin"})
             if not portal_socket.CONNECTIONS.acquire(blocking=False):
@@ -15737,8 +15821,10 @@ def make_handler(service: ROMarr):
                         headers["Authorization"] = f"Basic {basic}"
                     elif credentials.get("api_key"):
                         api_key = credentials["api_key"]
-                        headers.update({"Authorization": f"Bearer {api_key}", "X-Api-Key": api_key})
-                    session = getattr(service, "_portal_sessions", {}).get(origin)
+                        if credentials.get("type") == "jellyemu":
+                            headers.update(jellyfin_auth_headers(api_key))
+                        else:
+                            headers.update({"Authorization": f"Bearer {api_key}", "X-Api-Key": api_key})
                     if session is not None:
                         cookie = get_cookie_header(
                             session.cookies, requests.Request("GET", origin + sub_path).prepare())
