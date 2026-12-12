@@ -219,7 +219,7 @@ When routing ROMarr through a Gluetun VPN container, keep three rules in mind to
 | `1.7.0` | The build for release `v1.7.0`. Pin a version when you want to choose when updates happen. |
 | `1.7`, `1` | Moving aliases for the newest published release in that minor/major series. |
 | `sha-<commit>` | A specific build, useful when comparing or rolling back. |
-| `browser`, `<version>-browser` | Debian edition with the Playwright client for browser downloads; it still needs a browser host. |
+| `browser`, `<version>-browser` | Ubuntu 26.04 edition (Python 3.14) with the Playwright client for browser downloads; it still needs a browser host. |
 
 Check the [latest release](https://github.com/BlizzHacker/romarr/releases) before choosing a fixed version. The version string alone may not identify a main-branch build; use its image digest/revision when reporting a problem. [Rollback instructions](#rolling-back).
 

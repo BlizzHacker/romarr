@@ -1,7 +1,7 @@
 name: trivy-image
 
 # Trivy scans the published ghcr.io/blizzhacker/romarr images (the Alpine
-# standard image and the Debian `-browser` image) for known vulnerabilities in
+# standard image and the Ubuntu `-browser` image) for known vulnerabilities in
 # OS packages and Python packages.
 #
 #   nightly / weekly / manual / release

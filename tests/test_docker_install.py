@@ -234,3 +234,16 @@ def test_both_images_build_igir_from_the_same_lockfile():
         dockerfile = (ROOT / filename).read_text(encoding="utf-8")
         assert "COPY docker/igir/package.json docker/igir/package-lock.json /opt/romarr/igir/" in dockerfile
         assert "npm ci --prefix /opt/romarr/igir --omit=dev" in dockerfile
+
+
+def test_browser_image_preserves_a_client_only_venv_and_sqlite_fix():
+    """The Ubuntu browser edition ships the driver, not its build tooling or Chromium."""
+    browser = (ROOT / "Dockerfile.browser").read_text(encoding="utf-8")
+    assert re.search(r"^FROM ubuntu:26\.04@sha256:[a-f0-9]{64} AS browser-base$", browser, re.M)
+    assert "libsqlite3-0" in browser and 'ge 3.46.1-9ubuntu0.5' in browser
+    deps, runtime = browser.split("\nFROM browser-base\n")
+    assert "python3 -m venv" in deps and "python3-venv=" in deps
+    assert "python3-venv" not in runtime
+    assert "COPY --from=browser-dependencies /opt/romarr-browser-venv" in runtime
+    assert "RUN python -m playwright --version" in runtime
+    assert not re.search(r"^(?!\s*#).*playwright\s+install(?:\s|$)", browser, re.M)
