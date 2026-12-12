@@ -725,6 +725,32 @@ class Store:
                     except OSError:
                         pass
 
+    def game_manual(self, key: str) -> dict:
+        """Read the single manual reference bound to a library game."""
+        with self._lock:
+            table = self.settings.get("_game_manuals")
+            row = table.get(key) if isinstance(table, dict) else None
+            return dict(row) if isinstance(row, dict) else {}
+
+    def set_game_manual(self, key: str, value: dict) -> None:
+        """Durably replace or clear a single game manual reference."""
+        with self._lock:
+            previous = self.settings.get("_game_manuals")
+            changed = dict(previous) if isinstance(previous, dict) else {}
+            if value:
+                changed[key] = dict(value)
+            else:
+                changed.pop(key, None)
+            self.settings["_game_manuals"] = changed
+            try:
+                self.save(raise_on_error=True)
+            except OSError:
+                if previous is None:
+                    self.settings.pop("_game_manuals", None)
+                else:
+                    self.settings["_game_manuals"] = previous
+                raise
+
     def item_tags(self) -> dict[str, list[str]]:
         """Take a snapshot for a whole page, filter, or export."""
         with self._lock:

@@ -3961,6 +3961,116 @@ function wireGameTags(d,current){
   };
   draw(d.tags||[]);
 }
+// The manual panel is lazy, so the game page works even during a slow plugin query.
+function wireGameManual(d,current){
+  const panel=$('#game-manual-panel');
+  if(!panel||!d.rom_id)return;
+  const content=$('#game-manual-content');
+  const scope={platform:d.platform,id:d.rom_id,source:d.source||'',library_id:d.library_id||''};
+  const url='/api/v1/game/manual';
+  const query=new URLSearchParams(scope);
+  const pdf=url+'/pdf?'+query;
+  let started=false, saving=false;
+  const stillHere=()=>current()&&$('#game-manual-panel')===panel;
+  const link=(href,label)=>'<a class="btn ghost" href="'+esc(href)+'" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">'+esc(label)+'</a>';
+  const external=(href)=>{
+    try{
+      const u=new URL(href);
+      return u.protocol==='https:'&&!u.username&&!u.password?u.href:'';
+    }catch{return '';}
+  };
+  const status=(message)=>{
+    const item=content.querySelector('[data-manual-status]');
+    if(item)item.textContent=message;
+  };
+  async function request(path,options){
+    try{
+      const response=await fetch(path,options);
+      const body=await response.json();
+      return response.ok?body:{error:body.error||'Could not open the manual'};
+    }catch{return {error:'Could not reach ROMarr'};}
+  }
+  async function save(fields,button){
+    if(!stillHere()||saving)return;
+    saving=true;
+    if(button)button.disabled=true;
+    const result=await request(url,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...scope,...fields})});
+    saving=false;
+    if(!stillHere())return;
+    if(result.error){
+      if(button)button.disabled=false;
+      status(result.error);
+      return;
+    }
+    draw(result);
+    status(fields.kind==='clear'?'Manual detached':'Manual attached');
+  }
+  function draw(data){
+    if(!stillHere())return;
+    if(data.error){
+      content.textContent=data.error;
+      started=false;
+      return;
+    }
+    const m=data.manual, candidates=data.local_candidates||[];
+    let currentManual='<p class="help">No manual attached to this library game.</p>';
+    if(m?.kind==='local'){
+      currentManual=m.available?'<p>'+esc(m.name)+'</p><div class="row">'+link(pdf,'Open PDF')
+        +'<a class="btn ghost" href="'+esc(pdf+'&export=esde')+'">Download for ES-DE</a>'
+        +'<a class="btn ghost" href="'+esc(pdf+'&export=retrobat')+'">Download for RetroBat</a></div>'
+        +'<p class="help">Put the downloaded PDF in the frontend’s manuals folder for this system.</p>'
+        :'<p class="help">The attached PDF is not beside this ROM anymore.</p>';
+    }else if(m&&external(m.url)){
+      currentManual=link(external(m.url),m.kind==='archive'?'Open Archive.org reader':'Open external PDF');
+      if(m.kind==='archive'&&external(m.pdf))
+        currentManual=link(external(m.pdf),'Open Archive.org PDF')+' '+currentManual;
+    }
+    content.innerHTML=currentManual
+      +(m?'<p><button type="button" class="btn ghost" data-manual-clear>Detach manual</button></p>':'')
+      +(candidates.length?'<form class="row" data-manual-local><label>PDF beside this ROM <select>'
+        +candidates.map(n=>'<option value="'+esc(n)+'">'+esc(n)+'</option>').join('')
+        +'</select></label><button type="submit" class="btn ghost">Attach nearby PDF</button></form>':'')
+      +'<form class="row" data-manual-link><label>External HTTPS PDF link <input type="url" required maxlength="2048" placeholder="https://example.com/manual.pdf"></label>'
+      +'<button type="submit" class="btn ghost">Attach link</button></form>'
+      +'<p><button type="button" class="btn ghost" data-manual-find>Find with Game Manuals</button></p>'
+      +'<div data-manual-results></div><p class="help" role="status" data-manual-status></p>';
+    content.querySelector('[data-manual-clear]')?.addEventListener('click',e=>save({kind:'clear'},e.currentTarget));
+    const local=content.querySelector('[data-manual-local]');
+    if(local)local.onsubmit=(event)=>{
+      event.preventDefault();
+      save({kind:'local',name:local.querySelector('select').value},local.querySelector('button'));
+    };
+    const direct=content.querySelector('[data-manual-link]');
+    direct.onsubmit=(event)=>{
+      event.preventDefault();
+      save({kind:'link',url:direct.querySelector('input').value},direct.querySelector('button'));
+    };
+    const find=content.querySelector('[data-manual-find]');
+    find.onclick=async()=>{
+      find.disabled=true;
+      status('Searching Game Manuals…');
+      const result=await request(url+'/search?'+query);
+      if(!stillHere()||!content.contains(find))return;
+      find.disabled=false;
+      const rows=(result.items||[]).filter(row=>external(row.url));
+      status(result.error||(!rows.length?'No manuals found.':'Select a result to attach its Archive.org reader.'));
+      const box=content.querySelector('[data-manual-results]');
+      box.innerHTML=rows.map((row,i)=>'<p>'+esc(row.title)+' '+link(external(row.url),'Open source')
+        +' <button type="button" class="mini" data-manual-save="'+i+'">Attach result</button></p>').join('');
+      box.querySelectorAll('[data-manual-save]').forEach(button=>button.onclick=()=>{
+        const row=rows[Number(button.dataset.manualSave)];
+        if(row)save({kind:'archive',identifier:row.identifier},button);
+      });
+    };
+  }
+  panel.addEventListener('toggle',async()=>{
+    if(!panel.open||started||!stillHere())return;
+    started=true;
+    draw(await request(url+'?'+query));
+  });
+}
+
 RENDER.game=async()=>{
   const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;
   const current=()=>version===pageVersion&&activePage==='game';
@@ -4013,6 +4123,8 @@ RENDER.game=async()=>{
       <form class="row" style="gap:8px;flex-wrap:wrap"><label for="game-tag-label">New tag</label>
         <input id="game-tag-label" required maxlength="64"><button type="submit" class="btn ghost">Add tag</button>
       </form></section>`:''}
+    ${d.rom_id?`<details class="card adv" id="game-manual-panel"><summary>Manual</summary>
+      <div id="game-manual-content"><p class="help">Loading manual…</p></div></details>`:''}
     ${gameVersionsCard(d)}
     ${gameOtherPlatformsCard(d)}
     <div class="card" id="game-journal"><h3>Play journal</h3><p class="help">Loading…</p></div>
@@ -4021,6 +4133,7 @@ RENDER.game=async()=>{
   wireVersionActions(d,current);
   wireOtherPlatforms(d,current);
   wireGameTags(d,current);
+  wireGameManual(d,current);
   if(d.title)gameJournal(d,current);
   if(d.title)gameTimeToBeat(d,current);
   if(d.title)gameTrendingMods(d,current);
