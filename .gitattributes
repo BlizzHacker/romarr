@@ -8,3 +8,5 @@ Dockerfile text eol=lf
 # LF. A Windows checkout with core.autocrlf would otherwise turn every shipped
 # theme into a failure (and a contributor's CRLF file is normalised on commit).
 romarr/themes/*.json text eol=lf
+packaging/aur/PKGBUILD text eol=lf
+packaging/aur/romarr text eol=lf

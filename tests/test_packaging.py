@@ -229,3 +229,65 @@ def test_launcher_moves_off_a_taken_port(launcher, monkeypatch):
         chosen = launcher.choose_port()
     assert chosen != taken
     assert 0 < chosen < 65536
+
+
+def test_new_channels_point_to_the_existing_release_artifacts():
+    """Check every new manifest against the existing stable-release pins."""
+    import base64
+    import hashlib
+    import xml.etree.ElementTree as ET
+
+    version = winget_dir().name
+    installer = next(winget_dir().glob("*.installer.yaml")).read_text(encoding="utf-8")
+    win_url = only(r"InstallerUrl: (\S+)", installer)
+    win_hash = only(r"InstallerSha256: (\w+)", installer).lower()
+    source_hash = only(r'^  sha256 "([0-9a-f]{64})"$', read("homebrew/Formula/romarr.rb"))
+    launcher_hash = hashlib.sha256(read("aur/romarr").encode()).hexdigest()
+
+    aur = read("aur/PKGBUILD")
+    aur_info = read("aur/.SRCINFO")
+    assert f"pkgver={version}" in aur
+    assert f"pkgver = {version}" in aur_info
+    assert f"sha256sums = {source_hash}" in aur_info
+    assert f"sha256sums = {launcher_hash}" in aur_info
+    assert source_hash in aur and launcher_hash in aur
+    assert f"archive/refs/tags/v{version}.tar.gz" in aur_info
+    assert "127.0.0.1" in read("aur/romarr")
+
+    nix = read("nix/default.nix")
+    assert f'version = "{version}";' in nix
+    source_sri = "sha256-" + base64.b64encode(bytes.fromhex(source_hash)).decode()
+    assert f'hash = "{source_sri}";' in nix
+
+    scoop = json.loads(read("scoop/bucket/romarr.json"))
+    assert scoop["version"] == version
+    assert scoop["architecture"] == {"64bit": {
+        "url": win_url, "hash": win_hash, "extract_dir": f"ROMarr-{version}-win-x64",
+    }}
+    assert scoop["bin"] == ["ROMarr.exe"]
+
+    nuspec = ET.fromstring(read("chocolatey/romarr.nuspec"))
+    assert nuspec.findtext("./{*}metadata/{*}version") == version
+    chocolatey = read("chocolatey/tools/chocolateyinstall.ps1")
+    assert all(pin in chocolatey for pin in (win_url, win_hash, f"ROMarr-{version}-win-x64", ".ignore"))
+
+
+def test_cosmos_market_template_is_complete_and_does_not_publish_a_host_port():
+    """The store layout is complete and first-run access stays admin-only."""
+    directory = PKG / "cosmos/servapps/ROMarr"
+    manifest = json.loads((directory / "cosmos-compose.json").read_text(encoding="utf-8"))
+    description = json.loads((directory / "description.json").read_text(encoding="utf-8"))
+    assert {"name", "description", "longDescription", "tags", "repository",
+            "image", "supported_architectures"} <= description.keys()
+    assert description["supported_architectures"] == ["amd64", "arm64"]
+    assert (directory / "icon.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+    assert any((directory / "screenshots").glob("*.png"))
+    assert manifest["minVersion"] == "0.7.6"
+    service = manifest["services"]["{ServiceName}"]
+    digest = only(TRUENAS_IMAGE, read("truenas/ix-dev/community/romarr/ix_values.yaml"))
+    assert service["image"] == f"ghcr.io/blizzhacker/romarr:{winget_dir().name}@{digest}"
+    assert "ports" not in service
+    assert {mount["target"] for mount in service["volumes"]} == {"/config", "/roms", "/downloads"}
+    route, = service["routes"]
+    assert route["target"] == "http://{ServiceName}:6868"
+    assert route["AuthEnabled"] and route["AuthAdmin"]

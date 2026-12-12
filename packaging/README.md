@@ -18,8 +18,13 @@ steps for all of them: [docs/STORES.md](../docs/STORES.md).
 | [`terramaster/`](terramaster/) | TerraMaster TOS 6 Docker Manager project |
 | [`ugreen/`](ugreen/) | UGREEN UGOS Pro Docker project |
 | [`openmediavault/`](openmediavault/) | openmediavault compose plugin |
+| [`aur/`](aur/) | Arch Linux User Repository |
+| [`nix/`](nix/) | Local Nix package |
+| [`scoop/`](scoop/) | Scoop (Windows x64) |
+| [`chocolatey/`](chocolatey/) | Chocolatey (Windows x64) |
+| [`cosmos/`](cosmos/) | Cosmos Cloud Market |
 
-Each folder mirrors the path layout of the store's own repository, so a
-submission is a copy of the folder's contents. `tests/test_packaging.py` and
+Most folders mirror the store’s repository layout. See each channel’s
+README for the files to submit and any shared prerequisites. `tests/test_packaging.py` and
 `tests/test_nas_packaging.py` keep their versions, image tags and ports in step.
 The NAS install guide is [docs/NAS.md](../docs/NAS.md).
