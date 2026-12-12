@@ -580,12 +580,16 @@ class Metadata:
 
     @staticmethod
     def _ask(spec: dict, cfg: dict, term: str, context: dict) -> GameInfo:
+        is_moby = spec is PROVIDERS.get("mobygames")
         try:
             if spec.get("context"):
+                if is_moby:
+                    context = {**context, "moby_configured": True}
                 return spec["lookup"](cfg, term, context)
             return spec["lookup"](cfg, term)
         except Exception as exc:
-            log.warning("metadata provider %r raised: %s", cfg.get("type"), exc)
+            log.warning("metadata provider %r raised: %s", cfg.get("type"),
+                        type(exc).__name__ if is_moby else exc)
             return GameInfo()
 
     def identify(self, *, verification=None, filename: str = "",

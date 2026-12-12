@@ -16048,6 +16048,7 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"ok": False,
                                             "message": "unknown provider"})
                 cfg = dict(body or {})
+                moby_saved = False
                 if cfg.get("id"):
                     old_cfg = service.store.get_item("metadata_providers",
                                                      str(cfg["id"])) or {}
@@ -16057,6 +16058,8 @@ def make_handler(service: ROMarr):
                         # that is stored rather than on an empty one.
                         if cfg.get(key, "") in ("********", ""):
                             cfg[key] = old_cfg.get(key, "")
+                            if key == "api_key" and old_cfg.get("type") == "mobygames":
+                                moby_saved = spec is _MP.get("mobygames")
                     # Identity fields that are not secret (ScreenScraper's
                     # dev_id, a username) come back too when the request left
                     # them out; a value the form sent is kept as sent.
@@ -16064,6 +16067,8 @@ def make_handler(service: ROMarr):
                         cfg.setdefault(key, value)
                 try:
                     context = {"platform": "snes"}
+                    if moby_saved:
+                        context["moby_configured"] = True
                     if cfg.get("type") == "launchbox":
                         context["launchbox_catalog"] = service.launchbox_catalog
                         if not service.launchbox_catalog.status()["available"]:

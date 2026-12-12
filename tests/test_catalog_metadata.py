@@ -122,7 +122,7 @@ def test_screenscraper_miss_falls_back_only_in_existing_provider_order(tmp_path,
 
 @pytest.fixture
 def moby(monkeypatch):
-    monkeypatch.setattr(cm, "_moby_next", cm.collections.OrderedDict())
+    monkeypatch.setattr(cm, "_moby_scopes", [])
     monkeypatch.setattr(cm, "_moby_cache", cm.collections.OrderedDict())
     return {
         "title": "Chrono Trigger", "game_id": 12,
@@ -155,13 +155,11 @@ def test_moby_v2_matches_exact_platform_credits_and_caches(moby, monkeypatch):
     assert called[0][1]["params"]["api_key"] == "fixture+secret"
     assert called[0][1]["allow_redirects"] is False
     assert "fixture+secret" not in repr(cm._moby_cache)
-    assert "fixture+secret" not in repr(cm._moby_next)
+    assert "fixture+secret" not in repr(cm._moby_scopes)
 
 
-def test_moby_cache_and_backoff_are_isolated_by_private_credential_fingerprint(moby, monkeypatch):
+def test_moby_cache_and_backoff_are_isolated_by_opaque_credential_scope(moby, monkeypatch):
     """Different credentials neither share a cached answer nor inherit backoff."""
-    import hashlib
-
     seen = []
     first, second = "fixture-key-a", "fixture-key-b"
 
@@ -179,11 +177,13 @@ def test_moby_cache_and_backoff_are_isolated_by_private_credential_fingerprint(m
     assert cm._moby({"api_key": first}, "Chrono Trigger", context) == a
     assert cm._moby({"api_key": second}, "Chrono Trigger", context) == b
     assert seen == [first, second]
-    fingerprints = list(cm._moby_next)
-    assert {key[0] for key in cm._moby_cache} == set(fingerprints)
+    scopes = cm._moby_scopes
+    assert len(scopes) == 2
+    assert {key[0] for key in cm._moby_cache} == {scope.identity for scope in scopes}
+    assert all(type(scope.identity) is object for scope in scopes)
+    assert scopes[0]._credential is first and scopes[1]._credential is second
     for credential in (first, second):
-        raw = credential.encode()
-        assert all(raw not in fp and fp != hashlib.sha256(raw).digest() for fp in fingerprints)
+        assert credential not in repr(scopes)
         assert credential not in repr(cm._moby_cache)
     assert not cm._moby({"api_key": "\ud800"}, "Chrono Trigger", context).found
     assert seen == [first, second]
@@ -213,6 +213,109 @@ def test_moby_honors_429_does_not_log_key_and_rejects_ambiguous_or_untrusted_dat
     wire_log = logging.LogRecord("urllib3.connectionpool", logging.DEBUG, "x.py", 1,
                                  'GET %s', ("/v2/games?api_key=fixture",), None)
     assert not logging.getLogger("urllib3.connectionpool").filter(wire_log)
+
+
+def test_moby_preview_capacity_does_not_starve_saved_provider_or_discard_backoff(moby, monkeypatch):
+    """Unsaved previews have their own cap and cannot evict another key's quota."""
+    monkeypatch.setattr(cm, "MOBY_PREVIEW_SCOPES", 1)
+    now = [10.0]
+    monkeypatch.setattr(cm.time, "monotonic", lambda: now[0])
+    seen = []
+
+    def get(url, **kwargs):
+        key = kwargs["params"]["api_key"]
+        seen.append(key)
+        if key == "rate-limited-preview":
+            return Response(status=429, headers={"Retry-After": "600"})
+        return Response(json.dumps({"games": [moby]}).encode())
+
+    monkeypatch.setattr(cm.requests, "get", get)
+    def lookup(key, configured=False, game="Chrono Trigger"):
+        return cm._moby({"api_key": key}, game,
+                        {"platform": "snes", "moby_configured": configured})
+
+    assert not lookup("rate-limited-preview").found
+    assert not lookup("additional-preview").found
+    assert seen == ["rate-limited-preview"]
+    assert lookup("configured-key", configured=True).found
+    assert lookup("configured-key").found  # a test using a saved key shares its cache
+    assert not lookup("configured-key", game="Another title").found
+    assert seen == ["rate-limited-preview", "configured-key"]
+    now[0] = 315  # preview TTL elapsed; server-mandated backoff has not
+    assert not lookup("additional-preview").found
+    assert not lookup("rate-limited-preview").found
+    assert len(cm._moby_scopes) == 2
+    now[0] = 611
+    assert lookup("additional-preview").found
+    assert seen == ["rate-limited-preview", "configured-key", "additional-preview"]
+    assert len(cm._moby_scopes) == 2
+    assert all(scope._credential != "rate-limited-preview" for scope in cm._moby_scopes)
+
+
+def test_rotate_saved_moby_credential_over_http_uses_new_scope(moby, tmp_path, monkeypatch, caplog):
+    """Exercise normal identify, masked Test, and API key rotation on the real handler."""
+    monkeypatch.setattr(cm, "MOBY_PREVIEW_SCOPES", 0)
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "romarr.json"), "ROMARR_API_KEY": "local-fixture"})
+    seen = []
+    first, second = "saved-fictional-first", "saved-fictional-second"
+
+    def get(url, **kwargs):
+        credential = kwargs["params"]["api_key"]
+        seen.append(credential)
+        game = {**moby, "description": "old answer" if credential == first else "new answer"}
+        return Response(json.dumps({"games": [game]}).encode())
+
+    monkeypatch.setattr(cm.requests, "get", get)
+    with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(service)) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}/api/v1/metadataprovider"
+        try:
+            with requests.Session() as client:
+                client.trust_env = False
+                client.headers["X-Api-Key"] = "local-fixture"
+
+                def save(secret, **extra):
+                    response = client.post(base, json={"type": "mobygames", "api_key": secret, **extra},
+                                           timeout=5)
+                    assert response.status_code == 200 and secret not in response.text
+                    saved = response.json()
+                    assert saved["api_key"] == "********"
+                    return saved["id"]
+
+                rid = save(first)
+                # Unsaved test credentials cannot use reserved slots, even if they send a saved ID.
+                preview = client.post(base + "/test",
+                                      json={"type": "mobygames", "id": rid, "api_key": "unsaved"},
+                                      timeout=5)
+                assert preview.status_code == 200 and not preview.json()["ok"] and not seen
+                masked = client.post(base + "/test", json={"type": "mobygames", "id": rid}, timeout=5)
+                assert masked.status_code == 200 and masked.json()["ok"] and seen == [first]
+                def identify():
+                    """Lookup through the current published provider configuration."""
+                    return service.metadata.identify(filename="Chrono Trigger.sfc", platform="snes")
+
+                assert identify().summary == "old answer"
+                assert save(second, id=rid) == rid
+                assert identify().summary == "new answer"
+                assert identify().summary == "new answer"
+                assert seen == [first, second]
+                assert all(value not in caplog.text for value in (first, second))
+        finally:
+            server.shutdown()
+
+
+def test_moby_unexpected_transport_failure_does_not_log_credentials(moby, monkeypatch, caplog):
+    """Even an unexpected transport exception cannot print secret-bearing request text."""
+    secret = "fixture-secret-in-exception"
+
+    def get(*args, **kwargs):
+        raise RuntimeError("network adapter error for " + kwargs["params"]["api_key"])
+
+    monkeypatch.setattr(cm.requests, "get", get)
+    chain = metadata.Metadata([{"type": "mobygames", "api_key": secret}])
+    assert not chain.identify(filename="Chrono Trigger.sfc", platform="snes").found
+    assert "RuntimeError" in caplog.text
+    assert secret not in caplog.text
 
 
 def test_provider_http_schema_and_masking(tmp_path, monkeypatch):

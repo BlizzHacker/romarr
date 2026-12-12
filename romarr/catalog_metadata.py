@@ -3,9 +3,9 @@ from __future__ import annotations
 
 import collections
 import contextlib
+from dataclasses import dataclass, field
 import datetime
 import email.utils
-import hmac
 import html
 import io
 import json
@@ -42,6 +42,10 @@ MOBY_HOST = "https://api.mobygames.com/v2/games"
 MOBY_BYTES = 2 * 1024 * 1024
 MOBY_SPACING = 10
 MOBY_CACHE_ITEMS = 512
+MOBY_CREDENTIAL_SCOPES = 128
+MOBY_PREVIEW_SCOPES = 16
+MOBY_CACHE_TTL = 3600
+MOBY_PREVIEW_TTL = 300
 CHUNK = 64 * 1024
 
 
@@ -403,9 +407,53 @@ class _MobyLogFilter(logging.Filter):
 
 logging.getLogger("urllib3.connectionpool").addFilter(_MobyLogFilter())
 _moby_lock = threading.Lock()
-_moby_fingerprint_key = secrets.token_bytes(32)
-_moby_next: collections.OrderedDict[bytes, float] = collections.OrderedDict()
 _moby_cache: collections.OrderedDict[tuple, tuple[float, GameInfo]] = collections.OrderedDict()
+
+
+@dataclass(slots=True, eq=False)
+class _MobyScope:
+    """Private per-credential quota slot; its opaque cache identity carries no secret."""
+
+    _credential: str = field(repr=False)
+    identity: object = field(default_factory=object, init=False)
+    configured: bool = False
+    last_used: float = 0
+    next_at: float = 0
+
+    def ttl(self) -> int:
+        """Allow longer-lived cached lookups for saved providers than for previews."""
+        return MOBY_CACHE_TTL if self.configured else MOBY_PREVIEW_TTL
+
+
+_moby_scopes: list[_MobyScope] = []
+
+
+def _moby_scope(key: str, now: float, configured: bool) -> _MobyScope | None:
+    """Reuse the quota for equal credentials, never deriving a key from a secret.
+
+    Called under the cache lock. Store only a reference to the existing immutable
+    credential string, never a persisted identifier or another encoded copy.
+    Unsaved previews cannot allocate a reserved saved-provider slot.
+    """
+    try:
+        encoded = key.encode()
+    except UnicodeEncodeError:
+        return None
+    _moby_scopes[:] = [scope for scope in _moby_scopes
+                      if max(scope.next_at, scope.last_used + scope.ttl()) > now]
+    configured_count = sum(scope.configured for scope in _moby_scopes)
+    for scope in _moby_scopes:
+        if secrets.compare_digest(scope._credential.encode(), encoded):
+            if configured and configured_count < MOBY_CREDENTIAL_SCOPES:
+                scope.configured = True
+            return scope
+    used = configured_count if configured else len(_moby_scopes) - configured_count
+    capacity = MOBY_CREDENTIAL_SCOPES if configured else MOBY_PREVIEW_SCOPES
+    if used >= capacity:
+        return None  # don't evict a live rate-limit slot to make another upstream call
+    scope = _MobyScope(key, configured=configured, last_used=now)
+    _moby_scopes.append(scope)
+    return scope
 
 
 def _moby_retry(raw: str) -> float:
@@ -426,25 +474,21 @@ def _moby(cfg: dict, title: str, context: dict) -> GameInfo:
     if (not isinstance(key, str) or not 1 <= len(key) <= 300 or key == "********"
             or not names or not wanted or len(title) > 128):
         return GameInfo()
-    # Keep cache and rate limits credential-scoped without storing an unkeyed
-    # digest (or a reusable credential) in either in-memory map.
-    try:
-        fingerprint = hmac.digest(_moby_fingerprint_key, key.encode(), "sha256")
-    except UnicodeEncodeError:
-        return GameInfo()
-    cache_key = (fingerprint, slug, wanted)
-    now = time.monotonic()
     with _moby_lock:
+        now = time.monotonic()
+        scope = _moby_scope(key, now, context.get("moby_configured") is True)
+        if scope is None:
+            return GameInfo()
+        cache_key = (scope.identity, slug, wanted)
         cached = _moby_cache.get(cache_key)
         if cached and cached[0] > now:
+            scope.last_used = now
             _moby_cache.move_to_end(cache_key)
             return cached[1]
-        if _moby_next.get(fingerprint, 0) > now:
+        if scope.next_at > now:
             return GameInfo()  # no busy-wait inside imports and page requests
-        _moby_next[fingerprint] = now + MOBY_SPACING
-        _moby_next.move_to_end(fingerprint)
-        if len(_moby_next) > 128:
-            _moby_next.popitem(last=False)
+        scope.last_used = now
+        scope.next_at = now + MOBY_SPACING
     try:
         output = io.BytesIO()
         with requests.get(MOBY_HOST, params={"title": title, "format": "normal", "limit": 20,
@@ -453,7 +497,7 @@ def _moby(cfg: dict, title: str, context: dict) -> GameInfo:
                           allow_redirects=False) as response:
             if response.status_code == 429:
                 with _moby_lock:
-                    _moby_next[fingerprint] = max(_moby_next.get(fingerprint, 0),
+                    scope.next_at = max(scope.next_at,
                         time.monotonic() + _moby_retry(response.headers.get("Retry-After", "")))
                 return GameInfo()
             if response.status_code != 200:
@@ -468,7 +512,8 @@ def _moby(cfg: dict, title: str, context: dict) -> GameInfo:
         log.warning("MobyGames metadata lookup could not be completed")
         return GameInfo()
     with _moby_lock:
-        _moby_cache[cache_key] = (time.monotonic() + (3600 if info.found else 300), info)
+        scope.last_used = time.monotonic()
+        _moby_cache[cache_key] = (scope.last_used + (scope.ttl() if info.found else MOBY_PREVIEW_TTL), info)
         _moby_cache.move_to_end(cache_key)
         if len(_moby_cache) > MOBY_CACHE_ITEMS:
             _moby_cache.popitem(last=False)
