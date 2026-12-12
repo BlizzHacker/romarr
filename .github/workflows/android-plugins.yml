@@ -97,7 +97,16 @@ jobs:
 
       - name: Device log
         if: always()
-        run: adb logcat -d -s ROMarrPlugins python.stdout python.stderr TestRunner AndroidRuntime > logcat.txt 2>&1 || true
+        timeout-minutes: 2
+        # adb waits for a device forever when none booted, which once held
+        # this job until its 90-minute limit and lost the build's own log.
+        run: |
+          if adb get-state > /dev/null 2>&1; then
+            timeout 60 adb logcat -d -s ROMarrPlugins python.stdout python.stderr TestRunner AndroidRuntime \
+              > logcat.txt 2>&1 || true
+          else
+            echo "No emulator is running, so there is no device log."
+          fi
 
       - name: Keep the reports
         if: always()
