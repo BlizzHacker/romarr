@@ -86,6 +86,7 @@ from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it
 from .discord_bot import DiscordBot
 from . import clamav, scanners, nup, mdm
 from . import repack_unpack
+from . import builtin_plugins  # add-on connections switch on here
 from .emulators import EmulatorHub
 from .libretro import CoreHub
 from .cartridge import CartridgeHub
@@ -119,7 +120,8 @@ from .catalogue import (Submission, check_source, facets as hub_facets,
 from .frontends import FORMATS as FRONTEND_FORMATS
 from .free_game_collector import FreeGameCollector
 from .metadata import PROVIDERS as METADATA_PROVIDERS, SECRET_FIELDS as METADATA_SECRET_FIELDS
-from .notify import (NOTIFIERS, ON_BAD_DUMP, ON_FAILURE, Message, Notifier,
+from .notify import all_types as notify_all_types, spec_for as notify_spec_for
+from .notify import (ON_BAD_DUMP, ON_FAILURE, Message, Notifier,
                      failed, grabbed, import_digest, imported,
                      FIELD_HELP, FIELD_LABELS, send_test,
                      update_available)
@@ -5547,7 +5549,10 @@ class ROMarr:
         self.notifier = Notifier(
             self.store.list_items("connections"),
             base_url=(os.environ.get("ROMARR_PUBLIC_URL")
-                      or str(self.store.settings.get("public_url") or "")))
+                      or str(self.store.settings.get("public_url") or "")),
+            # Read live, so switching a connector plugin off on the Plugins
+            # or Connections page stops its deliveries at once.
+            plugin_enabled=lambda slug: builtin_plugins.enabled(self.store.settings, slug))
 
     def profile_for(self, platform: Any = None) -> ReleaseProfile:
         """Resolve the release profile for a given platform, with fallback to global."""
@@ -15014,9 +15019,19 @@ def make_handler(service: ROMarr):
                 # Both shapes: the provider cards read the flat list, and
                 # the generic editor reads per-type field definitions. A
                 # webhook URL IS the credential for most of these, so it is
-                # a secret field.
+                # a secret field. Add-on types from built-in connector
+                # plugins (romarr/connectors) appear only while switched on;
+                # `addons` lists every one of them for the plugin switches.
+                settings = service.store.settings
                 types = {}
-                for name, spec in NOTIFIERS.items():
+                listed = {}
+                for name, spec in notify_all_types().items():
+                    plugin = spec.get("plugin")
+                    if plugin and not builtin_plugins.enabled(settings, plugin):
+                        continue
+                    listed[name] = spec
+                    labels = spec.get("field_labels") or {}
+                    helps = spec.get("field_help") or {}
                     types[name] = {
                         "label": spec["label"], "protocol": "notification",
                         "fields": [
@@ -15025,24 +15040,29 @@ def make_handler(service: ROMarr):
                             {"name": "enable", "label": "Enable",
                              "type": "bool", "default": True},
                         ] + [
-                            {"name": f, "label": FIELD_LABELS.get(f, f.replace("_", " ").title()),
+                            {"name": f, "label": labels.get(f) or FIELD_LABELS.get(
+                                f, f.replace("_", " ").title()),
                              "type": ("secret" if f in ("url", "token",
                                                         "password", "key", "secret")
                                       else "text"),
                              "default": "",
-                             "help": (spec["help"] if f == "url" else
-                                      FIELD_HELP.get(f, ""))}
+                             "help": (helps.get(f) or (spec["help"] if f == "url" else
+                                      FIELD_HELP.get(f, "")))}
                             for f in spec["fields"]
                         ] + [
                             {"name": "events", "label": "Events", "type": "list",
+                             "default": list(spec.get("default_events") or []),
                              "help": "grab, import, upgrade, failure, "
                                      "bad-dump, update. Empty means all."},
                         ],
                     }
                 return self._json(200, {"types": types, "list": [
                     {"name": name, "label": spec["label"],
-                     "fields": list(spec["fields"]), "help": spec["help"]}
-                    for name, spec in NOTIFIERS.items()]})
+                     "fields": list(spec["fields"]), "help": spec["help"],
+                     "category": spec.get("category", ""),
+                     "plugin": spec.get("plugin", "")}
+                    for name, spec in listed.items()],
+                    "addons": builtin_plugins.connector_catalogue(settings)})
             if route.path == "/api/v1/tag":
                 return self._json(200, {
                     "tags": service.store.settings.get("_tags") or {}})
@@ -17078,10 +17098,14 @@ def make_handler(service: ROMarr):
                 # may not be saved yet. Answer for that connection -- not for
                 # whatever happens to be stored -- or a brand-new webhook can
                 # never be tested before it is saved.
-                spec = NOTIFIERS.get(str(body.get("type")).lower())
+                spec = notify_spec_for(body.get("type"))
                 if spec is None:
                     return self._json(200, {"ok": False,
                                             "message": "unknown connection type"})
+                if spec.get("plugin") and not builtin_plugins.enabled(
+                        service.store.settings, spec["plugin"]):
+                    return self._json(200, {"ok": False, "message":
+                                            f"Turn on the {spec['label']} plugin first."})
                 cfg = dict(body)
                 if cfg.get("id"):
                     old_cfg = service.store.get_item("connections",
