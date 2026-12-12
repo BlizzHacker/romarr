@@ -40,8 +40,13 @@ def test_every_sidebar_label_has_a_german_string():
 
 def test_every_catalog_key_is_text_the_ui_shows():
     from pathlib import Path
+    import romarr.capabilities
     import romarr.ui
-    source = Path(romarr.ui.__file__).read_text(encoding="utf-8").replace("\\u2014", "\u2014")
+    # The capability directory's group, kind and status labels come from the
+    # API (romarr/capabilities.py) and are translated in the browser with t().
+    source = "\n".join(
+        Path(module.__file__).read_text(encoding="utf-8")
+        for module in (romarr.ui, romarr.capabilities)).replace("\\u2014", "\u2014")
     for path in i18n.LOCALE_DIR.glob("*.json"):
         data = json.loads(path.read_text(encoding="utf-8"))
         for key, value in data.items():

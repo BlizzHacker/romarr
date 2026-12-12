@@ -254,7 +254,7 @@ The image includes archive tools. **ROM Hub is included on amd64/arm64; it is un
 
 **Want automatic downloads?** Add a library, a download client and a search source in **Setup Guide**. Use **Interactive Search** for your first game so you can inspect the results before grabbing one. Follow it through **Queue** and **History**. [Walkthrough](docs/GETTING-STARTED.md#find-and-download-a-game).
 
-**Want plugins?** Open **Hub → Plugins**, choose a plugin, click **Install**, and add a **ROM Hub** download client for searchable plugins. ROM Hub is the plugin host; each plugin adds a particular source or capability. [Available examples and exact steps](docs/PLUGINS.md).
+**Want plugins?** Open **Hub → Plugins**, choose a plugin, click **Install**, and add a **ROM Hub** download client for searchable plugins. ROM Hub is the plugin host; each plugin adds a particular source or capability. [Available examples and exact steps](docs/PLUGINS.md). To see every feature and plugin in one list, open **Hub → All Capabilities**. [Capability directory](docs/CAPABILITIES.md).
 
 ## What else is included?
 
@@ -304,6 +304,7 @@ You can use Cartridge alongside your existing setup or keep using your favorite 
 | Safely rename existing library files | [Preview, selection and rollback guide](docs/EXISTING-LIBRARY-RENAME.md) |
 | Installation, Windows, backups, updates and environment variables | [Install guide](docs/INSTALL.md) |
 | Update channels, Nightly requirements and PR previews | [Update channels guide](docs/UPDATE-CHANNELS.md) |
+| Everything ROMarr can do, in one searchable list | [Capability directory](docs/CAPABILITIES.md) |
 | Plugin availability and installation | [ROM Hub guide](docs/PLUGINS.md) |
 | API, library routing, players and browser downloads | [Feature reference](docs/FEATURES.md) |
 | Current work and requested features | [Roadmap](ROADMAP.md) |

@@ -1529,6 +1529,7 @@ NAV = [
         ('switch', 'Switch Updates & DLC', 'switch_gaps'),
     ]),
     ('Hub', [
+        ('capabilities', 'All Capabilities', None),
         ('hub', 'Plugins', None),
         ('emulators', 'Emulators', None),
         ('portal', 'Library & Devices', None),
@@ -2030,7 +2031,7 @@ function go(pageSpec){
   sidebarSyncNav(page==='game'?'library':page);
   const titles={soundtracks:'Soundtracks',switch:'Switch Updates & DLC',library:'Games',game:'Game',add:'Add New Game',search:'Interactive Search',
     missing:'Wanted — Missing',lists:'Import Lists',stats:'Statistics',
-    discover:'Discover',ecosystem:'The Ecosystem',peers:'Friends',handheld:'Handheld Sync',
+    discover:'Discover',capabilities:'Everything ROMarr Can Do',ecosystem:'The Ecosystem',peers:'Friends',handheld:'Handheld Sync',
     queue:'Queue',history:'History',media:'Media Management',profiles:'Profiles',
     indexers:'Indexers',clients:'Download Clients',libraries:'Libraries',
     general:'General',themes:'Themes',
@@ -7026,6 +7027,145 @@ RENDER.handheld=async()=>{
   };
   paint(); startPoll();
 };
+/* ---------------- capability directory ---------------- */
+// One place for everything ROMarr can do: built-in features, built-in plugins
+// and ROM Hub plugins (official, community and newly published), grouped by
+// what they do. Each card carries the one action that gets it going.
+const CAP_OS_MARK={yes:'✓',limited:'◐',server:'⇄',no:'✕'};
+const CAP_OS_WORD={yes:'works',limited:'works with limits',server:'through your ROMarr server',no:'not available'};
+const CAP_DOCS='https://github.com/BlizzHacker/romarr/blob/main/docs/';
+RENDER.capabilities=async()=>{
+  const version=typeof pageVersion==='number'?pageVersion:null;
+  const current=()=>version===null||(version===pageVersion&&activePage==='capabilities');
+  const p=$('#page');
+  const st={q:'',group:'',kind:'',os:'',status:'',platform:''};
+  const groupArg=String(ROUTE_ARGS[0]||'');
+  if(/^[a-z]+$/.test(groupArg)) st.group=groupArg;
+  let data=null, seq=0, timer=null;
+  p.innerHTML=`<div class="card" id="cap-head"><h3>Everything ROMarr can do</h3>
+    <p class="help" id="cap-sum">Reading features and plugins…</p>
+    <div class="row" style="flex-wrap:wrap;gap:8px">
+      <input id="cap-q" type="search" maxlength="120" style="flex:2;min-width:220px"
+        placeholder="Search: handheld, BIOS, Discord, PSX, debrid…" aria-label="Search capabilities">
+      <select id="cap-kind" aria-label="Kind"><option value="">Built in and plugins</option>
+        <option value="feature">Built in</option><option value="plugin">All plugins</option>
+        <option value="official">Official plugins</option><option value="unofficial">Community plugins</option></select>
+      <select id="cap-os" aria-label="Works on"><option value="">Any platform</option></select>
+      <select id="cap-status" aria-label="Status"><option value="">Any status</option>
+        <option value="here">Works on this install</option><option value="ready">Ready to use</option>
+        <option value="todo">Needs something from you</option><option value="not_installed">Not installed</option></select>
+      <select id="cap-platform" aria-label="Game system"><option value="">Any game system</option></select>
+    </div>
+    <div class="cat-bar" id="cap-groups" style="border-bottom:0;margin-bottom:0;padding-bottom:0"></div>
+    <p class="help" id="cap-notice" style="display:none"></p></div>
+    <div id="cap-list"><div class="empty">Reading everything ROMarr can do…</div></div>`;
+  const osBadges=it=>Object.entries(data.os_labels||{}).map(([k,label])=>{
+    const v=(it.os||{})[k]||'no';
+    const note=k==='android'?(it.android_note||''):(it.os_note||'');
+    return '<span class="pill cap-os cap-os-'+esc(v)+'" title="'+esc(label+': '+t(CAP_OS_WORD[v]||v)+(note&&v!=='yes'?' — '+note:''))
+      +'" style="opacity:'+(v==='no'?'.45':'1')+'">'+esc(CAP_OS_MARK[v]||'')+' '+esc(label)+'</span>';
+  }).join(' ');
+  const card=it=>{
+    const a=it.action||{};
+    const primary=a.kind==='none'
+      ?'<span class="help" style="margin:0">'+esc(a.label||'')+'</span>'
+      :'<button class="mini accent" data-cap-go="'+esc(it.id)+'">'+esc(a.label||'Open')+'</button>';
+    const systems=(it.platforms||[]);
+    const caps=(it.capability_labels||[]).map(c=>'<span class="pill">'+esc(c)+'</span>').join(' ');
+    const by=it.author?'<span class="help" style="margin:0"> by '+esc(it.author)+'</span>':'';
+    const more=[];
+    if(it.docs) more.push('<a class="mini" href="'+esc(CAP_DOCS+it.docs)+'" target="_blank" rel="noopener noreferrer">Docs</a>');
+    if(it.repository&&/^https:\/\//.test(it.repository)) more.push('<a class="mini" href="'+esc(it.repository)+'" target="_blank" rel="noopener noreferrer">Source</a>');
+    return `<div class="pcard cap-card" data-cap="${esc(it.id)}">
+      <h4>${esc(it.name)} <span class="pill">${esc(t(it.kind_label||''))}</span>${it.new?' <span class="pill" style="border-color:var(--accent)">New</span>':''}${by}</h4>
+      <div class="desc">${esc(it.summary||'')}</div>
+      ${caps?'<div style="margin-top:6px">'+caps+'</div>':''}
+      <div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:4px">${osBadges(it)}</div>
+      ${systems.length?'<div class="help" style="margin:6px 0 0">'+esc(t('Game systems'))+': '+esc(systems.slice(0,12).join(', '))+(systems.length>12?' +'+(systems.length-12):'')+'</div>':''}
+      <div class="rowact" style="margin-top:8px;flex-wrap:wrap;gap:6px;align-items:center">
+        <span class="${(it.status==='ready'||it.status==='on')?'dot-ok':'dot-off'}"></span>
+        <span class="help" style="margin:0">${esc(t(it.status_label||''))}</span>
+        ${primary}${more.join('')}</div></div>`;
+  };
+  const paintFilters=()=>{
+    const f=data.facets||{};
+    const g=$('#cap-groups');
+    if(g) g.innerHTML='<span class="chip'+(st.group?'':' on')+'" data-cap-group="">'+esc(t('All'))+' '+fmt((data.summary||{}).total)+'</span>'
+      +(f.groups||[]).map(x=>'<span class="chip'+(st.group===x.id?' on':'')+'" data-cap-group="'+esc(x.id)+'" title="'+esc(x.blurb)+'">'
+        +esc(t(x.label))+' '+fmt(x.count)+'</span>').join('');
+    const os=$('#cap-os');
+    if(os&&os.options.length<2) for(const x of f.os||[]){
+      const o=document.createElement('option');o.value=x.id;
+      o.textContent=x.label+(x.id===data.here?' ('+t('this install')+')':'');os.appendChild(o);}
+    const pl=$('#cap-platform');
+    if(pl&&pl.options.length<2) for(const [name,count] of f.platforms||[]){
+      const o=document.createElement('option');o.value=name;o.textContent=name+' ('+count+')';pl.appendChild(o);}
+    document.querySelectorAll('[data-cap-group]').forEach(el=>el.onclick=()=>{st.group=el.dataset.capGroup;refresh();});
+  };
+  const paint=()=>{
+    const s=data.summary||{};
+    const sum=$('#cap-sum');
+    if(sum) sum.textContent=fmt(s.total)+' '+t('capabilities')+': '+fmt(s.features)+' '+t('built in')+', '
+      +fmt(s.plugins)+' '+t('plugins')+' ('+fmt(s.official)+' '+t('official')+', '+fmt(s.unofficial)+' '+t('community')+')'
+      +(s.new?', '+fmt(s.new)+' '+t('newly published'):'')+'. '+fmt(s.ready)+' '+t('ready to use here.');
+    const n=$('#cap-notice');
+    if(n){n.textContent=data.notice||data.error||'';n.style.display=(data.notice||data.error)?'':'none';}
+    paintFilters();
+    const list=$('#cap-list');
+    if(!list) return;
+    const items=data.items||[];
+    if(!items.length){list.innerHTML='<div class="empty">'+esc(t('Nothing matches. Try fewer words or clear a filter.'))+'</div>';return;}
+    const byGroup=new Map();
+    for(const it of items){if(!byGroup.has(it.group))byGroup.set(it.group,[]);byGroup.get(it.group).push(it);}
+    const label=id=>((data.facets||{}).groups||[]).find(x=>x.id===id)||{label:id,blurb:''};
+    list.innerHTML=[...byGroup.entries()].map(([gid,rows])=>`<div class="card"><h3>${esc(t(label(gid).label))}
+      <span class="help" style="font-weight:400">${fmt(rows.length)}</span></h3>
+      <p class="help">${esc(t(label(gid).blurb||''))}</p>
+      <div class="pgrid">${rows.map(card).join('')}</div></div>`).join('')
+      +'<p class="help">'+esc(t('Missing something? Add a community plugin catalogue on the Plugins page, or ask for it with Report an issue or idea.'))+'</p>';
+    list.querySelectorAll('[data-cap-go]').forEach(b=>b.onclick=()=>act(b));
+  };
+  const act=async b=>{
+    const it=(data.items||[]).find(x=>x.id===b.dataset.capGo);
+    if(!it) return;
+    const a=it.action||{};
+    if(a.kind==='open'){go(a.page||'library');return;}
+    if(a.kind==='configure'){return pluginDashboard(it.slug,()=>go('capabilities'+(st.group?'/'+st.group:'')));}
+    if(it.kind==='community'||it.kind==='local'){
+      if(!confirm(t('This plugin comes from a catalogue that is not ROMarr’s own. Installing it runs its author’s code. Install it?'))) return;
+    }
+    b.disabled=true;b.textContent=t('Working…');
+    let r={};
+    try{
+      const res=await fetch('/api/v1/capabilities/activate',{method:'POST',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({id:it.id})});
+      try{r=await res.json();}catch(_){r={};}
+      if(!res.ok&&r.ok!==false) r={ok:false,error:'HTTP '+res.status};
+    }catch(e){r={ok:false,error:e&&e.message?e.message:'ROMarr did not answer.'};}
+    if(!current()) return;
+    if(!r.ok){toast(r.error||t('That did not work. Check the server log.'));b.disabled=false;b.textContent=a.label||'';return;}
+    if(r.warning) toast(r.warning);
+    const next=r.next||{};
+    if(next.configure){toast(t('Done. Here is how to set it up.'));return pluginDashboard(next.configure,()=>go('capabilities'+(st.group?'/'+st.group:'')));}
+    if(next.page){toast(t('Turned on.'));return go(next.page);}
+    refresh();
+  };
+  const refresh=async()=>{
+    const my=++seq;
+    const qs=new URLSearchParams();
+    for(const [k,v] of Object.entries(st)) if(v) qs.set(k,v);
+    const d=await j('/api/v1/capabilities?'+qs.toString())
+      .catch(()=>({items:[],facets:{},summary:{},error:t('ROMarr did not answer. Try again in a moment.')}));
+    if(my!==seq||!current()) return;
+    data=d; paint();
+  };
+  const bindSel=(id,key)=>{const el=$(id);if(el){el.value=st[key];el.onchange=()=>{st[key]=el.value;refresh();};}};
+  bindSel('#cap-kind','kind');bindSel('#cap-os','os');bindSel('#cap-status','status');bindSel('#cap-platform','platform');
+  const qi=$('#cap-q');
+  if(qi) qi.oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>{st.q=qi.value.trim();refresh();},200);};
+  await refresh();
+};
+
 RENDER.ecosystem=async()=>{
   const d=await j('/api/v1/ecosystem').catch(()=>({categories:{}}));
   const igir=await j('/api/v1/hub/igir').catch(()=>({}));
@@ -15413,6 +15553,7 @@ JS += r"""
       {label:'Add New Game',hint:'Request a game automatically',run:()=>go('add')},
       {label:'My Library (Games)',hint:'Browse your collection',run:()=>go('library')},
       {label:'Setup Guide & Live Proof',hint:'Verify library, downloads & sources',run:()=>go('setup')},
+      {label:'Everything ROMarr Can Do',hint:'Search every feature and plugin, then turn one on',run:()=>go('capabilities')},
       {label:'ROM Hub Plugins',hint:'Install zero-key sources (Repacks, Archive.org, Myrient…)',run:()=>go('hub')},
       {label:'Library & Devices',hint:'Play in RomM or sync handhelds',run:()=>go('portal')},
       {label:'Show / Open AI Chat',hint:'Restore or open the floating AI Assistant',run:()=>{

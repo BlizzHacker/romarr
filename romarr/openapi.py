@@ -216,6 +216,18 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/frontend/export": ("GET", "LaunchBox XML, ES-DE gamelist.xml or "
                                        "Playnite JSON."),
     "/api/v1/hub/catalogue": ("GET", "Search the plugin catalogue."),
+    "/api/v1/capabilities": ("GET", "The capability directory: every built-in "
+                                    "feature, built-in plugin and ROM Hub plugin "
+                                    "(official, community and newly published), "
+                                    "grouped by what it does, with where it works, "
+                                    "its status here and the one action that turns "
+                                    "it on. Filter with q, group, kind, os, platform "
+                                    "and status; live=0 skips the live official "
+                                    "catalogue."),
+    "/api/v1/capabilities/activate": ("POST", "Install, turn on or repair one "
+                                              "capability by id (feature:, builtin: "
+                                              "or plugin:). Answers next: the page "
+                                              "to open or the plugin to configure."),
     "/api/v1/hub/plugins": ("GET", "The plugin catalogue, unfiltered."),
     "/api/v1/hub/igir": ("GET", "Igir v5.8.1 1G1R front-end status, default profile, and CLI execution (POST runs or previews an Igir 1G1R job with {romm} output tokens)."),
     "/api/v1/hub/exo2romm": ("GET", "eXo2romm eXoDOS-to-RomM ZIP repackager status, attribution to derkommutator, and defaults (POST previews or repackages eXoDOS game zips)."),
