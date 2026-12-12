@@ -92,7 +92,7 @@ Constant public assets (`/favicon.ico`, `/favicon.svg`, `/manifest.webmanifest`,
 `/service-worker.js`, `/app-icon-192.png`, `/app-icon-512.png`) contain no user
 data. The service worker does not intercept requests or cache responses.
 
-Exactly fourteen routes answer without a credential, apart from constant static assets (this count is
+Exactly fifteen routes answer without a credential, apart from constant static assets (this count is
 asserted against the code, not maintained by hand):
 
 | Route | Why |
@@ -108,6 +108,7 @@ asserted against the code, not maintained by hand):
 | `/oidc/callback` | The IdP's redirect back. Cross-site by nature, so the `SameSite=Strict` session cookie does not ride it; it authenticates with the state/nonce/PKCE cookies instead — see below. |
 | `/api/v1/peer/accept` | A peer redeeming an invitation you minted. Carries the one-time secret or the claim code. |
 | `/api/v1/peer/shelf` | A peer reading what you share. Requires peer id + token. |
+| `/api/v1/peer/saves` | A linked ROMarr syncing its game saves. Requires peer id + token, and only answers a peer you allowed to keep saves here. |
 | `/api/v1/peer/netplay`, `/api/v1/peer/netplay/invite` | A peer proposing a session. Requires peer id + token. |
 | `/api/v1/cloud/oauth/callback` | Google's or Microsoft's redirect back from a built-in cloud sign-in that uses this ROMarr's own address. Cross-site by nature, so the `SameSite=Strict` session cookie does not ride it; it completes only a sign-in this ROMarr started, matched by its single-use, unguessable `state` (with PKCE), and its query string is kept out of the access log. |
 
@@ -127,6 +128,18 @@ would make federation impossible. Each authenticates differently instead:
   in constant time. An unconfirmed peer authenticates as nobody, and a
   confirmed peer with the default `scope: none` sees an empty shelf, so
   neither route leaks anything by existing.
+- `/api/v1/peer/saves` requires the same peer id + token pair, and answers
+  `403` unless you ticked "They may keep their saves here" for that peer
+  (off by default). Paths are checked against the saves and states folders
+  only, uploads are capped at 128 MiB, and a save it replaces is backed up
+  first, so a linked ROMarr can never delete or silently overwrite one.
+  Protected by `tests/test_save_sync.py`:
+  `test_a_linked_romarr_needs_the_owners_permission` (401 and 403),
+  `test_saves_sync_both_ways_between_linked_romarrs` (backup and restore),
+  `test_serve_put_refuses_a_stale_upload` (409),
+  `test_a_cut_off_upload_is_not_stored` (incomplete body) and
+  `test_a_path_from_the_other_side_cannot_leave_the_save_folders` (paths) and
+  `test_a_declared_upload_over_the_limit_is_refused` (413 for a declared size over 128 MiB).
 
 **`/link` is open because it is a constant.** It takes no parameters, reads
 no invitation, touches no state and returns identical bytes to every caller.
