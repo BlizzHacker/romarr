@@ -6,6 +6,8 @@ Start with the [setup walkthrough](GETTING-STARTED.md) for your first import. Th
 
 **Interactive Search** shows releases from configured indexers and enabled searchable plugins, with scores and rejection reasons. You choose the grab. **Add New** asks ROMarr to select a suitable result. Requests without a usable result can remain on **Wanted**.
 
+**Paste a link** (in Interactive Search, or `POST /api/v1/release/push`) grabs a magnet, `.torrent`, `.nzb`, file-host or direct link you already have, and sends it through Queue, History and import like any grab. See [Paste a link](PASTE-A-LINK.md).
+
 **System → Tasks** shows scheduled jobs, their intervals and their latest results. Completed-download import, wanted searches, RSS, lists and update checks can be managed there. A working connection does not guarantee that a source holds the file you want.
 
 Failed or stalled releases may be blocklisted with a reason, allowing another result to be tried. Inspect **Queue**, **History** and **Blocklist** when a request is not progressing.
