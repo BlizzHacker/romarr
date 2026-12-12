@@ -237,7 +237,7 @@ def test_native_navigation_preserves_routes_in_requested_order():
         'Library': 'library add discover search soundtracks',
         'Wanted': 'missing lists calendar collections',
         'Activity': 'queue history blocklist reports switch manualimport',
-        'Hub': 'hub emulators portal handheld peers agents assistant ecosystem',
+        'Hub': 'capabilities hub emulators portal handheld peers agents assistant ecosystem',
         'Settings': 'general themes media profiles indexers clients libraries cloud connections metadata setup',
         'System': 'status health stats update platforms tasks logs conversion',
     }
