@@ -122,6 +122,8 @@ and ES-DE / EmulationStation includes it in the gamelist description.
 
 [Apply an IPS, BPS or UPS patch](ROM-PATCHES.md) from a local folder game without changing its base ROM.
 
+[Track play time for supported launches](PLAY-TIME.md) alongside your manual journal.
+
 ## Players and modern consoles
 
 **System → Platforms** reports the routes configured for your install. A browser player, RetroArch server or Moonlight host is a separate component with its own core, format and firmware requirements. A catalogue row without a file cannot be played or downloaded locally.

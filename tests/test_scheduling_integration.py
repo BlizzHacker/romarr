@@ -17,18 +17,49 @@ def rel(title, **kw):
     return Release(title=title, **defaults)
 
 
-def test_the_service_registers_its_jobs(tmp_path):
+def test_the_service_registers_its_jobs(tmp_path, monkeypatch):
+    monkeypatch.setattr("romarr.scheduler.Scheduler.start", lambda self: None)
     s = svc(tmp_path)
     jobs = {j["name"]: j for j in s.scheduler.status()}
     assert set(jobs) == {"ImportCompleted", "MissingGameSearch", "RssSync",
                          "ListSync", "UpdateCheck", "PluginUpdateCheck", "PluginUpdate", "HashIndex",
-                         "FailedDownloads", "SoundtrackTorrents", "CloudJobs",
+                         "FailedDownloads", "PlayTimeLeases", "SoundtrackTorrents", "CloudJobs",
                          "CollectionSets", "SwitchCompression", "FreeGameCollector", "LanCachePrefill",
                          "SaveSync", "ManualUploadCleanup", "LaunchBoxMetadata"}
     assert not jobs["LaunchBoxMetadata"]["enabled"]
     assert not jobs["SwitchCompression"]["enabled"]
     assert not jobs["SaveSync"]["enabled"], "save sync is off until it is switched on"
     assert jobs["FreeGameCollector"]["interval_seconds"] == 1800
+    assert not jobs["PlayTimeLeases"]["enabled"]
+
+
+def test_play_time_lease_job_arms_and_expires_an_abandoned_session(tmp_path, monkeypatch):
+    from romarr.play_time import BROWSER_LEASE
+
+    monkeypatch.setattr("romarr.scheduler.Scheduler.start", lambda self: None)
+    s = svc(tmp_path)
+    now = [0.0]
+    s.play_time.clock = lambda: now[0]
+
+    def job():
+        return next(j for j in s.scheduler.status() if j["name"] == "PlayTimeLeases")
+
+    assert not s.play_time.open_browser("Synthetic playtime fixture", "snes")
+    assert job()["interval_seconds"] == 0
+    s.store.update_settings({"auto_play_time": True})
+    assert job()["interval_seconds"] == 0
+    title = "Synthetic playtime fixture"
+    token = s.play_time.open_browser(title, "snes")
+    assert token and job()["interval_seconds"] == 15
+    now[0] += 5
+    assert s.play_time.browser_event(token, closed=False, credit=True)
+    now[0] += BROWSER_LEASE + 1
+    result = s.scheduler.run_now("PlayTimeLeases")
+    assert result["last_result"] == "Closed 1 expired browser play session(s)"
+    assert job()["interval_seconds"] == 0
+    journal = s.play_journal()
+    [row] = journal.entries(journal.key(title=title, platform="snes"))
+    assert row["source"] == "browser" and row["seconds"] == 5
 
 
 def test_launchbox_schedule_tracks_provider_opt_in(tmp_path, monkeypatch):

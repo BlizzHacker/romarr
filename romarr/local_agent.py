@@ -125,7 +125,8 @@ class LocalAgent:
                     })
         return {"root": str(saves_root.resolve()), "count": len(files), "files": files}
 
-    def execute_action(self, action: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    def execute_action(self, action: str, payload: dict[str, Any] | None = None, *,
+                       on_launch=None) -> dict[str, Any]:
         """Dispatch a validated remote or local orchestration action."""
         act = str(action or "").strip().lower()
         body = dict(payload or {})
@@ -156,6 +157,7 @@ class LocalAgent:
                 prefer_standalone=body.get("prefer_standalone"),
                 fullscreen=body.get("fullscreen"),
                 dry_run=bool(body.get("dry_run", False)),
+                on_launch=on_launch,
             )
         if act == "storefront_install":
             return self.storefronts.install_game(
