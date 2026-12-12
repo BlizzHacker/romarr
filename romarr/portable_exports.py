@@ -227,7 +227,12 @@ def _deck_zip(rows: list, slug: str, core_path, mode: str) -> bytes:
             "Use Steam > Games > Add a Non-Steam Game, then select the launchers.\n"
             "Make sure the selected RetroArch installation can read the game and core paths.\n"
             "ROMarr does not install these files, edit shortcuts.vdf, or install Steam artwork.\n"
+            "Optional offline shortcut merge: see docs/PORTABLE-EXPORTS.md in the ROMarr repository.\n"
         ).encode())
+        _zip_file(bundle, "romarr-steam-shortcuts.json", (json.dumps({
+            "version": 1, "profile": mode, "core": core_path.as_posix(),
+            "entries": [{"name": row["label"], "rom": row["client_path"].as_posix()} for row in rows],
+        }, ensure_ascii=False) + "\n").encode())
         for row in rows:
             path = row["client_path"].as_posix()
             label = _desktop_text(row["label"])

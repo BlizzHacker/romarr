@@ -85,9 +85,12 @@ def test_steam_zip_is_deterministic_extends_no_steam_files_and_validates(tmp_pat
     with ZipFile(io.BytesIO(result.data)) as archive:
         assert archive.testzip() is None
         docs = archive.namelist()
-        assert len(docs) == 4 and "README.txt" in docs
+        assert len(docs) == 5 and "README.txt" in docs
+        manifest = json.loads(archive.read("romarr-steam-shortcuts.json"))
+        assert manifest["version"] == 1 and manifest["core"] == CORE
+        assert len(manifest["entries"]) == 3
         assert not any(name.endswith((".vdf", ".sh")) for name in docs)
-        for name in docs[1:]:
+        for name in (path for path in docs if path.startswith("applications/")):
             assert PurePosixPath(name).parts[0] == "applications" and ".." not in name
             payload = archive.read(name).decode()
             entry = configparser.ConfigParser(interpolation=None)
