@@ -64,3 +64,35 @@ only appear after RomM's own schedule. Everything else still works there, but
   still tests and opens issues, but it only warns instead of opening the
   record pull request, because a pull request opened with the workflow's own
   token never starts the required checks.
+
+## Jellyfin and JellyEmu
+
+ROMarr can also read a Jellyfin library with the
+[JellyEmu plugin](https://github.com/Jellyfin-PG/JellyEmu). Configure Jellyfin's
+server URL and API key under **Settings → Libraries → Jellyfin / JellyEmu**.
+Set the optional library ID to limit discovery to one Jellyfin library. The
+library path in ROMarr and the Jellyfin library must point to the same files,
+even when the paths inside their containers differ.
+
+JellyEmu registers ROMs, including folder-based sets, as Jellyfin items of type
+**Book** with the **JellyEmu** tag. ROMarr filters on both and does not include
+ordinary books or videos even when they share the same library. A Play link
+opens JellyEmu's player; it does not transfer a Jellyfin user session or sync
+saves. JellyEmu's optional direct RomM integration is configured separately
+inside Jellyfin.
+
+For a read-only deployment check, use each server's configured URL (including
+any base path):
+
+| Service | GET endpoint | What it proves |
+| --- | --- | --- |
+| RomM | `/api/heartbeat` | Server responds and reports its version |
+| RomM, read-only bearer token | `/api/platforms`; `/api/roms?limit=1&order_by=id&with_char_index=false&with_filter_values=false` | Client can read platforms and one bounded page |
+| Jellyfin | `/System/Info/Public` | Jellyfin responds and reports its version |
+| Jellyfin, existing API key | `/Plugins`; `/Items?Recursive=true&IncludeItemTypes=Book&Tags=JellyEmu&Fields=Tags&Limit=1` | JellyEmu plugin status and catalog visibility; add `ParentId` for a targeted library |
+| JellyEmu | `/jellyemu/systems` | Plugin controller answers independently of Jellyfin's core API |
+
+The published ROMarr RomM contract workflow exercises real RomM deployments.
+The JellyEmu connector tests use an isolated Jellyfin-shaped HTTP fixture,
+not a running Jellyfin server. None of these read-only checks triggers an
+import, a library refresh, playback, or a save sync.

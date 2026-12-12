@@ -28,7 +28,7 @@ import re
 import time
 from collections import deque
 from itertools import islice
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
 
@@ -691,14 +691,6 @@ _JELLYEMU_PLATFORM_ALIASES: dict[str, str] = {
     "dos": "dos", "ms-dos": "dos", "pico-8": "pico8", "pico8": "pico8", "flash": "flash",
 }
 
-_JELLYEMU_ROM_EXTS: frozenset[str] = frozenset({
-    ".nes", ".fds", ".sfc", ".smc", ".z64", ".n64", ".v64", ".gb", ".gbc", ".gba",
-    ".nds", ".3ds", ".cia", ".iso", ".cue", ".bin", ".chd", ".rvz", ".cso", ".pbp",
-    ".md", ".gen", ".smd", ".sms", ".gg", ".pce", ".a26", ".a78", ".zip", ".7z",
-    ".p8", ".png", ".swf", ".nsp", ".xci", ".wbfs", ".wad", ".vpk", ".pkg",
-})
-
-
 @dataclass(frozen=True)
 class JellyEmuConfig:
     base_url: str
@@ -712,7 +704,8 @@ class JellyEmuLibrary:
     """Jellyfin + JellyEmu game library over Jellyfin's REST API.
 
     Connects with a standard Jellyfin API key (`X-Emby-Token`), optionally
-    scoped to a specific Jellyfin Games library (`library_id` / `ParentId`).
+    scoped to a specific Jellyfin library (`library_id` / `ParentId`). JellyEmu
+    registers ROMs as Jellyfin Books tagged `JellyEmu`.
     Deep-links directly to JellyEmu's in-browser player (`/jellyemu/play/{id}`)
     and triggers Jellyfin library scans (`POST /Library/Refresh` or targeted
     `POST /Items/{library_id}/Refresh`) after ROMarr imports a new game.
@@ -775,13 +768,21 @@ class JellyEmuLibrary:
         except Exception:  # noqa: BLE001
             return False
 
-    def _items_params(self, *, limit: int, offset: int) -> dict[str, str | int]:
+    def _items_params(self, *, limit: int, offset: int, count_only: bool = False) -> dict[str, str | int]:
         params: dict[str, str | int] = {
             "Recursive": "true",
             "StartIndex": max(0, int(offset)),
             "Limit": max(0, int(limit)),
-            "Fields": "Path,Genres,Overview,PremiereDate,ProductionYear,CommunityRating,DateCreated,Studios,Tags",
+            "IncludeItemTypes": "Book",
+            "Tags": "JellyEmu",
+            "EnableTotalRecordCount": "true" if count_only else "false",
         }
+        if count_only:
+            params.update({"EnableImages": "false", "EnableUserData": "false"})
+        else:
+            # PremiereDate, ProductionYear and CommunityRating are ordinary DTO
+            # fields, not valid Jellyfin ItemFields query values.
+            params["Fields"] = "Path,Genres,DateCreated,Studios,Tags"
         if self.cfg.library_id:
             params["ParentId"] = self.cfg.library_id
         return params
@@ -790,7 +791,9 @@ class JellyEmuLibrary:
         if not self.configured:
             return 0
         try:
-            data = self._get("/Items", params=self._items_params(limit=0, offset=0),
+            # Limit the returned records even on servers that treat zero as
+            # unlimited; TotalRecordCount describes the full filtered query.
+            data = self._get("/Items", params=self._items_params(limit=1, offset=0, count_only=True),
                              timeout=HEALTH_TIMEOUT)
             if isinstance(data, dict):
                 return int(data.get("TotalRecordCount") or 0)
@@ -806,6 +809,11 @@ class JellyEmuLibrary:
         return f"{self.public_base}/jellyemu/play/{clean}"
 
     @staticmethod
+    def _item_path(raw_path: str) -> PurePosixPath | PureWindowsPath:
+        # Jellyfin may run on Windows even when ROMarr runs in Linux.
+        return PureWindowsPath(raw_path) if "\\" in raw_path else PurePosixPath(raw_path)
+
+    @staticmethod
     def _resolve_item_platform(item: dict) -> str:
         raw_path = str(item.get("Path") or "")
         tags = item.get("Tags") if isinstance(item.get("Tags"), list) else []
@@ -815,7 +823,7 @@ class JellyEmuLibrary:
             if s:
                 candidates.append(s)
         if raw_path:
-            p = Path(raw_path)
+            p = JellyEmuLibrary._item_path(raw_path)
             for parent in (p.parent.name, p.parent.parent.name):
                 if parent:
                     candidates.append(parent)
@@ -829,16 +837,15 @@ class JellyEmuLibrary:
         return ""
 
     @staticmethod
-    def _is_game_item(item: dict, *, scoped: bool) -> bool:
+    def _is_game_item(item: dict) -> bool:
         if not isinstance(item, dict) or item.get("IsFolder"):
             return False
-        if scoped:
-            return True
-        item_type = str(item.get("Type") or "").lower()
-        if item_type in ("game", "rom"):
-            return True
-        raw_path = str(item.get("Path") or "")
-        return bool(raw_path and Path(raw_path).suffix.lower() in _JELLYEMU_ROM_EXTS)
+        tags = item.get("Tags")
+        return (
+            str(item.get("Type") or "").casefold() == "book"
+            and isinstance(tags, list)
+            and any(isinstance(tag, str) and tag.casefold() == "jellyemu" for tag in tags)
+        )
 
     def games(self, limit: int = 60, offset: int = 0,
               timeout: int | None = None) -> list[Game]:
@@ -849,10 +856,9 @@ class JellyEmuLibrary:
         rows = data.get("Items") if isinstance(data, dict) else []
         if not isinstance(rows, list):
             return []
-        scoped = bool(self.cfg.library_id)
         out: list[Game] = []
         for item in rows:
-            if not self._is_game_item(item, scoped=scoped):
+            if not self._is_game_item(item):
                 continue
             item_id = str(item.get("Id") or "").strip()
             name = str(item.get("Name") or "").strip()
@@ -885,7 +891,7 @@ class JellyEmuLibrary:
                 released=released,
                 added=added,
                 companies=studios,
-                file_name=Path(raw_path).name if raw_path else "",
+                file_name=self._item_path(raw_path).name if raw_path else "",
             ))
         return out
 
