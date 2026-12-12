@@ -37,10 +37,15 @@ class Record:
         return f"romarr-{self.address.packed.hex()}.local."
 
 
+def enabled(env) -> bool:
+    """Check the administrator's opt-in without inspecting the listener or auth state."""
+    return str(env.get("ROMARR_MDNS", "")).strip().lower() in _TRUE
+
+
 def configuration(env, listener, *, scheme: str, authenticated: bool,
                   tls_requested: bool = False) -> Record | None:
     """Return a record only when the administrator opted in to a valid setup."""
-    if str(env.get("ROMARR_MDNS", "")).strip().lower() not in _TRUE:
+    if not enabled(env):
         return None
     if not authenticated:
         raise ValueError("ROMarr authentication is required for LAN discovery")

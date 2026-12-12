@@ -17617,10 +17617,11 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
         pass
     advertisement = None
     try:
-        advertisement = lan_discovery.advertise(
-            bind_env, httpd.server_address, scheme=scheme,
-            authenticated=service.auth.enabled and service.claimed,
-            tls_requested=bool(cert or key))
+        if lan_discovery.enabled(bind_env):
+            advertisement = lan_discovery.advertise(
+                bind_env, httpd.server_address, scheme=scheme,
+                authenticated=service.auth.enabled and service.claimed,
+                tls_requested=bool(cert or key))
         service.discord_bot.start()
         httpd.serve_forever()
     finally:
