@@ -50,7 +50,9 @@ class CatalogError(ValueError):
 
 def _key(value: str) -> str:
     text = unicodedata.normalize("NFKC", str(value or "")).casefold()
-    return " ".join("".join(char if char.isalnum() else " " for char in text).split())
+    return " ".join("".join(char if char.isalnum() else
+                            (f" {char} " if char in "+&" else " ")
+                            for char in text).split())
 
 
 _LB_EXTRA = {"win": "Windows", "switch": "Nintendo Switch", "switch-2": "Nintendo Switch 2",
@@ -315,8 +317,14 @@ class LaunchBoxCatalog:
             with contextlib.closing(self._connect()) as db:
                 rows = db.execute("SELECT title,summary,release,developer,genres,name "
                                   "FROM games LEFT JOIN covers USING (id) "
-                                  "WHERE platform=? AND key=? LIMIT 2",
+                                  "WHERE platform=? AND key=? LIMIT 64",
                                   (_key(platform), _key(title))).fetchall()
+                # Even a punctuation-insensitive bucket can contain two
+                # real games. Prefer an unambiguous literal title before
+                # accepting a single normalized match.
+                exact = [row for row in rows if row[0].casefold() == title.casefold()]
+                if exact:
+                    rows = exact
         except sqlite3.Error:
             return GameInfo()
         if len(rows) != 1:

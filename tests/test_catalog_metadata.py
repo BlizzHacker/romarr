@@ -24,6 +24,7 @@ CATALOG = b"""<?xml version="1.0" encoding="utf-8"?>
  <Game><DatabaseID>3</DatabaseID><Name>Chrono Trigger</Name><Platform>Sony Playstation</Platform>
  <Overview>A different port.</Overview></Game>
  <Game><DatabaseID>4</DatabaseID><Name>Chrono Trigger II</Name><Platform>Super Nintendo Entertainment System</Platform></Game>
+ <Game><DatabaseID>5</DatabaseID><Name>Chrono Trigger+</Name><Platform>Super Nintendo Entertainment System</Platform></Game>
  <GameImage><DatabaseID>2</DatabaseID><Type>Box - Front</Type><Region>Japan</Region><FileName>jp.jpg</FileName></GameImage>
  <GameImage><DatabaseID>2</DatabaseID><Type>Box - Front</Type><Region>North America</Region><FileName>front box.jpg</FileName></GameImage>
  <GameImage><DatabaseID>2</DatabaseID><Type>Box - Front</Type><Region>World</Region><FileName>../../bad.png</FileName></GameImage>
@@ -73,6 +74,7 @@ def test_launchbox_indexes_once_accepts_304_and_preserves_old_catalog(tmp_path, 
     assert info.released == "1995-03-11" and info.genres == ("Role-Playing", "Adventure")
     assert catalog.lookup("Chrono Trigger", "Sony Playstation").summary == "A different port."
     assert not catalog.lookup("Chrono", "Super Nintendo Entertainment System").found
+    assert catalog.lookup("Chrono Trigger+", "Super Nintendo Entertainment System").title == "Chrono Trigger+"
     assert "current" in catalog.schedule()
     catalog._refresh()
     assert seen[1][1]["headers"]["If-None-Match"] == '"fixture-etag"'
