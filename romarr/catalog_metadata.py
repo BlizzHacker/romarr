@@ -5,7 +5,7 @@ import collections
 import contextlib
 import datetime
 import email.utils
-import hashlib
+import hmac
 import html
 import io
 import json
@@ -13,6 +13,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 import tempfile
 import threading
@@ -402,7 +403,8 @@ class _MobyLogFilter(logging.Filter):
 
 logging.getLogger("urllib3.connectionpool").addFilter(_MobyLogFilter())
 _moby_lock = threading.Lock()
-_moby_next: collections.OrderedDict[str, float] = collections.OrderedDict()
+_moby_fingerprint_key = secrets.token_bytes(32)
+_moby_next: collections.OrderedDict[bytes, float] = collections.OrderedDict()
 _moby_cache: collections.OrderedDict[tuple, tuple[float, GameInfo]] = collections.OrderedDict()
 
 
@@ -424,18 +426,23 @@ def _moby(cfg: dict, title: str, context: dict) -> GameInfo:
     if (not isinstance(key, str) or not 1 <= len(key) <= 300 or key == "********"
             or not names or not wanted or len(title) > 128):
         return GameInfo()
-    hashed = hashlib.sha256(key.encode()).hexdigest()
-    cache_key = (hashed, slug, wanted)
+    # Keep cache and rate limits credential-scoped without storing an unkeyed
+    # digest (or a reusable credential) in either in-memory map.
+    try:
+        fingerprint = hmac.digest(_moby_fingerprint_key, key.encode(), "sha256")
+    except UnicodeEncodeError:
+        return GameInfo()
+    cache_key = (fingerprint, slug, wanted)
     now = time.monotonic()
     with _moby_lock:
         cached = _moby_cache.get(cache_key)
         if cached and cached[0] > now:
             _moby_cache.move_to_end(cache_key)
             return cached[1]
-        if _moby_next.get(hashed, 0) > now:
+        if _moby_next.get(fingerprint, 0) > now:
             return GameInfo()  # no busy-wait inside imports and page requests
-        _moby_next[hashed] = now + MOBY_SPACING
-        _moby_next.move_to_end(hashed)
+        _moby_next[fingerprint] = now + MOBY_SPACING
+        _moby_next.move_to_end(fingerprint)
         if len(_moby_next) > 128:
             _moby_next.popitem(last=False)
     try:
@@ -446,7 +453,7 @@ def _moby(cfg: dict, title: str, context: dict) -> GameInfo:
                           allow_redirects=False) as response:
             if response.status_code == 429:
                 with _moby_lock:
-                    _moby_next[hashed] = max(_moby_next.get(hashed, 0),
+                    _moby_next[fingerprint] = max(_moby_next.get(fingerprint, 0),
                         time.monotonic() + _moby_retry(response.headers.get("Retry-After", "")))
                 return GameInfo()
             if response.status_code != 200:

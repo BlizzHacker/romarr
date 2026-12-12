@@ -158,6 +158,37 @@ def test_moby_v2_matches_exact_platform_credits_and_caches(moby, monkeypatch):
     assert "fixture+secret" not in repr(cm._moby_next)
 
 
+def test_moby_cache_and_backoff_are_isolated_by_private_credential_fingerprint(moby, monkeypatch):
+    """Different credentials neither share a cached answer nor inherit backoff."""
+    import hashlib
+
+    seen = []
+    first, second = "fixture-key-a", "fixture-key-b"
+
+    def get(url, **kwargs):
+        key = kwargs["params"]["api_key"]
+        seen.append(key)
+        game = {**moby, "description": "First answer" if key == first else "Second answer"}
+        return Response(json.dumps({"games": [game]}).encode())
+
+    monkeypatch.setattr(cm.requests, "get", get)
+    context = {"platform": "snes"}
+    a = cm._moby({"api_key": first}, "Chrono Trigger", context)
+    b = cm._moby({"api_key": second}, "Chrono Trigger", context)
+    assert a.summary == "First answer" and b.summary == "Second answer"
+    assert cm._moby({"api_key": first}, "Chrono Trigger", context) == a
+    assert cm._moby({"api_key": second}, "Chrono Trigger", context) == b
+    assert seen == [first, second]
+    fingerprints = list(cm._moby_next)
+    assert {key[0] for key in cm._moby_cache} == set(fingerprints)
+    for credential in (first, second):
+        raw = credential.encode()
+        assert all(raw not in fp and fp != hashlib.sha256(raw).digest() for fp in fingerprints)
+        assert credential not in repr(cm._moby_cache)
+    assert not cm._moby({"api_key": "\ud800"}, "Chrono Trigger", context).found
+    assert seen == [first, second]
+
+
 def test_moby_honors_429_does_not_log_key_and_rejects_ambiguous_or_untrusted_data(moby, monkeypatch, caplog):
     statuses = [Response(status=429, headers={"Retry-After": "540"}), None]
     now = [25.0]
