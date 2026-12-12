@@ -14191,6 +14191,64 @@ def make_handler(service: ROMarr):
         def _json(self, code: int, payload):
             self._send(code, json.dumps(payload).encode(), "application/json")
 
+        def _capability_items(self, *, live: bool = True) -> tuple:
+            """The whole capability directory for this install (capabilities.build)."""
+            from . import capabilities
+            catalogue = hub.plugins()
+            runtime = bool(catalogue.get("runtime", True)) and not catalogue.get("error")
+            try:
+                searchable = bool(hub.searchable_plugins()) if runtime else False
+            except Exception:  # noqa: BLE001 - the directory still lists everything
+                searchable = False
+            ctx = capabilities.Context(
+                settings=service.store.settings, list_items=service.store.list_items,
+                hub_runtime=runtime, hub_search=searchable)
+            return capabilities.build(
+                ctx, catalogue=catalogue,
+                live=capabilities.live_official() if (live and runtime) else None), ctx, catalogue
+
+        def _capability_directory(self, query: dict) -> dict:
+            """GET /api/v1/capabilities: search and filter everything ROMarr can do."""
+            from . import capabilities
+            arg = lambda key: (query.get(key) or [""])[0]  # noqa: E731
+            items, ctx, catalogue = self._capability_items(live=arg("live") != "0")
+            found = capabilities.search(
+                items, arg("q"), group=arg("group"), kind=arg("kind"),
+                os_key=arg("os"), platform=arg("platform"), status=arg("status"))
+            return {
+                "items": found,
+                "matched": len(found),
+                "facets": capabilities.facets(items),
+                "summary": capabilities.summary(items),
+                "here": ctx.here,
+                "hub_runtime": ctx.hub_runtime,
+                "notice": catalogue.get("notice") or catalogue.get("error") or "",
+                "os_labels": capabilities.OS_LABELS,
+            }
+
+        def _capability_activate(self, body: dict):
+            """POST /api/v1/capabilities/activate {"id"}: install, turn on or repair."""
+            from . import capabilities
+            from .handheld_routes import builtin_toggle
+            ident = str(body.get("id") or "").strip()
+            if not re.fullmatch(r"(?:feature|builtin|plugin):[a-z0-9]+(?:-[a-z0-9]+)*", ident):
+                return self._json(400, {"ok": False, "error": "a capability id is required"})
+            items, _, _ = self._capability_items(live=ident.startswith("plugin:"))
+            item = capabilities.find(items, ident)
+            if item is None:
+                return self._json(404, {"ok": False, "error": "No capability with that id."})
+
+            def turn_on(slug):
+                code, payload = builtin_toggle(service, {"slug": slug, "enabled": True})
+                if code != 200:
+                    raise ValueError(payload.get("error") or "could not turn it on")
+
+            try:
+                result = capabilities.activate(item, turn_on_builtin=turn_on)
+            except ValueError as exc:
+                return self._json(400, {"ok": False, "id": ident, "error": str(exc)})
+            return self._json(200 if result.get("ok") else 400, result)
+
         def _install_hub_source(self, url: str):
             try:
                 got = check_source(url, service.store.settings.get("plugin_hosts") or None)
@@ -14975,6 +15033,8 @@ def make_handler(service: ROMarr):
                     return self._send(200, to_csv(rows).encode(),
                                       "text/csv; charset=utf-8")
                 return self._json(200, {"items": rows})
+            if route.path == "/api/v1/capabilities":
+                return self._json(200, self._capability_directory(query))
             if route.path == "/api/v1/hub/catalogue":
                 catalogue = hub.plugins()
                 items = catalogue.get("items") or []
@@ -17224,6 +17284,8 @@ def make_handler(service: ROMarr):
                         rom_id=str(payload.get("rom_id") or ""),
                         source_id=str(payload.get("source_id") or ""))
                 return self._json(200 if result.get("ok") else 400, result)
+            if route.path == "/api/v1/capabilities/activate":
+                return self._capability_activate(body if isinstance(body, dict) else {})
             if route.path == "/api/v1/hub/plugin":
                 slug = (body.get("slug") or "").strip()
                 action = (body.get("action") or "").strip()

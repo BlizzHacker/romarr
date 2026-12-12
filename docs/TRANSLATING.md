@@ -22,7 +22,7 @@ translation:
 
 ## What is translated
 
-Twenty-four languages ship, each with the same 480 strings: German, Spanish,
+Twenty-four languages ship, each with the same 564 strings: German, Spanish,
 French, Portuguese, Italian, Dutch, Danish, Swedish, Norwegian (Bokmål),
 Finnish, Polish, Czech, Hungarian, Romanian, Greek, Russian, Ukrainian,
 Turkish, Japanese, Chinese, Korean, Vietnamese, Indonesian and Hindi. They

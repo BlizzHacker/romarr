@@ -1,0 +1,2229 @@
+{
+ "_about": "Built-in ROMarr capabilities for the capability directory (romarr/capabilities.py). One entry per thing a person can do; plugins are added at run time from ROM Hub.",
+ "features": [
+  {
+   "id": "wanted-and-wishlist",
+   "name": "Wanted & Wishlist",
+   "summary": "Request a game, monitor it, or park it on a wishlist; scheduled and RSS searches keep looking for monitored games.",
+   "group": "find",
+   "page": "missing",
+   "keywords": [
+    "wanted",
+    "missing",
+    "wishlist",
+    "monitor",
+    "add game",
+    "rss",
+    "request"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "scheduled searches only run while Android keeps the app open",
+   "os_note": "",
+   "docs": "MONITORING.md"
+  },
+  {
+   "id": "interactive-search",
+   "name": "Interactive Search",
+   "summary": "Search every source at once and see each release scored with the reasons, including your own and friends' libraries.",
+   "group": "find",
+   "page": "search",
+   "keywords": [
+    "search",
+    "release",
+    "score",
+    "grab",
+    "manual search",
+    "linked search"
+   ],
+   "setup": {
+    "any": [
+     {
+      "list": "indexers"
+     },
+     {
+      "hub_search": true
+     }
+    ]
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "indexers work, but plugin sources run on your ROMarr server",
+   "os_note": "",
+   "docs": "FEATURES.md"
+  },
+  {
+   "id": "indexers",
+   "name": "Indexers & Prowlarr",
+   "summary": "Connect Torznab and Newznab indexers, or sync them from Prowlarr, with timeouts and cooldowns for flaky ones.",
+   "group": "find",
+   "page": "indexers",
+   "keywords": [
+    "indexer",
+    "prowlarr",
+    "torznab",
+    "newznab",
+    "tracker",
+    "jackett"
+   ],
+   "setup": {
+    "list": "indexers"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "INDEXER-RESILIENCE.md"
+  },
+  {
+   "id": "hydra-sources",
+   "name": "Hydra Launcher sources",
+   "summary": "Use Hydra Launcher JSON source lists as an indexer, with a preview of which download clients each source needs.",
+   "group": "find",
+   "page": "indexers",
+   "keywords": [
+    "hydra",
+    "hydra launcher",
+    "json source",
+    "hydra library",
+    "pc games"
+   ],
+   "setup": {
+    "list": "indexers",
+    "field": "type",
+    "equals": "hydra"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "HYDRA.md"
+  },
+  {
+   "id": "release-profiles",
+   "name": "Release profiles",
+   "summary": "Set preferred regions, NTSC/PAL, size limits, terms and file formats, globally or per platform, to steer which release is chosen.",
+   "group": "find",
+   "page": "profiles",
+   "keywords": [
+    "profile",
+    "region",
+    "1g1r",
+    "size limit",
+    "preferred terms",
+    "quality"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "FEATURES.md"
+  },
+  {
+   "id": "import-lists",
+   "name": "Import lists",
+   "summary": "Feed lists of titles into Wanted on a schedule, from pasted text, a URL or a store wishlist, without re-adding finished ones.",
+   "group": "find",
+   "page": "lists",
+   "keywords": [
+    "import list",
+    "list sync",
+    "wishlist",
+    "top 100",
+    "steam wishlist"
+   ],
+   "setup": {
+    "list": "import_lists"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "OWNED-GAMES.md"
+  },
+  {
+   "id": "storefront-libraries",
+   "name": "Storefront libraries (My games)",
+   "summary": "Connect Steam, GOG, Epic, Xbox, PlayStation, itch.io and others to see the games you own in one place.",
+   "group": "find",
+   "page": "lists",
+   "keywords": [
+    "steam",
+    "gog",
+    "epic",
+    "owned games",
+    "my games",
+    "playstation",
+    "xbox"
+   ],
+   "setup": {
+    "list": "import_lists"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "OWNED-GAMES.md"
+  },
+  {
+   "id": "free-game-collector",
+   "name": "Free Game Collector",
+   "summary": "Shows current, upcoming and past free-to-keep store giveaways with their claim windows.",
+   "group": "find",
+   "page": "lists",
+   "keywords": [
+    "free games",
+    "giveaway",
+    "epic free",
+    "claim",
+    "offers"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "OWNED-GAMES.md"
+  },
+  {
+   "id": "discover",
+   "name": "Discover",
+   "summary": "Browse shelves of your own library or of new, upcoming and scene releases, and save filter sets for later.",
+   "group": "find",
+   "page": "discover",
+   "keywords": [
+    "discover",
+    "browse",
+    "hidden gems",
+    "new releases",
+    "scene",
+    "xrel",
+    "saved filters"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "FEATURES.md"
+  },
+  {
+   "id": "release-calendar",
+   "name": "Calendar",
+   "summary": "See anniversaries, recently added and updated games, upcoming releases and store giveaways by date.",
+   "group": "find",
+   "page": "calendar",
+   "keywords": [
+    "calendar",
+    "upcoming",
+    "release date",
+    "anniversary",
+    "giveaways"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "OWNED-GAMES.md"
+  },
+  {
+   "id": "rom-hub-plugins",
+   "name": "Plugin manager (ROM Hub)",
+   "summary": "Find, install, update and configure sandboxed source plugins from the official or your own catalogues.",
+   "group": "find",
+   "page": "hub",
+   "keywords": [
+    "plugins",
+    "rom hub",
+    "sources",
+    "catalogue",
+    "install plugin",
+    "sandbox"
+   ],
+   "setup": {
+    "hub": true
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "the app lists the official catalogue; plugins run on your ROMarr server",
+   "os_note": "Plugin confinement uses Linux seccomp; on Windows and macOS plugins run unconfined with a warning.",
+   "docs": "PLUGINS.md"
+  },
+  {
+   "id": "download-clients",
+   "name": "Download clients",
+   "summary": "Send grabs to qBittorrent, Transmission, Deluge, SABnzbd, NZBGet and 20+ other clients, with remote path mappings.",
+   "group": "download",
+   "page": "clients",
+   "keywords": [
+    "download client",
+    "qbittorrent",
+    "transmission",
+    "deluge",
+    "sabnzbd",
+    "remote path"
+   ],
+   "setup": {
+    "list": "download_clients"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "only clients reachable over the network from the phone",
+   "os_note": "",
+   "docs": "FEATURES.md"
+  },
+  {
+   "id": "usenet",
+   "name": "Usenet",
+   "summary": "Search Newznab indexers and download NZBs with SABnzbd, NZBGet or the built-in NNTP engine, including Arcade Punks packs.",
+   "group": "download",
+   "page": "clients",
+   "keywords": [
+    "usenet",
+    "nzb",
+    "nntp",
+    "newznab",
+    "sabnzbd",
+    "nzbget",
+    "arcade punks"
+   ],
+   "setup": {
+    "any": [
+     {
+      "list": "indexers",
+      "field": "type",
+      "equals": "newznab"
+     },
+     {
+      "list": "download_clients",
+      "field": "type",
+      "equals": "sabnzbd"
+     },
+     {
+      "list": "download_clients",
+      "field": "type",
+      "equals": "nzbget"
+     }
+    ]
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "the built-in NNTP engine runs, but RAR tools are not bundled",
+   "os_note": "",
+   "docs": "USENET.md"
+  },
+  {
+   "id": "debrid-file-hosts",
+   "name": "Debrid & file hosts",
+   "summary": "Fetch through Real-Debrid, AllDebrid, TorBox and others, or file-host links via public APIs and Rapidgator/1fichier premium.",
+   "group": "download",
+   "page": "clients",
+   "keywords": [
+    "debrid",
+    "real-debrid",
+    "torbox",
+    "alldebrid",
+    "1fichier",
+    "rapidgator",
+    "multiup"
+   ],
+   "setup": {
+    "list": "download_clients"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "CLOUD-STORAGE.md"
+  },
+  {
+   "id": "browser-downloads",
+   "name": "Headless browser downloads",
+   "summary": "Download from supported sources that need a real browser, through a Playwright browser you run.",
+   "group": "download",
+   "page": "clients",
+   "keywords": [
+    "browser",
+    "playwright",
+    "headless",
+    "chromium",
+    "direct download"
+   ],
+   "setup": {
+    "list": "download_clients"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "limited",
+    "android": "no"
+   },
+   "android_note": "the headless browser is not bundled with the Android app",
+   "os_note": "In Docker, use the :browser image plus a separate Playwright server.",
+   "docs": "FEATURES.md"
+  },
+  {
+   "id": "mister-download-manager",
+   "name": "Standalone downloads (MDM)",
+   "summary": "Download torrents and direct links without a separate client app, using the Mister Download Manager companion binary.",
+   "group": "download",
+   "page": "clients",
+   "keywords": [
+    "mdm",
+    "mister download manager",
+    "standalone",
+    "bittorrent",
+    "direct http"
+   ],
+   "setup": {
+    "list": "download_clients"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "no"
+   },
+   "android_note": "desktop MDM binaries cannot run inside the Android app",
+   "os_note": "Needs the MDM binary for the host system.",
+   "docs": ""
+  },
+  {
+   "id": "activity-queue",
+   "name": "Queue",
+   "summary": "Watch downloads with progress and ETA, review a bundle before import, and let stalled or failed ones clear themselves.",
+   "group": "download",
+   "page": "queue",
+   "keywords": [
+    "queue",
+    "downloads",
+    "progress",
+    "stalled",
+    "import review",
+    "activity"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "import-selection.md"
+  },
+  {
+   "id": "history-and-blocklist",
+   "name": "History & Blocklist",
+   "summary": "Every grab, import and failure is logged; failed releases are blocklisted so the next best one is tried.",
+   "group": "download",
+   "page": "history",
+   "keywords": [
+    "history",
+    "blocklist",
+    "failed download",
+    "events",
+    "retry"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "FEATURES.md"
+  },
+  {
+   "id": "set-torrent-selective",
+   "name": "Fill a set from an existing torrent",
+   "summary": "Pull only the missing files from a set torrent you already have, in batches within a disk budget, then restore it.",
+   "group": "download",
+   "page": "collections",
+   "keywords": [
+    "set torrent",
+    "selective",
+    "no-intro torrent",
+    "file priority",
+    "minerva"
+   ],
+   "setup": {
+    "list": "collection_sources"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "Selective file picking needs qBittorrent or Transmission.",
+   "docs": "COLLECTIONS.md"
+  },
+  {
+   "id": "lancache-prefill",
+   "name": "LanCache prefill",
+   "summary": "Fill your LanCache with Steam, Epic or Battle.net games ahead of time by running the prefill tools you installed.",
+   "group": "download",
+   "page": "general",
+   "keywords": [
+    "lancache",
+    "prefill",
+    "steamprefill",
+    "cache",
+    "lan party"
+   ],
+   "setup": {
+    "any": [
+     {
+      "setting": "lancache_steam_prefill"
+     },
+     {
+      "setting": "lancache_epic_prefill"
+     },
+     {
+      "setting": "lancache_battlenet_prefill"
+     }
+    ]
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "no"
+   },
+   "android_note": "native prefill programs are not bundled with the Android app",
+   "os_note": "Needs tpill90's prefill programs installed on the ROMarr host.",
+   "docs": "INSTALL.md"
+  },
+  {
+   "id": "games-library",
+   "name": "Games library",
+   "summary": "Browse your games as a cover grid with filters, open a game page with versions, downloads, history and trending mods.",
+   "group": "organise",
+   "page": "library",
+   "keywords": [
+    "library",
+    "games",
+    "covers",
+    "filter",
+    "game page",
+    "mods",
+    "nexus"
+   ],
+   "setup": {
+    "any": [
+     {
+      "setting": "library_path"
+     },
+     {
+      "list": "libraries"
+     }
+    ]
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "GETTING-STARTED.md"
+  },
+  {
+   "id": "importing",
+   "name": "Manual import & import rules",
+   "summary": "Import files you already have, choose hardlink or copy, keep downloads seeding, and never overwrite an existing file.",
+   "group": "organise",
+   "page": "manualimport",
+   "keywords": [
+    "import",
+    "manual import",
+    "hardlink",
+    "seeding",
+    "copy",
+    "extract"
+   ],
+   "setup": {
+    "any": [
+     {
+      "setting": "library_path"
+     },
+     {
+      "list": "libraries"
+     }
+    ]
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "ZIP extracts in the app; 7-Zip and RAR tools are not bundled",
+   "os_note": "7z and RAR need bsdtar, 7-Zip or unar on the host.",
+   "docs": "IMPORTS.md"
+  },
+  {
+   "id": "dat-verification",
+   "name": "DAT verification & renaming",
+   "summary": "Check each file against No-Intro and Redump DATs as verified, bad dump or unknown, and name verified files canonically.",
+   "group": "organise",
+   "page": "media",
+   "keywords": [
+    "dat",
+    "no-intro",
+    "redump",
+    "verify",
+    "checksum",
+    "rename on import"
+   ],
+   "setup": {
+    "any": [
+     {
+      "setting": "dat_path"
+     },
+     {
+      "env": "DAT_PATH"
+     }
+    ]
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "FEATURES.md"
+  },
+  {
+   "id": "collections-1g1r",
+   "name": "Collections (1G1R sets)",
+   "summary": "Compare a DAT with your library, apply region and 1G1R rules, and see and fetch what a set is missing.",
+   "group": "organise",
+   "page": "collections",
+   "keywords": [
+    "collection",
+    "1g1r",
+    "set",
+    "complete set",
+    "missing",
+    "translations"
+   ],
+   "setup": {
+    "any": [
+     {
+      "setting": "dat_path"
+     },
+     {
+      "env": "DAT_PATH"
+     }
+    ]
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "COLLECTIONS.md"
+  },
+  {
+   "id": "existing-library-rename",
+   "name": "Fix existing filenames",
+   "summary": "Preview and apply DAT-correct names to files already in your library, with a journal so you can restore the old names.",
+   "group": "organise",
+   "page": "stats",
+   "keywords": [
+    "rename",
+    "library rename",
+    "filenames",
+    "rollback",
+    "clean up"
+   ],
+   "setup": {
+    "any": [
+     {
+      "setting": "dat_path"
+     },
+     {
+      "env": "DAT_PATH"
+     }
+    ]
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "files inside 7z archives need bsdtar, which is not bundled",
+   "os_note": "7z members need libarchive bsdtar on the host.",
+   "docs": "EXISTING-LIBRARY-RENAME.md"
+  },
+  {
+   "id": "duplicate-finder",
+   "name": "Duplicate finder",
+   "summary": "Find byte-identical duplicates, move them to a reversible quarantine, and refuse imports you already have.",
+   "group": "organise",
+   "page": "stats",
+   "keywords": [
+    "duplicates",
+    "dedupe",
+    "quarantine",
+    "free space",
+    "hash index"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "IMPORT-DUPLICATES.md"
+  },
+  {
+   "id": "multiple-libraries",
+   "name": "Libraries & backends",
+   "summary": "File games into a folder, RomM, Gaseous, Retrom, JellyEmu, RetroBat or Gameyfin, and route platforms to different libraries.",
+   "group": "organise",
+   "page": "libraries",
+   "keywords": [
+    "library",
+    "romm",
+    "gaseous",
+    "retrom",
+    "folder",
+    "multiple libraries",
+    "platform folders"
+   ],
+   "setup": {
+    "list": "libraries"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "NAS-LIBRARIES.md"
+  },
+  {
+   "id": "gamevault-library",
+   "name": "GameVault library",
+   "summary": "File PC games into GameVault's watched folder with names GameVault can read.",
+   "group": "organise",
+   "page": "libraries",
+   "keywords": [
+    "gamevault",
+    "pc games",
+    "self-hosted",
+    "library"
+   ],
+   "setup": {
+    "list": "libraries",
+    "field": "type",
+    "equals": "gamevault"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "needs GameVault's files folder, which the app's private storage cannot reach",
+   "os_note": "",
+   "docs": "GAMEVAULT.md"
+  },
+  {
+   "id": "romm-integration",
+   "name": "RomM integration",
+   "summary": "Use RomM as the library, trigger its rescans after import, and see whether your RomM version has passed compatibility tests.",
+   "group": "organise",
+   "page": "libraries",
+   "keywords": [
+    "romm",
+    "rescan",
+    "compatibility",
+    "romm sync",
+    "library server"
+   ],
+   "setup": {
+    "any": [
+     {
+      "list": "libraries",
+      "field": "type",
+      "equals": "romm"
+     },
+     {
+      "env": "ROMM_URL"
+     }
+    ]
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "RomM's API works, but filing into RomM's folder needs a shared path the app cannot mount",
+   "os_note": "",
+   "docs": "ROMM-COMPATIBILITY.md"
+  },
+  {
+   "id": "updates-and-dlc",
+   "name": "Updates & DLC",
+   "summary": "Keep base games, updates and DLC together, keep only the newest N updates, and list Switch update and DLC gaps.",
+   "group": "organise",
+   "page": "switch",
+   "keywords": [
+    "updates",
+    "dlc",
+    "switch",
+    "titledb",
+    "patch",
+    "gaps"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "UPDATES-AND-DLC.md"
+  },
+  {
+   "id": "switch-compression",
+   "name": "Switch NSZ & package tools",
+   "summary": "Convert NSZ to NSP, verify, merge, split and compress Switch files, by hand or automatically on import.",
+   "group": "organise",
+   "page": "switch",
+   "keywords": [
+    "nsz",
+    "nsp",
+    "xci",
+    "xcz",
+    "switch",
+    "compress",
+    "prod.keys"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "NSZ to NSP works but is slow; compression needs the nsz tool or Compressatorium",
+   "os_note": "On Windows with Python 3.13 or older, install zstandard for full speed.",
+   "docs": "SWITCH-NSZ.md"
+  },
+  {
+   "id": "batch-decompression",
+   "name": "Batch decompression",
+   "summary": "Decompress CHD, RVZ, NSZ, CSO, 7z, zip and RAR sets in bulk, checking every output against DATs before deleting originals.",
+   "group": "organise",
+   "page": "tasks",
+   "keywords": [
+    "decompress",
+    "chd",
+    "rvz",
+    "extract",
+    "rar",
+    "compressatorium"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "only ZIP extracts in the app; 7z and RAR tools are not bundled",
+   "os_note": "Disc formats need Compressatorium; 7z needs bsdtar and RAR needs 7-Zip or unar on the host.",
+   "docs": "FEATURES.md"
+  },
+  {
+   "id": "format-conversion",
+   "name": "Format conversion",
+   "summary": "Preview which format each file should become for your player, then convert with byte-checked output and keep originals.",
+   "group": "organise",
+   "page": "hub",
+   "keywords": [
+    "convert",
+    "chd",
+    "rvz",
+    "cso",
+    "compress",
+    "space saving"
+   ],
+   "setup": {
+    "env": "COMPRESSATORIUM_URL"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "Compressatorium must see the library at the same path, which the app's private storage prevents",
+   "os_note": "Needs a Compressatorium service with the library mounted at the same path.",
+   "docs": "CONVERSION.md"
+  },
+  {
+   "id": "pc-repack-unpacker",
+   "name": "PC repack unpacker",
+   "summary": "Unpack FitGirl and DODI repacks into a game folder before import without running the installer.",
+   "group": "organise",
+   "page": "media",
+   "keywords": [
+    "fitgirl",
+    "dodi",
+    "repack",
+    "innoextract",
+    "pc games",
+    "unpack"
+   ],
+   "setup": {
+    "setting": "unpack_pc_repacks"
+   },
+   "os": {
+    "windows": "limited",
+    "macos": "limited",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "no"
+   },
+   "android_note": "the Android app does not bundle innoextract",
+   "os_note": "Tested on Linux and Docker; Windows and macOS are untested.",
+   "docs": "PC-REPACK-UNPACKER.md"
+  },
+  {
+   "id": "cloud-storage",
+   "name": "Cloud storage",
+   "summary": "Back up, mirror, offload or import library folders with 70+ cloud providers, back up settings, or mount a cloud folder.",
+   "group": "organise",
+   "page": "cloud",
+   "keywords": [
+    "cloud",
+    "rclone",
+    "google drive",
+    "onedrive",
+    "backup",
+    "mount",
+    "s3"
+   ],
+   "setup": {
+    "setting": "cloud_storage",
+    "path": [
+     "remotes"
+    ]
+   },
+   "os": {
+    "windows": "limited",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "limited",
+    "android": "limited"
+   },
+   "android_note": "no rclone; only the built-in Google Drive and OneDrive clients",
+   "os_note": "Mounting a cloud folder needs FUSE: not on Windows, and Docker needs /dev/fuse and SYS_ADMIN.",
+   "docs": "CLOUD-STORAGE.md"
+  },
+  {
+   "id": "metadata-providers",
+   "name": "Metadata providers",
+   "summary": "Name games and fetch covers from IGDB, RAWG, ScreenScraper (by hash) and SteamGridDB.",
+   "group": "metadata",
+   "page": "metadata",
+   "keywords": [
+    "metadata",
+    "igdb",
+    "screenscraper",
+    "steamgriddb",
+    "rawg",
+    "cover art"
+   ],
+   "setup": {
+    "list": "metadata_providers"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "FEATURES.md"
+  },
+  {
+   "id": "folder-media-scrape",
+   "name": "Box art for folder libraries",
+   "summary": "Write covers and gamelist.xml files for ES-DE, EmulationStation, RetroBat or Batocera beside your ROMs.",
+   "group": "metadata",
+   "page": "libraries",
+   "keywords": [
+    "scrape",
+    "box art",
+    "gamelist",
+    "es-de",
+    "batocera",
+    "retrobat"
+   ],
+   "setup": {
+    "list": "metadata_providers"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "FOLDER-MEDIA.md"
+  },
+  {
+   "id": "art-compositor",
+   "name": "Artwork compositor",
+   "summary": "Lays a game's cover out as grid, wide, hero or square art at the sizes Steam, Playnite and ES-DE use.",
+   "group": "metadata",
+   "page": "library",
+   "keywords": [
+    "artwork",
+    "steam grid",
+    "hero",
+    "capsule",
+    "playnite",
+    "svg"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "FEATURES.md"
+  },
+  {
+   "id": "soundtracks",
+   "name": "Soundtracks",
+   "summary": "Find a game's soundtrack, add it to RomM's Jukebox or from your music library, merge duplicates, and undo.",
+   "group": "metadata",
+   "page": "soundtracks",
+   "keywords": [
+    "soundtrack",
+    "music",
+    "ost",
+    "jukebox",
+    "zophar",
+    "vgm"
+   ],
+   "setup": {
+    "list": "libraries",
+    "field": "type",
+    "equals": "romm"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "SOUNDTRACKS.md"
+  },
+  {
+   "id": "time-to-beat",
+   "name": "Time to beat",
+   "summary": "Shows how long a game takes to finish, hastily, normally and completely, from IGDB.",
+   "group": "metadata",
+   "page": "library",
+   "keywords": [
+    "time to beat",
+    "hours",
+    "length",
+    "howlongtobeat",
+    "igdb"
+   ],
+   "setup": {
+    "list": "metadata_providers"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": ""
+  },
+  {
+   "id": "emulators",
+   "name": "Emulator Hub & system setup",
+   "summary": "Browse 1,200+ emulators, install portable builds and RetroArch cores, and set up a system so its games launch.",
+   "group": "play",
+   "page": "emulators",
+   "keywords": [
+    "emulator",
+    "retroarch",
+    "cores",
+    "install",
+    "presets",
+    "auto-install"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "browse the catalogue; Android emulators are installed from their own store pages",
+   "os_note": "Installs use winget on Windows and Flatpak on Linux where available.",
+   "docs": "EMULATORS-AND-SCANNING.md"
+  },
+  {
+   "id": "bios-firmware",
+   "name": "BIOS & firmware",
+   "summary": "Checks which BIOS files each system needs, copies them into place, and can share your BIOS folder with your other ROMarrs.",
+   "group": "play",
+   "page": "emulators",
+   "keywords": [
+    "bios",
+    "firmware",
+    "readiness",
+    "share bios",
+    "retroarch system"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "emulator setup does not run in the app; place BIOS files where your emulator expects them",
+   "os_note": "",
+   "docs": "LINKED-DEVICES.md"
+  },
+  {
+   "id": "cartridge-player",
+   "name": "Cartridge player",
+   "summary": "Install the Cartridge player and launch library games in it, with links to its Xbox and Android builds.",
+   "group": "play",
+   "page": "emulators",
+   "keywords": [
+    "cartridge",
+    "player",
+    "launcher",
+    "xbox",
+    "windows"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "limited",
+    "linux": "limited",
+    "docker": "no",
+    "android": "no"
+   },
+   "android_note": "the Android Cartridge is a separate app",
+   "os_note": "Automatic install is Windows-only.",
+   "docs": "INSTALL.md"
+  },
+  {
+   "id": "browser-play-streaming",
+   "name": "Browser play & streaming",
+   "summary": "Shows per platform whether a game plays in the browser, streams from RetroArch or Moonlight, or must be downloaded.",
+   "group": "play",
+   "page": "platforms",
+   "keywords": [
+    "play",
+    "emulatorjs",
+    "stream",
+    "moonlight",
+    "sunshine",
+    "browser play"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "FEATURES.md"
+  },
+  {
+   "id": "pc-games-launch",
+   "name": "PC games: stores, Wine & gaming VMs",
+   "summary": "Install and launch store games, run Windows games under Wine/Proton, or start a Proxmox Windows gaming VM.",
+   "group": "play",
+   "page": "emulators",
+   "keywords": [
+    "wine",
+    "proton",
+    "proxmox vm",
+    "storefront",
+    "launch",
+    "pc gaming"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "limited",
+    "macos": "limited",
+    "linux": "yes",
+    "docker": "limited",
+    "android": "no"
+   },
+   "android_note": "Wine/Proton needs a Linux host and store launchers are desktop apps",
+   "os_note": "Wine and Proton prefixes are Linux-only.",
+   "docs": ""
+  },
+  {
+   "id": "backlog-and-journal",
+   "name": "Backlog, roulette & play journal",
+   "summary": "Track play status, rating and notes, spin Backlog Roulette for your next game, and log sessions and screenshots.",
+   "group": "play",
+   "page": "library",
+   "keywords": [
+    "backlog",
+    "roulette",
+    "journal",
+    "screenshots",
+    "completed",
+    "playing"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": ""
+  },
+  {
+   "id": "library-portal",
+   "name": "Library app & launcher API",
+   "summary": "Open RomM or other library apps inside ROMarr, and let RomM apps such as Argosy Launcher use ROMarr as their server.",
+   "group": "devices",
+   "page": "portal",
+   "keywords": [
+    "romm",
+    "argosy",
+    "portal",
+    "launcher",
+    "library app",
+    "frontend"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "ANDROID.md"
+  },
+  {
+   "id": "device-fleet-sync",
+   "name": "Device fleet sync",
+   "summary": "Plan 1G1R copies of verified ROMs onto ES-DE, RetroPie, Batocera, Steam Deck or Android handheld folders with Igir.",
+   "group": "devices",
+   "page": "portal",
+   "keywords": [
+    "igir",
+    "device",
+    "sync",
+    "1g1r",
+    "steam deck",
+    "retropie",
+    "batocera"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "Igir is not bundled, so plans can be built but not run",
+   "os_note": "Needs Node and igir installed on the host.",
+   "docs": "PLUGINS.md"
+  },
+  {
+   "id": "handheld-sync",
+   "name": "Handheld Sync",
+   "summary": "Build per-handheld ROM and BIOS folders from RomM with hardlinks and push them to the device over SFTP.",
+   "group": "devices",
+   "page": "handheld",
+   "keywords": [
+    "handheld",
+    "knulli",
+    "rocknix",
+    "muos",
+    "sftp",
+    "retrobridge"
+   ],
+   "setup": {
+    "builtin": "handheld-sync"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "pushing to a handheld needs rclone, which the app does not bundle",
+   "os_note": "The projections folder must be on the library's filesystem for hardlinks.",
+   "docs": "HANDHELD-SYNC.md"
+  },
+  {
+   "id": "dbi-usb-install",
+   "name": "Install to Switch over USB (DBI)",
+   "summary": "Install NSP, NSZ, XCI or XCZ files straight to a Switch running DBI over USB.",
+   "group": "devices",
+   "page": "switch",
+   "keywords": [
+    "dbi",
+    "usb",
+    "switch",
+    "install",
+    "nsp"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "limited",
+    "android": "no"
+   },
+   "android_note": "the Android app cannot reach a Switch over USB",
+   "os_note": "Linux needs a udev rule for vendor 057e; Windows needs libusbK via Zadig; Docker needs USB passthrough.",
+   "docs": "SWITCH-NSZ.md"
+  },
+  {
+   "id": "linked-devices",
+   "name": "Linked devices",
+   "summary": "Link your PC's ROMarr to your server to copy games with resume and checks, and set up their emulator and BIOS.",
+   "group": "devices",
+   "page": "peers",
+   "keywords": [
+    "linked devices",
+    "copy games",
+    "transfer",
+    "own devices",
+    "ready to play"
+   ],
+   "setup": {
+    "setting": "_peers"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "the app can pull from your server, but other devices cannot pull from the app",
+   "os_note": "",
+   "docs": "LINKED-DEVICES.md"
+  },
+  {
+   "id": "launchers-and-frontends",
+   "name": "Launchers & frontend exports",
+   "summary": "Report a gaming PC's installed games, and export your library for LaunchBox, Playnite, ES-DE and other frontends.",
+   "group": "devices",
+   "page": "lists",
+   "keywords": [
+    "launchbox",
+    "playnite",
+    "es-de",
+    "export",
+    "gaming pc",
+    "launchers"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "The gaming-PC report script runs on Windows or Linux.",
+   "docs": "OWNED-GAMES.md"
+  },
+  {
+   "id": "friends-federation",
+   "name": "Friends",
+   "summary": "Share chosen parts of your library with friends by invitation, browse theirs, and copy games they allow.",
+   "group": "share",
+   "page": "peers",
+   "keywords": [
+    "friends",
+    "share library",
+    "invite",
+    "federation",
+    "peer",
+    "romm friend"
+   ],
+   "setup": {
+    "setting": "_peers"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "you can browse friends, but they cannot reach the app's own server",
+   "os_note": "",
+   "docs": "FEDERATION-PROTOCOL.md"
+  },
+  {
+   "id": "netplay-and-communities",
+   "name": "Netplay invites & communities",
+   "summary": "Match netplay games with friends by file hash, send session invites, and find Discord communities and trailers.",
+   "group": "share",
+   "page": "peers",
+   "keywords": [
+    "netplay",
+    "multiplayer",
+    "invite",
+    "discord servers",
+    "community",
+    "trailers"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "friends cannot reach the app's own server, and community search needs plugins",
+   "os_note": "",
+   "docs": "FEDERATION-PROTOCOL.md"
+  },
+  {
+   "id": "stats-card",
+   "name": "Stats & shareable card",
+   "summary": "See library totals, imports by platform and grabs by indexer, and download an SVG card of your library to share.",
+   "group": "share",
+   "page": "stats",
+   "keywords": [
+    "stats",
+    "card",
+    "share",
+    "year in review",
+    "totals"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "FEATURES.md"
+  },
+  {
+   "id": "friend-leaderboard",
+   "name": "Friend leaderboard",
+   "summary": "Ranks linked friends who share stats by completed games, hours, games or platforms.",
+   "group": "share",
+   "page": "stats",
+   "keywords": [
+    "leaderboard",
+    "friends",
+    "ranking",
+    "completed",
+    "hours"
+   ],
+   "setup": {
+    "setting": "share_stats_with_friends"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "friends cannot reach the app's own server",
+   "os_note": "",
+   "docs": "FEDERATION-PROTOCOL.md"
+  },
+  {
+   "id": "discord-presence",
+   "name": "Discord status",
+   "summary": "Shows the game ROMarr launched, its platform and play time in your Discord status, and clears it when you stop.",
+   "group": "share",
+   "page": "general",
+   "keywords": [
+    "discord",
+    "rich presence",
+    "now playing",
+    "status"
+   ],
+   "setup": {
+    "setting": "discord_presence_enabled"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "no",
+    "android": "no"
+   },
+   "android_note": "Discord on Android has no local connection for other apps",
+   "os_note": "Needs the Discord desktop app on the same computer, so it does nothing on a headless server or in Docker.",
+   "docs": "DISCORD.md"
+  },
+  {
+   "id": "notifications",
+   "name": "Notifications",
+   "summary": "Send grab, import and failure messages to Discord, Slack, ntfy, Gotify, Telegram, Pushover, Apprise, Notifiarr or webhooks.",
+   "group": "automate",
+   "page": "connections",
+   "keywords": [
+    "notifications",
+    "webhook",
+    "notifiarr",
+    "ntfy",
+    "telegram",
+    "discord webhook"
+   ],
+   "setup": {
+    "list": "connections"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "FEATURES.md"
+  },
+  {
+   "id": "discord-bot",
+   "name": "Discord bot",
+   "summary": "Lets a Discord role search your library, request games, check status and chat with your AI agent, and posts activity.",
+   "group": "automate",
+   "page": "hub",
+   "keywords": [
+    "discord",
+    "bot",
+    "slash commands",
+    "requests",
+    "activity"
+   ],
+   "setup": {
+    "any": [
+     {
+      "env": "ROMARR_DISCORD_ENABLED"
+     },
+     {
+      "env": "ROMARR_DISCORD_WEBHOOK_URL"
+     }
+    ]
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "no"
+   },
+   "android_note": "the Discord library is not in the Android app",
+   "os_note": "Official 64-bit Docker images include it; other installs add requirements-discord.txt.",
+   "docs": "DISCORD.md"
+  },
+  {
+   "id": "gg-requestz",
+   "name": "GG Requestz requests",
+   "summary": "Accepts approved game requests from GG Requestz by webhook and adds them to Wanted.",
+   "group": "automate",
+   "page": "status",
+   "keywords": [
+    "gg requestz",
+    "requests",
+    "webhook",
+    "overseerr",
+    "request app"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "the app's own server cannot receive webhooks from another machine",
+   "os_note": "",
+   "docs": "INSTALL.md"
+  },
+  {
+   "id": "mcp-server",
+   "name": "MCP server for AI agents",
+   "summary": "Lets Claude, Codex, Gemini and other MCP clients read your library, queue and history, with optional writes.",
+   "group": "automate",
+   "page": "agents",
+   "keywords": [
+    "mcp",
+    "ai agent",
+    "claude",
+    "codex",
+    "model context protocol"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "read-only, and only on the same phone",
+   "os_note": "",
+   "docs": "MCP.md"
+  },
+  {
+   "id": "chat-agent",
+   "name": "Chat Agent",
+   "summary": "Chat with your own Ollama, OpenAI-compatible or Anthropic model about your library; it asks before grabbing anything.",
+   "group": "automate",
+   "page": "assistant",
+   "keywords": [
+    "chat",
+    "ai",
+    "ollama",
+    "llm",
+    "assistant",
+    "openai"
+   ],
+   "setup": {
+    "setting": "chat_agent",
+    "path": [
+     "enabled"
+    ]
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "CHAT-AGENT.md"
+  },
+  {
+   "id": "rest-api",
+   "name": "REST API & metrics",
+   "summary": "Drive ROMarr from scripts with an API key, an OpenAPI schema and an authenticated metrics endpoint.",
+   "group": "automate",
+   "page": "general",
+   "keywords": [
+    "api",
+    "api key",
+    "openapi",
+    "metrics",
+    "prometheus",
+    "automation"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "only programs on the same phone can call it",
+   "os_note": "",
+   "docs": "FEATURES.md"
+  },
+  {
+   "id": "scheduled-tasks",
+   "name": "Scheduled tasks",
+   "summary": "Runs import checks, wanted searches, RSS, list sync and update checks on a clock you set, or on demand.",
+   "group": "automate",
+   "page": "tasks",
+   "keywords": [
+    "tasks",
+    "scheduler",
+    "rss",
+    "interval",
+    "cron",
+    "run now"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "tasks run only while Android keeps the app open",
+   "os_note": "",
+   "docs": "FEATURES.md"
+  },
+  {
+   "id": "ecosystem-directory",
+   "name": "Ecosystem",
+   "summary": "Lists the library servers, players, frontends, feeds and DAT projects ROMarr works with, with install hints.",
+   "group": "automate",
+   "page": "ecosystem",
+   "keywords": [
+    "ecosystem",
+    "integrations",
+    "projects",
+    "igir",
+    "frontends",
+    "servers"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": ""
+  },
+  {
+   "id": "themes",
+   "name": "Themes",
+   "summary": "Pick a bundled theme, change the accent colour, or import, make and share your own theme.",
+   "group": "look",
+   "page": "themes",
+   "keywords": [
+    "themes",
+    "dark mode",
+    "colours",
+    "colors",
+    "accent",
+    "custom theme"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "THEMES.md"
+  },
+  {
+   "id": "ui-languages",
+   "name": "Languages",
+   "summary": "Use the interface in English or 24 other languages, or follow the browser's language.",
+   "group": "look",
+   "page": "general",
+   "keywords": [
+    "language",
+    "translation",
+    "i18n",
+    "locale"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "TRANSLATING.md"
+  },
+  {
+   "id": "app-shell",
+   "name": "Quick Launch, simple view & app install",
+   "summary": "Jump to any page or game with Quick Launch, switch between simple and advanced views, and install the web app.",
+   "group": "look",
+   "page": "library",
+   "keywords": [
+    "quick launch",
+    "command palette",
+    "simple view",
+    "pwa",
+    "install app",
+    "shortcut"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "the Android app already wraps the interface, so web-app install does not apply",
+   "os_note": "Installing the web app needs HTTPS.",
+   "docs": "CHROME.md"
+  },
+  {
+   "id": "system-status",
+   "name": "System status",
+   "summary": "Shows version, service connections, storage, streaming host pairing and where state and cache live.",
+   "group": "maintain",
+   "page": "status",
+   "keywords": [
+    "status",
+    "version",
+    "connections",
+    "storage",
+    "about"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "HEALTH.md"
+  },
+  {
+   "id": "logs",
+   "name": "Logs",
+   "summary": "Read ROMarr's live log in the browser.",
+   "group": "maintain",
+   "page": "logs",
+   "keywords": [
+    "logs",
+    "log tail",
+    "debug",
+    "errors"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "INSTALL.md"
+  },
+  {
+   "id": "health-checks",
+   "name": "Health, Library Doctor & support bundle",
+   "summary": "Explains what is wrong and offers safe one-click fixes, scores library health, and builds a redacted support bundle.",
+   "group": "maintain",
+   "page": "health",
+   "keywords": [
+    "health",
+    "diagnostics",
+    "fix",
+    "library doctor",
+    "support bundle",
+    "revision upgrades"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "HEALTH.md"
+  },
+  {
+   "id": "self-update",
+   "name": "Updates & channels",
+   "summary": "Check for new versions on stable or nightly, apply updates where the install allows, and preview approved PRs.",
+   "group": "maintain",
+   "page": "update",
+   "keywords": [
+    "update",
+    "upgrade",
+    "nightly",
+    "release channel",
+    "lxc",
+    "self-update"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "no"
+   },
+   "android_note": "update the Android app from the store or a newer APK",
+   "os_note": "Git and source installs update themselves; Docker and packages get instructions.",
+   "docs": "UPDATE-CHANNELS.md"
+  },
+  {
+   "id": "backup-restore",
+   "name": "Backup & restore",
+   "summary": "Download a backup of ROMarr's settings and state, restore it, and export your lists.",
+   "group": "maintain",
+   "page": "status",
+   "keywords": [
+    "backup",
+    "restore",
+    "export",
+    "settings",
+    "migrate"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "INSTALL.md"
+  },
+  {
+   "id": "malware-scanning",
+   "name": "Malware scanning",
+   "summary": "Scan finished downloads and unpacked files with ClamAV, Microsoft Defender, MWM or VirusTotal before import.",
+   "group": "maintain",
+   "page": "media",
+   "keywords": [
+    "clamav",
+    "antivirus",
+    "defender",
+    "virustotal",
+    "scan",
+    "malware"
+   ],
+   "setup": {
+    "any": [
+     {
+      "setting": "clamav_enabled"
+     },
+     {
+      "setting": "scanner_defender_enabled"
+     },
+     {
+      "setting": "scanner_mwm_enabled"
+     },
+     {
+      "setting": "scanner_vt_enabled"
+     }
+    ]
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "ClamAV works over the network; Defender is Windows-only",
+   "os_note": "Microsoft Defender is Windows-only; VirusTotal and MWM need their keys.",
+   "docs": "EMULATORS-AND-SCANNING.md"
+  },
+  {
+   "id": "file-reports-quarantine",
+   "name": "File reports & feedback",
+   "summary": "Report a suspicious file, scan a snapshot of it, quarantine or restore it, and send feedback or a GitHub issue.",
+   "group": "maintain",
+   "page": "reports",
+   "keywords": [
+    "report",
+    "quarantine",
+    "suspicious file",
+    "feedback",
+    "github issue"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "REPORTING.md"
+  },
+  {
+   "id": "sign-in-2fa",
+   "name": "Sign-in & two-factor",
+   "summary": "Protects the web UI with a password and API key, plus optional TOTP two-factor codes and backup codes.",
+   "group": "maintain",
+   "page": "general",
+   "keywords": [
+    "password",
+    "login",
+    "2fa",
+    "totp",
+    "two-factor",
+    "security"
+   ],
+   "setup": {
+    "setting": "_totp_secret"
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "INSTALL.md"
+  },
+  {
+   "id": "oidc-sso",
+   "name": "Single sign-on (OIDC)",
+   "summary": "Sign in through Authentik or another OIDC provider, or trust a reverse proxy's forward-auth headers.",
+   "group": "maintain",
+   "page": "general",
+   "keywords": [
+    "sso",
+    "oidc",
+    "authentik",
+    "forward auth",
+    "single sign-on",
+    "keycloak"
+   ],
+   "setup": {
+    "any": [
+     {
+      "setting": "oidc_enabled"
+     },
+     {
+      "env": "ROMARR_AUTH"
+     }
+    ]
+   },
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "INSTALL.md"
+  },
+  {
+   "id": "database-shared-cache",
+   "name": "Database & shared cache",
+   "summary": "Keep ROMarr's state in SQLite, PostgreSQL or MariaDB, and share metadata lookups between instances through Redis.",
+   "group": "maintain",
+   "page": "general",
+   "keywords": [
+    "database",
+    "postgres",
+    "mariadb",
+    "sqlite",
+    "redis",
+    "cache"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "limited"
+   },
+   "android_note": "the app uses SQLite only",
+   "os_note": "PostgreSQL needs psycopg; MariaDB needs pymysql or mysqlclient.",
+   "docs": "INSTALL.md"
+  },
+  {
+   "id": "setup-guide",
+   "name": "Setup guide & Get Started",
+   "summary": "Walks you through choosing a library, a download client, search sources and DATs, then your first small task.",
+   "group": "maintain",
+   "page": "setup",
+   "keywords": [
+    "setup",
+    "getting started",
+    "wizard",
+    "first run",
+    "onboarding"
+   ],
+   "setup": {},
+   "os": {
+    "windows": "yes",
+    "macos": "yes",
+    "linux": "yes",
+    "docker": "yes",
+    "android": "yes"
+   },
+   "android_note": "",
+   "os_note": "",
+   "docs": "GETTING-STARTED.md"
+  }
+ ]
+}

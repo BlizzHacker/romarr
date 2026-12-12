@@ -6,6 +6,8 @@
 
 The [optional Discord bot](DISCORD.md) runs in ROMarr and can search enabled ROM Hub plugins. Set up its server, role and credentials to enable Discord commands and activity posts.
 
+To browse every plugin next to ROMarr's built-in features, with search, filters and one-step install, open **Hub → All Capabilities**. See [Everything ROMarr can do](CAPABILITIES.md).
+
 ## Is ROM Hub already installed?
 
 | ROMarr installation | Availability |
