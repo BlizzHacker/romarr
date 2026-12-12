@@ -1,0 +1,10 @@
+{
+  "_comment": "Which RomM releases ROMarr's own clients were last proved against, by .github/workflows/romm-compat.yml running scripts/romm_contract against a live RomM. The workflow updates this file through a pull request; edit it by hand only to change the floor.",
+  "minimum": "5.4.0",
+  "tested": {
+    "stable": "5.5.2",
+    "prerelease": "",
+    "nightly_checked_at": ""
+  },
+  "known_broken": []
+}

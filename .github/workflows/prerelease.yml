@@ -1,0 +1,78 @@
+name: prerelease
+
+# Cut an alpha, beta or rc of the release that main already names, the way
+# RomM ships X.Y.Z-alpha.N -> X.Y.Z-beta.N -> X.Y.Z. Run it from the Actions
+# tab. It picks the next number itself (scripts/release/release_cli.py next),
+# refuses to go backwards, and only cuts from a commit whose checks are green.
+#
+# A pre-release builds the Docker images (:alpha, :beta or :rc and the exact
+# version), the Windows ZIP and MSIX, signs them, and stops: no store, winget,
+# Homebrew, Helm or NAS package. Stable releases are unchanged and still cut by
+# hand as docs/RELEASING.md describes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: Which pre-release to cut
+        required: true
+        type: choice
+        options: [alpha, beta, rc]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prerelease
+  cancel-in-progress: false
+
+jobs:
+  cut:
+    name: cut the next ${{ inputs.stage }}
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Work out the tag
+        id: next
+        env:
+          STAGE: ${{ inputs.stage }}
+        run: python3 scripts/release/release_cli.py next --stage "$STAGE"
+      - name: Only cut from a commit whose checks passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          runs=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?per_page=100" \
+            --jq '[.check_runs[] | select(.name | test("^cut the next") | not)]')
+          bad=$(jq -r '[.[] | select(.status != "completed" or (.conclusion | IN("success","skipped","neutral") | not)) | .name] | join(", ")' <<<"$runs")
+          if [[ "$(jq length <<<"$runs")" -eq 0 ]]; then echo "::error::No checks ran on $SHA yet."; exit 1; fi
+          if [[ -n "$bad" ]]; then echo "::error::Not green on $SHA: $bad"; exit 1; fi
+          echo "All $(jq length <<<"$runs") checks passed on $SHA."
+      - name: Publish the pre-release
+        env:
+          # A release made with the workflow's own token starts no other
+          # workflow, so the Docker, Windows and signing runs would never happen.
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+          TAG: ${{ steps.next.outputs.tag }}
+          SHA: ${{ github.sha }}
+          STAGE: ${{ inputs.stage }}
+        run: |
+          set -eu
+          if [[ -z "$GH_TOKEN" ]]; then echo "::error::RELEASE_PAT is not set; see docs/RELEASING.md."; exit 1; fi
+          version="${TAG#v}"
+          printf '%s\n' "## ROMarr $version (pre-release)" "" \
+            "A $STAGE build for testing. Docker: \`ghcr.io/blizzhacker/romarr:$STAGE\` or \`:$version\`." \
+            "To be told about these in ROMarr, choose the matching channel under System > Update, Advanced." \
+            "Stores, Helm and NAS packages stay on the latest stable release." > notes.md
+          gh api "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$TAG" -f target_commitish="$SHA" \
+            -f name="ROMarr $version" -F prerelease=true -F generate_release_notes=true \
+            -f body="$(cat notes.md)" --jq .html_url
+          echo "### Published $TAG from $SHA" >> "$GITHUB_STEP_SUMMARY"

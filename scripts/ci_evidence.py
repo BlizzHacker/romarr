@@ -66,8 +66,12 @@ def api(path):
     token = os.environ.get("GH_TOKEN")
     if token and not public_pr:
         headers["Authorization"] = "Bearer " + token
-    request = Request("https://api.github.com/repos/" + REPOSITORY + "/" + path, headers=headers)
-    for attempt, delay in enumerate((2, 4, 0), start=1):
+    url = "https://api.github.com/repos/" + REPOSITORY + "/" + path
+    request = Request(url, headers=headers)
+    delays = (2, 4, 0)
+    attempt = 0
+    while attempt < len(delays):
+        delay = delays[attempt]
         try:
             with urlopen(request, timeout=15) as response:
                 return json.load(response)
@@ -76,6 +80,20 @@ def api(path):
                 reset = error.headers.get("X-RateLimit-Reset", "")
                 if reset.isascii() and reset.isdecimal() and len(reset) <= 12:
                     print(f"CI metadata rate limit resets at Unix time {reset}", file=sys.stderr)
+                if "Authorization" in request.headers:
+                    # The workflow token's hourly quota is shared by every job in
+                    # the repository. These endpoints are public, and an
+                    # anonymous read has its own quota, so the same live lookup
+                    # is made once more without the token instead of failing CI.
+                    error.close()
+                    print("CI metadata token quota spent; retrying the read anonymously",
+                          file=sys.stderr)
+                    headers.pop("Authorization", None)
+                    request = Request(url, headers=headers)
+                    # The anonymous read is its own attempt: it does not use up
+                    # one of the three, so a quota refusal on the last one still
+                    # gets the anonymous try and its HTTPError is what surfaces.
+                    continue
             if not delay or error.code not in (500, 502, 503, 504):
                 raise
             retry_after = error.headers.get("Retry-After")
@@ -84,9 +102,11 @@ def api(path):
                     or int(retry_after) > delay):
                 raise
             error.close()
+        attempt += 1
         print(f"CI metadata API unavailable (attempt {attempt}/3); retrying in {delay}s",
               file=sys.stderr)
         sleep(delay)
+    raise URLError("CI metadata API unavailable")
 
 
 def rate_limited(error):

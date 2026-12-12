@@ -100,6 +100,8 @@ jobs:
         with:
           name: verified-source-evidence
           if-no-files-found: error
+          # Read by reviewers of this run only; keep the artifact count down.
+          retention-days: 14
           path: |
             ${{ runner.temp }}/romarr-evidence-public/summary.json
             ${{ runner.temp }}/romarr-evidence-public/cases.json
