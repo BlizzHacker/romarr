@@ -502,6 +502,19 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/friends/emulators/source": ("POST", "Choose the linked ROMarr that missing emulators "
                                                  "and BIOS are copied from, and whether copied games "
                                                  "are set up ready to play."),
+    "/api/v1/saves": ("GET", "Save sync status: whether it is on, the save and state "
+                             "folders, linked ROMarrs and RomM taking part, the last "
+                             "result and the backups kept before any save was replaced."),
+    "/api/v1/saves/settings": ("POST", "Turn save sync on or off for this device and choose "
+                                       "its saves folder, states folder, RomM and shared folder."),
+    "/api/v1/saves/sync": ("POST", "Sync game saves now with every linked ROMarr, RomM and "
+                                   "shared folder this device takes part with."),
+    "/api/v1/saves/restore": ("POST", "Put back a save from its backup; the save it replaces "
+                                      "is backed up first."),
+    "/api/v1/peer/saves": ("GET", "Peer-facing save sync: list this ROMarr's saves and states, "
+                                  "or download one; PUT stores one, backing up what it "
+                                  "replaces. Requires peer id + token and the owner's "
+                                  "permission to keep saves here."),
     "/api/v1/peer/emulators-folder": ("POST", "Choose this server's emulators folder shared "
                                               "with friends allowed to install emulators."),
     "/api/v1/peer/bios-folder": ("POST", "Choose the BIOS folder, such as a network share with "
@@ -752,6 +765,46 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
         "/api/v1/mcp", "POST", "Stateless MCP JSON-RPC initialize, ping, tools/list and tools/call. Requires an explicit API-key header even when REST auth is disabled."))
     paths["/api/v1/mcp"]["post"]["requestBody"] = {
         "required": True, "content": {"application/json": {"schema": {"type": "object"}}}}
+    paths["/api/v1/peer/saves"].update(_operation(
+        "/api/v1/peer/saves", "PUT",
+        "Peer-facing save sync: store one save or save state here (?path=saves/...|states/..., "
+        "&mtime=). The body is the file. X-Save-Sha256 is its hash; X-Save-Expected is the hash "
+        "the sender last saw here (empty for none). The copy replaced is backed up first. "
+        "Needs a linked peer allowed to keep saves here."))
+    paths["/api/v1/peer/saves"]["put"]["requestBody"] = {
+        "required": True,
+        "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}
+    # Peer-facing: a linked ROMarr signs these with its peer id and token,
+    # not with this ROMarr's API key.
+    peer_security = [{"PeerId": [], "PeerToken": []}]
+    save_path = {"name": "path", "in": "query",
+                 "description": "saves/... or states/..., relative to this ROMarr's save folders.",
+                 "schema": {"type": "string"}}
+    paths["/api/v1/peer/saves"]["get"]["security"] = peer_security
+    paths["/api/v1/peer/saves"]["get"]["parameters"] = [
+        {"name": "download", "in": "query",
+         "description": "1 to download the file named by path instead of listing.",
+         "schema": {"type": "string", "enum": ["1"]}},
+        save_path,
+    ]
+    paths["/api/v1/peer/saves"]["put"]["security"] = peer_security
+    paths["/api/v1/peer/saves"]["put"]["parameters"] = [
+        {**save_path, "required": True},
+        {"name": "mtime", "in": "query", "description": "When the sender's copy last changed, Unix seconds.",
+         "schema": {"type": "number"}},
+        {"name": "X-Save-Sha256", "in": "header",
+         "description": "SHA-256 of the body; the upload is refused when it does not match.",
+         "schema": {"type": "string"}},
+        {"name": "X-Save-Expected", "in": "header",
+         "description": "SHA-256 the sender last saw here, empty when it saw none.",
+         "schema": {"type": "string"}},
+    ]
+    paths["/api/v1/peer/saves"]["put"]["responses"].update({
+        "400": {"description": "Bad path, damaged or incomplete file."},
+        "403": {"description": "This peer may not keep saves here."},
+        "409": {"description": "The save here changed since the sender last looked; nothing was replaced."},
+        "413": {"description": "Larger than 128 MB."},
+    })
     paths["/api/v1/backlog/journal"].update(_operation(
         "/api/v1/backlog/journal", "POST", "Add a play journal entry: {title, platform} or {game_key}, played_on (YYYY-MM-DD, default today), minutes (0-1440) and note. A note or a play time is required."))
     paths["/api/v1/backlog/screenshot"].update(_operation(
@@ -998,6 +1051,10 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
             "securitySchemes": {
                 "ApiKey": {"type": "apiKey", "in": "header", "name": "X-Api-Key"},
                 "Bearer": {"type": "http", "scheme": "bearer"},
+                "PeerId": {"type": "apiKey", "in": "header", "name": "X-Peer-Id",
+                           "description": "A linked ROMarr's peer id (peer-facing endpoints)."},
+                "PeerToken": {"type": "apiKey", "in": "header", "name": "X-Peer-Token",
+                              "description": "The token for that peer id (peer-facing endpoints)."},
             }
         },
         "security": [{"ApiKey": []}, {"Bearer": []}],
