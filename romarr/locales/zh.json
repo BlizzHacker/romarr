@@ -481,5 +481,6 @@
   "Grabs by indexer": "按索引器统计抓取",
   "Imports by platform": "按平台统计导入",
   "Monitor and search": "监控并搜索",
-  "Monitor and search now": "监控并立即搜索"
+  "Monitor and search now": "监控并立即搜索",
+  "Send to devices": "发送到设备"
 }

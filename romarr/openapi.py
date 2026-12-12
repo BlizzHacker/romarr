@@ -232,6 +232,13 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/hub/fleet": ("GET", "Multi-device and network library sync profiles for ES-DE, RetroPie/ArcadePunks, Batocera, Argosy, Grout, Steam Deck, and RetroArch WebDAV (POST builds a 1G1R + gamelist.xml sync plan)."),
     "/api/v1/plugins/builtin": ("GET", "Built-in plugins that ship with ROMarr (today: Handheld Sync, the RetroBridge workflow), with whether each is switched on, its credit and licence note."),
     "/api/v1/plugins/builtin/toggle": ("POST", "Switch a built-in plugin on or off (`slug`, boolean `enabled`)."),
+    "/api/v1/targets": ("GET", "Every send-to target (devices, frontends, emulators, FPGA consoles, flash carts and disc loaders ROMarr can fill), with whether each is switched on, what it accepts, its options and its saved destination, plus the current send."),
+    "/api/v1/targets/job": ("GET", "The running or last send: progress, the plan's counts and the result (written, linked, merged, unchanged, kept and failed files)."),
+    "/api/v1/targets/save": ("POST", "Save one target's destination, device path, options and what to include (`slug`, `destination`, `device_root`, `options`, `include`)."),
+    "/api/v1/targets/plan": ("POST", "Preview a send without writing: every file it would write, the games it would skip and why, and BIOS files it cannot find (`slug`, `platform`, `options`, `include`, `device_root`, `all_bios`, `limit`)."),
+    "/api/v1/targets/send": ("POST", "Start a send into an existing folder on the ROMarr host (`slug`, `destination`, `platform`, `options`, `include`, `device_root`, boolean `link` and `overwrite`). Never deletes; files the device already has are kept unless `overwrite`, and device saves are never replaced. 409 while another send runs."),
+    "/api/v1/targets/job/cancel": ("POST", "Ask the running send to stop after the file it is writing."),
+    "/api/v1/targets/bundle": ("POST", "Download a zip of the settings files and BIOS a send would write, plus ROMARR-FILES.tsv listing where each game goes, for a device ROMarr cannot reach as a folder. Same body as /api/v1/targets/plan, plus boolean `with_bios`."),
     "/api/v1/handheld/status": ("GET", "Handheld Sync overview: whether it is on, its settings (no secrets), OS profiles, exclude templates, collection-builder templates and the current job. 404 while the plugin is off, like every /api/v1/handheld route."),
     "/api/v1/handheld/presets": ("GET", "Saved projection and deploy presets (`kind` project-rom, project-bios, deploy-rom or deploy-bios to filter). Deploy presets say only whether a password is saved."),
     "/api/v1/handheld/mappings": ("GET", "The OS folder mapping tables: name, ROM or BIOS, whether bundled or edited, and row count."),
@@ -665,6 +672,10 @@ def served_routes(source: str | None = None) -> set[str]:
         # Cloud storage dispatches through cloud_routes, which lists its paths.
         from .cloud_routes import GET_PATHS, POST_PATHS
         found.update(GET_PATHS + POST_PATHS)
+    if 'route.path.startswith("/api/v1/targets/")' in source:
+        # The send-to targets dispatch through targets_routes, which lists its paths.
+        from .targets_routes import GET_PATHS as TARGET_GET, POST_PATHS as TARGET_POST
+        found.update(TARGET_GET + TARGET_POST)
     if 'route.path.startswith("/api/v1/handheld/")' in source:
         # Handheld Sync dispatches through handheld_routes, which lists its paths.
         from .handheld_routes import GET_PATHS as HANDHELD_GET, POST_PATHS as HANDHELD_POST

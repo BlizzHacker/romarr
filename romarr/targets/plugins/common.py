@@ -1,0 +1,185 @@
+"""Small helpers the send-to targets share: folder tables, INI/JSON merging.
+
+Everything here is a pure function of text, so every target's settings files
+are tested the same way on every platform. A merge keeps the operator's file
+as it is except for the keys the target owns: comments, order, unknown keys
+and other sections are left exactly where they were.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Callable
+
+from ..base import Placed, canon
+
+
+def _esde_table() -> dict[str, str]:
+    """ES-DE's system folder per ROMarr platform slug.
+
+    Handheld Sync's ES-DE table is the checked one; its keys are RomM's slugs,
+    so they are mapped onto ROMarr's here. Folders RetroArch-based systems,
+    Recalbox, RetroBat and many others share start from this table.
+    """
+    from ...handheld_profiles import _ESDE
+
+    table: dict[str, str] = {}
+    for key, folder in _ESDE.items():
+        if "/" in key:
+            continue
+        table.setdefault(canon(key), folder)
+    table.setdefault("apple2", "apple2")
+    table.setdefault("ps4", "ps4")
+    return table
+
+
+#: ROMarr slug -> ES-DE folder name (the de-facto names most frontends use).
+ESDE_STYLE_FOLDERS: dict[str, str] = _esde_table()
+
+
+def group_by_folder(placed: list[Placed]) -> dict[str, list[Placed]]:
+    """Placed games grouped by the folder they land in, folders sorted."""
+    out: dict[str, list[Placed]] = {}
+    for game in placed:
+        out.setdefault(game.folder, []).append(game)
+    return dict(sorted(out.items()))
+
+
+_TAGS = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]")
+
+
+def clean_title(name: str) -> str:
+    """A title without No-Intro tags: ``Zelda (USA) (Rev 1)`` -> ``Zelda``."""
+    text = _TAGS.sub("", str(name or "")).strip()
+    return text or str(name or "").strip()
+
+
+def alpha_bucket(title: str) -> str:
+    """``A``..``Z`` by the first letter, ``#`` for anything else.
+
+    Flash carts and FPGA menus list a folder of thousands of files slowly or
+    not at all; most guides split each system by first letter.
+    """
+    text = clean_title(title).lstrip("'\"([ ")
+    if text[:4].casefold() == "the ":
+        text = text[4:]
+    first = text[:1].upper()
+    return first if "A" <= first <= "Z" else "#"
+
+
+# ---------------------------------------------------------------- INI files
+
+_SECTION = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+
+
+def ini_merge(existing: str, updates: dict, *, sep: str = " = ",
+              ignore_case: bool = True, comment_chars: str = ";#") -> str:
+    """`existing` INI text with `updates` set: {section or None: {key: value}}.
+
+    A key already present is changed in place (its first occurrence; later
+    duplicates are left alone, which is what the programs that read them do);
+    a missing key is added at the end of its section; a missing section is
+    added at the end of the file. ``None`` is the part before any section.
+    Values are written as given: the caller quotes when the program wants it.
+    """
+    lines = existing.splitlines()
+    newline = "\r\n" if "\r\n" in existing else "\n"
+    fold = (lambda k: k.casefold()) if ignore_case else (lambda k: k)
+    pending = {sec: dict(values) for sec, values in updates.items()}
+    done: set[tuple] = set()
+    out: list[str] = []
+    current = None
+
+    def flush(section):
+        wanted = pending.get(section) or {}
+        for key, value in wanted.items():
+            if (fold(section or ""), fold(key)) not in done:
+                out.append(f"{key}{sep}{value}")
+                done.add((fold(section or ""), fold(key)))
+
+    def same(a, b):
+        if a is None or b is None:
+            return a is b
+        return fold(a) == fold(b)
+
+    for line in lines:
+        match = _SECTION.match(line)
+        if match:
+            # Before leaving a section, add what it was missing, above any
+            # trailing blank lines so the file keeps its shape.
+            trailing = []
+            while out and not out[-1].strip():
+                trailing.append(out.pop())
+            flush(next((s for s in pending if same(s, current)), current))
+            out.extend(trailing)
+            current = match.group(1).strip()
+            out.append(line)
+            continue
+        stripped = line.strip()
+        if stripped and stripped[0] not in comment_chars and ("=" in stripped):
+            key = stripped.split("=", 1)[0].strip()
+            section_key = next((s for s in pending if same(s, current)), None)
+            if section_key is not None or (current is None and None in pending):
+                wanted = pending.get(section_key if section_key is not None else None) or {}
+                match_key = next((k for k in wanted if fold(k) == fold(key)), None)
+                marker = (fold(current or ""), fold(key))
+                if match_key is not None and marker not in done:
+                    indent = line[:len(line) - len(line.lstrip())]
+                    out.append(f"{indent}{match_key}{sep}{wanted[match_key]}")
+                    done.add(marker)
+                    continue
+        out.append(line)
+    trailing = []
+    while out and not out[-1].strip():
+        trailing.append(out.pop())
+    flush(next((s for s in pending if same(s, current)), current))
+    out.extend(trailing)
+    for section, values in pending.items():
+        missing = {k: v for k, v in values.items()
+                   if (fold(section or ""), fold(k)) not in done}
+        if not missing:
+            continue
+        if section is None:
+            out[0:0] = [f"{k}{sep}{v}" for k, v in missing.items()]
+            continue
+        if out and out[-1].strip():
+            out.append("")
+        out.append(f"[{section}]")
+        for key, value in missing.items():
+            out.append(f"{key}{sep}{value}")
+            done.add((fold(section), fold(key)))
+    return newline.join(out) + newline
+
+
+def ini_merger(updates: dict, **kwargs) -> Callable[[str], str]:
+    """A Generated.merge that sets `updates` in the file already on the device."""
+    return lambda existing: ini_merge(existing, updates, **kwargs)
+
+
+# --------------------------------------------------------------- JSON files
+
+def json_merger(change: Callable[[dict], dict], *, indent: int = 2) -> Callable[[str], str]:
+    """A Generated.merge for a JSON object file.
+
+    `change` receives the parsed object and returns it changed. A file that
+    is not a JSON object is refused (ValueError) rather than replaced, so a
+    send never destroys settings it could not read.
+    """
+    def merge(existing: str) -> str:
+        try:
+            data = json.loads(existing) if existing.strip() else {}
+        except ValueError as err:
+            raise ValueError(f"the existing file is not valid JSON ({err}); left as it is") from err
+        if not isinstance(data, dict):
+            raise ValueError("the existing file is not a JSON object; left as it is")
+        return json.dumps(change(data), indent=indent, ensure_ascii=False) + "\n"
+    return merge
+
+
+def add_unique(items: list, value, key=None) -> list:
+    """`items` with `value` appended unless an equal one is there already."""
+    key = key or (lambda v: v)
+    if any(key(v) == key(value) for v in items):
+        return items
+    return [*items, value]

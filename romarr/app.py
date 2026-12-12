@@ -14277,6 +14277,28 @@ def make_handler(service: ROMarr):
                 code, payload = handheld_post(service, path, body)
             return self._json(code, payload)
 
+        def _targets_post(self, path: str, length: int):
+            """POST to a send-to target: a bounded JSON body; the bundle answers with a zip."""
+            from .targets_routes import BUNDLE, bundle_route, post_route as targets_post
+            if length < 0 or length > 65536:
+                self.close_connection = True
+                return self._json(413, {"error": "Send-to request is too large"})
+            try:
+                body = json.loads(self.rfile.read(length) or b"{}")
+            except (ValueError, UnicodeDecodeError):
+                return self._json(400, {"error": "invalid json"})
+            if not isinstance(body, dict):
+                return self._json(400, {"error": "Send a JSON object"})
+            if path == BUNDLE:
+                code, payload = bundle_route(service, body)
+                if code != 200:
+                    return self._json(code, payload)
+                filename, data = payload
+                return self._send(200, data, "application/zip", headers=(
+                    ("Content-Disposition", f'attachment; filename="{filename}"'),))
+            code, payload = targets_post(service, path, body)
+            return self._json(code, payload)
+
         def _chat_post(self, path: str, length: int):
             """POST /api/v1/chat*: a bounded JSON body, then the chat agent."""
             from . import chat_agent
@@ -14633,6 +14655,11 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/plugins/builtin":
                 from .handheld_routes import builtin_catalogue
                 return self._json(200, builtin_catalogue(service))
+            if route.path == "/api/v1/targets" or route.path.startswith("/api/v1/targets/"):
+                from .targets_routes import get_route as targets_get
+                code, payload = targets_get(service, route.path,
+                                            {k: v[0] for k, v in query.items()})
+                return self._json(code, payload)
             if route.path.startswith("/api/v1/handheld/"):
                 from .handheld_routes import get_route as handheld_get
                 code, payload = handheld_get(service, route.path,
@@ -16052,6 +16079,8 @@ def make_handler(service: ROMarr):
             if (route.path == "/api/v1/plugins/builtin/toggle"
                     or route.path.startswith("/api/v1/handheld/")):
                 return self._handheld_post(route.path, length)
+            if route.path.startswith("/api/v1/targets/"):
+                return self._targets_post(route.path, length)
 
 
 

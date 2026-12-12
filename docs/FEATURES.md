@@ -123,6 +123,10 @@ Connect Google Drive, OneDrive, Dropbox, MEGA, Box, pCloud, S3/B2/Wasabi/R2 and 
 
 A built-in plugin, off until you switch it on in **Hub → Handheld Sync**. It builds a folder per handheld OS from RomM (ROMs hardlinked, BIOS files downloaded and MD5-checked), pushes it to the device over SFTP with rclone, and adds RomM collection tools and catalogue audits. The workflow comes from [RetroBridge](https://github.com/gerpy/retrobridge) by Tokumeino, rewritten for ROMarr. See [Handheld Sync](HANDHELD-SYNC.md).
 
+## Send to devices
+
+Built-in plugins, one per emulator, frontend, FPGA console, flash cart or handheld, each off until you switch it on in **Hub → Send to devices**. A plugin copies or hardlinks games into the layout its device expects, adds BIOS files and saves, and writes or merges the device's own settings files (romlists, playlists, INI paths). Sends never delete, keep files that differ unless told otherwise, never replace saves, and stay inside the destination. See [Send to devices](SEND-TO.md) and the [plugin list](targets/README.md).
+
 ## Notifications
 
 ![Notification providers in Settings -> Connections](img/connect.png)

@@ -1533,6 +1533,7 @@ NAV = [
         ('emulators', 'Emulators', None),
         ('portal', 'Library & Devices', None),
         ('handheld', 'Handheld Sync', None),
+        ('targets', 'Send to devices', None),
         ('peers', 'Friends', None),
         ('ecosystem', 'Ecosystem', None),
         ('agents', 'AI Agents', None),
@@ -2030,7 +2031,7 @@ function go(pageSpec){
   sidebarSyncNav(page==='game'?'library':page);
   const titles={soundtracks:'Soundtracks',switch:'Switch Updates & DLC',library:'Games',game:'Game',add:'Add New Game',search:'Interactive Search',
     missing:'Wanted — Missing',lists:'Import Lists',stats:'Statistics',
-    discover:'Discover',ecosystem:'The Ecosystem',peers:'Friends',handheld:'Handheld Sync',
+    discover:'Discover',ecosystem:'The Ecosystem',peers:'Friends',handheld:'Handheld Sync',targets:'Send to devices',
     queue:'Queue',history:'History',media:'Media Management',profiles:'Profiles',
     indexers:'Indexers',clients:'Download Clients',libraries:'Libraries',
     general:'General',themes:'Themes',
@@ -15815,6 +15816,12 @@ RELEASE_ANNOUNCEMENT_JS = """
   }
 })();
 """
+
+
+# The Send to devices page lives beside the targets it drives (romarr/targets).
+from .targets.ui_page import JS as _SEND_TO_JS  # noqa: E402
+
+JS += _SEND_TO_JS
 
 
 def page() -> str:
