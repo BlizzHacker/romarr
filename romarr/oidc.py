@@ -293,19 +293,19 @@ class OidcClient:
 
         # The subject is the identity; prefer a human-readable name/email for
         # display but never let those decide WHO this is.
+        subject = claims.get("sub")
+        if not isinstance(subject, str) or not subject.strip():
+            raise OidcError("the id_token carried no subject")
         user = str(claims.get("preferred_username")
                    or claims.get("nickname")
                    or claims.get("name")
                    or claims.get("email")
-                   or claims.get("sub") or "")
+                   or subject)
         email = str(claims.get("email") or "")
         groups = _claim_groups(claims)
-        if not user:
-            raise OidcError("the id_token carried no subject")
-
         self._gate(user, email, groups)
         return Identity(ok=True, user=user, email=email, groups=groups,
-                        reason="")
+                        subject=subject)
 
     def _gate(self, user: str, email: str, groups: tuple[str, ...]) -> None:
         """Enforce the optional group / email allowlist. Raises on refusal."""

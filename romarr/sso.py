@@ -117,6 +117,7 @@ class Identity:
     email: str = ""
     groups: tuple[str, ...] = ()
     reason: str = ""
+    subject: str = ""
 
 
 class ForwardAuth:

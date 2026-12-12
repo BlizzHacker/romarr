@@ -260,6 +260,23 @@ email allowlist is enforced last, and a *missing* `groups` claim fails a group
 restriction rather than satisfying it. The client secret is stored write-only
 and never returned by any settings response.
 
+### OIDC account roles
+
+Set `ROMARR_OIDC_ROLE_GROUPS` to a JSON object mapping exact names in the
+OIDC `groups` claim to `admin`, `member`, or `request-only`. For example,
+`{"operators":"admin","library":"member","guests":"request-only"}`.
+Role assignment requires an HTTPS issuer and verified token signatures.
+When groups overlap, admin has priority, followed by member and then
+request-only. An account needs at least one mapped group to sign in.
+
+Members use the account portal to browse, open supported RomM links,
+download permitted library files, and submit and view their own requests.
+Request-only accounts can submit and view their own requests. The local
+password and existing API key retain owner access. After a change to the
+issuer, client ID, role map, or signature verification, role sessions
+require a fresh sign-in. A role session can only authorize access under
+the policy that issued it.
+
 ### `ROMARR_AUTH=disabled`
 
 Turns the gate off. **Anything reaching the port is then in, including a

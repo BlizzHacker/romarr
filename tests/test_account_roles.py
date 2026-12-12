@@ -5,9 +5,10 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from romarr.account_roles import load_roles
+from romarr.account_roles import load_oidc_roles, load_roles
 from romarr.app import ROMarr, make_handler
-from romarr.auth import SESSION_COOKIE
+from romarr.auth import Auth, SESSION_COOKIE
+from romarr.libraries import Game
 
 
 @pytest.fixture
@@ -118,3 +119,94 @@ def test_failed_group_is_not_rescued_by_stale_owner_cookie(server):
                 headers={"Cookie": f"{SESSION_COOKIE}={token}"})[0] == 403
     assert call("GET", "/api/v1/config", user="owner",
                 headers={"Remote-Groups": "library"})[0] == 200
+
+
+def test_member_browses_only_public_library_fields(server):
+    svc, call = server
+    svc._library_cache = ([
+        Game("/private/media/first.sfc", "First title", platform="snes",
+             local_path="/private/media/first.sfc"),
+        Game("second", "Second title", platform="nes"),
+    ], 0, "")
+    route = "/api/v1/account-library"
+    assert call("GET", route, user="alice")[0] == 403
+    assert call("GET", route, user="bob") == (200, {
+        "items": [{"title": "First title", "platform": "snes"},
+                  {"title": "Second title", "platform": "nes"}],
+        "more": False,
+    })
+    assert call("GET", route + "?title=second", user="bob")[1]["items"] == [
+        {"title": "Second title", "platform": "nes"},
+    ]
+    assert call("GET", route + "?offset=-1", user="bob")[0] == 400
+    assert call("GET", "/", user="bob")[1].count(b'id="library"') == 1
+    assert b'id="library"' not in call("GET", "/", user="alice")[1]
+    assert call("GET", "/api/v1/config", user="bob")[0] == 403
+
+
+def test_oidc_role_map_rejects_insecure_modes_and_duplicate_groups():
+    assert load_oidc_roles(None, "disabled") is None
+    assert load_oidc_roles('{"library":"member"}', "") == {"library": "member"}
+    for value, mode in [('{"x":"admin"}', "disabled"), ('{"x":"admin"}', "forward"),
+                        ('{"x":"root"}', ""), ('{"x":"admin","x":"member"}', "")]:
+        with pytest.raises(ValueError):
+            load_oidc_roles(value, mode)
+
+
+def test_member_download_stays_in_the_indexed_library(server, tmp_path):
+    from types import SimpleNamespace
+
+    svc, call = server
+    library = tmp_path / "library"
+    library.mkdir()
+    rom = library / "sample.nes"
+    rom.write_bytes(b"synthetic cartridge")
+    outside = tmp_path / "outside.nes"
+    outside.write_bytes(b"private bytes")
+    svc.game_libraries = [({"id": "test", "name": "Local", "path": str(library)},
+                           SimpleNamespace(name="Folder"))]
+    games = [
+        Game("game", "Sample", platform="nes", source="Local", library_id="test",
+             file_name=rom.name, local_path=str(rom)),
+        Game("escaped", "Outside", platform="nes", source="Local", library_id="test",
+             file_name=outside.name, local_path=str(outside)),
+    ]
+    svc._library_cache = (games, 0, "")
+    _, result = call("GET", "/api/v1/account-library", user="bob")
+    assert "download" not in result["items"][0]
+    assert result["items"][1]["title"] == "Sample"
+    url = result["items"][1]["download"]
+    assert call("GET", url, user="alice")[0] == 403
+    assert call("GET", url, user="bob") == (200, b"synthetic cartridge")
+    rom.unlink()
+    assert call("GET", url, user="bob")[0] == 404
+
+
+def test_role_session_cannot_authorize_the_legacy_owner_gate():
+    """Removing a role map must not promote a still-valid role cookie."""
+    issuer = Auth(api_key="shared-test-key")
+    admin_only = Auth(api_key="shared-test-key")
+    scoped = issuer.issue_session(subject="stable-id", role="member", policy="first-policy")
+    assert issuer.session_account(scoped, "first-policy") == ("member", "stable-id")
+    assert not admin_only.authorised({}, {}, {SESSION_COOKIE: scoped})
+    owner = issuer.issue_session()
+    assert admin_only.authorised({}, {}, {SESSION_COOKIE: owner})
+
+
+def test_member_and_request_only_cannot_reach_admin_route_table(server, monkeypatch):
+    """Exercise the HTTP gate for each documented route and method."""
+    from romarr.account_roles import PUBLIC, SCOPED
+    from romarr.openapi import spec
+
+    service, call = server
+    monkeypatch.setattr(service.limiter, "check", lambda *args: (True, 0))
+    for user, role in (("alice", "request-only"), ("bob", "member")):
+        public_or_scoped = PUBLIC | SCOPED[role]
+        for path, methods in spec()["paths"].items():
+            for method in methods:
+                verb = method.upper()
+                if (verb, path) in public_or_scoped:
+                    continue
+                status, _ = call(verb, path, user=user)
+                expected = 401 if path == "/api/v1/widget" else 403
+                assert status == expected, (role, verb, path, status)
