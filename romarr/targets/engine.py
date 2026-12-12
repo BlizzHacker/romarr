@@ -413,7 +413,7 @@ def _same_file(src: Path, final: Path) -> bool:
 
 def check_destination(dest: str, forbidden: Iterable[Path] = ()) -> Path:
     """The real destination folder, or Refused with the reason."""
-    from ..path_guard import _SYSTEM_TREES, _TOO_BROAD
+    from ..path_guard import usable_posix_root
 
     raw = str(dest or "").strip()
     if not raw or "\x00" in raw:
@@ -424,9 +424,7 @@ def check_destination(dest: str, forbidden: Iterable[Path] = ()) -> Path:
     if not path.is_dir():
         raise Refused("The destination folder does not exist; mount the card or share first")
     real = Path(os.path.realpath(path))
-    posix = real.as_posix()
-    if posix in _TOO_BROAD or real.parent == real or any(
-            posix == tree or posix.startswith(tree + "/") for tree in _SYSTEM_TREES):
+    if real.parent == real or (os.name != "nt" and not usable_posix_root(str(real))):
         raise Refused("That folder is a system folder; choose the device's own folder")
     windows_system = ("windows", "program files", "program files (x86)", "programdata")
     if len(real.parts) >= 2 and real.parts[1].casefold() in windows_system:
