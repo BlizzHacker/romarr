@@ -481,5 +481,6 @@
   "Grabs by indexer": "インデクサー別の取得数",
   "Imports by platform": "プラットフォーム別のインポート数",
   "Monitor and search": "監視して検索",
-  "Monitor and search now": "監視して今すぐ検索"
+  "Monitor and search now": "監視して今すぐ検索",
+  "Send to devices": "デバイスに送る"
 }
