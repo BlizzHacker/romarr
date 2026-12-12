@@ -107,6 +107,17 @@ Genesis imports use the RomM filesystem slug `genesis`. Existing `genesis-slash-
 
 [Export RetroArch playlists, Pegasus metadata and Steam Deck desktop launchers](PORTABLE-EXPORTS.md) without changing your device.
 
+## Game tags
+
+Open a library game to add or remove labels in **Tags**. In **Games**,
+use **Filters and sort → Any tag** to narrow the list, or **Edit tags for
+selected games** to add or remove one label from the checked games.
+**Select all shown** selects the loaded games, not the entire library.
+
+Tags are saved in ROMarr and apply to a specific library entry. Playnite JSON
+includes a `tags` array where present; LaunchBox XML includes tag text in Notes
+and ES-DE / EmulationStation includes it in the gamelist description.
+
 ## Players and modern consoles
 
 **System → Platforms** reports the routes configured for your install. A browser player, RetroArch server or Moonlight host is a separate component with its own core, format and firmware requirements. A catalogue row without a file cannot be played or downloaded locally.
@@ -195,7 +206,8 @@ The schema at `/api/v1/openapi.json` describes the current routes on your instal
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/v1/game` | Library catalogue |
+| `GET /api/v1/game?tag=…` | Library catalogue, optionally filtered by a tag |
+| `POST /api/v1/tag` | Add or remove labels using the catalogue row’s `tag_id`, or a bulk `ids` array |
 | `GET /api/v1/wanted/missing` | Requested games not imported yet |
 | `GET /api/v1/queue` | Current downloads |
 | `GET /api/v1/history` | Recorded actions and results |

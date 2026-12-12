@@ -79,7 +79,7 @@ from . import save_sync  # noqa: F401 - game saves across devices
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
-    FolderScanError, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
+    FolderScanError, Game, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
     initial_library_kind, jellyfin_auth_headers, library_credential_origin, library_environment_profile, lite_install, load_backend_plugins, preserve_jellyfin_auth, merge_library_secrets, redact_library, rom_file_extensions, route_library,
 )
 from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, RommConfig
@@ -130,7 +130,7 @@ from .notify import (NOTIFIERS, ON_BAD_DUMP, ON_FAILURE, Message, Notifier,
                      FIELD_HELP, FIELD_LABELS, send_test,
                      update_available)
 from .profiles import Blocklist, ReleaseProfile, release_id, scoped_path
-from .upgrade import MANUAL_EXTENSIONS, is_upgrade, merge_tags, scan as scan_directory
+from .upgrade import MANUAL_EXTENSIONS, is_upgrade, normalise_tag, scan as scan_directory
 from .metadata import (Metadata, calendar as metadata_calendar,
                        igdb_catalog_config, igdb_catalog_platforms, igdb_catalog_search)
 from .metadata import discover as metadata_discover
@@ -1827,7 +1827,7 @@ class ROMarr:
     def library_view(self, platform: str = "", q: str = "",
                      offset: int = 0, limit: int = 120, genre: str = "",
                      region: str = "", decade: str = "", origin: str = "",
-                     sort: str = "", source: str = "", *, platform_slug: str = "") -> dict:
+                     sort: str = "", source: str = "", *, platform_slug: str = "", tag: str = "") -> dict:
         """One page of the library, organised the way RomM organises it.
 
         Platform chips, alphabetical within a platform, server-side search
@@ -1851,6 +1851,7 @@ class ROMarr:
                     "message": scan_message or f"Reading the library from {where}…"}
 
         rows = games
+        tags = self.store.item_tags()
         wanted = str(platform or "").strip().lower()
         if wanted:
             rows = [g for g in rows if str(g.platform).lower() == wanted]
@@ -1878,6 +1879,10 @@ class ROMarr:
             low = source.lower()
             rows = [g for g in rows if (g.provenance or "local").lower() == low]
 
+        if tag:
+            wanted_tag = normalise_tag(tag)
+            rows = [g for g in rows if wanted_tag in tags.get(self.game_tag_id(g), ())]
+
         # Sorting is over the filtered set, not the page, or "top rated"
         # would mean "the best of the 120 rows you happened to be looking
         # at" -- which is the kind of quiet lie this project exists to avoid.
@@ -1902,6 +1907,8 @@ class ROMarr:
         items = []
         for g in page:
             row = asdict(g)
+            tag_id = self.game_tag_id(g)
+            row.update(tag_id=tag_id, tags=tags.get(tag_id, []))
             slug = self._slug_of(g).casefold()
             # Only on a row that has one, so a row is still exactly its Game.
             also_on = sorted(owned_on.get(self._title_key(g.name), set()) - {slug})
@@ -1919,6 +1926,7 @@ class ROMarr:
                 "offset": offset,
                 "platforms": getattr(self, "_library_platforms", []),
                 "facets": getattr(self, "_library_facets", {}),
+                "tag_options": sorted({value for values in tags.values() for value in values}),
                 "libraries": names,
                 "library": self.game_library.name,
                 "age_seconds": int(time.monotonic() - at) if at else None,
@@ -5499,6 +5507,8 @@ class ROMarr:
                 "item": asdict(row) if row is not None else None,
                 "rom_id": rom_id, "wanted": wanted, "queue": queue, "history": history,
                 "identity": identity,
+                "tag_id": self.game_tag_id(row) if row is not None else "",
+                "tags": self.tags_for(self.game_tag_id(row)) if row is not None else [],
                 "meta": (self.store.game_meta(str(getattr(row, "platform", "") or slug), name)
                          if name else {}),
                 "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else "",
@@ -6166,20 +6176,23 @@ class ROMarr:
             log.warning("notification fan-out failed: %s", exc)
             return []
 
+    @staticmethod
+    def game_tag_id(game: Game) -> str:
+        """Tag the library record, not a title or an ID shared by two backends."""
+        source = game.library_id or game.source
+        if not source:
+            return str(game.id)
+        kind = "id" if game.library_id else "name"
+        return "library:" + json.dumps([kind, source, str(game.id)], separators=(",", ":"),
+                                       ensure_ascii=False)
+
     def tag(self, item_id: str, add=None, remove=None) -> list[str]:
         """Set the tags on one library item."""
-        tags = self.store.settings.setdefault("_tags", {})
-        merged = merge_tags(tags.get(str(item_id)) or [], add, remove)
-        if merged:
-            tags[str(item_id)] = merged
-        else:
-            tags.pop(str(item_id), None)
-        self.store.save()
-        return merged
+        key = str(item_id)
+        return self.store.update_item_tags([key], add, remove)[key]
 
     def tags_for(self, item_id: str) -> list[str]:
-        return list((self.store.settings.get("_tags") or {}).get(str(item_id))
-                    or [])
+        return self.store.item_tags_for(str(item_id))
 
     def scan(self, directory: str, *, offset: int = 0, limit: int = 2000) -> dict:
         """Manual import: what is already on disk that ROMarr could adopt."""
@@ -8165,6 +8178,7 @@ class ROMarr:
         default = next(iter(sources.values()), {}) if len(sources) == 1 else {}
         directories = {}
         extensions = rom_file_extensions()
+        tags = self.store.item_tags()
         rows = []
         for game in games:
             slug = (game.platform_slug or game.platform).lower()
@@ -8188,7 +8202,8 @@ class ROMarr:
             row = {"id": game.id, "title": game.name, "platform": slug,
                    "library_key": str(cfg.get("id") or game.source or "local"),
                    "filename": game.file_name, "path": path,
-                   "region": ", ".join(game.regions)}
+                   "region": ", ".join(game.regions),
+                   "tags": tags.get(self.game_tag_id(game), [])}
             # What a provider said about the game travels into an exported
             # gamelist.xml too (#542): description, date, developer, genre.
             identity = self._stored_identity(slug, Path(game.file_name).stem, game.name)
@@ -15442,7 +15457,8 @@ def make_handler(service: ROMarr):
                     decade=(query.get("decade") or [""])[0],
                     origin=(query.get("origin") or [""])[0],
                     source=(query.get("source") or [""])[0],
-                    sort=(query.get("sort") or [""])[0]))
+                    sort=(query.get("sort") or [""])[0],
+                    tag=(query.get("tag") or [""])[0]))
             if route.path == "/api/v1/wanted/missing":
                 return self._json(200, {"items": service.store.missing()})
             if route.path == "/api/v1/queue/import-plan":
@@ -15756,8 +15772,7 @@ def make_handler(service: ROMarr):
                      "fields": list(spec["fields"]), "help": spec["help"]}
                     for name, spec in NOTIFIERS.items()]})
             if route.path == "/api/v1/tag":
-                return self._json(200, {
-                    "tags": service.store.settings.get("_tags") or {}})
+                return self._json(200, {"tags": service.store.item_tags()})
             if route.path in ("/api/v1/update/prs", "/api/v1/update/releases"):
                 try:
                     if route.path.endswith("/prs"):
@@ -15985,7 +16000,7 @@ def make_handler(service: ROMarr):
                 ))
             if route.path == "/api/v1/frontend/export":
                 name = (query.get("format", ["launchbox"])[0] or "").lower()
-                spec = FRONTEND_FORMATS.get(name)
+                spec = FRONTEND_FORMATS.get("gamelist" if name == "esde" else name)
                 if spec is None:
                     return self._json(400, {
                         "error": "unknown format",
@@ -17925,10 +17940,29 @@ def make_handler(service: ROMarr):
                     reasons=("+50 this is a test",)), include_custom_script=False)
                 return self._json(200, {"results": got})
             if route.path == "/api/v1/tag":
-                merged = service.tag(str(body.get("id") or ""),
-                                     add=body.get("add"),
-                                     remove=body.get("remove"))
-                return self._json(200, {"tags": merged})
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "A tag edit must be an object."})
+                bulk = "ids" in body
+                item_id = body.get("id")
+                ids = body.get("ids") if bulk else (
+                    [str(item_id)] if type(item_id) in (str, int) else [])
+                if (not isinstance(ids, list) or not 1 <= len(ids) <= 500
+                        or any(not isinstance(key, str) or not key.strip()
+                               or len(key) > 2048 for key in ids)
+                        or (bulk and "id" in body)):
+                    return self._json(400, {"error": "Choose one id or up to 500 ids."})
+                add, remove = (body.get(name) for name in ("add", "remove"))
+                for values in (add, remove):
+                    if values is not None and (not isinstance(values, list)
+                            or len(values) > 64 or any(not isinstance(value, str)
+                            or not 1 <= len(value) <= 64 or not normalise_tag(value)
+                            for value in values)):
+                        return self._json(400, {"error": "Tags must be a list of labels (1–64 characters each)."})
+                try:
+                    merged = service.store.update_item_tags(ids, add, remove)
+                except OSError:
+                    return self._json(500, {"error": "Tags could not be saved to disk."})
+                return self._json(200, {"tags": merged if bulk else merged[ids[0]]})
             if route.path == "/api/v1/hub/catalog/preset":
                 raw_presets = body.get("presets") if isinstance(body, dict) else None
                 if raw_presets is None and isinstance(body, dict) and body.get("preset"):
