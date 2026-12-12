@@ -73,6 +73,23 @@ server URL and API key under **Settings → Libraries → Jellyfin / JellyEmu**.
 Use the final server URL rather than a redirect to another origin. ROMarr uses
 Jellyfin's modern MediaBrowser Authorization header, so Jellyfin 12 does not
 need legacy authorization enabled.
+Set `LIBRARY_KIND=jellyemu` with `LIBRARY_URL` and `LIBRARY_API_KEY` for
+environment configuration. Legacy `ROMM_*` credentials are for RomM, not
+Jellyfin. A `LIBRARY_*` authenticator requires a valid `LIBRARY_URL`; a legacy
+`ROMM_*` authenticator requires a valid `ROMM_URL`. If an existing setup mixes
+the two naming families for one RomM server, move the credentials to match the
+URL's family or set both URLs explicitly to the same scheme, host, and port.
+A missing or invalid URL does not transfer credentials to the other family.
+
+ROMarr keeps masked saved credentials when editing a library at the
+same scheme, host, and port. If you change that origin or the backend type,
+enter credentials for the new server before saving or testing it. Separate
+browser aliases do not inherit credentials, and the portal does not follow
+redirects to a different origin. For sign-in through an external identity
+provider, open the configured library directly in your browser. Renaming a
+profile keeps its existing portal session; changing its target, backend or
+credentials, or removing the profile, discards cached portal cookies.
+
 Set the optional library ID to limit discovery to one Jellyfin library. The
 library path in ROMarr and the Jellyfin library must point to the same files,
 even when the paths inside their containers differ.

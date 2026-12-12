@@ -31,6 +31,7 @@ from itertools import islice
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 from .platforms import CARTRIDGE, resolve as resolve_platform
 
@@ -938,13 +939,38 @@ class JellyEmuLibrary:
             return False
 
 
+def library_environment_profile(kind: str, env: dict[str, str]) -> dict[str, str]:
+    """Resolve configured credentials for the initial backend without mixing origins."""
+    primary = str(env.get("LIBRARY_URL") or "").strip()
+    legacy = str(env.get("ROMM_URL") or "").strip() if kind == "romm" else ""
+    primary_origin = library_credential_origin(primary)
+    legacy_origin = library_credential_origin(legacy)
+    # An explicitly malformed primary is a configuration error, never a
+    # request to fall back to another destination.
+    url = (primary if primary_origin is not None else "") if primary else (
+        legacy if legacy_origin is not None else "")
+    destination = primary_origin if primary else legacy_origin
+    allow_generic = destination is not None and destination == primary_origin
+    allow_legacy = destination is not None and destination == legacy_origin
+
+    def value(generic: str, old: str) -> str:
+        return ((env.get(generic) or "") if allow_generic else "") or (
+            (env.get(old) or "") if allow_legacy else "")
+
+    return {
+        "url": url,
+        "username": "" if kind == "jellyemu" else value("LIBRARY_USERNAME", "ROMM_USERNAME"),
+        "password": "" if kind == "jellyemu" else value("LIBRARY_PASSWORD", "ROMM_PASSWORD"),
+        "api_key": value("LIBRARY_API_KEY", "ROMM_API_TOKEN"),
+    }
+
+
 def build_library(kind: str, env: dict[str, str]):
     """Construct the configured library backend.
 
     Reads the same generic variables for every backend -- LIBRARY_URL and
-    friends -- so switching is a one-line change rather than a rewrite, while
-    still honouring the original ROMM_* names so existing installs keep
-    working untouched.
+    friends. The original ROMM_* names still work for RomM when ROMM_URL
+    identifies the matching origin.
     """
     from .clients import Romm, RommConfig  # local import: avoids a cycle
 
@@ -954,10 +980,9 @@ def build_library(kind: str, env: dict[str, str]):
             f"unknown library kind {kind!r}; expected one of {', '.join(LIBRARY_KINDS)}"
         )
 
-    url = env.get("LIBRARY_URL") or env.get("ROMM_URL", "")
-    key = env.get("LIBRARY_API_KEY") or env.get("ROMM_API_TOKEN", "")
-    user = env.get("LIBRARY_USERNAME") or env.get("ROMM_USERNAME", "")
-    pw = env.get("LIBRARY_PASSWORD") or env.get("ROMM_PASSWORD", "")
+    profile = library_environment_profile(kind, env)
+    url, key = profile["url"], profile["api_key"]
+    user, pw = profile["username"], profile["password"]
 
     if kind == "gaseous":
         return GaseousLibrary(GaseousConfig(base_url=url, api_key=key,
@@ -1709,17 +1734,37 @@ def redact_library(cfg: dict) -> dict:
     }
 
 
+def library_credential_origin(value: object) -> tuple[str, str, int] | None:
+    """Identify the HTTP origin eligible to reuse stored library credentials."""
+    try:
+        raw = str(value or "").strip()
+        if "\\" in raw or any(ord(char) < 33 or ord(char) == 127 for char in raw):
+            return None
+        url = urlsplit(raw)
+        if (url.scheme not in ("http", "https") or not url.hostname or "%" in url.netloc
+                or url.username is not None or url.password is not None):
+            return None
+        port = url.port
+        if port == 0:
+            return None
+        return url.scheme, url.hostname, port if port is not None else (443 if url.scheme == "https" else 80)
+    except ValueError:
+        return None
+
+
 def merge_library_secrets(new: dict, old: dict | None) -> dict:
-    """Keep the stored secret when the form sends back the placeholder."""
-    if not old:
-        return new
-    spec = LIBRARY_TYPES.get(str(new.get("type") or "").lower(), {})
+    """Reuse masked values only for the same backend type and credential origin."""
+    kind = str(new.get("type") or "").strip().lower()
+    origin = library_credential_origin(new.get("url"))
+    retain = (old is not None and str(old.get("type") or "").strip().lower() == kind
+              and origin is not None and library_credential_origin(old.get("url")) == origin)
+    spec = LIBRARY_TYPES.get(kind, {})
     for field in spec.get("fields", []):
         if field["type"] != "secret":
             continue
         name = field["name"]
         if new.get(name) in (SECRET_PLACEHOLDER, "", None):
-            new[name] = old.get(name, "")
+            new[name] = (old or {}).get(name, "") if retain else ""
     return new
 
 

@@ -94,7 +94,7 @@ def test_jellyfin_credentials_only_go_to_jellyfin_and_never_follow_foreign_redir
             assert service.proxy_portal(path="/System/Info")[0] == 200
             # Same-origin web redirects work; cross-origin follow is disallowed.
             assert service.proxy_portal(url=jelly_url, path="/")[0] == 200
-            assert service.proxy_portal(url=jelly_url, path="/unsafe")[0] == 502
+            assert service.proxy_portal(url=jelly_url, path="/unsafe", range_header="bytes=0-31")[0] == 502
             assert service.proxy_portal(url="http://localhost:1", path="/System/Info")[0] == 403
             assert all(path != "/foreign-target" for path, _ in seen_romm)
             assert service.proxy_portal(url=jelly_url, path="/System/Info?unauthed=1", with_credentials=False)[0] == 401
