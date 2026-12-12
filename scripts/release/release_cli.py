@@ -155,6 +155,8 @@ def cmd_prepare(args) -> None:
     exactly what it merged. A dry run (--render) may instead render the same
     files in place from the release facts, so every step can be rehearsed.
     """
+    if args.render and args.branch:
+        raise ReleaseError("--render uses the checked-out tree; do not pass --branch for a rehearsal.")
     version = rel_versions.parse_tag(args.tag)["version"]
     root = Path(args.root)
     deadline = time.time() + args.wait_minutes * 60
@@ -163,14 +165,18 @@ def cmd_prepare(args) -> None:
         if args.branch:
             advance_to_default_branch(root, args.branch)
         if rel_packaging.detect_version(root) == version:
-            print(f"Packaging on the default branch names {version}: using the merged files.")
-            source = "merged"
+            if args.render:
+                print(f"The rehearsal checkout already names {version}: verifying it in place.")
+                source = "checkout"
+            else:
+                print(f"Packaging on the default branch names {version}: using the merged files.")
+                source = "merged"
             break
         if time.time() >= deadline:
             if not args.render:
                 raise ReleaseError(f"The packaging PR for {version} has not merged on the default branch. "
                                    "Merge it, then re-run this workflow for the tag.")
-            print(f"::notice::Packaging for {version} is not merged; rendering it in place for this dry run.")
+            print(f"::notice::Rendering {version} in the rehearsal checkout.")
             facts = build_facts(args.tag, Path(args.release_dir))
             rel_packaging.bump(root, version, facts)
             source = "rendered"

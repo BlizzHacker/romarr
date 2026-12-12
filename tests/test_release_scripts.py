@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.server
 import io
+import json
 import re
 import shutil
 import subprocess
@@ -255,6 +256,52 @@ def test_bump_moves_every_package_and_verifies_clean(packaging_tree):
     assert "ROMarr-99.0.0-win-x64\\ROMarr.exe" in installer
     locale = (winget / "99.0.0/MoveWeight.ROMarr.locale.en-US.yaml").read_text(encoding="utf-8")
     assert "  - Second <change> & more.\nReleaseNotesUrl: " in locale and locale.count("ReleaseNotes:") == 1
+
+
+def test_pipeline_dry_run_rehearses_new_cosmos_channel_in_candidate_tree(
+        packaging_tree, tmp_path, monkeypatch, capsys):
+    from release_cli import main
+
+    # The historical failure ran candidate scripts against the older default
+    # branch. Make the two checkouts distinct, as Actions does.
+    rehearsal = tmp_path / "candidate"
+    baseline = tmp_path / "main"
+    for checkout in (rehearsal, baseline):
+        checkout.mkdir()
+        for path in ("packaging", "homeassistant", "scripts"):
+            shutil.copytree(packaging_tree / path, checkout / path)
+    (baseline / pkg.COSMOS).unlink()
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    release_facts = facts()
+    record = tmp_path / "record"
+    record.mkdir()
+    (record / "release.json").write_text(json.dumps({
+        "published_at": release_facts.date + "T00:00:00Z", "body": RELEASE_BODY,
+    }), encoding="utf-8")
+    (record / "SHA256SUMS.txt").write_text(
+        f"{release_facts.zip_sha256}  ROMarr-99.0.0-win-x64.zip\n", encoding="utf-8")
+    monkeypatch.setattr(rel_sources, "source_hashes", lambda _: release_facts.source)
+    monkeypatch.setattr(rel_sources, "image_digest", lambda _: release_facts.digest)
+    monkeypatch.setattr(rel_sources, "zip_members",
+                        lambda _: ["ROMarr-99.0.0-win-x64/ROMarr.exe"])
+
+    def never_refresh(*_):
+        pytest.fail("A rehearsal must never replace the checked-out candidate with the default branch")
+
+    monkeypatch.setattr("release_cli.advance_to_default_branch", never_refresh)
+    common = ["--tag", "v99.0.0", "--release-dir", str(record)]
+    assert main(["bump", *common, "--root", str(baseline)]) == 1
+    assert f"{pkg.COSMOS} is missing" in capsys.readouterr().err
+    assert main(["prepare", *common, "--root", str(rehearsal), "--render",
+                 "--branch", "main"]) == 1
+    assert "do not pass --branch" in capsys.readouterr().err
+    assert main(["prepare", *common, "--root", str(rehearsal), "--render", "--check-zip"]) == 0
+    assert "packaging_source=rendered" in capsys.readouterr().out
+    assert "romarr:99.0.0" in (rehearsal / pkg.COSMOS).read_text(encoding="utf-8")
+    assert not (baseline / pkg.COSMOS).exists()
+    assert pkg.verify(rehearsal, "99.0.0", release_facts) == []
+    assert main(["prepare", *common, "--root", str(rehearsal), "--render", "--check-zip"]) == 0
+    assert "packaging_source=checkout" in capsys.readouterr().out
 
 
 def test_bump_works_on_a_tree_without_the_helm_chart(packaging_tree):
