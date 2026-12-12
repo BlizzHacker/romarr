@@ -41,8 +41,8 @@ def plugin_handshakes():
             try:
                 with ImportScope(plugin.path).active():
                     loaded = importlib.import_module(module)
-                    where = Path(getattr(loaded, "__file__", "") or plugin.path).resolve()
-                    if not where.is_relative_to(Path(plugin.path).resolve()):
+                    origin = getattr(loaded, "__file__", None)
+                    if not origin or not Path(origin).resolve().is_relative_to(Path(plugin.path).resolve()):
                         raise ImportError(f"{module} came from outside the plugin")
                 row["capabilities"][capability] = "ok"
             except BaseException as err:  # noqa: BLE001 - a plugin's import is its own
