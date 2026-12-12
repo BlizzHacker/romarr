@@ -205,6 +205,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/audit/quarantine/move": ("POST", "Re-hash and move selected byte-identical duplicates into same-volume quarantine."),
     "/api/v1/audit/restore": ("POST", "Restore one quarantined duplicate with collision and hash checks."),
     "/api/v1/manualimport": ("GET", "Scan a directory for files ROMarr could adopt. Use offset and limit (1–2000), then pass next_offset to continue."),
+    "/api/v1/manualimport/patch": ("POST", "Review or explicitly confirm import of a matching IPS/BPS/UPS sidecar. Requires configured source roots and a fresh review token."),
     "/api/v1/backup": ("GET", "A restorable snapshot. Credentials are stripped "
                               "unless ?secrets=1."),
     "/api/v1/restore": ("POST", "Restore a backup."),
@@ -609,6 +610,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                                    "and install the companion "
                                                    "Mister Download Manager "
                                                    "binaries locally."),
+    "/api/v1/game/patch": ("POST", "Apply an IPS, BPS or UPS patch to a cached local folder game; specify id, library_id or source, filename, data (base64) or beside=true, and base_sha256 for IPS. Writes a new sibling without overwriting."),
     "/api/v1/game/nfo": ("GET", "Read a bounded same-stem NFO for a cached local folder game; unsupported platforms fail closed."),
     "/api/v1/library": ("GET", "Configured library servers."),
     "/api/v1/library/schema": ("GET", "Library backend types and their fields."),
