@@ -39,6 +39,16 @@ The converter needs zstd and AES-128-CTR, found at run time so ROMarr stays depe
 
 Each one passes a known-answer self-test before it's used, and the card names the ones in use. ROMarr's own decoder and AES are plain Python, so they work everywhere, including the Android app (whose Python has no zstd) and minimal Linux installs, but they are slow: roughly 5 to 12 MB/s for zstd and about 1 MB/s for AES. They only run when nothing faster is available. On Windows with Python 3.13 or older, install `zstandard` or use Python 3.14+ for full speed.
 
+## Install over USB with DBI
+
+The Switch page can hand files straight to DBI on the console, so you do not need NS-USBloader on another computer.
+
+1. Plug the Switch into the computer that runs ROMarr.
+2. On the Switch, open DBI and choose **Install title from DBIbackend**.
+3. In ROMarr, open the Switch page and press **Install with DBI** beside an NSP, NSZ, XCI or XCZ file.
+
+ROMarr only offers files from your Switch library, and DBI can only ask for the files ROMarr offered. It needs `pyusb` (`pip install pyusb`) and libusb on the computer. On Linux, add a udev rule for vendor `057e` so ROMarr can open the device without root. Windows needs the libusbK driver for the Switch, which Zadig can install. Android cannot reach a Switch over USB, so the card says so there. The protocol follows the public DBI backend description from the open-dbi project (Unlicense).
+
 ## Credits
 
 The NSZ, NCZ and PFS0 layouts follow [nsz](https://github.com/nicoboss/nsz) by Nico Bosshard and Blake Warner (MIT License). ROMarr's reader and writer are its own code; no nsz code is included, and nsz itself is only run when you install it.

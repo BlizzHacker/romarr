@@ -147,6 +147,15 @@ The `romarr` hostname works only when both containers share a network where that
 
 The URL contains your API key; treat it as a password. A reachable GG Requestz page does not prove it has an outbound webhook configured.
 
+## Stats, friends and artwork
+
+- **Stats card:** the Stats page downloads an SVG card of your library (games, completed, playing, hours logged, top platforms) to share wherever you choose. ROMarr posts nothing for you.
+- **Friend leaderboard:** linked friends who turn on **Share my stats with friends** appear in a leaderboard on the Stats page, ranked by completed games, hours, games or platforms. See [leaderboard stats](FEDERATION-PROTOCOL.md#leaderboard-stats).
+- **Artwork compositor:** `GET /api/v1/game/art.svg?platform=…&title=…&layout=grid|wide|hero|square` lays a game's stored cover out at the sizes Steam, Playnite and ES-DE use, with the title on it.
+- **Discord status:** show the game ROMarr launched in your Discord status. See [Discord](DISCORD.md#show-what-you-are-playing-rich-presence).
+- **DBI over USB:** install Switch files straight to the console. See [Switch NSZ tools](SWITCH-NSZ.md#install-over-usb-with-dbi).
+- **Database and shared cache:** keep state in SQLite, PostgreSQL or MariaDB, and share a Redis cache between instances. See [Install](INSTALL.md#keep-state-in-a-database).
+
 ## API
 
 The schema at `/api/v1/openapi.json` describes the current routes on your install. Use an API key from **Settings → General** with an `X-Api-Key` or `Authorization: Bearer` header.

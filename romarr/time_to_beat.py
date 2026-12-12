@@ -57,11 +57,23 @@ class TimeToBeat:
     """A cached front for `lookup`, one per service."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic,
-                 fetch: Callable[[dict, str], dict] = lookup):
+                 fetch: Callable[[dict, str], dict] = lookup, shared=None):
         self._clock = clock
         self._fetch = fetch
+        # A Redis cache shared by several ROMarr instances (#583). Only
+        # consulted when one is configured; the in-process dict stays the
+        # first stop either way.
+        self._shared = shared
         self._lock = threading.Lock()
         self._cache: dict[str, tuple[float, dict]] = {}
+
+    def _shared_cache(self):
+        """The shared cache when it is backed by Redis, else None."""
+        shared = self._shared
+        if shared is None:
+            from .shared_cache import shared as process_cache
+            shared = process_cache()
+        return shared if getattr(shared, "backend", "memory") == "redis" else None
 
     def get(self, cfg: dict | None, title: str) -> dict:
         """{source, configured, ...times} for the game page."""
@@ -73,8 +85,14 @@ class TimeToBeat:
         now = self._clock()
         with self._lock:
             hit = self._cache.get(key)
+        shared = self._shared_cache()
+        remote = shared.get("ttb:" + key) if shared is not None and not (hit and hit[0] > now) else None
         if hit and hit[0] > now:
             result = hit[1]
+        elif isinstance(remote, dict):
+            result = remote
+            with self._lock:
+                self._cache[key] = (now + (TTL_FOUND if result else TTL_MISSING), result)
         else:
             try:
                 result = self._fetch(cfg, title)
@@ -85,4 +103,6 @@ class TimeToBeat:
                 if len(self._cache) >= MAX_CACHE:
                     self._cache.clear()
                 self._cache[key] = (now + (TTL_FOUND if result else TTL_MISSING), result)
+            if shared is not None:
+                shared.set("ttb:" + key, result, TTL_FOUND if result else TTL_MISSING)
         return {"configured": True, "source": "IGDB", "found": bool(result), **result}
