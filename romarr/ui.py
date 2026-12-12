@@ -3918,6 +3918,7 @@ RENDER.game=async()=>{
     ${cover?`<img src="${esc(cover)}" alt="${esc(d.title)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
+    ${d.retroachievements_check?'<div class="row"><button class="btn ghost" id="game-achievements">Check RetroAchievements</button><span class="help" role="status" id="game-achievements-result"></span></div>':''}
     ${d.title?`<div id="game-mods"><p class="help">Mods:
       <a href="https://www.nexusmods.com/search/?gsearch=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">Nexus Mods ↗</a> ·
       <a href="https://gamebanana.com/search?_sSearchString=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">GameBanana ↗</a> ·
@@ -3939,6 +3940,32 @@ RENDER.game=async()=>{
   if(d.title)gameJournal(d,current);
   if(d.title)gameTimeToBeat(d,current);
   if(d.title)gameTrendingMods(d,current);
+  const achievementButton=$('#game-achievements');
+  if(achievementButton)achievementButton.onclick=async()=>{
+    achievementButton.disabled=true;
+    const outcome=$('#game-achievements-result');
+    outcome.textContent='Checking this exact dump…';
+    const q=new URLSearchParams({platform:d.platform,id:String(it.id||''),source:d.source||'',library_id:d.library_id||''});
+    const result=await j('/api/v1/game/retroachievements?'+q).catch(()=>null);
+    if(!current())return;
+    achievementButton.disabled=false;
+    if(result?.status==='available'&&Number.isSafeInteger(result.game_id)&&result.game_id>0){
+      const link=document.createElement('a');
+      link.href='https://retroachievements.org/game/'+result.game_id;
+      link.target='_blank';
+      link.rel='noopener noreferrer';
+      link.textContent='Achievements available ('+String(result.achievements)+') ↗';
+      outcome.replaceChildren(link);
+      return;
+    }
+    outcome.textContent=({
+      no_match:'No achievements match this exact dump.',
+      unsupported:'This file format or disc layout is not supported yet.',
+      unreadable:'The local game file is not readable by ROMarr.',
+      busy:'A check is running. Try again in a moment.',
+      disabled:'RetroAchievements is not configured.'
+    })[result?.status]||'RetroAchievements could not be checked right now.';
+  };
   const romm=$('#game-romm');
   if(romm){const url=gameDetailURL(d.romm_url);if(url)romm.href=url;else romm.remove();}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
