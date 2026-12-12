@@ -82,7 +82,9 @@ def test_rclone_preserves_device_saves_in_nested_folders_without_templates(tmp_p
         target.write_bytes(contents)
     filters = tmp_path / "test-filter"
     filters.write_text("".join(f"- {r}\n" for r in hd.exclude_rules({}, ["ports"], kind="rom")))
-    args = [binary, "sync", str(source), str(device), "--config", os.devnull,
+    config = tmp_path / "empty-rclone.conf"
+    config.write_text("", encoding="utf-8")
+    args = [binary, "sync", str(source), str(device), "--config", str(config),
             "--filter-from", str(filters), "--ignore-case", "--delete-after", "--max-delete", "20"]
     env = {k: v for k, v in os.environ.items() if not k.startswith("RCLONE_")}
     subprocess.run([*args, "--dry-run"], check=True, capture_output=True, env=env, timeout=20)
