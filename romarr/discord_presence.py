@@ -29,7 +29,7 @@ import tempfile
 import threading
 import time
 import uuid
-from pathlib import Path
+from pathlib import PurePosixPath
 
 log = logging.getLogger(__name__)
 
@@ -73,7 +73,7 @@ def ipc_paths(environ=None, platform: str | None = None) -> list[str]:
         bases.append(tempfile.gettempdir())
     # Flatpak and Snap builds of Discord put the socket in a sub-folder.
     subs = ["", "app/com.discordapp.Discord", "snap.discord"]
-    return [str(Path(base, sub, f"discord-ipc-{i}"))
+    return [str(PurePosixPath(base, sub, f"discord-ipc-{i}"))
             for base in bases for sub in subs for i in range(10)]
 
 
