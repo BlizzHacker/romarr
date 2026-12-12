@@ -113,6 +113,9 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                       "-- to drop a request without importing "
                                       "it."),
     "/api/v1/lookup": ("GET", "Find games by IGDB title, with per-platform library, download and monitoring state. Requires q; optional platform."),
+    "/api/v1/game/manual": ("GET", "Inspect manual attachment and safe sibling PDFs for an exact library game; POST sets or clears its manual reference."),
+    "/api/v1/game/manual/search": ("GET", "Search the installed Game Manuals plugin for an exact library game."),
+    "/api/v1/game/manual/pdf": ("GET", "Read an attached sibling PDF or download it under the ES-DE or RetroBat naming convention."),
     "/api/v1/game/detail": ("GET", "Read a game, library versions, metadata, wanted entry, queue and history. Use platform and id or title, with an optional library_id to select the exact library."),
     "/api/v1/wanted/add": ("POST", "Save a game/platform with boolean monitored (default true) and search (default false). Wishlist entries use monitored=false and are skipped by automatic searches. On platforms whose games have updates and DLC (PlayStation 3/4/5, PSP, Vita, 3DS, Wii U, Switch, Xbox 360, PC), entries may add parts, a list of base, update and dlc (default: the game)."),
     "/api/v1/wanted/preferred-group": ("POST", "Favour releases by one release group for an existing game/platform on Wanted (whole-word match in the release title, +50); an empty group clears it."),
@@ -773,6 +776,11 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     for path in sorted(DESCRIPTIONS):
         method, summary = DESCRIPTIONS[path]
         paths[path] = _operation(path, method, summary)
+    paths["/api/v1/game/manual"].update(_operation(
+        "/api/v1/game/manual", "POST",
+        "Attach or clear a manual for a game: {platform,id,library_id?,source?,kind:local|link|archive|clear,name?,url?,identifier?}."))
+    paths["/api/v1/game/manual/pdf"]["get"]["responses"]["200"]["content"] = {
+        "application/pdf": {"schema": {"type": "string", "format": "binary"}}}
     paths["/api/v1/tag"].update(_operation(
         "/api/v1/tag", "POST", "Add or remove tag labels on one id or up to 500 ids from a Games selection. Use tag_id from a game row; add and remove are arrays of labels."))
     paths["/api/v1/game"]["get"]["parameters"] = [

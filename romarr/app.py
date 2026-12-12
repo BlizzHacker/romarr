@@ -5521,6 +5521,152 @@ class ROMarr:
                 # row is showing.
                 "preference_title": lookup_title}
 
+    def _manual_game(self, scope: dict) -> Game:
+        """Resolve only one exact library record, never a ranked title match."""
+        game_id = str(scope.get("id") or "")
+        platform = resolve(str(scope.get("platform") or ""))
+        source = str(scope.get("source") or "")
+        library_id = str(scope.get("library_id") or "")
+        if not game_id or platform is None:
+            raise ValueError("A library game ID and platform are required")
+        games = [game for game in (self._library_cache[0] or ())
+                 if str(game.id) == game_id and self._slug_of(game).casefold() == platform.slug.casefold()
+                 and (game.library_id == library_id if library_id else not source or game.source == source)]
+        if len(games) != 1:
+            raise LookupError("Open the game from its exact library before attaching a manual")
+        return games[0]
+
+    def _manual_location(self, game: Game):
+        """Use only the game's own configured ROM library, without fallback to peers."""
+        from .game_manuals import basename, rom_location
+        if not self._is_local(game):
+            return None
+        entry = self._library_source(game.source, game.library_id)
+        if entry is None and (self.game_libraries or game.source or game.library_id):
+            return None
+        cfg = entry[0] if entry is not None else {}
+        if not cfg.get("path") and len(self.game_libraries) > 1:
+            return None
+        root = self.library_root(cfg)
+        if not root.is_absolute():
+            return None
+        if game.local_path:
+            path = root / game.local_path
+        else:
+            filename = basename(game.file_name)
+            platform = resolve(self._slug_of(game))
+            if not filename or platform is None:
+                return None
+            path = platform_dir(root, platform, layout=self.library_layout(cfg),
+                                platform_folders=self.platform_folders(cfg)) / filename
+        return rom_location(root, path)
+
+    def _manual_key(self, game: Game) -> str:
+        """Keep same-title and same-ID games in different libraries independent."""
+        return json.dumps([self._slug_of(game).casefold(), self.game_tag_id(game)],
+                          separators=(",", ":"), ensure_ascii=False)
+
+    def manual_status(self, scope: dict) -> dict:
+        """List the saved reference and validated local siblings without disclosing paths."""
+        from .game_manuals import archive_pdf_url, archive_url, pdf_url, sibling_names, sibling_pdf
+        game = self._manual_game(scope)
+        location = self._manual_location(game)
+        candidates = [name for name in sibling_names(location[1])
+                      if sibling_pdf(location, name) is not None] if location else []
+        saved = self.store.game_manual(self._manual_key(game))
+        manual = None
+        try:
+            if saved.get("kind") == "local":
+                manual = {"kind": "local", "name": saved["name"],
+                          "available": saved["name"] in candidates}
+            elif saved.get("kind") == "archive":
+                manual = {"kind": "archive", "url": archive_url(saved["identifier"])}
+                if saved.get("pdf"):
+                    try:
+                        manual["pdf"] = archive_pdf_url(saved["identifier"], saved["pdf"])
+                    except ValueError:
+                        pass
+            elif saved.get("kind") == "link":
+                manual = {"kind": "link", "url": pdf_url(saved["url"])}
+        except (ValueError, KeyError):
+            pass
+        return {"manual": manual, "local_candidates": candidates}
+
+    def set_manual(self, scope: dict) -> dict:
+        """Attach or clear game metadata; do not write to the ROM library."""
+        from .game_manuals import archive_pdf_url, archive_url, pdf_url, sibling_pdf
+        game = self._manual_game(scope)
+        kind = scope.get("kind")
+        if kind == "local":
+            name = str(scope.get("name") or "")
+            if sibling_pdf(self._manual_location(game), name) is None:
+                raise ValueError("Choose a readable PDF beside this ROM")
+            record = {"kind": kind, "name": name}
+        elif kind == "link":
+            record = {"kind": kind, "url": pdf_url(scope.get("url"))}
+        elif kind == "archive":
+            identifier = str(scope.get("identifier") or "")
+            archive_url(identifier)
+            record = {"kind": kind, "identifier": identifier}
+            direct = hub.manual_pdf_link(identifier, self._slug_of(game))
+            if direct:
+                try:
+                    record["pdf"] = archive_pdf_url(identifier, direct)
+                except ValueError:
+                    pass
+        elif kind == "clear":
+            record = {}
+        else:
+            raise ValueError("Choose a nearby PDF, an Archive.org result, or an HTTPS PDF link")
+        self.store.set_game_manual(self._manual_key(game), record)
+        return self.manual_status(scope)
+
+    def search_manuals(self, scope: dict) -> dict:
+        """Use the installed Game Manuals plugin, never the game grab pipeline."""
+        from .game_manuals import archive_url
+        game = self._manual_game(scope)
+        if "game-manuals" not in hub.searchable_plugins():
+            return {"items": [], "error": "Install and enable Game Manuals under Hub → Plugins"}
+        rows, error = hub.search(game.name[:180], self._slug_of(game), limit=12,
+                                 timeout=15, only="game-manuals")
+        out, seen = [], set()
+        for row in rows:
+            if row.get("plugin") != "game-manuals":
+                continue
+            identifier = str(row.get("source_id") or "")
+            try:
+                url = archive_url(identifier)
+            except ValueError:
+                continue
+            if identifier in seen:
+                continue
+            seen.add(identifier)
+            out.append({"identifier": identifier, "url": url,
+                        "title": str(row.get("title") or identifier)[:180]})
+            if len(out) == 12:
+                break
+        return {"items": out,
+                "error": "The Game Manuals plugin could not complete the search" if error else ""}
+
+    def manual_pdf(self, scope: dict) -> tuple[bytes, str, bool]:
+        """Read only an attached local PDF and name optional frontend exports."""
+        from .game_manuals import sibling_pdf
+        game = self._manual_game(scope)
+        saved = self.store.game_manual(self._manual_key(game))
+        location = self._manual_location(game)
+        name = str(saved.get("name") or "")
+        if saved.get("kind") != "local" or not location:
+            raise LookupError("No local manual is attached to this game")
+        data = sibling_pdf(location, name, read=True)
+        if data is None:
+            raise LookupError("The attached PDF is no longer available")
+        mode = scope.get("export")
+        if mode == "esde":
+            name = location[1].stem + ".pdf"
+        if mode == "retrobat":
+            name = location[1].stem + "-manual.pdf"
+        return data, name, mode in ("esde", "retrobat")
+
     def _library_key(self, cfg: dict, backend: object) -> str:
         """The key a library failure is recorded under: its ID, else its name."""
         return str(cfg.get("id") or cfg.get("name") or getattr(backend, "name", ""))
@@ -14683,6 +14829,34 @@ def make_handler(service: ROMarr):
                 return self._json(502, {"error": f"could not reach the source or RomM ({exc.__class__.__name__})"})
 
 
+        def _manual_response(self, work, scope: dict, *, binary=False):
+            """Return a game manual payload without path or exception leakage."""
+            if not isinstance(scope, dict):
+                return self._json(400, {"error": "expected a JSON object"})
+            try:
+                result = work(scope)
+            except ValueError as exc:
+                return self._json(400, {"error": str(exc)})
+            except LookupError:
+                return self._json(404, {"error": "No manual or exact library game was found"})
+            except OSError:
+                return self._json(500, {"error": "Could not read or save this manual"})
+            if not binary:
+                return self._send(200, json.dumps(result).encode(), "application/json",
+                                  headers=(("Cache-Control", "no-store"),))
+            data, name, download = result
+            disposition = "attachment" if download else "inline"
+            filename = quote(name, safe="")
+            return self._send(200, data, "application/pdf", headers=(
+                ("Content-Disposition", f"{disposition}; filename=manual.pdf; filename*=UTF-8''{filename}"),
+                ("X-Content-Type-Options", "nosniff"),
+                ("X-Frame-Options", "DENY"),
+                ("Cross-Origin-Resource-Policy", "same-origin"),
+                ("Referrer-Policy", "no-referrer"),
+                ("Cache-Control", "no-store"),
+                ("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"),
+            ))
+
         def _send(self, code: int, body: bytes, content_type: str, headers=()):
             """Answer with `body`; `headers` are extra (name, value) pairs."""
             media_type = content_type.split(";", 1)[0].strip().lower()
@@ -15481,6 +15655,12 @@ def make_handler(service: ROMarr):
                     (query.get("lang") or [""])[0],
                     service.store.settings.get(i18n.SETTING_KEY, ""),
                     self.headers.get("Accept-Language", "")))
+            if route.path == "/api/v1/game/manual":
+                return self._manual_response(service.manual_status, {k: v[0] for k, v in query.items()})
+            if route.path == "/api/v1/game/manual/search":
+                return self._manual_response(service.search_manuals, {k: v[0] for k, v in query.items()})
+            if route.path == "/api/v1/game/manual/pdf":
+                return self._manual_response(service.manual_pdf, {k: v[0] for k, v in query.items()}, binary=True)
             if route.path == "/api/v1/game/detail":
                 return self._json(200, service.game_detail(
                     (query.get("platform") or [""])[0],
@@ -17682,6 +17862,8 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/queue/clear":
                 return self._json(200, service.clear_queue(
                     str(body.get("state") or "")))
+            if route.path == "/api/v1/game/manual":
+                return self._manual_response(service.set_manual, body)
             if route.path == "/api/v1/game/meta":
                 platform = str(body.get("platform") or "")
                 game = str(body.get("game") or "")

@@ -1765,6 +1765,40 @@ def resolve_torrents(rows: list[dict]) -> list[dict]:
     return rows
 
 
+def manual_pdf_link(identifier: str, platform: str) -> str:
+    """Ask the Game Manuals plugin for its vetted PDF links without downloading."""
+    from .game_manuals import archive_pdf_url, archive_url
+
+    source_url = archive_url(identifier)
+    try:
+        from rom_hub import registry
+        from rom_hub.broker.fetcher import HttpxFetcher
+        from rom_hub.broker.host import PluginProcess
+        from rom_hub.types import SearchResult
+        plugin = registry.Registry(HOME).get("game-manuals")
+        if not getattr(plugin, "enabled", True):
+            return ""
+        fetcher = _build_fetcher(HttpxFetcher, timeout=12)
+        try:
+            with PluginProcess(plugin_dir=plugin.path, manifest=plugin.manifest,
+                               config=getattr(plugin, "config", {}) or {},
+                               fetcher=fetcher, timeout=12, secrets=_plugin_secrets(plugin),
+                               allow_unsandboxed=_unsandboxed()) as proc:
+                plan = proc.plan(SearchResult(source_id=identifier, title=identifier,
+                                               platform=_search_platform(platform) or "manuals",
+                                               url=source_url, plugin="game-manuals"))
+            for entry in plan.files[:32]:
+                try:
+                    return archive_pdf_url(identifier, str(entry.url))
+                except ValueError:
+                    continue
+        finally:
+            fetcher.close()
+    except Exception as exc:  # noqa: BLE001 - keep the Archive reader available
+        log.info("Game Manuals PDF plan unavailable: %s", type(exc).__name__)
+    return ""
+
+
 def fetch(row: dict, dest_dir) -> dict:
     """Download one search result into `dest_dir` through its plugin.
 
