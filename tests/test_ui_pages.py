@@ -84,6 +84,7 @@ $('#cdat').value='Demo';
 $('#csrc-cap').value='100';
 const first={value:'hash',dataset:{client:'one'}};
 $('#csrc-torrent').selectedOptions=[first];
+const document={getElementById:()=>null}; const t=s=>s;
 const enhancePlatformSelect=()=>{}, fmtBytes=String, confirm=()=>true;
 const esc=s=>String(s).replace(/</g,'&lt;').replace(/>/g,'&gt;');
 const j=(url,options)=>{
@@ -135,7 +136,8 @@ const j=(url,options)=>{
   assert.equal($('#page').innerHTML,'Next visit');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
-    result = subprocess.run([node, "-"], input=harness + JS[start:end] + checks, encoding="utf-8",
+    result = subprocess.run([node, "-"], input=harness + JS[JS.index("const fld="):JS.index("const mapLines=")]
+                            + JS[start:end] + checks, encoding="utf-8",
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
 

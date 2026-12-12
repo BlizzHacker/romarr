@@ -145,6 +145,7 @@ const localStorage={getItem:k=>k in store?store[k]:null,setItem:(k,v)=>{store[k]
 let activePage='collections',pageVersion=1;
 const $=id=>nodes[id]||(nodes[id]={id,value:'',innerHTML:'',events:{},style:{},
   querySelectorAll:()=>[],addEventListener(name,fn){this.events[name]=fn;}});
+const document={getElementById:()=>null}; const t=s=>s;
 const enhancePlatformSelect=()=>{}, fmtBytes=String, confirm=()=>true, toast=()=>{};
 const esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 const STATUS=""" + __import__("json").dumps(status) + """;
@@ -156,7 +157,8 @@ const j=(url,options)=>{
   throw Error(url);
 };
 """
-    result = subprocess.run([node, "-"], input=harness + JS[start:end] + checks, encoding="utf-8",
+    result = subprocess.run([node, "-"], input=harness + JS[JS.index("const fld="):JS.index("const mapLines=")]
+                            + JS[start:end] + checks, encoding="utf-8",
                             capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
 

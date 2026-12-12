@@ -2661,6 +2661,9 @@ class ROMarr:
         if installed_channel:
             out["update_channel"] = installed_channel
         out["update_channel_managed"] = bool(installed_channel)
+        from .oidc import signature_verification_enabled
+        out["oidc_signature_verification_requested"] = signature_verification_enabled(
+            out, self._env)
         # An MDM client's form shows the plugin's settings once they are the
         # ones in force, so what is edited is what runs.
         from . import mdm_plugin
@@ -16868,6 +16871,8 @@ def make_handler(service: ROMarr):
                     "name": service.federation.name,
                     "url": service.federation.url,
                     "emulators_folder": str(folder or ""),
+                    "emulators_folder_setting": str(
+                        service.store.settings.get("emulators_share_path") or ""),
                     "bios_folder": str(service.bios_folder() or ""),
                     "bios_folder_setting": str(service.store.settings.get("bios_share_path") or ""),
                     "emulator_source": str(service.store.settings.get("emulator_source_peer") or ""),
