@@ -78,3 +78,5 @@ Before enabling synchronization, review how the provider handles untranslated
 strings, language aliases and the metadata field. Never commit credentials,
 enable direct writes to `main`, or publish a provider integration from an
 unreviewed export.
+
+The All Capabilities page also uses the locale files for its labels, filters, and guidance. Run the coverage checks against the current source rather than relying on a fixed translation count.

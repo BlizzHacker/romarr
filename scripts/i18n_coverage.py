@@ -119,9 +119,17 @@ def build_report(ui_path: Path, locale_dir: Path) -> tuple[dict, dict]:
     ui = ui_path.read_text(encoding="utf-8").replace(r"\u2014", "\u2014")
     pages, settings = renderer_pages(ui)
     source = read_catalog(locale_dir / "en.json")
-    decoded = html.unescape(ui).replace(r"\'", "'")
+    # Capability descriptions may be rendered from the API, not literal
+    # markup. Validate their exact keys against the two shipped registries.
+    sources = [ui]
+    for name in ("capabilities.py", "capabilities_builtin.json"):
+        path = ui_path.with_name(name)
+        if path.is_file():
+            sources.append(path.read_text(encoding="utf-8"))
+    validation_source = "\n".join(sources)
+    decoded = html.unescape(validation_source).replace(r"\'", "'")
     for key, val in source.items():
-        if key != val or (key not in ui and key not in decoded):
+        if key != val or (key not in validation_source and key not in decoded):
             raise ValueError(f"en.json: key is not an exact UI string: {key!r}")
     locales = {}
     for path in sorted(locale_dir.glob("*.json")):
