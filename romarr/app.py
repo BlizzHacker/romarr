@@ -984,7 +984,13 @@ class ROMarr:
         # History, Wanted and settings survive a restart. Without this a restart
         # lost everything you had asked for, which is the difference between a
         # tool and a demo.
-        self.store = Store(e.get("ROMARR_DATA", "/opt/romarr/romarr.json"))
+        from .state_db import from_env as database_from_env
+        self.store = Store(e.get("ROMARR_DATA", "/opt/romarr/romarr.json"),
+                           database=database_from_env(e))
+        try:
+            self.configure_shared_cache()
+        except Exception:  # noqa: BLE001 - a bad Redis address must not stop startup
+            log.warning("Shared cache: Redis settings could not be applied; using memory")
         self.free_game_collector = FreeGameCollector(
             region=e.get("ROMARR_GIVEAWAY_COUNTRY", "US"), store=self.store)
         self._remember_collection_owners()
@@ -2407,6 +2413,9 @@ class ROMarr:
             if (isinstance(value, str) and value
                     and any(t in key.lower() for t in _SECRET_KEY_WORDS)):
                 out[key] = SECRET_MASK
+        if "@" in str(out.get("redis_url") or ""):
+            # A Redis address can carry its password (redis://:pw@host).
+            out["redis_url"] = SECRET_MASK
         if isinstance(out.get("chat_agent"), dict):
             # The chat agent's provider key is nested, so the rule above misses it.
             chat = dict(out["chat_agent"])
@@ -2451,7 +2460,7 @@ class ROMarr:
             patch[key] = fixed
         for key in list(patch):
             if (isinstance(patch[key], str) and patch[key] == SECRET_MASK
-                    and any(t in key.lower() for t in _SECRET_KEY_WORDS)):
+                    and (key == "redis_url" or any(t in key.lower() for t in _SECRET_KEY_WORDS))):
                 patch[key] = self.store.settings.get(key, "")
         # Settings owned by their own endpoints (/api/v1/chat/config,
         # /api/v1/cloud/*): a settings save echoes them, and must not rewrite them.
@@ -10729,6 +10738,139 @@ class ROMarr:
             "average_rating": round(sum(ratings) / len(ratings), 1) if ratings else None,
         }
 
+    # -- 1.30.0: shared cache, stats card, leaderboard, DBI, artwork ------
+
+    def configure_shared_cache(self) -> None:
+        """Point the shared cache at the Redis in settings, or at memory (#583)."""
+        from . import shared_cache
+        settings = self.store.settings
+        shared_cache.shared().configure(str(settings.get("redis_url") or ""),
+                                        str(settings.get("redis_password") or ""))
+
+    def storage_status(self) -> dict:
+        """Where state lives and which cache answers, for the Status page."""
+        from . import shared_cache, state_db
+        database = getattr(self.store, "database", None)
+        return {"state": state_db.describe(database.url if database is not None else None),
+                "state_env": state_db.ENV_VAR,
+                "cache": shared_cache.shared().status()}
+
+    def stats_summary(self) -> dict:
+        """The counts the stats card and the leaderboard show (#582, #585)."""
+        from .stats_card import summary
+        try:
+            journal = self.play_journal().totals()
+        except Exception:  # noqa: BLE001 - no journal yet means no hours, not an error
+            journal = {}
+        return summary(self.stats(), journal, name=self.federation.name)
+
+    def stats_card_svg(self, theme: str = "dark") -> str:
+        from .stats_card import render_svg
+        return render_svg(self.stats_summary(), theme=theme)
+
+    def peer_stats(self, peer) -> tuple[dict | None, str]:
+        """The summary a confirmed friend may see, only when sharing is on."""
+        if not self.store.settings.get("share_stats_with_friends"):
+            return None, "this server does not share its stats"
+        if not getattr(peer, "confirmed", True):
+            return None, "this friendship is not confirmed yet"
+        card = self.stats_summary()
+        card.pop("top_platforms", None)
+        return card, ""
+
+    def leaderboard(self, sort: str = "completed") -> dict:
+        """This server and each linked friend, ranked (#585).
+
+        Friends are asked in parallel with a short timeout, so one server
+        that is off for the night costs a few seconds, not the page. A
+        friend that does not share or does not answer is listed without
+        numbers rather than left out, so the operator can see why.
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        from .stats_card import leaderboard
+        me = dict(self.stats_summary(), shared=True, me=True)
+        me.pop("top_platforms", None)
+        peers = [p for p in self.federation.peers.values()
+                 if getattr(p, "confirmed", False)][:50]
+
+        def ask(peer):
+            body, err = self._call_friend(peer, "GET", "/api/v1/peer/shelf?stats=1", timeout=6)
+            row = {"name": peer.name, "peer_id": peer.peer_id, "shared": False, "me": False}
+            if isinstance(body, dict) and isinstance(body.get("stats"), dict):
+                stats = body["stats"]
+                for key in ("games", "completed", "playing", "platforms", "imported"):
+                    try:
+                        row[key] = max(0, int(stats.get(key) or 0))
+                    except (TypeError, ValueError):
+                        row[key] = 0
+                try:
+                    row["hours"] = max(0.0, round(float(stats.get("hours") or 0), 1))
+                except (TypeError, ValueError):
+                    row["hours"] = 0.0
+                row["shared"] = True
+            else:
+                row["note"] = err or "not shared"
+            return row
+
+        rows = [me]
+        if peers:
+            with ThreadPoolExecutor(max_workers=min(8, len(peers))) as pool:
+                rows.extend(pool.map(ask, peers))
+        return {"sort": sort, "items": leaderboard(rows, sort=sort),
+                "sharing": bool(self.store.settings.get("share_stats_with_friends"))}
+
+    def dbi_status(self) -> dict:
+        from . import dbi_usb
+        return dbi_usb.server().status()
+
+    def dbi_start(self, body) -> dict:
+        """Offer Switch files to DBI over USB (#581), confined to the Switch library."""
+        from . import dbi_usb
+        from .path_guard import confined
+        if not isinstance(body, dict):
+            raise ValueError("Use a JSON object")
+        roots = self._switch_roots()
+        platform = str(body.get("platform") or "switch")
+        if platform not in roots:
+            raise ValueError("platform must be switch or switch-2")
+        root = roots[platform]
+        names = body.get("files")
+        if not isinstance(names, list) or not names:
+            raise ValueError("Supply files: a list of NSP, NSZ, XCI or XCZ files in the library")
+        paths = []
+        for name in names[:500]:
+            try:
+                path = Path(confined(str(root / str(name)), [str(root)]))
+            except ValueError:
+                raise PermissionError("that file is outside the Switch library") from None
+            if not path.is_file():
+                raise ValueError(f"{Path(str(name)).name} does not exist")
+            paths.append(path)
+        try:
+            return dbi_usb.server().start(paths)
+        except (ImportError, OSError) as err:
+            raise ValueError("USB is not available here: install pyusb and libusb "
+                             f"({type(err).__name__})") from None
+
+    def dbi_stop(self) -> dict:
+        from . import dbi_usb
+        return dbi_usb.server().stop()
+
+    def game_art_svg(self, platform: str, title: str, layout: str,
+                     fetch=None) -> str:
+        """One game's art at a frontend's size (#584), from its stored cover."""
+        from . import art_compose
+        title = str(title or "").strip()
+        if not title:
+            raise ValueError("Supply title")
+        if layout not in art_compose.LAYOUTS:
+            raise ValueError("layout must be one of " + ", ".join(art_compose.LAYOUTS))
+        identity = self._stored_identity(platform, title)
+        image = art_compose.cover_bytes(str(identity.get("cover_url") or ""), fetch)
+        found = resolve(platform) if platform else None
+        label = found.name if found is not None else platform
+        return art_compose.compose(identity.get("title") or title, label, layout, image)
+
     #: One audit at a time; the state the UI polls.
     _audit_state: dict = {}
     _audit_thread = None
@@ -15006,6 +15148,13 @@ def make_handler(service: ROMarr):
                 if peer is None:
                     return self._json(401, {"error": "unknown peer"})
                 arg = lambda name: (query.get(name) or [""])[0]  # noqa: E731
+                if arg("stats") == "1":
+                    # The leaderboard (#585): a few counts, only when this
+                    # server has chosen to share them with friends.
+                    card, why = service.peer_stats(peer)
+                    if why:
+                        return self._json(403, {"error": why})
+                    return self._json(200, {"stats": card, "origin": service.federation.name})
                 if arg("emulators") == "1":
                     rows, why = service.peer_emulators(peer)
                     if why:
@@ -15116,6 +15265,28 @@ def make_handler(service: ROMarr):
                 return self._json(200, service.library_rename_state())
             if route.path == "/api/v1/stats":
                 return self._json(200, service.stats())
+            if route.path == "/api/v1/stats/summary":
+                return self._json(200, service.stats_summary())
+            if route.path == "/api/v1/stats/card.svg":
+                theme = (query.get("theme") or ["dark"])[0]
+                return self._send(200, service.stats_card_svg(theme).encode("utf-8"),
+                                  "image/svg+xml", headers=(
+                                      ("Content-Disposition", 'attachment; filename="romarr-stats.svg"'),
+                                      ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")))
+            if route.path == "/api/v1/leaderboard":
+                return self._json(200, service.leaderboard((query.get("sort") or ["completed"])[0]))
+            if route.path == "/api/v1/system/storage":
+                return self._json(200, service.storage_status())
+            if route.path == "/api/v1/switch/dbi":
+                return self._json(200, service.dbi_status())
+            if route.path == "/api/v1/game/art.svg":
+                arg = lambda name, default="": (query.get(name) or [default])[0]  # noqa: E731
+                try:
+                    svg = service.game_art_svg(arg("platform"), arg("title"), arg("layout", "grid"))
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                return self._send(200, svg.encode("utf-8"), "image/svg+xml", headers=(
+                    ("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'"),))
             if route.path == "/api/v1/integration/info":
                 return self._json(200, {
                     "name": "Cartridge (ROMarr)",
@@ -16531,6 +16702,15 @@ def make_handler(service: ROMarr):
                     return self._json(200, service.switch_ignore(body))
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
+            if route.path == "/api/v1/switch/dbi/start":
+                try:
+                    return self._json(200, service.dbi_start(body))
+                except PermissionError as exc:
+                    return self._json(403, {"error": str(exc)})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+            if route.path == "/api/v1/switch/dbi/stop":
+                return self._json(200, service.dbi_stop())
             if route.path in ("/api/v1/switch/package", "/api/v1/switch/package/run"):
                 try:
                     if route.path == "/api/v1/switch/package":
@@ -17129,13 +17309,19 @@ def make_handler(service: ROMarr):
                     mgr = service.runtime_manager()
                     prefer = body.get("prefer_standalone")
                     fs = body.get("fullscreen")
+                    from . import discord_presence
+                    launch_platform = str(body.get("platform") or "")
+                    launch_rom = str(body.get("rom_path") or "")
                     result = mgr.launch_game(
-                        str(body.get("platform") or ""),
-                        str(body.get("rom_path") or ""),
+                        launch_platform,
+                        launch_rom,
                         prefer_standalone=bool(prefer) if prefer is not None else None,
                         fullscreen=bool(fs) if fs is not None else None,
                         dry_run=bool(body.get("dry_run", False)),
                         allowed_roots=[service.store.path.parent],
+                        on_launch=lambda proc: discord_presence.on_launch(
+                            service.store.settings, Path(launch_rom).stem,
+                            getattr(resolve(launch_platform), "name", launch_platform), proc),
                     )
                     return self._json(200, result)
                 except (ValueError, FileNotFoundError, RuntimeError, OSError) as err:
@@ -17482,7 +17668,12 @@ def make_handler(service: ROMarr):
                         body = service.restore_masked_items(dict(body))
                         if "update_channel" in body and service._installed_update_channel():
                             body.pop("update_channel")
-                        updated = service.store.update_settings(body)
+                        try:
+                            updated = service.store.update_settings(body)
+                        except OSError:
+                            return self._json(503, {"error": "Could not save settings to the state database; retry after it is available."})
+                        if "redis_url" in body or "redis_password" in body:
+                            service.configure_shared_cache()
                         if "flaresolverr_url" in body:
                             hub.configure_flaresolverr(str(updated.get("flaresolverr_url") or ""))
                         if "_github_token" in body:
