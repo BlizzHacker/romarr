@@ -4,3 +4,5 @@
 *.sh text eol=lf
 Dockerfile text eol=lf
 *.yml text eol=lf
+packaging/aur/PKGBUILD text eol=lf
+packaging/aur/romarr text eol=lf
