@@ -5597,8 +5597,7 @@ RENDER.peers=async()=>{
         </form>`).join('')}
       <div id="p-transfers" style="margin-top:14px"></div>
       <div id="p-emus"></div>
-      <div id="p-shelf"></div></div>`
-      :'<div class="empty">No friends yet. Invite someone, or paste an invitation they sent you.</div>'}
+      <div id="p-shelf"></div></div>
     <div id="p-saves"></div>`;
   saveSyncCard();
 
