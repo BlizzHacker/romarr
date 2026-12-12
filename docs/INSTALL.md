@@ -388,10 +388,18 @@ authentication or proxy settings. Clients on the same multicast segment
 can see the record; VLANs, isolated Wi-Fi and Docker bridge networks may
 block it. Do not forward or reflect it beyond the intended network.
 
-This is server advertising only. The stock image and native bundles do not
-install the optional dependency; Android/Windows discovery UI, QR pairing,
-and physical-device discovery have not been implemented or verified by this
-change. Continue using the existing sign-in flow after choosing a server.
+The stock image and native bundles do not install the optional **server**
+dependency. In the Windows desktop app, open **Connections**, then **Find on LAN**
+to ask Windows for local ROMarr advertisements. Pick an address you recognize
+and choose **Use address** to fill the address field, then choose **Connect to
+server** separately. Discovery neither connects nor signs in, and does not
+override certificate checks. When an HTTPS service uses a DNS-name certificate,
+enter its verified hostname manually rather than using the discovered IP.
+Use the same manual path if network policy prevents discovery.
+
+Android discovery and QR pairing are not implemented here. The Windows client
+has fixture coverage for converting discovery results into address suggestions;
+live discovery across physical devices has not been verified.
 
 ## Windows app
 
