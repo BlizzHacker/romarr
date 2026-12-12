@@ -194,6 +194,27 @@ def _saves_beside(game: Path) -> list[Path]:
 
 # --------------------------------------------------------------------- plan
 
+#: The most a target may ask to read from the start of each game file.
+HEADER_LIMIT = 1 << 20
+
+
+def _read_header(src: Path, size: int) -> bytes:
+    """The first `size` bytes of a game (at most HEADER_LIMIT); b"" if unreadable.
+
+    Some devices name a game by an ID inside the file (a Wii or GameCube
+    disc's game ID, for example). Targets ask for it with ``header_bytes``
+    and find it in ``row["_header"]``; they must still place a game whose
+    header is empty or unexpected.
+    """
+    try:
+        if not src.is_file() or src.is_symlink():
+            return b""
+        with open(src, "rb") as handle:
+            return handle.read(min(int(size), HEADER_LIMIT))
+    except OSError:
+        return b""
+
+
 def plan(target: Target, rows: list[dict], ctx: Context, *,
          include: Iterable[str] = ("games", "bios", "settings"),
          bios_folders: Iterable[Path] = (), all_bios: bool = False) -> Plan:
@@ -222,6 +243,8 @@ def plan(target: Target, rows: list[dict], ctx: Context, *,
     for row in rows:
         title = str(row.get("title") or row.get("filename") or "")
         src = Path(str(row.get("path") or ""))
+        if target.header_bytes > 0:
+            row = {**row, "_header": _read_header(src, target.header_bytes)}
         try:
             rel = target.game_path(row, ctx)
         except Exception as err:  # one odd row must not end the plan

@@ -321,3 +321,18 @@ def test_options_are_checked_against_the_target():
         target.clean_options({"flag": "yes"})
     with pytest.raises(ValueError):
         target.clean_options({"other": 1})
+
+
+def test_targets_can_read_a_game_header(tmp_path):
+    class ById(Demo):
+        header_bytes = 6
+
+        def game_path(self, row, ctx):
+            ident = row.get("_header", b"").decode("ascii", "replace") or "none"
+            return base.join("NES", ident, row["filename"])
+    rom = tmp_path / "a.nes"
+    rom.write_bytes(b"RMGE01" + b"\0" * 100)
+    row = {"title": "A", "platform": "nes", "filename": "a.nes", "path": str(rom)}
+    plan = engine.plan(ById(), [row], Context({}), include=("games",))
+    assert plan.ops[0].rel == "NES/RMGE01/a.nes"
+    assert "_header" not in row

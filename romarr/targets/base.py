@@ -257,6 +257,10 @@ class Target:
     #: How the layout was checked, said plainly in the card and the README.
     verified: str = "Checked against the project's documentation, not on the device."
     options: tuple[Option, ...] = ()
+    #: Bytes from the start of each game the engine reads into row["_header"]
+    #: (at most 1 MiB); 0 reads nothing. For devices that name games by an
+    #: ID stored in the file. The target must still place a game without one.
+    header_bytes: int = 0
     #: ROMarr platform slug -> folder name on the device.
     folders: dict[str, str] = {}
 
