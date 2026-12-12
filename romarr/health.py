@@ -847,10 +847,11 @@ def orphan_folders(service, *, now: float | None = None) -> dict:
     now = time.time() if now is None else now
     unmapped: list[dict] = []
     staging: list[dict] = []
-    # Stages a background repack unpack still owns: running, or finished and
-    # waiting for a sweep to collect it. Those are not interrupted imports.
-    jobs = getattr(service, "_unpack_job_table", None)
-    live = jobs.stages() if jobs is not None else set()
+    # Stages a repack unpack still owns: running, finished and waiting for a
+    # sweep, or being scanned and imported by one. Those are not interrupted
+    # imports.
+    owned = getattr(service, "_unpack_owned_stages", None)
+    live = owned() if callable(owned) else set()
     for cfg, _backend in getattr(service, "game_libraries", []) or []:
         try:
             root = Path(service.library_root(cfg))

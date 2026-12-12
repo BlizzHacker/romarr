@@ -4193,6 +4193,11 @@ class ROMarr:
                     if id(item) in self._unpack_publishing:
                         return {"error": "this download is being imported from its "
                                          "unpacked files; refresh once the import finishes"}
+                    if not any(q is item for q in self.queue) or item.state == "imported":
+                        # A sweep imported the row, or removed it, while the
+                        # preview was built outside this lock.
+                        return {"error": "this download was imported or removed; "
+                                         "refresh the queue"}
                     item.import_intent = intent
                     item.state = "grabbed"
                     item.detail = "Import selection saved; source download will be retained"
@@ -6495,7 +6500,10 @@ class ROMarr:
                 try:
                     if not folder.is_dir():
                         continue
-                    entries = [p for p in folder.rglob("*") if p.is_file()]
+                    # A private `.romarr-import-*` folder (an import or a
+                    # repack unpack in progress) is not part of the library.
+                    entries = [p for p in folder.rglob("*") if p.is_file()
+                               and not p.relative_to(folder).parts[0].startswith(".romarr-import-")]
                 except OSError:
                     continue
                 row["files"] = len(entries)
@@ -12837,7 +12845,14 @@ class ROMarr:
             return self.search_missing()
         if name == "ImportCompleted":
             done = self.import_finished()
-            return {"imported": done, "message": f"Imported {len(done)}"}
+            waiting = [r for r in done if r.get("waiting")]
+            message = f"Imported {len(done) - len(waiting)}"
+            if waiting:
+                # A repack still unpacking or waiting for its scan has not
+                # imported. With automatic import off, nothing else will.
+                message += (f"; {len(waiting)} still unpacking or waiting for a malware "
+                            "scan, run Import completed again later")
+            return {"imported": done, "message": message}
         if name == "RssSync":
             return {"message": self.rss_sync()}
         if name == "FailedDownloads":
@@ -13037,7 +13052,7 @@ class ROMarr:
     #: Repack unpacks that may run at once, each on its own worker thread.
     UNPACK_WORKERS = 1
 
-    def _unpack_jobs(self) -> "repack_unpack.UnpackJobs":
+    def _unpack_jobs(self) -> repack_unpack.UnpackJobs:
         """The background unpack jobs (made on first use)."""
         jobs = getattr(self, "_unpack_job_table", None)
         if jobs is None:
@@ -13131,21 +13146,50 @@ class ROMarr:
             return None, self._unpack_waiting(
                 queue_item, path, name, "unpacking the repack in the background; "
                                         "it imports on a later sweep")
-        jobs.finish(key, owner)
+        # The stage the job wrote, even if the library has moved since.
+        stage = job.stage or root / key
+
+        def collect() -> None:
+            """Take the job out of the table; its stage goes with this sweep."""
+            jobs.finish(key, owner)
+            self._stage_for_removal(stage)
+
         if job.state != "done" or job.folder is None:
+            collect()
             return skipped(job.reason or "the unpack did not finish")
         folder = job.folder
-        # The stage the job wrote, even if the library has moved since.
-        self._stage_for_removal(job.stage or root / key)
+        if queue_item is not None:
+            # Reserve the row for the unpacked tree before the scan. Queue
+            # refuses a confirmation while it is reserved, and one saved
+            # before this point sends the row to the next sweep, so the tree
+            # confirmed is always the tree imported.
+            with self._lock:
+                if queue_item.import_intent:
+                    # The finished job is left to be reaped once no sweep
+                    # asks for it again.
+                    return None, self._unpack_waiting(
+                        queue_item, path, name, "an import selection was saved in Queue "
+                                                "during the unpack; it imports next sweep")
+                self._unpack_publishing.add(id(queue_item))
+
+        def unreserve() -> None:
+            if queue_item is not None:
+                with self._lock:
+                    self._unpack_publishing.discard(id(queue_item))
+
         try:
             found, _ = scanners.scan(settings, self._env, folder)
         except (scanners.ScanUnavailable, OSError) as err:
-            # Fail closed, like the download scan: try again next sweep.
-            self._forget_review_stamp(queue_item, path)
+            # Fail closed, like the download scan. The finished job keeps its
+            # unpacked files, so the next sweep scans them again without
+            # unpacking a second time.
+            unreserve()
             reason = f"waiting for a malware scan of the unpacked files: {err}"
             log.warning("%s %s", name, reason)
-            return None, {"name": name, "ok": False, "reason": reason}
+            return None, self._unpack_waiting(queue_item, path, name, reason)
+        collect()
         if found:
+            unreserve()
             detail = "Malware scan after unpacking: " + "; ".join(
                 f"{f.signature} in {Path(f.path).name}" for f in found)
             self.store.record(Event(kind="failed", game=game, platform=platform.slug,
@@ -13158,23 +13202,19 @@ class ROMarr:
                 queue_item.release_fault = True
                 queue_item.detail = detail
             return None, {"name": name, "ok": False, "reason": detail}
-        if queue_item is not None:
-            # Reserve the row for the unpacked tree. Queue refuses a
-            # confirmation while it is reserved, and one saved before this
-            # point sends the row to the next sweep, so the tree confirmed is
-            # always the tree imported.
-            with self._lock:
-                if queue_item.import_intent:
-                    return None, self._unpack_waiting(
-                        queue_item, path, name, "an import selection was saved in Queue "
-                                                "during the unpack; it imports next sweep")
-                self._unpack_publishing.add(id(queue_item))
         label = {"fitgirl": "FitGirl", "dodi": "DODI"}.get(who, "FitGirl or DODI")
         self.store.record(Event(kind="unpack", game=game, platform=platform.slug,
                                 release=release or name,
                                 detail=f"Unpacked the {label} repack into {folder.name} "
                                        "with innoextract and scanned it"))
         return folder, None
+
+    def _unpack_owned_stages(self) -> set[str]:
+        """Unpack stages something still owns: a job, or this sweep's import."""
+        jobs = getattr(self, "_unpack_job_table", None)
+        owned = set(jobs.stages()) if jobs is not None else set()
+        owned.update(str(Path(p)) for p in list(getattr(self, "_unpack_staging", None) or []))
+        return owned
 
     def _stage_for_removal(self, folder: Path) -> None:
         """Remove `folder`, a consumed unpack stage, when this sweep ends."""
@@ -13207,16 +13247,18 @@ class ROMarr:
         for this sweep (its row went away, was confirmed as the installer
         set, or unpacking was turned off), and ends this sweep's reservations.
         """
-        staged = getattr(self, "_unpack_staging", None) or []
-        self._unpack_staging = []
         seen = getattr(self, "_unpack_seen", None) or set()
         self._unpack_seen = set()
-        staged.extend(self._unpack_jobs().reap(seen))
+        for stage in self._unpack_jobs().reap(seen):
+            self._stage_for_removal(stage)
         with self._lock:
             self._unpack_publishing.clear()
         from .library import remove_staging
-        for folder in staged:
+        # Removed before the list is cleared, so Health, which skips the
+        # stages listed here, never sees one that nothing owns.
+        for folder in list(getattr(self, "_unpack_staging", None) or []):
             remove_staging(folder)
+        self._unpack_staging = []
 
     def _virus_check(self, path: Path, name: str, platform, queue_item, *,
                      notify=None) -> dict | None:

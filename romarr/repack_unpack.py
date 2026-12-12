@@ -33,6 +33,7 @@ says why it was not unpacked.
 
 from __future__ import annotations
 
+import filecmp
 import hashlib
 import logging
 import os
@@ -41,6 +42,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -91,6 +93,8 @@ MAX_MEMORY_BYTES = 8 * 1024 ** 3
 #: Free space wanted beside the library before an unpack starts, as a
 #: multiple of the repack's size: unpacked games are usually larger.
 SPACE_FACTOR = 2
+#: Free space left alone beyond an unpack's own budget.
+SPACE_RESERVE = 1024 ** 3
 
 
 class UnpackSkipped(Exception):
@@ -218,9 +222,11 @@ def _only_members(paths: list[Path], members) -> list[Path]:
 
 
 def find_installer(download: Path, members=None) -> Path | None:
-    """The repack's own `setup.exe`: shallowest first, support installers last.
+    """The repack's own `setup.exe`, shallowest first.
 
-    With `members`, only a reported file can be the installer.
+    A `setup.exe` under a support folder such as `_CommonRedist` installs
+    DirectX or a runtime, not the game, so it is never the one read. With
+    `members`, only a reported file can be the installer.
     """
     if not download.is_dir():
         return None
@@ -232,8 +238,9 @@ def find_installer(download: Path, members=None) -> Path | None:
         if not re.fullmatch(r"setup(?:[-_ ]?[0-9]+|x(?:86|64))?\.exe", name):
             continue
         parents = path.relative_to(download).parts[:-1]
-        redist = any(part.casefold() in _REDIST_DIRS for part in parents)
-        candidates.append((redist, name != "setup.exe", len(parents), str(path).casefold(), path))
+        if any(part.casefold() in _REDIST_DIRS for part in parents):
+            continue
+        candidates.append((name != "setup.exe", len(parents), str(path).casefold(), path))
     return min(candidates)[-1] if candidates else None
 
 
@@ -322,8 +329,18 @@ def restricted_command(cmd: list[str], workdir: Path, *, timeout: int = TIMEOUT_
     return out
 
 
-def run_restricted(cmd: list[str], workdir: Path, *, timeout: int = TIMEOUT_SECONDS) -> str:
-    """Run one extraction tool restricted. Returns its output; raises `UnpackSkipped`."""
+#: How often a running tool's free-space floor is checked, in seconds.
+SPACE_POLL_SECONDS = 2
+
+
+def run_restricted(cmd: list[str], workdir: Path, *, timeout: int = TIMEOUT_SECONDS,
+                   floor: int = 0) -> str:
+    """Run one extraction tool restricted. Returns its output; raises `UnpackSkipped`.
+
+    With `floor`, the tool is stopped as soon as free space where it writes
+    drops below that many bytes, so an archive that expands past its
+    estimate cannot fill the library's disk.
+    """
     env = {"PATH": os.environ.get("PATH", ""), "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
            "HOME": str(workdir), "TMPDIR": str(workdir), "TMP": str(workdir),
            "TEMP": str(workdir)}
@@ -332,22 +349,38 @@ def run_restricted(cmd: list[str], workdir: Path, *, timeout: int = TIMEOUT_SECO
     kwargs = {}
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    tool = Path(cmd[0]).name
     try:
-        result = subprocess.run(restricted_command(cmd, workdir, timeout=timeout),
+        proc = subprocess.Popen(restricted_command(cmd, workdir, timeout=timeout),
                                 cwd=str(workdir), env=env, stdin=subprocess.DEVNULL,
-                                capture_output=True, text=True, errors="replace",
-                                timeout=timeout, check=False, **kwargs)
-    except subprocess.TimeoutExpired as err:
-        raise UnpackSkipped(f"{Path(cmd[0]).name} did not finish within "
-                            f"{timeout // 60} minutes") from err
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, errors="replace", **kwargs)
     except OSError as err:
-        raise UnpackSkipped(f"{Path(cmd[0]).name} could not start: {err}") from err
-    output = (result.stdout + result.stderr).strip()
-    if result.returncode != 0:
+        raise UnpackSkipped(f"{tool} could not start: {err}") from err
+    deadline = time.monotonic() + timeout
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise UnpackSkipped(f"{tool} did not finish within {timeout // 60} minutes")
+            try:
+                stdout, stderr = proc.communicate(timeout=min(SPACE_POLL_SECONDS, left))
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if floor and shutil.disk_usage(workdir).free < floor:
+                raise UnpackSkipped(f"{tool} was stopped because the disk beside the "
+                                    "library was running out of room")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate()
+    output = (stdout + stderr).strip()
+    if proc.returncode != 0:
         lines = [line for line in output.splitlines()
                  if line.strip() and not line.startswith("Done with")]
-        last = lines[-1] if lines else f"exit code {result.returncode}"
-        raise UnpackSkipped(f"{Path(cmd[0]).name} failed: {last[:300]}")
+        last = lines[-1] if lines else f"exit code {proc.returncode}"
+        raise UnpackSkipped(f"{tool} failed: {last[:300]}")
     return output
 
 
@@ -362,7 +395,11 @@ def check_tree(root: Path) -> tuple[int, int]:
     """
     base = root.resolve()
     files = size = 0
-    for current, dirs, names in os.walk(root, followlinks=False):
+    def unreadable(err: OSError) -> None:
+        raise UnpackSkipped(f"part of the unpacked files could not be read ({err.strerror}), "
+                            "so none were used") from err
+
+    for current, dirs, names in os.walk(root, onerror=unreadable, followlinks=False):
         for name in [*dirs, *names]:
             path = Path(current) / name
             if path.is_symlink():
@@ -422,6 +459,40 @@ def _isolate(installer: Path, members, into: Path) -> Path:
     return into / installer.name
 
 
+def _first_empty(root: Path) -> Path | None:
+    """The first empty file under `root`, or None."""
+    for current, _dirs, names in os.walk(root, followlinks=False):
+        for name in sorted(names):
+            path = Path(current) / name
+            if path.is_file() and path.stat().st_size == 0:
+                return path
+    return None
+
+
+def _merge(src: Path, dest: Path) -> None:
+    """Move the tree `src` into `dest`, refusing to replace anything there.
+
+    Two of a repack's archives can each hold a file at the same path. The
+    same bytes twice is harmless; different bytes means there is no telling
+    which belongs in the game, so nothing is used.
+    """
+    for current, _dirs, names in os.walk(src, followlinks=False):
+        rel = Path(current).relative_to(src)
+        target = dest / rel
+        if target.exists() and not target.is_dir():
+            raise UnpackSkipped(f"two parts of the repack disagree about {rel}, so none were used")
+        target.mkdir(exist_ok=True)
+        for name in names:
+            source, there = Path(current) / name, target / name
+            if there.exists() or there.is_symlink():
+                if there.is_file() and filecmp.cmp(source, there, shallow=False):
+                    continue
+                raise UnpackSkipped(f"two parts of the repack hold different copies of "
+                                    f"{rel / name}, so none were used")
+            source.rename(there)
+    shutil.rmtree(src)
+
+
 def unpack(download: Path, staging_root: Path, *, key: str, name: str | None = None,
            members=None) -> Path:
     """Unpack the repack in `download` and return its game folder.
@@ -448,7 +519,7 @@ def unpack(download: Path, staging_root: Path, *, key: str, name: str | None = N
     staging_root.mkdir(parents=True, exist_ok=True)
     need = repack.size() * SPACE_FACTOR
     free = shutil.disk_usage(staging_root).free
-    if free < need:
+    if free < need + SPACE_RESERVE:
         raise UnpackSkipped(f"needs about {need // 1024 ** 3} GB free beside the library, "
                             f"{free // 1024 ** 3} GB is")
     work = staging_root / key
@@ -460,25 +531,41 @@ def unpack(download: Path, staging_root: Path, *, key: str, name: str | None = N
         installer = repack.installer
         if members is not None:
             installer = _isolate(repack.installer, members, work / "input")
+        floor = free - need   # the unpack may use `need` bytes and no more
         run_restricted([tool, "--extract", "--silent", "--exclude-temp", "--progress=0",
                         "--color=0", "--collisions=rename", "--timestamps=none",
-                        "--output-dir", str(inno_out), str(installer)], work)
+                        "--output-dir", str(inno_out), str(installer)], work, floor=floor)
         shutil.rmtree(work / "input", ignore_errors=True)
         check_tree(inno_out)
-        game = work / _safe_name(name or download.name)
+        # Under a fixed parent, so no download name can collide with the
+        # folders the tools write into.
+        (work / "game").mkdir()
+        game = work / "game" / _safe_name(name or download.name)
         app = inno_out / "app"
         if app.is_dir():
             app.rename(game)
         else:
             game.mkdir()
-        for archive in repack.archives:
+        for index, archive in enumerate(repack.archives):
+            out = work / f"archive-{index}"
+            out.mkdir()
             run_restricted([bsdtar(), "-x", "--no-same-owner", "--no-same-permissions",
-                            "-f", str(archive.path), "-C", str(game)], work)
-            check_tree(game)
+                            "-f", str(archive.path), "-C", str(out)], work, floor=floor)
+            check_tree(out)
+            _merge(out, game)
         shutil.rmtree(inno_out, ignore_errors=True)
         files, _ = check_tree(game)
         if not files:
             raise UnpackSkipped("the installer holds no game files of its own")
+        if files == 1:
+            # The importer files a lone file loose in the platform folder,
+            # not as a game folder.
+            raise UnpackSkipped("the installer holds a single file, not a game folder")
+        empty = _first_empty(game)
+        if empty is not None:
+            # The importer refuses an empty file in a set.
+            raise UnpackSkipped(f"the unpacked game holds an empty file "
+                                f"({empty.relative_to(game)}), which the import does not accept")
         return game
     except BaseException:
         shutil.rmtree(work, ignore_errors=True)

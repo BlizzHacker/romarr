@@ -8384,7 +8384,7 @@ RENDER.media=()=>settingsPage('Media Management',
   +chk('scan_extracted_files','Also scan the files an archive unpacks to, before they reach the library',SETTINGS.scan_extracted_files!==false)
   +chk('unpack_pc_repacks','Unpack FitGirl and DODI PC repacks into a game folder before import',SETTINGS.unpack_pc_repacks)
   +`<p class="help">Reads the installer with innoextract and never runs it. Needs innoextract on this host
-      and at least one scanner above turned on, because the unpacked files are scanned before import.
+      and at least one scanner in this section turned on, because the unpacked files are scanned before import.
       Repacks whose data only their own Windows installer can read (most FreeArc data) import as the installer, as before.</p>`
   +chk('clamav_enabled','Scan downloads with ClamAV before importing them',SETTINGS.clamav_enabled)
   +fld('clamav_address','ClamAV address',SETTINGS.clamav_address||'','text',

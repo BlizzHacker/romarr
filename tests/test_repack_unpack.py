@@ -123,7 +123,7 @@ def test_unpack_writes_the_game_folder_under_its_key(tmp_path, monkeypatch, sand
     download = _repack(tmp_path)
     key = ru.staging_key(str(download), "r")
     game = ru.unpack(download, tmp_path / "lib" / "win", key=key, name=download.name)
-    assert game == tmp_path / "lib" / "win" / key / NAME
+    assert game == tmp_path / "lib" / "win" / key / "game" / NAME
     assert (game / "HollowQuest.exe").read_bytes() == b"MZgame"
     assert (game / "data" / "level1.pak").exists()
     assert not (game / "setup.exe").exists()
@@ -598,18 +598,156 @@ def test_the_staging_key_names_the_download_client():
 @posix_only
 def test_a_confirmation_saved_during_the_unpack_wins(tmp_path, monkeypatch, verdicts):
     """The tree confirmed in Queue is the tree imported (review thread)."""
-    real_scan = app_module.scanners.scan
+    real_unpack = ru.unpack
     rows = []
 
-    def scan_then_confirm(settings, env, target, session=None):
-        if ru.STAGING_PREFIX in str(target) and rows:
-            rows[0].import_intent = {"token": "confirmed during the unpack"}
-        return real_scan(settings, env, target, session)
+    def unpack_then_confirm(*args, **kwargs):
+        folder = real_unpack(*args, **kwargs)
+        rows[0].import_intent = {"token": "confirmed during the unpack"}
+        return folder
 
-    monkeypatch.setattr(app_module.scanners, "scan", scan_then_confirm)
+    monkeypatch.setattr(ru, "unpack", unpack_then_confirm)
     service, root, _row, results, _ = _sweep(
         tmp_path, monkeypatch, unpack_pc_repacks=True,
         before=lambda _service, row: rows.append(row), **SCANNER)
     assert not (root / "win" / NAME / "HollowQuest.exe").exists()
     assert not any("Unpacked the" in d for d in _unpack_events(service)), results
     assert not service._unpack_publishing, "reservations end with the sweep"
+
+
+@posix_only
+def test_the_row_is_reserved_while_its_unpack_is_scanned(tmp_path, monkeypatch, verdicts):
+    """Queue refuses a confirmation from the start of the scan (review thread)."""
+    real_scan = app_module.scanners.scan
+    rows, reserved = [], []
+
+    def scan(settings, env, target, session=None):
+        if ru.STAGING_PREFIX in str(target) and rows:
+            reserved.append(id(rows[0]) in service_box[0]._unpack_publishing)
+        return real_scan(settings, env, target, session)
+
+    service_box = []
+    monkeypatch.setattr(app_module.scanners, "scan", scan)
+    _sweep(tmp_path, monkeypatch, unpack_pc_repacks=True,
+           before=lambda service, row: (rows.append(row), service_box.append(service)),
+           **SCANNER)
+    assert reserved and all(reserved)
+
+
+# -- second review round -----------------------------------------------------
+
+def test_a_support_installer_alone_is_never_the_game(tmp_path):
+    download = tmp_path / "game"
+    (download / "_CommonRedist" / "DirectX").mkdir(parents=True)
+    (download / "_CommonRedist" / "DirectX" / "setup.exe").write_bytes(INNO)
+    assert ru.find_installer(download) is None
+    with pytest.raises(ru.UnpackSkipped, match="no setup.exe"):
+        ru.plan(download)
+
+
+@pytest.mark.skipif(os.name != "posix" or os.geteuid() == 0,
+                    reason="needs a folder this user cannot read")
+def test_an_unreadable_output_folder_discards_the_unpack(tmp_path):
+    (tmp_path / "out" / "locked").mkdir(parents=True)
+    (tmp_path / "out" / "game.exe").write_bytes(b"MZ")
+    (tmp_path / "out" / "locked").chmod(0)
+    try:
+        with pytest.raises(ru.UnpackSkipped, match="could not be read"):
+            ru.check_tree(tmp_path / "out")
+    finally:
+        (tmp_path / "out" / "locked").chmod(0o755)
+
+
+def test_archives_merge_but_never_replace_a_file(tmp_path):
+    game, part = tmp_path / "game", tmp_path / "part"
+    (game / "data").mkdir(parents=True)
+    (game / "data" / "a.pak").write_bytes(b"one")
+    (part / "data").mkdir(parents=True)
+    (part / "data" / "a.pak").write_bytes(b"one")
+    (part / "data" / "b.pak").write_bytes(b"two")
+    ru._merge(part, game)
+    assert sorted(p.name for p in (game / "data").iterdir()) == ["a.pak", "b.pak"]
+    (part / "data").mkdir(parents=True)
+    (part / "data" / "a.pak").write_bytes(b"different")
+    with pytest.raises(ru.UnpackSkipped, match="different copies"):
+        ru._merge(part, game)
+    assert (game / "data" / "a.pak").read_bytes() == b"one"
+
+
+@posix_only
+def test_a_download_named_like_a_work_folder_still_unpacks(tmp_path, monkeypatch):
+    monkeypatch.setattr(ru, "innoextract_path", lambda: _tool(tmp_path, GOOD_TOOL))
+    download = _repack(tmp_path, name="innoextract")
+    game = ru.unpack(download, tmp_path / "lib", key=ru.staging_key("x"), name=download.name)
+    assert game.name == "innoextract" and (game / "HollowQuest.exe").exists()
+
+
+@posix_only
+@pytest.mark.parametrize("body, reason", [
+    ("(out / 'app').mkdir(parents=True)\n(out / 'app' / 'Game.exe').write_bytes(b'MZ')\n",
+     "a single file"),
+    (("(out / 'app').mkdir(parents=True)\n(out / 'app' / 'Game.exe').write_bytes(b'MZ')\n"
+      "(out / 'app' / 'empty.cfg').write_bytes(b'')\n"), "an empty file"),
+])
+def test_a_tree_the_importer_cannot_take_falls_back(tmp_path, monkeypatch, body, reason):
+    tool = _tool(tmp_path, "import sys\nfrom pathlib import Path\n"
+                           "out = Path(sys.argv[sys.argv.index('--output-dir') + 1])\n" + body)
+    monkeypatch.setattr(ru, "innoextract_path", lambda: tool)
+    with pytest.raises(ru.UnpackSkipped, match=reason):
+        ru.unpack(_repack(tmp_path), tmp_path / "lib", key=ru.staging_key("y"))
+    assert not (tmp_path / "lib" / ru.staging_key("y")).exists()
+
+
+@posix_only
+def test_a_tool_that_fills_the_disk_is_stopped(tmp_path, monkeypatch):
+    tool = _tool(tmp_path, "import time\ntime.sleep(30)\n")
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.setattr(ru, "SPACE_POLL_SECONDS", 0.05)
+    real = ru.shutil.disk_usage
+    monkeypatch.setattr(ru.shutil, "disk_usage",
+                        lambda path: real(path)._replace(free=10))
+    with pytest.raises(ru.UnpackSkipped, match="running out of room"):
+        ru.run_restricted([tool], work, timeout=60, floor=1024)
+
+
+@posix_only
+def test_a_scan_retry_reuses_the_unpacked_files(tmp_path, monkeypatch, verdicts):
+    calls = []
+    real_unpack = ru.unpack
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real_unpack(*args, **kwargs)
+
+    monkeypatch.setattr(ru, "unpack", counted)
+    verdicts["verdict"] = "unavailable"
+    service, root, _row, results, _ = _sweep(tmp_path, monkeypatch,
+                                             unpack_pc_repacks=True, **SCANNER)
+    assert results and results[0].get("waiting"), results
+    jobs = service._unpack_job_table
+    assert jobs.stages(), "the finished unpack is kept for the next scan"
+    verdicts["verdict"] = "clean"
+    service.import_finished(retry_failed=False)
+    assert len(calls) == 1
+    assert (root / "win" / NAME / "HollowQuest.exe").exists()
+    assert not jobs.stages()
+
+
+def test_import_completed_counts_waiting_repacks_apart(tmp_path, monkeypatch):
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"),
+                      "LIBRARY_KIND": "folder", "LIBRARY_PATH": str(tmp_path)})
+    monkeypatch.setattr(service, "import_finished", lambda: [
+        {"name": "a", "ok": True}, {"name": "b", "ok": False, "reason": "x", "waiting": True}])
+    message = service.run_command("ImportCompleted")["message"]
+    assert message.startswith("Imported 1;") and "run Import completed again" in message
+
+
+def test_health_skips_a_stage_a_sweep_is_importing(tmp_path):
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"),
+                      "LIBRARY_KIND": "folder", "LIBRARY_PATH": str(tmp_path)})
+    stage = tmp_path / "win" / ru.staging_key("z")
+    service._stage_for_removal(stage)
+    assert str(stage) in service._unpack_owned_stages()
+    service._remove_unpacked()
+    assert str(stage) not in service._unpack_owned_stages()
