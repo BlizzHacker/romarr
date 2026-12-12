@@ -397,6 +397,7 @@ class Notifier:
     #: This install's public address, e.g. https://romarr.example.com. When
     #: set, a message about a page links to it.
     base_url: str = ""
+    custom_script: object = None
 
     def link(self, message: Message) -> Message:
         """The message with `url` filled from its page, when that is possible."""
@@ -405,7 +406,7 @@ class Notifier:
             return message
         return Message(**{**message.__dict__, "url": base + message.path})
 
-    def send(self, message: Message) -> list[dict]:
+    def send(self, message: Message, *, include_custom_script: bool = True) -> list[dict]:
         """Deliver to every connection subscribed to this event.
 
         Never raises. One provider being down must not fail an import that
@@ -414,6 +415,12 @@ class Notifier:
         """
         message = self.link(message)
         out = []
+        if include_custom_script and self.custom_script is not None:
+            from .custom_script import LABEL
+            outcome = self.custom_script.submit(message.event, message.platform)
+            if outcome is not None:
+                ok, detail = outcome
+                out.append({"name": LABEL, "ok": ok, "detail": detail, "queued": ok})
         for cfg in self.connections:
             if not cfg.get("enable", True):
                 continue

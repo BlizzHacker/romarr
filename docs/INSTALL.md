@@ -1059,3 +1059,42 @@ name Steam uses to find a LanCache, and says whether it points at the address
 you set (or, with none set, at an address on your network). If it does not,
 point your DNS at LanCache's DNS; [diagnostics.lancache.net](http://diagnostics.lancache.net)
 checks the rest of the setup.
+
+### Local Custom Script notifications
+
+This Linux-only connection is **off by default** and administered from the
+host, not the web editor. It runs as the unprivileged ROMarr service user.
+Do not enable it for a root-run service or with ROMarr authentication disabled.
+Native Windows is unsupported.
+
+1. Provision a trusted local executable in the `scripts/` directory beside
+   `ROMARR_DATA` (for example, `/config/scripts/notify-hook`). The directory
+   must not be group- or world-writable. The file must be a regular read-only
+   executable with no symlinks, hardlinks or set-ID bits. A root-owned,
+   read-only volume is preferred. A filesystem mounted `noexec` stays
+   non-executable; this feature will not override it.
+2. Set these in the service environment and restart ROMarr:
+   - `ROMARR_CUSTOM_SCRIPT_ENABLED=1`
+   - `ROMARR_CUSTOM_SCRIPT_NAME=notify-hook` (basename only)
+   - `ROMARR_CUSTOM_SCRIPT_SHA256=<lowercase SHA-256 from sha256sum>`
+   - Optional: `ROMARR_CUSTOM_SCRIPT_EVENTS=grab,import,failure` (the default).
+   Changing the script requires an operator to approve and update its digest.
+3. Open **Settings → Connections** to confirm the hook is enabled. For an
+   explicit test, send `POST /api/v1/connection/test` directly to the loopback
+   listener with a trusted administrator client, the `X-Api-Key` header, and
+   only `{"type":"custom-script"}` as JSON. The ordinary Test button never
+   runs local scripts. Do not expose the local test through a reverse proxy.
+
+Scripts receive only `ROMARR_EVENT_TYPE` (`grab`, `import`, `failure`, or
+`test`) and `ROMARR_PLATFORM` (an official slug such as `snes`, or empty),
+plus fixed `PATH` and locale values. ROMarr passes no arguments, inherited
+secrets, event title, URLs, download paths or other message data. It does not
+use a shell to launch the executable. Input and output are discarded and only
+the exit code, timeout or safe validation message is logged. The hook runs one
+process group at a time, with a five-second limit; overlapping events are
+skipped rather than queued.
+
+This is not a sandbox for arbitrary software. Only provision scripts you
+trust to run as the service user. Do not have them detach processes, alter
+ownership or permissions, or access credentials. Future multi-user deployments
+must retain the host-only provisioning and explicit local administrator test.

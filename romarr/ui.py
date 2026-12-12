@@ -9977,6 +9977,11 @@ RENDER.connections=async()=>{
     +'<button class="btn ghost" id="ctest">Send a test notification</button>'
     +'<span id="ctestmsg" class="help" style="margin:0"></span></div></div>'
 
+    +'<div class="card"><h3>Custom Script (host-managed)</h3>'
+    +'<p class="help">'+esc(conns.local_script?.enabled
+      ?'Enabled from the host. This connection cannot be edited here.'
+      :conns.local_script?.message||'Disabled by default. Configure it on the host.')
+    +' See the <a href="https://github.com/BlizzHacker/romarr/blob/main/docs/INSTALL.md#local-custom-script-notifications">host setup</a> for the local test.</p></div>'
     +'<div class="card"><h3>Available providers</h3>'
     +'<div class="pgrid">'+types.map(t=>
       '<div class="pcard"><h4>'+esc(t.label)+'</h4>'

@@ -1184,6 +1184,9 @@ class ROMarr:
         else:
             self.reload_dats(dat_dir)
         self.reload_metadata()
+        from .custom_script import from_env as custom_script_from_env
+        self.custom_script, self.custom_script_message = custom_script_from_env(
+            e, self.store.path, auth_enabled=self.auth.enabled)
         self.reload_policy()
         self.sso = None
         if mode == "forward":
@@ -5526,6 +5529,7 @@ class ROMarr:
             self.store.list_items("blocklist"))
         self.notifier = Notifier(
             self.store.list_items("connections"),
+            custom_script=self.custom_script if self.auth.enabled else None,
             base_url=(os.environ.get("ROMARR_PUBLIC_URL")
                       or str(self.store.settings.get("public_url") or "")))
 
@@ -6001,13 +6005,15 @@ class ROMarr:
     def unblock(self, entry_id: str) -> bool:
         return bool(self.unblock_and_recover(entry_id).get("deleted"))
 
-    def notify(self, message) -> list[dict]:
+    def notify(self, message, *, include_custom_script: bool = True) -> list[dict]:
         """Fan out, and never let a failure here matter.
 
         The delivery is a courtesy; the import is the work.
         """
         try:
-            return self.notifier.send(message)
+            if include_custom_script and self.auth.enabled:
+                return self.notifier.send(message)
+            return self.notifier.send(message, include_custom_script=False)
         except Exception as exc:
             log.warning("notification fan-out failed: %s", exc)
             return []
@@ -14597,7 +14603,10 @@ def make_handler(service: ROMarr):
                 for cfg in service.store.list_items("connections"):
                     items.append({k: ("********" if k in secrets and v else v)
                                   for k, v in cfg.items()})
-                return self._json(200, {"items": items})
+                return self._json(200, {"items": items, "local_script": {
+                    "enabled": service.custom_script is not None and service.auth.enabled,
+                    "message": service.custom_script_message,
+                }})
             if route.path == "/api/v1/connection/schema":
                 # Both shapes: the provider cards read the flat list, and
                 # the generic editor reads per-type field definitions. A
@@ -15995,8 +16004,11 @@ def make_handler(service: ROMarr):
                 service.auth.totp = _Totp(secret="", backup=[])
                 return self._json(200, {"ok": True, "enabled": False})
             if route.path == "/api/v1/connection":
+                from .custom_script import KIND
                 secrets = {"url", "urls", "token", "password", "key", "secret"}
                 cfg = dict(body or {})
+                if str(cfg.get("type") or "").lower() == KIND:
+                    return self._json(400, {"error": "Custom Script is configured only on the host."})
                 if cfg.get("id"):
                     old_cfg = service.store.get_item("connections",
                                                      str(cfg["id"])) or {}
@@ -16628,7 +16640,25 @@ def make_handler(service: ROMarr):
                 # may not be saved yet. Answer for that connection -- not for
                 # whatever happens to be stored -- or a brand-new webhook can
                 # never be tested before it is saved.
-                spec = NOTIFIERS.get(str(body.get("type")).lower())
+                from .custom_script import KIND, TEST_EVENT
+                kind = str(body.get("type")).lower()
+                if kind == KIND:
+                    from ipaddress import ip_address
+                    key = self.headers.get("X-Api-Key") or ""
+                    # Use an explicit owner credential, not a query token, ordinary
+                    # session or ForwardAuth identity. Future user roles must not
+                    # inherit host hook administration from the logged-in gate.
+                    if (not service.auth.enabled or not ip_address(self.client_address[0]).is_loopback
+                            or self.headers.get("Forwarded") or self.headers.get("X-Forwarded-For")
+                            or not key.isascii() or not service.auth.check_key(key)):
+                        return self._json(403, {"error": "A local administrator API key header is required."})
+                    if set(body) != {"type"}:
+                        return self._json(400, {"error": "A local script test takes no options."})
+                    if service.custom_script is None:
+                        return self._json(200, {"ok": False, "message": service.custom_script_message})
+                    ok, detail = service.custom_script.submit(TEST_EVENT, test=True)
+                    return self._json(200, {"ok": ok, "message": detail})
+                spec = NOTIFIERS.get(kind)
                 if spec is None:
                     return self._json(200, {"ok": False,
                                             "message": "unknown connection type"})
@@ -16647,7 +16677,7 @@ def make_handler(service: ROMarr):
                 got = service.notify(Message(
                     "grab", "ROMarr test notification",
                     body="If you can read this, the connection works.",
-                    reasons=("+50 this is a test",)))
+                    reasons=("+50 this is a test",)), include_custom_script=False)
                 return self._json(200, {"results": got})
             if route.path == "/api/v1/tag":
                 merged = service.tag(str(body.get("id") or ""),
