@@ -12517,6 +12517,7 @@ RENDER.conversion=()=>{
   else refreshHistory('');
 };
 
+const manualBrowserUpload={files:[],receipt:null,busy:false,message:'',paint:()=>{}};
 RENDER.manualimport=async()=>{
   $('#page').innerHTML='<div class="card"><h3>Manual Import</h3>'
     +'<p class="help">Point ROMarr at a directory you already have. It works out '
@@ -12527,6 +12528,19 @@ RENDER.manualimport=async()=>{
     +'border:1px solid var(--line);border-radius:6px">'
     +'<button class="btn" id="miscan">Scan</button></div>'
     +'<div id="mires" style="margin-top:14px"></div></div>';
+
+  const uploadPanel=document.createElement('section');
+  uploadPanel.className='card';
+  uploadPanel.innerHTML='<h3>Upload from this device</h3>'
+    +'<p class="help">Drop files here or choose files. Add all tracks of a disc together. Uploads are staged only; preview and confirm before importing. Stay in this browser tab to resume if the connection drops.</p>'
+    +'<div class="row"><label>Choose ROM files <input id="mi-upload-input" type="file" multiple></label></div>'
+    +'<p class="help" id="mi-upload-files"></p><progress id="mi-upload-progress" aria-label="Uploaded bytes" hidden></progress>'
+    +'<p class="help" id="mi-upload-msg" role="status"></p><div class="row">'
+    +'<button type="button" class="btn" id="mi-upload-go" disabled>Stage selected files</button>'
+    +'<button type="button" class="btn" id="mi-upload-review" hidden>Preview uploaded files</button>'
+    +'<button type="button" class="btn ghost" id="mi-upload-discard" hidden>Discard staged files</button></div>';
+  const page=$('#page');
+  page.insertBefore(uploadPanel,page.firstChild);
 
   const opts=sel=>PLATFORMS.map(p=>'<option value="'+esc(p.slug)+'"'
       +(p.slug===sel?' selected':'')+'>'+esc(p.name)+'</option>').join('');
@@ -12568,7 +12582,7 @@ RENDER.manualimport=async()=>{
       return;
     }
     const bad=(d.refused||[])[0]||{};
-    st.innerHTML='<span style="color:var(--bad)">'+esc(bad.reason||'refused')+'</span>';
+    st.innerHTML='<span style="color:var(--bad)">'+esc(bad.reason||d.reason||'refused')+'</span>';
     btn.disabled=false;
     if(bad.needs_force){
       // Never a silent reinterpretation: forcing is a second, separate act,
@@ -12630,12 +12644,17 @@ RENDER.manualimport=async()=>{
     if(prev)prev.onclick=()=>scanPage(path,Math.max(0,offset-miPageSize));
     if(next)next.onclick=()=>scanPage(path,d.next_offset);
     out.querySelectorAll('.mi-pf').forEach(el=>enhancePlatformSelect(el));
+    const uploaded=path===manualBrowserUpload.receipt?.directory;
     out.querySelectorAll('tbody tr').forEach(row=>{
       const btn=row.querySelector('.mi-go');
-      if(btn) btn.onclick=()=>adopt(row,false);
+      if(btn) btn.onclick=()=>{
+        if(uploaded&&!confirm('Import this staged file into your selected library?'))return;
+        adopt(row,false);
+      };
     });
     const all=out.querySelector('#miall');
     if(all) all.onclick=async()=>{
+      if(uploaded&&!confirm('Import the verified staged files on this page?'))return;
       all.disabled=true;
       // Verified only. A bulk button that also forced bad dumps would be a
       // way to override verification without ever deciding to.
@@ -12646,6 +12665,125 @@ RENDER.manualimport=async()=>{
     };
   }
   $('#miscan').onclick=()=>scanPage($('#mipath').value,0);
+  const upload = manualBrowserUpload;
+  const byUpload = selector => uploadPanel.querySelector(selector);
+  const uploadInput = byUpload('#mi-upload-input');
+  const uploadGo = byUpload('#mi-upload-go');
+  const uploadDiscard = byUpload('#mi-upload-discard');
+  const uploadReview = byUpload('#mi-upload-review');
+  const uploadMessage = byUpload('#mi-upload-msg');
+  const uploadProgress = byUpload('#mi-upload-progress');
+  const uploadFiles = byUpload('#mi-upload-files');
+  const paintUpload = () => {
+    if(!uploadPanel.isConnected)return;
+    const staged=upload.receipt, complete=Boolean(staged?.done);
+    const total=upload.files.reduce((n,f)=>n+f.size,0);
+    const sent=staged?.files.reduce((n,f)=>n+f.offset,0)||0;
+    uploadInput.disabled=upload.busy||Boolean(staged);
+    uploadGo.hidden=complete;
+    uploadGo.disabled=upload.busy||!upload.files.length;
+    uploadGo.textContent=upload.busy?'Staging upload…':staged?'Resume upload':'Stage selected files';
+    uploadDiscard.hidden=!staged;
+    uploadDiscard.disabled=upload.busy;
+    uploadReview.hidden=!complete;
+    uploadReview.disabled=upload.busy;
+    uploadFiles.textContent=upload.files.length
+      ?upload.files.map(f=>f.name).join(', ')+' · '+fmtBytes(total):'No files selected.';
+    uploadMessage.textContent=upload.message;
+    uploadProgress.hidden=!staged;
+    uploadProgress.max=total||1;
+    uploadProgress.value=sent;
+  };
+  upload.paint=paintUpload;
+  const setFiles = list => {
+    if(upload.busy||upload.receipt)return;
+    upload.files=Array.from(list);
+    upload.message='';
+    if(!upload.files.length){paintUpload();return;}
+    const total=upload.files.reduce((n,f)=>n+f.size,0);
+    if(upload.files.length>32||total>8*1024**3||upload.files.some(f=>!f.size)){
+      upload.files=[];
+      uploadInput.value='';
+      upload.message='Choose up to 32 nonempty files, no more than 8 GiB total.';
+    }
+    paintUpload();
+  };
+  uploadInput.onchange=()=>setFiles(uploadInput.files);
+  uploadPanel.ondragover=e=>{if(e.dataTransfer?.types.includes('Files'))e.preventDefault();};
+  uploadPanel.ondrop=e=>{e.preventDefault();setFiles(e.dataTransfer?.files||[]);};
+  const requestUpload=async (action,options,query={})=>{
+    const args=new URLSearchParams(query);
+    const response=await fetch('/api/v1/manualimport/upload/'+action+(args.size?'?'+args:''),
+      {cache:'no-store',...options});
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok||result.error){
+      const err=new Error(result.error||'Upload request failed (HTTP '+response.status+').');
+      err.status=response.status;
+      throw err;
+    }
+    return result;
+  };
+  const controlUpload=(action,body)=>requestUpload(action,{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  uploadGo.onclick=async()=>{
+    if(upload.busy||!upload.files.length||upload.receipt?.done)return;
+    upload.busy=true;upload.message='Checking staging space…';upload.paint();
+    try{
+      if(upload.receipt){
+        upload.receipt=await requestUpload('status',undefined,{id:upload.receipt.id});
+      }else{
+        upload.receipt=await controlUpload('start',{files:upload.files.map(f=>({name:f.name,size:f.size}))});
+      }
+      const batch=upload.receipt;
+      for(let i=0;!batch.done&&i<upload.files.length;i++){
+        const file=upload.files[i], entry=batch.files[i];
+        if(!entry||entry.name!==file.name||entry.size!==file.size){
+          throw new Error('The selected files do not match this upload.');
+        }
+        while(entry.offset<file.size){
+          upload.message='Staging '+file.name+' ('+fmtBytes(entry.offset)+' of '+fmtBytes(file.size)+')…';
+          upload.paint();
+          const offset=entry.offset, end=Math.min(file.size,offset+batch.chunk_bytes);
+          const result=await requestUpload('chunk',{method:'PUT',headers:{'Content-Type':'application/octet-stream'},
+            body:file.slice(offset,end)},{id:batch.id,index:i,offset});
+          if(result.offset!==end)throw new Error('The upload server returned an unexpected offset.');
+          entry.offset=result.offset;
+        }
+      }
+      if(!batch.done)upload.receipt=await controlUpload('finish',{id:batch.id});
+      upload.message='Files staged, not imported. Preview them before choosing what to import.';
+    }catch(err){
+      if(err.status===404||err.status===410)upload.receipt=null;
+      upload.message=(err.message||'The upload paused.')
+        +(upload.receipt?' Select Resume upload to continue from the saved offset.':'');
+    }finally{upload.busy=false;upload.paint();}
+  };
+  uploadReview.onclick=()=>{
+    if(!upload.receipt?.done)return;
+    const path=upload.receipt.directory;
+    $('#mipath').value=path;
+    scanPage(path,0);
+  };
+  uploadDiscard.onclick=async()=>{
+    if(!upload.receipt||upload.busy)return;
+    if(!confirm('Discard this staged upload? Files already in the library are not removed.'))return;
+    const path=upload.receipt.directory;
+    upload.busy=true;upload.paint();
+    try{
+      await controlUpload('discard',{id:upload.receipt.id});
+      upload.receipt=null;upload.files=[];
+      uploadInput.value='';
+      upload.message='Staged files discarded.';
+      if(uploadPanel.isConnected&&$('#mipath').value===path){
+        $('#mipath').value='';$('#mires').textContent='';++miScanId;
+      }
+    }catch(err){
+      if(err.status===404||err.status===410){upload.receipt=null;upload.files=[];}
+      upload.message=err.message||'Could not discard staged files.';
+    }finally{upload.busy=false;upload.paint();}
+  };
+  paintUpload();
+
 };
 
 

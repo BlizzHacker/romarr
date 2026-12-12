@@ -212,6 +212,11 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/audit/renames/rollback": ("POST", "Restore a verified rename journal without overwriting existing files."),
     "/api/v1/audit/quarantine/move": ("POST", "Re-hash and move selected byte-identical duplicates into same-volume quarantine."),
     "/api/v1/audit/restore": ("POST", "Restore one quarantined duplicate with collision and hash checks."),
+    "/api/v1/manualimport/upload/start": ("POST", "Reserve a browser upload for JSON files [{name, size}] with exact byte lengths."),
+    "/api/v1/manualimport/upload/status": ("GET", "Read saved byte offsets for an upload by id."),
+    "/api/v1/manualimport/upload/chunk": ("PUT", "Stream up to 8 MiB for id, index and offset as application/octet-stream."),
+    "/api/v1/manualimport/upload/finish": ("POST", "Finish a complete browser upload by id and return its Manual Import preview directory."),
+    "/api/v1/manualimport/upload/discard": ("POST", "Discard one browser upload by id without removing imported library files."),
     "/api/v1/manualimport": ("GET", "Scan a directory for files ROMarr could adopt. Use offset and limit (1–2000), then pass next_offset to continue."),
     "/api/v1/backup": ("GET", "A restorable snapshot. Credentials are stripped "
                               "unless ?secrets=1."),

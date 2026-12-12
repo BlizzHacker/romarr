@@ -28,6 +28,31 @@ The importer reads supported archives, identifies ROM candidates and files them 
 
 DAT checksums distinguish **verified**, **bad dump** and **unknown**. Every member must match for a multi-file set to be verified; a conflicting member makes the set bad, while an unidentified member prevents verification. A matching title alone does not verify the bytes. Manual Import refuses bad dumps unless explicitly overridden. Completed-download imports record the verdict and can retain them; verified-only workflows refuse any result that is not verified. Unknown files are not automatically treated as bad dumps.
 
+### Browser uploads for Manual Import
+
+In **Manual Import**, drop or pick files, then choose **Stage selected files**.
+Put all paths referenced by a loose disc set in the same batch as separate files
+at the same level; uploads do not accept directory trees. This does not add
+anything to your library. Once the transfer is complete, choose **Preview
+uploaded files** and confirm which files to import. The existing Manual Import
+pipeline handles archive reading, DAT verification, and any scanner you enabled.
+Staging alone is not a malware scan or a verification verdict.
+
+The authenticated upload accepts up to 32 files and 8 GiB per batch (eight
+staged or active batches per ROMarr process). It streams at most 8 MiB per HTTP
+request and checks staging disk space before accepting a batch and each chunk.
+If using a reverse proxy, allow at least an 8 MiB request body. On a dropped
+connection, keep the same browser tab open and select **Resume upload**; ROMarr
+continues from its last acknowledged byte. Refreshing the tab or restarting
+ROMarr loses the browser's resumable session. A session identifier alone is
+not a credential; uploads require the same operator authentication used by
+Manual Import and are unavailable when ROMarr authentication is disabled.
+
+Staging lives under the configured ROMarr data directory, separate from the
+library. Choose **Discard staged files** to remove staging immediately without
+removing anything already imported. Staging expires after 24 hours without
+activity and is checked hourly.
+
 **Settings → Media Management → Rename on import** controls canonical naming for verified single-file imports. With it enabled, a verified file can use the DAT's canonical name while retaining its source extension. Disable it to preserve the source filename. Unknown files preserve their names. Importing preserves the source, and an existing destination is not overwritten. This does not rename a library in place or migrate its platform folders; those need a separate preview and are [planned](../ROADMAP.md).
 
 ### Batch decompression
