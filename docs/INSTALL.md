@@ -362,6 +362,37 @@ ZIP handling is built in. Install `bsdtar` for supported `.7z` and `.rar` archiv
 
 `.env.example` documents additional environment options. Python does not automatically load a `.env` file; source it or supply an environment file through your service manager. Configure connections in the UI after first startup.
 
+## Optional Bonjour/mDNS LAN advertising
+
+Source installs can opt into announcing the server as `_romarr._tcp.local.`
+on one LAN interface. It is off by default. With the same Python environment
+that runs ROMarr:
+
+```sh
+python -m pip install -r requirements-mdns.txt
+```
+
+Set `ROMARR_MDNS=1` and `ROMARR_MDNS_ADDRESS` to the server's **actual private
+LAN IPv4 address**. The HTTP listener must bind that address or all IPv4
+interfaces; loopback-only and private-access mode do not advertise. Claim the
+install and keep ROMarr authentication enabled before advertising. Use only a
+LAN you trust. Use HTTPS where possible, and verify the server's identity
+before entering credentials: mDNS records are discovery hints, not proof of
+identity. If ROMarr was configured to use native HTTPS but falls back to HTTP,
+advertising is refused.
+
+The record contains one LAN address, the actual listener port, scheme and
+root path. It contains no account, library details, pairing code or API key.
+It creates no additional HTTP route and does not change firewall, router,
+authentication or proxy settings. Clients on the same multicast segment
+can see the record; VLANs, isolated Wi-Fi and Docker bridge networks may
+block it. Do not forward or reflect it beyond the intended network.
+
+This is server advertising only. The stock image and native bundles do not
+install the optional dependency; Android/Windows discovery UI, QR pairing,
+and physical-device discovery have not been implemented or verified by this
+change. Continue using the existing sign-in flow after choosing a server.
+
 ## Windows app
 
 ![ROMarr Windows Desktop App showing Cartridge menu and Emulator Hub](img/editions/romarr-windows-edition.png)
