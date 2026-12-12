@@ -122,8 +122,8 @@ def build_report(ui_path: Path, locale_dir: Path) -> tuple[dict, dict]:
     # Capability descriptions may be rendered from the API, not literal
     # markup. Validate their exact keys against the two shipped registries.
     sources = [ui]
-    for name in ("capabilities.py", "capabilities_builtin.json"):
-        path = ui_path.with_name(name)
+    for name in ("capabilities.py", "capabilities_builtin.json", "targets/ui_page.py"):
+        path = ui_path.parent / name
         if path.is_file():
             sources.append(path.read_text(encoding="utf-8"))
     validation_source = "\n".join(sources)

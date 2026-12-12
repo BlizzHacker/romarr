@@ -564,5 +564,6 @@
   "Cheats, overlays and controller profiles": "チート、オーバーレイ、コントローラープロファイル",
   "BIOS and firmware": "BIOS とファームウェア",
   "Plays or opens in the browser": "ブラウザーでプレイまたは表示",
-  "Counts what a source holds": "ソースの件数を数える"
+  "Counts what a source holds": "ソースの件数を数える",
+  "Send to devices": "デバイスに送る"
 }

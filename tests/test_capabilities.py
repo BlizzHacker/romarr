@@ -215,7 +215,7 @@ def test_filters(items):
     assert {i["id"] for i in caps.search(items, kind="community")} == {"plugin:cover-art"}
     plugin_ids = {i["id"] for i in caps.search(items, kind="plugin")}
     assert plugin_ids == {"plugin:snes-search", "plugin:cover-art", "plugin:local-thing",
-                          "builtin:handheld-sync"}
+                          "builtin:handheld-sync", "builtin:attract-mode"}
     unofficial = {i["id"] for i in caps.search(items, kind="unofficial")}
     assert unofficial == {"plugin:cover-art", "plugin:local-thing"}
     assert {i["id"] for i in caps.search(items, platform="psx")} == {"plugin:cover-art"}

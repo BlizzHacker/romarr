@@ -564,5 +564,6 @@
   "Cheats, overlays and controller profiles": "Huijauskoodit, peitekuvat ja ohjainprofiilit",
   "BIOS and firmware": "BIOS ja laiteohjelmisto",
   "Plays or opens in the browser": "Pelaa tai avaa selaimessa",
-  "Counts what a source holds": "Laskee, mitä lähteessä on"
+  "Counts what a source holds": "Laskee, mitä lähteessä on",
+  "Send to devices": "Lähetä laitteisiin"
 }

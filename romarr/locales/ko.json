@@ -564,5 +564,6 @@
   "Cheats, overlays and controller profiles": "치트, 오버레이, 컨트롤러 프로필",
   "BIOS and firmware": "BIOS 및 펌웨어",
   "Plays or opens in the browser": "브라우저에서 플레이하거나 열기",
-  "Counts what a source holds": "소스에 있는 항목 수 세기"
+  "Counts what a source holds": "소스에 있는 항목 수 세기",
+  "Send to devices": "기기로 보내기"
 }
