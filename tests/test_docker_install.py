@@ -304,3 +304,35 @@ def test_pull_request_image_reports_unfixed_findings_without_changing_the_gate()
     assert "category: trivy-image-${{ matrix.name }}" in published
     assert set(re.findall(r"^          - name: (.+)$", published, re.M)) == {"standard", "browser"}
     assert "--severity HIGH,CRITICAL --ignore-unfixed" in published
+
+
+
+def test_browser_dependency_locks_only_allow_verified_wheels():
+    """Prevent accidental restoration of network resolution or source installs."""
+    browser = (ROOT / "Dockerfile.browser").read_text(encoding="utf-8")
+    installs = [line for line in browser.splitlines() if " -m pip install " in line]
+    assert len(installs) == 3
+    assert all("--only-binary :all:" in line and "--require-hashes" in line for line in installs)
+    assert 'if [ "$ROMARR_WITH_DISCORD" = "1" ]; then set -- "$@" -r /tmp/browser-discord.txt; fi' in browser
+    assert re.search(r"^ADD --checksum=sha256:[a-f0-9]{64} https://codeload\.github\.com/BlizzHacker/rom-hub/tar\.gz/[a-f0-9]{40} ", browser, re.M)
+    isolated_build = browser.split("RUN --network=none", 1)[1].split("# The upstream wheel", 1)[0]
+    assert "--no-index --no-deps --no-build-isolation" in isolated_build
+    assert "--no-index --no-deps --only-binary" in isolated_build
+    assert "python -m pip check" in isolated_build
+
+    def read_lock(filename):
+        rows = (ROOT / "locks" / filename).read_text(encoding="utf-8").splitlines()
+        rows = [row for row in rows if row and not row.startswith("#")]
+        pattern = r"([a-z0-9-]+)==([a-z0-9.]+)(?: --hash=sha256:[0-9a-f]{64}){1,2}"
+        assert all(re.fullmatch(pattern, row) for row in rows)
+        result = dict(row.split()[0].split("==") for row in rows)
+        assert len(result) == len(rows)
+        return result
+
+    runtime = read_lock("browser-runtime.txt")
+    discord = read_lock("browser-discord.txt")
+    build = read_lock("browser-build.txt")
+    assert runtime["playwright"] == "1.62.0"
+    assert {"pyseccomp", "pydantic-core", "python-socketio", "websocket-client"} <= runtime.keys()
+    assert "discord-py" in discord and not runtime.keys() & discord.keys()
+    assert build.keys() == {"setuptools"} and "setuptools" not in runtime
