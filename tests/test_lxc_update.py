@@ -196,31 +196,52 @@ def test_lxc_worker_reports_launch_rejection_but_preserves_ambiguous_state(
         f"{'failed' if definitive_failure else 'pending'} {'b' * 32}")
 
 
-def test_manual_import_holds_slot_and_exclusive_update_refuses_new_imports(tmp_path, monkeypatch):
-    """Keep unqueued manual adoption and the LXC service stop mutually exclusive."""
+@pytest.mark.parametrize("browser_staged", [False, True], ids=["manual-path", "browser-staged"])
+def test_manual_import_holds_slot_and_exclusive_update_refuses_new_imports(
+        tmp_path, monkeypatch, browser_staged):
+    """Both import paths hold the LXC lease; staged adoption also owns its upload lease."""
+    from io import BytesIO
     from types import SimpleNamespace
 
     from romarr.app import ROMarr
+    from romarr.manual_upload import ManualUploads, UploadError
 
     pytest.importorskip("fcntl")
     monkeypatch.setattr(lxc_update, "ROOT", tmp_path)
     monkeypatch.setattr(lxc_update, "_standard_layout", lambda _: True)
+    uploads = ManualUploads(tmp_path)
+    payload = b"synthetic manual import"
+    source = tmp_path / "Fixture.nes"
+    identifier = None
+    if browser_staged:
+        identifier = uploads.start({"files": [{"name": source.name, "size": len(payload)}]})["id"]
+        uploads.chunk(identifier, 0, 0, len(payload), BytesIO(payload))
+        source = Path(uploads.finish(identifier)["directory"]) / source.name
+    else:
+        source.write_bytes(payload)
     observed = []
 
     def adopt(*args, **kwargs):
         with lxc_update._import_slot(exclusive=True) as admitted:
             assert not admitted
+        if identifier is not None:
+            with pytest.raises(UploadError, match="already in progress"):
+                uploads.discard(identifier)
         observed.append((args, kwargs))
         return {"ok": True}
 
-    service = SimpleNamespace(store=SimpleNamespace(path=tmp_path / "romarr.json"), _adopt=adopt)
-    assert ROMarr.adopt(service, "file", "nes", force=True) == {"ok": True}
+    service = SimpleNamespace(store=SimpleNamespace(path=tmp_path / "romarr.json"),
+                              manual_uploads=uploads, _adopt=adopt)
+    assert ROMarr.adopt(service, str(source), "nes", force=True) == {"ok": True}
     assert len(observed) == 1 and observed[0][1]["force"]
     with lxc_update._import_slot(exclusive=True) as admitted:
         assert admitted
-        result = ROMarr.adopt(service, "file", "nes")
+        result = ROMarr.adopt(service, str(source), "nes")
         assert not result["ok"] and "LXC update" in result["reason"]
     assert len(observed) == 1
+    assert source.read_bytes() == payload
+    if identifier is not None:
+        assert uploads.status(identifier)["done"]
 
 
 def test_manual_import_releases_lock_with_an_inherited_descriptor(tmp_path, monkeypatch):
