@@ -4166,6 +4166,83 @@ function giveawayRows(items,stage){
   }).join('')+'</ul>';
 }
 
+function portableExportCard(){
+  return `<details id="l-portable" style="margin-top:12px" hidden>
+    <summary>Export for RetroArch, Pegasus or Steam Deck</summary>
+    <p class="help">Choose a platform from a local folder library. ROMarr prepares a download without changing any frontend, Steam account or library file.</p>
+    <form id="l-portable-form">
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <label for="lp-platform">Platform</label>
+        <select id="lp-platform" required><option value="">Choose a platform</option>
+          ${PLATFORMS.map(p=>`<option value="${esc(p.slug)}">${esc(p.name)}</option>`).join('')}
+        </select>
+        <label for="lp-format">Export</label>
+        <select id="lp-format"><option value="retroarch">RetroArch playlist</option>
+          <option value="pegasus">Pegasus metadata</option><option value="steam-deck">Steam Deck desktop shortcuts</option></select>
+      </div>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+        <label for="lp-source">Server folder</label><input id="lp-source" placeholder="/roms" maxlength="4096">
+        <label for="lp-target">Folder on your device</label><input id="lp-target" placeholder="/home/deck/roms" maxlength="4096">
+      </div>
+      <p class="help">Leave both mounts blank if the paths are the same. Otherwise enter both paths.</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <label for="lp-core">Installed core path</label><input id="lp-core" maxlength="4096" placeholder="Optional except for Steam Deck">
+        <label id="lp-steam-label" for="lp-steam" hidden>RetroArch installation</label>
+        <select id="lp-steam" hidden><option value="flatpak">Flatpak</option><option value="native">Native</option></select>
+      </div>
+      <p id="lp-hint" class="help"></p>
+      <button class="btn ghost" type="submit">Preview export</button>
+      <a id="lp-download" class="btn" hidden>Download export</a>
+      <p id="lp-status" class="help" role="status"></p>
+    </form></details>`;
+}
+function wirePortableExports(current){
+  const form=$('#l-portable-form');
+  if(!form)return;
+  const platform=$('#lp-platform'), format=$('#lp-format'), core=$('#lp-core'), status=$('#lp-status');
+  const download=$('#lp-download'), hint=$('#lp-hint'), steam=$('#lp-steam');
+  let serial=0, inspected=0;
+  const clear=()=>{serial++;download.hidden=true;download.removeAttribute('href');status.textContent='';};
+  const shape=()=>{
+    const deck=format.value==='steam-deck';
+    core.required=deck;
+    steam.hidden=$('#lp-steam-label').hidden=!deck;
+    clear();
+  };
+  form.oninput=clear;
+  format.onchange=shape;
+  platform.onchange=async()=>{
+    clear();
+    hint.textContent='';
+    const mine=++inspected;
+    if(!platform.value)return;
+    const found=await j('/api/v1/frontend/portable?inspect=1&platform='+encodeURIComponent(platform.value)).catch(()=>({}));
+    if(current()&&mine===inspected)
+      hint.textContent=found.core?'Emulator Hub core: '+found.core+' (.so, .dll or .dylib).':
+        'No Emulator Hub core is cataloged for this platform. Use a no-core export and select one on the device.';
+  };
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const query=new URLSearchParams({platform:platform.value,format:format.value,
+      path_from:$('#lp-source').value.trim(),path_to:$('#lp-target').value.trim(),
+      core_path:core.value.trim(),steam:steam.value});
+    if(Boolean(query.get('path_from'))!==Boolean(query.get('path_to'))){
+      status.textContent='Enter both folder paths, or leave both blank.';return;
+    }
+    const id=++serial;
+    download.hidden=true;
+    status.textContent='Preparing preview…';
+    const url='/api/v1/frontend/portable?'+query;
+    const result=await j(url+'&preview=1').catch(()=>({error:'Could not preview the export.'}));
+    if(!current()||id!==serial)return;
+    if(result.error){status.textContent=result.error;return;}
+    status.textContent=result.games+' game(s) · '+result.filename+
+      (result.excluded?' · '+result.excluded+' unmapped, duplicate or unsupported path(s) skipped':'');
+    download.href=url;
+    download.download=result.filename;
+    download.hidden=false;
+  };
+}
 RENDER.lists=async()=>{
   const version=pageVersion;
   const current=()=>activePage==='lists'&&pageVersion===version;
@@ -4199,6 +4276,7 @@ RENDER.lists=async()=>{
           target="_blank" rel="noopener">Playnite JSON</a>
       </div>
     </details>
+    ${portableExportCard()}
     <details id="l-owned-sources" style="margin-top:10px" hidden>
       <summary>Store sync status</summary><div id="l-owned-source-status"></div>
     </details>
@@ -4366,6 +4444,7 @@ RENDER.lists=async()=>{
     }
     link.href='/api/v1/frontend/export?'+params;
   });
+  wirePortableExports(current);
   search.oninput=()=>restartSearch(200);
   provider.onchange=()=>restartSearch();
   tabs.forEach(tab=>tab.onclick=()=>{
@@ -4379,6 +4458,7 @@ RENDER.lists=async()=>{
     $('#l-owned-sources').hidden=true;
     $('#l-owned-browse').hidden=mode==='owned';
     $('#l-frontend').hidden=mode==='owned';
+    const portable=$('#l-portable');if(portable)portable.hidden=mode==='owned';
     results.textContent='Loading your games…';
     restartSearch();
   });
