@@ -7,6 +7,7 @@ the files carry comments that a round trip through one would lose.
 """
 from __future__ import annotations
 
+import base64
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,13 @@ from pathlib import Path
 from rel_notes import metainfo_release, winget_notes
 from rel_versions import ReleaseError
 
+AUR = "packaging/aur/PKGBUILD"
+AUR_INFO = "packaging/aur/.SRCINFO"
+NIX = "packaging/nix/default.nix"
+SCOOP = "packaging/scoop/bucket/romarr.json"
+CHOCO_SPEC = "packaging/chocolatey/romarr.nuspec"
+CHOCO_INSTALL = "packaging/chocolatey/tools/chocolateyinstall.ps1"
+COSMOS = "packaging/cosmos/servapps/ROMarr/cosmos-compose.json"
 QPKG = "packaging/qnap/qpkg/romarr/qpkg.cfg"
 WINGET_ROOT = "packaging/winget/manifests/m/MoveWeight/ROMarr"
 WINGET_FILES = ("MoveWeight.ROMarr.yaml", "MoveWeight.ROMarr.locale.en-US.yaml",
@@ -49,6 +57,7 @@ VERSIONED = (
     "packaging/umbrel/romarr/docker-compose.yml",
     "packaging/umbrel/romarr/umbrel-app.yml",
     "packaging/winget/README.md",
+    AUR, AUR_INFO, NIX, SCOOP, CHOCO_SPEC, CHOCO_INSTALL, COSMOS,
 )
 # Touched by the release PR in some releases and the packaging PR in others.
 OPTIONAL = ("scripts/build-windows-desktop.ps1",)
@@ -56,7 +65,7 @@ OPTIONAL = ("scripts/build-windows-desktop.ps1",)
 # changelogs, and the READMEs that record what a past release was validated on.
 HISTORICAL = (ASUSTOR_LOG, METAINFO, "packaging/asustor/README.md", "packaging/qnap/README.md")
 SCAN_ROOTS = ("packaging", "homeassistant")
-_SCAN_SUFFIXES = {".yml", ".yaml", ".json", ".cfg", ".sh", ".md", ".rb", ".xml", ".txt"}
+_SCAN_SUFFIXES = {".yml", ".yaml", ".json", ".cfg", ".sh", ".md", ".rb", ".xml", ".txt", ".nix", ".nuspec", ".ps1"}
 _SEMVER = r"\d+\.\d+\.\d+"
 _REFERENCES = (
     re.compile(rf"blizzhacker/romarr:({_SEMVER})"),
@@ -207,6 +216,30 @@ def _bump_winget(tree: Tree, old: str, new: str, facts: Facts) -> None:
         tree.write(paths[name], text)
 
 
+def _channel_checksums(facts: Facts) -> tuple[tuple[str, str, str], ...]:
+    """Hash positions in the new manifests, paired with their release inputs."""
+    source = facts.source["sha256"]
+    sri = "sha256-" + base64.b64encode(bytes.fromhex(source)).decode("ascii")
+    windows = facts.zip_sha256.lower()
+    return (
+        (AUR, r"^sha256sums=\('([0-9a-f]{64})'", source),
+        (AUR_INFO, r"^\tsha256sums = ([0-9a-f]{64})$", source),
+        (NIX, r'^\s*hash = "(sha256-[A-Za-z0-9+/]+=?)";$', sri),
+        (SCOOP, r'^\s*"hash": "([0-9a-f]{64})",$', windows),
+        (CHOCO_INSTALL, r"^\s*Checksum64 = '([0-9a-f]{64})'$", windows),
+    )
+
+
+def _bump_channel_checksums(tree: Tree, facts: Facts) -> None:
+    for relative, pattern, checksum in _channel_checksums(facts):
+        text = tree.read(relative)
+        match = re.search(pattern, text, re.M)
+        if not match:
+            raise ReleaseError(f"{relative}: package checksum is missing")
+        start, end = match.span(1)
+        tree.write(relative, text[:start] + checksum + text[end:])
+
+
 def bump(root: Path, new: str, facts: Facts, old: str | None = None) -> list[str]:
     """Move every package from ``old`` (default: what the tree names) to ``new``.
 
@@ -235,6 +268,7 @@ def bump(root: Path, new: str, facts: Facts, old: str | None = None) -> list[str
     tree.edit(METAINFO, lambda text: _add_metainfo_release(text, new, facts))
     tree.edit(ASUSTOR_LOG, lambda text: _prepend_changelog(text, new))
     _bump_winget(tree, old, new, facts)
+    _bump_channel_checksums(tree, facts)
     return tree.commit()
 
 
@@ -276,6 +310,14 @@ def verify(root: Path, version: str, facts: Facts | None = None) -> list[str]:
     expect(FORMULA, r"archive/refs/tags/v(\S+?)\.tar\.gz", "source tag")
     expect(ASUSTOR_LOG, r"\A(\S+)\n", "top changelog entry")
     expect(METAINFO, r'<release version="([^"]+)"', "newest <release>")
+    for path, pattern in (
+        (AUR, r"^pkgver=(\S+)$"), (AUR_INFO, r"^\tpkgver = (\S+)$"),
+        (NIX, r'^\s*version = "([^"]+)";$'), (SCOOP, r'"version": "([^"]+)"'),
+        (CHOCO_SPEC, r"<version>([^<]+)</version>"),
+        (CHOCO_INSTALL, r"/releases/download/v([^/]+)/"),
+        (COSMOS, r"ghcr\.io/blizzhacker/romarr:([^@]+)@"),
+    ):
+        expect(path, pattern, "package version")
     manifests = root / WINGET_ROOT / version
     for name in WINGET_FILES:
         if not (manifests / name).is_file():
@@ -314,9 +356,12 @@ def _check_facts(tree: Tree, version: str, facts: Facts) -> list[str]:
     if tree.read(DIGESTS) != expected:
         problems.append(f"{DIGESTS}: does not match the tag's tarball checksums")
     for relative in ("packaging/umbrel/romarr/docker-compose.yml",
-                     "packaging/truenas/ix-dev/community/romarr/ix_values.yaml"):
+                     "packaging/truenas/ix-dev/community/romarr/ix_values.yaml", COSMOS):
         if facts.digest not in tree.read(relative):
             problems.append(f"{relative}: image digest is not {facts.digest}")
+    for relative, pattern, checksum in _channel_checksums(facts):
+        if _first(tree.read(relative), pattern) != checksum:
+            problems.append(f"{relative}: checksum disagrees with published release")
     installer = f"{WINGET_ROOT}/{version}/MoveWeight.ROMarr.installer.yaml"
     if (found := _first(tree.read(installer), r"^  InstallerSha256: (\S+)$")) != facts.zip_sha256.upper():
         problems.append(f"{installer}: InstallerSha256 is {found}, SHA256SUMS.txt says {facts.zip_sha256.upper()}")

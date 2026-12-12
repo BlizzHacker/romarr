@@ -65,6 +65,23 @@ def test_publishing_jobs_wait_for_the_release_environment_and_never_run_for_pull
     assert "require_secrets.sh" in job and "steps.cfg.outputs.configured == 'true'" in job
 
 
+@pytest.mark.parametrize("name", ["packaging-pr", "render-packaging"])
+def test_rehearsal_uses_matching_packaging_checkout(name):
+    job = jobs()[name]
+    match = ("ref: ${{ needs.validate.outputs.dry_run == 'true' && github.sha || "
+             "github.event.repository.default_branch }}\n          path: main")
+    assert match in job
+    if name == "packaging-pr":
+        assert ("needs.validate.outputs.dry_run == 'false' && github.event_name != "
+                "'pull_request' && secrets.RELEASE_PAT" in job)
+    else:
+        assert "RELEASE_PAT" not in job
+        render_branch, publish_branch = job.split('if [ "$DRY_RUN" = true ]; then', 1)[1].split("else", 1)
+        assert "--branch" not in render_branch
+        assert "--render --check-zip" in render_branch
+        assert '--branch "$DEFAULT_BRANCH" --wait-minutes 60 --check-zip' in publish_branch
+
+
 def test_only_publishing_jobs_see_publishing_secrets():
     for name, job in jobs().items():
         secrets = set(re.findall(r"secrets\.([A-Z0-9_]+)", job)) - {"GITHUB_TOKEN"}
