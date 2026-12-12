@@ -1223,3 +1223,12 @@ this separation. Keep key and data backup access distinct.
 
 An unreadable, unauthenticated or unsupported encrypted document fails startup
 without being reset to an unclaimed install.
+
+#### Share an Android server address
+
+Run `python3 scripts/android_pairing_link.py https://romarr.example.org` to create
+an address-only ROMarr pairing invitation. Copy the invitation and in Android
+choose **ROMarr menu → Paste pairing invitation**, review the displayed HTTPS
+origin, give it a new profile name, and select **Save address**. ROMarr saves the
+address only; connect from **Servers…** and sign in separately. An invitation is
+not a login credential. Keep normal TLS verification enabled.

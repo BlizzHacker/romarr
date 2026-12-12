@@ -119,11 +119,31 @@ jobs:
               || boot_failed "Android emulator stopped responding during boot setup."
           done
 
-      - name: Install the starter plugins and start each one inside the app
+      - name: Verify starter plugins and address-only pairing on the emulator
         working-directory: desktop/android
         run: |
+          # AndroidJUnitRunner accepts comma-separated classes in a single
+          # invocation; one pass keeps both suites in the same XML/HTML reports.
           ./gradlew --no-daemon connectedDebugAndroidTest \
-            -Pandroid.testInstrumentationRunnerArguments.class=org.romarr.android.PluginsTest
+            -Pandroid.testInstrumentationRunnerArguments.class=org.romarr.android.PluginsTest,org.romarr.android.PairingInvitationTest
+          python - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          expected = {
+              ("org.romarr.android.PluginsTest", "starterPluginsInstallAndStartInsideTheApp"),
+              ("org.romarr.android.PairingInvitationTest", "menuReviewsAndSavesAddressWithoutConnecting"),
+          }
+          reports = Path("app/build/outputs/androidTest-results").rglob("TEST-*.xml")
+          passed = {
+              (case.get("classname"), case.get("name"))
+              for report in reports
+              for case in ElementTree.parse(report).iter("testcase")
+              if all(case.find(outcome) is None for outcome in ("failure", "error", "skipped"))
+          }
+          if missing := expected - passed:
+              raise SystemExit(f"Missing successful emulator assertions: {sorted(missing)}")
+          PY
 
       - name: Device log
         if: always()
