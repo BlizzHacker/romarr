@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "blueprint-on-snow",
+  "name": "Blueprint on Snow",
+  "author": "ROMarr",
+  "description": "Plain high-contrast geometry with no decoration or moving texture.",
+  "base": "light",
+  "radius": "sharp",
+  "colors": {
+    "bg": "#f9fafb",
+    "surface": "#fafafb",
+    "surface-2": "#eeeff2",
+    "surface-3": "#dddee4",
+    "rail": "#f2f3f4",
+    "rail-2": "#e2e4e9",
+    "line": "#959cac",
+    "line-soft": "#b5bcc5",
+    "fg": "#12171f",
+    "fg-2": "#242e3d",
+    "dim": "#3e4b60",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#e6e7eb",
+    "accent": "#1e2a8f"
+  }
+}

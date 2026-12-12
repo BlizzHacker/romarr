@@ -21,6 +21,7 @@ from rom_hub import catalog_sources as _catalog_sources, registry as _registry, 
 
 from romarr import compressatorium_plugin as cp  # noqa: E402
 from romarr import hub  # noqa: E402
+from romarr import preinstalled_plugins as pp  # noqa: E402
 
 MANIFEST = """[plugin]
 slug        = "compressatorium"
@@ -103,7 +104,7 @@ def test_a_plugin_removed_by_hand_stays_removed(home, bundled):
     env = {"ROMARR_BUNDLED_PLUGINS": str(bundled)}
     cp.preinstall(home=home, env=env)
     import shutil
-    shutil.rmtree(home / "plugins" / cp.SLUG)
+    pp.remove_tree(home / "plugins" / cp.SLUG)
     state = json.loads((home / "state.json").read_text())
     state.pop(cp.SLUG)
     (home / "state.json").write_text(json.dumps(state))
@@ -335,13 +336,13 @@ def test_a_missing_registered_bundled_plugin_repairs_without_losing_settings(hom
     assert cp.preinstall(home=home, env=env) == "installed"
     reg = _registry.Registry(home)
     reg.set_config(cp.SLUG, {"sentinel": "saved"})
-    shutil.rmtree(reg.plugins_dir / cp.SLUG)
+    pp.remove_tree(reg.plugins_dir / cp.SLUG)
 
     assert cp.preinstall(home=home, env=env) == "repaired"
     # Repair retains operator values and fills in any missing manifest defaults.
     assert reg.get(cp.SLUG).config == {"sentinel": "saved", "url": ""}
 
     reg.set_enabled(cp.SLUG, False)
-    shutil.rmtree(reg.plugins_dir / cp.SLUG)
+    pp.remove_tree(reg.plugins_dir / cp.SLUG)
     assert cp.preinstall(home=home, env=env) == "offered"
     assert not (reg.plugins_dir / cp.SLUG).exists()

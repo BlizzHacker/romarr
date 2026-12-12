@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "signal-on-slate",
+  "name": "Signal on Slate",
+  "author": "ROMarr",
+  "description": "Plain high-contrast geometry with no decoration or moving texture.",
+  "base": "dark",
+  "radius": "sharp",
+  "colors": {
+    "bg": "#060708",
+    "surface": "#0b0d0e",
+    "surface-2": "#101315",
+    "surface-3": "#181c1f",
+    "rail": "#08090a",
+    "rail-2": "#101115",
+    "line": "#4c5061",
+    "line-soft": "#363c45",
+    "fg": "#f4f5fa",
+    "fg-2": "#d7dcea",
+    "dim": "#a4b0cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#0d0c08",
+    "accent": "#f0e084"
+  }
+}

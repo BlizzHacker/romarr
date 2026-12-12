@@ -333,8 +333,17 @@ def dumps(theme: dict[str, Any]) -> str:
     return json.dumps(theme, indent=2, ensure_ascii=False) + "\n"
 
 
+def fresh_default() -> dict[str, Any] | None:
+    """The shipped default, absent if the local pack cannot validate."""
+    try:
+        theme = parse((THEME_DIR / "sauron.json").read_bytes())
+    except (OSError, ThemeError):
+        return None
+    return theme if theme["id"] == "sauron" else None
+
+
 def builtin() -> list[dict[str, Any]]:
-    """Every theme shipped in ``romarr/themes``, the stylesheet's own first.
+    """Every theme shipped in ``romarr/themes``, the default first.
 
     A file that fails to validate is skipped rather than fatal, so one bad
     community theme can never stop the UI from loading; CI refuses such a file
@@ -349,7 +358,7 @@ def builtin() -> list[dict[str, Any]]:
         if theme["id"] != path.stem:
             continue
         out.append(theme)
-    order = {b: i for i, b in enumerate(BASES)}
+    order = {b: i for i, b in enumerate(("sauron", *BASES))}
     out.sort(key=lambda t: (order.get(t["id"], len(order)), t["name"].casefold()))
     return out
 

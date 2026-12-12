@@ -1,0 +1,52 @@
+name: Browser integration
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      large_upload:
+        description: Run the 4 GiB synthetic upload rehearsal
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      ROMARR_TEST_LARGE_UPLOAD: ${{ inputs.large_upload && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Install test dependencies and Chromium
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: --no-binary=rom-hub -r locks/ci.txt
+          python -m pip install --require-hashes --only-binary=:all: -r locks/browser-ci.txt
+          python -m playwright install --with-deps chromium
+      - name: Test download, conversion, and resumable upload
+        shell: bash
+        run: |
+          tests=(
+            tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
+            tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+            tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
+          )
+          if [[ "$ROMARR_TEST_LARGE_UPLOAD" == 1 ]]; then
+            tests+=(tests/test_manual_upload.py::test_four_gib_upload_resumes_and_preserves_exact_bytes)
+          fi
+          python -m pytest -q -rA --junitxml="$RUNNER_TEMP/browser-results.xml" "${tests[@]}"
+          python - "$RUNNER_TEMP/browser-results.xml" "${#tests[@]}" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != int(sys.argv[2]) or any(len(case) for case in cases):
+              raise SystemExit("Every selected browser integration test must pass")
+          PY

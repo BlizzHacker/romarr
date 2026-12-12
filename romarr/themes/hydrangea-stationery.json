@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "hydrangea-stationery",
+  "name": "Hydrangea Stationery",
+  "author": "ROMarr",
+  "description": "Soft workstation plastic with chromatic edge rules and bright paperlike workspace.",
+  "base": "light",
+  "radius": "default",
+  "font": "rounded",
+  "style": "bevel",
+  "texture": "grid",
+  "colors": {
+    "bg": "#f0ecf5",
+    "surface": "#f5f2f8",
+    "surface-2": "#e8e0ee",
+    "surface-3": "#dacbe3",
+    "rail": "#e7e3f0",
+    "rail-2": "#ddd2e7",
+    "line": "#9678b7",
+    "line-soft": "#ad9dca",
+    "fg": "#17121f",
+    "fg-2": "#2e243d",
+    "dim": "#4c3e60",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#e2d6e9",
+    "accent": "#691e8f"
+  }
+}
