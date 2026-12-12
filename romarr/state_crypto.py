@@ -32,10 +32,26 @@ def _flag(env, name: str) -> bool:
     raise StateCryptoError(f"{name} must be 0 or 1.")
 
 
+def _require_private_key_fs() -> None:
+    """Reject unsupported platforms before inspecting state or key paths."""
+    if (os.name != "posix" or os.open not in os.supports_dir_fd
+            or not all(hasattr(os, flag) for flag in ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK"))):
+        raise StateCryptoError("Encrypted state currently requires POSIX ownership and permissions.")
+
+
+def _require_aead():
+    """Load the optional implementation before inspecting or creating key paths."""
+    try:
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    except ImportError:
+        raise StateCryptoError("Encrypted state needs the optional cryptography package.") from None
+    return AESGCM, InvalidTag
+
+
 def _open_key_directory(path: Path) -> int:
     """Open a private directory without following a link at the final component."""
-    if os.name != "posix" or os.open not in os.supports_dir_fd:
-        raise StateCryptoError("Encrypted state currently requires POSIX ownership and permissions.")
+    _require_private_key_fs()
     try:
         fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
@@ -52,8 +68,8 @@ def _open_key_directory(path: Path) -> int:
 
 def create_key(path: Path) -> None:
     """Create a one-time random 256-bit key, never touching an existing key."""
-    if os.name != "posix" or os.open not in os.supports_dir_fd:
-        raise StateCryptoError("Encrypted state currently requires POSIX ownership and permissions.")
+    _require_private_key_fs()
+    _require_aead()
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder = _open_key_directory(path)
     try:
@@ -92,16 +108,11 @@ def _load_key(path: Path) -> bytes:
 class StateCipher:
     """AES-256-GCM with independent authenticated state and backup formats."""
 
-    def __init__(self, key: bytes):
-        try:
-            from cryptography.exceptions import InvalidTag
-            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-        except ImportError:
-            raise StateCryptoError("Encrypted state needs the optional cryptography package.") from None
+    def __init__(self, key: bytes, *, _aead=None):
+        aes_gcm, self._invalid_tag = _require_aead() if _aead is None else _aead
         if len(key) != KEY_BYTES:
             raise StateCryptoError("The state key must be 32 bytes.")
-        self._cipher = AESGCM(key)
-        self._invalid_tag = InvalidTag
+        self._cipher = aes_gcm(key)
 
     def seal(self, text: str, marker: str = STATE_MARKER) -> list[str]:
         """A versioned, authenticated envelope; each write gets a fresh nonce."""
@@ -133,10 +144,12 @@ def from_env(env, state_path: Path) -> tuple[StateCipher | None, bool]:
         raise StateCryptoError(f"{MIGRATE_ENV} requires {ENABLE_ENV}=1.")
     if not enabled:
         return None, False
+    _require_private_key_fs()
+    aead = _require_aead()
     directory = Path(env.get(KEYS_ENV) or state_path.parent / "keys")
     if (directory / KEY_FILE).resolve() == state_path.resolve():
         raise StateCryptoError("The state document and encryption key must be separate files.")
-    return StateCipher(_load_key(directory)), migrate
+    return StateCipher(_load_key(directory), _aead=aead), migrate
 
 
 def main() -> int:

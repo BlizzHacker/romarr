@@ -1086,9 +1086,12 @@ database pages that were previously written in plaintext.
 
 Use a source install (or an image you build with the optional dependency) and
 install `requirements-state-encryption.txt` into the ROMarr environment. Stock
-images do not install this optional package. This preview requires POSIX
-ownership and permission checks; **native Windows is not supported**. Run the
-following as the account that runs ROMarr:
+images do not explicitly install the optional encryption requirements. This
+preview requires POSIX ownership and permission checks; **native Windows is
+not supported**. Unsupported hosts or installs missing the optional package
+refuse encryption before resolving or creating the key path, or opening state
+storage. Installing the optional dependency does not enable Windows support.
+Run the following as the account that runs ROMarr:
 
 ```sh
 python -m romarr.state_crypto --create-key /private/romarr-keys
