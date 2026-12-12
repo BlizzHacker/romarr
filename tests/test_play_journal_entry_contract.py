@@ -2,6 +2,7 @@
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from romarr.play_journal import PlayJournal
@@ -25,24 +26,25 @@ class JournalRowContract(unittest.TestCase):
         })
         self.assertIs(type(item["minutes"]), int)
         self.assertEqual(journal.entries(item["game_key"]), [item])
+        (self.root / "backlog.db").unlink()
 
     def test_automatic_rows_preserve_seconds_and_source(self):
         journal = PlayJournal(self.root / "backlog.db", self.root / "images")
         for source, seconds in [("native", 65), ("browser", 121)]:
-            with self.subTest(source=source):
-                item = journal.add_automatic(
-                    title="Test Game", platform="nes", played_on="2020-01-02",
-                    seconds=seconds, source=source,
-                )
-                self.assertEqual(item["minutes"], seconds // 60)
-                self.assertEqual(item["seconds"], seconds)
-                self.assertIs(type(item["seconds"]), int)
-                self.assertEqual(item["source"], source)
-                self.assertEqual(journal.entries(item["game_key"])[0], item)
+            item = journal.add_automatic(
+                title="Test Game", platform="nes", played_on="2020-01-02",
+                seconds=seconds, source=source,
+            )
+            self.assertEqual(item["minutes"], seconds // 60)
+            self.assertEqual(item["seconds"], seconds)
+            self.assertIs(type(item["seconds"]), int)
+            self.assertEqual(item["source"], source)
+            self.assertEqual(journal.entries(item["game_key"])[0], item)
+        (self.root / "backlog.db").unlink()
 
     def test_legacy_database_is_migrated_without_changing_old_rows(self):
         path = self.root / "backlog.db"
-        with sqlite3.connect(path) as connection:
+        with closing(sqlite3.connect(path)) as connection, connection:
             connection.execute(
                 "CREATE TABLE play_journal (id INTEGER PRIMARY KEY, game_key TEXT NOT NULL,"
                 " title TEXT NOT NULL, platform TEXT NOT NULL, played_on TEXT NOT NULL,"
@@ -58,3 +60,4 @@ class JournalRowContract(unittest.TestCase):
             "minutes": 5, "note": "Legacy note",
         }])
         self.assertEqual(journal.summary(), {"seconds": 300, "games": 1, "sessions": 1})
+        path.unlink()

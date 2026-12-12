@@ -18,6 +18,7 @@ import hashlib
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from .backlog import normalize_key
@@ -118,10 +119,15 @@ class PlayJournal:
             con.execute("CREATE INDEX IF NOT EXISTS idx_journal_game ON play_journal(game_key)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_shots_game ON play_screenshots(game_key)")
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self):
         con = sqlite3.connect(str(self.db_path), timeout=10)
-        con.row_factory = sqlite3.Row
-        return con
+        try:
+            con.row_factory = sqlite3.Row
+            with con:
+                yield con
+        finally:
+            con.close()
 
     @staticmethod
     def key(game_key: str = "", *, title: str = "", platform: str = "") -> str:
