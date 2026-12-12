@@ -515,7 +515,6 @@
   "ready to use here.": "burada kullanıma hazır.",
   "Nothing matches. Try fewer words or clear a filter.": "Eşleşme yok. Daha az kelime deneyin veya bir filtreyi temizleyin.",
   "Missing something? Add a community plugin catalogue on the Plugins page, or ask for it with Report an issue or idea.": "Bir şey mi eksik? Eklentiler sayfasında bir topluluk eklenti kataloğu ekleyin ya da “Report an issue or idea” ile isteyin.",
-  "This plugin comes from a catalogue that is not ROMarr’s own. Installing it runs its author’s code. Install it?": "Bu eklenti, ROMarr'ın kendisine ait olmayan bir katalogdan geliyor. Kurmak, yazarının kodunu çalıştırır. Kurulsun mu?",
   "That did not work. Check the server log.": "Bu işe yaramadı. Sunucu günlüğünü kontrol edin.",
   "Done. Here is how to set it up.": "Tamam. Kurulumu şöyle yapılır.",
   "Turned on.": "Açıldı.",

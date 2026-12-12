@@ -7816,6 +7816,7 @@ RENDER.capabilities=async()=>{
         <option value="todo">Needs something from you</option><option value="not_installed">Not installed</option></select>
       <select id="cap-platform" aria-label="Game system"><option value="">Any game system</option></select>
     </div>
+    <button class="mini" id="cap-live">Check published official plugins</button>
     <div class="cat-bar" id="cap-groups" style="border-bottom:0;margin-bottom:0;padding-bottom:0"></div>
     <p class="help" id="cap-notice" style="display:none"></p></div>
     <div id="cap-list"><div class="empty">Reading everything ROMarr can do…</div></div>`;
@@ -7827,9 +7828,10 @@ RENDER.capabilities=async()=>{
   }).join(' ');
   const card=it=>{
     const a=it.action||{};
+    const review=it.id.startsWith('plugin:')&&a.kind==='activate';
     const primary=a.kind==='none'
       ?'<span class="help" style="margin:0">'+esc(a.label||'')+'</span>'
-      :'<button class="mini accent" data-cap-go="'+esc(it.id)+'">'+esc(a.label||'Open')+'</button>';
+      :'<button class="mini accent" data-cap-go="'+esc(it.id)+'">'+esc(review?'Review in ROM Hub':(a.label||'Open'))+'</button>';
     const systems=(it.platforms||[]);
     const caps=(it.capability_labels||[]).map(c=>'<span class="pill">'+esc(c)+'</span>').join(' ');
     const by=it.author?'<span class="help" style="margin:0"> by '+esc(it.author)+'</span>':'';
@@ -7891,9 +7893,7 @@ RENDER.capabilities=async()=>{
     const a=it.action||{};
     if(a.kind==='open'){go(a.page||'library');return;}
     if(a.kind==='configure'){return pluginDashboard(it.slug,()=>go('capabilities'+(st.group?'/'+st.group:'')));}
-    if(it.kind==='community'||it.kind==='local'){
-      if(!confirm(t('This plugin comes from a catalogue that is not ROMarr’s own. Installing it runs its author’s code. Install it?'))) return;
-    }
+    if(it.id.startsWith('plugin:')){go('hub');return;}
     b.disabled=true;b.textContent=t('Working…');
     let r={};
     try{
@@ -7910,10 +7910,11 @@ RENDER.capabilities=async()=>{
     if(next.page){toast(t('Turned on.'));return go(next.page);}
     refresh();
   };
-  const refresh=async()=>{
+  const refresh=async(live=false)=>{
     const my=++seq;
     const qs=new URLSearchParams();
     for(const [k,v] of Object.entries(st)) if(v) qs.set(k,v);
+    if(live) qs.set('live','1');
     const d=await j('/api/v1/capabilities?'+qs.toString())
       .catch(()=>({items:[],facets:{},summary:{},error:t('ROMarr did not answer. Try again in a moment.')}));
     if(my!==seq||!current()) return;
@@ -7923,6 +7924,7 @@ RENDER.capabilities=async()=>{
   bindSel('#cap-kind','kind');bindSel('#cap-os','os');bindSel('#cap-status','status');bindSel('#cap-platform','platform');
   const qi=$('#cap-q');
   if(qi) qi.oninput=()=>{clearTimeout(timer);timer=setTimeout(()=>{st.q=qi.value.trim();refresh();},200);};
+  $('#cap-live').onclick=()=>refresh(true);
   await refresh();
 };
 

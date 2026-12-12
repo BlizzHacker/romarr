@@ -1,6 +1,6 @@
 # Everything ROMarr can do
 
-**Hub → All Capabilities** (`/#capabilities`) lists every capability in one place: ROMarr's built-in features, its built-in plugins, and every ROM Hub plugin, official or community. You can search it, filter it, and turn each capability on from its card.
+**Hub → All Capabilities** (`/#capabilities`) lists every capability in one place: ROMarr's built-in features, its built-in plugins, and locally known ROM Hub plugins. Search and filter from the directory, then open each capability’s setup or review flow.
 
 Open it from the sidebar, from **Quick Launch** (type "everything"), or link straight to one group with `/#capabilities/<group>`, for example `/#capabilities/metadata`.
 
@@ -17,10 +17,10 @@ Open it from the sidebar, from **Quick Launch** (type "everything"), or link str
 | Built-in feature, ready | **Open** | Opens its page. |
 | Built-in feature, not set up | **Set up** | Opens the page where it is set up. |
 | Built-in plugin, off | **Turn on** | Turns it on and opens its page. |
-| ROM Hub plugin, not installed | **Install** | Installs it, turns it on, then opens its settings. Community and local plugins ask you to confirm first, because a plugin runs third-party code. |
-| ROM Hub plugin, off | **Turn on** | Turns it on and opens its settings. |
+| ROM Hub plugin, not installed | **Review in ROM Hub** | Opens the existing ROM Hub review flow. The directory does not install, enable, repair, or add plugin sources. |
+| ROM Hub plugin, off | **Review in ROM Hub** | Opens ROM Hub for deliberate enablement. |
 | ROM Hub plugin, on | **Set up** | Opens its settings, where you can also try it. |
-| ROM Hub plugin, broken | **Repair** | Reinstalls it from its catalogue. |
+| ROM Hub plugin, broken | **Review in ROM Hub** | Opens ROM Hub to review and repair it. |
 
 **Docs** opens the guide for that capability, and **Source** opens a plugin's repository.
 
@@ -37,16 +37,14 @@ The search box matches names, summaries, keywords, authors, game systems and kin
 - **Status:** works here, ready to use, or needs something from you.
 - **Game system:** any system a plugin names.
 
-## New plugins appear by themselves
+## Preview newly published official plugins
 
-The directory reads two lists of plugins:
-
-1. The catalogue ROM Hub has installed, which includes the official catalogue as it was when ROM Hub was installed, plus any community catalogues you added.
-2. The official catalogue as published now, read from the `BlizzHacker/rom-hub` repository and kept for six hours.
-
-A plugin in the second list but not the first is marked **New**. When you install one, ROMarr first adds the published official catalogue to ROM Hub as a source called `official-live`, then installs the plugin through ROM Hub as usual. ROM Hub reads that source as untrusted input: it cannot replace a plugin already in the bundled catalogue, and it cannot widen the hosts a plugin declares. If a source called `official-live` already points somewhere else, ROMarr stops and tells you to remove it with `rom-hub catalog remove official-live`.
-
-If the published catalogue cannot be read (for example, offline), the directory shows what ROM Hub has and tries again ten minutes later.
+Opening the directory reads installed plugins and locally available catalogue
+sources only. **Check published official plugins** explicitly previews the
+published BlizzHacker catalogue. ROMarr keeps successful previews in memory for
+six hours and throttles failed checks. It does not add the catalogue as a
+source, install anything, or enable a plugin. Review catalogue sources and
+plugin changes through the existing ROM Hub page.
 
 ## Platforms
 
@@ -61,9 +59,9 @@ If the published catalogue cannot be read (for example, offline), the directory 
 
 ## API
 
-`GET /api/v1/capabilities` returns the directory. Every query parameter is optional: `q` (search words), `group`, `kind`, `os`, `platform`, `status`, and `live=0` to skip the published catalogue. The answer holds `items`, `matched`, `facets` (counts for every filter), `summary`, `here` (the platform this ROMarr runs on), `hub_runtime` and `notice`.
+`GET /api/v1/capabilities` returns the directory. Every query parameter is optional: `q` (search words), `group`, `kind`, `os`, `platform`, `status`, and `live=1` to explicitly preview the published official catalogue. The default reads only bundled and local catalogue sources and installed plugins. Live preview does not register any sources. The answer holds `items`, `matched`, `facets` (counts for every filter), `summary`, `here` (the platform this ROMarr runs on), `hub_runtime` and `notice`.
 
-`POST /api/v1/capabilities/activate` with `{"id": "plugin:<slug>"}` (or `feature:<id>`, `builtin:<slug>`) does what the card's button does. It answers `{"ok": true, "next": {"page": "..."}}` or `{"ok": true, "next": {"configure": "<slug>"}}`, and `{"ok": false, "error": "..."}` when it could not finish. Both need the API key, like the rest of the API.
+`POST /api/v1/capabilities/activate` with `{"id": "plugin:<slug>"}` (or `feature:<id>`, `builtin:<slug>`) opens setup for known features or locally listed plugins, or enables an app-bundled extension. It does not mutate ROM Hub plugins. It answers `{"ok": true, "next": {"page": "..."}}` or `{"ok": true, "next": {"configure": "<slug>"}}`, and `{"ok": false, "error": "..."}` when it could not finish. Both need the API key, like the rest of the API.
 
 ## Adding a built-in feature
 

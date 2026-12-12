@@ -515,7 +515,6 @@
   "ready to use here.": "개는 여기서 바로 사용 가능.",
   "Nothing matches. Try fewer words or clear a filter.": "일치하는 항목이 없습니다. 단어를 줄이거나 필터를 지워 보세요.",
   "Missing something? Add a community plugin catalogue on the Plugins page, or ask for it with Report an issue or idea.": "빠진 것이 있나요? 플러그인 페이지에서 커뮤니티 플러그인 카탈로그를 추가하거나 “Report an issue or idea”로 요청하세요.",
-  "This plugin comes from a catalogue that is not ROMarr’s own. Installing it runs its author’s code. Install it?": "이 플러그인은 ROMarr 공식이 아닌 카탈로그에서 왔습니다. 설치하면 작성자의 코드가 실행됩니다. 설치할까요?",
   "That did not work. Check the server log.": "실패했습니다. 서버 로그를 확인하세요.",
   "Done. Here is how to set it up.": "완료했습니다. 설정 방법은 다음과 같습니다.",
   "Turned on.": "켰습니다.",

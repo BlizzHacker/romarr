@@ -238,9 +238,9 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                     "grouped by what it does, with where it works, "
                                     "its status here and the one action that turns "
                                     "it on. Filter with q, group, kind, os, platform "
-                                    "and status; live=0 skips the live official "
+                                    "and status; live=1 explicitly previews the published official "
                                     "catalogue."),
-    "/api/v1/capabilities/activate": ("POST", "Install, turn on or repair one "
+    "/api/v1/capabilities/activate": ("POST", "Open setup or turn on an app-bundled "
                                               "capability by id (feature:, builtin: "
                                               "or plugin:). Answers next: the page "
                                               "to open or the plugin to configure."),

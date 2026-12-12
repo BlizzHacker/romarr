@@ -13,13 +13,9 @@ list of *capabilities*, each grouped by what it does, with:
 * the one action that gets it going (open, set up, turn on, install, enable,
   repair).
 
-New ROM Hub plugins appear without a ROMarr release. The installed catalogue
-is read on every request, and the live official catalogue on GitHub (cached
-for six hours) adds any plugin published since the installed ROM Hub was
-built. Installing one of those registers the live catalogue as a ROM Hub
-source first, so the install goes through ROM Hub's own checks: a fetched
-catalogue cannot widen any plugin's permissions, and it cannot replace a
-plugin the bundled catalogue already lists.
+The operator can explicitly preview newly published official entries without
+adding a remote catalogue or changing the plugin registry. Installation and
+enablement remain in the regular ROM Hub review flow.
 
 A capability a plugin declares that this module has never heard of still
 shows, in the "More" group under its own name, so nothing a plugin author
@@ -120,7 +116,7 @@ LIVE_RETRY_SECONDS = 600
 DATA_FILE = Path(__file__).with_name("capabilities_builtin.json")
 
 _live_lock = threading.Lock()
-_live_state: dict = {"failed_at": 0.0}
+_live_state: dict = {}
 
 
 # -- built-in features -------------------------------------------------------
@@ -350,23 +346,48 @@ def _plugin_item(entry: dict, *, runtime: bool, live_only: bool = False, here: s
     }
 
 
-def live_official(fetch=None) -> list[dict]:
-    """The live official catalogue's entries, or [] when it cannot be read.
+def _read_live_catalogue(url):
+    """Read only the fixed HTTPS catalogue; refuse redirects and cap its bytes."""
+    import requests
 
-    A failed read is remembered for ``LIVE_RETRY_SECONDS`` so an offline
-    install answers at once instead of waiting on a timeout every time.
-    """
+    limit, deadline = 1024 * 1024, time.monotonic() + 10
+    with requests.get(url, allow_redirects=False, stream=True, timeout=(4, 3)) as response:
+        if response.status_code != 200:
+            raise ValueError("official catalogue HTTP status")
+        data = bytearray()
+        for chunk in response.iter_content(64 * 1024):
+            if time.monotonic() >= deadline or len(data) + len(chunk) > limit:
+                raise ValueError("official catalogue exceeded its fetch budget")
+            data.extend(chunk)
+        return json.loads(data)
+
+
+def live_official(fetch=None) -> list[dict]:
+    """Explicit, in-memory catalogue preview. No disk or Hub source mutations."""
+    import re
     from . import hub
 
     with _live_lock:
-        if time.time() - _live_state["failed_at"] < LIVE_RETRY_SECONDS:
+        now = time.monotonic()
+        if now < _live_state.get("expires_at", 0):
+            return _live_state.get("rows", [])
+        try:
+            body = (fetch or _read_live_catalogue)(hub.OFFICIAL_CATALOGUE_URL)
+            if not isinstance(body, dict) or not isinstance(body.get("plugins"), list):
+                raise ValueError("invalid official catalogue")
+            rows = [
+                hub._entry_item(row, origin="official", catalogue="preview", inst=None)
+                for row in body["plugins"]
+                if isinstance(row, dict) and isinstance(row.get("slug"), str)
+                and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", row["slug"])
+                and all(isinstance(row.get(key, []), list)
+                        for key in ("capabilities", "network", "platforms"))
+            ]
+        except (ValueError, OSError):
+            _live_state.update(expires_at=time.monotonic() + LIVE_RETRY_SECONDS, rows=[])
             return []
-    result = hub.official_catalogue(fetch)
-    if result.get("error"):
-        with _live_lock:
-            _live_state["failed_at"] = time.time()
-        return []
-    return list(result.get("items") or [])
+        _live_state.update(expires_at=time.monotonic() + 6 * 3600, rows=rows)
+        return rows
 
 
 def plugin_entries(*, catalogue: dict, live: list[dict] | None, here: str = '') -> list[dict]:
@@ -555,57 +576,15 @@ def find(items: list[dict], ident: str) -> dict | None:
 
 # -- one-step activation -----------------------------------------------------
 
-def activate(item: dict, *, turn_on_builtin, hub_module=None) -> dict:
-    """Do the one thing that gets a capability going.
-
-    * a built-in feature: nothing to do here; the answer names the page that
-      sets it up;
-    * a built-in plugin: turn it on (``turn_on_builtin(slug)``);
-    * a ROM Hub plugin: install it (registering the live official catalogue
-      first when it is newer than the installed one), turn it on if it is
-      off, or repair it.
-
-    The answer always has ``ok`` and, on success, ``next``: ``{"page": ...}``
-    to open a page or ``{"configure": slug}`` to open a plugin's settings.
-    """
-    if hub_module is None:
-        from . import hub as hub_module
-    kind = item["kind"]
-    status = item["status"]
+def activate(item: dict, *, turn_on_builtin) -> dict:
+    """Open a feature, enable an app-bundled extension or route to Hub review."""
+    kind, status = item["kind"], item["status"]
     if kind == "feature":
         return {"ok": True, "id": item["id"], "next": {"page": item["page"]}}
     if kind == "builtin":
         if status == "off":
             turn_on_builtin(item["id"].split(":", 1)[1])
         return {"ok": True, "id": item["id"], "next": {"page": item["page"]}}
-    slug = item.get("slug") or item["id"].split(":", 1)[1]
-    if status == "server_only":
-        return {"ok": False, "id": item["id"],
-                "error": "Plugins run on a ROMarr server or desktop install. Install "
-                         "it there and open that ROMarr from this device."}
     if status == "on":
-        return {"ok": True, "id": item["id"], "next": {"configure": slug}}
-    if status == "broken":
-        result = hub_module.repair_plugin(slug)
-    elif status == "disabled":
-        result = hub_module.enable(slug)
-    else:
-        if item.get("new"):
-            followed = hub_module.follow_official_catalogue()
-            if not followed.get("ok"):
-                return {"ok": False, "id": item["id"], "error": followed.get("error")}
-        result = hub_module.install(slug)
-        if result.get("ok"):
-            # A fresh install can land switched off; one step means usable.
-            enabled = hub_module.enable(slug)
-            if not enabled.get("ok"):
-                result = dict(result, warning="Installed, but it could not be turned on: "
-                              + str(enabled.get("err") or enabled.get("error") or ""))
-    if not result.get("ok"):
-        return {"ok": False, "id": item["id"],
-                "error": str(result.get("error") or result.get("err")
-                             or "ROM Hub could not finish that. Check the server log.")}
-    out = {"ok": True, "id": item["id"], "next": {"configure": slug}}
-    if result.get("warning"):
-        out["warning"] = result["warning"]
-    return out
+        return {"ok": True, "id": item["id"], "next": {"configure": item["slug"]}}
+    return {"ok": True, "id": item["id"], "next": {"page": "hub"}}

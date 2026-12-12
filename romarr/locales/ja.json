@@ -515,7 +515,6 @@
   "ready to use here.": "件がここですぐ使えます。",
   "Nothing matches. Try fewer words or clear a filter.": "一致するものがありません。単語を減らすか、フィルターを解除してください。",
   "Missing something? Add a community plugin catalogue on the Plugins page, or ask for it with Report an issue or idea.": "足りないものがありますか? プラグインページでコミュニティのプラグインカタログを追加するか、「Report an issue or idea」から依頼してください。",
-  "This plugin comes from a catalogue that is not ROMarr’s own. Installing it runs its author’s code. Install it?": "このプラグインは ROMarr 公式ではないカタログのものです。インストールすると作者のコードが実行されます。インストールしますか?",
   "That did not work. Check the server log.": "うまくいきませんでした。サーバーログを確認してください。",
   "Done. Here is how to set it up.": "完了しました。設定方法は次のとおりです。",
   "Turned on.": "オンにしました。",

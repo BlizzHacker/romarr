@@ -15402,10 +15402,10 @@ def make_handler(service: ROMarr):
         def _json(self, code: int, payload):
             self._send(code, json.dumps(payload).encode(), "application/json")
 
-        def _capability_items(self, *, live: bool = True) -> tuple:
+        def _capability_items(self, *, live: bool = False) -> tuple:
             """The whole capability directory for this install (capabilities.build)."""
             from . import capabilities
-            catalogue = hub.plugins()
+            catalogue = hub.plugins(local_only=True)
             runtime = bool(catalogue.get("runtime", True)) and not catalogue.get("error")
             try:
                 searchable = bool(hub.searchable_plugins()) if runtime else False
@@ -15422,7 +15422,7 @@ def make_handler(service: ROMarr):
             """GET /api/v1/capabilities: search and filter everything ROMarr can do."""
             from . import capabilities
             arg = lambda key: (query.get(key) or [""])[0]  # noqa: E731
-            items, ctx, catalogue = self._capability_items(live=arg("live") != "0")
+            items, ctx, catalogue = self._capability_items(live=arg("live") == "1")
             found = capabilities.search(
                 items, arg("q"), group=arg("group"), kind=arg("kind"),
                 os_key=arg("os"), platform=arg("platform"), status=arg("status"))
@@ -15438,13 +15438,13 @@ def make_handler(service: ROMarr):
             }
 
         def _capability_activate(self, body: dict):
-            """POST /api/v1/capabilities/activate {"id"}: install, turn on or repair."""
+            """POST /api/v1/capabilities/activate {"id"}: open setup or turn on an app-bundled extension."""
             from . import capabilities
             from .handheld_routes import builtin_toggle
             ident = str(body.get("id") or "").strip()
             if not re.fullmatch(r"(?:feature|builtin|plugin):[a-z0-9]+(?:-[a-z0-9]+)*", ident):
                 return self._json(400, {"ok": False, "error": "a capability id is required"})
-            items, _, _ = self._capability_items(live=ident.startswith("plugin:"))
+            items, _, _ = self._capability_items()
             item = capabilities.find(items, ident)
             if item is None:
                 return self._json(404, {"ok": False, "error": "No capability with that id."})

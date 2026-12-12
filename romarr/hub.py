@@ -312,8 +312,6 @@ def _uncatalogued(registered: dict, seen: set) -> list[dict]:
 #: The catalogue ROM Hub bundles, read directly where the Hub cannot run.
 OFFICIAL_CATALOGUE_URL = ("https://raw.githubusercontent.com/BlizzHacker/rom-hub/"
                           "master/src/rom_hub/catalog/plugins.json")
-#: ROM Hub source name for the live official catalogue (see follow_official_catalogue).
-OFFICIAL_LIVE_SOURCE = "official-live"
 _OFFICIAL_CACHE: dict = {}
 _OFFICIAL_TTL = 6 * 3600
 NO_RUNTIME = ("This build cannot run ROM Hub plugins. Install them on a ROMarr "
@@ -387,7 +385,7 @@ def official_catalogue(fetch=None) -> dict:
             "notice": NO_RUNTIME, "error": None}
 
 
-def plugins() -> dict:
+def plugins(*, local_only: bool = False) -> dict:
     """The whole plugin catalogue, annotated with install/enabled state.
 
     Shape mirrors ROMarr's other list endpoints: {"items": [...], "error": ...}.
@@ -399,6 +397,8 @@ def plugins() -> dict:
     try:
         catalog_sources, registry = _import()
     except Exception as exc:
+        if local_only:
+            return {"items": [], "runtime": False, "notice": NO_RUNTIME, "error": None}
         fallback = official_catalogue()
         if fallback["items"]:
             fallback["notice"] = f"ROM Hub is not installed here ({exc.__class__.__name__}). " + NO_RUNTIME
@@ -406,7 +406,11 @@ def plugins() -> dict:
         return {"items": [], "error": f"ROM Hub is not installed: {exc}"}
 
     try:
-        merged = catalog_sources.load_all(HOME)
+        if local_only:
+            sources = [s for s in catalog_sources.read_sources(HOME) if not s.remote]
+            merged = catalog_sources.load_all(HOME, sources=sources)
+        else:
+            merged = catalog_sources.load_all(HOME)
     except Exception as exc:
         return {"items": [], "error": f"could not read the plugin catalog: {exc}"}
 
@@ -422,9 +426,7 @@ def plugins() -> dict:
         e = getattr(sourced, "entry", sourced)
         d = dataclasses.asdict(e) if dataclasses.is_dataclass(e) else dict(vars(e))
         source = getattr(sourced, "source", None)
-        official = bool(getattr(source, "bundled", source is None)) or (
-            getattr(source, "name", "") == OFFICIAL_LIVE_SOURCE
-            and getattr(source, "location", "") == OFFICIAL_CATALOGUE_URL)
+        official = bool(getattr(source, "bundled", source is None))
         items.append(_entry_item(
             d, origin="official" if official else "catalogue",
             catalogue=str(getattr(source, "name", "") or ""),
@@ -3197,36 +3199,6 @@ def connect_forge_presets(presets: list[str] | tuple[str, ...], *, home: Path | 
         except Exception as exc:
             errors.append(f"{name}: {exc}")
     return {"ok": not errors, "sources": results, "errors": errors, **({"error": "; ".join(errors)} if errors else {})}
-
-
-def follow_official_catalogue(*, home: Path | None = None) -> dict:
-    """Add the live official catalogue as a ROM Hub source, once.
-
-    The bundled catalogue only changes when ROM Hub itself is upgraded, so a
-    plugin published since then cannot be installed by slug. Registering the
-    official catalogue's published copy fixes that through ROM Hub's own
-    source handling: a fetched catalogue is parsed as untrusted input, cannot
-    widen a plugin's declared hosts, and cannot replace a bundled plugin
-    (first source wins). Operator-triggered from the capability directory.
-    """
-    if not available():
-        return {"ok": False, "error": "ROM Hub is not available in this installation"}
-    root = Path(home or HOME)
-    root.mkdir(parents=True, exist_ok=True)
-    catalog_sources, _ = _import()
-    for source in catalog_sources.read_sources(root):
-        if source.name == OFFICIAL_LIVE_SOURCE:
-            if getattr(source, "location", "") != OFFICIAL_CATALOGUE_URL:
-                return {"ok": False, "error": (
-                    f"A ROM Hub catalogue called {OFFICIAL_LIVE_SOURCE!r} already points "
-                    "somewhere else. Remove it with: rom-hub catalog remove "
-                    f"{OFFICIAL_LIVE_SOURCE}")}
-            return {"ok": True, "status": "present"}
-    try:
-        catalog_sources.add_source(root, OFFICIAL_LIVE_SOURCE, OFFICIAL_CATALOGUE_URL)
-    except Exception as exc:  # noqa: BLE001 - reported to the operator
-        return {"ok": False, "error": f"could not add the official catalogue: {exc}"}
-    return {"ok": True, "status": "added"}
 
 
 def install_starter_pack(*, home: Path | None = None) -> dict:

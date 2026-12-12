@@ -13,7 +13,6 @@ import threading
 import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
-from types import SimpleNamespace
 
 import pytest
 
@@ -239,163 +238,68 @@ def test_facets_and_summary_count_everything(items):
 
 # -- activation --------------------------------------------------------------
 
-class FakeHub:
-    def __init__(self, **fail):
-        self.calls = []
-        self.fail = fail
-
-    def _answer(self, name, slug=None):
-        self.calls.append((name, slug))
-        if name in self.fail:
-            return {"ok": False, "err": self.fail[name]}
-        return {"ok": True}
-
-    def install(self, slug):
-        return self._answer("install", slug)
-
-    def enable(self, slug):
-        return self._answer("enable", slug)
-
-    def repair_plugin(self, slug):
-        return self._answer("repair", slug)
-
-    def follow_official_catalogue(self):
-        return self._answer("follow")
-
-
-def item_for(row, *, live=False):
-    entries = caps.plugin_entries(catalogue=catalogue() if live else catalogue(row),
-                                  live=[row] if live else None)
-    return entries[0]
-
-
-def test_activate_installs_then_turns_on():
-    fake = FakeHub()
-    out = caps.activate(item_for(plugin("a")), turn_on_builtin=None, hub_module=fake)
-    assert out == {"ok": True, "id": "plugin:a", "next": {"configure": "a"}}
-    assert fake.calls == [("install", "a"), ("enable", "a")]
-
-
-def test_activate_follows_the_live_catalogue_for_new_plugins():
-    fake = FakeHub()
-    out = caps.activate(item_for(plugin("fresh"), live=True), turn_on_builtin=None,
-                        hub_module=fake)
-    assert out["ok"] and fake.calls[0] == ("follow", None)
-
-
-def test_activate_reports_a_failed_follow():
-    fake = FakeHub(follow="clash")
-    fake.follow_official_catalogue = lambda: {"ok": False, "error": "clash"}
-    out = caps.activate(item_for(plugin("fresh"), live=True), turn_on_builtin=None,
-                        hub_module=fake)
-    assert out == {"ok": False, "id": "plugin:fresh", "error": "clash"}
-
-
-def test_activate_warns_when_install_works_but_enable_does_not():
-    fake = FakeHub(enable="nope")
-    out = caps.activate(item_for(plugin("a")), turn_on_builtin=None, hub_module=fake)
-    assert out["ok"] and "could not be turned on" in out["warning"]
-
-
-def test_activate_reports_install_errors():
-    fake = FakeHub(install="no network")
-    out = caps.activate(item_for(plugin("a")), turn_on_builtin=None, hub_module=fake)
-    assert out == {"ok": False, "id": "plugin:a", "error": "no network"}
-
-
-@pytest.mark.parametrize("row,call", [
-    (plugin("a", installed=True), ("enable", "a")),
-    (plugin("a", installed=True, broken=True), ("repair", "a")),
+@pytest.mark.parametrize("row", [
+    plugin("not-installed"), plugin("disabled", installed=True, enabled=False),
+    plugin("broken", installed=True, broken=True),
 ])
-def test_activate_turns_on_or_repairs(row, call):
-    fake = FakeHub()
-    assert caps.activate(item_for(row), turn_on_builtin=None, hub_module=fake)["ok"]
-    assert fake.calls == [call]
+def test_plugin_mutations_stay_in_the_hub(row, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Capabilities must not mutate ROM Hub")
+    for key in ("install", "enable", "repair_plugin"):
+        monkeypatch.setattr(hub, key, unexpected)
+    item = caps.plugin_entries(catalogue=catalogue(row), live=None)[0]
+    assert caps.activate(item, turn_on_builtin=unexpected)["next"] == {"page": "hub"}
 
 
-def test_activate_does_nothing_for_an_enabled_plugin():
-    fake = FakeHub()
-    out = caps.activate(item_for(plugin("a", installed=True, enabled=True)),
-                        turn_on_builtin=None, hub_module=fake)
-    assert out["next"] == {"configure": "a"} and fake.calls == []
+def test_capability_hub_listing_skips_operator_remote_sources(monkeypatch):
+    from types import SimpleNamespace
+    local = SimpleNamespace(remote=False)
+    remote = SimpleNamespace(remote=True)
+    def load_all(home, *, sources):
+        assert sources == [local]
+        return SimpleNamespace(entries=[])
+    package = SimpleNamespace(read_sources=lambda home: [local, remote], load_all=load_all)
+    monkeypatch.setattr(hub, "_import", lambda: (package, object()))
+    monkeypatch.setattr(hub, "_inspect_registry", lambda registry: ({}, {}))
+    assert hub.plugins(local_only=True)["items"] == []
 
 
-def test_activate_refuses_on_android():
-    out = caps.activate(item_for(plugin("a", runnable=False)), turn_on_builtin=None,
-                        hub_module=FakeHub())
-    assert not out["ok"] and "ROMarr server" in out["error"]
-
-
-def test_activate_feature_and_builtin():
-    items = caps.build(ctx())
-    feature = next(i for i in items if i["kind"] == "feature")
-    assert caps.activate(feature, turn_on_builtin=None)["next"] == {"page": feature["page"]}
-    builtin = dict(caps.find(items, "builtin:handheld-sync"), status="off")
-    turned = []
-    out = caps.activate(builtin, turn_on_builtin=turned.append)
-    assert out["ok"] and turned == ["handheld-sync"]
-
-
-# -- the live catalogue ------------------------------------------------------
-
-def test_live_official_remembers_a_failure(monkeypatch):
+def test_live_preview_uses_fixed_origin_and_caches(monkeypatch):
     calls = []
-
-    def fake(fetch=None):
-        calls.append(1)
-        return {"error": "offline"}
-
-    monkeypatch.setattr(hub, "official_catalogue", fake)
-    monkeypatch.setitem(caps._live_state, "failed_at", 0.0)
-    assert caps.live_official() == [] and caps.live_official() == []
-    assert len(calls) == 1, "a failed read is not retried at once"
+    def fetch(url):
+        calls.append(url)
+        return {"plugins": [plugin("brand-new")]}
+    monkeypatch.setattr(caps, "_live_state", {})
+    assert [r["slug"] for r in caps.live_official(fetch)] == ["brand-new"]
+    assert caps.live_official(fetch)
+    assert calls == [hub.OFFICIAL_CATALOGUE_URL]
 
 
-def test_live_official_returns_items(monkeypatch):
-    monkeypatch.setattr(hub, "official_catalogue", lambda fetch=None: {"items": [plugin("x")]})
-    monkeypatch.setitem(caps._live_state, "failed_at", 0.0)
-    assert [r["slug"] for r in caps.live_official()] == ["x"]
+def test_live_preview_negatively_caches_failures(monkeypatch):
+    calls = []
+    def fetch(url):
+        calls.append(url)
+        raise OSError("offline")
+    monkeypatch.setattr(caps, "_live_state", {})
+    assert caps.live_official(fetch) == [] and caps.live_official(fetch) == []
+    assert len(calls) == 1
 
 
-# -- hub.follow_official_catalogue ------------------------------------------
-
-def fake_sources(existing):
-    added = []
-    module = SimpleNamespace(
-        read_sources=lambda root: existing,
-        add_source=lambda root, name, url: added.append((name, url)))
-    return module, added
-
-
-def test_follow_adds_the_live_source_once(monkeypatch, tmp_path):
-    module, added = fake_sources([])
-    monkeypatch.setattr(hub, "available", lambda: True)
-    monkeypatch.setattr(hub, "_import", lambda: (module, None))
-    assert hub.follow_official_catalogue(home=tmp_path) == {"ok": True, "status": "added"}
-    assert added == [(hub.OFFICIAL_LIVE_SOURCE, hub.OFFICIAL_CATALOGUE_URL)]
-
-
-def test_follow_is_a_no_op_when_present(monkeypatch, tmp_path):
-    present = SimpleNamespace(name=hub.OFFICIAL_LIVE_SOURCE, location=hub.OFFICIAL_CATALOGUE_URL)
-    module, added = fake_sources([present])
-    monkeypatch.setattr(hub, "available", lambda: True)
-    monkeypatch.setattr(hub, "_import", lambda: (module, None))
-    assert hub.follow_official_catalogue(home=tmp_path)["status"] == "present"
-    assert added == []
-
-
-def test_follow_refuses_a_name_that_points_elsewhere(monkeypatch, tmp_path):
-    other = SimpleNamespace(name=hub.OFFICIAL_LIVE_SOURCE, location="https://evil.example/x.json")
-    module, added = fake_sources([other])
-    monkeypatch.setattr(hub, "available", lambda: True)
-    monkeypatch.setattr(hub, "_import", lambda: (module, None))
-    out = hub.follow_official_catalogue(home=tmp_path)
-    assert not out["ok"] and "rom-hub catalog remove" in out["error"] and added == []
-
-
-def test_follow_needs_rom_hub(monkeypatch, tmp_path):
-    monkeypatch.setattr(hub, "available", lambda: False)
-    assert not hub.follow_official_catalogue(home=tmp_path)["ok"]
+@pytest.mark.parametrize(("status", "chunks"), [(302, []), (200, [b"x" * (1024 * 1024 + 1)])])
+def test_live_preview_fetch_applies_redirect_and_size_policy(status, chunks, monkeypatch):
+    import requests
+    class Response:
+        status_code = status
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def iter_content(self, size): return iter(chunks)
+    def get(url, **kwargs):
+        assert url == hub.OFFICIAL_CATALOGUE_URL
+        assert kwargs == {"allow_redirects": False, "stream": True, "timeout": (4, 3)}
+        return Response()
+    monkeypatch.setattr(requests, "get", get)
+    with pytest.raises(ValueError):
+        caps._read_live_catalogue(hub.OFFICIAL_CATALOGUE_URL)
 
 
 # -- HTTP --------------------------------------------------------------------
@@ -405,7 +309,10 @@ def server(tmp_path, monkeypatch):
     from romarr.app import ROMarr, make_handler
 
     rows = catalogue(plugin("snes-search"), plugin("cover-art", installed=True, enabled=True))
-    monkeypatch.setattr(hub, "plugins", lambda *a, **k: rows)
+    def local_plugins(*, local_only):
+        assert local_only
+        return rows
+    monkeypatch.setattr(hub, "plugins", local_plugins)
     monkeypatch.setattr(hub, "searchable_plugins", lambda *a, **k: [])
     monkeypatch.setattr(caps, "live_official", lambda fetch=None: [plugin("brand-new")])
     service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"), "ROMARR_API_KEY": "k"})
@@ -439,10 +346,18 @@ def test_the_directory_lists_features_and_plugins(server):
     code, data = call(server + "/api/v1/capabilities")
     assert code == 200
     ids = {i["id"] for i in data["items"]}
-    assert {"plugin:snes-search", "plugin:cover-art", "plugin:brand-new"} <= ids
+    assert {"plugin:snes-search", "plugin:cover-art"} <= ids
+    assert "plugin:brand-new" not in ids
     assert any(i.startswith("feature:") for i in ids)
     assert data["matched"] == len(data["items"]) and data["here"] in caps.OS_KEYS
     assert data["os_labels"] == caps.OS_LABELS
+
+
+def test_the_directory_explicit_live_preview(server):
+    code, data = call(server + "/api/v1/capabilities?live=1")
+    assert code == 200 and "plugin:brand-new" in {i["id"] for i in data["items"]}
+    assert call(server + "/api/v1/capabilities/activate", {"id": "plugin:brand-new"})[0] == 404
+    assert call(server + "/api/v1/capabilities/activate", {"id": "plugin:snes-search"}, key=None)[0] == 401
 
 
 def test_the_directory_filters(server):
