@@ -458,10 +458,11 @@ class CloudJobs:
         stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
         name = f"romarr-settings-{stamp}.json"
         from .ops import make_backup
-        # The same envelope Settings -> Backup writes and Restore reads, with
-        # every credential (API key, password hash, 2FA secret and recovery
-        # codes, client passwords) stripped.
-        payload = json.dumps(make_backup(dict(self.svc.store.settings)), indent=1, default=str)
+        # The same envelope Settings -> Backup writes and Restore reads.
+        # Protected-mode cloud backups export only typed basic preferences.
+        payload = json.dumps(make_backup(
+            dict(self.svc.store.settings), cipher=getattr(self.svc.store, "state_crypto", None)),
+            indent=1, default=str)
         fd, tmp = tempfile.mkstemp(dir=str(self.cloud.data_dir), prefix=".cloud-settings-",
                                    suffix=".json")
         try:
