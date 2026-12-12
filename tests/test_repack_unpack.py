@@ -547,3 +547,69 @@ def test_reconciliation_skips_private_unpack_stages():
     from romarr.app import ROMarr as Service
     source = inspect.getsource(Service)
     assert "repack_unpack.STAGING_PREFIX" in source.split("def reconcile_platform", 1)[1].split("\n    def ", 1)[0]
+
+
+def test_a_worker_that_cannot_start_frees_its_slot(tmp_path, monkeypatch):
+    """A failed thread start must not hold the only slot forever (review thread)."""
+    jobs = ru.UnpackJobs(workers=1)
+
+    def no_threads(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(ru.threading.Thread, "start", no_threads)
+    job = jobs.start("k1", ("a",), lambda: tmp_path, stage=tmp_path / "k1")
+    assert (job.state, "could not start" in job.reason) == ("skipped", True)
+    monkeypatch.undo()
+    assert jobs.finish("k1", ("a",)) is job
+    second = jobs.start("k2", ("b",), lambda: tmp_path, stage=tmp_path / "k2")
+    assert second is not None, "the slot was never released"
+
+
+def test_finished_jobs_nobody_collects_are_reaped(tmp_path):
+    import time
+    jobs = ru.UnpackJobs(workers=2)
+    jobs.start("kept", ("a",), lambda: tmp_path, stage=tmp_path / "kept")
+    jobs.start("gone", ("b",), lambda: tmp_path, stage=tmp_path / "gone")
+    deadline = time.monotonic() + 10
+    while any(j.state == "running" for j in list(jobs._jobs.values())):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert jobs.stages() == {str(tmp_path / "kept"), str(tmp_path / "gone")}
+    assert jobs.reap({"kept"}) == [tmp_path / "gone"]
+    assert jobs.stages() == {str(tmp_path / "kept")}
+
+
+def test_innoextract_only_sees_reported_files(tmp_path):
+    download = tmp_path / "dl"
+    download.mkdir()
+    for name in ("setup.exe", "setup-1.bin", "setup-2.bin"):
+        (download / name).write_bytes(b"x")
+    installer = ru._isolate(download / "setup.exe",
+                            [download / "setup.exe", download / "setup-1.bin"],
+                            tmp_path / "input")
+    assert installer == tmp_path / "input" / "setup.exe"
+    assert sorted(p.name for p in (tmp_path / "input").iterdir()) == ["setup-1.bin", "setup.exe"]
+
+
+def test_the_staging_key_names_the_download_client():
+    assert ru.staging_key("/dl/x", "rel", "qbit", "abc") != ru.staging_key("/dl/x", "rel", "tr", "abc")
+
+
+@posix_only
+def test_a_confirmation_saved_during_the_unpack_wins(tmp_path, monkeypatch, verdicts):
+    """The tree confirmed in Queue is the tree imported (review thread)."""
+    real_scan = app_module.scanners.scan
+    rows = []
+
+    def scan_then_confirm(settings, env, target, session=None):
+        if ru.STAGING_PREFIX in str(target) and rows:
+            rows[0].import_intent = {"token": "confirmed during the unpack"}
+        return real_scan(settings, env, target, session)
+
+    monkeypatch.setattr(app_module.scanners, "scan", scan_then_confirm)
+    service, root, _row, results, _ = _sweep(
+        tmp_path, monkeypatch, unpack_pc_repacks=True,
+        before=lambda _service, row: rows.append(row), **SCANNER)
+    assert not (root / "win" / NAME / "HollowQuest.exe").exists()
+    assert not any("Unpacked the" in d for d in _unpack_events(service)), results
+    assert not service._unpack_publishing, "reservations end with the sweep"

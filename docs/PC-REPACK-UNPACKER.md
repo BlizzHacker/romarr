@@ -26,7 +26,7 @@ Most current FitGirl and DODI releases store their data as FreeArc archives pack
 
 The unpacker needs about twice the repack's size free beside the library.
 
-Unpacking runs on its own background worker, one repack at a time, never inside the import sweep: other imports and scheduled jobs carry on, and the repack imports on the first sweep after its unpack finishes (each tool run is capped at six hours). Queue always reviews the download as the installer set, so a download waiting for that review, or one you already confirmed, is imported as the installer set you reviewed, without unpacking.
+Unpacking runs on its own background worker, one repack at a time, never inside the import sweep: other imports and scheduled jobs carry on, and the repack imports on a later sweep after its unpack finishes (each tool run is capped at six hours). That sweep scans the unpacked files first; if a scanner cannot give a verdict, a sweep after that tries again. With automatic import turned off, no sweep runs by itself: run **Import completed** again once the unpack has finished. When the download client reports which files it delivered, innoextract only sees those files, so a stray data slice beside the installer is never read. An unpack that nothing collects (its download was removed, confirmed as the installer set, or unpacking was turned off) is deleted by the next sweep after it finishes, and Health does not report a stage an unpack still owns. Queue always reviews the download as the installer set, so a download waiting for that review, or one you already confirmed, is imported as the installer set you reviewed, without unpacking.
 
 ## Requirements
 

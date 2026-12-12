@@ -397,6 +397,31 @@ def _safe_name(name: str) -> str:
     return cleaned or "game"
 
 
+def _isolate(installer: Path, members, into: Path) -> Path:
+    """A copy of the installer's folder holding only reported files, as links.
+
+    innoextract finds an installer's data slices (`setup-1.bin` and so on) by
+    name beside it, so given the download's own `setup.exe` it would also read
+    a slice the download client never reported. Pointing it at this folder
+    limits it to the files the client delivered.
+    """
+    into.mkdir()
+    wanted = {Path(m) for m in members}
+    for path in _files(installer.parent, depth=0):
+        if path not in wanted and path != installer:
+            continue
+        link = into / path.name
+        try:
+            link.symlink_to(path)
+        except OSError:
+            try:
+                os.link(path, link)
+            except OSError as err:
+                raise UnpackSkipped("the download's reported files could not be set "
+                                    f"apart from the rest: {err}") from err
+    return into / installer.name
+
+
 def unpack(download: Path, staging_root: Path, *, key: str, name: str | None = None,
            members=None) -> Path:
     """Unpack the repack in `download` and return its game folder.
@@ -432,9 +457,13 @@ def unpack(download: Path, staging_root: Path, *, key: str, name: str | None = N
         work.mkdir(parents=True)
         inno_out = work / "innoextract"
         inno_out.mkdir()
+        installer = repack.installer
+        if members is not None:
+            installer = _isolate(repack.installer, members, work / "input")
         run_restricted([tool, "--extract", "--silent", "--exclude-temp", "--progress=0",
                         "--color=0", "--collisions=rename", "--timestamps=none",
-                        "--output-dir", str(inno_out), str(repack.installer)], work)
+                        "--output-dir", str(inno_out), str(installer)], work)
+        shutil.rmtree(work / "input", ignore_errors=True)
         check_tree(inno_out)
         game = work / _safe_name(name or download.name)
         app = inno_out / "app"
@@ -462,6 +491,7 @@ class UnpackJob:
 
     key: str
     owner: tuple
+    stage: Path | None = None   # the folder the job writes, removed when it is done with
     state: str = "running"      # running | done | skipped
     folder: Path | None = None
     reason: str = ""
@@ -498,11 +528,34 @@ class UnpackJobs:
             job = self._jobs.get(key)
             return job is not None and job.state == "running"
 
-    def start(self, key: str, owner: tuple, work) -> UnpackJob | None:
+    def stages(self) -> set[str]:
+        """Every folder a job still owns, running or waiting to be collected."""
+        with self._lock:
+            return {str(job.stage) for job in self._jobs.values() if job.stage is not None}
+
+    def reap(self, seen) -> list[Path]:
+        """Drop finished jobs no download asked for this sweep; return their stages.
+
+        A job's download was removed, confirmed as the installer set in Queue,
+        or unpacking was turned off: nothing will collect its output, so its
+        stage is freed. A running job is left alone and reaped once it ends.
+        """
+        out = []
+        with self._lock:
+            for key in [k for k, j in self._jobs.items()
+                        if k not in seen and j.state != "running"]:
+                job = self._jobs.pop(key)
+                if job.stage is not None:
+                    out.append(job.stage)
+        return out
+
+    def start(self, key: str, owner: tuple, work, *, stage: Path | None = None) -> UnpackJob | None:
         """Start `work()` for `key`, or None when every worker is busy.
 
         `work` returns the unpacked game folder or raises `UnpackSkipped` or
-        `OSError`; either becomes the job's `skipped` reason.
+        `OSError`; either becomes the job's `skipped` reason. `stage` is the
+        folder the job writes; the caller removes that folder, and no other,
+        when it is done with the job.
         """
         with self._lock:
             existing = self._jobs.get(key)
@@ -510,7 +563,7 @@ class UnpackJobs:
                 return existing if existing.owner == owner else None
             if not self._slots.acquire(blocking=False):
                 return None
-            job = self._jobs[key] = UnpackJob(key, owner)
+            job = self._jobs[key] = UnpackJob(key, owner, stage)
 
         def run() -> None:
             state, folder, reason = "skipped", None, ""
@@ -529,7 +582,14 @@ class UnpackJobs:
                     job.state, job.folder, job.reason = state, folder, reason
                 self._slots.release()
 
-        threading.Thread(target=run, name=f"repack-unpack-{key[-8:]}", daemon=True).start()
+        try:
+            threading.Thread(target=run, name=f"repack-unpack-{key[-8:]}", daemon=True).start()
+        except RuntimeError as err:
+            # No thread, so `run` never releases the slot: do it here, and
+            # let the caller import the installer set instead.
+            with self._lock:
+                job.state, job.reason = "skipped", f"the unpacker could not start: {err}"
+            self._slots.release()
         return job
 
     def finish(self, key: str, owner: tuple) -> UnpackJob | None:
