@@ -122,6 +122,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/queue": ("GET", "Active downloads (legacy path)."),
     "/api/v1/history": ("GET", "What ROMarr has done."),
     "/api/v1/config": ("GET", "Settings, with every credential masked."),
+    "/api/v1/widget": ("GET", "Read cached dashboard counts and the last import timestamp. Requires the X-Api-Key header."),
     "/api/v1/system/status": ("GET", "Health of every dependency, plus play-route counts."),
     "/api/v1/system/counts": ("GET", "Library and queue sizes. `games` is "
                                      "every row the library server holds; "
@@ -976,6 +977,19 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
             },
         }}},
     }
+    widget = paths["/api/v1/widget"]["get"]
+    widget["security"] = [{"ApiKey": []}]
+    widget["responses"]["200"]["content"] = {"application/json": {"schema": {
+        "type": "object",
+        "required": ["games", "wanted", "queued", "failed", "last_import"],
+        "properties": {
+            "games": {"type": ["integer", "null"], "minimum": 0},
+            "wanted": {"type": "integer", "minimum": 0},
+            "queued": {"type": "integer", "minimum": 0},
+            "failed": {"type": "integer", "minimum": 0},
+            "last_import": {"type": ["string", "null"], "format": "date-time"},
+        },
+    }}}
     _guide_contracts(paths)
 
     return {

@@ -8341,6 +8341,10 @@ class ROMarr:
                 "games_catalogued": split["catalogued"],
                 "missing": len(self.store.wanted), "queued": queued}
 
+    def widget_status(self) -> dict:
+        """Return display-only dashboard metrics without probing any backend."""
+        return {"games": self._count_cache[0], **self.store.widget_counts()}
+
     def library_split(self) -> dict:
         """On disk here, catalogued elsewhere, and the total of both.
 
@@ -14309,6 +14313,14 @@ def make_handler(service: ROMarr):
                     self.send_header("Content-Length", str(len(body)))
                     self.end_headers()
                     return self.wfile.write(body)
+            if path == "/api/v1/widget":
+                # Dashboards send a header, never a credential in a logged URL.
+                # Require it independently of the browser's auth mode.
+                key = self.headers.get("X-Api-Key", "")
+                if key.isascii() and service.auth.check_key(key):
+                    return self._guard(handler)
+                self.close_connection = True
+                return self._json(401, {"error": "Send a valid X-Api-Key header"})
             if (path in self.OPEN_PATHS
                     or path in ("/favicon.ico", "/favicon.svg", "/manifest.webmanifest",
                                 "/service-worker.js", "/app-icon-192.png", "/app-icon-512.png")
@@ -15105,6 +15117,10 @@ def make_handler(service: ROMarr):
                 return self._json(200, service.safe_settings())
             if route.path == "/api/v1/system/status":
                 return self._json(200, service.status())
+            if route.path == "/api/v1/widget":
+                return self._send(200, json.dumps(service.widget_status()).encode(),
+                                  "application/json",
+                                  (("Cache-Control", "private, no-store"),))
             if route.path == "/api/v1/system/counts":
                 return self._json(200, service.counts())
             if route.path == "/api/v1/system/apikey":
