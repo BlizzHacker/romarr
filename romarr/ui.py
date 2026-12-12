@@ -4964,9 +4964,18 @@ async function discoverPlatform(){
 }
 
 RENDER.peers=async()=>{
-  const d=await j('/api/v1/peer').catch(()=>({peers:[]}));
+  const version=pageVersion;
+  const current=()=>activePage==='peers'&&pageVersion===version;
+  const [d,hx]=await Promise.all([
+    j('/api/v1/peer',undefined,true).catch(()=>null),
+    j('/api/v1/hashes').catch(()=>({count:0})),
+  ]);
+  if(!current()) return;
+  if(!d||d.error){
+    $('#page').innerHTML='<div class="empty">Could not load friends. Reopen Friends to retry.</div>';
+    return;
+  }
   const list=d.peers||[];
-  const hx=await j('/api/v1/hashes').catch(()=>({count:0}));
   const scopeLabel={none:'Nothing',platforms:'Named platforms only',
     verified:'Verified dumps only',libraries:'Chosen libraries only',all:'Everything'};
   const accessLabel={catalogue:'See titles only',stream:'Play here',
@@ -5126,24 +5135,24 @@ RENDER.peers=async()=>{
             :`<button data-pconfirm="${esc(p.peer_id)}">Confirm</button>`}
           <button data-prevoke="${esc(p.peer_id)}">Remove</button>
         </div></td></tr>`).join('')}</tbody></table>
-      <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px;font-size:12px">
-        <label class="check" style="margin:0"><input type="checkbox" id="p-ready"${d.ready_to_play?' checked':''}>
-          <span>Set up the emulator for games I copy, so they are ready to play</span></label>
-        <span class="dim">${d.emulators_folder
-          ?`Emulators folder you can share: <code>${esc(d.emulators_folder)}</code>`
-          :'No <code>emulators</code> folder found beside your libraries to share.'}</span>
-      </div>
-      <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px">
-        <label for="p-bios" class="dim">BIOS folder</label>
-        <input type="text" id="p-bios" style="flex:1;min-width:240px" value="${esc(d.bios_folder_setting||'')}"
-          placeholder="${esc(d.bios_folder||'\\\\nas\\games\\bios  (one folder per platform)')}">
-        <button class="mini" id="p-bios-save">Save</button>
-        <span class="dim" id="p-bios-found">${d.bios_folder?'Using <code>'+esc(d.bios_folder)+'</code>':''}</span>
-      </div>
+      </div>`:'<div class="empty">No friends yet. Invite someone, or paste an invitation they sent you.</div>'}
+    <div class="card"><h3>Transfer and sharing settings</h3>
+      <label class="check"><input type="checkbox" id="p-ready"${d.ready_to_play?' checked':''}>
+        <span>Set up the emulator for games I copy, so they are ready to play</span></label>
+      <p class="help">Friends can only download from these folders when you explicitly allow access to emulators and BIOS.
+        Leave either path blank to look beside your libraries instead.</p>
+      ${[['bios','BIOS folder',d.bios_folder_setting,d.bios_folder],
+        ['emu','Emulators folder',d.emulators_folder_setting,d.emulators_folder]].map(([id,label,setting,found])=>`
+        <form class="row" id="p-share-${id}" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+          <label for="p-${id}-path">${label}</label>
+          <input type="text" id="p-${id}-path" style="flex:1;min-width:240px" value="${esc(setting||'')}"
+            placeholder="${esc(found||'Automatic')}">
+          <button class="mini" type="submit">Save</button>
+          <span class="dim" id="p-${id}-found">${found?'Using <code>'+esc(found)+'</code>':'No folder found'}</span>
+        </form>`).join('')}
       <div id="p-transfers" style="margin-top:14px"></div>
       <div id="p-emus"></div>
-      <div id="p-shelf"></div></div>`
-      :'<div class="empty">No friends yet. Invite someone, or paste an invitation they sent you.</div>'}`;
+      <div id="p-shelf"></div></div>`;
 
   //: Two halves, shown as two halves. The link is safe to paste anywhere a
   //: link goes because it authorises nothing; the code is the credential and
@@ -5303,22 +5312,40 @@ RENDER.peers=async()=>{
     friendShelf(b.dataset.pbrowse));
   document.querySelectorAll('[data-pemu]').forEach(b=>b.onclick=()=>
     friendEmulators(b.dataset.pemu, d.emulator_source));
-  const biosSave=$('#p-bios-save');
-  if(biosSave) biosSave.onclick=async()=>{
-    const r=await j('/api/v1/peer/bios-folder',{method:'POST',
-      headers:{'content-type':'application/json'},
-      body:JSON.stringify({path:$('#p-bios').value})});
-    if(r.ok){
-      $('#p-bios-found').innerHTML=r.folder?'Using <code>'+esc(r.folder)+'</code>':'No BIOS folder found';
-      toast('BIOS folder saved');
-    }else toast(r.error||'Could not use that folder');
-  };
+  [['bios','bios-folder'],['emu','emulators-folder']].forEach(([id,endpoint])=>{
+    const form=$('#p-share-'+id);
+    form.onsubmit=async(event)=>{
+      event.preventDefault();
+      const button=form.querySelector('button');
+      if(button.disabled) return;
+      button.disabled=true;
+      try{
+        const r=await j('/api/v1/peer/'+endpoint,{method:'POST',
+          headers:{'content-type':'application/json'},
+          body:JSON.stringify({path:$('#p-'+id+'-path').value})});
+        if(!current()) return;
+        if(!r.ok){toast(r.error||'Could not use that folder');return;}
+        $('#p-'+id+'-found').innerHTML=r.folder?'Using <code>'+esc(r.folder)+'</code>':'No folder found';
+        toast('Folder saved');
+      }catch(_){if(current()) toast('Could not save that folder');}
+      finally{button.disabled=false;}
+    };
+  });
   const ready=$('#p-ready');
-  if(ready) ready.onchange=async()=>{
-    const r=await j('/api/v1/friends/emulators/source',{method:'POST',
-      headers:{'content-type':'application/json'},
-      body:JSON.stringify({ready_to_play:ready.checked})});
-    toast(r.ready_to_play?'Copied games will be set up ready to play':'Copied games are imported only');
+  ready.onchange=async()=>{
+    const checked=ready.checked;
+    ready.disabled=true;
+    try{
+      const r=await j('/api/v1/friends/emulators/source',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify({ready_to_play:checked})});
+      if(!r.ok) throw new Error(r.error||'Could not save transfer settings');
+      if(current()){
+        ready.checked=r.ready_to_play;
+        toast(r.ready_to_play?'Copied games will be set up ready to play':'Copied games are imported only');
+      }
+    }catch(_){
+      if(current()){ready.checked=!checked;toast('Could not save transfer settings');}
+    }finally{ready.disabled=false;}
   };
 
   //: Poll while the background read is running, so the page shows it moving
@@ -8257,6 +8284,36 @@ const sel=(k,label,options,val,help='')=>`<div class="field"><label>${label}</la
     `<option value="${v}"${String(val)===v?' selected':''}>${t}</option>`).join('')}</select>
   ${help?`<div style="color:var(--dim);font-size:11.5px;margin-top:4px">${help}</div>`:''}</div>`;
 
+// A small settings form embedded in a page with unrelated actions.
+const inlineConfig=(id,title,body)=>`<form class="card" id="${id}">
+  <h3>${title}</h3>${body}<button class="btn" type="submit">${esc(t('Save'))}</button></form>`;
+function wireInlineConfig(id, afterSave){
+  const form=document.getElementById(id);
+  if(!form) return;
+  form.onsubmit=async(event)=>{
+    event.preventDefault();
+    const button=form.querySelector('button[type="submit"]');
+    if(button.disabled||!form.reportValidity()) return;
+    const patch={};
+    form.querySelectorAll('[data-k]').forEach(el=>{
+      patch[el.dataset.k]=el.type==='checkbox'?el.checked
+        :el.type==='number'?el.valueAsNumber:el.value.trim();
+    });
+    button.disabled=true;
+    try{
+      const saved=await j('/api/v1/config',{method:'PUT',
+        headers:{'content-type':'application/json'},body:JSON.stringify(patch)});
+      if(saved.error){toast(saved.error);return;}
+      Object.keys(patch).forEach(k=>{SETTINGS[k]=saved[k];});
+      if(form.isConnected){
+        if(afterSave) afterSave(saved);
+        toast(t('Saved'));
+      }
+    }catch(_){if(form.isConnected) toast('Could not save settings');}
+    finally{button.disabled=false;}
+  };
+}
+
 const mapLines=m=>(m||[]).map(x=>(x.remote||'')+' = '+(x.local||'')).join('\n');
 const folderLines=m=>Array.isArray(m)
   ?m.map(x=>(x.platform||x.slug||'')+' = '+(x.folder||x.name||'')).join('\n')
@@ -8936,7 +8993,14 @@ RENDER.clients=async()=>{
       bot-detection challenge is reported as unavailable rather than worked
       around.</p>`:''}
     </details>
-  </div>`;
+  </div>`+inlineConfig('download-handling-settings','Failed and stalled downloads',
+    chk('blocklist_failed_downloads','Blocklist failed downloads and look for replacements',
+      SETTINGS.blocklist_failed_downloads!==false)
+    +fld('stalled_timeout_minutes','Stalled download timeout (minutes)',
+      SETTINGS.stalled_timeout_minutes??180,'number','required min="0" max="2147483647" step="1"')
+    +'<p class="help">Set the timeout to 0 to leave stalled downloads alone. '
+    +'A stalled download is only replaced when both the blocklist and timeout are enabled.</p>');
+  wireInlineConfig('download-handling-settings');
   $('#c-add').onclick=()=>addItem('downloadclient');
   const quickBtn=$('#c-quick-builtin');
   if(quickBtn) quickBtn.onclick=async()=>{
@@ -9102,7 +9166,12 @@ RENDER.libraries=async()=>{
         <td><div class="rowact">${['folder','retrobat'].includes(String(l.type||'').toLowerCase())?`<button class="btn ghost" data-lscrape="${esc(l.id||'')}">Scrape media</button> `:''}<button class="btn ghost" data-lshell="${esc(l.url||'')}" data-lname="${esc(l.name||'')}">Open in Shell</button> <button data-ledit="${i}">Edit</button></div></td>
         </tr>`).join('')}</tbody></table>`
     :'<div class="empty">No library yet. Add one, or nothing can be imported.</div>'}
-  </div><div id="l-scrape"></div>`;
+  </div><div id="l-scrape"></div>`+inlineConfig('romm-link-settings','RomM links',
+    fld('romm_public_url','Public RomM URL (optional)',SETTINGS.romm_public_url||'',
+      'url','placeholder="https://romm.example.com"')
+    +'<p class="help">Address your browser uses to open RomM when one library is configured. '
+    +'A public URL set on that library takes priority. Leave blank to use its configured address.</p>');
+  wireInlineConfig('romm-link-settings');
   $('#l-add').onclick=()=>addItem('library');
   document.querySelectorAll('[data-lscrape]').forEach(b=>b.onclick=()=>scrapePreview(b.dataset.lscrape));
   document.querySelectorAll('[data-lshell]').forEach(b=>b.onclick=()=>{
@@ -9448,6 +9517,12 @@ RENDER.general=async()=>{
       the issuer blank to keep it off. Set your public URL above first — the
       callback is <code>&lt;public-url&gt;/oidc/callback</code>, which is the
       redirect URI to register with your provider.</p>`
+  +`<div class="panel-note${SETTINGS.oidc_signature_verification_requested===false?' panel-warn':''}">
+    OIDC signature verification setting: <b>${SETTINGS.oidc_signature_verification_requested===false
+      ?'Disabled':'Enabled'}</b> (read-only).
+    ${SETTINGS.oidc_signature_verification_requested===false
+      ?' Warning: ROMarr is not checking token signatures. Re-enable verification in your server configuration.'
+      :' Asymmetric signatures require the cryptography package. Without it, eligible HTTPS providers use TLS channel trust instead.'}</div>`
   +chk('oidc_enabled','Enable OIDC sign-in',SETTINGS.oidc_enabled)
   +fld('oidc_display_name','Button label',SETTINGS.oidc_display_name||'SSO',
        'text','placeholder="Authentik"')
@@ -11305,9 +11380,15 @@ RENDER.collections=async()=>{
          +'then come back here.</p>'))
     +'<div id="csrc-jobs" style="margin-top:10px"></div></div></details>'
     +'<div class="card" style="margin-top:16px"><h3>Sets in progress</h3>'
-    +'<p class="help">Each set requests a few titles per pass, by itself every '+esc(String(passMinutes))
-    +' minutes. <b>Run next</b> does a pass now. Requested games show up under Queue and Wanted like any other request.</p>'
-    +'<div id="cbatch"></div></div>';
+    +'<p class="help">Each set requests a few titles per pass, by itself every <span id="collection-pass-minutes">'
+    +esc(String(passMinutes))+'</span> minutes. <b>Run next</b> does a pass now. Requested games show up under Queue and Wanted like any other request.</p>'
+    +'<div id="cbatch"></div></div>'
+    +inlineConfig('collection-schedule-settings','Collection schedule',
+      fld('collection_batch_interval_minutes','Minutes between automatic set passes',passMinutes,
+        'number','required min="1" max="2147483647" step="1"'));
+  wireInlineConfig('collection-schedule-settings',saved=>{
+    $('#collection-pass-minutes').textContent=String(saved.collection_batch_interval_minutes);
+  });
   const showAllSources=$('#csrc-show-all');
   if(showAllSources)showAllSources.onclick=e=>{
     e.preventDefault();

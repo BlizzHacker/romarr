@@ -498,6 +498,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # only outright failures to be retired. Generous by default: a large disc
     # image on a thin swarm is slow, not dead.
     "stalled_timeout_minutes": 180,
+    "collection_batch_interval_minutes": 10,
     # Maximum number of rows kept in the Activity queue (50-50,000). Failed
     # entries are trimmed before active downloads when the cap is reached.
     "max_queue": 500,
@@ -1225,7 +1226,30 @@ class Store:
                 if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
                     raise ValueError("FlareSolverr URL must start with http:// or https://")
             patch = dict(patch, flaresolverr_url=raw_solver)
+        if "romm_public_url" in patch:
+            from urllib.parse import urlsplit
+            value = patch["romm_public_url"]
+            if not isinstance(value, str):
+                raise ValueError("RomM public URL must be text")
+            value = value.strip()
+            try:
+                parts = urlsplit(value)
+                if parts.port == 0:
+                    raise ValueError("Port must be positive")
+            except ValueError as exc:
+                raise ValueError("Invalid RomM public URL") from exc
+            if value and (parts.scheme not in ("http", "https") or not parts.hostname
+                          or parts.username is not None or parts.password is not None
+                          or parts.query or parts.fragment or any(ch.isspace() for ch in value)):
+                raise ValueError("RomM public URL must be an HTTP(S) address without credentials, query or fragment")
+            patch = dict(patch, romm_public_url=value)
+        for key, minimum in (("stalled_timeout_minutes", 0),
+                             ("collection_batch_interval_minutes", 1)):
+            if key in patch and (type(patch[key]) is not int or patch[key] < minimum
+                                 or patch[key] > 2_147_483_647):
+                raise ValueError(f"{key} must be a whole number of minutes from {minimum} to 2147483647")
         for key in ("compress_switch_imports", "compress_switch_xci", "auto_clear_failed_queue",
+                    "blocklist_failed_downloads",
                     "decompress_switch_imports"):
             if key in patch and not isinstance(patch[key], bool):
                 raise ValueError(f"{key} must be true or false")
