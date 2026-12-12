@@ -32,7 +32,7 @@ def test_reviewed_roles_route_to_one_romm_game(tmp_path,layout,prefix):
     assert routes=={"Fixture Game.nsp":"Fixture Game/Fixture Game.nsp","Fixture Game update.nsp":"Fixture Game/update/Fixture Game update.nsp","Fixture Game DLC.nsp":"Fixture Game/dlc/Fixture Game DLC.nsp"}
     outcomes=import_rom(source,resolve("switch"),root,layout=layout,selected_primaries=list(routes),bundle_routes=routes)
     assert all(o.ok for o in outcomes)
-    assert set(str(p.relative_to(root)) for p in root.rglob("*.nsp"))=={prefix+"/"+route for route in routes.values()}
+    assert set(p.relative_to(root).as_posix() for p in root.rglob("*.nsp"))=={prefix+"/"+route for route in routes.values()}
     assert source.exists()
 
 
@@ -110,7 +110,7 @@ def test_http_requires_final_tree_review_and_persists_roles(tmp_path,monkeypatch
         body={"index":0,"token":p["token"],"choices":roles(),"mode":"single"}
         assert "Review the final" in requests.post(base,headers=headers,json={**body,"confirm":True}).json()["error"]
         reviewed=requests.post(base,headers=headers,json={**body,"review":True}).json()["preview"]
-        assert reviewed["planned_destinations"]["Fixture Game DLC.nsp"].endswith("/Fixture Game/dlc/Fixture Game DLC.nsp")
+        assert reviewed["planned_destinations"]["Fixture Game DLC.nsp"].replace("\\", "/").endswith("/Fixture Game/dlc/Fixture Game DLC.nsp")
         assert (tmp_path/"state.json").read_bytes()==before and not (tmp_path/"library").exists()
         answer=requests.post(base,headers=headers,json={**body,"confirm":True,"reviewed_destinations":reviewed["planned_destinations"]}).json()
         assert answer["ok"]

@@ -67,7 +67,7 @@ def test_worker_never_intercepts_requests_or_writes_browser_storage():
     events.install();events.activate({waitUntil:p=>{}});
     if(claimed!==1||skipped!==1)throw Error('Lifecycle failed');
     """.replace("WORKER", json.dumps(ui.service_worker()))
-    subprocess.run([node, "-e", script], check=True)
+    subprocess.run([node, "-"], input=script, text=True, encoding="utf-8", check=True)
 
 
 def test_extension_rejects_unsafe_profiles_and_packages_reproducibly(tmp_path):
@@ -250,4 +250,4 @@ const watchdog=setTimeout(()=>{console.error('popup harness timed out');process.
   console.log('popup deferred initialization, retry, double-remove, overlapping add/remove, rollback, and 20-profile limit passed');
 })().then(()=>clearTimeout(watchdog)).catch(error=>{clearTimeout(watchdog);console.error(error);process.exitCode=1;});
 """
-    subprocess.run([node, "-e", script], cwd=ROOT, check=True, timeout=15)
+    subprocess.run([node, "-"], input=script, text=True, encoding="utf-8", cwd=ROOT, check=True, timeout=15)

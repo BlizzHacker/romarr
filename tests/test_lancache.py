@@ -145,7 +145,7 @@ def test_status_text():
              {"configured": True, "exit_code": 3}, {"configured": True, "output": ["x"]},
              {"configured": True}]
     src = JS[start:end] + f"process.stdout.write(JSON.stringify({json.dumps(cases)}.map(lancacheRunText)));"
-    out = json.loads(subprocess.run([node, "-e", src], capture_output=True, text=True, check=True).stdout)
+    out = json.loads(subprocess.run([node, "-"], input=src, encoding="utf-8", capture_output=True, text=True, check=True).stdout)
     assert out == ["Set the path to a prefill program and save first.", "Prefilling…",
                    "Last prefill finished.", "Last prefill stopped with exit code 3.",
                    "Last prefill could not finish.", "Not run yet."]

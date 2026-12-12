@@ -1,0 +1,151 @@
+name: Android plugins
+
+# ROM Hub plugins in the Android app. A phone has no git and the app's Python
+# cannot start a second interpreter, so ROM Hub installs each plugin from its
+# forge's archive and runs it on a thread of the app (rom_hub.broker.inprocess).
+# Its pydantic core is published for no Android ABI, so this builds it
+# (scripts/build-android-wheels.sh), builds the app with it, boots an x86_64
+# emulator and runs PluginsTest: the starter pack installs from Settings and
+# every installed plugin answers the host's handshake inside the app.
+
+on:
+  pull_request:
+    paths:
+      - "desktop/android/**"
+      - "romarr/hub.py"
+      - "romarr/preinstalled_plugins.py"
+      - "scripts/build-android-wheels.sh"
+      - "scripts/android_wheel.py"
+      - "scripts/build-android.sh"
+      - ".github/workflows/android-plugins.yml"
+  push:
+    branches: [main]
+    paths:
+      - "desktop/android/**"
+      - "romarr/hub.py"
+      - "romarr/preinstalled_plugins.py"
+      - "scripts/build-android-wheels.sh"
+      - "scripts/android_wheel.py"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-plugins-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  device:
+    name: Plugins on an Android emulator (x86_64, API 34)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Build pydantic-core for Android (arm64-v8a and x86_64)
+        run: ROMARR_BUILD_PYTHON="$(command -v python)" scripts/build-android-wheels.sh
+
+      - name: Android SDK, emulator and system image
+        run: |
+          set -eu
+          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" \
+            "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64" > /dev/null
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "$sdk/platform-tools" >> "$GITHUB_PATH"
+          echo "$sdk/emulator" >> "$GITHUB_PATH"
+
+      - name: Build the app and its device tests
+        run: ROMARR_BUILD_PYTHON="$(command -v python)" ./scripts/build-android.sh assembleDebug assembleDebugAndroidTest
+
+      - name: Boot the emulator
+        timeout-minutes: 17
+        run: |
+          set -eu
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          # avdmanager and the emulator have each looked for AVDs in a
+          # different home on these runners ("Unknown AVD name"), so both
+          # are pointed at one folder.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
+          echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force -n romarr \
+            -k "system-images;android-34;google_apis;x86_64" -d pixel_6 -p "$ANDROID_AVD_HOME/romarr.avd"
+          [ -f "$ANDROID_AVD_HOME/romarr.ini" ] || {
+            echo "::error::avdmanager did not create $ANDROID_AVD_HOME/romarr.ini"; ls -la "$ANDROID_AVD_HOME"; exit 1; }
+          nohup emulator -avd romarr -no-window -no-audio -no-boot-anim -no-snapshot \
+            -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          boot_failed() {
+            echo "::error::$1"
+            # Stop only the process this step started; never wait for cleanup.
+            kill -KILL "$emulator_pid" 2>/dev/null || true
+            tail -50 "$RUNNER_TEMP/emulator.log"
+            exit 1
+          }
+          # Never let an emulator which has not attached to ADB hold the job indefinitely.
+          deadline=$((SECONDS + 900))
+          boot_completed=0
+          while (( (remaining = deadline - SECONDS) > 1 )); do
+            kill -0 "$emulator_pid" 2>/dev/null || boot_failed "Android emulator exited before boot completed."
+            # Reserve a second for SIGKILL and clamp each probe to the time left.
+            probe_seconds=$((remaining - 1 < 5 ? remaining - 1 : 5))
+            if boot_state=$(timeout --kill-after=1s "${probe_seconds}s" adb shell getprop sys.boot_completed 2>/dev/null) \
+                && (( SECONDS < deadline )) && [ "${boot_state//$'\r'/}" = 1 ]; then
+              boot_completed=1
+              break
+            fi
+            remaining=$((deadline - SECONDS))
+            if (( remaining > 0 )); then
+              sleep "$((remaining < 2 ? remaining : 2))"
+            fi
+          done
+          [ "$boot_completed" = 1 ] || boot_failed "Android emulator did not finish booting within 15 minutes."
+          for setting in window_animation_scale transition_animation_scale animator_duration_scale; do
+            timeout --kill-after=2s 10s adb shell settings put global "$setting" 0 \
+              || boot_failed "Android emulator stopped responding during boot setup."
+          done
+
+      - name: Install the starter plugins and start each one inside the app
+        working-directory: desktop/android
+        run: |
+          ./gradlew --no-daemon connectedDebugAndroidTest \
+            -Pandroid.testInstrumentationRunnerArguments.class=org.romarr.android.PluginsTest
+
+      - name: Device log
+        if: always()
+        timeout-minutes: 2
+        # adb waits for a device forever when none booted, which once held
+        # this job until its 90-minute limit and lost the build's own log.
+        run: |
+          if timeout --kill-after=2s 10s adb get-state > /dev/null 2>&1; then
+            timeout --kill-after=2s 60s adb logcat -d -s ROMarrPlugins python.stdout python.stderr TestRunner AndroidRuntime \
+              > logcat.txt 2>&1 || true
+          else
+            echo "No emulator is running, so there is no device log."
+          fi
+
+      - name: Keep the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-plugins
+          path: |
+            logcat.txt
+            ${{ runner.temp }}/emulator.log
+            desktop/android/app/build/reports/androidTests/
+            desktop/android/app/build/outputs/androidTest-results/
+          if-no-files-found: ignore

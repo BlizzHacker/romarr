@@ -62,7 +62,7 @@ def _pill(kind):
     end = JS.index("RENDER.search=", start)
     esc = "const esc=s=>String(s==null?'':s).replace(/[&<>\"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c]));"
     src = esc + JS[start:end] + f"process.stdout.write(JSON.stringify(kindPill({json.dumps(kind)})));"
-    return json.loads(subprocess.run([node, "-e", src], capture_output=True, text=True, check=True).stdout)
+    return json.loads(subprocess.run([node, "-"], input=src, encoding="utf-8", capture_output=True, text=True, check=True).stdout)
 
 
 def test_ui_shows_a_pill_only_when_sure_and_not_the_game():

@@ -102,5 +102,5 @@ def test_translate_helper_falls_back_to_english():
     src = (JS[start:end]
            + "I18N={language:'de',languages:{},strings:{Games:'Spiele'}};"
            + "process.stdout.write(JSON.stringify([t('Games'),t('Not translated')]));")
-    out = subprocess.run([node, "-e", src], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([node, "-"], input=src, encoding="utf-8", capture_output=True, text=True, check=True).stdout
     assert json.loads(out) == ["Spiele", "Not translated"]
