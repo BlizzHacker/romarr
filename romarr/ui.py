@@ -11870,6 +11870,43 @@ RENDER.manualimport=async()=>{
     }
   }
 
+  async function patchImport(row){
+    const btn=row.querySelector('.mi-patch');
+    const normal=row.querySelector('.mi-go');
+    const st=row.querySelector('.mi-st');
+    const filename=row.querySelector('.mi-sidecar').value;
+    const ips=filename.toLowerCase().endsWith('.ips');
+    const digest=ips?prompt('Enter the expected SHA-256 of the original ROM from a trusted patch source. IPS does not check the original ROM by itself.',''):'';
+    if(digest===null)return;
+    if(ips&&!/^[a-f0-9]{64}$/i.test(digest.trim())){
+      st.textContent='Enter a 64-character SHA-256.'; return;
+    }
+    const body={path:row.dataset.path,platform:row.querySelector('.mi-pf').value,
+      sidecar:filename,expected_sha256:digest.trim()};
+    const send=(payload)=>j('/api/v1/manualimport/patch',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    btn.disabled=true;
+    if(normal)normal.disabled=true;
+    st.textContent='Reviewing patch…';
+    try{
+      const d=await send(body);
+      if(!row.isConnected)return;
+      if(!d.ok||!d.preview||!d.review){st.textContent=d.error||'Could not preview patch.';return;}
+      const out=d.preview;
+      if(!confirm('Import a patched copy?\n\n'+filename+' → '+out.filename+'\n'
+        +d.library+' / '+d.directory+'\n\nSource SHA-256: '+out.base_sha256
+        +'\nOutput SHA-256: '+out.output_sha256+'\n\nThe original ROM and patch will not be changed.')){
+        st.textContent='Patch not imported.'; return;
+      }
+      const saved=await send({...body,confirm:true,review:d.review});
+      if(!row.isConnected)return;
+      st.textContent=saved.ok
+        ?'Imported patched copy: '+saved.imported.filename+(saved.warning?' ('+saved.warning+')':'')
+        :saved.error||'Could not import patched copy.';
+    }catch(_){st.textContent='Patch request failed.';}
+    finally{btn.disabled=false;if(normal)normal.disabled=false;}
+  }
+
   const miView=typeof pageVersion==='number'?pageVersion:null;
   let miScanId=0;
   const miPageSize=200;
@@ -11907,7 +11944,12 @@ RENDER.manualimport=async()=>{
            +'<td><select class="mi-pf">'+opts(x.platform)+'</select></td>'
            +'<td class="help" style="margin:0">'+esc(x.reason)+'</td>'
            +'<td>'+(x.hollow?'<span class="pill" style="background:var(--bad);color:#2a0b0b" title="'+esc(x.hollow)+'">EMPTY FILE</span><br>':'')+verdict(x.verdict)+headerPill(x)+'</td>'
-           +'<td><button class="btn mi-go">Import</button></td>'
+           +'<td><button class="btn mi-go">Import</button>'
+           +((x.patch_sidecars||[]).length
+             ?'<div><select class="mi-sidecar" aria-label="Matching patch">'
+              +x.patch_sidecars.map(name=>'<option value="'+esc(name)+'">'+esc(name)+'</option>').join('')
+              +'</select> <button class="btn ghost mi-patch">Review patch import</button></div>'
+             :'')+'</td>'
            +'<td class="mi-st help" style="margin:0"></td></tr>').join('')
          +'</tbody></table>'
         :'<div class="empty-cat"><b>Nothing importable there</b>'
@@ -11920,6 +11962,8 @@ RENDER.manualimport=async()=>{
     out.querySelectorAll('tbody tr').forEach(row=>{
       const btn=row.querySelector('.mi-go');
       if(btn) btn.onclick=()=>adopt(row,false);
+      const patch=row.querySelector('.mi-patch');
+      if(patch)patch.onclick=()=>patchImport(row);
     });
     const all=out.querySelector('#miall');
     if(all) all.onclick=async()=>{

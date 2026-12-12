@@ -203,3 +203,116 @@ def test_path_controls_refuse_traversal_symlinks_and_non_folder_games(configured
         rp.base_path(str(outside_rom), original.parent)
     assert original.read_bytes() == BASE
     assert not list(original.parent.glob("*[*"))
+
+
+@pytest.fixture
+def manual_patch_http(tmp_path):
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+    library = tmp_path / "library"
+    library.mkdir()
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"),
+                  "ROMARR_API_KEY": "test-key", "LIBRARY_KIND": "folder",
+                  "LIBRARY_PATH": str(library), "ROMARR_MANUAL_PATCH_ROOTS": str(incoming)})
+    source = incoming / "Example.nes"
+    source.write_bytes(BASE)
+    svc.store.update_settings({"rescan_after_import": False})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(svc))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{server.server_port}/api/v1/manualimport"
+    try:
+        yield svc, base, source, library, {"X-Api-Key": "test-key"}
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+@pytest.mark.parametrize("suffix,patch,expected", [
+    ("ips", IPS, SHA),
+    ("ups", ups(BASE, TARGET_IPS), ""),
+    ("bps", bps_commands(BASE, TARGET_IPS, command(1, len(TARGET_IPS)) + TARGET_IPS), ""),
+])
+def test_manual_patch_reviews_and_imports_copy(manual_patch_http, suffix, patch, expected):
+    svc, api, src, lib, auth = manual_patch_http
+    sidecar = src.with_suffix("." + suffix)
+    sidecar.write_bytes(patch)
+    body = {"path": str(src), "platform": "nes", "sidecar": sidecar.name,
+            "expected_sha256": expected}
+    assert requests.post(api + "/patch", json=body, timeout=3).status_code == 401
+    scanned = requests.get(api, params={"path": str(src.parent)}, headers=auth, timeout=3).json()
+    assert scanned["candidates"][0]["patch_sidecars"] == [sidecar.name]
+    if suffix == "ips":
+        no_checksum = requests.post(api + "/patch", json={**body, "expected_sha256": ""},
+                                    headers=auth, timeout=3)
+        assert no_checksum.status_code == 400 and "no base checksum" in no_checksum.json()["error"]
+
+    no_review = requests.post(api + "/patch", json={**body, "confirm": True}, headers=auth, timeout=3)
+    assert no_review.status_code == 400
+    preview = requests.post(api + "/patch", json=body, headers=auth, timeout=3).json()
+    assert preview["preview"]["output_sha256"] == hashlib.sha256(TARGET_IPS).hexdigest(), preview
+    assert list(lib.rglob("*.nes")) == []
+    confirmed = {**body, "confirm": True, "review": preview["review"]}
+    result = requests.post(api + "/patch", json=confirmed, headers=auth, timeout=3)
+    assert result.status_code == 200, result.text
+    destination = lib / "nes" / "Translations" / f"Example [Patched {suffix.upper()}].nes"
+    assert destination.read_bytes() == TARGET_IPS
+    assert src.read_bytes() == BASE and sidecar.read_bytes() == patch
+    assert any("manual patched import" in event.detail for event in svc.store.events)
+    assert requests.post(api + "/patch", json=confirmed, headers=auth, timeout=3).status_code == 409
+    assert destination.read_bytes() == TARGET_IPS
+
+
+def test_manual_patch_refuses_changed_review_and_symlinks(manual_patch_http, tmp_path):
+    _, api, src, lib, auth = manual_patch_http
+    sidecar = src.with_suffix(".ups")
+    sidecar.write_bytes(ups(BASE, TARGET_IPS))
+    body = {"path": str(src), "platform": "nes", "sidecar": sidecar.name}
+
+    def send(data):
+        return requests.post(api + "/patch", json=data, headers=auth, timeout=3)
+
+    preview = send(body).json()
+    assert preview["ok"]
+    sidecar.write_bytes(ups(BASE, BASE[:-1] + b"!"))
+    rejected = send({**body, "confirm": True, "review": preview["review"]})
+    assert rejected.status_code == 400
+    assert "changed" in rejected.json()["error"]
+    assert list(lib.rglob("*.nes")) == []
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (lib / "nes").symlink_to(outside, target_is_directory=True)
+    preview = send(body).json()
+    assert send({**body, "confirm": True, "review": preview["review"]}).status_code == 400
+    assert not list(outside.iterdir())
+    untrusted = outside / sidecar.name
+    sidecar.rename(untrusted)
+    sidecar.symlink_to(untrusted)
+    assert send(body).status_code == 400
+    assert send({**body, "sidecar": "Other.ups"}).status_code == 400
+
+
+def test_normal_manual_import_does_not_apply_sidecar(manual_patch_http):
+    _, api, src, lib, auth = manual_patch_http
+    src.with_suffix(".ips").write_bytes(IPS)
+    normal = requests.post(api, json={"path": str(src), "platform": "nes"}, headers=auth, timeout=3)
+    assert normal.json()["ok"], normal.text
+    assert (lib / "nes" / src.name).read_bytes() == BASE
+    assert not (lib / "nes" / "Translations").exists()
+
+
+def test_manual_patch_is_off_by_default_and_scanner_can_refuse(manual_patch_http, monkeypatch):
+    svc, api, src, lib, auth = manual_patch_http
+    src.with_suffix(".ups").write_bytes(ups(BASE, TARGET_IPS))
+    body = {"path": str(src), "platform": "nes", "sidecar": "Example.ups"}
+    with monkeypatch.context() as patcher:
+        patcher.delitem(svc._env, "ROMARR_MANUAL_PATCH_ROOTS")
+        assert requests.post(api + "/patch", json=body, headers=auth, timeout=3).status_code == 400
+    preview = requests.post(api + "/patch", json=body, headers=auth, timeout=3).json()
+    monkeypatch.setattr(svc, "_virus_check", lambda *a, **k: {"reason": "Fixture scanner refused"})
+    refused = requests.post(api + "/patch", json={**body, "confirm": True, "review": preview["review"]},
+                            headers=auth, timeout=3)
+    assert refused.status_code == 400 and "scanner refused" in refused.json()["error"]
+    assert not list(lib.rglob("*.nes"))

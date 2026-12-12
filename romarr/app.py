@@ -35,6 +35,7 @@ import base64
 import binascii
 import gzip
 import hashlib
+import hmac
 import inspect
 import dataclasses
 import json
@@ -857,6 +858,7 @@ class ROMarr:
         # Kept so reload_libraries can seed from the environment on first run
         # without the caller having to hand it back in.
         self._env = e
+        self._patch_review_key = os.urandom(32)
         self.discord_bot = DiscordBot(self, e)
         self.prowlarr = Prowlarr(ProwlarrConfig(
             base_url=e.get("PROWLARR_URL", ""),
@@ -2080,6 +2082,127 @@ class ROMarr:
             except OSError:
                 warning = "The new ROM was written, but History could not be saved."
             return {"ok": True, "variant": info, "warning": warning}
+        finally:
+            rom_patches.SLOT.release()
+
+    def _manual_patch_roots(self) -> list[str]:
+        from .path_guard import env_roots, usable_root
+        return [path for path in env_roots(self._env, "ROMARR_MANUAL_PATCH_ROOTS")
+                if Path(path).is_absolute() and usable_root(path)]
+
+    def _manual_patch_source(self, path: str, roots: list[str]) -> Path:
+        from .path_guard import confined
+        try:
+            real = Path(confined(path, roots))
+        except ValueError as exc:
+            raise rom_patches.PatchError("The ROM is outside configured patch import folders.") from exc
+        # Require a direct absolute path, rather than silently following a
+        # substituted symlink or path from an attacker-controlled scan row.
+        if Path(path) != real:
+            raise rom_patches.PatchError("Choose the ROM's direct absolute path, not a symlink.")
+        return rom_patches.base_path(path, next(root for root in roots
+                                               if real.is_relative_to(Path(root).resolve())))
+
+    def manual_patch(self, body: dict) -> dict:
+        from . import lxc_update
+        from .libraries import FolderLibrary
+
+        roots = self._manual_patch_roots()
+        if not roots:
+            raise rom_patches.PatchError("Manual patch imports are disabled.")
+        if not isinstance(body, dict) or set(body) - {
+                "path", "platform", "sidecar", "expected_sha256", "confirm", "review"}:
+            raise rom_patches.PatchError("Invalid patch review request.")
+        path, slug, sidecar, expected, review = (body.get(key, "") for key in
+                          ("path", "platform", "sidecar", "expected_sha256", "review"))
+        if not all(isinstance(val, str) and len(val) <= 4096 for val in
+                   (path, slug, sidecar, expected, review)) or type(body.get("confirm", False)) is not bool:
+            raise rom_patches.PatchError("Invalid patch review request.")
+        confirmed = body.get("confirm", False)
+        if confirmed and not review:
+            raise rom_patches.PatchError("Review the patch before confirming import.")
+        if not rom_patches.SLOT.acquire(blocking=False):
+            raise BlockingIOError("Another patch is already being applied.")
+        try:
+            source = self._manual_patch_source(path, roots)
+            name = rom_patches.patch_name(sidecar)
+            if name.stem != source.stem:
+                raise rom_patches.PatchError("The patch sidecar must have the same filename stem as the ROM.")
+            platform = resolve(slug)
+            if platform is None or source.suffix.lower() not in platform.extensions:
+                raise rom_patches.PatchError("Choose a platform that supports this raw ROM type.")
+            target = self.library_for(platform.slug)
+            if target is None or not isinstance(target[1], FolderLibrary):
+                raise rom_patches.PatchError("Choose a platform routed to a local folder library.")
+            target_cfg, target_lib = target
+            root = self.library_root(target_cfg).resolve(strict=True)
+            target_folders = self.platform_folders(target_cfg)
+            directory = platform_dir(root, platform, layout=self.library_layout(target_cfg),
+                                     translation=True, platform_folders=target_folders)
+            if not directory.is_relative_to(root):
+                raise rom_patches.PatchError("Invalid patched import destination.")
+            label = "Patched " + name.suffix[1:].upper()
+            output_base = directory / source.name
+            destination = rom_patches.variant_path(output_base, name, label=label)
+            with rom_patches.patch_directory(source) as source_fd:
+                if source_fd is None:
+                    raise rom_patches.PatchError("This host cannot safely open patch import files.")
+                base = rom_patches.read_file(source, rom_patches.MAX_ROM, source_fd)
+                patch = rom_patches.read_file(source.with_name(name.name), rom_patches.MAX_PATCH, source_fd)
+                result = rom_patches.apply(base, patch, name.suffix.lower(), expected.strip())
+            if not result or result == base or len(result) > platform.max_size:
+                raise rom_patches.PatchError("Patched output is unchanged, empty, or too large for this platform.")
+            info = {
+                "filename": destination.name, "patch_filename": name.name,
+                "base_sha256": hashlib.sha256(base).hexdigest(),
+                "patch_sha256": hashlib.sha256(patch).hexdigest(),
+                "output_sha256": hashlib.sha256(result).hexdigest(),
+            }
+            plan = [str(source), str(destination), platform.slug, *info.values()]
+            def sign(expiry):
+                message = json.dumps([expiry, plan], ensure_ascii=True).encode()
+                return hmac.new(self._patch_review_key, message, hashlib.sha256).hexdigest()
+
+            if destination.exists() or destination.is_symlink():
+                raise FileExistsError("A variant with this name already exists.")
+            if not confirmed:
+                expiry = str(int(time.time()) + 600)
+                return {"ok": True, "preview": info, "library": target_cfg.get("name", ""),
+                        "directory": directory.relative_to(root).as_posix(),
+                        "review": expiry + "." + sign(expiry)}
+            expiry, _, signature = review.partition(".")
+            if (not re.fullmatch(r"[0-9]{1,12}", expiry) or int(expiry) <= time.time()
+                    or not re.fullmatch(r"[0-9a-f]{64}", signature)
+                    or not hmac.compare_digest(signature, sign(expiry))):
+                raise rom_patches.PatchError("Patch, source, or destination changed, or review expired. Preview again.")
+            with lxc_update.manual_import_slot(self.store.path) as admitted:
+                if not admitted:
+                    raise BlockingIOError("An LXC update is stopping ROMarr.")
+                # Use the normal manual-import scanner gate on private bytes,
+                # never let a scanner change what the user confirmed.
+                with tempfile.TemporaryDirectory(prefix=".patch-review-", dir=self.store.path.parent) as scratch:
+                    staged = Path(scratch) / destination.name
+                    staged.write_bytes(result)
+                    refusal = self._virus_check(staged, staged.name, platform, None)
+                    if refusal is not None:
+                        raise rom_patches.PatchError(str(refusal["reason"]))
+                with rom_patches.import_destination(root, directory) as output_fd:
+                    rom_patches.write_variant(output_base, name, result, output_fd, label=label)
+                warning = ""
+                try:
+                    self.store.record(Event(
+                        "imported", destination.stem, platform.slug, release=destination.name,
+                        size=len(result), library=target_cfg.get("name", ""),
+                        detail=f"manual patched import ({name.name}); output SHA-256: {info['output_sha256']}",
+                        patch=info), durable=True)
+                    self._index_hash(None, platform.slug, destination.stem, destination,
+                                     sha1=hashlib.sha1(result).hexdigest())
+                except OSError:
+                    warning = "Patched ROM was saved, but its history or index could not be updated."
+                if self.store.settings.get("rescan_after_import", True):
+                    self._rescan_library(target_lib, target_cfg, platform.slug,
+                                         platform_folders=target_folders)
+            return {"ok": True, "imported": info, "warning": warning}
         finally:
             rom_patches.SLOT.release()
 
@@ -6127,6 +6250,7 @@ class ROMarr:
                 "error": f"Manual import scan failed for {directory or '(empty path)'}: {exc.__class__.__name__}: {exc}",
             }
         rows = []
+        patch_roots = self._manual_patch_roots()
         warnings = list(getattr(result, "warnings", []) or [])
         for candidate in result.candidates:
             row = vars(candidate).copy()
@@ -6175,6 +6299,16 @@ class ROMarr:
                 hollow = ""
             if hollow:
                 row["hollow"] = hollow
+            if patch_roots and Path(row["path"]).suffix.lower() in rom_patches.ROM_SUFFIXES:
+                try:
+                    base = self._manual_patch_source(row["path"], patch_roots)
+                    row["patch_sidecars"] = [
+                        side.name for suffix in sorted(rom_patches.FORMATS)
+                        if (side := base.with_name(base.stem + suffix)).is_file()
+                        and not side.is_symlink()
+                    ]
+                except (OSError, ValueError):
+                    pass
             rows.append(row)
         return {
             "candidates": rows,
@@ -15684,6 +15818,20 @@ def make_handler(service: ROMarr):
             route = urlparse(self.path)
             query = parse_qs(route.query)
             length = int(self.headers.get("Content-Length") or 0)
+            if route.path == "/api/v1/manualimport/patch":
+                if not 0 < length <= 8192:
+                    self.close_connection = True
+                    return self._json(413, {"error": "Patch review request exceeds 8 KiB."})
+                try:
+                    return self._json(200, service.manual_patch(json.loads(self.rfile.read(length))))
+                except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+                    return self._json(400, {"error": "Invalid patch review JSON."})
+                except rom_patches.PatchError as exc:
+                    return self._json(400, {"error": str(exc)})
+                except (FileExistsError, BlockingIOError) as exc:
+                    return self._json(409, {"error": str(exc)})
+                except OSError:
+                    return self._json(400, {"error": "Patch, ROM or destination could not be accessed safely."})
             if route.path == "/api/v1/game/patch":
                 if not 0 < length <= rom_patches.MAX_BODY:
                     self.close_connection = True

@@ -205,6 +205,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/audit/quarantine/move": ("POST", "Re-hash and move selected byte-identical duplicates into same-volume quarantine."),
     "/api/v1/audit/restore": ("POST", "Restore one quarantined duplicate with collision and hash checks."),
     "/api/v1/manualimport": ("GET", "Scan a directory for files ROMarr could adopt. Use offset and limit (1–2000), then pass next_offset to continue."),
+    "/api/v1/manualimport/patch": ("POST", "Review or explicitly confirm import of a matching IPS/BPS/UPS sidecar. Requires configured source roots and a fresh review token."),
     "/api/v1/backup": ("GET", "A restorable snapshot. Credentials are stripped "
                               "unless ?secrets=1."),
     "/api/v1/restore": ("POST", "Restore a backup."),

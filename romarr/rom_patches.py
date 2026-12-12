@@ -255,16 +255,43 @@ def read_file(path: Path, limit: int, folder_fd: int | None = None) -> bytes:
         return data
 
 
-def write_variant(base: Path, name: Path, target: bytearray,
-                  folder_fd: int | None = None) -> Path:
+def variant_path(base: Path, name: Path, *, label: str | None = None) -> Path:
     # Keep the clean name visible and the patch title recognisable. Limit by
     # bytes, not characters, to stay below common 255-byte directory entries.
-    title = re.sub(r"[^\w .()&'!+-]", "_", name.stem, flags=re.UNICODE).strip(" .")
+    title = re.sub(r"[^\w .()&'!+-]", "_", name.stem if label is None else label, flags=re.UNICODE).strip(" .")
     if not title:
         raise PatchError("The patch needs a title.")
     stem = base.stem.encode("utf-8", errors="replace")[:120].decode("utf-8", errors="ignore")
     title = title.encode("utf-8")[:96].decode("utf-8", errors="ignore").strip(" .")
-    destination = base.with_name(f"{stem} [{title}]{base.suffix}")
+    return base.with_name(f"{stem} [{title}]{base.suffix}")
+
+
+@contextmanager
+def import_destination(root: Path, destination: Path):
+    """Create/open the contained output directory without following symlink children."""
+    if not (hasattr(os, "O_NOFOLLOW") and os.open in os.supports_dir_fd
+            and os.mkdir in os.supports_dir_fd and os.link in os.supports_dir_fd):
+        raise PatchError("This host cannot safely create a new patched import.")
+    parts = destination.relative_to(root).parts
+    with patch_directory(root / ".anchor") as anchor:
+        handle = os.dup(anchor)
+        try:
+            for part in parts:
+                try:
+                    os.mkdir(part, mode=0o755, dir_fd=handle)
+                except FileExistsError:
+                    pass
+                child = os.open(part, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW, dir_fd=handle)
+                os.close(handle)
+                handle = child
+            yield handle
+        finally:
+            os.close(handle)
+
+
+def write_variant(base: Path, name: Path, target: bytearray,
+                  folder_fd: int | None = None, *, label: str | None = None) -> Path:
+    destination = variant_path(base, name, label=label)
     if folder_fd is not None:
         # A dir-fd link atomically claims the new name without following a
         # moved or replaced parent directory. Fail closed if a mounted
