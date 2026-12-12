@@ -3911,7 +3911,7 @@ RENDER.game=async()=>{
     return;
   }
   const w=d.wanted,it=d.item||{};
-  const cover=gameDetailURL(it.cover,true);
+  const cover=gameDetailURL(it.cover||d.identity?.cover_url,true);
   const details=[d.platform_name,it.year,...(it.genres||[])].filter(Boolean).map(esc).join(' · ');
   const offlineNote=(!explicitLibrary&&d.recovery&&Array.isArray(d.recovery.offline)&&d.recovery.offline.length)?d.recovery.message:'';
   $('#page').innerHTML=`<div class="card"><h2>${esc(d.title)}</h2><p class="help">${details}</p>
@@ -3928,7 +3928,8 @@ RENDER.game=async()=>{
     ${!d.in_library?'<button class="btn" id="game-add">Monitor and search now</button><button class="btn ghost" id="game-wish">Save to wishlist</button>':''}
     ${w?`<button class="btn ghost" id="game-monitor" aria-pressed="${w.monitored}">${w.monitored?'Pause monitoring':'Resume monitoring'}</button>`:''}
     <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
-    <p class="help">${esc(it.summary||'')}</p></div>
+    <p class="help">${esc(it.summary||d.identity?.summary||'')}</p>
+    ${metadataCredit(d.identity)}</div>
     ${gameVersionsCard(d)}
     ${gameOtherPlatformsCard(d)}
     <div class="card" id="game-journal"><h3>Play journal</h3><p class="help">Loading…</p></div>
@@ -10447,9 +10448,12 @@ RENDER.metadata=async()=>{
     metadataProviderRevision=mine.revision;
   }
   $('#page').innerHTML='<div class="card"><h3>Configured providers</h3>'
-    +'<p class="help"><b>This is where the keys go.</b> Add RAWG (a free key) '
-    +'or IGDB (a Twitch client id + bearer token) and lookups, Discover and '
-    +'the Calendar light up.</p>'
+    +'<p class="help">Providers are used in the order you add them. RAWG and IGDB '
+    +'also power Discover and Calendar. LaunchBox needs no key; MobyGames needs a v2 API key.</p>'
+    +(schema.launchbox?'<p class="help" id="mlb-status">LaunchBox catalog: '+esc(
+      ({waiting:'waiting for the background index',indexing:'downloading and indexing',ready:'ready',
+        error:schema.launchbox.available?'refresh failed; using the last index':'not available; will retry'})[schema.launchbox.state]||'waiting')
+      +'.</p>':'')
     +'<div class="row" style="margin-bottom:10px">'
     +'<button class="btn" id="mp-add">Add Provider</button></div>'
     +(!providerVerified ? '<div class="empty">Unable to verify provider settings. '
@@ -10481,6 +10485,10 @@ RENDER.metadata=async()=>{
     +'<p class="help">A live lookup against whatever you have configured.</p>'
     +'<div class="field"><label>Filename</label>'
     +'<input id="mfn" value="'+esc(metadataFilename)+'"></div>'
+    +'<div class="field"><label for="mplatform">Platform (required for LaunchBox and MobyGames)</label>'
+    +'<select id="mplatform"><option value="">Choose a platform</option>'
+    +(typeof PLATFORMS==='undefined'?[]:PLATFORMS).map(p=>'<option value="'+esc(p.slug)+'">'+esc(p.name)+'</option>').join('')
+    +'</select></div>'
     +'<details><summary class="help">Look up by a verified dump\'s hashes (ScreenScraper)</summary>'
     +'<div class="row" style="gap:8px;flex-wrap:wrap">'
     +'<div class="field"><label>CRC</label><input id="mcrc" placeholder="8 hex"></div>'
@@ -10490,11 +10498,11 @@ RENDER.metadata=async()=>{
     +'<button class="mini accent" id="mgo">Identify</button>'
     +'<div id="mout" role="status" style="margin-top:12px"></div></div></details>';
 
-  const input=$('#mfn'), output=$('#mout');
+  const input=$('#mfn'), output=$('#mout'), platform=$('#mplatform');
   const lookup=async()=>{
     if(!current() || !output.isConnected) return;
     metadataLookup?.abort();
-    const filename=input.value.trim();
+    const filename=input.value.trim(), chosen=platform?.value||'';
     metadataFilename=input.value;
     if(!filename){
       metadataLookup=null;
@@ -10509,18 +10517,19 @@ RENDER.metadata=async()=>{
       const hashQuery=['crc','md5','sha1'].map(k=>{const v=($('#m'+k)?.value||'').trim().toLowerCase();
         return v?'&'+k+'='+encodeURIComponent(v):'';}).join('');
       result=await j('/api/v1/metadata/lookup?filename='
-        +encodeURIComponent(filename)+hashQuery,{signal:request.signal});
+        +encodeURIComponent(filename)+hashQuery+(chosen?'&platform='+encodeURIComponent(chosen):''),
+        {signal:request.signal});
       if(result?.error) throw new Error('Lookup returned an error');
     }catch(e){failed=true;}
     if(metadataLookup!==request) return;
     metadataLookup=null;
-    if(current() && output.isConnected && input.value.trim()===filename){
+    if(current() && output.isConnected && input.value.trim()===filename && (platform?.value||'')===chosen){
       if(failed){
         if(metadataCachedFilename===filename) metadataInvalidate();
         output.textContent='Lookup failed. Click Identify to retry.';
       }else{
         output.innerHTML=metaResult(result);
-        if(providerVerified && result?.found && result.title && result.matched_by){
+        if(providerVerified && !chosen && result?.found && result.title && result.matched_by){
           metadataCachedFilename=filename;
           metadataCachedResult=result;
         }else if(providerVerified && metadataCachedFilename===filename) metadataInvalidate();
@@ -10534,7 +10543,7 @@ RENDER.metadata=async()=>{
     const filename=input.value.trim();
     if(!providerVerified)
       output.textContent='Provider settings unavailable. Click Identify to try a fresh lookup.';
-    else if(filename && metadataCachedResult && metadataCachedFilename===filename)
+    else if(!platform?.value && filename && metadataCachedResult && metadataCachedFilename===filename)
       output.innerHTML=metaResult(metadataCachedResult);
     else output.textContent=filename
       ? 'Click Identify to run a lookup.' : 'Enter a filename to identify.';
@@ -10542,10 +10551,11 @@ RENDER.metadata=async()=>{
   input.onkeydown=e=>{
     if(e.key==='Enter'){e.preventDefault();lookup();}
   };
+  if(platform)platform.onchange=input.oninput;
   $('#mgo').onclick=lookup;
   if(!providerVerified)
     output.textContent='Provider settings unavailable. Click Identify to try a fresh lookup.';
-  else if(metadataCachedResult && metadataCachedFilename===input.value.trim())
+  else if(!platform?.value && metadataCachedResult && metadataCachedFilename===input.value.trim())
     output.innerHTML=metaResult(metadataCachedResult);
   else lookup();
   $('#mp-add').onclick=()=>addItem('metadataprovider');
@@ -10553,14 +10563,38 @@ RENDER.metadata=async()=>{
     editItem('metadataprovider', mine.items[Number(b.dataset.mpedit)]));
 };
 
+function metadataCredit(data){
+  if(!data?.source_url)return '';
+  const names={'MobyGames':'Data by MobyGames.com','LaunchBox Games Database':'LaunchBox Games Database'};
+  const name=names[data.source];
+  if(!name)return '';
+  try{
+    const source=new URL(data.source_url);
+    const expected=data.source==='MobyGames'?'www.mobygames.com':'gamesdb.launchbox-app.com';
+    if(source.protocol!=='https:'||source.host!==expected||source.username||source.password)return '';
+    return '<p class="help"><a href="'+esc(source.href)+'" target="_blank" rel="noopener noreferrer">'
+      +esc(name)+'</a></p>';
+  }catch(_){return '';}
+}
 const metaResult=d=>{
   if(!d||!d.matched_by) return '<div class="help">No answer.</div>';
   const badge = d.matched_by==='dat'
     ? '<span class="pill" style="background:var(--ok);color:#08210d">matched by DAT — exact</span>'
     : '<span class="pill">matched by filename — a guess</span>';
-  return '<div class="pcard"><h4>'+esc(d.title||'Not identified')+'</h4>'
+  let cover='';
+  if(d.cover_url&&['MobyGames','LaunchBox Games Database'].includes(d.source)){
+    try{
+      const url=new URL(d.cover_url);
+      const allowed=d.source==='MobyGames'
+        ?['www.mobygames.com','cdn.mobygames.com','mobygames.com']:['images.launchbox-app.com'];
+      if(url.protocol==='https:'&&allowed.includes(url.host)&&!url.username&&!url.password)
+        cover='<img width="120" loading="lazy" alt="Cover for '+esc(d.title)+'" referrerpolicy="no-referrer" src="'+esc(url.href)+'">';
+    }catch(_){}
+  }
+  return '<div class="pcard"><h4>'+esc(d.title||'Not identified')+'</h4>'+cover
     +'<div class="meta">'+badge+(d.source?'<span class="pill">'+esc(d.source)+'</span>':'')+'</div>'
     +(d.summary?'<div class="desc">'+esc(d.summary)+'</div>':'')
+    +metadataCredit(d)
     +(d.found?'':'<div class="help" style="margin:0">Configure a provider above to '
       +'turn this into a title, cover and description.</div>')+'</div>';
 };

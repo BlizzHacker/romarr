@@ -63,6 +63,7 @@ class GameInfo:
     #: and a UI that shows metadata without saying which is inviting somebody
     #: to believe the wrong cover.
     matched_by: str = ""
+    source_url: str = ""
 
     @property
     def found(self) -> bool:
@@ -557,6 +558,7 @@ SECRET_FIELDS = ("api_key", "token", "client_id", "client_secret",
 # RetroArr) and add themselves to PROVIDERS when it loads; importing it here
 # makes PROVIDERS complete wherever it is read.
 from . import retro_metadata as _retro_metadata  # noqa: E402,F401
+from . import catalog_metadata as _catalog_metadata  # noqa: E402,F401
 
 
 @dataclass
@@ -564,6 +566,7 @@ class Metadata:
     """Every configured provider, asked in order until one answers."""
 
     providers: list[dict] = field(default_factory=list)
+    launchbox_catalog: object = field(default=None, repr=False)
 
     def _enabled(self):
         for cfg in self.providers:
@@ -600,6 +603,8 @@ class Metadata:
         if not term:
             return GameInfo()
         context = lookup_context(verification, filename, platform)
+        if self.launchbox_catalog is not None:
+            context["launchbox_catalog"] = self.launchbox_catalog
 
         for cfg, spec in self._enabled():
             if spec.get("artwork"):
