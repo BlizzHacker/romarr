@@ -11044,7 +11044,7 @@ RENDER.connections=async()=>{
       +'<div class="meta">'+(t.fields||[]).map(f=>'<span class="pill">'+esc(f)+'</span>').join(' ')+'</div>'
       +'</div>').join('')+'</div></div>'
 
-    +'<div class="card" id="c-addons"><h3>More connection types</h3>'
+    +'<div class="card" id="c-addons"><h3>'+esc(t('More connection types'))+'</h3>'
     +'<p class="help">Built-in plugins that teach ROMarr more services: chat apps, '
     +'media servers that should rescan, home automation, monitoring. Each is off '
     +'until you turn it on here; then it appears under Add Connection. Turning one '
@@ -11052,13 +11052,13 @@ RENDER.connections=async()=>{
     +((schema.addons||[]).map(g=>'<h4 style="margin:14px 0 6px">'+esc(g.category)+'</h4>'
       +'<div class="pgrid">'+g.plugins.map(p=>
         '<div class="pcard"><h4>'+esc(p.name)
-        +(p.enabled?' <span class="pill">on</span>':'')+'</h4>'
+        +(p.enabled?' <span class="pill">'+esc(t('On'))+'</span>':'')+'</h4>'
         +'<div class="desc">'+esc(p.summary)+'</div>'
         +'<div class="row" style="margin-top:8px">'
         +'<button class="btn'+(p.enabled?' ghost':'')+'" data-caddon="'+esc(p.slug)
-        +'" data-on="'+(p.enabled?'0':'1')+'">'+(p.enabled?'Turn off':'Turn on')+'</button>'
+        +'" data-on="'+(p.enabled?'0':'1')+'">'+esc(t(p.enabled?'Turn off':'Turn on'))+'</button>'
         +(p.doc?'<a class="btn ghost" target="_blank" rel="noopener" href="https://github.com/BlizzHacker/romarr/blob/main/'
-          +esc(p.doc)+'">Guide</a>':'')
+          +esc(p.doc)+'">'+esc(t('Guide'))+'</a>':'')
         +'</div></div>').join('')+'</div>').join('')
      ||'<div class="empty-cat">No add-on connection types in this build.</div>')
     +'</div>';
