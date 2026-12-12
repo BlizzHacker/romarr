@@ -58,9 +58,21 @@ jobs:
         # versionCode bump must not reach main.
         run: python3 scripts/release/release_cli.py check-bump
       - name: Install archive test tools
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libarchive-tools unar
+          # These packages come from Ubuntu, not the runner's optional vendor repos.
+          # Use the runner's signed Ubuntu sources and fresh job-local indexes for both commands.
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -r "$ubuntu_sources"
+          apt_lists=$(mktemp -d "$RUNNER_TEMP/romarr-apt-lists.XXXXXX")
+          chmod 0755 "$apt_lists"
+          apt_options=(
+            -o "Dir::Etc::sourcelist=$ubuntu_sources"
+            -o "Dir::Etc::sourceparts=-"
+            -o "Dir::State::lists=$apt_lists"
+          )
+          sudo apt-get "${apt_options[@]}" update --error-on=any
+          sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends libarchive-tools unar
           command -v bsdtar
           command -v unar
           command -v lsar
