@@ -33,17 +33,28 @@ jobs:
       - name: Install test dependencies and the optional mDNS provider
         if: steps.mdns.outputs.present == 'true'
         run: |
-          python -m pip install --require-hashes -r locks/ci.txt
-          python -m pip install --only-binary=:all: -r requirements-mdns.txt
+          python -m pip install --only-binary :all: --require-hashes -r locks/ci.txt
+          python -m pip install --only-binary :all: --require-hashes -r locks/mdns.txt
+          python -I - <<'PYCODE'
+          from importlib.metadata import version
+          from pathlib import Path
+
+          pins = [line.split("#", 1)[0].strip()
+                  for line in Path("requirements-mdns.txt").read_text().splitlines()]
+          if [pin for pin in pins if pin] != [f"zeroconf=={version('zeroconf')}"]:
+              raise SystemExit("The mDNS provider lock does not match requirements-mdns.txt.")
+          PYCODE
       - name: Require the real-provider serialization test to pass
         if: steps.mdns.outputs.present == 'true'
         run: |
           report="$RUNNER_TEMP/mdns-provider.xml"
-          if ! python -m pytest -q --junitxml="$report" \
-            tests/test_lan_discovery.py::test_real_optional_provider_serializes_the_record_without_sockets \
-            >"$RUNNER_TEMP/mdns-provider.log" 2>&1; then
-            echo "::error::The mDNS provider serialization test failed or could not run."
-            exit 1
+          test_case=tests/test_lan_discovery.py::test_real_optional_provider_serializes_the_record_without_sockets
+          status=0
+          python -m pytest -q --junitxml="$report" "$test_case" \
+            >"$RUNNER_TEMP/mdns-provider.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status for $test_case. See pytest exit codes for the failure category."
+            exit "$status"
           fi
           python -I - "$report" <<'PY'
           import sys
@@ -53,6 +64,6 @@ jobs:
           if (len(cases) != 1
               or cases[0].get("name") != "test_real_optional_provider_serializes_the_record_without_sockets"
               or any(cases[0].find(result) is not None for result in ("failure", "error", "skipped"))):
-              raise SystemExit("The mDNS provider serialization test did not pass.")
+              raise SystemExit("Expected one passing mDNS provider case. The result was missing, skipped, or unsuccessful.")
           print("mDNS provider serialization test passed.")
           PY
