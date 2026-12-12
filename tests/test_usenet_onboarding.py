@@ -22,9 +22,9 @@ def test_setup_choices_open_existing_protocol_editors_and_ignore_late_saves():
     """Each shortcut opens the correct existing editor, and navigation stays put."""
     assert {"builtin_nzb", "mdm_torrent", "mdm_http", "hub"} <= CLIENT_TYPES.keys()
     assert "newznab" in INDEXER_TYPES
-    script = ui.JS[ui.JS.index("const SETUP="):ui.JS.index("RENDER.getstarted=")]
+    script = ui.JS[ui.JS.index("const SETUP="):ui.JS.index("async function renderSetupQuickStart(")]
     harness = r"""
-const assert=require('assert'),RENDER={},nodes={},opened=[],calls=[];
+const assert=require('assert'),RENDER={},nodes={},ROUTE_ARGS=[],opened=[],calls=[];
 let pageVersion=1,activePage='setup';
 const state={libraries:[],download_clients:[],indexers:[],dat_path:'',dat_loaded:0,hub_available:true,mode:'download'};
 const $=selector=>nodes[selector]||(nodes[selector]={innerHTML:'',value:'',className:'',disabled:false});
