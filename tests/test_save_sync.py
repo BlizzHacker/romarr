@@ -1155,10 +1155,11 @@ def test_each_romm_server_and_account_has_its_own_ledger():
         == RommRemote("http://a.test", lambda: "t", session=_FakeRomm(), account="wade").id
 
 
-def test_each_romm_api_token_is_its_own_account_and_never_kept():
+def test_each_romm_api_token_is_its_own_account_and_never_kept(tmp_path):
+    salt = save_sync.romm_ledger_salt(tmp_path)
     def ledger_id(url, **who):
         return RommRemote(url, lambda: "t", session=_FakeRomm(),
-                          account=save_sync.romm_account(**who)).id
+                          account=save_sync.romm_account(**who, salt=salt)).id
     # Two tokens, no user name: two accounts.
     assert ledger_id("http://a.test", api_token="first-secret") \
         != ledger_id("http://a.test", api_token="second-secret")
@@ -1167,17 +1168,36 @@ def test_each_romm_api_token_is_its_own_account_and_never_kept():
         != ledger_id("http://a.test", username="wade", api_token="second-secret")
     assert ledger_id("http://a.test", username="wade") \
         != ledger_id("http://a.test", username="wade", api_token="first-secret")
-    assert "first-secret" not in save_sync.romm_account(api_token="first-secret")
+    assert "first-secret" not in save_sync.romm_account(api_token="first-secret", salt=salt)
 
 
-def test_a_romm_token_ledger_name_is_a_slow_stable_digest():
-    """The ledger name is derived with scrypt, never a fast hash of the token."""
+def test_a_romm_token_ledger_name_is_randomly_salted_and_stable(tmp_path):
     import hashlib
-    name = save_sync.romm_account(api_token="first-secret")
-    assert name == save_sync.romm_account(api_token="first-secret")
-    assert name == "token:" + hashlib.scrypt(b"first-secret", salt=b"romarr-save-sync-ledger",
-                                             n=2 ** 14, r=8, p=1, dklen=32).hex()
-    assert name != "token:" + hashlib.sha256(b"romarr-save-sync\nfirst-secret").hexdigest()
+    salt = save_sync.romm_ledger_salt(tmp_path)
+    another = save_sync.romm_ledger_salt(tmp_path / "other")
+    assert len(salt) == 32 and salt != another
+    assert salt == save_sync.romm_ledger_salt(tmp_path)
+    name = save_sync.romm_account(api_token="first-secret", salt=salt)
+    assert name == "token-v1:" + hashlib.scrypt(b"first-secret", salt=salt,
+                                                 n=2 ** 14, r=8, p=1, dklen=32).hex()
+    assert name != save_sync.romm_account(api_token="first-secret", salt=another)
+    old_id = RommRemote("https://romm.test", lambda: "t", session=_FakeRomm(), account="token:old").id
+    new_id = RommRemote("https://romm.test", lambda: "t", session=_FakeRomm(), account=name).id
+    ledger = Ledger(tmp_path / "ledger.json")
+    ledger.for_remote(old_id)["saves/example.srm"] = {"sha256": "old-base"}
+    ledger.save()
+    migrated = Ledger(ledger.path)
+    assert migrated.for_remote(new_id) == {}
+    assert migrated.for_remote(old_id) == {"saves/example.srm": {"sha256": "old-base"}}
+
+
+def test_broken_romm_ledger_salt_is_not_replaced(tmp_path):
+    salt = tmp_path / "romm-ledger-salt-v1"
+    salt.write_bytes(b"partial")
+    with pytest.raises(ValueError, match="salt length"):
+        save_sync.romm_ledger_salt(tmp_path)
+    assert salt.read_bytes() == b"partial"
+    assert save_sync.romm_account(username="wade") == "user:wade"
 
 
 def test_romm_paths_that_differ_only_in_case_are_different_servers():

@@ -51,6 +51,31 @@ def example(tmp_path):
             thread.join()
 
 
+def test_manual_candidates_deduplicate_aliases_but_keep_distinct_files(tmp_path):
+    rom = tmp_path / "fixture.sfc"
+    rom.write_bytes(b"fixture ROM")
+    pdf = rom.with_suffix(".pdf")
+    upper = rom.with_suffix(".PDF")
+    pdf.write_bytes(PDF)
+    location = game_manuals.rom_location(tmp_path, rom)
+
+    if upper.exists():
+        # The filesystem itself provides a case-insensitive alias.
+        assert upper.samefile(pdf)
+        assert game_manuals.sibling_candidates(location) == [pdf.name]
+        return
+
+    try:
+        upper.hardlink_to(pdf)
+    except OSError:
+        pytest.skip("filesystem does not provide hardlinks")
+    assert game_manuals.sibling_candidates(location) == [pdf.name]
+    upper.unlink()
+    upper.write_bytes(PDF + b"separate manual")
+    assert game_manuals.sibling_candidates(location) == [pdf.name, upper.name]
+    assert game_manuals.sibling_pdf(location, upper.name, read=True) == PDF + b"separate manual"
+
+
 def test_local_pdf_attachment_is_scoped_and_has_portable_download_names(example):
     session, base, service, pdf, state = example
     url = base + MANUAL

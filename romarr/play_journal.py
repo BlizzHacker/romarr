@@ -166,10 +166,11 @@ class PlayJournal:
 
     @staticmethod
     def _entry(row: sqlite3.Row) -> dict:
-        item = {"id": int(row["id"]), "game_key": row["game_key"], "played_on": row["played_on"],
-                "minutes": int(row["minutes"]), "note": row["note"]}
-        if row["source"] != "manual":
-            item.update(seconds=int(row["seconds"]), source=row["source"])
+        values = dict(row)
+        item = {"id": int(values["id"]), "game_key": values["game_key"], "played_on": values["played_on"],
+                "minutes": int(values["minutes"]), "note": values["note"]}
+        if values["source"] != "manual":
+            item.update(seconds=int(values["seconds"]), source=values["source"])
         return item
 
     def entries(self, game_key: str, limit: int = 200) -> list[dict]:

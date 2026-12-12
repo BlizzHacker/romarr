@@ -5848,11 +5848,10 @@ class ROMarr:
 
     def manual_status(self, scope: dict) -> dict:
         """List the saved reference and validated local siblings without disclosing paths."""
-        from .game_manuals import archive_pdf_url, archive_url, pdf_url, sibling_names, sibling_pdf
+        from .game_manuals import archive_pdf_url, archive_url, pdf_url, sibling_candidates, sibling_pdf
         game = self._manual_game(scope)
         location = self._manual_location(game)
-        candidates = [name for name in sibling_names(location[1])
-                      if sibling_pdf(location, name) is not None] if location else []
+        candidates = sibling_candidates(location)
         saved = self.store.game_manual(self._manual_key(game))
         manual = None
         try:
@@ -10888,7 +10887,7 @@ class ROMarr:
         from functools import partial
         from .libraries import GaseousLibrary, RetromLibrary
         from .save_sync import (UNSUPPORTED_LIBRARIES, FolderRemote, PeerRemote, RommRemote,
-                                romm_account)
+                                romm_account, romm_ledger_salt)
         settings = self.store.settings
         remotes: list = []
         notes: list[str] = []
@@ -10900,10 +10899,19 @@ class ROMarr:
             if romm is None:
                 notes.append("RomM is switched on for save sync, but no RomM library is set up.")
             else:
-                remotes.append(RommRemote(
-                    romm._config.base_url, romm.assets_token, timeout=romm._config.timeout,
-                    account=romm_account(str(getattr(romm._config, "username", "") or ""),
-                                         str(getattr(romm._config, "api_token", "") or ""))))
+                username = str(getattr(romm._config, "username", "") or "")
+                api_token = str(getattr(romm._config, "api_token", "") or "")
+                try:
+                    salt = romm_ledger_salt(Path(self.store.path).parent / "save-sync") \
+                        if api_token else b""
+                    account = romm_account(username, api_token, salt=salt)
+                except (OSError, ValueError):
+                    notes.append("RomM save sync is paused because its ledger salt could not be read. "
+                                 "Restore the original salt file from the save-sync backup.")
+                else:
+                    remotes.append(RommRemote(
+                        romm._config.base_url, romm.assets_token,
+                        timeout=romm._config.timeout, account=account))
         share = str(settings.get("save_sync_share_folder") or "").strip()
         if share:
             remotes.append(FolderRemote(Path(share)))

@@ -1052,20 +1052,49 @@ def _server_identity(base_url: str) -> str:
     return f"{parts.scheme.lower()}://{parts.netloc.lower()}{path}"
 
 
-@functools.lru_cache(maxsize=16)
-def romm_account(username: str = "", api_token: str = "") -> str:
-    """Which RomM account ROMarr signs in as, for naming its ledger.
+_romm_salt_lock = threading.Lock()
 
-    An API token is used before the user name when both are set, so the token
-    decides: two tokens are two accounts, whatever user name is also typed.
-    Only a digest is kept, never the token. It is derived with scrypt (the
-    same cost ROMarr uses for passwords), so a ledger name read from disk is
-    not a fast oracle for guessing the token. A token that is changed starts a
-    fresh comparison, which costs one pass of hashing and risks nothing.
+
+def romm_ledger_salt(directory: Path) -> bytes:
+    """Keep one random salt with this installation's save-sync state.
+
+    Exclusively create the file without replacing other writers' salts.
+    Damaged state never silently becomes a new identity.
+    """
+    path = directory / "romm-ledger-salt-v1"
+    flags = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    with _romm_salt_lock:
+        directory.mkdir(parents=True, exist_ok=True)
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | flags, 0o600)
+        except FileExistsError:
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("invalid RomM save-sync ledger salt file")
+        else:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(secrets.token_bytes(32))
+                stream.flush()
+                os.fsync(stream.fileno())
+        with os.fdopen(os.open(path, os.O_RDONLY | flags), "rb") as stream:
+            salt = stream.read(33)
+        if len(salt) != 32:
+            raise ValueError("invalid RomM save-sync ledger salt length")
+        return salt
+
+
+@functools.lru_cache(maxsize=16)
+def romm_account(username: str = "", api_token: str = "", *, salt: bytes = b"") -> str:
+    """Scope the ledger to the token (when configured) or username.
+
+    The scrypt salt is random per installation and persistent. Pre-release
+    fixed-salt ledgers are left intact rather than trusted as a new baseline.
+    Username-scoped ledger identities do not change.
     """
     if api_token:
-        return "token:" + hashlib.scrypt(
-            str(api_token).encode(), salt=b"romarr-save-sync-ledger",
+        if len(salt) != 32:
+            raise ValueError("RomM token ledger requires its installation salt")
+        return "token-v1:" + hashlib.scrypt(
+            str(api_token).encode(), salt=salt,
             n=2 ** 14, r=8, p=1, dklen=32).hex()
     return "user:" + str(username or "")
 

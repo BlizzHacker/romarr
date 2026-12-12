@@ -106,6 +106,8 @@ def test_steam_zip_is_deterministic_extends_no_steam_files_and_validates(tmp_pat
                 assert check.returncode == 0, check.stdout + check.stderr
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"),
+                    reason="GIO desktop-entry launch requires a Linux desktop backend")
 def test_real_desktop_parser_round_trips_literal_filename_arguments(tmp_path):
     gio = shutil.which("gio")
     if not gio:

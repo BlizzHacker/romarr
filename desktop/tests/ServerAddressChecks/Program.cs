@@ -30,8 +30,14 @@ var broken = new LanServerSuggestions.Record[]
 };
 foreach (var item in broken)
     if (LanServerSuggestions.Collect([item]).Length != 0) throw new Exception("Accepted an invalid LAN advertisement");
-if (!LanServerSuggestions.Collect([secured, lan, secured]).SequenceEqual(["http://192.168.1.20:6868", "https://10.8.0.24"]))
-    throw new Exception("Suggestions must preserve scheme, normalize the port and deduplicate");
+var suggestions = LanServerSuggestions.Collect([secured, lan, secured]);
+if (suggestions.Length != 2 || suggestions[1] != "https://10.8.0.24"
+    || !Uri.TryCreate(suggestions[0], UriKind.Absolute, out var localOrigin)
+    || localOrigin.Scheme != Uri.UriSchemeHttp || localOrigin.Host != "192.168.1.20" || localOrigin.Port != 6868
+    || localOrigin.AbsolutePath != "/" || localOrigin.UserInfo.Length != 0
+    || localOrigin.Query.Length != 0 || localOrigin.Fragment.Length != 0
+    || suggestions[0] != localOrigin.GetLeftPart(UriPartial.Authority))
+    throw new Exception("Suggestions must preserve local HTTP, normalize the origin and deduplicate");
 if (LanServerSuggestions.Collect(Enumerable.Range(1, 80).Select(i => lan with { Port = i })).Length != 12
     || LanServerSuggestions.Collect(Enumerable.Repeat(broken[0], 64).Append(lan)).Length != 0)
     throw new Exception("LAN suggestions exceeded the browse processing/display limits");

@@ -120,7 +120,9 @@ def _open_scoped(root: Path, path: Path, stack: ExitStack):
     return handle
 
 
-def sibling_pdf(location: tuple[Path, Path] | None, name: str, *, read=False) -> bytes | None:
+def _sibling_pdf(
+    location: tuple[Path, Path] | None, name: str, *, read=False,
+) -> tuple[bytes, os.stat_result] | None:
     """Validate or read a bounded, regular PDF beside the exact selected ROM."""
     if location is None:
         return None
@@ -137,8 +139,36 @@ def sibling_pdf(location: tuple[Path, Path] | None, name: str, *, read=False) ->
             if head != b"%PDF-":
                 return None
             if not read:
-                return b""
+                return b"", info
             body = handle.read(MAX_PDF_BYTES + 1 - len(head))
-            return head + body if len(head) + len(body) <= MAX_PDF_BYTES else None
+            return (head + body, info) if len(head) + len(body) <= MAX_PDF_BYTES else None
     except (OSError, RuntimeError, ValueError):
         return None
+
+
+def sibling_pdf(location: tuple[Path, Path] | None, name: str, *, read=False) -> bytes | None:
+    """Return the scoped PDF data, or an empty byte string when only checking."""
+    result = _sibling_pdf(location, name, read=read)
+    return result[0] if result is not None else None
+
+
+def sibling_candidates(location: tuple[Path, Path] | None) -> list[str]:
+    """List candidates once per validated filesystem object, in preference order."""
+    if location is None:
+        return []
+    seen: set[tuple[int, int]] = set()
+    names = []
+    for name in sibling_names(location[1]):
+        result = _sibling_pdf(location, name)
+        if result is None:
+            continue
+        _, info = result
+        identity = (info.st_dev, info.st_ino)
+        # Some filesystems cannot provide an identity. Do not collapse files
+        # merely because they share the unknown inode value.
+        if info.st_ino:
+            if identity in seen:
+                continue
+            seen.add(identity)
+        names.append(name)
+    return names
