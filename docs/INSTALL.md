@@ -397,9 +397,13 @@ override certificate checks. When an HTTPS service uses a DNS-name certificate,
 enter its verified hostname manually rather than using the discovered IP.
 Use the same manual path if network policy prevents discovery.
 
-Android discovery and QR pairing are not implemented here. The Windows client
-has fixture coverage for converting discovery results into address suggestions;
-live discovery across physical devices has not been verified.
+On Android, open **ROMarr menu → Find LAN servers** to look for HTTPS ROMarr
+servers on the same Wi-Fi. Choose a result, verify the displayed address, and
+save it under a new profile name. Connect through **Servers…** separately.
+If the certificate names a hostname instead of the advertised IP, enter the
+verified hostname manually. Android discovery and address review were tested
+on a physical Galaxy S24 FE. The Windows address-suggestion flow has fixture
+coverage.
 
 ## Windows app
 
