@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "polar-white-ink",
+  "name": "Polar White Ink",
+  "author": "ROMarr",
+  "description": "Plain high-contrast geometry with no decoration or moving texture.",
+  "base": "dark",
+  "radius": "sharp",
+  "colors": {
+    "bg": "#090b0c",
+    "surface": "#0e1112",
+    "surface-2": "#141819",
+    "surface-3": "#1b2123",
+    "rail": "#0b0e0e",
+    "rail-2": "#141619",
+    "line": "#4f5d65",
+    "line-soft": "#394749",
+    "fg": "#f4f8fa",
+    "fg-2": "#d7e5ea",
+    "dim": "#a4c1cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#080d0d",
+    "accent": "#84e2f0"
+  }
+}

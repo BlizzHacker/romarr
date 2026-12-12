@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "parchment-moss",
+  "name": "Parchment Moss",
+  "author": "ROMarr",
+  "description": "Warm stock, ink-colored typography and editorial rules.",
+  "base": "sepia",
+  "radius": "sharp",
+  "font": "serif",
+  "colors": {
+    "bg": "#f3f1e8",
+    "surface": "#f9f8f3",
+    "surface-2": "#edecdb",
+    "surface-3": "#e1e2c6",
+    "rail": "#efe9df",
+    "rail-2": "#e6e4cd",
+    "line": "#b8af71",
+    "line-soft": "#cabd97",
+    "fg": "#1f1c12",
+    "fg-2": "#3d3824",
+    "dim": "#605a3e",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#e7e8d1",
+    "accent": "#378f1e"
+  }
+}

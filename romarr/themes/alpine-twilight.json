@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "alpine-twilight",
+  "name": "Alpine Twilight",
+  "author": "ROMarr",
+  "description": "Glazed panels and horizons drawn from the last light of evening.",
+  "base": "dark",
+  "radius": "round",
+  "style": "glass",
+  "colors": {
+    "bg": "#101723",
+    "surface": "#161d30",
+    "surface-2": "#1d253f",
+    "surface-3": "#272f54",
+    "rail": "#111c25",
+    "rail-2": "#1d223f",
+    "line": "#39487b",
+    "line-soft": "#284058",
+    "fg": "#f4f5fa",
+    "fg-2": "#d7ddea",
+    "dim": "#a4b2cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#201420",
+    "accent": "#ee84f0"
+  }
+}

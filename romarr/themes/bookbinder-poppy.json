@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "bookbinder-poppy",
+  "name": "Bookbinder Poppy",
+  "author": "ROMarr",
+  "description": "Warm stock, ink-colored typography and editorial rules.",
+  "base": "sepia",
+  "radius": "sharp",
+  "font": "serif",
+  "colors": {
+    "bg": "#f6f3ee",
+    "surface": "#fcfbf9",
+    "surface-2": "#f0ece1",
+    "surface-3": "#e5e0cc",
+    "rail": "#f2ebe5",
+    "rail-2": "#e9e2d3",
+    "line": "#bba377",
+    "line-soft": "#cdb69d",
+    "fg": "#1f1912",
+    "fg-2": "#3d3224",
+    "dim": "#60523e",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#ebe7d7",
+    "accent": "#8f1e33"
+  }
+}

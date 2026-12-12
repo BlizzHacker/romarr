@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "silver-spindle",
+  "name": "Silver Spindle",
+  "author": "ROMarr",
+  "description": "Layered disc-deck surfaces with a narrow scan texture and metallic trim.",
+  "base": "dark",
+  "radius": "default",
+  "style": "bevel",
+  "texture": "scanlines",
+  "colors": {
+    "bg": "#0e1319",
+    "surface": "#151e24",
+    "surface-2": "#1e2e34",
+    "surface-3": "#2b464a",
+    "rail": "#0f171b",
+    "rail-2": "#1e2434",
+    "line": "#3f506e",
+    "line-soft": "#2d424e",
+    "fg": "#f4f6fa",
+    "fg-2": "#d7dfea",
+    "dim": "#a4b7cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#1d1912",
+    "accent": "#f0c884"
+  }
+}

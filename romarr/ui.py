@@ -1164,7 +1164,7 @@ THEME_BOOT = r"""
   var MODES=['dark','light','sepia'], KEY='romarr.theme', AKEY='romarr.accent',
       FALLBACK='ACCENT_FALLBACK', root=document.documentElement,
       PKEY='romarr.themePack', TOKENS=THEME_TOKENS, RADII=THEME_RADII,
-      CHOICES=THEME_CHOICES;
+      CHOICES=THEME_CHOICES, shippedDefault=THEME_FRESH_DEFAULT;
 
   function store(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }
   function recall(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } }
@@ -1291,6 +1291,11 @@ THEME_BOOT = r"""
     try{ root.dispatchEvent(new CustomEvent('themechange')); }catch(e){}
   }
 
+  // Only browsers without any prior appearance choice get the new default.
+  // The implicit choice never writes storage just by rendering.
+  var defaultPack=cleanPack(shippedDefault);
+  var useDefault=!!defaultPack && recall(KEY)===null && recall(AKEY)===null && recall(PKEY)===null;
+  function selectedPack(){ return readPack() || (useDefault?defaultPack:null); }
   var mode=recall(KEY);
   if(MODES.indexOf(mode)<0){
     // Nothing stored, so the operating system's answer is the best guess
@@ -1300,10 +1305,10 @@ THEME_BOOT = r"""
       && matchMedia('(prefers-color-scheme: light)').matches) ? 'light' : 'dark';
   }
   var accent=recall(AKEY);
-  if(!rgb(accent)) accent=FALLBACK;
+  if(!rgb(accent)) accent=useDefault?defaultPack.colors.accent:FALLBACK;
   // A chosen theme supplies the mode its colours were made for; the accent
   // stays whatever was stored, so a swatch picked on top of a theme sticks.
-  var pack=readPack();
+  var pack=selectedPack();
   if(pack) mode=pack.base;
   paintPack(pack);
   apply(mode,accent);
@@ -1363,22 +1368,24 @@ THEME_BOOT = r"""
     set:function(mode,accent){
       // Picking a plain mode is leaving any theme: its colours would
       // otherwise sit inline on top of the mode that was asked for.
-      if(MODES.indexOf(mode)>=0){ forget(PKEY); paintPack(null); }
+      if(MODES.indexOf(mode)>=0){ useDefault=false; forget(PKEY); paintPack(null); }
+      else if(useDefault && rgb(accent)){ store(PKEY,JSON.stringify(defaultPack)); useDefault=false; }
       var m=MODES.indexOf(mode)>=0?mode:this.mode(),
           a=rgb(accent)?accent:this.accent();
       apply(m,a); store(KEY,m); store(AKEY,a);
     },
-    pack:function(){ return readPack(); },
+    pack:function(){ return selectedPack(); },
     // Applies a theme and remembers it in this browser; null goes back to
     // the plain mode underneath. False when the pack does not validate.
     setPack:function(p){
       if(p===null){
+        if(useDefault){ store(KEY,this.mode()); store(AKEY,this.accent()); useDefault=false; }
         forget(PKEY); paintPack(null); apply(this.mode(),this.accent());
         return true;
       }
       var c=cleanPack(p);
       if(!c) return false;
-      store(PKEY,JSON.stringify(c)); store(KEY,c.base); store(AKEY,c.colors.accent);
+      useDefault=false; store(PKEY,JSON.stringify(c)); store(KEY,c.base); store(AKEY,c.colors.accent);
       paintPack(c); apply(c.base,c.colors.accent);
       return true;
     },
@@ -1391,17 +1398,18 @@ THEME_BOOT = r"""
       return true;
     },
     endPreview:function(){
-      var c=readPack(), a=recall(AKEY);
+      var c=selectedPack(), a=recall(AKEY);
       paintPack(c);
       apply(c?c.base:(MODES.indexOf(recall(KEY))>=0?recall(KEY):this.mode()),
-            rgb(a)?a:FALLBACK);
+            rgb(a)?a:(useDefault?defaultPack.colors.accent:FALLBACK));
     }
   };
 })();
 """.replace("ACCENT_FALLBACK", ACCENTS[0][0]).replace(
     "THEME_TOKENS", json.dumps(list(ui_themes.TOKENS))).replace(
     "THEME_RADII", json.dumps(ui_themes.RADII)).replace(
-    "THEME_CHOICES", json.dumps(ui_themes.CHOICES))
+    "THEME_CHOICES", json.dumps(ui_themes.CHOICES)).replace(
+    "THEME_FRESH_DEFAULT", json.dumps(ui_themes.fresh_default()))
 
 
 def _theme_control_html() -> str:
