@@ -249,11 +249,14 @@ def prove_handheld_projection(root: Path) -> None:
     target.mkdir(parents=True, exist_ok=True)
     dest = target / "gba" / source.name
     try:
-        how = handheld_projection._link(source, dest, target)  # noqa: SLF001
+        # The projection's own staging folder, exactly as apply_roms uses it.
+        stage = handheld_projection.stage_dir(target)
+        how = handheld_projection._link(source, dest, target, stage)  # noqa: SLF001
     except OSError as err:
         check("a ROM is placed in a device folder", False, f"{err.__class__.__name__}: {err}")
         return
     check("a ROM is placed in a device folder", dest.read_bytes() == source.read_bytes(), how)
+    check("nothing is left in the staging folder", not any(stage.iterdir()))
     check("the health check agrees with what happened",
           hardlinks_work(target) == (how == "link"), f"hardlinks_work={hardlinks_work(target)}")
 
