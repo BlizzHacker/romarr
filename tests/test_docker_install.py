@@ -245,7 +245,10 @@ def test_browser_image_preserves_a_client_only_venv_and_sqlite_fix():
     assert "python3 -m venv" in deps and "python3-venv=" in deps
     assert "python3-venv" not in runtime
     assert "COPY --from=browser-dependencies /opt/romarr-browser-venv" in runtime
-    assert "RUN python -m playwright --version" in runtime
+    assert 'rm -- "$driver"' in deps and '"driver" / "node"' in deps
+    assert "ENV PLAYWRIGHT_NODEJS_PATH=/usr/local/bin/node" in runtime
+    assert runtime.index("COPY --from=igir-builder /usr/local/bin/node") < runtime.index("RUN python -m playwright --version")
+    assert "p.request.new_context()" in runtime
     assert not re.search(r"^(?!\s*#).*playwright\s+install(?:\s|$)", browser, re.M)
 
 

@@ -60,6 +60,12 @@ RUN python -m pip install --no-cache-dir -r /tmp/requirements.txt \
         "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"; \
     fi
 
+# The upstream wheel ships a separate Node executable. Drop it before the
+# venv enters any final-image layer; use the same patched Node as Igir.
+RUN driver="$(python -c 'import pathlib, playwright; print(pathlib.Path(playwright.__file__).parent / "driver" / "node")')" \
+ && test -f "$driver" \
+ && rm -- "$driver"
+
 ARG ROMARR_WITH_DISCORD=0
 COPY requirements-discord.txt /tmp/requirements-discord.txt
 RUN if [ "$ROMARR_WITH_DISCORD" = "1" ]; then \
@@ -76,12 +82,13 @@ RUN if [ "$ROMARR_WITH_DISCORD" = "1" ]; then \
 
 FROM browser-base
 COPY --from=browser-dependencies /opt/romarr-browser-venv /opt/romarr-browser-venv
-# Exercise the bundled driver without installing or launching any browser.
-RUN python -m playwright --version
-
 # npm stays in the builder. This keeps Igir's runtime dependencies in the
 # image SBOM and applies the same security overrides as the default image.
 COPY --from=igir-builder /usr/local/bin/node /usr/local/bin/node
+ENV PLAYWRIGHT_NODEJS_PATH=/usr/local/bin/node
+# Start the driver's protocol connection without installing or launching Chromium.
+RUN python -m playwright --version \
+ && python -c 'from playwright.sync_api import sync_playwright; exec("with sync_playwright() as p:\n context = p.request.new_context()\n context.dispose()")'
 COPY --from=igir-builder /usr/local/LICENSE /usr/share/licenses/node/LICENSE
 COPY --from=igir-builder /opt/romarr/igir /opt/romarr/igir
 RUN ln -s /opt/romarr/igir/node_modules/.bin/igir /usr/local/bin/igir \
