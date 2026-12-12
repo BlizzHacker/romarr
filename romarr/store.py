@@ -454,6 +454,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "discover_saved_filters": [],   # see discover_saved.py
     # 1.30.0 (#580, #582, #583, #585). Each is off or blank until the
     # operator sets it, so an upgrade changes nothing on its own.
+    "auto_play_time": False,   # keep locally observed game time in the journal
     "discord_presence_enabled": False,  # show the game ROMarr launched in Discord
     "discord_presence_client_id": "",   # your Discord application ID (digits); needed to show presence
     "redis_url": "",                    # redis://host:6379/0 to share caches between instances

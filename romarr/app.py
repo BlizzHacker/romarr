@@ -70,6 +70,7 @@ from .backlog import BacklogStore, pc_intel_links
 from .scene_feed import SceneFeed
 from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
+from .play_time import PlayTime
 from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, ui_themes, update_retention
 from . import retro_metadata, scrape_media
 from .library_doctor import scan_library_health
@@ -1330,7 +1331,10 @@ class ROMarr:
         self._active_switch_compression: set[str] = set()
         self._switch_reconcile_offset = 0
         self._switch_reconcile_thread: threading.Thread | None = None
+        self.play_time = PlayTime(self.play_journal, self._play_time_enabled)
         self.scheduler = Scheduler()
+        self.scheduler.add("PlayTimeLeases", "Close detached browser play sessions",
+                           lambda: 15 if self.play_time.browser_active() else 0, self.play_time.expire)
         self.scheduler.add("SoundtrackTorrents", "Add finished soundtrack torrents to RomM",
                            lambda: 30 if self._soundtracks_watching() else 0,
                            self.soundtrack_watch_tick)
@@ -2479,6 +2483,65 @@ class ROMarr:
                 store = BacklogStore(Path(self.store.path).parent / "backlog.db")
                 self._backlog_store = store
             return store
+
+    def _play_time_enabled(self) -> bool:
+        return self.store.settings.get("auto_play_time") is True
+
+    def _native_play_game(self, platform: str, filename: str):
+        """Identify only an exact cached local file, never title heuristics."""
+        if not self._play_time_enabled() or not filename:
+            return None
+        try:
+            path = os.path.normcase(str(Path(filename).resolve()))
+        except (ValueError, OSError, RuntimeError):
+            return None
+        system = resolve(platform)
+        if system is None:
+            return None
+        matches = {(row.name, system.slug) for row in (self._library_cache[0] or ())
+                   if row.local_path and self._is_local(row)
+                   and self._slug_of(row).casefold() == system.slug
+                   and os.path.normcase(os.path.normpath(row.local_path)) == path}
+        return next(iter(matches)) if len(matches) == 1 else None
+
+    @staticmethod
+    def _play_origin(url: str) -> str:
+        if not isinstance(url, str) or len(url) > 2048:
+            return ""
+        try:
+            parts = urlsplit(url)
+            if parts.scheme in ("http", "https") and parts.hostname and not parts.username:
+                return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
+        except ValueError:
+            pass
+        return ""
+
+    def _browser_play_game(self, target: str, rom_id: str):
+        """Resolve a ROM ID against the trusted RomM source that served it."""
+        wanted = self._play_origin(target)
+        if not wanted or not isinstance(rom_id, str) or not re.fullmatch(r"[0-9]{1,18}", rom_id):
+            return None
+        matching = set()
+        for cfg, backend in self.game_libraries:
+            if not isinstance(backend, Romm):
+                continue
+            urls = [cfg.get("url"), cfg.get("public_url"),
+                    getattr(getattr(backend, "_config", None), "base_url", "")]
+            if len(self.game_libraries) == 1:
+                urls.append(self._env.get("ROMM_PUBLIC_URL"))
+            if wanted in {self._play_origin(url) for url in urls}:
+                matching.add(str(cfg.get("id") or cfg.get("name") or backend.name))
+        if len(matching) != 1:
+            return None
+        scope = next(iter(matching))
+        found = {(row.name, self._slug_of(row)) for row in (self._library_cache[0] or ())
+                 if str(row.id) == rom_id and (row.library_id or row.source) == scope
+                 and row.name and self._slug_of(row)}
+        if not found and len(self.game_libraries) == 1:
+            found = {(row.name, self._slug_of(row)) for row in (self._library_cache[0] or ())
+                     if str(row.id) == rom_id and not (row.library_id or row.source)
+                     and row.name and self._slug_of(row)}
+        return next(iter(found)) if len(found) == 1 else None
 
     def play_journal(self):
         """The per-game play journal and screenshot gallery, opened lazily."""
@@ -10715,8 +10778,12 @@ class ROMarr:
         statuses = Counter(m["status"] for m in meta if m.get("status"))
         games, _ = self._count_cache
         split = self.library_split()
+        try:
+            played = self.play_journal().summary()
+        except Exception:
+            played = {}
         return {
-            "version": VERSION,
+            "version": VERSION, "play_time": played,
             "update_available": self._update_check_view()["update_available"],
             "latest_version": self.store.settings.get("_latest_version", ""),
             "uptime_seconds": int(time.monotonic() - self._started),
@@ -10758,11 +10825,8 @@ class ROMarr:
     def stats_summary(self) -> dict:
         """The counts the stats card and the leaderboard show (#582, #585)."""
         from .stats_card import summary
-        try:
-            journal = self.play_journal().totals()
-        except Exception:  # noqa: BLE001 - no journal yet means no hours, not an error
-            journal = {}
-        return summary(self.stats(), journal, name=self.federation.name)
+        stats = self.stats()
+        return summary(stats, stats.get("play_time"), name=self.federation.name)
 
     def stats_card_svg(self, theme: str = "dark") -> str:
         from .stats_card import render_svg
@@ -12267,7 +12331,8 @@ class ROMarr:
         return ""
 
     @staticmethod
-    def _inject_portal_shim(html_bytes: bytes, origin: str, initial_path: str = "/") -> bytes:
+    def _inject_portal_shim(html_bytes: bytes, origin: str, initial_path: str = "/", *,
+                            track_play: bool = False) -> bytes:
         """Inject a same-origin history + fetch/XHR rewrite shim into proxied HTML."""
         try:
             text = html_bytes.decode("utf-8", errors="replace")
@@ -12311,6 +12376,7 @@ class ROMarr:
             "var relay=new URL(PROXY+encodeURIComponent(u.pathname+u.search),location.origin);"
             "relay.protocol=location.protocol==='https:'?'wss:':'ws:';a[0]=relay.href;}"
             "}catch(e){}return Reflect.construct(c,a,n);}});}"
+            + (portal_player.PLAY_TRACKER if track_play else "")
             + portal_player.PLAYER_SHIM
             + "})();</script>"
         )
@@ -12528,7 +12594,10 @@ class ROMarr:
                 final_path = urlsplit(str(getattr(response, "url", "") or "")).path
                 is_jf_web = final_path.startswith("/web/") or final_path == "/web"
                 effective_path = final_path if is_jf_web else sub_path
-                raw = self._inject_portal_shim(raw, origin, effective_path)
+                if self._play_time_enabled() and with_credentials:
+                    raw = self._inject_portal_shim(raw, origin, effective_path, track_play=True)
+                else:
+                    raw = self._inject_portal_shim(raw, origin, effective_path)
                 ctype = "text/html; charset=utf-8"
                 if response.status_code == 200 and is_jf_web:
                     import re as _re
@@ -15008,7 +15077,11 @@ def make_handler(service: ROMarr):
                 return self._json(200, service.scrape_library_status())
             if route.path == "/api/v1/backlog":
                 try:
+                    never = (query.get("never_played") or [""])[0] == "1"
+                    if never:
+                        service.play_journal()
                     data = service.backlog_store().list_entries(
+                        never_played=never,
                         status=(query.get("status") or [""])[0],
                         platform=(query.get("platform") or [""])[0],
                         q=(query.get("q") or [""])[0],
@@ -15026,6 +15099,7 @@ def make_handler(service: ROMarr):
                 except ValueError as err:
                     return self._json(400, {"ok": False, "error": str(err)})
                 return self._json(200, {"game_key": key, "entries": journal.entries(key),
+                                        "play_time": journal.summary(key),
                                         "screenshots": journal.screenshots(key)})
             if route.path == "/api/v1/backlog/screenshot":
                 try:
@@ -15057,8 +15131,14 @@ def make_handler(service: ROMarr):
                             "year": getattr(g, "year", 0),
                             "genres": getattr(g, "genres", ()),
                         })
+                    never = (query.get("never_played") or [""])[0] == "1"
+                    if never:
+                        # Keep filter comparison on the same platform slugs as
+                        # game detail and journal, not library display labels.
+                        for row, game in zip(shelf_rows, shelf_games):
+                            row["platform"] = service._slug_of(game)
                     res = service.backlog_store().spin_roulette(
-                        shelf_rows,
+                        shelf_rows, played_keys=service.play_journal().played_keys() if never else None,
                         platform=(query.get("platform") or [""])[0],
                         genre=(query.get("genre") or [""])[0],
                         status=(query.get("status") or [""])[0],
@@ -15770,6 +15850,9 @@ def make_handler(service: ROMarr):
             route = urlparse(self.path)
             query = parse_qs(route.query)
             length = int(self.headers.get("Content-Length") or 0)
+            if route.path == "/api/v1/backlog/browser-play" and not 0 < length <= 4096:
+                self.close_connection = True
+                return self._json(413, {"error": "Play event exceeds the allowed size."})
             if route.path.startswith("/api/v1/update/lxc/") and not 0 < length <= 4096:
                 return self._json(413, {"error": "Invalid LXC update request size"})
             if route.path.startswith("/api/v1/soundtracks/") and (length < 0 or length > 65536):
@@ -17169,6 +17252,25 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"ok": False, "error": str(err)})
                 except RuntimeError as err:
                     return self._json(409, {"ok": False, "error": str(err)})
+            if route.path == "/api/v1/backlog/browser-play":
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "Expected a browser play event."})
+                if self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"):
+                    return self._json(403, {"error": "Play events must come from ROMarr."})
+                action = body.get("action")
+                if action == "begin":
+                    if not service._play_time_enabled():
+                        return self._json(200, {"tracked": False})
+                    match = service._browser_play_game(body.get("target", ""), body.get("rom_id", ""))
+                    token = service.play_time.open_browser(*match) if match else ""
+                    return self._json(200, {"tracked": bool(token), **({"token": token} if token else {})})
+                token = body.get("token")
+                if action not in ("pulse", "end") or not isinstance(token, str) or not re.fullmatch(
+                        r"[A-Za-z0-9_-]{32}", token):
+                    return self._json(400, {"error": "Unknown play event or invalid lease."})
+                ok = service.play_time.browser_event(
+                    token, closed=action == "end", credit=body.get("credit") is True)
+                return self._json(200, {"tracked": ok})
             if route.path in ("/api/v1/backlog/journal", "/api/v1/backlog/journal/delete",
                               "/api/v1/backlog/screenshot", "/api/v1/backlog/screenshot/delete"):
                 if not isinstance(body, dict):
@@ -17312,16 +17414,26 @@ def make_handler(service: ROMarr):
                     from . import discord_presence
                     launch_platform = str(body.get("platform") or "")
                     launch_rom = str(body.get("rom_path") or "")
+                    dry = bool(body.get("dry_run", False))
+                    identity = service._native_play_game(launch_platform, launch_rom) if not dry else None
+
+                    def observe(proc):
+                        try:
+                            if identity:
+                                service.play_time.watch_native(*identity, proc)
+                        finally:
+                            discord_presence.on_launch(
+                                service.store.settings, Path(launch_rom).stem,
+                                getattr(resolve(launch_platform), "name", launch_platform), proc)
+
                     result = mgr.launch_game(
                         launch_platform,
                         launch_rom,
                         prefer_standalone=bool(prefer) if prefer is not None else None,
                         fullscreen=bool(fs) if fs is not None else None,
-                        dry_run=bool(body.get("dry_run", False)),
+                        dry_run=dry,
                         allowed_roots=[service.store.path.parent],
-                        on_launch=lambda proc: discord_presence.on_launch(
-                            service.store.settings, Path(launch_rom).stem,
-                            getattr(resolve(launch_platform), "name", launch_platform), proc),
+                        on_launch=observe,
                     )
                     return self._json(200, result)
                 except (ValueError, FileNotFoundError, RuntimeError, OSError) as err:
@@ -17371,7 +17483,14 @@ def make_handler(service: ROMarr):
                 try:
                     from .local_agent import LocalAgent
                     agent = LocalAgent(service.store.path.parent)
-                    result = agent.execute_action(str(body.get("action") or ""), body.get("payload") or {})
+                    payload = body.get("payload") or {}
+                    action = str(body.get("action") or "")
+                    identity = None
+                    if isinstance(payload, dict) and action.strip().lower() == "launch_rom" and not payload.get("dry_run"):
+                        identity = service._native_play_game(str(payload.get("platform") or ""),
+                                                             str(payload.get("rom_path") or ""))
+                    hook = (lambda proc: service.play_time.watch_native(*identity, proc)) if identity else None
+                    result = agent.execute_action(action, payload, on_launch=hook)
                     return self._json(200, result)
                 except (ValueError, FileNotFoundError, RuntimeError, OSError) as err:
                     return self._json(400, {"error": str(err)})
