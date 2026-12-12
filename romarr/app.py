@@ -2307,7 +2307,7 @@ class ROMarr:
                         detail=f"manual patched import ({name.name}); output SHA-256: {info['output_sha256']}",
                         patch=info), durable=True)
                     self._index_hash(None, platform.slug, destination.stem, destination,
-                                     sha1=hashlib.sha1(result).hexdigest())
+                                     sha1=hashlib.sha1(result, usedforsecurity=False).hexdigest())
                 except OSError:
                     warning = "Patched ROM was saved, but its history or index could not be updated."
                 if self.store.settings.get("rescan_after_import", True):

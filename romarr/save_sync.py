@@ -34,6 +34,7 @@ version changed since the last sync.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -1051,17 +1052,21 @@ def _server_identity(base_url: str) -> str:
     return f"{parts.scheme.lower()}://{parts.netloc.lower()}{path}"
 
 
+@functools.lru_cache(maxsize=16)
 def romm_account(username: str = "", api_token: str = "") -> str:
     """Which RomM account ROMarr signs in as, for naming its ledger.
 
     An API token is used before the user name when both are set, so the token
     decides: two tokens are two accounts, whatever user name is also typed.
-    Only a digest is kept, never the token. A token that is changed starts a
+    Only a digest is kept, never the token. It is derived with scrypt (the
+    same cost ROMarr uses for passwords), so a ledger name read from disk is
+    not a fast oracle for guessing the token. A token that is changed starts a
     fresh comparison, which costs one pass of hashing and risks nothing.
     """
     if api_token:
-        return "token:" + hashlib.sha256(
-            b"romarr-save-sync\n" + str(api_token).encode()).hexdigest()
+        return "token:" + hashlib.scrypt(
+            str(api_token).encode(), salt=b"romarr-save-sync-ledger",
+            n=2 ** 14, r=8, p=1, dklen=32).hex()
     return "user:" + str(username or "")
 
 

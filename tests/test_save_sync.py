@@ -1170,6 +1170,16 @@ def test_each_romm_api_token_is_its_own_account_and_never_kept():
     assert "first-secret" not in save_sync.romm_account(api_token="first-secret")
 
 
+def test_a_romm_token_ledger_name_is_a_slow_stable_digest():
+    """The ledger name is derived with scrypt, never a fast hash of the token."""
+    import hashlib
+    name = save_sync.romm_account(api_token="first-secret")
+    assert name == save_sync.romm_account(api_token="first-secret")
+    assert name == "token:" + hashlib.scrypt(b"first-secret", salt=b"romarr-save-sync-ledger",
+                                             n=2 ** 14, r=8, p=1, dklen=32).hex()
+    assert name != "token:" + hashlib.sha256(b"romarr-save-sync\nfirst-secret").hexdigest()
+
+
 def test_romm_paths_that_differ_only_in_case_are_different_servers():
     def ledger_id(url):
         return RommRemote(url, lambda: "t", session=_FakeRomm(), account="user:wade").id
