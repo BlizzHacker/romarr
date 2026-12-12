@@ -380,15 +380,10 @@ def test_portal_proxy_same_origin_shield_and_ssrf_guard(tmp_path, monkeypatch):
 
     service = ROMarr({
         "ROMARR_DATA": str(tmp_path / "state.json"),
-        "ROMM_URL": "http://192.168.0.94:8080",
-        "ROMM_USERNAME": "moveweightuser",
-        "ROMM_PASSWORD": "secret",
+        "ROMM_URL": "http://127.0.0.1:18080",
+        "ROMM_USERNAME": "fixture-user",
+        "ROMM_PASSWORD": "fixture-password",
     })
-
-    # Foreign origin is refused (never an open proxy)
-    code, _, body = service.proxy_portal("http://192.168.0.1/admin")
-    assert code == 403
-    assert b"not a configured library origin" in body
 
     # Configured library origin is relayed and HTML receives same-origin shim
     seen_req = {}
@@ -396,7 +391,8 @@ def test_portal_proxy_same_origin_shield_and_ssrf_guard(tmp_path, monkeypatch):
     def fake_request(self_sess, method, url, **kw):
         seen_req["method"] = method
         seen_req["url"] = url
-        seen_req["auth"] = self_sess.auth
+        seen_req["auth"] = kw.get("auth")
+        seen_req["session_auth"] = self_sess.auth
         return MagicMock(
             status_code=200,
             headers={"Content-Type": "text/html; charset=utf-8"},
@@ -406,22 +402,32 @@ def test_portal_proxy_same_origin_shield_and_ssrf_guard(tmp_path, monkeypatch):
         )
 
     monkeypatch.setattr(requests.Session, "request", fake_request)
-    code, ctype, raw = service.proxy_portal("http://192.168.0.94:8080", "/")
+    # Foreign origin is refused (never an open proxy)
+    code, _, body = service.proxy_portal("http://127.0.0.1:18081/")
+    assert code == 403
+    assert b"not a configured library origin" in body
+    assert seen_req == {}
+
+    code, ctype, raw = service.proxy_portal("http://127.0.0.1:18080", "/")
     assert code == 200
     assert "text/html" in ctype
     assert b"/api/v1/portal/proxy" in raw
-    assert seen_req["url"] == "http://192.168.0.94:8080/"
-    assert seen_req["auth"] == ("moveweightuser", "secret")
+    assert seen_req["url"] == "http://127.0.0.1:18080/"
+    assert seen_req["auth"] == ("fixture-user", "fixture-password")
+    # Shared cookie jars must not carry persistent Basic authentication.
+    assert seen_req["session_auth"] is None
 
     # Crossorigin attribute stripping in injected HTML shim
     html_with_crossorigin = b'<!doctype html><script type="module" crossorigin src="/assets/main.js"></script><link rel="stylesheet" crossorigin href="/assets/style.css">'
-    shimmed = service._inject_portal_shim(html_with_crossorigin, "http://192.168.0.94:8080", "/")
+    shimmed = service._inject_portal_shim(html_with_crossorigin, "http://127.0.0.1:18080", "/")
     assert b"crossorigin" not in shimmed
     assert b'src="/assets/main.js"' in shimmed
 
     # Range request forwarding and ProxyResponse headers
     def fake_range_request(self_sess, method, url, headers=None, **kw):
         seen_req["headers"] = headers or {}
+        seen_req["range_auth"] = kw.get("auth")
+        seen_req["range_session_auth"] = self_sess.auth
         return MagicMock(
             status_code=206,
             headers={
@@ -436,12 +442,14 @@ def test_portal_proxy_same_origin_shield_and_ssrf_guard(tmp_path, monkeypatch):
 
     monkeypatch.setattr(requests.Session, "request", fake_range_request)
     resp = service.proxy_portal(
-        "http://192.168.0.94:8080",
+        "http://127.0.0.1:18080",
         "/api/roms/42/content",
         range_header="bytes=0-1023",
     )
     assert resp[0] == 206
     assert seen_req["headers"].get("Range") == "bytes=0-1023"
+    assert seen_req["range_auth"] == ("fixture-user", "fixture-password")
+    assert seen_req["range_session_auth"] is None
     assert resp.headers.get("Content-Range") == "bytes 0-1023/2048"
 
     # Portal subpath verification for RomM routes & assets
