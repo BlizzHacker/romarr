@@ -11,6 +11,15 @@ from romarr.handheld_profiles import (DEFAULT_PROTECTED, MappingStore, bundled_t
                                       parse_packs, parse_table, validate_table)
 
 
+def make_symlink(link, target, *, directory=False):
+    try:
+        link.symlink_to(target, target_is_directory=directory)
+    except OSError as exc:
+        if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows runner does not have permission to create symbolic links")
+        raise
+
+
 def rom(rid, platform, fs_path, name, **extra):
     return {"id": rid, "platform_slug": platform, "platform_fs_slug": platform,
             "fs_path": fs_path, "fs_name": name, "name": name.rsplit(".", 1)[0], **extra}
@@ -226,7 +235,7 @@ def test_a_symlinked_folder_cannot_carry_writes_or_deletes_outside(library, tmp_
     (elsewhere / "old.gba").write_text("keep")
     target = tmp_path / "out" / "Dev"
     target.mkdir(parents=True)
-    (target / "gba").symlink_to(elsewhere, target_is_directory=True)
+    make_symlink(target / "gba", elsewhere, directory=True)
     (target / hp.ROM_MANIFEST).write_text(json.dumps({"files": {"gba/old.gba": {}}}))
     p = plan(library, tmp_path)
     result = hp.apply_roms(p)
@@ -241,7 +250,7 @@ def test_temp_files_never_follow_a_symlink(library, tmp_path):
     victim.write_text("keep")
     target = tmp_path / "out" / "Dev"
     (target / "gba").mkdir(parents=True)
-    (target / "gba" / ".Advance Wars (USA).gba.hs-tmp").symlink_to(victim)
+    make_symlink(target / "gba" / ".Advance Wars (USA).gba.hs-tmp", victim)
     (target / f".{hp.ROM_MANIFEST}.hs-tmp").symlink_to(victim)
     result = hp.apply_roms(plan(library, tmp_path))
     assert not result["errors"]
@@ -289,7 +298,7 @@ def test_temp_files_live_in_the_projections_own_staging_folder(library, tmp_path
     victim.mkdir()
     leftover.unlink()
     stage.rmdir()
-    stage.symlink_to(victim)
+    make_symlink(stage, victim, directory=True)
     with pytest.raises(OSError, match="link"):
         hp.apply_roms(plan(library, tmp_path))
     assert list(hp.owned_temp_files(tmp_path / "out")) == []
@@ -431,8 +440,13 @@ def test_a_case_only_rename_does_not_delete_the_file(library, tmp_path):
     first = hp.plan_roms(roms, [], library_root=root, target=target, mapping={"gba": "gba"},
                          preset={}, protected=[])
     hp.apply_roms(first)
-    # What a case-insensitive filesystem looks like: GBA/ and gba/ are one folder.
-    (target / "GBA").symlink_to(target / "gba")
+    # Native case-insensitive volumes already have an alias. On a
+    # case-sensitive volume, retain the explicit same-folder simulation.
+    upper = target / "GBA"
+    lower = target / "gba"
+    if not upper.exists():
+        make_symlink(upper, lower, directory=True)
+    assert upper.samefile(lower)
     second = hp.plan_roms(roms, [], library_root=root, target=target, mapping={"gba": "GBA"},
                           preset={}, protected=[])
     assert "gba/Advance Wars (USA).gba" not in second.deletes

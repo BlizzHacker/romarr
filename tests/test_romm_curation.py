@@ -1,5 +1,7 @@
 """Curation tools over a RomM catalogue: lists, set maths, builder, import, audits."""
 
+from pathlib import Path
+
 import pytest
 
 from romarr import romm_curation as rc
@@ -79,7 +81,7 @@ def test_audits(tmp_path):
     assert coverage["uncollected"]["count"] == 1
     assert coverage["unprojected"]["items"] == ["[gba] Advance Wars (Europe).gba | Advance Wars"]
     assert coverage["romm_ghosts"]["count"] == 1
-    assert coverage["unindexed_files"]["items"] == ["roms/gba/Stray.gba"]
+    assert coverage["unindexed_files"]["items"] == [str(Path("roms/gba/Stray.gba"))]
     dupes = rc.audit_duplicates(ROMS)
     assert dupes["variants"]["count"] == 1
     assert dupes["translations_and_hacks"]["items"][0]["patched"] == ["Mother 2 (Japan) [T-En].sfc"]

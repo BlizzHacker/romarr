@@ -315,6 +315,7 @@ def test_secret_store_is_private(tmp_path):
     store = hd.SecretStore(tmp_path / "secrets.json")
     store.set("deploy-rom:rg", "abc")
     assert store.get("deploy-rom:rg") == "abc"
-    assert oct((tmp_path / "secrets.json").stat().st_mode & 0o777) == "0o600"
+    if os.name == "posix":
+        assert (tmp_path / "secrets.json").stat().st_mode & 0o777 == 0o600
     store.rename("deploy-rom:rg", "deploy-rom:rg2")
     assert not store.has("deploy-rom:rg") and store.has("deploy-rom:rg2")

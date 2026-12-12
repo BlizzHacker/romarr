@@ -407,13 +407,20 @@ def test_a_retroarch_installed_outside_romarr_is_found_on_each_system(tmp_path):
 def test_save_folders_fall_back_to_an_installed_retroarch(tmp_path, monkeypatch):
     from romarr.app import ROMarr
     home = tmp_path / "home"
-    (home / ".config" / "retroarch" / "saves").mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.delenv("APPDATA", raising=False)
+    if os.name == "nt":
+        appdata = home / "AppData" / "Roaming"
+        monkeypatch.setenv("APPDATA", str(appdata))
+        expected = appdata / "RetroArch" / "saves"
+    else:
+        expected = home / ".config" / "retroarch" / "saves"
+    expected.mkdir(parents=True)
     service = ROMarr({"ROMARR_DATA": str(tmp_path / "data" / "romarr.json")})
     service.scheduler.stop()
-    assert service.save_folders().roots["saves"] == home / ".config" / "retroarch" / "saves"
+    assert service.save_folders().roots["saves"] == expected
     service.save_sync_configure({"saves_path": str(tmp_path / "chosen")})
     assert service.save_folders().roots["saves"] == tmp_path / "chosen", "a chosen folder wins"
 
