@@ -6,7 +6,7 @@
 # the final image would be ~180MB of toolchain nobody runs. So the build stage
 # owns the toolchain and the runtime stage receives only the result.
 
-FROM python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd AS builder
+FROM python:3.15.3-alpine3.24@sha256:6947c3eacf26112c4cfe9197abade4e09c985bf27213f8be46a86e0c7a51a71e AS builder
 
 # build-base is needed only where a wheel is missing for the target arch. It is
 # unused on amd64/arm64 and load-bearing on armv7. libseccomp-dev is what
@@ -44,7 +44,7 @@ RUN if [ "$TARGETARCH" != "arm" ]; then \
     fi
 
 
-FROM python:3.15-alpine@sha256:0f9552bb28711333da16915ec146f5e6bb44a7fdac9ced15dc17c2e0206346dd
+FROM python:3.15.3-alpine3.24@sha256:6947c3eacf26112c4cfe9197abade4e09c985bf27213f8be46a86e0c7a51a71e
 
 ARG TARGETARCH
 
@@ -62,8 +62,11 @@ ARG TARGETARCH
 # rclone is the cloud storage engine (romarr/cloud_rclone.py): Google Drive,
 # OneDrive, Dropbox, MEGA, S3 and the rest. fuse3 lets it mount a cloud folder
 # as a library root when the container is given /dev/fuse.
+# innoextract (zlib licence) reads Inno Setup installers as data for the
+# opt-in FitGirl/DODI repack unpacker (romarr/repack_unpack.py). It never
+# runs an installer.
 RUN apk upgrade --no-cache \
- && apk add --no-cache su-exec tzdata libarchive-tools libseccomp git rclone fuse3 setpriv nodejs
+ && apk add --no-cache su-exec tzdata libarchive-tools libseccomp git rclone fuse3 setpriv nodejs innoextract
 COPY --from=builder /opt/romarr/igir /opt/romarr/igir
 RUN ln -s /opt/romarr/igir/node_modules/.bin/igir /usr/local/bin/igir \
  && version="$(node -p 'require("/opt/romarr/igir/node_modules/igir/package.json").version')" \

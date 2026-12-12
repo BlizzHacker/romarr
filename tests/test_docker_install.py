@@ -234,3 +234,105 @@ def test_both_images_build_igir_from_the_same_lockfile():
         dockerfile = (ROOT / filename).read_text(encoding="utf-8")
         assert "COPY docker/igir/package.json docker/igir/package-lock.json /opt/romarr/igir/" in dockerfile
         assert "npm ci --prefix /opt/romarr/igir --omit=dev" in dockerfile
+
+
+def test_browser_image_preserves_a_client_only_venv_and_sqlite_fix():
+    """The Ubuntu browser edition ships the driver, not its build tooling or Chromium."""
+    browser = (ROOT / "Dockerfile.browser").read_text(encoding="utf-8")
+    assert re.search(r"^FROM ubuntu:26\.04@sha256:[a-f0-9]{64} AS browser-base$", browser, re.M)
+    assert "libsqlite3-0" in browser and 'ge 3.46.1-9ubuntu0.5' in browser
+    deps, runtime = browser.split("\nFROM browser-base\n")
+    assert "python3 -m venv" in deps and "python3-venv=" in deps
+    assert "python3-venv" not in runtime
+    assert "COPY --from=browser-dependencies /opt/romarr-browser-venv" in runtime
+    assert 'rm -- "$driver"' in deps and '"driver" / "node"' in deps
+    assert "ENV PLAYWRIGHT_NODEJS_PATH=/usr/local/bin/node" in runtime
+    assert runtime.index("COPY --from=igir-builder /usr/local/bin/node") < runtime.index("RUN python -m playwright --version")
+    assert "p.request.new_context()" in runtime
+    assert not re.search(r"^(?!\s*#).*playwright\s+install(?:\s|$)", browser, re.M)
+
+
+def test_pull_request_image_reports_unfixed_findings_without_changing_the_gate():
+    """Every relevant image platform is scanned locally without publishing."""
+    workflow = (ROOT / ".github" / "workflows" / "trivy.yml").read_text(encoding="utf-8")
+    published, pr = workflow.split("\n  pull-request:")
+    matrix, pr_steps = pr.split("\n    steps:", 1)
+    expected = {
+        ("standard", "Dockerfile", "linux/amd64", "x86_64"),
+        ("standard arm64", "Dockerfile", "linux/arm64", "aarch64"),
+        ("standard armv7", "Dockerfile", "linux/arm/v7", "armv7l"),
+        ("browser", "Dockerfile.browser", "linux/amd64", "x86_64"),
+        ("browser arm64", "Dockerfile.browser", "linux/arm64", "aarch64"),
+    }
+    rows = re.findall(
+        r"^          - label: ([^\n]+)\n"
+        r"            file: ([^\n]+)\n"
+        r"            scope: [^\n]+\n"
+        r"            platform: ([^\n]+)\n"
+        r"            machine: ([^\n]+)$",
+        matrix,
+        re.M,
+    )
+    assert len(rows) == matrix.count("          - ") == len(expected)
+    assert set(rows) == expected
+    assert "if: github.event_name == 'pull_request'" in matrix
+    assert "fail-fast: false" in matrix
+    assert re.search(r"^permissions:\n  contents: read\n\n", published, re.M)
+    assert not re.search(r"^    permissions:", pr, re.M)
+    assert re.search(r"^  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy@sha256:[a-f0-9]{64}$", published, re.M)
+
+    build = pr_steps.split("      - name: Build and load the requested platform", 1)[1].split(
+        "\n      - name:", 1
+    )[0]
+    assert "platforms: ${{ matrix.platform }}" in build
+    assert "load: true" in build and "push: false" in build
+    assert "tags: romarr:scan" in build
+    assert not re.search(r"^\s*(cache-to|outputs):", build, re.M)
+    assert not any(step in pr_steps for step in (
+        "upload-sarif", "docker/login-action", "actions/upload-artifact", "continue-on-error", "cosign sign",
+    ))
+    assert "cosign verify" in pr_steps
+    assert "node --version" in pr_steps and "sqlite3.sqlite_version" in pr_steps
+    assert "dpkg-query -W libsqlite3-0" in pr_steps
+    assert "docker image save" in pr_steps and "--input /input/image.tar" in pr_steps
+    assert "--network none" in pr_steps and "/var/run/docker.sock" not in pr_steps
+    report, gate = pr_steps.split('echo "--- gate:')
+    assert "--severity HIGH,CRITICAL --format table --exit-code 0" in report
+    assert "--ignore-unfixed" not in report and "GITHUB_STEP_SUMMARY" in report
+    assert "--severity CRITICAL --ignore-unfixed" in gate and "--exit-code 1" in gate
+    assert published.count("upload-sarif@") == 1
+    assert "category: trivy-image-${{ matrix.name }}" in published
+    assert set(re.findall(r"^          - name: (.+)$", published, re.M)) == {"standard", "browser"}
+    assert "--severity HIGH,CRITICAL --ignore-unfixed" in published
+
+
+
+def test_browser_dependency_locks_only_allow_verified_wheels():
+    """Prevent accidental restoration of network resolution or source installs."""
+    browser = (ROOT / "Dockerfile.browser").read_text(encoding="utf-8")
+    installs = [line for line in browser.splitlines() if " -m pip install " in line]
+    assert len(installs) == 3
+    assert all("--only-binary :all:" in line and "--require-hashes" in line for line in installs)
+    assert 'if [ "$ROMARR_WITH_DISCORD" = "1" ]; then set -- "$@" -r /tmp/browser-discord.txt; fi' in browser
+    assert re.search(r"^ADD --checksum=sha256:[a-f0-9]{64} https://codeload\.github\.com/BlizzHacker/rom-hub/tar\.gz/[a-f0-9]{40} ", browser, re.M)
+    isolated_build = browser.split("RUN --network=none", 1)[1].split("# The upstream wheel", 1)[0]
+    assert "--no-index --no-deps --no-build-isolation" in isolated_build
+    assert "--no-index --no-deps --only-binary" in isolated_build
+    assert "python -m pip check" in isolated_build
+
+    def read_lock(filename):
+        rows = (ROOT / "locks" / filename).read_text(encoding="utf-8").splitlines()
+        rows = [row for row in rows if row and not row.startswith("#")]
+        pattern = r"([a-z0-9-]+)==([a-z0-9.]+)(?: --hash=sha256:[0-9a-f]{64}){1,2}"
+        assert all(re.fullmatch(pattern, row) for row in rows)
+        result = dict(row.split()[0].split("==") for row in rows)
+        assert len(result) == len(rows)
+        return result
+
+    runtime = read_lock("browser-runtime.txt")
+    discord = read_lock("browser-discord.txt")
+    build = read_lock("browser-build.txt")
+    assert runtime["playwright"] == "1.62.0"
+    assert {"pyseccomp", "pydantic-core", "python-socketio", "websocket-client"} <= runtime.keys()
+    assert "discord-py" in discord and not runtime.keys() & discord.keys()
+    assert build.keys() == {"setuptools"} and "setuptools" not in runtime

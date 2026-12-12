@@ -86,6 +86,7 @@ from . import health, support_bundle  # Health page, redacted support bundle
 from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it)
 from .discord_bot import DiscordBot
 from . import clamav, scanners, nup, mdm
+from . import repack_unpack
 from .emulators import EmulatorHub
 from .libretro import CoreHub
 from .cartridge import CartridgeHub
@@ -1023,7 +1024,13 @@ class ROMarr:
         # History, Wanted and settings survive a restart. Without this a restart
         # lost everything you had asked for, which is the difference between a
         # tool and a demo.
-        self.store = Store(e.get("ROMARR_DATA", "/opt/romarr/romarr.json"))
+        from .state_db import from_env as database_from_env
+        self.store = Store(e.get("ROMARR_DATA", "/opt/romarr/romarr.json"),
+                           database=database_from_env(e))
+        try:
+            self.configure_shared_cache()
+        except Exception:  # noqa: BLE001 - a bad Redis address must not stop startup
+            log.warning("Shared cache: Redis settings could not be applied; using memory")
         self.free_game_collector = FreeGameCollector(
             region=e.get("ROMARR_GIVEAWAY_COUNTRY", "US"), store=self.store)
         self._remember_collection_owners()
@@ -2444,6 +2451,9 @@ class ROMarr:
             if (isinstance(value, str) and value
                     and any(t in key.lower() for t in _SECRET_KEY_WORDS)):
                 out[key] = SECRET_MASK
+        if "@" in str(out.get("redis_url") or ""):
+            # A Redis address can carry its password (redis://:pw@host).
+            out["redis_url"] = SECRET_MASK
         if isinstance(out.get("chat_agent"), dict):
             # The chat agent's provider key is nested, so the rule above misses it.
             chat = dict(out["chat_agent"])
@@ -2488,7 +2498,7 @@ class ROMarr:
             patch[key] = fixed
         for key in list(patch):
             if (isinstance(patch[key], str) and patch[key] == SECRET_MASK
-                    and any(t in key.lower() for t in _SECRET_KEY_WORDS)):
+                    and (key == "redis_url" or any(t in key.lower() for t in _SECRET_KEY_WORDS))):
                 patch[key] = self.store.settings.get(key, "")
         # Settings owned by their own endpoints (/api/v1/chat/config,
         # /api/v1/cloud/*): a settings save echoes them, and must not rewrite them.
@@ -4215,6 +4225,16 @@ class ROMarr:
                         and body.get("reviewed_destinations") != preview.get("planned_destinations")):
                     raise ValueError("Review the final destination tree before confirming")
                 with self._lock:
+                    # Checked and saved under one lock with the sweep's
+                    # reservation of an unpacked repack (`_unpack_repack`).
+                    if id(item) in self._unpack_publishing:
+                        return {"error": "this download is being imported from its "
+                                         "unpacked files; refresh once the import finishes"}
+                    if not any(q is item for q in self.queue) or item.state == "imported":
+                        # A sweep imported the row, or removed it, while the
+                        # preview was built outside this lock.
+                        return {"error": "this download was imported or removed; "
+                                         "refresh the queue"}
                     item.import_intent = intent
                     item.state = "grabbed"
                     item.detail = "Import selection saved; source download will be retained"
@@ -6517,7 +6537,10 @@ class ROMarr:
                 try:
                     if not folder.is_dir():
                         continue
-                    entries = [p for p in folder.rglob("*") if p.is_file()]
+                    # A private `.romarr-import-*` folder (an import or a
+                    # repack unpack in progress) is not part of the library.
+                    entries = [p for p in folder.rglob("*") if p.is_file()
+                               and not p.relative_to(folder).parts[0].startswith(".romarr-import-")]
                 except OSError:
                     continue
                 row["files"] = len(entries)
@@ -6719,6 +6742,11 @@ class ROMarr:
                 continue
             for path in folder.rglob("*"):
                 if not path.is_file():
+                    continue
+                if any(part.startswith((repack_unpack.STAGING_PREFIX, ".romarr-partial-"))
+                       for part in path.relative_to(folder).parts[:-1]):
+                    # A private unpack or conversion stage is not the library:
+                    # a file in one that never imported must not fulfil Wanted.
                     continue
                 try:
                     for hashes in self._reconcile_file_hashes(path, platform):
@@ -10766,6 +10794,139 @@ class ROMarr:
             "average_rating": round(sum(ratings) / len(ratings), 1) if ratings else None,
         }
 
+    # -- 1.30.0: shared cache, stats card, leaderboard, DBI, artwork ------
+
+    def configure_shared_cache(self) -> None:
+        """Point the shared cache at the Redis in settings, or at memory (#583)."""
+        from . import shared_cache
+        settings = self.store.settings
+        shared_cache.shared().configure(str(settings.get("redis_url") or ""),
+                                        str(settings.get("redis_password") or ""))
+
+    def storage_status(self) -> dict:
+        """Where state lives and which cache answers, for the Status page."""
+        from . import shared_cache, state_db
+        database = getattr(self.store, "database", None)
+        return {"state": state_db.describe(database.url if database is not None else None),
+                "state_env": state_db.ENV_VAR,
+                "cache": shared_cache.shared().status()}
+
+    def stats_summary(self) -> dict:
+        """The counts the stats card and the leaderboard show (#582, #585)."""
+        from .stats_card import summary
+        try:
+            journal = self.play_journal().totals()
+        except Exception:  # noqa: BLE001 - no journal yet means no hours, not an error
+            journal = {}
+        return summary(self.stats(), journal, name=self.federation.name)
+
+    def stats_card_svg(self, theme: str = "dark") -> str:
+        from .stats_card import render_svg
+        return render_svg(self.stats_summary(), theme=theme)
+
+    def peer_stats(self, peer) -> tuple[dict | None, str]:
+        """The summary a confirmed friend may see, only when sharing is on."""
+        if not self.store.settings.get("share_stats_with_friends"):
+            return None, "this server does not share its stats"
+        if not getattr(peer, "confirmed", True):
+            return None, "this friendship is not confirmed yet"
+        card = self.stats_summary()
+        card.pop("top_platforms", None)
+        return card, ""
+
+    def leaderboard(self, sort: str = "completed") -> dict:
+        """This server and each linked friend, ranked (#585).
+
+        Friends are asked in parallel with a short timeout, so one server
+        that is off for the night costs a few seconds, not the page. A
+        friend that does not share or does not answer is listed without
+        numbers rather than left out, so the operator can see why.
+        """
+        from concurrent.futures import ThreadPoolExecutor
+        from .stats_card import leaderboard
+        me = dict(self.stats_summary(), shared=True, me=True)
+        me.pop("top_platforms", None)
+        peers = [p for p in self.federation.peers.values()
+                 if getattr(p, "confirmed", False)][:50]
+
+        def ask(peer):
+            body, err = self._call_friend(peer, "GET", "/api/v1/peer/shelf?stats=1", timeout=6)
+            row = {"name": peer.name, "peer_id": peer.peer_id, "shared": False, "me": False}
+            if isinstance(body, dict) and isinstance(body.get("stats"), dict):
+                stats = body["stats"]
+                for key in ("games", "completed", "playing", "platforms", "imported"):
+                    try:
+                        row[key] = max(0, int(stats.get(key) or 0))
+                    except (TypeError, ValueError):
+                        row[key] = 0
+                try:
+                    row["hours"] = max(0.0, round(float(stats.get("hours") or 0), 1))
+                except (TypeError, ValueError):
+                    row["hours"] = 0.0
+                row["shared"] = True
+            else:
+                row["note"] = err or "not shared"
+            return row
+
+        rows = [me]
+        if peers:
+            with ThreadPoolExecutor(max_workers=min(8, len(peers))) as pool:
+                rows.extend(pool.map(ask, peers))
+        return {"sort": sort, "items": leaderboard(rows, sort=sort),
+                "sharing": bool(self.store.settings.get("share_stats_with_friends"))}
+
+    def dbi_status(self) -> dict:
+        from . import dbi_usb
+        return dbi_usb.server().status()
+
+    def dbi_start(self, body) -> dict:
+        """Offer Switch files to DBI over USB (#581), confined to the Switch library."""
+        from . import dbi_usb
+        from .path_guard import confined
+        if not isinstance(body, dict):
+            raise ValueError("Use a JSON object")
+        roots = self._switch_roots()
+        platform = str(body.get("platform") or "switch")
+        if platform not in roots:
+            raise ValueError("platform must be switch or switch-2")
+        root = roots[platform]
+        names = body.get("files")
+        if not isinstance(names, list) or not names:
+            raise ValueError("Supply files: a list of NSP, NSZ, XCI or XCZ files in the library")
+        paths = []
+        for name in names[:500]:
+            try:
+                path = Path(confined(str(root / str(name)), [str(root)]))
+            except ValueError:
+                raise PermissionError("that file is outside the Switch library") from None
+            if not path.is_file():
+                raise ValueError(f"{Path(str(name)).name} does not exist")
+            paths.append(path)
+        try:
+            return dbi_usb.server().start(paths)
+        except (ImportError, OSError) as err:
+            raise ValueError("USB is not available here: install pyusb and libusb "
+                             f"({type(err).__name__})") from None
+
+    def dbi_stop(self) -> dict:
+        from . import dbi_usb
+        return dbi_usb.server().stop()
+
+    def game_art_svg(self, platform: str, title: str, layout: str,
+                     fetch=None) -> str:
+        """One game's art at a frontend's size (#584), from its stored cover."""
+        from . import art_compose
+        title = str(title or "").strip()
+        if not title:
+            raise ValueError("Supply title")
+        if layout not in art_compose.LAYOUTS:
+            raise ValueError("layout must be one of " + ", ".join(art_compose.LAYOUTS))
+        identity = self._stored_identity(platform, title)
+        image = art_compose.cover_bytes(str(identity.get("cover_url") or ""), fetch)
+        found = resolve(platform) if platform else None
+        label = found.name if found is not None else platform
+        return art_compose.compose(identity.get("title") or title, label, layout, image)
+
     #: One audit at a time; the state the UI polls.
     _audit_state: dict = {}
     _audit_thread = None
@@ -12768,7 +12929,14 @@ class ROMarr:
             return self.search_missing()
         if name == "ImportCompleted":
             done = self.import_finished()
-            return {"imported": done, "message": f"Imported {len(done)}"}
+            waiting = [r for r in done if r.get("waiting")]
+            message = f"Imported {len(done) - len(waiting)}"
+            if waiting:
+                # A repack still unpacking or waiting for its scan has not
+                # imported. With automatic import off, nothing else will.
+                message += (f"; {len(waiting)} still unpacking or waiting for a malware "
+                            "scan, run Import completed again later")
+            return {"imported": done, "message": message}
         if name == "RssSync":
             return {"message": self.rss_sync()}
         if name == "FailedDownloads":
@@ -12960,6 +13128,222 @@ class ROMarr:
         stamps[key] = stamp
         return False
 
+    #: Settings that turn on a malware scanner. An unpacked repack is only
+    #: ever imported after one of them has judged it.
+    _SCANNER_KEYS = ("clamav_enabled", "scanner_defender_enabled",
+                     "scanner_mwm_enabled", "scanner_vt_enabled")
+
+    #: Repack unpacks that may run at once, each on its own worker thread.
+    UNPACK_WORKERS = 1
+
+    def _unpack_jobs(self) -> repack_unpack.UnpackJobs:
+        """The background unpack jobs (made on first use)."""
+        jobs = getattr(self, "_unpack_job_table", None)
+        if jobs is None:
+            jobs = self._unpack_job_table = repack_unpack.UnpackJobs(self.UNPACK_WORKERS)
+        return jobs
+
+    def _unpack_repack(self, path: Path, name: str, platform, queue_item, target_cfg, *,
+                       notify=None, members=None) -> tuple:
+        """Unpack a finished FitGirl or DODI repack, when the operator opted in.
+
+        Returns `(folder, None)` to import the unpacked game folder instead of
+        the download, `(None, None)` to import the download as before, or
+        `(None, result)` when the import stops: the unpack is still running on
+        its background worker, or every worker is busy (the download waits for
+        a later sweep), an enabled scanner could not judge the unpacked files
+        (it waits too), or found something in them (refused as the release's
+        fault). See `repack_unpack` for how the unpack is done and what it
+        cannot read.
+
+        The unpack never runs inside the sweep: the sweep holds the collection
+        lock, and an unpack can take hours. `members` limits the unpack to the
+        files the download client reported.
+        """
+        # One snapshot for the whole unpack: a settings change made while the
+        # tools run must not turn the scan below into a no-op.
+        with self.store._lock:
+            settings = dict(self.store.settings)
+        if (not settings.get(repack_unpack.SETTING)
+                or getattr(platform, "media", "") != "digital" or not path.is_dir()):
+            return None, None
+        if queue_item is not None and (queue_item.import_intent
+                                       or queue_item.state == "import-review"):
+            # Queue reviews the download as it is, the installer set, and its
+            # confirmation token is over that tree. A row waiting for that
+            # review, or one already confirmed, imports the installer set, so
+            # the tree confirmed is always the tree imported.
+            return None, None
+        release = str(getattr(queue_item, "release", "") or "")
+        who = repack_unpack.repacker(name, release, path.name,
+                                     indexer=str(getattr(queue_item, "indexer", "") or ""))
+        if who is None:
+            return None, None
+        game = (getattr(queue_item, "game", "") or name) if queue_item is not None else name
+
+        def skipped(reason: str) -> tuple:
+            log.info("%s was not unpacked: %s", name, reason)
+            self.store.record(Event(kind="unpack", game=game, platform=platform.slug,
+                                    release=release or name,
+                                    detail=f"Not unpacked ({reason}); ROMarr will import "
+                                           "the installer set instead"))
+            return None, None
+
+        root = platform_dir(self.library_root(target_cfg), platform,
+                            layout=self.library_layout(target_cfg),
+                            platform_folders=self.platform_folders(target_cfg))
+        client = str(getattr(queue_item, "download_client", "") or "")
+        # The client is part of the key: two clients can report the same
+        # torrent, by the same id, at the same path.
+        key = repack_unpack.staging_key(
+            str(path), release, client, str(getattr(queue_item, "download_id", "") or ""))
+        owner = (client, str(getattr(queue_item, "download_id", "") or ""), release, str(path))
+        jobs = self._unpack_jobs()
+        seen = getattr(self, "_unpack_seen", None)
+        if seen is None:
+            seen = self._unpack_seen = set()
+        seen.add(key)
+        if not any(settings.get(key) for key in self._SCANNER_KEYS):
+            # Checked against this sweep's snapshot, so scanners turned off
+            # while an unpack ran mean its files are never imported unscanned.
+            # A finished job's folder is removed with this sweep's stages.
+            if jobs.busy(key):
+                return None, self._unpack_waiting(
+                    queue_item, path, name, "unpacking the repack in the background; "
+                                            "it imports on a later sweep")
+            done = jobs.finish(key, owner)
+            if done is not None and done.stage is not None:
+                self._stage_for_removal(done.stage)
+            return skipped("turn on a malware scanner first, because unpacked "
+                           "files are always scanned before import")
+        job = jobs.get(key, owner)
+        if job is None:
+            member_list = list(members) if members is not None else None
+            job = jobs.start(key, owner, lambda: repack_unpack.unpack(
+                path, root, key=key, name=path.name, members=member_list), stage=root / key)
+            if job is None:
+                return None, self._unpack_waiting(
+                    queue_item, path, name, "waiting for the unpacker: another repack "
+                                            "is being unpacked")
+            log.info("%s: unpacking the repack in the background", name)
+        if job.state == "running":
+            return None, self._unpack_waiting(
+                queue_item, path, name, "unpacking the repack in the background; "
+                                        "it imports on a later sweep")
+        # The stage the job wrote, even if the library has moved since.
+        stage = job.stage or root / key
+
+        def collect() -> None:
+            """Take the job out of the table; its stage goes with this sweep."""
+            jobs.finish(key, owner)
+            self._stage_for_removal(stage)
+
+        if job.state != "done" or job.folder is None:
+            collect()
+            return skipped(job.reason or "the unpack did not finish")
+        folder = job.folder
+        if queue_item is not None:
+            # Reserve the row for the unpacked tree before the scan. Queue
+            # refuses a confirmation while it is reserved, and one saved
+            # before this point sends the row to the next sweep, so the tree
+            # confirmed is always the tree imported.
+            with self._lock:
+                if queue_item.import_intent:
+                    # The finished job is left to be reaped once no sweep
+                    # asks for it again.
+                    return None, self._unpack_waiting(
+                        queue_item, path, name, "an import selection was saved in Queue "
+                                                "during the unpack; it imports next sweep")
+                self._unpack_publishing.add(id(queue_item))
+
+        def unreserve() -> None:
+            if queue_item is not None:
+                with self._lock:
+                    self._unpack_publishing.discard(id(queue_item))
+
+        try:
+            found, _ = scanners.scan(settings, self._env, folder)
+        except (scanners.ScanUnavailable, OSError) as err:
+            # Fail closed, like the download scan. The finished job keeps its
+            # unpacked files, so the next sweep scans them again without
+            # unpacking a second time.
+            unreserve()
+            reason = f"waiting for a malware scan of the unpacked files: {err}"
+            log.warning("%s %s", name, reason)
+            return None, self._unpack_waiting(queue_item, path, name, reason)
+        collect()
+        if found:
+            unreserve()
+            detail = "Malware scan after unpacking: " + "; ".join(
+                f"{f.signature} in {Path(f.path).name}" for f in found)
+            self.store.record(Event(kind="failed", game=game, platform=platform.slug,
+                                    detail=detail))
+            req_id = getattr(queue_item, "external_request_id", "") if queue_item is not None else ""
+            (notify or self.notify)(failed(name, detail, platform=platform.slug,
+                                           external_request_id=req_id))
+            if queue_item is not None:
+                queue_item.state = "import-failed"
+                queue_item.release_fault = True
+                queue_item.detail = detail
+            return None, {"name": name, "ok": False, "reason": detail}
+        label = {"fitgirl": "FitGirl", "dodi": "DODI"}.get(who, "FitGirl or DODI")
+        self.store.record(Event(kind="unpack", game=game, platform=platform.slug,
+                                release=release or name,
+                                detail=f"Unpacked the {label} repack into {folder.name} "
+                                       "with innoextract and scanned it"))
+        return folder, None
+
+    def _unpack_owned_stages(self) -> set[str]:
+        """Unpack stages something still owns: a job, or this sweep's import."""
+        jobs = getattr(self, "_unpack_job_table", None)
+        owned = set(jobs.stages()) if jobs is not None else set()
+        owned.update(str(Path(p)) for p in list(getattr(self, "_unpack_staging", None) or []))
+        return owned
+
+    def _stage_for_removal(self, folder: Path) -> None:
+        """Remove `folder`, a consumed unpack stage, when this sweep ends."""
+        staged = getattr(self, "_unpack_staging", None)
+        if staged is None:
+            staged = self._unpack_staging = []
+        staged.append(folder)
+
+    def _unpack_waiting(self, queue_item, path: Path, name: str, reason: str) -> dict:
+        """The import result for a repack whose unpack has not finished yet.
+
+        The row is left as it is, and the next sweep looks again.
+        """
+        self._forget_review_stamp(queue_item, path)
+        log.debug("%s %s", name, reason)
+        return {"name": name, "ok": False, "reason": reason, "waiting": True}
+
+    @property
+    def _unpack_publishing(self) -> set:
+        """Queue rows a sweep is importing from their unpacked tree."""
+        reserved = getattr(self, "_unpack_reserved", None)
+        if reserved is None:
+            reserved = self._unpack_reserved = set()
+        return reserved
+
+    def _remove_unpacked(self) -> None:
+        """Remove the private folders this sweep unpacked repacks into.
+
+        Also frees the stage of every finished unpack that no download asked
+        for this sweep (its row went away, was confirmed as the installer
+        set, or unpacking was turned off), and ends this sweep's reservations.
+        """
+        seen = getattr(self, "_unpack_seen", None) or set()
+        self._unpack_seen = set()
+        for stage in self._unpack_jobs().reap(seen):
+            self._stage_for_removal(stage)
+        with self._lock:
+            self._unpack_publishing.clear()
+        from .library import remove_staging
+        # Removed before the list is cleared, so Health, which skips the
+        # stages listed here, never sees one that nothing owns.
+        for folder in list(getattr(self, "_unpack_staging", None) or []):
+            remove_staging(folder)
+        self._unpack_staging = []
+
     def _virus_check(self, path: Path, name: str, platform, queue_item, *,
                      notify=None) -> dict | None:
         """None when a finished download may be imported, else why not.
@@ -13076,6 +13460,7 @@ class ROMarr:
             try:
                 return self._import_finished(retry_failed=retry_failed, messages=messages)
             finally:
+                self._remove_unpacked()
                 with self._collection_source_lock:
                     self._import_sweeps -= 1
                 for event in (ON_FAILURE, ON_BAD_DUMP):
@@ -13281,6 +13666,17 @@ class ROMarr:
             target_cfg, target_lib = target
             label = target_cfg.get("name") or getattr(target_lib, "name", "library")
 
+            # A FitGirl or DODI repack, with the unpacker turned on, becomes
+            # its unpacked game folder from here on. When it cannot be
+            # unpacked the download is imported as the installer set it is.
+            unpacked, refused = self._unpack_repack(path, name, platform, queue_item,
+                                                    target_cfg, notify=notify, members=members)
+            if refused is not None:
+                results.append(refused)
+                continue
+            if unpacked is not None:
+                path, members = unpacked, None
+
             target_folders = self.platform_folders(target_cfg)
             selected_primaries = None
             bundle_routes = None
@@ -13319,6 +13715,19 @@ class ROMarr:
                     results.append({"name": name, "ok": False, "reason": queue_item.detail})
                     continue
                 intent = queue_item.import_intent
+                if unpacked is not None and preview["requires_review"] and not intent:
+                    # Queue reviews and tokens the download as it is, the
+                    # installer set (see _unpack_repack), so an unpacked tree
+                    # is never what a review confirms. The row goes to review
+                    # without this preview; the next sweep previews the
+                    # download itself, and that is what Queue confirms and
+                    # what imports.
+                    queue_item.import_preview = {}
+                    queue_item.state = "import-review"
+                    queue_item.detail = ("Review the download in Queue before importing; "
+                                         "it imports as the installer set")
+                    results.append({"name": name, "ok": False, "reason": queue_item.detail})
+                    continue
                 if (preview["requires_review"] and not intent) or (intent and intent.get("token") != preview["token"]):
                     queue_item.import_preview = preview
                     queue_item.state = "import-review"
@@ -13364,7 +13773,10 @@ class ROMarr:
                     require_verified=self._require_verified_import(platform),
                     disc_client=self._disc_match_client(platform.slug),
                     rename=bool(self.store.settings.get("rename_on_import", True)),
-                    prefer_hardlinks=bool(self.store.settings.get("prefer_hardlinks", False)),
+                    # A private unpack folder is linked, not copied: nothing else
+                    # writes to it and it is removed after the sweep.
+                    prefer_hardlinks=(unpacked is not None
+                                      or bool(self.store.settings.get("prefer_hardlinks", False))),
                     switch_extras=bool(self.store.settings.get("switch_attach_extras", True)),
                     package_folders=self._package_folders(target_cfg),
                     game_title=getattr(queue_item, "game", "") or "",
@@ -15090,6 +15502,13 @@ def make_handler(service: ROMarr):
                 if peer is None:
                     return self._json(401, {"error": "unknown peer"})
                 arg = lambda name: (query.get(name) or [""])[0]  # noqa: E731
+                if arg("stats") == "1":
+                    # The leaderboard (#585): a few counts, only when this
+                    # server has chosen to share them with friends.
+                    card, why = service.peer_stats(peer)
+                    if why:
+                        return self._json(403, {"error": why})
+                    return self._json(200, {"stats": card, "origin": service.federation.name})
                 if arg("emulators") == "1":
                     rows, why = service.peer_emulators(peer)
                     if why:
@@ -15200,6 +15619,28 @@ def make_handler(service: ROMarr):
                 return self._json(200, service.library_rename_state())
             if route.path == "/api/v1/stats":
                 return self._json(200, service.stats())
+            if route.path == "/api/v1/stats/summary":
+                return self._json(200, service.stats_summary())
+            if route.path == "/api/v1/stats/card.svg":
+                theme = (query.get("theme") or ["dark"])[0]
+                return self._send(200, service.stats_card_svg(theme).encode("utf-8"),
+                                  "image/svg+xml", headers=(
+                                      ("Content-Disposition", 'attachment; filename="romarr-stats.svg"'),
+                                      ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")))
+            if route.path == "/api/v1/leaderboard":
+                return self._json(200, service.leaderboard((query.get("sort") or ["completed"])[0]))
+            if route.path == "/api/v1/system/storage":
+                return self._json(200, service.storage_status())
+            if route.path == "/api/v1/switch/dbi":
+                return self._json(200, service.dbi_status())
+            if route.path == "/api/v1/game/art.svg":
+                arg = lambda name, default="": (query.get(name) or [default])[0]  # noqa: E731
+                try:
+                    svg = service.game_art_svg(arg("platform"), arg("title"), arg("layout", "grid"))
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+                return self._send(200, svg.encode("utf-8"), "image/svg+xml", headers=(
+                    ("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'"),))
             if route.path == "/api/v1/integration/info":
                 return self._json(200, {
                     "name": "Cartridge (ROMarr)",
@@ -16617,6 +17058,15 @@ def make_handler(service: ROMarr):
                     return self._json(200, service.switch_ignore(body))
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
+            if route.path == "/api/v1/switch/dbi/start":
+                try:
+                    return self._json(200, service.dbi_start(body))
+                except PermissionError as exc:
+                    return self._json(403, {"error": str(exc)})
+                except ValueError as exc:
+                    return self._json(400, {"error": str(exc)})
+            if route.path == "/api/v1/switch/dbi/stop":
+                return self._json(200, service.dbi_stop())
             if route.path in ("/api/v1/switch/package", "/api/v1/switch/package/run"):
                 try:
                     if route.path == "/api/v1/switch/package":
@@ -17215,13 +17665,19 @@ def make_handler(service: ROMarr):
                     mgr = service.runtime_manager()
                     prefer = body.get("prefer_standalone")
                     fs = body.get("fullscreen")
+                    from . import discord_presence
+                    launch_platform = str(body.get("platform") or "")
+                    launch_rom = str(body.get("rom_path") or "")
                     result = mgr.launch_game(
-                        str(body.get("platform") or ""),
-                        str(body.get("rom_path") or ""),
+                        launch_platform,
+                        launch_rom,
                         prefer_standalone=bool(prefer) if prefer is not None else None,
                         fullscreen=bool(fs) if fs is not None else None,
                         dry_run=bool(body.get("dry_run", False)),
                         allowed_roots=[service.store.path.parent],
+                        on_launch=lambda proc: discord_presence.on_launch(
+                            service.store.settings, Path(launch_rom).stem,
+                            getattr(resolve(launch_platform), "name", launch_platform), proc),
                     )
                     return self._json(200, result)
                 except (ValueError, FileNotFoundError, RuntimeError, OSError) as err:
@@ -17568,7 +18024,12 @@ def make_handler(service: ROMarr):
                         body = service.restore_masked_items(dict(body))
                         if "update_channel" in body and service._installed_update_channel():
                             body.pop("update_channel")
-                        updated = service.store.update_settings(body)
+                        try:
+                            updated = service.store.update_settings(body)
+                        except OSError:
+                            return self._json(503, {"error": "Could not save settings to the state database; retry after it is available."})
+                        if "redis_url" in body or "redis_password" in body:
+                            service.configure_shared_cache()
                         if "flaresolverr_url" in body:
                             hub.configure_flaresolverr(str(updated.get("flaresolverr_url") or ""))
                         if "_github_token" in body:

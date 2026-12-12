@@ -219,7 +219,7 @@ When routing ROMarr through a Gluetun VPN container, keep three rules in mind to
 | `1.7.0` | The build for release `v1.7.0`. Pin a version when you want to choose when updates happen. |
 | `1.7`, `1` | Moving aliases for the newest published release in that minor/major series. |
 | `sha-<commit>` | A specific build, useful when comparing or rolling back. |
-| `browser`, `<version>-browser` | Debian edition with the Playwright client for browser downloads; it still needs a browser host. |
+| `browser`, `<version>-browser` | Ubuntu 26.04 edition (Python 3.14) with the Playwright client for browser downloads; it still needs a browser host. |
 
 Check the [latest release](https://github.com/BlizzHacker/romarr/releases) before choosing a fixed version. The version string alone may not identify a main-branch build; use its image digest/revision when reporting a problem. [Rollback instructions](#rolling-back).
 
@@ -1059,3 +1059,19 @@ name Steam uses to find a LanCache, and says whether it points at the address
 you set (or, with none set, at an address on your network). If it does not,
 point your DNS at LanCache's DNS; [diagnostics.lancache.net](http://diagnostics.lancache.net)
 checks the rest of the setup.
+
+## Keep state in a database
+
+ROMarr keeps its settings and state in `romarr.json` by default. To keep them in a database instead, set `ROMARR_DATABASE_URL` before starting ROMarr:
+
+| Database | Example | Driver to install |
+| --- | --- | --- |
+| SQLite | `sqlite:////data/romarr.db` (four slashes for an absolute path) | none |
+| PostgreSQL | `postgresql://romarr:password@db:5432/romarr` | `pip install psycopg` |
+| MariaDB or MySQL | `mariadb://romarr:password@db:3306/romarr` | `pip install pymysql` |
+
+On the first start ROMarr copies `romarr.json` into the database and keeps the file as a backup. To go back, remove the variable; the file then holds the state from before the move. The Status line under Settings, General shows which store is in use, never with the password.
+
+## Share a cache between instances
+
+Several ROMarr instances can share lookups, such as time-to-beat answers, through Redis or Valkey. Set **Redis address** (for example `redis://redis:6379/0`, or `rediss://` for TLS) and an optional password under Settings, General. If Redis stops answering, ROMarr carries on with its in-memory cache and tries Redis again after 30 seconds.

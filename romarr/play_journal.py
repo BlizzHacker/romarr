@@ -157,6 +157,14 @@ class PlayJournal:
                 (game_key, max(1, min(int(limit), 1000)))).fetchall()
         return [self._entry(r) for r in rows]
 
+    def totals(self) -> dict:
+        """Minutes logged and games played, for the stats card and leaderboards."""
+        with self._lock, self._connect() as con:
+            row = con.execute(
+                "SELECT COALESCE(SUM(minutes), 0), COUNT(DISTINCT game_key) FROM play_journal"
+            ).fetchone()
+        return {"minutes": int(row[0] or 0), "games": int(row[1] or 0)}
+
     def delete_entry(self, entry_id) -> bool:
         with self._lock, self._connect() as con:
             return con.execute("DELETE FROM play_journal WHERE id = ?", (int(entry_id),)).rowcount > 0
