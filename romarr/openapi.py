@@ -166,8 +166,9 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                 "owned=false -- these are catalogue entries, "
                                 "not library rows."),
     "/api/v1/connection/schema": ("GET", "The eight notification providers."),
-    "/api/v1/connection/test": ("POST", "Send a test notification to every "
-                                        "configured connection."),
+    "/api/v1/connection/test": ("POST", "Test ordinary configured connections. "
+                                        "The host-managed Custom Script test requires a direct loopback "
+                                        "request with the administrator X-Api-Key header."),
     "/api/v1/blocklist": ("GET", "Releases that will never be taken, with the "
                                  "reason each was blocked."),
     "/api/v1/tag": ("GET", "Tags, by library item."),
