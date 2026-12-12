@@ -283,6 +283,7 @@ async function render(status,setup){
  responses['/api/v1/library']={items:[]};
  responses['/api/platforms']={platforms:[]};
  await renderSetupQuickStart(()=>true);
+ assert($('#page').innerHTML.includes('<h3>Get Started</h3>'));
  return $('#page').innerHTML;
 }
 """

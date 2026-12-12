@@ -11124,7 +11124,7 @@ async function renderSetupQuickStart(current){
      +'<td class="help" style="margin:0">'+what+'</td></tr>':'';
 
   $('#page').innerHTML=
-    '<div class="card"><h3>Quick Start</h3>'
+    '<div class="card"><h3>Get Started</h3>'
     +'<p class="help">Find, verify, and organize your games in minutes. Press <b>Ctrl+K</b> (or <b>⌘K</b>) anywhere to jump to any game, search, or setting.</p>'
     +'<div class="row" style="flex-wrap:wrap;gap:10px;margin:12px 0">'
     +'<a class="btn" href="#setup">Back to setup steps</a>'
