@@ -3623,9 +3623,44 @@ RENDER.search=async()=>{
       and the client in <a href="#clients">Download Clients</a>. A torrent indexer is optional.</p>
       <p>Try a source that covers your platform. <a href="#hub">ROM Hub plugins</a> offer other
       supported sources, including direct downloads. Availability and source access vary.</p></details>
+    <details class="help" id="s-paste" style="margin-top:10px"><summary>Paste a link</summary>
+      <p>Already have a link? Paste a magnet or an http(s) URL. It is grabbed for the
+      Game and Platform above and goes through Queue, History and import like any
+      grab. An <code>.nzb</code> goes to your Usenet client, a <code>.torrent</code> or
+      magnet to your torrent client, a file link to Direct HTTP, and a file-host link
+      to the file-host route.</p>
+      <div class="row">
+        <div class="field" style="flex:1;margin:0"><label for="s-link">Link</label>
+          <input type="url" id="s-link" maxlength="8192" placeholder="magnet:?xt=… or https://…"></div>
+        <button class="btn" id="s-push" style="margin-top:20px">Grab link</button>
+      </div>
+      <p class="help" id="s-push-msg" role="status"></p></details>
     <div id="s-linked" style="margin-top:16px"></div>
     <div id="s-out" style="margin-top:16px"></div></div>`;
   enhancePlatformSelect($('#s-plat'));
+  $('#s-push').onclick=async()=>{
+    const link=$('#s-link').value.trim(), platform=$('#s-plat').value;
+    const msg=$('#s-push-msg'), btn=$('#s-push');
+    if(!link){msg.textContent='Paste a magnet or an http(s) link first.';return;}
+    if(!platform){msg.textContent='Pick the Platform above: a download without one cannot be imported.';return;}
+    btn.disabled=true; msg.textContent='Sending\u2026';
+    try{
+      const r=await j('/api/v1/release/push',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({download_url:link,platform,game:$('#s-name').value.trim()})});
+      if(!current())return;
+      if(r.ok){
+        msg.textContent='Grabbed '+(r.title||'the link')+'. Follow it in Queue.';
+        toast('Link sent to the download client');
+        $('#s-link').value='';
+      }else{
+        msg.textContent=r.error||'Could not grab the link';
+      }
+    }catch(e){
+      if(current())msg.textContent='Could not grab the link';
+    }finally{
+      if(current())btn.disabled=false;
+    }
+  };
 
   const mb=n=>n>=1048576?(n/1048576).toFixed(1)+' MB'
     :n>0?(n/1024).toFixed(0)+' KB':'—';

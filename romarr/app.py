@@ -93,13 +93,14 @@ from .federation import SHELF_PAGE, platform_slug
 from .dat import Dat, DatIndex, dat_from_record, parse_dat
 from . import conversion_api
 from . import linked_search
+from . import release_push  # Paste a link (#593)
 from .decompress import run_batch as run_decompress_batch
 from . import switch_compress, switch_nsz, switch_pack
 from .switch_report import report as build_switch_report
 from .titled import classify_tid, TitleDBIndex, build_index as build_titled_index, validate_switch_rom
 from .downloaders import (
     Transmission, Blackhole, CLIENT_TYPES, DebridClient, HubDownloader, NZBGet, NzbgetConfig, SABnzbd, SabConfig, SiteDownloader, build_client,
-    TorBox, active_torrent_queue_hash, hand_off_with_id, match_queue_item, merge_secrets, pick_client, redact,
+    TorBox, accepts_unverified_torrent, active_torrent_queue_hash, hand_off_with_id, match_queue_item, merge_secrets, pick_client, redact,
 )
 from .indexers import INDEXER_TYPES, build_indexer, indexer_timeout, merge_indexer_secrets, redact_indexer
 from .indexers import Prowlarr, ProwlarrConfig, ProwlarrDownloadError, parse_prowlarr_indexer_ids
@@ -3403,6 +3404,16 @@ class ROMarr:
         except ValueError as err:
             return {"ok": False, "error": str(err)}
         client = pick_client(pick.protocol, self.clients)
+        unknown_torrent = getattr(pick, "torrent_privacy_unknown", False)
+        if unknown_torrent and client is not None:
+            client = pick_client("torrent", [c for c in self.clients
+                                             if accepts_unverified_torrent(c)])
+            if client is None:
+                # A privacy refusal is not a failed download and must not
+                # create a Wanted entry that gets retried automatically.
+                return {"ok": False, "error": "Torrent privacy is unknown. Configure an "
+                        "operator-managed torrent client or explicitly permit "
+                        "private uploads in TorBox."}
         if (getattr(pick, "private", False) and isinstance(client, TorBox)
                 and not client.allows_private_torrents):
             # Prefer a configured client that permits private trackers. If there
@@ -3411,11 +3422,12 @@ class ROMarr:
                 c for c in self.clients
                 if not isinstance(c, TorBox) or c.allows_private_torrents
             ]) or client
-        if pick.protocol == "torrent" and getattr(pick, "file_selection_required", False):
+        if (pick.protocol == "torrent" and not unknown_torrent
+                and getattr(pick, "file_selection_required", False)):
             selective = self._selective_torrent_client()
             if selective is not None:
                 client = selective
-        if client is None and getattr(pick, "mirrors", ()):
+        if client is None and not unknown_torrent and getattr(pick, "mirrors", ()):
             # A Hydra row offers its other links too: with no client for the
             # magnet, a mirror the file-host route can fetch still gets it.
             route = pick_client("hoster", self.clients)
@@ -3451,6 +3463,9 @@ class ROMarr:
 
     def _submit_grab(self, client, pick, game, platform_slug, manual, external_request_id, asked=None):
         """Submit to the selected client and persist the queue ownership."""
+        if (getattr(pick, "torrent_privacy_unknown", False)
+                and not accepts_unverified_torrent(client)):
+            return {"ok": False, "error": "Torrent privacy is unknown for this download client."}
         # The title travels with the release for the clients that can carry
         # it: the import sweep matches a finished download to its queue row by
         # that title, and a file named by the site it came from would never
@@ -3601,6 +3616,26 @@ class ROMarr:
         if not ok:
             result["error"] = failure_detail
         return result
+
+    def push_release(self, body) -> tuple[int, dict]:
+        """Grab one pasted link or magnet (`POST /api/v1/release/push`, #593).
+
+        The link becomes a release from the "pasted link" indexer and goes
+        through `grab`, like a Grab press in Interactive Search: queue,
+        History, retries and import all apply. Everything a request can get
+        wrong is refused before any download client is called.
+        """
+        try:
+            push = release_push.parse(body)
+        except release_push.PushError as err:
+            return 400, {"ok": False, "error": str(err)}
+        platform = resolve(push.platform)
+        if platform is None:
+            return 400, {"ok": False, "error": f"unknown platform: {push.platform!r}"}
+        result = self.grab(push.release(), push.game, platform.slug, manual=True)
+        out = {**result, "title": push.title, "game": push.game,
+               "protocol": push.protocol, "platform": platform.slug}
+        return (200 if result.get("ok") else 400), out
 
     def grab_arcade_punks(self, url: str, game: str = "", platform_slug: str = "") -> dict:
         """Send one pasted Arcade Punks link to the client that can take it.
@@ -16916,6 +16951,9 @@ def make_handler(service: ROMarr):
                 if result.get("ok"):
                     service.reload_clients()
                 return self._json(200 if result.get("ok") else 400, result)
+            if route.path == "/api/v1/release/push":
+                code, result = service.push_release(body)
+                return self._json(code, result)
             if route.path == "/api/v1/arcade-punks/grab":
                 payload = body if isinstance(body, dict) else {}
                 fields = {k: payload.get(k, "") for k in ("url", "game", "platform")}

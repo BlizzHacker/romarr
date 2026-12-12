@@ -228,6 +228,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/hub/mdm": ("GET", "Mister Download Manager (direct downloads) plugin status: whether it is installed and enabled, whether its mode is set (then the Standalone Direct HTTP and BitTorrent (MDM) clients use its settings), the mode, remote URL, connections and category, whether an API token is saved, and credit to anefzaoui/misterdownloadmanager. Never returns the token (POST saves the settings)."),
     "/api/v1/arcade-punks": ("GET", "Arcade Punks status: whether its ROM Hub plugin is enabled, which configured client each link kind (nzb, torrent, mega, rapidgator) goes to, the NZBGet and Usenet setup from the Arcade Punks guides, and credit. Holds no credentials."),
     "/api/v1/arcade-punks/search": ("GET", "Search the public Arcade Punks catalogue through its ROM Hub plugin (q, limit). Each item carries the post link, where members download, and the pack parsed from its title: kind, front end, device, capacity, platform."),
+    "/api/v1/release/push": ("POST", "Grab a pasted link: a magnet or an http(s) URL becomes a release and is queued, downloaded and imported like any grab. .nzb goes to Usenet, .torrent to the torrent client, anything else to the direct or file-host route."),
     "/api/v1/arcade-punks/grab": ("POST", "Send one Arcade Punks NZB zip, .torrent, Mega or Rapidgator link to the client that can take it. Queued and imported like a grab when a platform is known; otherwise downloaded and recorded only."),
     "/api/v1/hub/fleet": ("GET", "Multi-device and network library sync profiles for ES-DE, RetroPie/ArcadePunks, Batocera, Argosy, Grout, Steam Deck, and RetroArch WebDAV (POST builds a 1G1R + gamelist.xml sync plan)."),
     "/api/v1/plugins/builtin": ("GET", "Built-in plugins that ship with ROMarr (today: Handheld Sync, the RetroBridge workflow), with whether each is switched on, its credit and licence note."),
@@ -911,6 +912,30 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
         {"name": "limit", "in": "query", "required": False,
          "schema": {"type": "integer", "minimum": 1, "maximum": 50, "default": 25}},
     ]
+    paths["/api/v1/release/push"]["post"]["requestBody"] = {
+        "required": True,
+        "content": {"application/json": {"schema": {
+            "type": "object",
+            "required": ["download_url", "platform"],
+            "properties": {
+                "download_url": {"type": "string", "maxLength": 8192,
+                                 "description": "A magnet: link or an http(s) URL, with no "
+                                                "spaces or control characters."},
+                "platform": {"type": "string", "description": "ROMarr platform slug to import into."},
+                "title": {"type": "string",
+                          "description": "Release title. Defaults to the URL's file name or "
+                                         "the magnet's dn, case kept."},
+                "game": {"type": "string", "description": "Game name for Queue and History. "
+                                                          "Defaults to the title."},
+                "size": {"type": "integer", "minimum": 0, "maximum": 4398046511104,
+                         "description": "Size in bytes, when known."},
+            },
+        }}},
+    }
+    paths["/api/v1/release/push"]["post"]["responses"]["400"] = {
+        "description": "The link or platform was refused, no download client can take it "
+                       "(a failed Queue row records that), or the client refused it.",
+    }
     paths["/api/v1/arcade-punks/grab"]["post"]["requestBody"] = {
         "required": True,
         "content": {"application/json": {"schema": {
