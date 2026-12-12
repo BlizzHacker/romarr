@@ -319,6 +319,59 @@ def test_a_hardlink_failure_stops_pruning_and_keeps_what_was_written(library, tm
     assert not (target / hp.BUILT_MARKER).exists()
 
 
+def test_a_regular_hardlink_failure_keeps_prior_files_and_manifest_for_retry(library, tmp_path, monkeypatch):
+    """Almost-complete output must not prune old files when a replacement failed."""
+    import errno
+
+    initial = plan(library, tmp_path)
+    assert hp.apply_roms(initial)["complete"]
+    target = initial.target
+    request = {"platforms": {"mode": "include", "slugs": ["gba", "psx"]}, "multidisc": "flat"}
+    narrowed = plan(library, tmp_path, request)
+    prior = {name: (target / name).read_bytes() for name in narrowed.deletes}
+    assert prior and narrowed.adds
+    real_link = os.link
+
+    def fail_once(src, dst):
+        if str(src).endswith(".bin"):
+            raise OSError(errno.EIO, "synthetic I/O failure")
+        return real_link(src, dst)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(hp.os, "link", fail_once)
+        result = hp.apply_roms(narrowed)
+    assert result["errors"] and result["removed"] == 0 and not result["complete"]
+    assert not (target / hp.BUILT_MARKER).exists()
+    owned = hp.read_manifest(target / hp.ROM_MANIFEST)["files"]
+    assert all(name in owned and (target / name).read_bytes() == data for name, data in prior.items())
+    retried = hp.apply_roms(plan(library, tmp_path, request))
+    assert retried["complete"] and retried["removed"] == len(prior)
+
+
+def test_bios_failure_does_not_remove_previous_firmware_before_retry(tmp_path):
+    """A replacement BIOS may not prune previously installed firmware on failure."""
+    target = tmp_path / "bios"
+    table = {"psx": "."}
+    old = {"id": 1, "platform_slug": "psx", "file_name": "old.bin"}
+    new = {"id": 2, "platform_slug": "psx", "file_name": "new.bin"}
+    assert hp.apply_bios(hp.plan_bios([old], target=target, table=table),
+                         lambda item: b"prior firmware")["written"] == 1
+
+    def failed_fetch(item):
+        raise OSError("synthetic download failure")
+
+    narrowed = hp.plan_bios([new], target=target, table=table)
+    assert narrowed.deletes == ["old.bin"]
+    failed = hp.apply_bios(narrowed, failed_fetch)
+    assert failed["errors"] and failed["removed"] == 0
+    assert (target / "old.bin").read_bytes() == b"prior firmware"
+    assert "old.bin" in hp.read_manifest(target / hp.BIOS_MANIFEST)["files"]
+    retried = hp.apply_bios(hp.plan_bios([new], target=target, table=table),
+                           lambda item: b"new firmware")
+    assert retried["written"] == retried["removed"] == 1
+    assert not (target / "old.bin").exists()
+
+
 def test_the_build_marker_says_the_last_apply_finished(library, tmp_path):
     import threading
     target = tmp_path / "out" / "Dev"

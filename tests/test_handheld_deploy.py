@@ -1,6 +1,9 @@
 """Handheld Sync deploys: the rclone command, its excludes and its safety rails."""
 
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -42,6 +45,53 @@ def test_excludes_cover_system_files_protected_packs_and_presets():
     assert "**/images/**" in rules and "/psx/*.sbi" in rules
     bios = hd.exclude_rules(PRESET, ["ports"], kind="bios")
     assert "/ports/**" not in bios  # a BIOS push goes to the BIOS folder, not the root
+
+
+def test_builtin_nested_device_folders_are_always_excluded():
+    """Nested built-ins are mandatory; caller-selected packs stay root-only."""
+    rules = hd.exclude_rules({}, ["ports"], kind="rom")
+    for name in ("saves", "states", "images"):
+        assert f"/{name}/**" in rules
+        assert f"**/{name}/**" in rules
+    assert "/ports/**" in rules and "**/ports/**" not in rules
+    assert "**/saves/**" not in hd.exclude_rules({}, [], kind="bios")
+
+
+def test_rclone_preserves_device_saves_in_nested_folders_without_templates(tmp_path):
+    """Exercise real filter semantics on synthetic local source/device directories."""
+    binary = shutil.which("rclone")
+    if not binary:
+        pytest.skip("rclone is not available")
+    source, device = tmp_path / "source", tmp_path / "device"
+    protected = {
+        "saves/root.dat": b"root save",
+        "gba/game/SaVeS/slot.dat": b"nested save",
+        "gba/StAtEs/sub/auto.bin": b"nested state",
+        "snes/folder/Images/art.png": b"nested art",
+        "ports/non-game.txt": b"user's root port",
+    }
+    obsolete = ("gba/old.gba", "gba/ports/game.rom")
+    for name, content in {**protected, **dict.fromkeys(obsolete, b"obsolete")}.items():
+        target = device / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    for name, contents in {"gba/current.gba": b"new game",
+                           "gba/game/SaVeS/slot.dat": b"do not overwrite"}.items():
+        target = source / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(contents)
+    filters = tmp_path / "test-filter"
+    filters.write_text("".join(f"- {r}\n" for r in hd.exclude_rules({}, ["ports"], kind="rom")))
+    args = [binary, "sync", str(source), str(device), "--config", os.devnull,
+            "--filter-from", str(filters), "--ignore-case", "--delete-after", "--max-delete", "20"]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("RCLONE_")}
+    subprocess.run([*args, "--dry-run"], check=True, capture_output=True, env=env, timeout=20)
+    assert not (device / "gba/current.gba").exists()
+    assert all((device / name).is_file() for name in obsolete)
+    subprocess.run(args, check=True, capture_output=True, env=env, timeout=20)
+    assert (device / "gba/current.gba").read_bytes() == b"new game"
+    assert all((device / name).read_bytes() == content for name, content in protected.items())
+    assert all(not (device / name).exists() for name in obsolete)
 
 
 @pytest.mark.parametrize("host", ["-oProxyCommand=sh", "a b", "", "x;rm"])

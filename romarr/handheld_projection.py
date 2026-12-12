@@ -580,7 +580,6 @@ def apply_roms(plan: Plan, *, cancel: threading.Event | None = None,
     todo = [*plan.adds, *plan.updates]
     done = written = 0
     errors = []
-    fatal = False
     for dest in todo:
         if cancel is not None and cancel.is_set():
             break
@@ -595,17 +594,18 @@ def apply_roms(plan: Plan, *, cancel: threading.Event | None = None,
         except OSError as exc:
             errors.append(f"{dest}: {exc.strerror or exc}")
             if exc.errno == errno.EXDEV:
-                fatal = True  # every later link would fail the same way
-                break
+                break  # every later link would fail the same way
         done += 1
         if progress:
             progress(done, len(todo))
     removed = 0
     cancelled = bool(cancel is not None and cancel.is_set())
-    # After a cancel or a hardlink failure the new files are not all there, so
-    # the old ones they replace are kept: pruning waits for a complete run.
-    if not cancelled and not fatal:
+    # Keep previous files and manifest ownership if any replacement failed.
+    # Successful new files remain individually committed for a later retry.
+    if not cancelled and not errors:
         for dest in plan.deletes:
+            if cancel is not None and cancel.is_set():
+                break
             path = target / dest
             try:
                 _confine(target, path)
@@ -812,8 +812,11 @@ def apply_bios(plan: Plan, fetch: Callable[[dict], bytes], *,
         if progress:
             progress(done, len(todo))
     removed = 0
-    if not (cancel is not None and cancel.is_set()):
+    # A failed download, checksum or write must not remove prior firmware.
+    if not errors and not (cancel is not None and cancel.is_set()):
         for dest in plan.deletes:
+            if cancel is not None and cancel.is_set():
+                break
             try:
                 path = _confine(target, target / dest)
                 if os.path.lexists(path):

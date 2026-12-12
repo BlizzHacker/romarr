@@ -42,7 +42,8 @@ Every deploy preset needs the device's **SSH host key**, as one or more `known_h
 - **Test SFTP** lists the device folder, then makes and removes a test folder in it.
 - **Dry run** lists exactly what a push would copy and delete.
 - A ROM push runs `rclone sync --delete-after`, so nothing is deleted until every copy has landed. The preset's delete limit (200 by default; 0 means the push deletes nothing) is passed to rclone as `--max-delete`: it is a cap that stops deleting once reached, not a check made before the push starts, so run a dry run first when you expect many deletes. A BIOS push only copies and never deletes.
-- Three layers of excludes protect what lives only on the device: system clutter (`.DS_Store` and the like), the protected packs, and the preset's own patterns per system with ready-made templates for scraped media, gamelists, saves and playlists. Matching ignores case, and an excluded file is never deleted.
+- Three layers of excludes protect what lives only on the device: system clutter (`.DS_Store` and the like), protected folders, and the preset's own patterns. ROM pushes always protect built-in directories such as `saves`, `states`, and `images` at any depth; custom protected packs apply at the destination root. Enable the saves template to also protect loose save files such as `*.srm` and `*.sav` outside these directories. Matching ignores case, and excluded files are neither copied over nor deleted.
+- A failed local ROM or BIOS replacement keeps previously projected files instead of pruning them. Successful individual writes remain for the next retry; this is not a whole-directory rollback.
 - Reports list at most 500 files to copy and 500 to delete, and 200 errors; when a list is cut the report says so.
 - **Copy for BIOS** duplicates a ROM deploy preset as a BIOS one; check its device folder before using it.
 

@@ -12,9 +12,9 @@ Safety comes first because a ``sync`` deletes:
   remove more than the preset allows. BIOS files are pushed with ``copy``,
   which never deletes.
 * Three layers of excludes protect what lives only on the device, matched in
-  any case: system clutter (``.DS_Store`` and the like), the protected folder
-  packs (``ports``, ``bios``, ``saves`` ...) as ``/<folder>/**`` on a ROM push
-  to the device root, and the preset's own per-system patterns, with
+  any case: system clutter (``.DS_Store`` and the like), mandatory built-in
+  folders (including saves and states) at any depth and operator-protected
+  root packs on a ROM push, and the preset's own per-system patterns, with
   templates for the usual suspects (scraped media, gamelists, saves).
   ``--delete-excluded`` is never passed, so an excluded file is never
   deleted on the device either.
@@ -235,7 +235,11 @@ def exclude_rules(preset: dict, protected: list[str], *, kind: str) -> list[str]
     """Every ``--exclude`` pattern, in the order rclone should see them."""
     rules = list(SYSTEM_EXCLUDES)
     if kind == "rom":
-        for pattern in [*ALWAYS_PROTECTED, *protected]:
+        # Match the local projection: built-ins apply at every depth, whereas
+        # operator-defined packs apply to the destination root only.
+        for pattern in ALWAYS_PROTECTED:
+            rules.extend((f"/{pattern}/**", f"**/{pattern}/**"))
+        for pattern in protected:
             pattern = str(pattern).strip().strip("/")
             if pattern and "\n" not in pattern:
                 rules.append(f"/{pattern}/**")
