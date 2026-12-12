@@ -539,3 +539,50 @@ def test_a_cancel_during_the_last_writes_is_not_a_complete_build(library, tmp_pa
     result = hp.apply_roms(plan(library, tmp_path), cancel=stop)
     assert result["cancelled"] and not result["complete"]
     assert not (target / hp.BUILT_MARKER).exists()
+
+
+@pytest.mark.parametrize("failure", [
+    PermissionError(1, "Operation not permitted"),          # exFAT/FAT32 on Linux and macOS
+    OSError(getattr(__import__("errno"), "EOPNOTSUPP", 95), "Operation not supported"),
+])
+def test_a_drive_without_hardlinks_gets_copies_that_stay_current(library, tmp_path, monkeypatch, failure):
+    """exFAT and FAT32 (SD cards, most USB drives on Windows and macOS) have no
+    hardlinks. The projection still works there, as copies, and says so."""
+    def no_links(src, dst, *a, **k):
+        raise failure
+    monkeypatch.setattr(hp.os, "link", no_links)
+    p = plan(library, tmp_path)
+    result = hp.apply_roms(p)
+    assert result["errors"] == []
+    assert result["copied"] == len(p.links)
+    assert "copied" in result["warning"]
+    out = tmp_path / "out" / "Dev"
+    assert (out / "gba" / "Advance Wars (USA).gba").read_bytes() == b"gba"
+    manifest = json.loads((out / hp.ROM_MANIFEST).read_text(encoding="utf-8"))
+    assert manifest["files"]["gba/Advance Wars (USA).gba"]["kind"] == "copy"
+    # The copy fallback is built in the projection's own staging folder and
+    # published atomically, exactly like a hardlink: nothing is left behind.
+    assert not list((out / hp.STAGE_DIR).iterdir())
+    assert (out / hp.BUILT_MARKER).is_file() and result["complete"]
+    # A second run finds every copy current and writes nothing.
+    again = plan(library, tmp_path)
+    assert again.adds == [] and again.updates == []
+    # A changed source is copied again.
+    src = library[0] / "roms" / "gba" / "Advance Wars (USA).gba"
+    src.write_bytes(b"gba v2")
+    os.utime(src, (src.stat().st_atime, src.stat().st_mtime + 10))
+    changed = plan(library, tmp_path)
+    assert changed.updates == ["gba/Advance Wars (USA).gba"]
+    hp.apply_roms(changed)
+    assert (out / "gba" / "Advance Wars (USA).gba").read_bytes() == b"gba v2"
+
+
+def test_another_drive_is_still_refused_not_copied(library, tmp_path, monkeypatch):
+    import errno as _errno
+
+    def cross_device(src, dst, *a, **k):
+        raise OSError(_errno.EXDEV, "Invalid cross-device link")
+    monkeypatch.setattr(hp.os, "link", cross_device)
+    result = hp.apply_roms(plan(library, tmp_path))
+    assert result["copied"] == 0
+    assert result["errors"] and "same filesystem" in result["errors"][0]

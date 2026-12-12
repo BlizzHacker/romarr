@@ -14,16 +14,34 @@ def test_android_bundle_cannot_self_modify_even_beside_git(tmp_path, monkeypatch
     assert "APK" in result.detail
 
 
-def test_android_hub_refuses_before_starting_a_process(monkeypatch):
-    """Even an accidentally installed host cannot spawn desktop Python plugins."""
+def test_android_runs_the_hub_without_starting_a_process(monkeypatch, tmp_path):
+    """Android's embedded Python has no interpreter to start: the Hub CLI runs
+    on this one, and plugins run on ROM Hub's in-process host."""
     monkeypatch.setenv("ROMARR_ANDROID", "1")
+    monkeypatch.setattr(hub, "HOME", tmp_path)
     def forbidden(*args, **kwargs):
         """Fail if the process boundary is crossed."""
         raise AssertionError("must not spawn")
     import subprocess
     monkeypatch.setattr(subprocess, "run", forbidden)
-    assert not hub.available()
-    assert not hub._run_cli("install", "example")["ok"]
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    result = hub._run_cli("plugin", "install", "no-such-plugin-anywhere")
+    assert not result["ok"]
+    assert "must not spawn" not in result["err"]
+
+
+def test_android_cannot_verify_an_update_without_git(monkeypatch):
+    monkeypatch.setenv("ROMARR_ANDROID", "1")
+    result = hub._run_cli("plugin", "install", "x", verified_install=("x", "a" * 40, "b" * 40))
+    assert not result["ok"] and "needs git" in result["err"]
+
+
+def test_the_in_process_cli_puts_the_environment_back(monkeypatch):
+    monkeypatch.setenv("ROMARR_ANDROID", "1")
+    monkeypatch.delenv("ROM_HUB_HOME", raising=False)
+    hub._run_cli("--help")
+    import os
+    assert "ROM_HUB_HOME" not in os.environ
 
 
 def test_android_mdm_does_not_offer_desktop_binary(monkeypatch):

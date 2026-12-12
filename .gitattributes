@@ -4,3 +4,7 @@
 *.sh text eol=lf
 Dockerfile text eol=lf
 *.yml text eol=lf
+# Theme files are compared byte for byte with their canonical form, which uses
+# LF. A Windows checkout with core.autocrlf would otherwise turn every shipped
+# theme into a failure (and a contributor's CRLF file is normalised on commit).
+romarr/themes/*.json text eol=lf

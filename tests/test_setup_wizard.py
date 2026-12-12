@@ -177,7 +177,7 @@ const editItem=()=>{};const addItem=()=>{};
  assert(calls.some(c=>c[0]==='go'&&c[1]==='library'));
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
-    result = subprocess.run([node, "-e", harness + ui.JS[start:end] + checks],
+    result = subprocess.run([node, "-"], input=harness + ui.JS[start:end] + checks, encoding="utf-8",
                             text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
 
@@ -300,7 +300,7 @@ async function render(status,setup){
  assert(!offline.includes('>ready</span>'),offline);
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
-    result = subprocess.run([node, "-e", harness + ui.JS[start:end] + checks],
+    result = subprocess.run([node, "-"], input=harness + ui.JS[start:end] + checks, encoding="utf-8",
                             text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
 

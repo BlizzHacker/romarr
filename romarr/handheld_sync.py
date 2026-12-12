@@ -60,6 +60,28 @@ def _failure_message(result: dict) -> str:
     return f"rclone exited with code {result.get('exit_code')}"
 
 
+def hardlinks_work(folder: Path) -> bool:
+    """Whether ``folder``'s file system can hardlink, tried with a throwaway file.
+
+    Same-device alone is not enough: an exFAT or FAT32 drive is one device and
+    still has no hardlinks. Anything unexpected counts as "no", which only
+    turns the health line into a warning; the projection itself copies.
+    """
+    probe = folder / f".romarr-hardlink-probe-{os.getpid()}"
+    twin = probe.with_name(probe.name + "-twin")
+    try:
+        probe.write_bytes(b"")
+        os.link(probe, twin)
+        return True
+    except OSError:
+        return False
+    finally:
+        for path in (twin, probe):
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
 class Busy(Exception):
     """Another Handheld Sync job is running."""
 
@@ -739,9 +761,17 @@ class HandheldSync:
                 same = probe.exists() and library.exists() and probe.stat().st_dev == library.stat().st_dev
             except OSError:
                 same = False
-            add("Hardlinks", "ok" if same else "fail",
-                "Projections and library share a filesystem" if same else
-                "The projections folder must be on the same filesystem as the library")
+            if not same:
+                add("Hardlinks", "fail",
+                    "The projections folder must be on the same filesystem as the library")
+            elif not root.is_dir() or root.is_symlink() or hardlinks_work(root):
+                # Probe only inside an existing projections folder, which
+                # Handheld Sync owns; never write into its parent.
+                add("Hardlinks", "ok", "Projections and library share a filesystem")
+            else:
+                add("Hardlinks", "warn",
+                    "This filesystem has no hardlinks (exFAT, FAT32 or a network share), "
+                    "so projections are written as copies and use extra space")
         try:
             tables = self.mappings.list()
             add("Mappings", "ok" if tables else "fail", f"{len(tables)} mapping tables")

@@ -374,3 +374,40 @@ def test_a_preset_cannot_be_renamed_onto_another(svc, monkeypatch):
     assert sync.secrets.get("deploy-rom:away") == "OBSCURED-two"
     assert sync.secrets.get("deploy-rom:home") == "OBSCURED-one"
     assert sync.preset("deploy-rom", "away") and sync.preset("deploy-rom", "home")
+
+
+def test_hardlink_probe_reports_a_filesystem_without_hardlinks(tmp_path, monkeypatch):
+    from romarr import handheld_sync
+    assert handheld_sync.hardlinks_work(tmp_path) in (True, False)
+    assert list(tmp_path.iterdir()) == []  # the probe cleans up after itself
+
+    def no_links(*a, **k):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(handheld_sync.os, "link", no_links)
+    assert handheld_sync.hardlinks_work(tmp_path) is False
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_health_probes_hardlinks_only_inside_an_existing_projections_folder(svc, tmp_path, monkeypatch):
+    """The health check may make one test link in the projections folder it
+    owns, and never writes into that folder's parent before the folder exists."""
+    sync = on(svc)
+    parent = tmp_path / "Shared"
+    parent.mkdir()
+    (parent / "user-file.txt").write_text("mine")
+    assert post(svc, "/api/v1/handheld/settings", {"projections_root": str(parent / "Projections")})[0] == 200
+    probed = []
+    real = handheld_sync.hardlinks_work
+
+    def spy(folder):
+        probed.append(folder)
+        return real(folder)
+
+    monkeypatch.setattr(handheld_sync, "hardlinks_work", spy)
+    sync.health()
+    assert probed == []
+    assert sorted(p.name for p in parent.iterdir()) == ["user-file.txt"]
+    (parent / "Projections").mkdir()
+    sync.health()
+    assert probed == [parent / "Projections"]
+    assert list((parent / "Projections").iterdir()) == []

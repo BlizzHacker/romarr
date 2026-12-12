@@ -35,6 +35,7 @@ import hashlib
 import json
 import os
 import secrets
+import shutil
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -436,6 +437,10 @@ def plan_roms(roms: list[dict], collections: list[dict], *, library_root: Path,
             plan.adds.append(dest)
         elif _same_file(current, Path(path)):
             plan.unchanged += 1
+        elif ((previous.get(dest) or {}).get("kind") == "copy"
+              and (previous.get(dest) or {}).get("src") == path
+              and _copy_is_current(current, Path(path))):
+            plan.unchanged += 1
         elif dest in previous:
             plan.updates.append(dest)
         else:
@@ -537,18 +542,76 @@ def owned_temp_files(root: Path):
                 yield tmp
 
 
-def _link(src: Path, dest: Path, root: Path, stage: Path) -> None:
+#: os.link failures that mean "this file system has no hardlinks" rather than a
+#: real problem: exFAT and FAT32 (SD cards, most USB drives on Windows and
+#: macOS), some SMB and NFS mounts, and Windows' "too many links" (1142).
+_NO_HARDLINK_ERRNOS = {errno.EPERM, errno.EACCES, errno.EMLINK,
+                       getattr(errno, "ENOTSUP", -1), getattr(errno, "EOPNOTSUPP", -1),
+                       getattr(errno, "ENOSYS", -1)}
+_NO_HARDLINK_WINERRORS = {1, 50, 1142}  # incorrect function, not supported, too many links
+
+
+def _hardlinks_unsupported(exc: OSError) -> bool:
+    if getattr(exc, "winerror", None) in _NO_HARDLINK_WINERRORS:
+        return True
+    return exc.errno in _NO_HARDLINK_ERRNOS
+
+
+def _copy_new(src: Path, tmp: Path) -> None:
+    """Copy ``src`` into a new ``tmp`` (never through a symlink), keeping its times."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(tmp, flags, 0o644)
+    try:
+        with open(src, "rb") as reader, os.fdopen(fd, "wb") as writer:
+            shutil.copyfileobj(reader, writer, 1024 * 1024)
+    except BaseException:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise
+    shutil.copystat(src, tmp, follow_symlinks=False)
+
+
+def _copy_is_current(copy: Path, src: Path) -> bool:
+    """A copy made by ``_link``'s fallback still matches its source."""
+    try:
+        a, b = copy.stat(), src.stat()
+    except OSError:
+        return False
+    return a.st_size == b.st_size and int(a.st_mtime) == int(b.st_mtime)
+
+
+def _link(src: Path, dest: Path, root: Path, stage: Path) -> str:
+    """Place ``src`` at ``dest`` as a hardlink, or as a copy where the file
+    system has no hardlinks. Returns ``"link"`` or ``"copy"``.
+
+    Hardlinks cost no space, which is the point of a projection. But the
+    projections folder often lives on an exFAT or FAT32 drive (an SD card being
+    prepared for a handheld, a USB disk on Windows or macOS), and those have no
+    hardlinks at all. A copy is correct, only bigger, and the job reports how
+    many files were copied. Either way the file is built in the projection's
+    own staging folder and published with one replace, so a failure never
+    leaves a partial file at ``dest``. A different drive (EXDEV) is still
+    refused: the fix there is to move the projections folder.
+    """
     _confine(root, dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = _tmp_name(stage)
+    how = "link"
     try:
         os.link(src, tmp)
     except OSError as exc:
         if exc.errno == errno.EXDEV:
             raise OSError(errno.EXDEV, "The projections folder must be on the same "
                           "filesystem as the library for hardlinks") from exc
-        raise
+        if not _hardlinks_unsupported(exc):
+            raise
+        tmp.unlink(missing_ok=True)
+        _copy_new(src, tmp)
+        how = "copy"
     _publish(tmp, dest)
+    return how
 
 
 def _write_text(dest: Path, text: str, stage: Path, root: Path | None = None) -> None:
@@ -579,14 +642,16 @@ def apply_roms(plan: Plan, *, cancel: threading.Event | None = None,
         built.unlink()
     todo = [*plan.adds, *plan.updates]
     done = written = 0
+    copied = 0
     errors = []
     for dest in todo:
         if cancel is not None and cancel.is_set():
             break
         try:
             if dest in plan.links:
-                _link(Path(plan.links[dest]), target / dest, target, stage)
-                files[dest] = {"kind": "link", "src": plan.links[dest]}
+                how = _link(Path(plan.links[dest]), target / dest, target, stage)
+                copied += how == "copy"
+                files[dest] = {"kind": how, "src": plan.links[dest]}
             else:
                 _write_text(target / dest, plan.texts[dest], stage, target)
                 files[dest] = {"kind": "m3u"}
@@ -623,7 +688,7 @@ def apply_roms(plan: Plan, *, cancel: threading.Event | None = None,
             entry = files.pop(dest, None)
             twin = folded.get(dest.lower())
             if entry is not None and twin is not None and twin not in files:
-                files[twin] = ({"kind": "link", "src": plan.links[twin]}
+                files[twin] = ({"kind": entry.get("kind", "link"), "src": plan.links[twin]}
                                if twin in plan.links else {"kind": "m3u"})
     _write_text(manifest_path, json.dumps({"version": 1, "files": files}, indent=1,
                                           sort_keys=True), stage, target)
@@ -634,9 +699,14 @@ def apply_roms(plan: Plan, *, cancel: threading.Event | None = None,
     complete = not errors and not cancelled
     if complete:
         _write_text(built, "complete\n", stage, target)
-    return {"written": written, "removed": removed, "errors": errors[:200],
-            "error_count": len(errors), "inventory": inventory, "cancelled": cancelled,
-            "complete": complete}
+    result = {"written": written, "removed": removed, "errors": errors[:200],
+              "error_count": len(errors), "inventory": inventory, "cancelled": cancelled,
+              "complete": complete, "copied": copied}
+    if copied:
+        result["warning"] = (f"{copied} file(s) were copied, not hardlinked, because the "
+                             "projections folder's file system has no hardlinks (exFAT, FAT32 "
+                             "or a network share). They use extra space.")
+    return result
 
 
 def _prune_empty(folder: Path, stop: Path) -> None:

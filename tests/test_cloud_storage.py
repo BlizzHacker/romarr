@@ -284,7 +284,8 @@ def test_start_puts_no_secret_on_the_command_line(tmp_path):
     rc.start()
     assert seen["env"]["RCLONE_RC_PASS"] and seen["env"]["RCLONE_RC_PASS"] not in " ".join(seen["cmd"])
     assert seen["cmd"][1] == "rcd" and "127.0.0.1:" in seen["cmd"][3]
-    assert stat.S_IMODE(os.stat(tmp_path / "rclone.conf").st_mode) == 0o600
+    if os.name != "nt":  # Windows has no owner-only mode bits
+        assert stat.S_IMODE(os.stat(tmp_path / "rclone.conf").st_mode) == 0o600
 
 
 class _Proc:
@@ -388,7 +389,8 @@ def test_no_sign_in_waiting(tmp_path):
 def test_secret_store_is_private_and_atomic(tmp_path):
     store = SecretStore(tmp_path / "cloud-secrets.json")
     store.update("hosts", "1fichier", {"api_key": "k"})
-    assert stat.S_IMODE(os.stat(store.path).st_mode) == 0o600
+    if os.name != "nt":  # Windows has no owner-only mode bits
+        assert stat.S_IMODE(os.stat(store.path).st_mode) == 0o600
     assert store.get("hosts", "1fichier") == {"api_key": "k"}
     store.update("hosts", "1fichier", None)
     assert store.get("hosts", "1fichier") is None

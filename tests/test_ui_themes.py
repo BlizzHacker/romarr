@@ -51,7 +51,7 @@ def test_every_shipped_theme_validates_and_is_canonical(path):
     raw = path.read_bytes()
     theme = th.parse(raw)
     assert theme["id"] == path.stem, "name the file after the theme's id"
-    assert raw.decode("utf-8") == th.dumps(theme), (
+    assert raw.decode("utf-8").replace("\r\n", "\n") == th.dumps(theme), (
         f"{path.name} is not in canonical form; run "
         f"python scripts/validate_theme.py --write {path.as_posix()}")
 
@@ -292,7 +292,7 @@ def run_node(body: str):
     pack = good(id="night", name="Night")
     script = (HARNESS.replace("__PACK__", json.dumps(pack))
               .replace("__BOOT__", json.dumps(ui.THEME_BOOT)) + body)
-    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    out = subprocess.run([NODE, "-"], input=script, encoding="utf-8", capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
 
 
@@ -412,7 +412,7 @@ def run_page(body: str):
     listing = th.listing({th.SETTING_KEY: [good(name='Mine & "x"')]})
     script = (PAGE_HARNESS.replace("__LISTING__", json.dumps(listing))
               .replace("__SLICE__", _themes_slice()) + body)
-    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    out = subprocess.run([NODE, "-"], input=script, encoding="utf-8", capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
 
 

@@ -65,7 +65,7 @@ def run(checks):
     script = (FIXTURE + ui.JS[start:end]
               + "\nI18N={language:'de',languages:{},strings:" + json.dumps(strings) + "};\n"
               + checks)
-    result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=30)
+    result = subprocess.run([node, "-"], input=script, encoding="utf-8", capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
 
 

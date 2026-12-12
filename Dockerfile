@@ -34,14 +34,13 @@ RUN if [ "$ROMARR_WITH_DISCORD" = "1" ] && [ "$TARGETARCH" != "arm" ]; then \
 # missing" with nothing to be done about it). Pinned to a commit, because
 # "whatever master was when the image built" is not a version.
 #
-# Skipped on armv7: rom-hub depends on pydantic, whose compiled core ships no
-# musl wheel for 32-bit ARM and would drag a Rust toolchain into the build.
-# ROMarr itself runs fine there; the Hub tab reports plugins as unavailable,
-# which is the truth.
-RUN if [ "$TARGETARCH" != "arm" ]; then \
-      pip install --no-cache-dir --prefix=/install \
-        "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"; \
-    fi
+# Every architecture, armv7 included: pydantic-core, the one compiled package
+# rom-hub needs, now publishes a musl wheel for 32-bit ARM (musllinux armv7l),
+# so plugins no longer have to be missing on those NAS boxes and SBCs.
+# --only-binary keeps that true: a missing wheel fails the build rather than
+# quietly pulling a Rust toolchain into it.
+RUN pip install --no-cache-dir --prefix=/install --only-binary=pydantic-core \
+      "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"
 
 
 FROM python:3.15.3-alpine3.24@sha256:6947c3eacf26112c4cfe9197abade4e09c985bf27213f8be46a86e0c7a51a71e

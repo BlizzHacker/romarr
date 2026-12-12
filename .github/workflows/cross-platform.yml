@@ -1,0 +1,156 @@
+name: Every platform
+
+# ROMarr's server runs natively on three operating systems: Linux (Docker,
+# Proxmox, NAS packages, Homebrew on Linux), Windows (the portable desktop app
+# and the source launcher) and macOS (Homebrew and the source install). Until
+# this workflow the full test suite ran on Linux only, so a feature could pass
+# CI and still break on the Windows install most players use, or on a Mac.
+#
+# Two layers, both on all three systems:
+#
+# * features -- the tests for each feature that shipped recently (themes,
+#   Handheld Sync, linked-instance copies, the queue and NFS import fixes) and
+#   for the plugin host. A failure here names the feature that broke.
+# * suite -- every test in the repository, so nothing older regresses either.
+#
+# plugins-boot then starts ROMarr from source on each system with ROM Hub
+# installed, installs the plugins ROMarr preinstalls and checks that each one
+# loads and answers the host's handshake.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    # Weekly, so a new runner image or Python patch release that breaks one
+    # system shows up before a user finds it.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: every-platform-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUTF8: "1"
+
+jobs:
+  tests:
+    name: ${{ matrix.os }} / py${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.13"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install
+        # The same hash-pinned, universal lock the Linux job installs. Wheels
+        # only, so no package runs a setup script, except ROM Hub itself: the
+        # lock pins its source archive by hash, and it is this project's own.
+        run: 'python -m pip install --require-hashes --only-binary=:all: --no-binary=rom-hub -r locks/ci.txt'
+
+      - name: Recent features and the plugin host
+        shell: bash
+        run: >-
+          python -m pytest -q -p no:cacheprovider -ra
+          tests/test_ui_themes.py
+          tests/test_sidebar.py
+          tests/test_handheld_sync.py
+          tests/test_handheld_projection.py
+          tests/test_handheld_deploy.py
+          tests/test_romm_curation.py
+          tests/test_federation.py
+          tests/test_peer_transfer.py
+          tests/test_friend_shelf_paging.py
+          tests/test_collection_queue_room.py
+          tests/test_queue_persistence.py
+          tests/test_queue_actions.py
+          tests/test_issue_547_network_publish.py
+          tests/test_issue_547_staging_cleanup.py
+          tests/test_default_plugins.py
+          tests/test_plugin_sandbox.py
+          tests/test_plugin_startup.py
+          tests/test_plugin_sources.py
+          tests/test_plugin_trust.py
+          tests/test_plugin_dashboard.py
+          tests/test_hub_setup.py
+          tests/test_hub_acquisition.py
+          tests/test_hub_plugin_origin.py
+          tests/test_hub_plugin_secrets.py
+          tests/test_compressatorium_plugin.py
+          tests/test_mdm_plugin.py
+          tests/test_ia_plugin.py
+          tests/test_exo2romm_plugin.py
+          tests/test_non_game_plugins.py
+
+      - name: Theme files validate
+        shell: bash
+        run: python scripts/validate_theme.py romarr/themes/*.json
+
+      - name: Whole suite
+        shell: bash
+        run: python -m pytest -q -p no:cacheprovider -ra tests/
+
+  plugins-boot:
+    name: plugins on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install
+        run: 'python -m pip install --require-hashes --only-binary=:all: --no-binary=rom-hub -r locks/ci.txt'
+
+      - name: Boot ROMarr, install the preinstalled plugins and load each one
+        shell: bash
+        run: python scripts/prove_platform.py --plugins
+
+  homebrew:
+    # The Homebrew formula is how most Mac users install ROMarr, and nothing
+    # built it in CI: a broken resource or wrapper reached users with the
+    # release. This installs the formula exactly as the tap publishes it and
+    # runs its own `test do` block (start, health, state file).
+    name: Homebrew formula on macOS
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: "1"
+      HOMEBREW_NO_INSTALL_CLEANUP: "1"
+      HOMEBREW_NO_ANALYTICS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the formula from a local tap
+        run: |
+          brew tap-new --no-git local/romarr
+          cp packaging/homebrew/Formula/romarr.rb "$(brew --repository local/romarr)/Formula/romarr.rb"
+          brew install --build-from-source local/romarr/romarr
+
+      - name: Run the formula's own test
+        run: brew test local/romarr/romarr

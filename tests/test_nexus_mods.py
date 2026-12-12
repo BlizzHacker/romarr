@@ -131,7 +131,7 @@ def test_ui_lists_mods_and_escapes_them():
     r = {"mods": [{"name": "<x>", "url": "https://www.nexusmods.com/g/mods/1", "author": "a",
                    "endorsements": 3, "summary": "s"}], "page": "https://www.nexusmods.com/g/mods/trending"}
     src = esc + JS[start:end] + f"process.stdout.write(JSON.stringify([trendingModsHtml({json.dumps(r)}),trendingModsHtml({{mods:[]}})]));"
-    html, empty = json.loads(subprocess.run([node, "-e", src], capture_output=True, text=True, check=True).stdout)
+    html, empty = json.loads(subprocess.run([node, "-"], input=src, encoding="utf-8", capture_output=True, text=True, check=True).stdout)
     assert "&lt;x&gt;" in html and "<x>" not in html
     assert "Trending mods" in html and "More on Nexus Mods" in html
     assert empty == ""

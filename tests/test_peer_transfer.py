@@ -246,8 +246,14 @@ def linked(tmp_path, monkeypatch):
     ant.store.put_item("libraries", {"type": "folder", "name": "PC ROMs",
                                      "path": str(ant_lib), "is_default": True, "enable": True})
     ant.reload_libraries()
-    borb.scheduler.stop()
-    ant.scheduler.stop()
+    # The tests set each shelf by hand, so the background library read must
+    # be finished first: left running, it can publish the real (empty)
+    # folder over the shelf a test just set. Slower runners, macOS above
+    # all, hit that race.
+    for service in (borb, ant):
+        service.close()
+        service._count_thread.join(timeout=30)
+        assert not service._count_thread.is_alive()
     borb._library_cache = ([Game(id="1", name="Final Fantasy VII (USA)", platform="Sony PlayStation",
                                  platform_slug="psx")], 9e18, "")
     ant._library_cache = ([], 9e18, "")
