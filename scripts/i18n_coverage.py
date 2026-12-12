@@ -47,9 +47,33 @@ def read_catalog(path: Path) -> dict:
     return {k: v for k, v in entries.items() if not k.startswith("_")}
 
 
+# German treats these exact labels as invariant; keep them visible in the
+# report instead of rewarding fake translations or hiding unexplained gaps.
+GERMAN_SETTINGS_INVARIANTS = {
+    "CRC": "checksum acronym",
+    "Epic": "store brand",
+    "Esc": "keyboard key label",
+    "ID": "identifier abbreviation unchanged in German",
+    "MD5": "algorithm name",
+    "Nintendo - SNES = snes": "literal mapping example",
+    "Prowlarr": "product name",
+    "ROM": "technical acronym",
+    "RomM": "product name",
+    "SHA-1": "algorithm name",
+    "Status": "identical German spelling",
+    "Steam": "store brand",
+    "System": "identical German spelling",
+    "URL": "technical acronym",
+    "qBittorrent": "product name",
+    '{ "romarr_theme": 1, … }': "literal JSON example",
+    "{BRAND_ICON_SVG}ROM": "rendered brand expression, not prose",
+    "{action}": "dynamic template token, not prose",
+}
+
+
 def _candidate(value: str) -> str:
     """Return exact eligible English text, not interpolations, examples or symbols."""
-    value = html.unescape(value.strip())
+    value = html.unescape(value.strip()).replace(r"\'", "'")
     if (not re.search(r"[A-Za-z]", value) or len(value) > 300
             or any(code in value for code in ("$" + "{", "\n", "<", ">", "/api/", "://", "example."))
             or value.startswith(("/", "#", "+", ".", "'"))
@@ -95,7 +119,7 @@ def build_report(ui_path: Path, locale_dir: Path) -> tuple[dict, dict]:
     ui = ui_path.read_text(encoding="utf-8").replace(r"\u2014", "\u2014")
     pages, settings = renderer_pages(ui)
     source = read_catalog(locale_dir / "en.json")
-    decoded = html.unescape(ui)
+    decoded = html.unescape(ui).replace(r"\'", "'")
     for key, val in source.items():
         if key != val or (key not in ui and key not in decoded):
             raise ValueError(f"en.json: key is not an exact UI string: {key!r}")
@@ -115,11 +139,17 @@ def build_report(ui_path: Path, locale_dir: Path) -> tuple[dict, dict]:
     for code, translations in locales.items():
         translated = {k for k, v in translations.items() if k != v}
         targets = {**pages, "settings": all_settings}
-        reports[code] = {
-            slug: {"translated": len(keys & translated), "candidates": len(keys),
-                   "missing": sorted(keys - translated)}
-            for slug, keys in sorted(targets.items())
-        }
+        reports[code] = {}
+        for slug, keys in sorted(targets.items()):
+            invariants = (keys & GERMAN_SETTINGS_INVARIANTS.keys()
+                          if code == "de" and (slug in settings or slug == "settings") else set())
+            eligible = keys - invariants
+            report = {"translated": len(eligible & translated), "candidates": len(eligible),
+                      "missing": sorted(eligible - translated)}
+            if invariants:
+                report["invariant"] = {key: GERMAN_SETTINGS_INVARIANTS[key] for key in sorted(invariants)}
+                report["static_candidates"] = len(keys)
+            reports[code][slug] = report
     return reports, {code: len(values) for code, values in locales.items()}
 
 
@@ -152,6 +182,11 @@ def main() -> int:
             print(f"Approximate static coverage: {args.page}")
             for code, row in selected.items():
                 print(f"{code}: {row['translated']}/{row['candidates']} translated")
+                if row.get("invariant"):
+                    print(f"  {len(row['invariant'])} invariant of {row['static_candidates']} static candidates")
+                    if args.missing:
+                        for label, reason in row["invariant"].items():
+                            print(f"  = {label} ({reason})")
                 for key in row.get("missing", []):
                     print(f"  - {key}")
         if args.min_translated is not None and selected[args.locale]["translated"] < args.min_translated:

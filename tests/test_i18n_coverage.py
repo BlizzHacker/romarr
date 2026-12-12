@@ -28,11 +28,18 @@ def test_repo_report_uses_real_settings_nav_and_non_identity_translations():
     )
     de = reports["de"]
     assert registered["de"] >= 500
-    assert de["general"]["translated"] >= 50
-    assert de["general"]["candidates"] > de["general"]["translated"]
+    assert de["general"]["translated"] == de["general"]["candidates"]
+    assert de["general"]["missing"] == []
+    assert de["settings"]["translated"] == de["settings"]["candidates"]
+    assert de["settings"]["missing"] == []
+    assert de["settings"]["static_candidates"] == de["settings"]["candidates"] + len(de["settings"]["invariant"])
+    assert 0 < len(de["settings"]["invariant"]) <= 18
+    assert "invariant" not in reports["fr"]["settings"]
     assert de["settings"]["candidates"] >= de["general"]["candidates"]
-    assert "Prowlarr" in de["general"]["missing"]
+    assert de["general"]["invariant"]["Prowlarr"] == "product name"
     assert "Your public URL (for Friends)" not in de["general"]["missing"]
+    german = coverage.read_catalog(coverage.ROOT / "romarr/locales/de.json")
+    assert german["Look up by a verified dump's hashes (ScreenScraper)"].startswith("Anhand der Prüfsummen")
 
 
 def test_catalog_rejects_duplicate_and_empty_keys(tmp_path):

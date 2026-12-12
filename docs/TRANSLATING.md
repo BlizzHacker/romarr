@@ -36,9 +36,10 @@ combines the current Settings navigation pages. The report considers literal
 attributes in page-renderer source. It is an approximate checklist, **not** a
 live-browser completeness score: shared helpers, conditional states, nested
 HTML, dynamic messages and proper names may need manual review. The report
-counts a value equal to the English key as a fallback, including deliberately
-unchanged names. CI validates the registered JSON catalogs and guards the
-measured German General Settings translation count against regressions.
+counts a value equal to the English key as a fallback. The German Settings
+report lists a small set of exact invariant names and technical literals
+separately, with the reason for each. CI checks the registered catalogs and
+guards measured German Settings coverage against regressions.
 
 To add a supported string, first check it in the rendered UI. Add the exact
 English text as both key and value in `en.json`, then add the localized value

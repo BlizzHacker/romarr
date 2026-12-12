@@ -49,7 +49,11 @@ def test_every_catalog_key_is_text_the_ui_shows():
             if key.startswith("_"):
                 continue
             assert isinstance(value, str) and value.strip(), (path.name, key)
-            assert key in source or key in unescape(source), f"{path.name}: {key!r} is not in the UI"
+            # A literal apostrophe in a JS string is escaped in source, but
+            # the rendered text and its catalog key omit the backslash.
+            assert key in source or key in unescape(source).replace(r"\'", "'"), (
+                f"{path.name}: {key!r} is not in the UI"
+            )
 
 
 def test_english_has_no_strings_and_unknown_languages_fall_back():
