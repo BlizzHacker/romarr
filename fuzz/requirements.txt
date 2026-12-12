@@ -1,0 +1,4 @@
+# Atheris for the pull-request fuzz job (.github/workflows/clusterfuzzlite.yml).
+# Hash-pinned to the cp311 manylinux wheel that job installs.
+atheris==2.3.0 \
+    --hash=sha256:e4e43d1ee4760916a84ff73c9c6cf9ac6eee80fc030479bbed43fe0b8e994981

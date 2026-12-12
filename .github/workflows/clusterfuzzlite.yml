@@ -1,22 +1,56 @@
 name: clusterfuzzlite
 
-# Coverage-guided fuzzing (Atheris, via ClusterFuzzLite) of the code that parses
-# untrusted input: DAT files, release titles from indexers, request-supplied
-# paths, and ZIP central directories. The targets are in fuzz/ and state the
-# contract each one checks.
+# Coverage-guided fuzzing (Atheris) of the code that parses untrusted input:
+# DAT files, release titles from indexers, request-supplied paths, and ZIP
+# central directories. The targets are in fuzz/ and state the contract each
+# one checks.
 #
-#   pull request  Only when the parsers or the fuzz setup change; fuzzes the
-#                 changed code for 90 seconds ("code-change" mode).
-#   weekly        Fuzzes everything for 10 minutes ("batch" mode).
+#   pull request  Only when a fuzzed module or the fuzz setup changes. Runs
+#                 each target directly with Atheris for 60 seconds, starting
+#                 from its seeds. It makes no GitHub API calls. The
+#                 ClusterFuzzLite action, without a storage repository, finds
+#                 its corpus by paging through every Actions artifact of the
+#                 repository: thousands of requests per run. On pull requests
+#                 that spent the shared hourly token quota and failed unrelated
+#                 jobs (CodeQL, the image builds, the required test job).
+#   weekly        ClusterFuzzLite fuzzes everything for 10 minutes ("batch"
+#                 mode) and uploads findings to code scanning. Once a week the
+#                 artifact lookup is affordable.
 #
-# Findings are uploaded to code scanning. The corpus is not persisted between
-# runs (no storage repository is configured), so each run starts from the seeds
-# the fuzzer builds. This is not a required status check.
+# The corpus is not persisted between runs (no storage repository is
+# configured), so each run starts from the seeds. This is not a required check.
 
 on:
   pull_request:
     paths:
-      - "romarr/**"
+      # The modules the targets in fuzz/ import, and everything they import in
+      # turn (transitive closure, function-level imports included).
+      - "romarr/audit_archive.py"
+      - "romarr/chd_header.py"
+      - "romarr/clamav.py"
+      - "romarr/compressatorium.py"
+      - "romarr/dat.py"
+      - "romarr/dat_table.py"
+      - "romarr/file_reports.py"
+      - "romarr/game_packages.py"
+      - "romarr/hashes.py"
+      - "romarr/import_duplicates.py"
+      - "romarr/library.py"
+      - "romarr/library_rename.py"
+      - "romarr/nested_zip.py"
+      - "romarr/path_guard.py"
+      - "romarr/platforms.py"
+      - "romarr/quarantine.py"
+      - "romarr/release_classifier.py"
+      - "romarr/release_guards.py"
+      - "romarr/request_evidence.py"
+      - "romarr/request_identity.py"
+      - "romarr/scanners.py"
+      - "romarr/selection.py"
+      - "romarr/switch_attach.py"
+      - "romarr/switch_report.py"
+      - "romarr/tar_archive.py"
+      - "romarr/titled.py"
       - "fuzz/**"
       - ".clusterfuzzlite/**"
       - ".github/workflows/clusterfuzzlite.yml"
@@ -32,8 +66,39 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  fuzz:
+  fuzz-pr:
     name: fuzz the parsers
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11" # the newest Python atheris 2.3.0 ships wheels for
+      - name: Install Atheris
+        run: python -m pip install --require-hashes --no-deps --only-binary :all: -r fuzz/requirements.txt
+      - name: Run each target for 60 seconds
+        run: |
+          set -euo pipefail
+          for target in fuzz/fuzz_*.py; do
+            name="$(basename "$target" .py)"
+            corpus="$RUNNER_TEMP/corpus/$name"
+            mkdir -p "$corpus"
+            if [ -d "fuzz/seeds/$name" ]; then cp fuzz/seeds/"$name"/* "$corpus"/; fi
+            echo "::group::$name"
+            PYTHONPATH="$GITHUB_WORKSPACE" python "$target" -max_total_time=60 \
+              -dict=fuzz/fuzz.dict -artifact_prefix="$RUNNER_TEMP/$name-" "$corpus"
+            echo "::endgroup::"
+          done
+
+  fuzz:
+    name: fuzz the parsers (ClusterFuzzLite batch)
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -51,8 +116,8 @@ jobs:
         uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          fuzz-seconds: ${{ github.event_name == 'pull_request' && 90 || 600 }}
-          mode: ${{ github.event_name == 'pull_request' && 'code-change' || 'batch' }}
+          fuzz-seconds: 600
+          mode: batch
           sanitizer: address
           output-sarif: true
 
