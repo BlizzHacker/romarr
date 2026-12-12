@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
+from urllib.parse import parse_qs
 
 import pytest
-from connector_harness import CaptureServer
+from connector_harness import CaptureServer, RawServer
 
 from romarr import notify
 from romarr.connectors import subsonic
@@ -15,7 +15,7 @@ send = subsonic.CONNECTORS[0].send
 check = subsonic.CONNECTORS[0].test
 
 OK = {"subsonic-response": {"status": "ok", "version": "1.16.1", "type": "navidrome",
-                            "serverVersion": "0.53.3 (13af8ed4)", "openSubsonic": True}}
+                            "serverVersion": "0.65.0", "openSubsonic": True}}
 
 
 def failed(code: int, message: str) -> dict:
@@ -36,51 +36,42 @@ def srv(server):
     """The module's server answering every call like Navidrome does."""
     server.requests.clear()
     server.routes.clear()
-    server.reply("GET", "/rest/", 200, OK)
+    server.reply("POST", "/rest/", 200, OK)
     return server
 
 
 def login(url: str, **kw) -> dict:
-    return {"type": "subsonic", "url": url, "user": "alice", "password": "p&ss=wörd", **kw}
+    return {"type": "subsonic", "url": url, "key": "k-123", **kw}
 
 
-def test_token_matches_the_example_in_the_subsonic_api_docs():
-    params = subsonic.credentials({"user": "admin", "password": "sesame"}, salt="c19b2d")
-    assert params == {"u": "admin", "t": "26719a1196d2a940705a59634eb18eab", "s": "c19b2d"}
-
-
-def test_an_import_starts_a_scan_with_a_salted_token(srv):
-    assert send(login(srv.url), Message("import", "Imported Chrono Trigger OST"))
+def test_an_import_starts_a_scan_without_credentials_in_the_url(srv):
+    assert send(login(srv.url, user="legacy", password="unused"), Message("import", "Imported soundtrack"))
     hit = srv.last
-    assert (hit.method, hit.path, hit.body) == ("GET", "/rest/startScan.view", b"")
-    query = dict(hit.query)
-    salt, token = query.pop("s"), query.pop("t")
-    assert query == {"u": "alice", "v": "1.15.0", "c": "ROMarr", "f": "json"}
-    assert len(salt) >= 6
-    assert token == hashlib.md5(("p&ss=wörd" + salt).encode()).hexdigest()
-    assert "p&ss" not in hit.path and "wörd" not in str(hit.query)
+    assert (hit.method, hit.path, hit.query) == ("POST", "/rest/startScan.view", {})
+    assert parse_qs(hit.body.decode()) == {
+        "apiKey": ["k-123"], "v": ["1.15.0"], "c": ["ROMarr"], "f": ["json"],
+    }
 
 
-def test_every_request_gets_a_fresh_salt(srv):
-    assert send(login(srv.url), Message("import", "x"))
-    assert send(login(srv.url), Message("upgrade", "x"))
-    first, second = srv.requests
-    assert first.query["s"] != second.query["s"]
-    assert first.query["t"] != second.query["t"]
+def test_a_redirect_is_not_followed():
+    with CaptureServer() as other:
+        response = (f"HTTP/1.1 307 Temporary Redirect\r\n"
+                    f"Location: {other.url}/receive\r\n"
+                    "Content-Length: 0\r\nConnection: close\r\n\r\n").encode()
+        with RawServer(script=lambda data: response if b"apiKey=k-123" in data else None) as source:
+            assert not send(login(f"http://127.0.0.1:{source.port}"), Message("import", "x"))
+            assert "307" in notify._last.reason
+        assert not other.requests
 
 
-def test_an_api_key_is_sent_alone(srv):
-    assert send(login(srv.url, key="k-123"), Message("import", "x"))
-    assert srv.last.query == {"apiKey": "k-123", "v": "1.15.0", "c": "ROMarr", "f": "json"}
-
-
-def test_an_api_key_alone_is_enough(srv):
-    assert send({"url": srv.url, "key": "k-123"}, Message("import", "x"))
-    assert srv.last.path == "/rest/startScan.view"
+def test_an_unencrypted_remote_server_is_refused_before_sending(srv):
+    assert not send(login("http://192.0.2.1:4533"), Message("import", "x"))
+    assert "https://" in notify._last.reason
+    assert not srv.requests
 
 
 def test_a_server_under_a_path_keeps_it(srv):
-    srv.reply("GET", "/music/rest/", 200, OK)
+    srv.reply("POST", "/music/rest/", 200, OK)
     assert send(login(srv.url + "/music/"), Message("import", "x"))
     assert srv.last.path == "/music/rest/startScan.view"
 
@@ -92,9 +83,8 @@ def test_events_that_change_no_files_make_no_request(srv, event):
 
 
 @pytest.mark.parametrize("cfg,words", [
-    ({"user": "alice", "password": "x"}, "needs its URL"),
-    ({"url": "URL", "password": "x"}, "enter the username (or an API key instead)"),
-    ({"url": "URL", "user": "alice"}, "enter the password (or an API key instead)"),
+    ({"key": "k-123"}, "needs its URL"),
+    ({"url": "URL", "password": "x"}, "enter an OpenSubsonic API key"),
 ])
 def test_missing_settings_are_named_before_anything_is_sent(srv, cfg, words):
     cfg = {k: srv.url if v == "URL" else v for k, v in cfg.items()}
@@ -106,35 +96,35 @@ def test_missing_settings_are_named_before_anything_is_sent(srv, cfg, words):
 def test_a_non_http_url_is_refused(srv):
     assert not send(login("ftp://music.local"), Message("import", "x"))
     assert srv.requests == []
-    assert "http://" in notify._last.reason
+    assert "HTTPS" in notify._last.reason
 
 
-def test_a_wrong_password_is_caught_in_the_body_not_the_status(srv):
-    srv.reply("GET", "/rest/", 200, failed(40, "Wrong username or password"))
+def test_a_refused_key_is_caught_in_the_body(srv):
+    srv.reply("POST", "/rest/", 200, failed(44, "The API key is not valid"))
     assert not send(login(srv.url), Message("import", "x"))
-    assert notify._last.reason == "the server refused startScan (error 40): Wrong username or password"
+    assert notify._last.reason == "the server refused startScan (error 44): The API key is not valid"
 
 
 def test_an_account_that_may_not_scan_is_told_to_use_an_admin(srv):
-    srv.reply("GET", "/rest/", 200, failed(50, "User not authorized for the given operation"))
+    srv.reply("POST", "/rest/", 200, failed(50, "User not authorized for the given operation"))
     assert not send(login(srv.url), Message("import", "x"))
     assert "error 50" in notify._last.reason and "admin account" in notify._last.reason
 
 
 def test_a_server_too_old_for_startscan_is_explained(srv):
-    srv.reply("GET", "/rest/", 200, failed(30, "Incompatible Subsonic REST protocol version."))
+    srv.reply("POST", "/rest/", 200, failed(30, "Incompatible Subsonic REST protocol version."))
     assert not send(login(srv.url), Message("import", "x"))
     assert "1.15.0" in notify._last.reason and "update the server" in notify._last.reason
 
 
 def test_something_that_is_not_subsonic_is_explained(srv):
-    srv.reply("GET", "/rest/", 200, "<html>Welcome to nginx</html>")
+    srv.reply("POST", "/rest/", 200, "<html>Welcome to nginx</html>")
     assert not send(login(srv.url), Message("import", "x"))
     assert "not a Subsonic API response" in notify._last.reason
 
 
 def test_a_server_error_reports_the_http_status(srv):
-    srv.reply("GET", "/rest/", 502, "Bad Gateway")
+    srv.reply("POST", "/rest/", 502, "Bad Gateway")
     assert not send(login(srv.url), Message("import", "x"))
     assert "HTTP 502" in notify._last.reason
 
@@ -143,26 +133,26 @@ def test_the_test_button_pings_without_scanning(srv):
     ok, detail = check(login(srv.url))
     assert ok, detail
     assert [hit.path for hit in srv.requests] == ["/rest/ping.view"]
-    assert detail.startswith("Connected to navidrome 0.53.3 (13af8ed4) (Subsonic API 1.16.1) "
-                             "as alice.")
+    assert detail.startswith("Connected to navidrome 0.65.0 (Subsonic API 1.16.1) with the API key.")
 
 
 def test_the_test_button_with_an_api_key(srv):
     ok, detail = check({"url": srv.url, "key": "k-123"})
     assert ok and "with the API key" in detail
-    assert srv.last.query["apiKey"] == "k-123" and "u" not in srv.last.query
+    assert parse_qs(srv.last.body.decode())["apiKey"] == ["k-123"]
+    assert srv.last.query == {}
 
 
 def test_the_test_button_reports_a_refused_login(srv):
-    srv.reply("GET", "/rest/", 200, failed(40, "Wrong username or password"))
+    srv.reply("POST", "/rest/", 200, failed(44, "The API key is not valid"))
     ok, detail = check(login(srv.url))
     assert not ok
-    assert detail == "The server refused ping (error 40): Wrong username or password."
+    assert detail == "The server refused ping (error 44): The API key is not valid."
 
 
-def test_the_test_button_names_a_missing_password(srv):
+def test_the_test_button_names_a_missing_key(srv):
     ok, detail = check({"url": srv.url, "user": "alice"})
-    assert not ok and detail == "Enter the password (or an API key instead)."
+    assert not ok and detail == "Enter an OpenSubsonic API key."
     assert srv.requests == []
 
 

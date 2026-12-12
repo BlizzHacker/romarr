@@ -22,6 +22,16 @@ log = logging.getLogger(__name__)
 
 USER_AGENT = "ROMarr (+https://github.com/BlizzHacker/romarr)"
 
+
+class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
+    """Keep a delivery with credentials on the configured origin."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_no_redirect = urllib.request.build_opener(_RefuseRedirect()).open
+
 #: Events that change what is in the library. Media servers and anything that
 #: rescans acts on these only; a grab or a failure has nothing new to scan.
 SCAN_EVENTS = (notify.ON_IMPORT, notify.ON_UPGRADE)
@@ -79,7 +89,7 @@ def quote(text: str) -> str:
 
 def request(method: str, url: str, *, payload=None, form: dict | None = None,
             data: bytes | None = None, headers: dict | None = None,
-            timeout: float | None = None) -> tuple[bool, int, object]:
+            timeout: float | None = None, follow_redirects: bool = True) -> tuple[bool, int, object]:
     """Make one HTTP request and say how it went.
 
     Returns ``(ok, status, body)``: ``ok`` is a 2xx answer, ``body`` the
@@ -105,7 +115,8 @@ def request(method: str, url: str, *, payload=None, form: dict | None = None,
     for name, val in all_headers.items():
         req.add_header(name, val)
     try:
-        with urllib.request.urlopen(req, timeout=timeout or notify.TIMEOUT) as resp:
+        open_url = urllib.request.urlopen if follow_redirects else _no_redirect
+        with open_url(req, timeout=timeout or notify.TIMEOUT) as resp:
             raw = resp.read(1 << 20)
             status = resp.status
             body = _decode(raw, resp.headers.get("Content-Type", ""))

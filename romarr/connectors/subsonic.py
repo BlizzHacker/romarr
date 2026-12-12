@@ -1,25 +1,13 @@
-"""Subsonic-compatible music servers: rescan after ROMarr imports something.
+"""Rescan Navidrome and compatible OpenSubsonic music servers after imports.
 
-ROMarr also fetches game soundtracks, and people stream those from Navidrome,
-Airsonic-Advanced, gonic or Subsonic itself. They all speak the Subsonic
-REST API, so after an import or an upgrade this calls ``startScan`` (API
-1.15.0) and the server looks for new music in the background.
-
-Login is Subsonic's token scheme, never the password itself:
-``t = md5(password + salt)`` with a fresh random salt ``s`` on every request,
-plus ``u`` (user), ``v`` (API version), ``c=ROMarr`` and ``f=json``. A server
-that offers OpenSubsonic API keys (Navidrome 0.65 and later) can be given a
-key instead, sent alone as ``apiKey`` as that extension requires.
-
-Subsonic servers answer HTTP 200 even when they refuse something and put
-``"status": "failed"`` with an error code in the body, so the body is
-checked, not only the HTTP status.
+The connector uses an API key and sends it as a form parameter to the server
+configured by the operator. For each request, check the Subsonic response
+status as well as the HTTP status.
 """
 
 from __future__ import annotations
 
-import hashlib
-import secrets
+import ipaddress
 import urllib.parse
 
 from . import Connector
@@ -36,11 +24,7 @@ _HINTS = {
     20: "the server wants a newer client",
     30: "the server's Subsonic API is older than 1.15.0, which added startScan; "
         "update the server",
-    40: "wrong username or password",
-    41: "token login is not allowed for LDAP accounts; use a local account or an API key",
-    42: "the server does not accept this login method; use an API key",
-    43: "the server got two kinds of login; fill in either the API key or the "
-        "username and password, not both",
+    42: "this server must support OpenSubsonic API key authentication",
     44: "the API key is not valid",
     50: "this account may not start a scan; use an admin account",
 }
@@ -56,37 +40,32 @@ def _problem(cfg: dict) -> str:
     """What is wrong with the settings before anything is sent, or ''."""
     if require(cfg, "url"):
         return "the music server needs its URL"
-    if not base_url(cfg):
-        return ("enter the music server as an http:// or https:// address, "
-                "e.g. http://192.168.1.20:4533")
+    try:
+        uri = urllib.parse.urlsplit(base_url(cfg))
+        host = uri.hostname
+        if not host or uri.username is not None or uri.password is not None or uri.query or uri.fragment:
+            return "enter an HTTPS music server address without credentials, query or fragment"
+        if uri.port == 0:
+            return "enter a valid music server port"
+    except ValueError:
+        return "enter a valid HTTPS music server address"
+    if uri.scheme != "https":
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = False
+        if not loopback:
+            return "use an https:// music server address or a numeric loopback address"
     if not value(cfg, "key"):
-        missing = require(cfg, "user", "password")
-        if missing:
-            return (f"enter the {'username' if missing == 'user' else 'password'} "
-                    "(or an API key instead)")
+        return "enter an OpenSubsonic API key"
     return ""
-
-
-def credentials(cfg: dict, salt: str | None = None) -> dict:
-    """The login parameters: ``apiKey`` alone, or ``u``, ``t`` and ``s``.
-
-    The token is ``md5(password + salt)`` in lowercase hex, as the Subsonic
-    API specifies; the salt is new for every request unless one is given.
-    """
-    key = value(cfg, "key")
-    if key:
-        return {"apiKey": key}
-    salt = salt or secrets.token_hex(8)
-    password = str(cfg.get("password") or "")
-    token = hashlib.md5((password + salt).encode("utf-8"), usedforsecurity=False).hexdigest()
-    return {"u": value(cfg, "user"), "t": token, "s": salt}
 
 
 def _call(cfg: dict, method: str) -> tuple[bool, int, dict]:
     """One API call as ``(ok, http_status, response)``; on failure the reason is recorded."""
-    query = {**credentials(cfg), "v": API_VERSION, "c": CLIENT, "f": "json"}
-    url = f"{base_url(cfg)}/rest/{method}.view?{urllib.parse.urlencode(query)}"
-    done, status, body = request("GET", url)
+    fields = {"apiKey": value(cfg, "key"), "v": API_VERSION, "c": CLIENT, "f": "json"}
+    url = f"{base_url(cfg)}/rest/{method}.view"
+    done, status, body = request("POST", url, form=fields, follow_redirects=False)
     if not done:
         return False, status, {}
     answer = body.get("subsonic-response") if isinstance(body, dict) else None
@@ -132,33 +111,24 @@ def test(cfg: dict) -> tuple[bool, str]:
     api = str(answer.get("version") or "").strip()
     what = f"{server} (Subsonic API {api})" if server and api else (
         server or (f"a Subsonic API {api} server" if api else "the server"))
-    who = "with the API key" if value(cfg, "key") else f"as {value(cfg, 'user')}"
-    return True, (f"Connected to {what} {who}. After an import it starts a library scan; "
+    return True, (f"Connected to {what} with the API key. After an import it starts a library scan; "
                   "the account must be allowed to scan (an admin on Navidrome).")
 
 
 CONNECTORS = (
     Connector(
-        type="subsonic", label="Navidrome / Subsonic", category="media-server",
-        summary="Rescans Navidrome, Airsonic-Advanced, gonic or Subsonic after ROMarr "
-                "imports game soundtracks.",
-        help="The music server's address, e.g. http://192.168.1.20:4533 for Navidrome.",
-        fields=("url", "user", "password", "key"),
-        required=("url",),
-        field_labels={"url": "Server URL", "user": "Username", "password": "Password",
-                      "key": "API Key"},
+        type="subsonic", label="Navidrome / OpenSubsonic", category="media-server",
+        summary="Rescans Navidrome or a compatible OpenSubsonic server after ROMarr imports soundtracks.",
+        help="Use an HTTPS server and an OpenSubsonic API key that can start scans.",
+        fields=("url", "key"),
+        required=("url", "key"),
+        field_labels={"url": "Server URL", "key": "API Key"},
         field_help={
-            "url": "The address you open the music server at, e.g. http://192.168.1.20:4533 "
-                   "for Navidrome or http://192.168.1.20:4040 for Airsonic-Advanced.",
-            "user": "A user that may start library scans (on Navidrome, an admin).",
-            "password": "That user's password. ROMarr sends only a salted hash of it, "
-                        "never the password itself.",
-            "key": "Optional, instead of username and password: an OpenSubsonic API key, "
-                   "on servers that issue them (Navidrome 0.65 and later). When set, "
-                   "only the key is sent.",
+            "url": "The HTTPS address you use to open the music server.",
+            "key": "An OpenSubsonic API key for an account allowed to start library scans.",
         },
         send=send, test=test, default_events=("import", "upgrade"),
-        upstream_url="https://www.subsonic.org/pages/api.jsp",
+        upstream_url="https://opensubsonic.github.io/docs/api-reference/",
         credit="The Subsonic API is by Sindre Mehus (Subsonic); OpenSubsonic extends it.",
     ),
 )

@@ -133,6 +133,7 @@ def send(cfg: dict, message) -> bool:
 
     host, port = target
     context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     client = None
     step = "connect"
     try:

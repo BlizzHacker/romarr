@@ -40,7 +40,7 @@ ROMarr's **Settings > Connections** page tells other apps what ROMarr did: a gra
 | [Kavita](kavita.md) | Scans Kavita libraries after ROMarr imports game manuals kept as PDFs or comic archives. |
 | [Kodi](kodi.md) | Shows ROMarr's events on your TV through Kodi and can rescan Kodi's video or music library after an import. |
 | [Komga](komga.md) | Scans Komga libraries after ROMarr imports game manuals kept as PDFs or comic archives. |
-| [Navidrome / Subsonic](subsonic.md) | Rescans Navidrome, Airsonic-Advanced, gonic or Subsonic after ROMarr imports game soundtracks. |
+| [Navidrome / OpenSubsonic](subsonic.md) | Rescans compatible music servers after ROMarr imports game soundtracks. |
 | [Plex Media Server](plex.md) | Refreshes Plex libraries after ROMarr imports soundtracks, trailers or manuals. |
 
 ## Home automation

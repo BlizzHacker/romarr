@@ -6,6 +6,7 @@ import base64
 import email
 import email.policy
 import smtplib
+import socket
 
 import pytest
 from connector_harness import RawServer
@@ -15,6 +16,12 @@ from romarr.connectors import smtp
 from romarr.notify import Message
 
 SEND = smtp.CONNECTORS[0].send
+
+
+@pytest.fixture(autouse=True)
+def smtp_client_identity(monkeypatch):
+    """Loopback SMTP tests use a fixed greeting name without runner DNS."""
+    monkeypatch.setattr(socket, "getfqdn", lambda: "romarr.test")
 
 
 class SMTPPlayer:
