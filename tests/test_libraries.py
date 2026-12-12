@@ -197,13 +197,35 @@ def test_library_view_serialises_games_and_names_the_backend(tmp_path):
                   "LIBRARY_URL": "http://gaseous.example"})
     assert svc.game_library.name == "Gaseous"
 
-    svc._library_cache = ([Game(id="1", name="Sonic", platform="MD", cover="")], 1.0, "")
+    game = Game(id="1", name="Sonic", platform="MD", cover="")
+    svc._library_cache = ([game], 1.0, "")
     view = svc.library_view()
     assert view["library"] == "Gaseous"
-    assert view["items"] == [asdict(Game(id="1", name="Sonic", platform="MD", cover=""))]
+    assert view["items"] == [{**asdict(game), "tag_id": "1", "tags": []}]
     # Must survive json.dumps, which a dataclass would not.
     import json
-    json.dumps(view)
+    round_trip = json.loads(json.dumps(view))
+    assert round_trip["items"][0]["tags"] == []
+
+
+def test_library_view_serialises_tags_for_the_exact_library_game(tmp_path):
+    import json
+
+    from romarr.app import ROMarr
+
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    games = [
+        Game(id="1", name="Sonic", platform="MD", cover="", library_id="gaseous-a"),
+        Game(id="1", name="Sonic", platform="MD", cover="", library_id="gaseous-b"),
+    ]
+    svc._library_cache = (games, 1.0, "")
+    tag_id = svc.game_tag_id(games[0])
+    svc.tag(tag_id, add=["favorite"])
+    items = json.loads(json.dumps(svc.library_view()))["items"]
+    assert items[0]["tag_id"] == tag_id
+    assert items[0]["tags"] == ["favorite"]
+    assert items[1]["tag_id"] != tag_id
+    assert items[1]["tags"] == []
 
 
 # --- contracts learned from running the real servers -----------------------
