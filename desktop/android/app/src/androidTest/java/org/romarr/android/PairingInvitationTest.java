@@ -46,6 +46,47 @@ public class PairingInvitationTest {
   positive.click();
  }
 
+ @Test public void discoveryAcceptsOnlyPrivateHttpsOrigins() throws Exception {
+  java.net.InetAddress lan=java.net.InetAddress.getByAddress(new byte[]{(byte)192,(byte)168,1,40});
+  java.net.InetAddress external=java.net.InetAddress.getByAddress(new byte[]{8,8,8,8});
+  java.util.Map<String,byte[]> https=new java.util.HashMap<>();
+  https.put("scheme",new byte[]{'h','t','t','p','s'});
+  https.put("path",new byte[]{'/'});
+  assertEquals("https://192.168.1.40:8443",LanServerDiscovery.address(lan,8443,https));
+  assertEquals("https://192.168.1.40",LanServerDiscovery.address(lan,443,https));
+  assertEquals("",LanServerDiscovery.address(external,443,https));
+  assertEquals("",LanServerDiscovery.address(lan,0,https));
+  https.put("path",new byte[]{'/','x'});
+  assertEquals("",LanServerDiscovery.address(lan,443,https));
+  https.put("path",new byte[]{'/'});
+  https.put("scheme",new byte[]{'h','t','t','p'});
+  assertEquals("",LanServerDiscovery.address(lan,443,https));
+ }
+
+ @Test public void discoversAndReviewsRealLanServer() {
+  String expected=InstrumentationRegistry.getArguments().getString("lanAddress");
+  org.junit.Assume.assumeNotNull(expected);
+  Context ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
+  UiDevice device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());
+  SharedPreferences saved=ctx.getSharedPreferences("servers",Context.MODE_PRIVATE);
+  String name="LAN discovery proof "+System.nanoTime();
+  try (ActivityScenario<MainActivity> activity=ActivityScenario.launch(MainActivity.class)) {
+   waitFor(device,By.desc("ROMarr menu")).click();
+   waitFor(device,By.text("Find LAN servers…")).click();
+   waitFor(device,By.text(expected)).click();
+   waitFor(device,By.text("Review server address"));
+   waitFor(device,By.textContains(expected));
+   assertFalse(saved.contains(name));
+   waitFor(device,By.clazz(EditText.class.getName())).setText(name);
+   clickPositive(device,"Save address");
+   waitFor(device,By.textContains("Address saved."));
+   assertEquals(expected,saved.getString(name,null));
+   assertFalse(device.hasObject(By.textStartsWith("Server ·")));
+  } finally {
+   saved.edit().remove(name).commit();
+  }
+ }
+
  @Test public void menuReviewsAndSavesAddressWithoutConnecting() {
   Context ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
   UiDevice device=UiDevice.getInstance(InstrumentationRegistry.getInstrumentation());

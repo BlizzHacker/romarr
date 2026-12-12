@@ -30,6 +30,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  private final java.util.Set<String> signInOrigins=java.util.concurrent.ConcurrentHashMap.newKeySet();
  private boolean signingIn;
  private AlertDialog signInPrompt;
+ private LanServerDiscovery lanDiscovery;
  private final java.util.concurrent.ExecutorService worker = java.util.concurrent.Executors.newSingleThreadExecutor();
  @Override public void onCreate(Bundle saved) {
   super.onCreate(saved);
@@ -125,6 +126,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   menu.getMenu().add(0,5,4,"Connection details");
   menu.getMenu().add(0,6,5,"Privacy policy");
   menu.getMenu().add(0,7,6,"Paste pairing invitation…");
+  menu.getMenu().add(0,8,7,"Find LAN servers…");
   menu.setOnMenuItemClickListener(item -> {
    switch(item.getItemId()) {
     case 1: local();break;
@@ -136,11 +138,36 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
      .setPositiveButton("Done",null).show();break;
     case 6: openPrivacyPolicy();break;
     case 7: pastePairingInvitation();break;
+    case 8: findLanServers();break;
     default:return false;
    }
    return true;
   });
   menu.show();
+ }
+ private void findLanServers() {
+  AlertDialog progress=new AlertDialog.Builder(this).setTitle("Find LAN servers")
+   .setMessage("Looking for HTTPS ROMarr servers on the local network…")
+   .setNegativeButton("Cancel",null).create();
+  LanServerDiscovery search=new LanServerDiscovery(this,addresses -> {
+   if (destroyed || !progress.isShowing()) return;
+   progress.dismiss();
+   AlertDialog.Builder results=new AlertDialog.Builder(this).setTitle("LAN servers")
+    .setNegativeButton("Done",null).setNeutralButton("Enter HTTPS address",(d,w) -> addProfile());
+   if (addresses.isEmpty()) {
+    results.setMessage("No HTTPS ROMarr servers found. LAN discovery must be enabled on the server.");
+   } else {
+    results.setItems(addresses.toArray(new String[0]),(d,index) -> reviewPairingInvitation(addresses.get(index)));
+   }
+   results.show();
+  });
+  lanDiscovery=search;
+  progress.setOnDismissListener(dialog -> {
+   search.close();
+   if (lanDiscovery==search) lanDiscovery=null;
+  });
+  progress.show();
+  search.start();
  }
  private void pastePairingInvitation() {
   EditText text=new EditText(this);
@@ -382,5 +409,5 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   catch (Exception e) { message("Could not share this local file."); }
  }
  private void message(String text) { if (!destroyed) new AlertDialog.Builder(this).setMessage(text).setPositiveButton("OK",null).show(); }
- @Override protected void onDestroy() { destroyed=true; if (dialogs!=null) dialogs.cancelPending(); clearSignIn(); web.stopLoading(); web.destroy(); worker.shutdown(); super.onDestroy(); }
+ @Override protected void onDestroy() { destroyed=true; if (lanDiscovery!=null) lanDiscovery.close(); if (dialogs!=null) dialogs.cancelPending(); clearSignIn(); web.stopLoading(); web.destroy(); worker.shutdown(); super.onDestroy(); }
 }
