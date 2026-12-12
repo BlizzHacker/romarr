@@ -139,3 +139,15 @@ def test_every_language_covers_the_common_controls():
         assert len(catalog) >= 450, code
         for key in common:
             assert key in catalog, (code, key)
+
+
+def test_german_general_settings_labels_translate_at_their_dom_entry_points():
+    run(r'''
+const settings=body.append(new El('h3',{},['Sign in with an identity provider (OIDC)']));
+const field=body.append(new El('label',{},['Client secret (confidential clients only)']));
+const input=body.append(new El('input',{placeholder:'No enabled qBittorrent client'}));
+applyI18n();
+assert.equal(settings.textContent,'Über einen Identitätsanbieter anmelden (OIDC)');
+assert.equal(field.textContent,'Client-Geheimnis (nur für vertrauliche Clients)');
+assert.equal(input.getAttribute('placeholder'),'Kein qBittorrent-Client aktiviert');
+''')
