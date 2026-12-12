@@ -378,6 +378,20 @@ def test_portal_proxy_same_origin_shield_and_ssrf_guard(tmp_path, monkeypatch):
     from unittest.mock import MagicMock
     import requests
 
+    # One recorder is installed before the service exists, so background
+    # library refreshes started by ROMarr() never open a real socket and
+    # every upstream request in this test is accounted for.
+    upstream: list[str] = []
+    handler: dict = {}
+
+    def recording_request(self_sess, method, url, **kw):
+        upstream.append(str(url))
+        if "fn" not in handler:
+            raise requests.ConnectionError("offline fixture: no upstream")
+        return handler["fn"](self_sess, method, url, **kw)
+
+    monkeypatch.setattr(requests.Session, "request", recording_request)
+
     service = ROMarr({
         "ROMARR_DATA": str(tmp_path / "state.json"),
         "ROMM_URL": "http://127.0.0.1:18080",
@@ -401,12 +415,15 @@ def test_portal_proxy_same_origin_shield_and_ssrf_guard(tmp_path, monkeypatch):
             __exit__=lambda *a: None,
         )
 
-    monkeypatch.setattr(requests.Session, "request", fake_request)
+    service.scheduler.stop()
+    handler["fn"] = fake_request
     # Foreign origin is refused (never an open proxy)
+    before = len(upstream)
     code, _, body = service.proxy_portal("http://127.0.0.1:18081/")
     assert code == 403
     assert b"not a configured library origin" in body
     assert seen_req == {}
+    assert upstream[before:] == [], "a rejected origin must not cause any upstream request"
 
     code, ctype, raw = service.proxy_portal("http://127.0.0.1:18080", "/")
     assert code == 200
@@ -440,7 +457,7 @@ def test_portal_proxy_same_origin_shield_and_ssrf_guard(tmp_path, monkeypatch):
             __exit__=lambda *a: None,
         )
 
-    monkeypatch.setattr(requests.Session, "request", fake_range_request)
+    handler["fn"] = fake_range_request
     resp = service.proxy_portal(
         "http://127.0.0.1:18080",
         "/api/roms/42/content",
@@ -451,6 +468,8 @@ def test_portal_proxy_same_origin_shield_and_ssrf_guard(tmp_path, monkeypatch):
     assert seen_req["range_auth"] == ("fixture-user", "fixture-password")
     assert seen_req["range_session_auth"] is None
     assert resp.headers.get("Content-Range") == "bytes 0-1023/2048"
+    assert not [u for u in upstream if u.startswith("http://127.0.0.1:18081")], \
+        "the rejected origin was contacted"
 
     # Portal subpath verification for RomM routes & assets
     from romarr.app import is_portal_subpath, is_portal_asset
