@@ -160,6 +160,7 @@ DEFAULT_LIMITS = {
     "search": (30, 60),
     "download": (60, 60),
     "general": (300, 60),
+    "upload": (1024, 60),
     "assets": (10000, 60),
 }
 
@@ -193,6 +194,8 @@ class RateLimiter:
     @staticmethod
     def category_for(path: str) -> str:
         path = str(path or "")
+        if path.startswith("/api/v1/manualimport/upload/"):
+            return "upload"
         if "/login" in path:
             return "login"
         if "/assets/" in path or "/api/v1/asset" in path or "/api/v1/portal/proxy" in path:

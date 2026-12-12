@@ -29,7 +29,7 @@ If you use RomM, Gaseous or Retrom, choose that integration and enter its addres
 ## Import a ROM you already have
 
 1. Copy a small ROM you are allowed to use into the folder mounted as `/downloads`.
-2. Open **Manual Import** and enter `/downloads` (or the source path as ROMarr sees it).
+2. Open **Manual Import** and enter `/downloads` (or the source path as ROMarr sees it). On a phone or laptop, use **Upload from this device** instead. Stage the files, then preview them before approving an import. If the network drops, keep the tab open and choose **Resume upload**. [Upload limits and staging details](FEATURES.md#browser-uploads-for-manual-import).
 3. Click **Scan**. Scanning lists candidates; it does not import them.
 4. Check the platform. Change it if the guess is wrong, especially for `.bin` and `.iso` files used by several systems.
 5. Read the DAT result, then click **Import** on that row.
