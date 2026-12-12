@@ -487,6 +487,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # it is published. Hash-based and some local scanners never look inside
     # a 7z or RAR, so the extracted files are the bytes that matter.
     "scan_extracted_files": True,
+    # Unpack FitGirl and DODI PC repacks into a game folder before import,
+    # with innoextract and bsdtar, never by running the installer. Off by
+    # default, and only ever used with a malware scanner turned on (see
+    # repack_unpack.py). A repack that cannot be unpacked imports as before.
+    "unpack_pc_repacks": False,
     # Failed download handling, the same idea Radarr and Sonarr have: a
     # release that could not be downloaded is not one to choose again. When
     # on, a download that the client refused, that finished with no ROMs in
@@ -1281,7 +1286,7 @@ class Store:
                     raise ValueError("FlareSolverr URL must start with http:// or https://")
             patch = dict(patch, flaresolverr_url=raw_solver)
         for key in ("compress_switch_imports", "compress_switch_xci", "auto_clear_failed_queue",
-                    "decompress_switch_imports"):
+                    "decompress_switch_imports", "unpack_pc_repacks"):
             if key in patch and not isinstance(patch[key], bool):
                 raise ValueError(f"{key} must be true or false")
         compress_on = patch.get("compress_switch_imports",

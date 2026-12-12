@@ -85,6 +85,7 @@ from . import health, support_bundle  # Health page, redacted support bundle
 from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it)
 from .discord_bot import DiscordBot
 from . import clamav, scanners, nup, mdm
+from . import repack_unpack
 from .emulators import EmulatorHub
 from .libretro import CoreHub
 from .cartridge import CartridgeHub
@@ -4187,6 +4188,16 @@ class ROMarr:
                         and body.get("reviewed_destinations") != preview.get("planned_destinations")):
                     raise ValueError("Review the final destination tree before confirming")
                 with self._lock:
+                    # Checked and saved under one lock with the sweep's
+                    # reservation of an unpacked repack (`_unpack_repack`).
+                    if id(item) in self._unpack_publishing:
+                        return {"error": "this download is being imported from its "
+                                         "unpacked files; refresh once the import finishes"}
+                    if not any(q is item for q in self.queue) or item.state == "imported":
+                        # A sweep imported the row, or removed it, while the
+                        # preview was built outside this lock.
+                        return {"error": "this download was imported or removed; "
+                                         "refresh the queue"}
                     item.import_intent = intent
                     item.state = "grabbed"
                     item.detail = "Import selection saved; source download will be retained"
@@ -6489,7 +6500,10 @@ class ROMarr:
                 try:
                     if not folder.is_dir():
                         continue
-                    entries = [p for p in folder.rglob("*") if p.is_file()]
+                    # A private `.romarr-import-*` folder (an import or a
+                    # repack unpack in progress) is not part of the library.
+                    entries = [p for p in folder.rglob("*") if p.is_file()
+                               and not p.relative_to(folder).parts[0].startswith(".romarr-import-")]
                 except OSError:
                     continue
                 row["files"] = len(entries)
@@ -6691,6 +6705,11 @@ class ROMarr:
                 continue
             for path in folder.rglob("*"):
                 if not path.is_file():
+                    continue
+                if any(part.startswith((repack_unpack.STAGING_PREFIX, ".romarr-partial-"))
+                       for part in path.relative_to(folder).parts[:-1]):
+                    # A private unpack or conversion stage is not the library:
+                    # a file in one that never imported must not fulfil Wanted.
                     continue
                 try:
                     for hashes in self._reconcile_file_hashes(path, platform):
@@ -12826,7 +12845,14 @@ class ROMarr:
             return self.search_missing()
         if name == "ImportCompleted":
             done = self.import_finished()
-            return {"imported": done, "message": f"Imported {len(done)}"}
+            waiting = [r for r in done if r.get("waiting")]
+            message = f"Imported {len(done) - len(waiting)}"
+            if waiting:
+                # A repack still unpacking or waiting for its scan has not
+                # imported. With automatic import off, nothing else will.
+                message += (f"; {len(waiting)} still unpacking or waiting for a malware "
+                            "scan, run Import completed again later")
+            return {"imported": done, "message": message}
         if name == "RssSync":
             return {"message": self.rss_sync()}
         if name == "FailedDownloads":
@@ -13018,6 +13044,222 @@ class ROMarr:
         stamps[key] = stamp
         return False
 
+    #: Settings that turn on a malware scanner. An unpacked repack is only
+    #: ever imported after one of them has judged it.
+    _SCANNER_KEYS = ("clamav_enabled", "scanner_defender_enabled",
+                     "scanner_mwm_enabled", "scanner_vt_enabled")
+
+    #: Repack unpacks that may run at once, each on its own worker thread.
+    UNPACK_WORKERS = 1
+
+    def _unpack_jobs(self) -> repack_unpack.UnpackJobs:
+        """The background unpack jobs (made on first use)."""
+        jobs = getattr(self, "_unpack_job_table", None)
+        if jobs is None:
+            jobs = self._unpack_job_table = repack_unpack.UnpackJobs(self.UNPACK_WORKERS)
+        return jobs
+
+    def _unpack_repack(self, path: Path, name: str, platform, queue_item, target_cfg, *,
+                       notify=None, members=None) -> tuple:
+        """Unpack a finished FitGirl or DODI repack, when the operator opted in.
+
+        Returns `(folder, None)` to import the unpacked game folder instead of
+        the download, `(None, None)` to import the download as before, or
+        `(None, result)` when the import stops: the unpack is still running on
+        its background worker, or every worker is busy (the download waits for
+        a later sweep), an enabled scanner could not judge the unpacked files
+        (it waits too), or found something in them (refused as the release's
+        fault). See `repack_unpack` for how the unpack is done and what it
+        cannot read.
+
+        The unpack never runs inside the sweep: the sweep holds the collection
+        lock, and an unpack can take hours. `members` limits the unpack to the
+        files the download client reported.
+        """
+        # One snapshot for the whole unpack: a settings change made while the
+        # tools run must not turn the scan below into a no-op.
+        with self.store._lock:
+            settings = dict(self.store.settings)
+        if (not settings.get(repack_unpack.SETTING)
+                or getattr(platform, "media", "") != "digital" or not path.is_dir()):
+            return None, None
+        if queue_item is not None and (queue_item.import_intent
+                                       or queue_item.state == "import-review"):
+            # Queue reviews the download as it is, the installer set, and its
+            # confirmation token is over that tree. A row waiting for that
+            # review, or one already confirmed, imports the installer set, so
+            # the tree confirmed is always the tree imported.
+            return None, None
+        release = str(getattr(queue_item, "release", "") or "")
+        who = repack_unpack.repacker(name, release, path.name,
+                                     indexer=str(getattr(queue_item, "indexer", "") or ""))
+        if who is None:
+            return None, None
+        game = (getattr(queue_item, "game", "") or name) if queue_item is not None else name
+
+        def skipped(reason: str) -> tuple:
+            log.info("%s was not unpacked: %s", name, reason)
+            self.store.record(Event(kind="unpack", game=game, platform=platform.slug,
+                                    release=release or name,
+                                    detail=f"Not unpacked ({reason}); ROMarr will import "
+                                           "the installer set instead"))
+            return None, None
+
+        root = platform_dir(self.library_root(target_cfg), platform,
+                            layout=self.library_layout(target_cfg),
+                            platform_folders=self.platform_folders(target_cfg))
+        client = str(getattr(queue_item, "download_client", "") or "")
+        # The client is part of the key: two clients can report the same
+        # torrent, by the same id, at the same path.
+        key = repack_unpack.staging_key(
+            str(path), release, client, str(getattr(queue_item, "download_id", "") or ""))
+        owner = (client, str(getattr(queue_item, "download_id", "") or ""), release, str(path))
+        jobs = self._unpack_jobs()
+        seen = getattr(self, "_unpack_seen", None)
+        if seen is None:
+            seen = self._unpack_seen = set()
+        seen.add(key)
+        if not any(settings.get(key) for key in self._SCANNER_KEYS):
+            # Checked against this sweep's snapshot, so scanners turned off
+            # while an unpack ran mean its files are never imported unscanned.
+            # A finished job's folder is removed with this sweep's stages.
+            if jobs.busy(key):
+                return None, self._unpack_waiting(
+                    queue_item, path, name, "unpacking the repack in the background; "
+                                            "it imports on a later sweep")
+            done = jobs.finish(key, owner)
+            if done is not None and done.stage is not None:
+                self._stage_for_removal(done.stage)
+            return skipped("turn on a malware scanner first, because unpacked "
+                           "files are always scanned before import")
+        job = jobs.get(key, owner)
+        if job is None:
+            member_list = list(members) if members is not None else None
+            job = jobs.start(key, owner, lambda: repack_unpack.unpack(
+                path, root, key=key, name=path.name, members=member_list), stage=root / key)
+            if job is None:
+                return None, self._unpack_waiting(
+                    queue_item, path, name, "waiting for the unpacker: another repack "
+                                            "is being unpacked")
+            log.info("%s: unpacking the repack in the background", name)
+        if job.state == "running":
+            return None, self._unpack_waiting(
+                queue_item, path, name, "unpacking the repack in the background; "
+                                        "it imports on a later sweep")
+        # The stage the job wrote, even if the library has moved since.
+        stage = job.stage or root / key
+
+        def collect() -> None:
+            """Take the job out of the table; its stage goes with this sweep."""
+            jobs.finish(key, owner)
+            self._stage_for_removal(stage)
+
+        if job.state != "done" or job.folder is None:
+            collect()
+            return skipped(job.reason or "the unpack did not finish")
+        folder = job.folder
+        if queue_item is not None:
+            # Reserve the row for the unpacked tree before the scan. Queue
+            # refuses a confirmation while it is reserved, and one saved
+            # before this point sends the row to the next sweep, so the tree
+            # confirmed is always the tree imported.
+            with self._lock:
+                if queue_item.import_intent:
+                    # The finished job is left to be reaped once no sweep
+                    # asks for it again.
+                    return None, self._unpack_waiting(
+                        queue_item, path, name, "an import selection was saved in Queue "
+                                                "during the unpack; it imports next sweep")
+                self._unpack_publishing.add(id(queue_item))
+
+        def unreserve() -> None:
+            if queue_item is not None:
+                with self._lock:
+                    self._unpack_publishing.discard(id(queue_item))
+
+        try:
+            found, _ = scanners.scan(settings, self._env, folder)
+        except (scanners.ScanUnavailable, OSError) as err:
+            # Fail closed, like the download scan. The finished job keeps its
+            # unpacked files, so the next sweep scans them again without
+            # unpacking a second time.
+            unreserve()
+            reason = f"waiting for a malware scan of the unpacked files: {err}"
+            log.warning("%s %s", name, reason)
+            return None, self._unpack_waiting(queue_item, path, name, reason)
+        collect()
+        if found:
+            unreserve()
+            detail = "Malware scan after unpacking: " + "; ".join(
+                f"{f.signature} in {Path(f.path).name}" for f in found)
+            self.store.record(Event(kind="failed", game=game, platform=platform.slug,
+                                    detail=detail))
+            req_id = getattr(queue_item, "external_request_id", "") if queue_item is not None else ""
+            (notify or self.notify)(failed(name, detail, platform=platform.slug,
+                                           external_request_id=req_id))
+            if queue_item is not None:
+                queue_item.state = "import-failed"
+                queue_item.release_fault = True
+                queue_item.detail = detail
+            return None, {"name": name, "ok": False, "reason": detail}
+        label = {"fitgirl": "FitGirl", "dodi": "DODI"}.get(who, "FitGirl or DODI")
+        self.store.record(Event(kind="unpack", game=game, platform=platform.slug,
+                                release=release or name,
+                                detail=f"Unpacked the {label} repack into {folder.name} "
+                                       "with innoextract and scanned it"))
+        return folder, None
+
+    def _unpack_owned_stages(self) -> set[str]:
+        """Unpack stages something still owns: a job, or this sweep's import."""
+        jobs = getattr(self, "_unpack_job_table", None)
+        owned = set(jobs.stages()) if jobs is not None else set()
+        owned.update(str(Path(p)) for p in list(getattr(self, "_unpack_staging", None) or []))
+        return owned
+
+    def _stage_for_removal(self, folder: Path) -> None:
+        """Remove `folder`, a consumed unpack stage, when this sweep ends."""
+        staged = getattr(self, "_unpack_staging", None)
+        if staged is None:
+            staged = self._unpack_staging = []
+        staged.append(folder)
+
+    def _unpack_waiting(self, queue_item, path: Path, name: str, reason: str) -> dict:
+        """The import result for a repack whose unpack has not finished yet.
+
+        The row is left as it is, and the next sweep looks again.
+        """
+        self._forget_review_stamp(queue_item, path)
+        log.debug("%s %s", name, reason)
+        return {"name": name, "ok": False, "reason": reason, "waiting": True}
+
+    @property
+    def _unpack_publishing(self) -> set:
+        """Queue rows a sweep is importing from their unpacked tree."""
+        reserved = getattr(self, "_unpack_reserved", None)
+        if reserved is None:
+            reserved = self._unpack_reserved = set()
+        return reserved
+
+    def _remove_unpacked(self) -> None:
+        """Remove the private folders this sweep unpacked repacks into.
+
+        Also frees the stage of every finished unpack that no download asked
+        for this sweep (its row went away, was confirmed as the installer
+        set, or unpacking was turned off), and ends this sweep's reservations.
+        """
+        seen = getattr(self, "_unpack_seen", None) or set()
+        self._unpack_seen = set()
+        for stage in self._unpack_jobs().reap(seen):
+            self._stage_for_removal(stage)
+        with self._lock:
+            self._unpack_publishing.clear()
+        from .library import remove_staging
+        # Removed before the list is cleared, so Health, which skips the
+        # stages listed here, never sees one that nothing owns.
+        for folder in list(getattr(self, "_unpack_staging", None) or []):
+            remove_staging(folder)
+        self._unpack_staging = []
+
     def _virus_check(self, path: Path, name: str, platform, queue_item, *,
                      notify=None) -> dict | None:
         """None when a finished download may be imported, else why not.
@@ -13134,6 +13376,7 @@ class ROMarr:
             try:
                 return self._import_finished(retry_failed=retry_failed, messages=messages)
             finally:
+                self._remove_unpacked()
                 with self._collection_source_lock:
                     self._import_sweeps -= 1
                 for event in (ON_FAILURE, ON_BAD_DUMP):
@@ -13339,6 +13582,17 @@ class ROMarr:
             target_cfg, target_lib = target
             label = target_cfg.get("name") or getattr(target_lib, "name", "library")
 
+            # A FitGirl or DODI repack, with the unpacker turned on, becomes
+            # its unpacked game folder from here on. When it cannot be
+            # unpacked the download is imported as the installer set it is.
+            unpacked, refused = self._unpack_repack(path, name, platform, queue_item,
+                                                    target_cfg, notify=notify, members=members)
+            if refused is not None:
+                results.append(refused)
+                continue
+            if unpacked is not None:
+                path, members = unpacked, None
+
             target_folders = self.platform_folders(target_cfg)
             selected_primaries = None
             bundle_routes = None
@@ -13377,6 +13631,19 @@ class ROMarr:
                     results.append({"name": name, "ok": False, "reason": queue_item.detail})
                     continue
                 intent = queue_item.import_intent
+                if unpacked is not None and preview["requires_review"] and not intent:
+                    # Queue reviews and tokens the download as it is, the
+                    # installer set (see _unpack_repack), so an unpacked tree
+                    # is never what a review confirms. The row goes to review
+                    # without this preview; the next sweep previews the
+                    # download itself, and that is what Queue confirms and
+                    # what imports.
+                    queue_item.import_preview = {}
+                    queue_item.state = "import-review"
+                    queue_item.detail = ("Review the download in Queue before importing; "
+                                         "it imports as the installer set")
+                    results.append({"name": name, "ok": False, "reason": queue_item.detail})
+                    continue
                 if (preview["requires_review"] and not intent) or (intent and intent.get("token") != preview["token"]):
                     queue_item.import_preview = preview
                     queue_item.state = "import-review"
@@ -13422,7 +13689,10 @@ class ROMarr:
                     require_verified=self._require_verified_import(platform),
                     disc_client=self._disc_match_client(platform.slug),
                     rename=bool(self.store.settings.get("rename_on_import", True)),
-                    prefer_hardlinks=bool(self.store.settings.get("prefer_hardlinks", False)),
+                    # A private unpack folder is linked, not copied: nothing else
+                    # writes to it and it is removed after the sweep.
+                    prefer_hardlinks=(unpacked is not None
+                                      or bool(self.store.settings.get("prefer_hardlinks", False))),
                     switch_extras=bool(self.store.settings.get("switch_attach_extras", True)),
                     package_folders=self._package_folders(target_cfg),
                     game_title=getattr(queue_item, "game", "") or "",

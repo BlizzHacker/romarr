@@ -62,8 +62,11 @@ ARG TARGETARCH
 # rclone is the cloud storage engine (romarr/cloud_rclone.py): Google Drive,
 # OneDrive, Dropbox, MEGA, S3 and the rest. fuse3 lets it mount a cloud folder
 # as a library root when the container is given /dev/fuse.
+# innoextract (zlib licence) reads Inno Setup installers as data for the
+# opt-in FitGirl/DODI repack unpacker (romarr/repack_unpack.py). It never
+# runs an installer.
 RUN apk upgrade --no-cache \
- && apk add --no-cache su-exec tzdata libarchive-tools libseccomp git rclone fuse3 setpriv nodejs
+ && apk add --no-cache su-exec tzdata libarchive-tools libseccomp git rclone fuse3 setpriv nodejs innoextract
 COPY --from=builder /opt/romarr/igir /opt/romarr/igir
 RUN ln -s /opt/romarr/igir/node_modules/.bin/igir /usr/local/bin/igir \
  && version="$(node -p 'require("/opt/romarr/igir/node_modules/igir/package.json").version')" \

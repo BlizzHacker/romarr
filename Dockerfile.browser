@@ -29,10 +29,11 @@ ARG PLAYWRIGHT_VERSION=1.62.0
 # the shared entrypoint runs unchanged under the su-exec name.
 # unar joins split RAR releases during import. 7zip is used for ZIP
 # codecs such as Deflate64. ZIP/7z/RAR audit also uses libarchive bsdtar.
+# innoextract reads Inno Setup installers for the opt-in repack unpacker.
 RUN apt-get update \
  && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends \
-        gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar 7zip libstdc++6 libatomic1 \
+        gosu tzdata libarchive-tools libseccomp2 git ca-certificates unar 7zip innoextract libstdc++6 libatomic1 \
  && ln -s "$(command -v gosu)" /usr/local/bin/su-exec \
  && rm -rf /var/lib/apt/lists/*
 

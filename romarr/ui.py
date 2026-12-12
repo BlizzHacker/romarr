@@ -8078,7 +8078,7 @@ RENDER.history=async()=>{
       <td><span class="pill ${esc(e.kind)}">${esc(e.kind)}</span></td>
       <td>${esc(e.game)}</td><td>${esc(e.platform)}</td>
       <td style="color:var(--dim)">${esc(e.release||'—')}
-        ${e.kind==='compress'&&e.detail?`<div class="help">${esc(e.detail)}</div>`:''}</td>
+        ${(e.kind==='compress'||e.kind==='unpack')&&e.detail?`<div class="help">${esc(e.detail)}</div>`:''}</td>
       <td style="color:var(--dim)">${esc(e.indexer||'—')}</td></tr>`).join('')}</tbody></table>`
     :'<div class="empty">No history yet.</div>';
 };
@@ -8382,6 +8382,10 @@ RENDER.media=()=>settingsPage('Media Management',
       VirusTotal needs ROMARR_VIRUSTOTAL_API_KEY. It receives file hashes only.
       Enabled scanners must finish before a manual or completed download import can proceed.</p>`
   +chk('scan_extracted_files','Also scan the files an archive unpacks to, before they reach the library',SETTINGS.scan_extracted_files!==false)
+  +chk('unpack_pc_repacks','Unpack FitGirl and DODI PC repacks into a game folder before import',SETTINGS.unpack_pc_repacks)
+  +`<p class="help">Reads the installer with innoextract and never runs it. Needs innoextract on this host
+      and at least one scanner in this section turned on, because the unpacked files are scanned before import.
+      Repacks whose data only their own Windows installer can read (most FreeArc data) import as the installer, as before.</p>`
   +chk('clamav_enabled','Scan downloads with ClamAV before importing them',SETTINGS.clamav_enabled)
   +fld('clamav_address','ClamAV address',SETTINGS.clamav_address||'','text',
      'placeholder="tcp://clamav:3310 or /run/clamav/clamd.sock"')
