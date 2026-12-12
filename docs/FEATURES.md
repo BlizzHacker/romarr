@@ -121,7 +121,7 @@ Connect Google Drive, OneDrive, Dropbox, MEGA, Box, pCloud, S3/B2/Wasabi/R2 and 
 
 ## Handheld Sync
 
-A built-in plugin, off until you switch it on in **Hub → Handheld Sync**. It builds a folder per handheld OS from RomM (ROMs hardlinked, BIOS files downloaded and MD5-checked), pushes it to the device over SFTP with rclone, and adds RomM collection tools and catalogue audits. The workflow comes from [RetroBridge](https://github.com/gerpy/retrobridge) by Tokumeino, rewritten for ROMarr. See [Handheld Sync](HANDHELD-SYNC.md).
+A built-in plugin, off until you switch it on in **Hub → Handheld Sync**. It builds a folder per handheld OS from RomM (ROMs hardlinked, BIOS files downloaded and checked against RomM's MD5 when RomM has one), pushes it to the device over SFTP with rclone, and adds RomM collection tools and catalogue audits. The workflow comes from [RetroBridge](https://github.com/gerpy/retrobridge) by Tokumeino, rewritten for ROMarr. See [Handheld Sync](HANDHELD-SYNC.md).
 
 ## Notifications
 

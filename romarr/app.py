@@ -219,7 +219,8 @@ MASKED_ITEM_FIELDS = {
     "connections": ("url", "urls", "token", "password", "key", "secret"),
     "import_lists": LIST_SECRETS,
 }
-SERVER_OWNED_SETTINGS = ("chat_agent", "cloud_storage", "owned_devices", "giveaway_history")
+SERVER_OWNED_SETTINGS = ("chat_agent", "cloud_storage", "handheld_sync", "owned_devices",
+                         "giveaway_history")
 _SECRET_KEY_WORDS = ("secret", "password", "token", "passkey", "api_key", "apikey")
 
 
@@ -2406,6 +2407,12 @@ class ROMarr:
             if isinstance(out.get(key), list):
                 out[key] = [mask_item(item, fields) for item in out[key]]
         out.pop("owned_devices", None)
+        # Handheld Sync keeps its RomM token in its own secret store; only its
+        # two plain settings are ever shown here, whatever an old file holds.
+        handheld = out.get("handheld_sync")
+        if isinstance(handheld, dict):
+            out["handheld_sync"] = {k: handheld[k] for k in ("projections_root", "romm_url")
+                                    if k in handheld}
         out.pop("giveaway_history", None)
         for item in out.get("import_lists", []):
             if isinstance(item, dict):
@@ -2464,7 +2471,8 @@ class ROMarr:
                     and (key == "redis_url" or any(t in key.lower() for t in _SECRET_KEY_WORDS))):
                 patch[key] = self.store.settings.get(key, "")
         # Settings owned by their own endpoints (/api/v1/chat/config,
-        # /api/v1/cloud/*): a settings save echoes them, and must not rewrite them.
+        # /api/v1/cloud/*, /api/v1/handheld/settings): a settings save echoes
+        # them, and must not rewrite them.
         for key in SERVER_OWNED_SETTINGS:
             # Dropped rather than echoed back: writing a snapshot taken here
             # could undo a change a dedicated endpoint saved a moment ago.

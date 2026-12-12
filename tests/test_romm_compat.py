@@ -104,8 +104,11 @@ def _service(username="admin", password="pw", api_token=""):
 
 def test_handheld_reads_use_a_grant_with_firmware_read(monkeypatch):
     asked = []
-    monkeypatch.setattr(handheld_romm, "_password_grant",
-                        lambda base, config, scope: asked.append(scope) or "read-token")
+    def grant(url, *, timeout, data):
+        asked.append(data["scope"])
+        return SimpleNamespace(ok=True, json=lambda: {"access_token": "read-token"})
+
+    monkeypatch.setattr(handheld_romm.requests, "post", grant)
     api = handheld_romm.from_service(_service())
     assert api._token(False) == "read-token"
     assert api._token(False) == "read-token"
@@ -114,7 +117,8 @@ def test_handheld_reads_use_a_grant_with_firmware_read(monkeypatch):
 
 
 def test_handheld_reads_fall_back_to_the_library_token(monkeypatch):
-    monkeypatch.setattr(handheld_romm, "_password_grant", lambda *a: None)
+    monkeypatch.setattr(handheld_romm.requests, "post",
+                        lambda *a, **kw: SimpleNamespace(ok=False, status_code=403))
     assert handheld_romm.from_service(_service())._token(False) == "library-token"
 
 

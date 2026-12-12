@@ -289,9 +289,16 @@ controlled.
 - Handheld Sync keeps its SFTP passwords and optional RomM token in
   `handheld/secrets.json` beside `romarr.json` (mode 0600), never in settings.
   Passwords are obscured by rclone, which is reversible encoding rather than
-  encryption, so the file's permissions are what protect them. rclone gets a
-  password through `RCLONE_SFTP_PASS`, never on its command line, and no API
-  response returns one.
+  encryption, so the file's permissions are what protect them
+  (`tests/test_handheld_deploy.py::test_secret_store_is_private`). A secrets
+  file that cannot be read is reported and never overwritten
+  (`test_a_secret_store_that_cannot_be_read_is_never_overwritten`). rclone gets
+  a password through `RCLONE_SFTP_PASS`, never on its command line
+  (`test_password_goes_in_the_environment_never_argv`), and no API response
+  returns one (`tests/test_handheld_sync.py::test_deploy_preset_password_is_never_returned`).
+  Every deploy preset carries the device's SSH host key, and rclone refuses a
+  device whose key does not match, so the password only goes to that device
+  (`tests/test_handheld_deploy.py::test_the_server_key_is_required_and_pinned`).
 
 ## Plugins — read this before installing one
 
@@ -304,8 +311,11 @@ folder inside the projection that is a symlink to somewhere else
 (`tests/test_handheld_projection.py::test_a_tampered_manifest_cannot_reach_outside_the_projection`,
 `test_a_symlinked_folder_cannot_carry_writes_or_deletes_outside` and
 `test_temp_files_never_follow_a_symlink`). Its temp files are created fresh
-and never written through an existing symlink, and purge removes only its
-own `.<name>.hs-tmp` files inside folders that hold its manifest
+under random names in its own `.handheld-tmp` folder inside the projection,
+never written through an existing symlink
+(`test_temp_files_live_in_the_projections_own_staging_folder`), and purge
+removes only `*.hs-tmp` files directly inside a projection's `.handheld-tmp`
+folder, so a file of yours elsewhere that happens to end in `.hs-tmp` is left alone
 (`tests/test_handheld_sync.py::test_purge_waits_for_jobs_and_keeps_other_files`).
 
 **ROM Hub plugins are code. Confinement is real but partial — read what it

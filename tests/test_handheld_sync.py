@@ -8,6 +8,9 @@ from romarr import builtin_plugins, handheld_routes, handheld_sync
 from romarr.store import Store
 
 
+KEY = "10.0.0.5 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLEKEYEXAMPLEKEY"
+
+
 class FakeRomm:
     configured = True
 
@@ -128,9 +131,15 @@ def test_bad_presets_are_refused(svc):
     on(svc)
     bad = [("project-rom", {"name": "x", "mapping": "roms-nope"}),
            ("project-rom", {"name": "../x", "mapping": "roms-esde"}),
+           ("project-rom", {"name": "x", "mapping": "roms-batocera", "disc_dir": "media"}),
+           ("project-rom", {"name": "x", "mapping": "roms-batocera", "disc_dir": "../d"}),
            ("deploy-rom", {"name": "d", "source": "RG", "remote_path": "/roms",
                            "endpoints": {"lan": {"host": "-oProxyCommand=x"}}}),
            ("deploy-rom", {"name": "d", "source": "RG", "remote_path": "/roms", "endpoints": {}}),
+           ("deploy-rom", {"name": "d", "source": "RG", "remote_path": "/roms",
+                           "endpoints": {"lan": {"host": "10.0.0.5"}}}),  # no host key
+           ("deploy-rom", {"name": "d", "source": "RG", "remote_path": "/roms", "known_hosts": KEY,
+                           "endpoints": {"lan": {"host": "10.0.0.5"}}, "max_delete": -1}),
            ("nope", {"name": "x"})]
     for kind, preset in bad:
         code, _ = post(svc, "/api/v1/handheld/presets/save", {"kind": kind, "preset": preset})
@@ -141,7 +150,7 @@ def test_deploy_preset_password_is_never_returned(svc, monkeypatch):
     on(svc)
     monkeypatch.setattr(handheld_sync, "obscure", lambda p: "OBSCURED-" + p[::-1])
     preset = {"name": "home", "source": "RG35XX", "user": "root", "remote_path": "/userdata/roms",
-              "endpoints": {"lan": {"host": "10.0.0.5", "port": 22}}, "password": "hunter2"}
+              "endpoints": {"lan": {"host": "10.0.0.5", "port": 22}}, "known_hosts": KEY, "password": "hunter2"}
     assert post(svc, "/api/v1/handheld/presets/save", {"kind": "deploy-rom", "preset": preset})[0] == 200
     listed = handheld_routes.get_route(svc, "/api/v1/handheld/presets", {})[1]
     text = repr(listed)
@@ -174,12 +183,13 @@ def test_purge_waits_for_jobs_and_keeps_other_files(svc, tmp_path):
     sync = on(svc)
     root = tmp_path / "Projections"
     assert post(svc, "/api/v1/handheld/settings", {"projections_root": str(root)})[0] == 200
+    (root / "Dev" / hp.STAGE_DIR).mkdir(parents=True)
     (root / "Dev" / "gba").mkdir(parents=True)
-    (root / "Dev" / hp.ROM_MANIFEST).write_text("{}")
-    ours = root / "Dev" / "gba" / ".Game.gba.hs-tmp"
+    ours = root / "Dev" / hp.STAGE_DIR / "0123abcd.hs-tmp"
     ours.write_text("x")
-    theirs = [root / "Dev" / "notes.hs-tmp", root / "Other" / ".x.hs-tmp"]
-    theirs[1].parent.mkdir()
+    theirs = [root / "Dev" / "notes.hs-tmp", root / "Dev" / "gba" / ".notes.hs-tmp",
+              root / "Other" / ".x.hs-tmp"]
+    theirs[2].parent.mkdir()
     for path in theirs:
         path.write_text("keep")
     gate = threading.Event()
@@ -194,3 +204,173 @@ def test_purge_waits_for_jobs_and_keeps_other_files(svc, tmp_path):
     code, body = post(svc, "/api/v1/handheld/purge", {})
     assert code == 200 and body["temp_files_removed"] == 1
     assert not ours.exists() and all(p.read_text() == "keep" for p in theirs)
+
+
+def test_a_reset_job_keeps_the_slot_until_its_worker_stops(svc):
+    import threading
+    sync = on(svc)
+    gate, seen = threading.Event(), {}
+
+    def slow(job):
+        cancel = sync._cancel_for(job)
+        gate.wait(5)
+        seen["cancelled"] = cancel.is_set()
+
+    sync.start("slow", slow)
+    assert post(svc, "/api/v1/handheld/job/reset", {})[1]["finishing"] is True
+    code, body = post(svc, "/api/v1/handheld/audit", {"audit": "duplicates"})
+    assert code == 409 and "still finishing" in body["error"]
+    gate.set()
+    for _ in range(200):
+        if not any(w.is_alive() for w in sync._workers):
+            break
+        time.sleep(0.02)
+    assert seen["cancelled"] is True
+    assert post(svc, "/api/v1/handheld/audit", {"audit": "duplicates"})[0] == 200
+    assert wait(sync)["state"] == "done"
+    assert sync.job()["history"][1]["state"] == "reset"
+
+
+def test_a_push_that_did_not_work_is_failed_with_its_details(svc):
+    sync = on(svc)
+    sync.start("Push x", lambda job: {"ok": False, "exit_code": 3, "errors": ["denied"]},
+               fail_when_not_ok=True)
+    job = wait(sync)
+    assert job["state"] == "failed" and job["message"] == "denied"
+    assert job["result"]["exit_code"] == 3
+    sync.start("Test x", lambda job: {"ok": False, "steps": [
+        {"step": "list", "ok": False, "detail": "host key mismatch"}]}, fail_when_not_ok=True)
+    assert "host key mismatch" in wait(sync)["message"]
+
+
+def test_settings_that_cannot_be_written_are_not_reported_saved(svc, tmp_path, monkeypatch):
+    sync = on(svc)
+    assert post(svc, "/api/v1/handheld/settings", {"projections_root": str(tmp_path / "P"),
+                                                     "romm_api_token": "old"})[0] == 200
+
+    def full(*, raise_on_error=False):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(svc.store, "save", full)
+    code, body = post(svc, "/api/v1/handheld/settings", {"projections_root": str(tmp_path / "Q"),
+                                                           "romm_api_token": "new"})
+    assert code == 500 and "could not be saved" in body["error"]
+    assert sync.settings["projections_root"] == str(tmp_path / "P")
+    assert sync.secrets.get("romm:api_token") == "old"
+
+
+def test_the_general_settings_save_leaves_handheld_settings_alone(svc):
+    from romarr import app
+    assert "handheld_sync" in app.SERVER_OWNED_SETTINGS
+
+
+def test_a_bad_new_password_leaves_a_renamed_preset_as_it_was(svc, monkeypatch):
+    sync = on(svc)
+    monkeypatch.setattr(handheld_sync, "obscure", lambda p: "OBSCURED")
+    preset = {"name": "home", "source": "RG35XX", "user": "root", "remote_path": "/userdata/roms",
+              "endpoints": {"lan": {"host": "10.0.0.5", "port": 22}}, "known_hosts": KEY, "password": "one"}
+    assert post(svc, "/api/v1/handheld/presets/save", {"kind": "deploy-rom", "preset": preset})[0] == 200
+    renamed = {**preset, "name": "away", "password": "two\nlines"}
+    code, body = post(svc, "/api/v1/handheld/presets/save",
+                      {"kind": "deploy-rom", "preset": renamed, "previous_name": "home"})
+    assert code == 400 and "line break" in body["error"]
+    assert sync.preset("deploy-rom", "home") and sync.secrets.has("deploy-rom:home")
+    code, _ = post(svc, "/api/v1/handheld/presets/password",
+                   {"kind": "deploy-rom", "name": "home", "password": "a\nb"})
+    assert code == 400 and sync.secrets.get("deploy-rom:home") == "OBSCURED"
+
+
+def test_a_half_made_collection_is_reported_with_its_id(svc):
+    sync = on(svc)
+
+    def fail(cid, ids):
+        raise handheld_sync.RommError("RomM answered 503")
+
+    svc.fake.add_to_collection = fail
+    sync.catalogue()
+    assert sync._catalogue is not None
+    post(svc, "/api/v1/handheld/tools",
+         {"tool": "build-create", "expression": {"collection": "Favourites"}, "name": "New"})
+    job = wait(sync)
+    assert job["state"] == "failed" and "(id 7)" in job["message"]
+    assert sync._catalogue is None
+
+
+def test_a_catalogue_read_overtaken_by_a_change_is_not_kept(svc):
+    sync = on(svc)
+    original = svc.fake.collections
+
+    def changed_meanwhile():
+        sync._forget_catalogue()
+        return original()
+
+    svc.fake.collections = changed_meanwhile
+    assert sync.catalogue()["roms"]
+    assert sync._catalogue is None
+    svc.fake.collections = original
+    sync.catalogue()
+    assert sync._catalogue is not None
+
+
+def test_protected_folders_do_not_count_as_coverage(svc, tmp_path):
+    sync = on(svc)
+    sync.mappings.save("roms-custom", "gba\tsaves\n")
+    preset = {"name": "P", "mapping": "roms-custom", "platforms": {"mode": "all"}}
+    assert post(svc, "/api/v1/handheld/presets/save", {"kind": "project-rom", "preset": preset})[0] == 200
+    assert sync._projected_ids(sync.catalogue()) == set()
+
+
+def test_a_damaged_manifest_fails_the_health_check(svc, tmp_path):
+    from romarr import handheld_projection as hp
+    sync = on(svc)
+    root = tmp_path / "Projections"
+    assert post(svc, "/api/v1/handheld/settings", {"projections_root": str(root)})[0] == 200
+    (root / "Dev").mkdir(parents=True)
+    (root / "Dev" / hp.ROM_MANIFEST).write_text('{"files": []}')
+    checks = {c["check"]: c for c in sync.health()["checks"]}
+    assert checks["Projections"]["state"] == "fail" and "Dev/" in checks["Projections"]["detail"]
+    (root / "Dev" / hp.ROM_MANIFEST).write_text('{"files": {}}')
+    (root / "Dev" / hp.BIOS_MANIFEST).write_bytes(b"\xff")  # a good ROM manifest hides nothing
+    checks = {c["check"]: c for c in sync.health()["checks"]}
+    assert checks["Projections"]["state"] == "fail"
+
+
+def test_a_renamed_preset_keeps_its_old_password_if_the_new_one_cannot_be_saved(svc, monkeypatch):
+    sync = on(svc)
+    monkeypatch.setattr(handheld_sync, "obscure", lambda p: "OBSCURED-" + p)
+    preset = {"name": "home", "source": "RG35XX", "user": "root", "remote_path": "/userdata/roms",
+              "endpoints": {"lan": {"host": "10.0.0.5", "port": 22}}, "known_hosts": KEY,
+              "password": "one"}
+    assert post(svc, "/api/v1/handheld/presets/save", {"kind": "deploy-rom", "preset": preset})[0] == 200
+    real_set = sync.secrets.set
+
+    def failing_set(key, value):
+        if value:
+            raise OSError(28, "No space left on device")
+        real_set(key, value)
+
+    monkeypatch.setattr(sync.secrets, "set", failing_set)
+    code, _ = post(svc, "/api/v1/handheld/presets/save",
+                   {"kind": "deploy-rom", "preset": {**preset, "name": "away", "password": "two"},
+                    "previous_name": "home"})
+    assert code == 500
+    assert sync.secrets.get("deploy-rom:home") == "OBSCURED-one"
+    assert sync.preset("deploy-rom", "home")
+    assert not (sync._preset_dir("deploy-rom") / "away.json").exists()
+
+
+def test_a_preset_cannot_be_renamed_onto_another(svc, monkeypatch):
+    sync = on(svc)
+    monkeypatch.setattr(handheld_sync, "obscure", lambda p: "OBSCURED-" + p)
+    base = {"source": "RG35XX", "user": "root", "remote_path": "/userdata/roms",
+            "endpoints": {"lan": {"host": "10.0.0.5", "port": 22}}, "known_hosts": KEY}
+    for name, pw in (("home", "one"), ("away", "two")):
+        assert post(svc, "/api/v1/handheld/presets/save",
+                    {"kind": "deploy-rom", "preset": {**base, "name": name, "password": pw}})[0] == 200
+    code, body = post(svc, "/api/v1/handheld/presets/save",
+                      {"kind": "deploy-rom", "preset": {**base, "name": "away", "password": "three"},
+                       "previous_name": "home"})
+    assert code == 400 and "already exists" in body["error"]
+    assert sync.secrets.get("deploy-rom:away") == "OBSCURED-two"
+    assert sync.secrets.get("deploy-rom:home") == "OBSCURED-one"
+    assert sync.preset("deploy-rom", "away") and sync.preset("deploy-rom", "home")
