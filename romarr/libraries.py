@@ -691,6 +691,21 @@ _JELLYEMU_PLATFORM_ALIASES: dict[str, str] = {
     "dos": "dos", "ms-dos": "dos", "pico-8": "pico8", "pico8": "pico8", "flash": "flash",
 }
 
+def jellyfin_auth_headers(token: str) -> dict[str, str]:
+    """Build Jellyfin's modern API-key header without permitting delimiters."""
+    if not token:
+        return {}
+    if not re.fullmatch(r'[A-Za-z0-9._~+/=-]{1,512}', token):
+        raise ValueError("Invalid Jellyfin API key format")
+    return {"Authorization": f'MediaBrowser Client="ROMarr", Device="Server", '
+                             f'DeviceId="romarr-library", Version="1.0", Token="{token}"'}
+
+
+def preserve_jellyfin_auth(request):
+    """Keep explicit authorization from being replaced by an ambient netrc entry."""
+    return request
+
+
 @dataclass(frozen=True)
 class JellyEmuConfig:
     base_url: str
@@ -703,7 +718,7 @@ class JellyEmuConfig:
 class JellyEmuLibrary:
     """Jellyfin + JellyEmu game library over Jellyfin's REST API.
 
-    Connects with a standard Jellyfin API key (`X-Emby-Token`), optionally
+    Connects with a Jellyfin API key in the MediaBrowser Authorization header, optionally
     scoped to a specific Jellyfin library (`library_id` / `ParentId`). JellyEmu
     registers ROMs as Jellyfin Books tagged `JellyEmu`.
     Deep-links directly to JellyEmu's in-browser player (`/jellyemu/play/{id}`)
@@ -719,15 +734,13 @@ class JellyEmuLibrary:
         self.base = (config.base_url or "").rstrip("/")
         self.public_base = (config.public_url or config.base_url or "").rstrip("/")
         self.s = session or requests.Session()
-        if config.api_key:
-            self.s.headers["X-Emby-Token"] = config.api_key
 
     @property
     def configured(self) -> bool:
         return bool(self.base and self.cfg.api_key)
 
     def _headers(self) -> dict[str, str]:
-        return {"X-Emby-Token": self.cfg.api_key} if self.cfg.api_key else {}
+        return jellyfin_auth_headers(self.cfg.api_key)
 
     def _get(self, path: str, *, params: dict | None = None,
              timeout: int | None = None) -> dict | list:
@@ -736,7 +749,11 @@ class JellyEmuLibrary:
             params=params,
             headers=self._headers(),
             timeout=timeout or self.cfg.timeout,
+            auth=preserve_jellyfin_auth,
+            allow_redirects=False,
         )
+        if 300 <= r.status_code < 400:
+            raise requests.HTTPError("Use Jellyfin's final server URL, without a redirect")
         r.raise_for_status()
         return r.json()
 
@@ -904,12 +921,16 @@ class JellyEmuLibrary:
                     f"{self.base}/Items/{self.cfg.library_id}/Refresh",
                     params={"Recursive": "true", "MetadataRefreshMode": "Default"},
                     headers=self._headers(),
+                    auth=preserve_jellyfin_auth,
+                    allow_redirects=False,
                     timeout=HEALTH_TIMEOUT,
                 )
             else:
                 r = self.s.post(
                     f"{self.base}/Library/Refresh",
                     headers=self._headers(),
+                    auth=preserve_jellyfin_auth,
+                    allow_redirects=False,
                     timeout=HEALTH_TIMEOUT,
                 )
             return r.status_code in (200, 202, 204)

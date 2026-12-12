@@ -59,7 +59,7 @@ from datetime import date, datetime, timezone
 from http import client as http_client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, unquote, unquote_plus, urlparse, urlsplit, urlunsplit
+from urllib.parse import parse_qs, quote, urljoin, unquote, unquote_plus, urlparse, urlsplit, urlunsplit
 
 import time
 import unicodedata
@@ -76,7 +76,7 @@ from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
 from .libraries import (
     FolderScanError, LIBRARY_TYPES, RETROBAT_FOLDERS, build_library, build_library_from_config, library_counts, library_fingerprint,
-    initial_library_kind, lite_install, load_backend_plugins, merge_library_secrets, redact_library, rom_file_extensions, route_library,
+    initial_library_kind, jellyfin_auth_headers, lite_install, load_backend_plugins, preserve_jellyfin_auth, merge_library_secrets, redact_library, rom_file_extensions, route_library,
 )
 from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, RommConfig
 from . import soundtracks as soundtracks_mod
@@ -12073,17 +12073,28 @@ class ROMarr:
             origin = f"{b.scheme}://{b.netloc}"
             c = cfg or {}
             existing = targets.get(origin) or {}
-            username = str(c.get("username") or existing.get("username") or env_user)
-            password = str(c.get("password") or existing.get("password") or env_pass)
-            api_key = str(c.get("api_key") or existing.get("api_key") or env_key)
-            if username == "********":
-                username = existing.get("username") or env_user
-            if password == "********":
-                password = existing.get("password") or env_pass
-            if api_key == "********":
-                api_key = existing.get("api_key") or env_key
+            kind = str(c.get("type") or existing.get("type") or "").lower()
+            if kind == "jellyemu":
+                # Only this configured Jellyfin key may go to this origin.
+                # Do not borrow the default RomM login or API key.
+                username = password = ""
+                prior_key = existing.get("api_key") if existing.get("type") == kind else ""
+                api_key = str(c.get("api_key") or prior_key or "")
+                if api_key == "********":
+                    api_key = str(prior_key or "")
+            else:
+                username = str(c.get("username") or existing.get("username") or env_user)
+                password = str(c.get("password") or existing.get("password") or env_pass)
+                api_key = str(c.get("api_key") or existing.get("api_key") or env_key)
+                if username == "********":
+                    username = existing.get("username") or env_user
+                if password == "********":
+                    password = existing.get("password") or env_pass
+                if api_key == "********":
+                    api_key = existing.get("api_key") or env_key
             targets[origin] = {
                 "origin": origin,
+                "type": kind,
                 "username": username,
                 "password": password,
                 "api_key": api_key,
@@ -12302,6 +12313,7 @@ class ROMarr:
         if explicit_url:
             self._active_portal_url = origin
         creds = targets[origin]
+        is_jellyfin = creds.get("type") == "jellyemu"
         sub_path = str(path or "").strip()
         if not sub_path:
             sub_path = parts.path or "/"
@@ -12330,7 +12342,7 @@ class ROMarr:
 
         auth = None
         if with_credentials:
-            if creds.get("username") and creds.get("password"):
+            if not is_jellyfin and creds.get("username") and creds.get("password"):
                 auth = (creds["username"], creds["password"])
             session.auth = auth
         else:
@@ -12357,27 +12369,49 @@ class ROMarr:
         if range_header:
             headers["Range"] = range_header
         if with_credentials and creds.get("api_key") and not auth:
-            headers["X-Api-Key"] = creds["api_key"]
-            headers["X-Emby-Token"] = creds["api_key"]
-            headers["Authorization"] = f"Bearer {creds['api_key']}"
+            if is_jellyfin:
+                try:
+                    headers.update(jellyfin_auth_headers(creds["api_key"]))
+                except ValueError:
+                    return 400, "application/json", b'{"error":"invalid Jellyfin credential"}'
+                auth = preserve_jellyfin_auth
+            else:
+                headers["X-Api-Key"] = creds["api_key"]
+                headers["X-Emby-Token"] = creds["api_key"]
+                headers["Authorization"] = f"Bearer {creds['api_key']}"
         csrf = session.cookies.get("romm_csrftoken") if with_credentials else None
         if csrf:
             headers["X-CSRFToken"] = csrf
 
         upstream_url = origin + sub_path
         try:
-            response = session.request(
-                method.upper(),
-                upstream_url,
-                data=body if method.upper() in ("POST", "PUT", "PATCH", "DELETE") else None,
-                headers=headers,
-                auth=auth,
-                timeout=30,
-                allow_redirects=True,
-                stream=True,
-            )
-        except _requests.RequestException as err:
-            log.warning("portal proxy fetch failed for %s: %s", upstream_url, err)
+            for hop in range(6):
+                response = session.request(
+                    method.upper(),
+                    upstream_url,
+                    data=body if method.upper() in ("POST", "PUT", "PATCH", "DELETE") else None,
+                    headers=headers,
+                    auth=auth,
+                    timeout=30,
+                    allow_redirects=not is_jellyfin,
+                    stream=True,
+                )
+                if not is_jellyfin or response.status_code not in (301, 302, 303, 307, 308):
+                    break
+                location = response.headers.get("Location")
+                response.close()
+                if not location or hop == 5 or method.upper() not in ("GET", "HEAD"):
+                    return 502, "application/json", b'{"error":"unsupported Jellyfin redirect"}'
+                redirected = urljoin(upstream_url, location)
+                redirect = urlsplit(redirected)
+                if (redirect.scheme, redirect.netloc) != (parts.scheme, parts.netloc):
+                    return 502, "application/json", b'{"error":"Jellyfin redirected outside its configured origin"}'
+                upstream_url = redirected
+        except (ValueError, _requests.RequestException) as err:
+            if is_jellyfin:
+                log.warning("Jellyfin portal fetch failed: %s", type(err).__name__)
+            else:
+                log.warning("portal proxy fetch failed for %s: %s", upstream_url, err)
             return 502, "application/json", b'{"error":"library unreachable"}'
         with response:
             ctype = response.headers.get("Content-Type") or "application/octet-stream"

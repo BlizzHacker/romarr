@@ -181,7 +181,9 @@ def test_jellyemu_real_http_uses_jellyfin_book_contract_in_both_library_scopes()
 
         def do_GET(self):
             url = urlsplit(self.path)
-            if self.headers.get("X-Emby-Token") != "fixture-key":
+            if (not (self.headers.get("Authorization") or "").startswith("MediaBrowser ")
+                    or 'Token="fixture-key"' not in self.headers["Authorization"]
+                    or self.headers.get("X-Emby-Token") is not None):
                 return self._respond(401, {})
             if url.path == "/jf/System/Info":
                 return self._respond(200, {"ServerName": "Fixture", "Version": "10.11.8"})
@@ -254,3 +256,25 @@ def test_jellyemu_rejects_untagged_books_and_nonbooks_even_if_upstream_ignores_f
     ]})
     library = JellyEmuLibrary(JellyEmuConfig("http://jf:8096", "key", "scope"), session=sess)
     assert [game.id for game in library.games()] == ["5"]
+
+
+def test_jellyfin_api_key_uses_modern_auth_and_rejects_header_delimiters():
+    """Keep configured tokens from becoming an extra header parameter."""
+    import pytest
+
+    from romarr.libraries import jellyfin_auth_headers
+
+    token = "valid_api-key.0123+/="
+    assert jellyfin_auth_headers(token) == {
+        "Authorization": (
+            'MediaBrowser Client="ROMarr", Device="Server", '
+            'DeviceId="romarr-library", Version="1.0", Token="valid_api-key.0123+/="'
+        )
+    }
+    for invalid in ('"' + token, token + ",Extra=x", token + "\r\nHeader: injected", "a" * 513):
+        with pytest.raises(ValueError, match="^Invalid Jellyfin API key format$"):
+            jellyfin_auth_headers(invalid)
+    sess = MagicMock()
+    lib = JellyEmuLibrary(JellyEmuConfig("http://jellyfin:8096", 'bad"token'), session=sess)
+    assert not lib.reachable()
+    sess.get.assert_not_called()

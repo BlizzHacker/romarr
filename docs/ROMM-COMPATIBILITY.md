@@ -70,6 +70,9 @@ only appear after RomM's own schedule. Everything else still works there, but
 ROMarr can also read a Jellyfin library with the
 [JellyEmu plugin](https://github.com/Jellyfin-PG/JellyEmu). Configure Jellyfin's
 server URL and API key under **Settings → Libraries → Jellyfin / JellyEmu**.
+Use the final server URL rather than a redirect to another origin. ROMarr uses
+Jellyfin's modern MediaBrowser Authorization header, so Jellyfin 12 does not
+need legacy authorization enabled.
 Set the optional library ID to limit discovery to one Jellyfin library. The
 library path in ROMarr and the Jellyfin library must point to the same files,
 even when the paths inside their containers differ.
