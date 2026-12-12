@@ -253,14 +253,54 @@ def test_browser_image_preserves_a_client_only_venv_and_sqlite_fix():
 
 
 def test_pull_request_image_reports_unfixed_findings_without_changing_the_gate():
-    """The PR summary shows the runtime packages and previously omitted alerts."""
+    """Every relevant image platform is scanned locally without publishing."""
     workflow = (ROOT / ".github" / "workflows" / "trivy.yml").read_text(encoding="utf-8")
     published, pr = workflow.split("\n  pull-request:")
-    report, gate = pr.split("- name: Scan the built image")
-    assert "node --version" in report and "sqlite3.sqlite_version" in report
-    assert "dpkg-query -W libsqlite3-0" in report
+    matrix, pr_steps = pr.split("\n    steps:", 1)
+    expected = {
+        ("standard", "Dockerfile", "linux/amd64", "x86_64"),
+        ("standard arm64", "Dockerfile", "linux/arm64", "aarch64"),
+        ("standard armv7", "Dockerfile", "linux/arm/v7", "armv7l"),
+        ("browser", "Dockerfile.browser", "linux/amd64", "x86_64"),
+        ("browser arm64", "Dockerfile.browser", "linux/arm64", "aarch64"),
+    }
+    rows = re.findall(
+        r"^          - label: ([^\n]+)\n"
+        r"            file: ([^\n]+)\n"
+        r"            scope: [^\n]+\n"
+        r"            platform: ([^\n]+)\n"
+        r"            machine: ([^\n]+)$",
+        matrix,
+        re.M,
+    )
+    assert len(rows) == matrix.count("          - ") == len(expected)
+    assert set(rows) == expected
+    assert "if: github.event_name == 'pull_request'" in matrix
+    assert "fail-fast: false" in matrix
+    assert re.search(r"^permissions:\n  contents: read\n\n", published, re.M)
+    assert not re.search(r"^    permissions:", pr, re.M)
+    assert re.search(r"^  TRIVY_IMAGE: ghcr.io/aquasecurity/trivy@sha256:[a-f0-9]{64}$", published, re.M)
+
+    build = pr_steps.split("      - name: Build and load the requested platform", 1)[1].split(
+        "\n      - name:", 1
+    )[0]
+    assert "platforms: ${{ matrix.platform }}" in build
+    assert "load: true" in build and "push: false" in build
+    assert "tags: romarr:scan" in build
+    assert not re.search(r"^\s*(cache-to|outputs):", build, re.M)
+    assert not any(step in pr_steps for step in (
+        "upload-sarif", "docker/login-action", "actions/upload-artifact", "continue-on-error", "cosign sign",
+    ))
+    assert "cosign verify" in pr_steps
+    assert "node --version" in pr_steps and "sqlite3.sqlite_version" in pr_steps
+    assert "dpkg-query -W libsqlite3-0" in pr_steps
+    assert "docker image save" in pr_steps and "--input /input/image.tar" in pr_steps
+    assert "--network none" in pr_steps and "/var/run/docker.sock" not in pr_steps
+    report, gate = pr_steps.split('echo "--- gate:')
     assert "--severity HIGH,CRITICAL --format table --exit-code 0" in report
-    assert "--ignore-unfixed" not in report
-    assert "GITHUB_STEP_SUMMARY" in report and "continue-on-error: true" in report
+    assert "--ignore-unfixed" not in report and "GITHUB_STEP_SUMMARY" in report
     assert "--severity CRITICAL --ignore-unfixed" in gate and "--exit-code 1" in gate
-    assert "upload-sarif" in published and "upload-sarif" not in pr
+    assert published.count("upload-sarif@") == 1
+    assert "category: trivy-image-${{ matrix.name }}" in published
+    assert set(re.findall(r"^          - name: (.+)$", published, re.M)) == {"standard", "browser"}
+    assert "--severity HIGH,CRITICAL --ignore-unfixed" in published
