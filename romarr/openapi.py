@@ -217,6 +217,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/restore": ("POST", "Restore a backup."),
     "/api/v1/export": ("GET", "Library, wanted or blocklist as JSON or CSV."),
     "/api/v1/frontend/formats": ("GET", "Available frontend export formats."),
+    "/api/v1/frontend/portable": ("GET", "Download or preview a per-platform RetroArch playlist, Pegasus metadata or Steam Deck desktop launcher ZIP from local folders. Client mount and core paths are not read or written on the server."),
     "/api/v1/frontend/export": ("GET", "LaunchBox XML, ES-DE gamelist.xml or "
                                        "Playnite JSON."),
     "/api/v1/hub/catalogue": ("GET", "Search the plugin catalogue."),

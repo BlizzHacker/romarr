@@ -121,6 +121,7 @@ from .capture import status as capture_status
 from .catalogue import (Submission, check_source, facets as hub_facets,
                         search as hub_search, submission_link)
 from .frontends import FORMATS as FRONTEND_FORMATS
+from . import portable_exports
 from .free_game_collector import FreeGameCollector
 from .metadata import PROVIDERS as METADATA_PROVIDERS, SECRET_FIELDS as METADATA_SECRET_FIELDS
 from .notify import (NOTIFIERS, ON_BAD_DUMP, ON_FAILURE, Message, Notifier,
@@ -8065,6 +8066,54 @@ class ROMarr:
         state = getattr(self, "_scrape_run", None)
         return state.as_dict() if state is not None else {"state": "idle"}
 
+    def portable_frontend_rows(self, slug: str) -> list[dict]:
+        """Only real, cached files confined to their individual folder backend."""
+        from .dat import VERIFIED
+        from .libraries import FolderLibrary
+
+        platform = by_slug(slug)
+        if not platform:
+            raise ValueError("Choose a known ROMarr platform before exporting.")
+        slug = platform.slug
+        games = self._library_cache[0] or ()
+        hashes = {}
+        for entry in self.hashes.entries():
+            if entry.verified and entry.platform.casefold() == slug and os.path.isabs(entry.path):
+                hashes[os.path.normcase(os.path.normpath(entry.path))] = entry.sha1
+        roots = {}
+        rows = []
+        for game in games:
+            if self._slug_of(game).casefold() != slug or not self._is_local(game) or not game.local_path:
+                continue
+            origin = (game.source, game.library_id)
+            if origin not in roots:
+                entry = self._library_source(*origin)
+                roots[origin] = (Path(entry[1]._root).resolve()
+                                 if entry and isinstance(entry[1], FolderLibrary) else None)
+            root = roots[origin]
+            original = Path(game.local_path)
+            if root is None or not original.is_absolute() or ".." in original.parts:
+                continue
+            try:
+                path = original.resolve()
+                if (not path.is_relative_to(root) or not path.is_file()
+                        or path.suffix.lower() not in platform.extensions):
+                    continue
+            except (OSError, RuntimeError):
+                continue
+            source = {"path": str(path), "title": game.name}
+            sha1 = hashes.get(os.path.normcase(str(path)))
+            if sha1:
+                hit = self.dats.lookup(sha1=sha1)
+                if hit.status == VERIFIED and (guessed := self._dat_platform(hit.dat)) in ("", slug):
+                    source["dat_title"] = hit.game
+                    if hit.rom:
+                        source["dat_crc"] = hit.rom.crc
+            source.update(scrape_media.gamelist_fields(
+                self._stored_identity(slug, Path(game.file_name).stem, game.name)))
+            rows.append(source)
+        return rows
+
     def frontend_rows(self, platform: str = "") -> list[dict]:
         """Export the full cached library with filenames supplied by its backend."""
         games = self._library_cache[0] or ()
@@ -15783,6 +15832,28 @@ def make_handler(service: ROMarr):
                     {"name": name, "label": spec["label"],
                      "filename": spec["filename"]}
                     for name, spec in FRONTEND_FORMATS.items()]})
+            if route.path == "/api/v1/frontend/portable":
+                def arg(name, default=""):
+                    return query.get(name, [default])[0]
+                platform = arg("platform")
+                try:
+                    if arg("inspect") == "1":
+                        core = portable_exports.core_profile(platform)
+                        return self._json(200, {"core": core.get("id", ""),
+                                                "name": core.get("name", "")})
+                    result = portable_exports.render(
+                        service.portable_frontend_rows(platform), arg("format"), platform,
+                        source=arg("path_from"), target=arg("path_to"),
+                        core_path=arg("core_path"), steam=arg("steam", "flatpak"))
+                except (ValueError, OSError) as exc:
+                    return self._json(400, {"error": str(exc)})
+                if arg("preview") == "1":
+                    return self._json(200, {"filename": result.filename, "games": result.count,
+                                            "excluded": result.excluded})
+                return self._send(200, result.data, result.content_type, (
+                    ("Content-Disposition", f'attachment; filename="{result.filename}"'),
+                    ("Cache-Control", "no-store"),
+                ))
             if route.path == "/api/v1/frontend/export":
                 name = (query.get("format", ["launchbox"])[0] or "").lower()
                 spec = FRONTEND_FORMATS.get(name)
