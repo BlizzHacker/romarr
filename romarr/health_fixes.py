@@ -21,6 +21,7 @@ import logging
 import os
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -29,6 +30,7 @@ from pathlib import Path
 
 from . import selfupdate, update_safety
 from .support_bundle import scrub_text
+from .store import StateUnreadable
 
 log = logging.getLogger(__name__)
 
@@ -76,22 +78,32 @@ def backup_age_seconds(service) -> float | None:
 
 
 def create_backup(service, _arg: str = "") -> dict:
-    """Copy the settings file next to itself. A real, restorable file: the
-    store is copied byte for byte, so it restores everything including
-    credentials, which is why it never leaves the data folder by itself."""
+    """Save the current state without including any separate encryption key."""
     source = Path(service.store.path)
-    if not source.is_file():
-        return refusal("There is no settings file on disk yet, so there is "
-                       "nothing to back up.")
+    encrypted = getattr(service.store, "state_crypto", None) is not None
+    try:
+        snapshot = service.store.encrypted_snapshot() if encrypted else None
+    except (OSError, StateUnreadable):
+        return refusal("The encrypted state could not be read or authenticated; no backup was made.")
+    if not (snapshot if encrypted else source.is_file()):
+        return refusal("There is no persisted state yet, so there is nothing to back up.")
     target_dir = backup_dir(service)
+    tmp = None
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
         os.chmod(target_dir, 0o700)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         target = target_dir / f"romarr-{stamp}.json.bak"
-        shutil.copy2(source, target)
-        # copy2 keeps the source's modification time, and the age of a backup
-        # is when it was taken, not when the settings last changed.
+        if encrypted:
+            fd, tmp = tempfile.mkstemp(dir=target_dir, prefix=".backup-")
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                out.write(snapshot)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(tmp, target)
+            tmp = None
+        else:
+            shutil.copy2(source, target)
         os.utime(target, None)
         os.chmod(target, 0o600)
         old = sorted(target_dir.glob("romarr-*.json.bak"),
@@ -101,8 +113,17 @@ def create_backup(service, _arg: str = "") -> dict:
     except OSError as exc:
         return refusal(f"The backup could not be written ({exc.__class__.__name__}). "
                        "Check that the data folder is writable.")
-    return {"ok": True, "message": f"Backup saved as {target.name} in the data folder.",
-            "backup": target.name}
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    note = (" This encrypted snapshot requires the original key, which is not included."
+            if encrypted else "")
+    return {"ok": True, "message": f"Backup saved as {target.name} in the data folder.{note}",
+            "backup": target.name, "encrypted": encrypted,
+            "contains_encryption_key": False}
 
 
 # --- the update lock --------------------------------------------------------

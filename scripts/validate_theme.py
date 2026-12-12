@@ -49,7 +49,10 @@ def check(path: Path, write: bool, fix: bool = False,
     if path.stem != theme["id"]:
         problems.append(f"the file name must match the id: name it {theme['id']}.json")
     canonical = ui_themes.dumps(theme)
-    if raw.decode("utf-8") != canonical:
+    # Line endings are not a theme's content: a file saved on Windows, or
+    # checked out there with core.autocrlf, is the same theme. Git stores LF
+    # (see .gitattributes), so --write still produces the LF form.
+    if raw.decode("utf-8").replace("\r\n", "\n") != canonical:
         if write or fix:
             path.write_text(canonical, encoding="utf-8", newline="\n")
         else:

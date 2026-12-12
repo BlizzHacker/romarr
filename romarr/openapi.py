@@ -96,7 +96,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                      "connection probes. Established installs "
                                      "are not sent through the guide."),
     "/api/v1/setup/complete": ("POST", "Dismiss or finish the optional Setup Guide. "
-                                        "Stores the organize/download choice; "
+                                        "Stores the guide choice and optional installation profile and automatic-download preference; "
                                         "the guide remains available in Settings."),
     "/api/v1/setup/dats": ("POST", "Check and load an optional No-Intro or Redump "
                                     "DAT folder visible to ROMarr. Reports missing "
@@ -113,6 +113,10 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                       "-- to drop a request without importing "
                                       "it."),
     "/api/v1/lookup": ("GET", "Find games by IGDB title, with per-platform library, download and monitoring state. Requires q; optional platform."),
+    "/api/v1/game/manual": ("GET", "Inspect manual attachment and safe sibling PDFs for an exact library game; POST sets or clears its manual reference."),
+    "/api/v1/game/manual/search": ("GET", "Search the installed Game Manuals plugin for an exact library game."),
+    "/api/v1/game/manual/pdf": ("GET", "Read an attached sibling PDF or download it under the ES-DE or RetroBat naming convention."),
+    "/api/v1/game/retroachievements": ("GET", "Check exact local game media against the RetroAchievements catalogue."),
     "/api/v1/game/detail": ("GET", "Read a game, library versions, metadata, wanted entry, queue and history. Use platform and id or title, with an optional library_id to select the exact library."),
     "/api/v1/wanted/add": ("POST", "Save a game/platform with boolean monitored (default true) and search (default false). Wishlist entries use monitored=false and are skipped by automatic searches. On platforms whose games have updates and DLC (PlayStation 3/4/5, PSP, Vita, 3DS, Wii U, Switch, Xbox 360, PC), entries may add parts, a list of base, update and dlc (default: the game)."),
     "/api/v1/wanted/preferred-group": ("POST", "Favour releases by one release group for an existing game/platform on Wanted (whole-word match in the release title, +50); an empty group clears it."),
@@ -122,6 +126,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/queue": ("GET", "Active downloads (legacy path)."),
     "/api/v1/history": ("GET", "What ROMarr has done."),
     "/api/v1/config": ("GET", "Settings, with every credential masked."),
+    "/api/v1/widget": ("GET", "Read cached dashboard counts and the last import timestamp. Requires the X-Api-Key header."),
     "/api/v1/system/status": ("GET", "Health of every dependency, plus play-route counts."),
     "/api/v1/system/counts": ("GET", "Library and queue sizes. `games` is "
                                      "every row the library server holds; "
@@ -165,8 +170,9 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                 "owned=false -- these are catalogue entries, "
                                 "not library rows."),
     "/api/v1/connection/schema": ("GET", "The eight notification providers."),
-    "/api/v1/connection/test": ("POST", "Send a test notification to every "
-                                        "configured connection."),
+    "/api/v1/connection/test": ("POST", "Test ordinary configured connections. "
+                                        "The host-managed Custom Script test requires a direct loopback "
+                                        "request with the administrator X-Api-Key header."),
     "/api/v1/blocklist": ("GET", "Releases that will never be taken, with the "
                                  "reason each was blocked."),
     "/api/v1/tag": ("GET", "Tags, by library item."),
@@ -196,6 +202,9 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                              "verified dump is already in the "
                                              "library for a platform."),
     "/api/v1/collection/source": ("GET", "List game-looking qBittorrent and Transmission set torrents (all=1 lists every torrent) and selective-acquisition jobs."),
+    "/api/v1/collection/arcade-rebuild": (
+        "POST", "Preview an arcade set or rebuild it into a new directory using Igir. "
+                "Specify platform, layout, source and dat; applying requires a current preview_token."),
     "/api/v1/collection/source/plan": ("POST", "Preview missing DAT files from a set torrent within a staging budget."),
     "/api/v1/collection/source/start": ("POST", "Select only the planned qBittorrent files and start a persistent staged acquisition."),
     "/api/v1/collection/source/step": ("POST", "Stage, verify and import completed files from the current torrent batch."),
@@ -207,12 +216,19 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/audit/renames/rollback": ("POST", "Restore a verified rename journal without overwriting existing files."),
     "/api/v1/audit/quarantine/move": ("POST", "Re-hash and move selected byte-identical duplicates into same-volume quarantine."),
     "/api/v1/audit/restore": ("POST", "Restore one quarantined duplicate with collision and hash checks."),
+    "/api/v1/manualimport/upload/start": ("POST", "Reserve a browser upload for JSON files [{name, size}] with exact byte lengths."),
+    "/api/v1/manualimport/upload/status": ("GET", "Read saved byte offsets for an upload by id."),
+    "/api/v1/manualimport/upload/chunk": ("PUT", "Stream up to 8 MiB for id, index and offset as application/octet-stream."),
+    "/api/v1/manualimport/upload/finish": ("POST", "Finish a complete browser upload by id and return its Manual Import preview directory."),
+    "/api/v1/manualimport/upload/discard": ("POST", "Discard one browser upload by id without removing imported library files."),
     "/api/v1/manualimport": ("GET", "Scan a directory for files ROMarr could adopt. Use offset and limit (1–2000), then pass next_offset to continue."),
+    "/api/v1/manualimport/patch": ("POST", "Review or explicitly confirm import of a matching IPS/BPS/UPS sidecar. Requires configured source roots and a fresh review token."),
     "/api/v1/backup": ("GET", "A restorable snapshot. Credentials are stripped "
                               "unless ?secrets=1."),
     "/api/v1/restore": ("POST", "Restore a backup."),
     "/api/v1/export": ("GET", "Library, wanted or blocklist as JSON or CSV."),
     "/api/v1/frontend/formats": ("GET", "Available frontend export formats."),
+    "/api/v1/frontend/portable": ("GET", "Download or preview a per-platform RetroArch playlist, Pegasus metadata or Steam Deck desktop launcher ZIP from local folders. Client mount and core paths are not read or written on the server."),
     "/api/v1/frontend/export": ("GET", "LaunchBox XML, ES-DE gamelist.xml or "
                                        "Playnite JSON."),
     "/api/v1/hub/catalogue": ("GET", "Search the plugin catalogue."),
@@ -228,6 +244,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/hub/mdm": ("GET", "Mister Download Manager (direct downloads) plugin status: whether it is installed and enabled, whether its mode is set (then the Standalone Direct HTTP and BitTorrent (MDM) clients use its settings), the mode, remote URL, connections and category, whether an API token is saved, and credit to anefzaoui/misterdownloadmanager. Never returns the token (POST saves the settings)."),
     "/api/v1/arcade-punks": ("GET", "Arcade Punks status: whether its ROM Hub plugin is enabled, which configured client each link kind (nzb, torrent, mega, rapidgator) goes to, the NZBGet and Usenet setup from the Arcade Punks guides, and credit. Holds no credentials."),
     "/api/v1/arcade-punks/search": ("GET", "Search the public Arcade Punks catalogue through its ROM Hub plugin (q, limit). Each item carries the post link, where members download, and the pack parsed from its title: kind, front end, device, capacity, platform."),
+    "/api/v1/release/push": ("POST", "Grab a pasted link: a magnet or an http(s) URL becomes a release and is queued, downloaded and imported like any grab. .nzb goes to Usenet, .torrent to the torrent client, anything else to the direct or file-host route."),
     "/api/v1/arcade-punks/grab": ("POST", "Send one Arcade Punks NZB zip, .torrent, Mega or Rapidgator link to the client that can take it. Queued and imported like a grab when a platform is known; otherwise downloaded and recorded only."),
     "/api/v1/hub/fleet": ("GET", "Multi-device and network library sync profiles for ES-DE, RetroPie/ArcadePunks, Batocera, Argosy, Grout, Steam Deck, and RetroArch WebDAV (POST builds a 1G1R + gamelist.xml sync plan)."),
     "/api/v1/plugins/builtin": ("GET", "Built-in plugins that ship with ROMarr (today: Handheld Sync, the RetroBridge workflow), with whether each is switched on, its credit and licence note."),
@@ -502,6 +519,19 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/friends/emulators/source": ("POST", "Choose the linked ROMarr that missing emulators "
                                                  "and BIOS are copied from, and whether copied games "
                                                  "are set up ready to play."),
+    "/api/v1/saves": ("GET", "Save sync status: whether it is on, the save and state "
+                             "folders, linked ROMarrs and RomM taking part, the last "
+                             "result and the backups kept before any save was replaced."),
+    "/api/v1/saves/settings": ("POST", "Turn save sync on or off for this device and choose "
+                                       "its saves folder, states folder, RomM and shared folder."),
+    "/api/v1/saves/sync": ("POST", "Sync game saves now with every linked ROMarr, RomM and "
+                                   "shared folder this device takes part with."),
+    "/api/v1/saves/restore": ("POST", "Put back a save from its backup; the save it replaces "
+                                      "is backed up first."),
+    "/api/v1/peer/saves": ("GET", "Peer-facing save sync: list this ROMarr's saves and states, "
+                                  "or download one; PUT stores one, backing up what it "
+                                  "replaces. Requires peer id + token and the owner's "
+                                  "permission to keep saves here."),
     "/api/v1/peer/emulators-folder": ("POST", "Choose this server's emulators folder shared "
                                               "with friends allowed to install emulators."),
     "/api/v1/peer/bios-folder": ("POST", "Choose the BIOS folder, such as a network share with "
@@ -617,6 +647,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                                    "and install the companion "
                                                    "Mister Download Manager "
                                                    "binaries locally."),
+    "/api/v1/game/patch": ("POST", "Apply an IPS, BPS or UPS patch to a cached local folder game; specify id, library_id or source, filename, data (base64) or beside=true, and base_sha256 for IPS. Writes a new sibling without overwriting."),
     "/api/v1/game/nfo": ("GET", "Read a bounded same-stem NFO for a cached local folder game; unsupported platforms fail closed."),
     "/api/v1/library": ("GET", "Configured library servers."),
     "/api/v1/library/schema": ("GET", "Library backend types and their fields."),
@@ -624,7 +655,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/library/test": ("POST", "Test one library server."),
     "/api/v1/library/scrape": ("POST", "Box art and metadata for a Folder or RetroBat library (`library` = its id). Without `apply` it previews from disk and spends no provider quota; with `apply` it starts a background run (`limit` games, default 200) that never overwrites existing media or gamelist fields."),
     "/api/v1/library/scrape/status": ("GET", "Progress of the current or last media scrape."),
-    "/api/v1/backlog": ("GET", "List play-status backlog entries and counts."),
+    "/api/v1/backlog": ("GET", "List play-status backlog entries and counts. never_played=1 filters to entries without logged play time."),
+    "/api/v1/backlog/browser-play": ("POST", "Start, pulse or close an opt-in visible EmulatorJS play lease for a known RomM game."),
     "/api/v1/backlog/roulette": ("GET", "Spin Backlog Roulette to pick a random unplayed game from the library."),
     "/api/v1/pc-intel": ("GET", "Zero-key ProtonDB and PCGamingWiki lookup links for a game title."),
     "/api/v1/upgrades/revisions": ("GET", "Scan the library for ROM tier and revision upgrade opportunities (Beta/Proto -> Retail, Rev 1 -> Rev 2)."),
@@ -693,7 +725,9 @@ def _guide_contracts(paths: dict) -> None:
     inputs = {
         "/api/v1/setup/complete": (
             {"mode": {"type": "string", "enum": ["organize", "download"],
-                      "default": "organize"}}, []),
+                      "default": "organize"},
+             "profile": {"type": "string", "enum": ["lite", "full"]},
+             "automatic_downloads": {"type": "boolean"}}, []),
         "/api/v1/setup/dats": (
             {"directory": {"type": "string", "minLength": 1,
                            "description": "DAT folder as seen by the ROMarr process."}},
@@ -748,10 +782,62 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     for path in sorted(DESCRIPTIONS):
         method, summary = DESCRIPTIONS[path]
         paths[path] = _operation(path, method, summary)
+    paths["/api/v1/game/manual"].update(_operation(
+        "/api/v1/game/manual", "POST",
+        "Attach or clear a manual for a game: {platform,id,library_id?,source?,kind:local|link|archive|clear,name?,url?,identifier?}."))
+    paths["/api/v1/game/manual/pdf"]["get"]["responses"]["200"]["content"] = {
+        "application/pdf": {"schema": {"type": "string", "format": "binary"}}}
+    paths["/api/v1/tag"].update(_operation(
+        "/api/v1/tag", "POST", "Add or remove tag labels on one id or up to 500 ids from a Games selection. Use tag_id from a game row; add and remove are arrays of labels."))
+    paths["/api/v1/game"]["get"]["parameters"] = [
+        *paths["/api/v1/game"]["get"].get("parameters", []),
+        {"name": "tag", "in": "query", "schema": {"type": "string"},
+         "description": "Only return games with this tag."},
+    ]
     paths["/api/v1/mcp"].update(_operation(
         "/api/v1/mcp", "POST", "Stateless MCP JSON-RPC initialize, ping, tools/list and tools/call. Requires an explicit API-key header even when REST auth is disabled."))
     paths["/api/v1/mcp"]["post"]["requestBody"] = {
         "required": True, "content": {"application/json": {"schema": {"type": "object"}}}}
+    paths["/api/v1/peer/saves"].update(_operation(
+        "/api/v1/peer/saves", "PUT",
+        "Peer-facing save sync: store one save or save state here (?path=saves/...|states/..., "
+        "&mtime=). The body is the file. X-Save-Sha256 is its hash; X-Save-Expected is the hash "
+        "the sender last saw here (empty for none). The copy replaced is backed up first. "
+        "Needs a linked peer allowed to keep saves here."))
+    paths["/api/v1/peer/saves"]["put"]["requestBody"] = {
+        "required": True,
+        "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}
+    # Peer-facing: a linked ROMarr signs these with its peer id and token,
+    # not with this ROMarr's API key.
+    peer_security = [{"PeerId": [], "PeerToken": []}]
+    save_path = {"name": "path", "in": "query",
+                 "description": "saves/... or states/..., relative to this ROMarr's save folders.",
+                 "schema": {"type": "string"}}
+    paths["/api/v1/peer/saves"]["get"]["security"] = peer_security
+    paths["/api/v1/peer/saves"]["get"]["parameters"] = [
+        {"name": "download", "in": "query",
+         "description": "1 to download the file named by path instead of listing.",
+         "schema": {"type": "string", "enum": ["1"]}},
+        save_path,
+    ]
+    paths["/api/v1/peer/saves"]["put"]["security"] = peer_security
+    paths["/api/v1/peer/saves"]["put"]["parameters"] = [
+        {**save_path, "required": True},
+        {"name": "mtime", "in": "query", "description": "When the sender's copy last changed, Unix seconds.",
+         "schema": {"type": "number"}},
+        {"name": "X-Save-Sha256", "in": "header",
+         "description": "SHA-256 of the body; the upload is refused when it does not match.",
+         "schema": {"type": "string"}},
+        {"name": "X-Save-Expected", "in": "header",
+         "description": "SHA-256 the sender last saw here, empty when it saw none.",
+         "schema": {"type": "string"}},
+    ]
+    paths["/api/v1/peer/saves"]["put"]["responses"].update({
+        "400": {"description": "Bad path, damaged or incomplete file."},
+        "403": {"description": "This peer may not keep saves here."},
+        "409": {"description": "The save here changed since the sender last looked; nothing was replaced."},
+        "413": {"description": "Larger than 128 MB."},
+    })
     paths["/api/v1/backlog/journal"].update(_operation(
         "/api/v1/backlog/journal", "POST", "Add a play journal entry: {title, platform} or {game_key}, played_on (YYYY-MM-DD, default today), minutes (0-1440) and note. A note or a play time is required."))
     paths["/api/v1/backlog/screenshot"].update(_operation(
@@ -911,6 +997,30 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
         {"name": "limit", "in": "query", "required": False,
          "schema": {"type": "integer", "minimum": 1, "maximum": 50, "default": 25}},
     ]
+    paths["/api/v1/release/push"]["post"]["requestBody"] = {
+        "required": True,
+        "content": {"application/json": {"schema": {
+            "type": "object",
+            "required": ["download_url", "platform"],
+            "properties": {
+                "download_url": {"type": "string", "maxLength": 8192,
+                                 "description": "A magnet: link or an http(s) URL, with no "
+                                                "spaces or control characters."},
+                "platform": {"type": "string", "description": "ROMarr platform slug to import into."},
+                "title": {"type": "string",
+                          "description": "Release title. Defaults to the URL's file name or "
+                                         "the magnet's dn, case kept."},
+                "game": {"type": "string", "description": "Game name for Queue and History. "
+                                                          "Defaults to the title."},
+                "size": {"type": "integer", "minimum": 0, "maximum": 4398046511104,
+                         "description": "Size in bytes, when known."},
+            },
+        }}},
+    }
+    paths["/api/v1/release/push"]["post"]["responses"]["400"] = {
+        "description": "The link or platform was refused, no download client can take it "
+                       "(a failed Queue row records that), or the client refused it.",
+    }
     paths["/api/v1/arcade-punks/grab"]["post"]["requestBody"] = {
         "required": True,
         "content": {"application/json": {"schema": {
@@ -976,6 +1086,19 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
             },
         }}},
     }
+    widget = paths["/api/v1/widget"]["get"]
+    widget["security"] = [{"ApiKey": []}]
+    widget["responses"]["200"]["content"] = {"application/json": {"schema": {
+        "type": "object",
+        "required": ["games", "wanted", "queued", "failed", "last_import"],
+        "properties": {
+            "games": {"type": ["integer", "null"], "minimum": 0},
+            "wanted": {"type": "integer", "minimum": 0},
+            "queued": {"type": "integer", "minimum": 0},
+            "failed": {"type": "integer", "minimum": 0},
+            "last_import": {"type": ["string", "null"], "format": "date-time"},
+        },
+    }}}
     _guide_contracts(paths)
 
     return {
@@ -998,6 +1121,10 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
             "securitySchemes": {
                 "ApiKey": {"type": "apiKey", "in": "header", "name": "X-Api-Key"},
                 "Bearer": {"type": "http", "scheme": "bearer"},
+                "PeerId": {"type": "apiKey", "in": "header", "name": "X-Peer-Id",
+                           "description": "A linked ROMarr's peer id (peer-facing endpoints)."},
+                "PeerToken": {"type": "apiKey", "in": "header", "name": "X-Peer-Token",
+                              "description": "The token for that peer id (peer-facing endpoints)."},
             }
         },
         "security": [{"ApiKey": []}, {"Bearer": []}],

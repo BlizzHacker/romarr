@@ -338,6 +338,7 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
 .empty-cat{text-align:center;padding:48px 20px;color:var(--dim)}
 .empty-cat b{display:block;color:var(--fg);margin-bottom:6px;font-size:15px}
 .hide{display:none !important}
+.profile-concealed{display:none !important}
 
 /* ---- shared ---- */
 .btn{padding:8px 16px;background:var(--accent);color:var(--accent-ink);
@@ -615,6 +616,8 @@ code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
 .group-title{flex:1}
 .navlinks{margin-left:36px;padding:3px 0 5px;border-left:1px solid var(--line-soft)}
 .navgroup:not([open]) .navlinks{display:none}
+.nav-subgroup-title{margin:9px 12px 3px 18px;color:var(--dim);font-size:11px;
+  font-weight:700;letter-spacing:.025em}
 .navlinks .nav{margin:1px 10px 1px 9px;padding:7px 9px;min-height:34px;
   font-size:13px;text-decoration:none}
 .navlinks .nav.on::before{left:-11px;top:4px;bottom:4px;width:4px}
@@ -1520,6 +1523,7 @@ NAV = [
         ('missing', 'Missing', 'missing'),
         ('lists', 'Lists', None),
         ('calendar', 'Calendar', None),
+        ('collections', 'Collections', None),
     ]),
     ('Activity', [
         ('queue', 'Queue', 'queued'),
@@ -1527,6 +1531,7 @@ NAV = [
         ('blocklist', 'Blocklist', None),
         ('reports', 'Reports & Help', None),
         ('switch', 'Switch Updates & DLC', 'switch_gaps'),
+        ('manualimport', 'Manual Import', None),
     ]),
     ('Hub', [
         ('hub', 'Plugins', None),
@@ -1534,9 +1539,9 @@ NAV = [
         ('portal', 'Library & Devices', None),
         ('handheld', 'Handheld Sync', None),
         ('peers', 'Friends', None),
-        ('ecosystem', 'Ecosystem', None),
         ('agents', 'AI Agents', None),
         ('assistant', 'Chat Agent', None),
+        ('ecosystem', 'Ecosystem', None),
     ]),
     ('Settings', [
         ('general', 'General', None),
@@ -1550,7 +1555,6 @@ NAV = [
         ('connections', 'Connections', None),
         ('metadata', 'Metadata', None),
         ('setup', 'Setup Guide', None),
-        ('getstarted', 'Get Started', None),
     ]),
     ('System', [
         ('status', 'Status', None),
@@ -1558,12 +1562,18 @@ NAV = [
         ('stats', 'Stats', None),
         ('update', 'Update', None),
         ('platforms', 'Platforms', None),
-        ('collections', 'Collections', None),
-        ('manualimport', 'Manual Import', None),
         ('tasks', 'Tasks', None),
         ('logs', 'Logs', None),
+        ('conversion', 'Conversion', None),
     ]),
 ]
+
+HUB_SUBGROUPS = {
+    "hub": ("plugins", "Plugins & Emulators"),
+    "portal": ("devices", "Devices"),
+    "agents": ("ai", "AI"),
+    "ecosystem": None,
+}
 
 GROUP_ICONS = {
     "Library": "▦", "Wanted": "⌕", "Activity": "◷",
@@ -1585,11 +1595,7 @@ SETTINGS_ICON = (
 )
 
 def _nav_html() -> str:
-    """Render native category disclosures and canonical route links."""
-    """Native details keep sidebar categories expandable without JavaScript.
-
-    ROMarr's go(page) and RENDER registry still require JavaScript to render pages.
-    """
+    """Render native category disclosures, subgroups, and canonical route links."""
     out = []
     for group, items in NAV:
         ident = group.lower()
@@ -1611,12 +1617,28 @@ def _nav_html() -> str:
                 'aria-label="Queued downloads"></b>'
             )
         out.append(f'</summary><div class="navlinks" id="navlinks-{ident}">')
+        subgroup_open = False
         for page, label, count in items:
+            if group == "Hub" and page in HUB_SUBGROUPS:
+                if subgroup_open:
+                    out.append('</div>')
+                subgroup = HUB_SUBGROUPS[page]
+                subgroup_open = subgroup is not None
+                if subgroup:
+                    slug, title = subgroup
+                    label_id = f'nav-subgroup-{slug}'
+                    out.append(
+                        f'<div role="group" aria-labelledby="{label_id}">'
+                        f'<div id="{label_id}" class="nav-subgroup-title" data-i18n>'
+                        f'{escape(title)}</div>'
+                    )
             badge = f'<b class="ct" data-ct="{count}"></b>' if count else ""
             out.append(
                 f'<a id="nav-{page}" class="nav" href="#{page}" data-page="{page}">'
                 f'<span class="lbl">{escape(label)}</span>{badge}</a>'
             )
+        if subgroup_open:
+            out.append('</div>')
         out.append('</div></details>')
     return ''.join(out)
 
@@ -1883,7 +1905,42 @@ async function loadI18n(lang=''){
   applyI18n();
   watchI18n();
 }
+let appProfile='legacy', integrationNav=false;
+const integrationPages=new Set(['search','missing','lists','discover','indexers','clients','hub','connections','cloud','agents']);
+const profileName=p=>p==='lite'?'ROMarr Lite':p==='full'?'ROMarr Full':'Classic setup';
+function presentSetupProfile(state){
+  const next=state&&state.profile;
+  if(next!=='lite'&&next!=='full'&&next!=='legacy')return;
+  if(next!==appProfile)integrationNav=false;
+  appProfile=next;
+  syncProfileNav();
+}
+function syncProfileNav(page=activePage){
+  const focus=appProfile==='lite'&&!integrationNav;
+  for(const link of document.querySelectorAll('.nav[data-page]'))
+    link.classList.toggle('profile-concealed',focus&&integrationPages.has(link.dataset.page)&&page!==link.dataset.page);
+  for(const group of document.querySelectorAll('.navgroup[data-group="wanted"]'))
+    group.classList.toggle('profile-concealed',focus&&!group.querySelector('.nav[data-page="'+(integrationPages.has(page)?page:'library')+'"]'));
+  const first=document.querySelector('.navgroup');
+  if(!first)return;
+  let row=$('#profile-nav');
+  if(!row&&appProfile!=='legacy'){
+    row=document.createElement('div');row.id='profile-nav';row.className='row';
+    row.innerHTML='<a class="btn ghost" href="#setup" id="profile-setup-name"></a><button type="button" class="btn ghost" id="profile-integration-nav"></button>';
+    first.before(row);
+    $('#profile-integration-nav').onclick=()=>{integrationNav=!integrationNav;syncProfileNav();};
+  }
+  if(row){
+    row.classList.toggle('hide',appProfile==='legacy');
+    $('#profile-setup-name').textContent=profileName(appProfile);
+    const toggle=$('#profile-integration-nav');
+    toggle.classList.toggle('hide',appProfile!=='lite');
+    toggle.textContent=integrationNav?'Focus on library':'Show integration tools';
+    toggle.setAttribute('aria-pressed',String(integrationNav));
+  }
+}
 function sidebarSyncNav(page){
+  syncProfileNav(page);
   const current = [...document.querySelectorAll('.nav[data-page]')]
     .find(link=>link.dataset.page===page);
   const parent = current ? current.closest('.navgroup') : null;
@@ -2017,6 +2074,9 @@ function go(pageSpec){
   let page=parts[0];
   ROUTE_ARGS=parts.slice(1).map(x=>{try{return decodeURIComponent(x);}catch{return x;}});
   ROUTE_SPEC=String(pageSpec);
+  // Old Quick Start bookmarks open the corresponding section of Setup Guide.
+  // Keep the original hash so Back does not get stuck on a redirect.
+  if(page==='getstarted'){page='setup';ROUTE_ARGS=['quick-start'];}
   // Hashes are untrusted input; inherited Object properties are not renderers.
   if(!Object.prototype.hasOwnProperty.call(RENDER,page)){page='library';pageSpec='library';ROUTE_ARGS=[];ROUTE_SPEC='library';}
   if(typeof RENDER!=='undefined'&&RENDER._queueTimer){clearInterval(RENDER._queueTimer);RENDER._queueTimer=null;}
@@ -2037,9 +2097,9 @@ function go(pageSpec){
     status:'System Status',health:'Health',platforms:'Platforms',tasks:'Tasks',logs:'Logs',
     update:'Update',
     blocklist:'Blocklist',connections:'Connections',metadata:'Metadata',
-    calendar:'Release Calendar',manualimport:'Manual Import',
+    calendar:'Release Calendar',manualimport:'Manual Import',conversion:'Conversion',
     collections:'Collections \u2014 full sets and 1G1R',
-    getstarted:'Get Started',setup:'Setup Guide',reports:'Reports & Help',
+    setup:'Setup Guide',reports:'Reports & Help',
     hub:'ROM Hub — Plugins',emulators:'Emulator Hub',portal:'Library & Devices',assistant:'Chat Agent',cloud:'Cloud & File Hosts',agents:'AI Agents (MCP)'};
   $('#top h1').textContent=t(titles[page]||'ROMarr');
   $('#search').classList.toggle('hide', page !== 'library');
@@ -2409,8 +2469,8 @@ RENDER.hub=async()=>{
         +'<div style="margin-top:12px"><b>Format preview</b>'
         +'<p class="help">See which format each file would become for a platform and player, '
         +'what cannot be done and why, and the estimated saving. Read-only: nothing is converted, '
-        +'written or removed. Running a conversion and cleaning up originals are separate API '
-        +'requests (see docs/CONVERSION.md).</p>'
+        +'written or removed. Open <a href="#conversion">Conversion</a> to run a previewed conversion '
+        +'or review a recorded run before choosing whether to clean up originals.</p>'
         +'<form id="fp-form" autocomplete="off"><div class="row">'
         +'<input id="fp-dir" placeholder="/library/psx" maxlength="1024" required>'
         +'<input id="fp-platform" placeholder="platform, e.g. psx" maxlength="64">'
@@ -3148,7 +3208,7 @@ RENDER.hub=async()=>{
   render(await load());
 };
 
-let LIB={platform:'',genre:'',region:'',decade:'',origin:'',source:'',sort:'',
+let LIB={platform:'',genre:'',region:'',decade:'',origin:'',source:'',sort:'',tag:'',
          offset:0,limit:120,filtersOpen:null};
 // What each catalogue is called on screen. Spelled out rather than shown as
 // the raw key, because "archive" and "flashpoint" mean nothing to somebody
@@ -3201,7 +3261,7 @@ RENDER.library=async()=>{
     +`&decade=${encodeURIComponent(LIB.decade)}`
     +`&origin=${encodeURIComponent(LIB.origin)}`
     +`&source=${encodeURIComponent(LIB.source)}`
-    +`&sort=${encodeURIComponent(LIB.sort)}`)
+    +`&sort=${encodeURIComponent(LIB.sort)}&tag=${encodeURIComponent(LIB.tag)}`)
     .catch(()=>({items:[],error:'unreachable'}));
   if(!current())return;
   if((d.scan&&d.scan.running)||(d.loading&&!d.error&&!(d.scan&&d.scan.stage==='error'))){
@@ -3280,7 +3340,7 @@ RENDER.library=async()=>{
         ?`<p class="help" style="margin:6px 0 0">${num(d.cached_total)} of those
           are loaded and browsable here${scanRunning?' — still reading':d.partial?' — scan incomplete':''}.</p>`:'')}
   </div>`;
-  const filterCount=[LIB.genre,LIB.region,LIB.decade,LIB.origin,LIB.source,LIB.sort].filter(Boolean).length;
+  const filterCount=[LIB.genre,LIB.region,LIB.decade,LIB.origin,LIB.source,LIB.sort,LIB.tag].filter(Boolean).length;
   const head=()=>{
     const filtersOpen=LIB.filtersOpen===null?(typeof matchMedia!=='function'||!matchMedia('(max-width:700px)').matches):LIB.filtersOpen;
     return libraryScanHelp(d)+banner+`<div class="library-platform-choice">${sel('platform','All platforms',(d.platforms||[]).map(x=>({value:x.platform,count:x.count})))}</div>
@@ -3297,13 +3357,18 @@ RENDER.library=async()=>{
         v=>v==='local'?'On disk (plays now)':'Catalogued (needs fetching)'):''}
       ${(f.sources||[]).length>1?sel('source','Any source',f.sources,
         v=>SOURCE_LABEL[v]||v):''}
+      <select data-lf="tag" aria-label="Filter by tag" style="padding:4px 8px;font-size:12px">
+        <option value="">Any tag</option>
+        ${[...new Set([...(d.tag_options||[]),...(LIB.tag?[LIB.tag]:[])])].map(t=>
+          `<option value="${esc(t)}"${t===LIB.tag?' selected':''}>${esc(t)}</option>`).join('')}
+      </select>
       <select data-lf="sort" style="padding:4px 8px;font-size:12px">
         <option value=""${LIB.sort?'':' selected'}>Platform, then name</option>
         <option value="name"${LIB.sort==='name'?' selected':''}>Name A–Z</option>
         <option value="rating"${LIB.sort==='rating'?' selected':''}>Top rated</option>
         <option value="year"${LIB.sort==='year'?' selected':''}>Newest first</option>
       </select>
-      ${(LIB.genre||LIB.region||LIB.decade||LIB.origin||LIB.source||LIB.sort)
+      ${filterCount
         ?'<button class="btn ghost" id="lf-clear" style="padding:4px 10px;font-size:12px">Clear filters</button>':''}
       ${(f.genres||[]).length?`<span class="help" style="margin:0;font-size:11.5px">
         genre/year known for ${f.identified} of ${d.grand_total} (${coverage}%) —
@@ -3317,13 +3382,14 @@ RENDER.library=async()=>{
       ${d.error?` · <span style="color:var(--warn)">last refresh: ${esc(d.error)}</span>`:''}
       ${d.scan&&d.scan.stage==='unchanged'?` · <span title="${esc(d.scan_message||'')}">up to date</span>`:''}
       ${scanRunning?'':' · <button class="btn ghost" id="lib-rescan" style="padding:2px 8px;font-size:12px" title="Read every library again now. ROMarr also re-reads automatically when it detects new or changed files.">Rescan</button>'}
-      · <button class="btn ghost" id="lib-roulette" style="padding:2px 8px;font-size:12px" title="Spin Backlog Roulette to pick a random unplayed game from your library">Backlog Roulette</button></p>
+      · <button class="btn ghost" id="lib-roulette" style="padding:2px 8px;font-size:12px" title="Spin Backlog Roulette to pick a random game from your library">Backlog Roulette</button>
+      <label class="help"><input type="checkbox" id="lib-never-played"> Never played only</label></p>
       <div id="lib-roulette-box"></div>`;
   };
 
   if(!items.length){
     p.innerHTML=head()+`<div class="empty">
-      ${q||LIB.platform?'No game matches that.':'No games returned by the library.'}</div>`;
+      ${q||LIB.platform||filterCount?'No game matches that.':'No games returned by the library.'}</div>`;
     bindLibraryChips(p); return;
   }
   // The shelf: status, rating and notes set by the operator, overlaid on the
@@ -3342,17 +3408,56 @@ RENDER.library=async()=>{
     if(x.status) bits.push(`<span class="pill" data-ttb-title="${esc(g.name||'')}" hidden></span>`);
     return bits.length?`<div style="margin-top:2px">${bits.join(' ')}</div>`:'';
   };
-  const grid=`<div class="grid" id="lib-grid">${items.map((g,i)=>`<div class="tile"
+  const bulk=`<details id="lib-tag-editor" style="margin:0 0 10px">
+    <summary>Edit tags for selected games</summary>
+    <form id="lib-tag-form" class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+      <label for="lib-tag-label">Tag</label><input id="lib-tag-label" required maxlength="64">
+      <button type="submit" class="btn" value="add">Add tag</button>
+      <button type="submit" class="btn ghost" value="remove">Remove tag</button>
+      <button type="button" id="lib-tag-all" class="btn ghost">Select all shown</button>
+      <span id="lib-tag-count" class="help" aria-live="polite">0 selected</span>
+    </form></details>`;
+  const grid=`<div class="grid" id="lib-grid">${items.map((g,i)=>`<div>
+    ${g.tag_id?`<label data-lib-tag-choice hidden><input type="checkbox" value="${i}" aria-label="Select ${esc(g.name)}"> Select</label>`:''}
+    <div class="tile"
       data-shelf="${i}" role="button" tabindex="0" aria-label="${esc(g.name)} · ${esc(g.platform||'')}" style="cursor:pointer" title="Open game details and notes">
     <div class="art" style="background-image:url('${esc(g.cover||'')}')"></div>
     <div class="nm">${esc(g.name)}</div>
-    <div class="pf">${esc(g.platform||'')}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}</div>`).join('')}</div>`;
+    <div class="pf">${esc(g.platform||'')}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}
+    ${(g.tags||[]).map(tag=>`<span class="pill">${esc(tag)}</span>`).join('')}</div></div>`).join('')}</div>`;
   const more=LIB.offset+items.length<d.total
     ?`<div class="row" style="justify-content:center;margin:16px 0">
        <button class="btn" id="lib-more">Show more
          (${d.total-LIB.offset-items.length} left)</button></div>`:'';
-  p.innerHTML=head()+grid+more;
+  p.innerHTML=head()+bulk+grid+more;
   bindLibraryChips(p);
+  const tagEditor=p.querySelector('#lib-tag-editor');
+  const tagForm=p.querySelector('#lib-tag-form');
+  const choices=[...p.querySelectorAll('[data-lib-tag-choice]')];
+  const selected=()=>choices.map(label=>label.querySelector('input')).filter(input=>input.checked);
+  const count=()=>p.querySelector('#lib-tag-count').textContent=selected().length+' selected';
+  tagEditor.ontoggle=()=>{choices.forEach(label=>label.hidden=!tagEditor.open);};
+  choices.forEach(label=>label.querySelector('input').onchange=count);
+  p.querySelector('#lib-tag-all').onclick=()=>{
+    const check=selected().length!==choices.length;
+    choices.forEach(label=>label.querySelector('input').checked=check);
+    count();
+  };
+  tagForm.onsubmit=async e=>{
+    e.preventDefault();
+    const ids=selected().map(input=>items[Number(input.value)].tag_id);
+    const value=p.querySelector('#lib-tag-label').value.trim();
+    if(!ids.length||!value){toast('Select games and enter a tag first');return;}
+    const action=e.submitter?.value==='remove'?'remove':'add';
+    const controls=[...tagForm.elements];
+    controls.forEach(control=>control.disabled=true);
+    const result=await editGameTags({ids,[action]:[value]});
+    if(!current())return;
+    controls.forEach(control=>control.disabled=false);
+    if(result.error||!result.tags){toast(result.error||'Could not save tags');return;}
+    toast('Tags updated on '+ids.length+' game'+(ids.length===1?'':'s'));
+    go('library');
+  };
   const moreBtn=p.querySelector('#lib-more');
   if(moreBtn) moreBtn.onclick=()=>{LIB.limit+=240;go('library');};
   const spinRoulette=async()=>{
@@ -3361,6 +3466,7 @@ RENDER.library=async()=>{
     box.innerHTML='<div class="card"><p class="help">Spinning Backlog Roulette…</p></div>';
     const qs=new URLSearchParams();
     if(LIB.platform)qs.set('platform',LIB.platform);
+    if(p.querySelector('#lib-never-played')?.checked)qs.set('never_played','1');
     const r=await j('/api/v1/backlog/roulette'+(qs.toString()?'?'+qs.toString():'')).catch(()=>({ok:false}));
     if(!current())return;
     if(!r.ok||!r.pick){
@@ -3448,7 +3554,7 @@ function bindLibraryChips(p){
   };
   const clear=p.querySelector('#lf-clear');
   if(clear) clear.onclick=()=>{
-    LIB.genre=LIB.region=LIB.decade=LIB.origin=LIB.source=LIB.sort='';
+    LIB.genre=LIB.region=LIB.decade=LIB.origin=LIB.source=LIB.sort=LIB.tag='';
     LIB.offset=0; LIB.limit=120; go('library');
   };
 }
@@ -3623,9 +3729,44 @@ RENDER.search=async()=>{
       and the client in <a href="#clients">Download Clients</a>. A torrent indexer is optional.</p>
       <p>Try a source that covers your platform. <a href="#hub">ROM Hub plugins</a> offer other
       supported sources, including direct downloads. Availability and source access vary.</p></details>
+    <details class="help" id="s-paste" style="margin-top:10px"><summary>Paste a link</summary>
+      <p>Already have a link? Paste a magnet or an http(s) URL. It is grabbed for the
+      Game and Platform above and goes through Queue, History and import like any
+      grab. An <code>.nzb</code> goes to your Usenet client, a <code>.torrent</code> or
+      magnet to your torrent client, a file link to Direct HTTP, and a file-host link
+      to the file-host route.</p>
+      <div class="row">
+        <div class="field" style="flex:1;margin:0"><label for="s-link">Link</label>
+          <input type="url" id="s-link" maxlength="8192" placeholder="magnet:?xt=… or https://…"></div>
+        <button class="btn" id="s-push" style="margin-top:20px">Grab link</button>
+      </div>
+      <p class="help" id="s-push-msg" role="status"></p></details>
     <div id="s-linked" style="margin-top:16px"></div>
     <div id="s-out" style="margin-top:16px"></div></div>`;
   enhancePlatformSelect($('#s-plat'));
+  $('#s-push').onclick=async()=>{
+    const link=$('#s-link').value.trim(), platform=$('#s-plat').value;
+    const msg=$('#s-push-msg'), btn=$('#s-push');
+    if(!link){msg.textContent='Paste a magnet or an http(s) link first.';return;}
+    if(!platform){msg.textContent='Pick the Platform above: a download without one cannot be imported.';return;}
+    btn.disabled=true; msg.textContent='Sending\u2026';
+    try{
+      const r=await j('/api/v1/release/push',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({download_url:link,platform,game:$('#s-name').value.trim()})});
+      if(!current())return;
+      if(r.ok){
+        msg.textContent='Grabbed '+(r.title||'the link')+'. Follow it in Queue.';
+        toast('Link sent to the download client');
+        $('#s-link').value='';
+      }else{
+        msg.textContent=r.error||'Could not grab the link';
+      }
+    }catch(e){
+      if(current())msg.textContent='Could not grab the link';
+    }finally{
+      if(current())btn.disabled=false;
+    }
+  };
 
   const mb=n=>n>=1048576?(n/1048576).toFixed(1)+' MB'
     :n>0?(n/1024).toFixed(0)+' KB':'—';
@@ -3882,6 +4023,220 @@ function wireVersionActions(d,current){
   if(jump)jump.onclick=()=>{const r=$('#page').querySelector('[data-ver-current]');if(r){r.scrollIntoView({block:'center'});r.focus({preventScroll:true});}};
 }
 
+async function editGameTags(change){
+  return j('/api/v1/tag',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify(change)}).catch(()=>({error:'Could not save tags'}));
+}
+function wireGameTags(d,current){
+  const card=$('#game-tags');
+  if(!card)return;
+  const draw=tags=>{
+    card.querySelector('#game-tag-chips').innerHTML=tags.length?tags.map(tag=>
+      `<button type="button" class="pill" data-game-tag-remove="${esc(tag)}"
+        aria-label="Remove tag ${esc(tag)}">${esc(tag)} ×</button>`).join(' '):
+      '<span class="help">No tags yet.</span>';
+    card.querySelectorAll('[data-game-tag-remove]').forEach(button=>button.onclick=()=>
+      change({remove:[button.dataset.gameTagRemove]},true));
+  };
+  const field=card.querySelector('#game-tag-label');
+  const change=async (edit,focusAfter)=>{
+    const controls=[...card.querySelectorAll('button,input')];
+    if(controls.some(control=>control.disabled))return;
+    controls.forEach(control=>control.disabled=true);
+    const result=await editGameTags({id:d.tag_id,...edit});
+    if(!current())return;
+    controls.forEach(control=>control.disabled=false);
+    if(result.error||!Array.isArray(result.tags)){toast(result.error||'Could not save tags');return;}
+    if(edit.add)field.value='';
+    draw(result.tags);
+    if(focusAfter)field.focus();
+  };
+  card.querySelector('form').onsubmit=e=>{
+    e.preventDefault();
+    const value=field.value.trim();
+    if(value)change({add:[value]},true);
+  };
+  draw(d.tags||[]);
+}
+// The manual panel is lazy, so the game page works even during a slow plugin query.
+function wireGameManual(d,current){
+  const panel=$('#game-manual-panel');
+  if(!panel||!d.rom_id)return;
+  const content=$('#game-manual-content');
+  const scope={platform:d.platform,id:d.rom_id,source:d.source||'',library_id:d.library_id||''};
+  const url='/api/v1/game/manual';
+  const query=new URLSearchParams(scope);
+  const pdf=url+'/pdf?'+query;
+  let started=false, saving=false;
+  const stillHere=()=>current()&&$('#game-manual-panel')===panel;
+  const link=(href,label)=>'<a class="btn ghost" href="'+esc(href)+'" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">'+esc(label)+'</a>';
+  const external=(href)=>{
+    try{
+      const u=new URL(href);
+      return u.protocol==='https:'&&!u.username&&!u.password?u.href:'';
+    }catch{return '';}
+  };
+  const status=(message)=>{
+    const item=content.querySelector('[data-manual-status]');
+    if(item)item.textContent=message;
+  };
+  async function request(path,options){
+    try{
+      const response=await fetch(path,options);
+      const body=await response.json();
+      return response.ok?body:{error:body.error||'Could not open the manual'};
+    }catch{return {error:'Could not reach ROMarr'};}
+  }
+  async function save(fields,button){
+    if(!stillHere()||saving)return;
+    saving=true;
+    if(button)button.disabled=true;
+    const result=await request(url,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({...scope,...fields})});
+    saving=false;
+    if(!stillHere())return;
+    if(result.error){
+      if(button)button.disabled=false;
+      status(result.error);
+      return;
+    }
+    draw(result);
+    status(fields.kind==='clear'?'Manual detached':'Manual attached');
+  }
+  function draw(data){
+    if(!stillHere())return;
+    if(data.error){
+      content.textContent=data.error;
+      started=false;
+      return;
+    }
+    const m=data.manual, candidates=data.local_candidates||[];
+    let currentManual='<p class="help">No manual attached to this library game.</p>';
+    if(m?.kind==='local'){
+      currentManual=m.available?'<p>'+esc(m.name)+'</p><div class="row">'+link(pdf,'Open PDF')
+        +'<a class="btn ghost" href="'+esc(pdf+'&export=esde')+'">Download for ES-DE</a>'
+        +'<a class="btn ghost" href="'+esc(pdf+'&export=retrobat')+'">Download for RetroBat</a></div>'
+        +'<p class="help">Put the downloaded PDF in the frontend’s manuals folder for this system.</p>'
+        :'<p class="help">The attached PDF is not beside this ROM anymore.</p>';
+    }else if(m&&external(m.url)){
+      currentManual=link(external(m.url),m.kind==='archive'?'Open Archive.org reader':'Open external PDF');
+      if(m.kind==='archive'&&external(m.pdf))
+        currentManual=link(external(m.pdf),'Open Archive.org PDF')+' '+currentManual;
+    }
+    content.innerHTML=currentManual
+      +(m?'<p><button type="button" class="btn ghost" data-manual-clear>Detach manual</button></p>':'')
+      +(candidates.length?'<form class="row" data-manual-local><label>PDF beside this ROM <select>'
+        +candidates.map(n=>'<option value="'+esc(n)+'">'+esc(n)+'</option>').join('')
+        +'</select></label><button type="submit" class="btn ghost">Attach nearby PDF</button></form>':'')
+      +'<form class="row" data-manual-link><label>External HTTPS PDF link <input type="url" required maxlength="2048" placeholder="https://example.com/manual.pdf"></label>'
+      +'<button type="submit" class="btn ghost">Attach link</button></form>'
+      +'<p><button type="button" class="btn ghost" data-manual-find>Find with Game Manuals</button></p>'
+      +'<div data-manual-results></div><p class="help" role="status" data-manual-status></p>';
+    content.querySelector('[data-manual-clear]')?.addEventListener('click',e=>save({kind:'clear'},e.currentTarget));
+    const local=content.querySelector('[data-manual-local]');
+    if(local)local.onsubmit=(event)=>{
+      event.preventDefault();
+      save({kind:'local',name:local.querySelector('select').value},local.querySelector('button'));
+    };
+    const direct=content.querySelector('[data-manual-link]');
+    direct.onsubmit=(event)=>{
+      event.preventDefault();
+      save({kind:'link',url:direct.querySelector('input').value},direct.querySelector('button'));
+    };
+    const find=content.querySelector('[data-manual-find]');
+    find.onclick=async()=>{
+      find.disabled=true;
+      status('Searching Game Manuals…');
+      const result=await request(url+'/search?'+query);
+      if(!stillHere()||!content.contains(find))return;
+      find.disabled=false;
+      const rows=(result.items||[]).filter(row=>external(row.url));
+      status(result.error||(!rows.length?'No manuals found.':'Select a result to attach its Archive.org reader.'));
+      const box=content.querySelector('[data-manual-results]');
+      box.innerHTML=rows.map((row,i)=>'<p>'+esc(row.title)+' '+link(external(row.url),'Open source')
+        +' <button type="button" class="mini" data-manual-save="'+i+'">Attach result</button></p>').join('');
+      box.querySelectorAll('[data-manual-save]').forEach(button=>button.onclick=()=>{
+        const row=rows[Number(button.dataset.manualSave)];
+        if(row)save({kind:'archive',identifier:row.identifier},button);
+      });
+    };
+  }
+  panel.addEventListener('toggle',async()=>{
+    if(!panel.open||started||!stillHere())return;
+    started=true;
+    draw(await request(url+'?'+query));
+  });
+}
+
+function gamePatchCard(d){
+  if(!d.patchable)return '';
+  const variants=d.patch_variants||[];
+  return `<section class="card" id="game-patches" aria-labelledby="game-patches-title">
+    <h3 id="game-patches-title">Patched variants</h3>
+    <div id="game-patch-variants">${variants.length?`<ul>${variants.map(v=>
+      `<li><b>${esc(v.filename)}</b> · ${esc(v.patch_filename)}</li>`).join('')}</ul>`:
+      '<p class="help">No patches applied to this ROM yet.</p>'}</div>
+    <details><summary>Apply a translation or hack</summary>
+      <p class="help">Use an IPS, BPS or UPS file up to 16 MiB. ROMarr writes a new ROM beside the original and will not replace either file.</p>
+      <form id="game-patch-form">
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="game-patch-file">Upload a patch</label>
+          <input id="game-patch-file" type="file" accept=".ips,.bps,.ups">
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="game-patch-sidecar">Or use a patch beside the ROM</label>
+          <input id="game-patch-sidecar" maxlength="160" placeholder="Translation.bps">
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="game-patch-sha">Expected base SHA-256 (required for IPS)</label>
+          <input id="game-patch-sha" maxlength="64" pattern="[a-fA-F0-9]{64}" placeholder="64 hex characters">
+        </div>
+        <button type="submit" class="btn ghost">Apply patch</button>
+        <p id="game-patch-result" class="help" role="status"></p>
+      </form>
+    </details></section>`;
+}
+function wireGamePatches(d,current){
+  const form=$('#game-patch-form');
+  if(!form)return;
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const file=$('#game-patch-file').files?.[0];
+    const beside=$('#game-patch-sidecar').value.trim();
+    const status=$('#game-patch-result');
+    const sha=$('#game-patch-sha').value.trim();
+    if(Boolean(file)===Boolean(beside)){status.textContent='Choose exactly one patch input.';return;}
+    if(file&&file.size>16*1024*1024){status.textContent='Patch must be at most 16 MiB.';return;}
+    const filename=file?.name||beside;
+    if(filename.toLowerCase().endsWith('.ips')&&!sha){status.textContent='Enter the expected base SHA-256 for IPS.';return;}
+    const controls=[...form.elements];
+    if(controls.some(control=>control.disabled))return;
+    controls.forEach(control=>control.disabled=true);
+    status.textContent='Checking and applying the patch…';
+    try{
+      const body={id:d.rom_id,library_id:d.library_id,source:d.source,filename,base_sha256:sha};
+      if(file){
+        body.data=await new Promise((resolve,reject)=>{
+          const reader=new FileReader();
+          reader.onload=()=>resolve(String(reader.result).split(',',2)[1]);
+          reader.onerror=reject;
+          reader.readAsDataURL(file);
+        });
+      }else body.beside=true;
+      if(!current())return;
+      const result=await j('/api/v1/game/patch',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+      if(!current())return;
+      if(!result.ok){status.textContent=result.error||'Patch could not be applied.';return;}
+      const row=document.createElement('p');
+      row.textContent='Created '+result.variant.filename;
+      $('#game-patch-variants').prepend(row);
+      status.textContent=result.warning||'Patched variant saved. The original is unchanged.';
+      form.reset();
+    }catch(_){if(current())status.textContent='Patch result could not be read.';}
+    finally{if(current())controls.forEach(control=>control.disabled=false);}
+  };
+}
 RENDER.game=async()=>{
   const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;
   const current=()=>version===pageVersion&&activePage==='game';
@@ -3911,13 +4266,14 @@ RENDER.game=async()=>{
     return;
   }
   const w=d.wanted,it=d.item||{};
-  const cover=gameDetailURL(it.cover,true);
+  const cover=gameDetailURL(it.cover||d.identity?.cover_url,true);
   const details=[d.platform_name,it.year,...(it.genres||[])].filter(Boolean).map(esc).join(' · ');
   const offlineNote=(!explicitLibrary&&d.recovery&&Array.isArray(d.recovery.offline)&&d.recovery.offline.length)?d.recovery.message:'';
   $('#page').innerHTML=`<div class="card"><h2>${esc(d.title)}</h2><p class="help">${details}</p>
     ${cover?`<img src="${esc(cover)}" alt="${esc(d.title)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
+    ${d.retroachievements_check?'<div class="row"><button class="btn ghost" id="game-achievements">Check RetroAchievements</button><span class="help" role="status" id="game-achievements-result"></span></div>':''}
     ${d.title?`<div id="game-mods"><p class="help">Mods:
       <a href="https://www.nexusmods.com/search/?gsearch=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">Nexus Mods ↗</a> ·
       <a href="https://gamebanana.com/search?_sSearchString=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">GameBanana ↗</a> ·
@@ -3928,17 +4284,55 @@ RENDER.game=async()=>{
     ${!d.in_library?'<button class="btn" id="game-add">Monitor and search now</button><button class="btn ghost" id="game-wish">Save to wishlist</button>':''}
     ${w?`<button class="btn ghost" id="game-monitor" aria-pressed="${w.monitored}">${w.monitored?'Pause monitoring':'Resume monitoring'}</button>`:''}
     <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
-    <p class="help">${esc(it.summary||'')}</p></div>
+    <p class="help">${esc(it.summary||d.identity?.summary||'')}</p>
+    ${metadataCredit(d.identity)}</div>
+    ${d.tag_id?`<section class="card" id="game-tags" aria-labelledby="game-tags-title">
+      <h3 id="game-tags-title">Tags</h3><p id="game-tag-chips" aria-live="polite"></p>
+      <form class="row" style="gap:8px;flex-wrap:wrap"><label for="game-tag-label">New tag</label>
+        <input id="game-tag-label" required maxlength="64"><button type="submit" class="btn ghost">Add tag</button>
+      </form></section>`:''}
+    ${d.rom_id?`<details class="card adv" id="game-manual-panel"><summary>Manual</summary>
+      <div id="game-manual-content"><p class="help">Loading manual…</p></div></details>`:''}
     ${gameVersionsCard(d)}
     ${gameOtherPlatformsCard(d)}
+    ${gamePatchCard(d)}
     <div class="card" id="game-journal"><h3>Play journal</h3><p class="help">Loading…</p></div>
     <div class="card"><h3>Downloads</h3>${(d.queue||[]).map(q=>`<p>${esc(q.release)} · ${esc(q.state)}<br><span class="help">${esc(q.detail||'')}</span></p>`).join('')||'<p class="help">No downloads for this game.</p>'}</div>
     <div class="card"><h3>History</h3>${(d.history||[]).map(h=>`<p>${esc(h.kind)} · ${esc(h.detail||'')}</p>`).join('')||'<p class="help">No events yet.</p>'}</div>`;
   wireVersionActions(d,current);
   wireOtherPlatforms(d,current);
+  wireGameTags(d,current);
+  wireGameManual(d,current);
+  wireGamePatches(d,current);
   if(d.title)gameJournal(d,current);
   if(d.title)gameTimeToBeat(d,current);
   if(d.title)gameTrendingMods(d,current);
+  const achievementButton=$('#game-achievements');
+  if(achievementButton)achievementButton.onclick=async()=>{
+    achievementButton.disabled=true;
+    const outcome=$('#game-achievements-result');
+    outcome.textContent='Checking this exact dump…';
+    const q=new URLSearchParams({platform:d.platform,id:String(it.id||''),source:d.source||'',library_id:d.library_id||''});
+    const result=await j('/api/v1/game/retroachievements?'+q).catch(()=>null);
+    if(!current())return;
+    achievementButton.disabled=false;
+    if(result?.status==='available'&&Number.isSafeInteger(result.game_id)&&result.game_id>0){
+      const link=document.createElement('a');
+      link.href='https://retroachievements.org/game/'+result.game_id;
+      link.target='_blank';
+      link.rel='noopener noreferrer';
+      link.textContent='Achievements available ('+String(result.achievements)+') ↗';
+      outcome.replaceChildren(link);
+      return;
+    }
+    outcome.textContent=({
+      no_match:'No achievements match this exact dump.',
+      unsupported:'This file format or disc layout is not supported yet.',
+      unreadable:'The local game file is not readable by ROMarr.',
+      busy:'A check is running. Try again in a moment.',
+      disabled:'RetroAchievements is not configured.'
+    })[result?.status]||'RetroAchievements could not be checked right now.';
+  };
   const romm=$('#game-romm');
   if(romm){const url=gameDetailURL(d.romm_url);if(url)romm.href=url;else romm.remove();}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
@@ -4023,6 +4417,12 @@ async function gameTrendingMods(d,current){
 // Play journal and screenshots: dated sessions with a length and a note,
 // and the user's own screenshots. Keyed like the backlog, by platform and
 // title, so it follows the game whichever library row is showing.
+function playDuration(seconds){
+  const s=Math.max(0,Math.floor(Number(seconds)||0));
+  const parts=[s>=3600?Math.floor(s/3600)+'h':'',s>=60?Math.floor(s/60)%60+'m':'',
+    (s<60||s%60)?s%60+'s':''];
+  return parts.filter(Boolean).join(' ');
+}
 async function gameJournal(d,current){
   const ident={title:d.title,platform:d.platform};
   const box=$('#game-journal');
@@ -4031,15 +4431,14 @@ async function gameJournal(d,current){
   if(!current()||!box)return;
   if(!r||r.error){box.innerHTML='<h3>Play journal</h3><p class="help">The journal could not be read.</p>';return;}
   const today=new Date().toISOString().slice(0,10);
-  const hm=m=>m?(m>=60?`${Math.floor(m/60)}h${m%60?` ${m%60}m`:''}`:`${m}m`):'';
-  const total=(r.entries||[]).reduce((n,e)=>n+(e.minutes||0),0);
-  box.innerHTML=`<h3>Play journal${total?` <span class="help" style="font-weight:400">· ${esc(hm(total))} logged</span>`:''}</h3>
+  const total=r.play_time?.seconds??(r.entries||[]).reduce((n,e)=>n+(e.seconds??(e.minutes||0)*60),0);
+  box.innerHTML=`<h3>Play journal${total?` <span class="help" style="font-weight:400">· ${esc(playDuration(total))} logged</span>`:''}</h3>
     <div class="row" style="gap:6px;flex-wrap:wrap;align-items:flex-end">
       <div class="field"><label for="gj-day">Played on</label><input id="gj-day" type="date" value="${today}" max="${today}"></div>
       <div class="field"><label for="gj-min">Minutes</label><input id="gj-min" type="number" min="0" max="1440" step="5" style="width:90px"></div>
       <div class="field" style="flex:1;min-width:200px"><label for="gj-note">Note</label><input id="gj-note" maxlength="2000" placeholder="What happened this session"></div>
       <button class="btn ghost" id="gj-add">Add entry</button></div>
-    ${(r.entries||[]).length?`<ul style="margin:8px 0;padding-left:18px">${r.entries.map(e=>`<li><strong>${esc(e.played_on)}</strong>${e.minutes?` · ${esc(hm(e.minutes))}`:''}${e.note?` · ${esc(e.note)}`:''}
+    ${(r.entries||[]).length?`<ul style="margin:8px 0;padding-left:18px">${r.entries.map(e=>`<li><strong>${esc(e.played_on)}</strong> ${e.seconds||e.minutes?` · ${esc(playDuration(e.seconds??e.minutes*60))}`:''}${e.source?` · ${e.source==='browser'?'Browser player':'Local emulator'}`:''}${e.note?` · ${esc(e.note)}`:''}
       <button class="mini" data-gj-del="${e.id}" aria-label="Delete entry from ${esc(e.played_on)}">Delete</button></li>`).join('')}</ul>`
       :'<p class="help">No sessions logged yet.</p>'}
     <h3 style="margin-top:12px">Screenshots</h3>
@@ -4166,6 +4565,83 @@ function giveawayRows(items,stage){
   }).join('')+'</ul>';
 }
 
+function portableExportCard(){
+  return `<details id="l-portable" style="margin-top:12px" hidden>
+    <summary>Export for RetroArch, Pegasus or Steam Deck</summary>
+    <p class="help">Choose a platform from a local folder library. ROMarr prepares a download without changing any frontend, Steam account or library file.</p>
+    <form id="l-portable-form">
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <label for="lp-platform">Platform</label>
+        <select id="lp-platform" required><option value="">Choose a platform</option>
+          ${PLATFORMS.map(p=>`<option value="${esc(p.slug)}">${esc(p.name)}</option>`).join('')}
+        </select>
+        <label for="lp-format">Export</label>
+        <select id="lp-format"><option value="retroarch">RetroArch playlist</option>
+          <option value="pegasus">Pegasus metadata</option><option value="steam-deck">Steam Deck desktop shortcuts</option></select>
+      </div>
+      <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+        <label for="lp-source">Server folder</label><input id="lp-source" placeholder="/roms" maxlength="4096">
+        <label for="lp-target">Folder on your device</label><input id="lp-target" placeholder="/home/deck/roms" maxlength="4096">
+      </div>
+      <p class="help">Leave both mounts blank if the paths are the same. Otherwise enter both paths.</p>
+      <div class="row" style="gap:8px;flex-wrap:wrap">
+        <label for="lp-core">Installed core path</label><input id="lp-core" maxlength="4096" placeholder="Optional except for Steam Deck">
+        <label id="lp-steam-label" for="lp-steam" hidden>RetroArch installation</label>
+        <select id="lp-steam" hidden><option value="flatpak">Flatpak</option><option value="native">Native</option></select>
+      </div>
+      <p id="lp-hint" class="help"></p>
+      <button class="btn ghost" type="submit">Preview export</button>
+      <a id="lp-download" class="btn" hidden>Download export</a>
+      <p id="lp-status" class="help" role="status"></p>
+    </form></details>`;
+}
+function wirePortableExports(current){
+  const form=$('#l-portable-form');
+  if(!form)return;
+  const platform=$('#lp-platform'), format=$('#lp-format'), core=$('#lp-core'), status=$('#lp-status');
+  const download=$('#lp-download'), hint=$('#lp-hint'), steam=$('#lp-steam');
+  let serial=0, inspected=0;
+  const clear=()=>{serial++;download.hidden=true;download.removeAttribute('href');status.textContent='';};
+  const shape=()=>{
+    const deck=format.value==='steam-deck';
+    core.required=deck;
+    steam.hidden=$('#lp-steam-label').hidden=!deck;
+    clear();
+  };
+  form.oninput=clear;
+  format.onchange=shape;
+  platform.onchange=async()=>{
+    clear();
+    hint.textContent='';
+    const mine=++inspected;
+    if(!platform.value)return;
+    const found=await j('/api/v1/frontend/portable?inspect=1&platform='+encodeURIComponent(platform.value)).catch(()=>({}));
+    if(current()&&mine===inspected)
+      hint.textContent=found.core?'Emulator Hub core: '+found.core+' (.so, .dll or .dylib).':
+        'No Emulator Hub core is cataloged for this platform. Use a no-core export and select one on the device.';
+  };
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const query=new URLSearchParams({platform:platform.value,format:format.value,
+      path_from:$('#lp-source').value.trim(),path_to:$('#lp-target').value.trim(),
+      core_path:core.value.trim(),steam:steam.value});
+    if(Boolean(query.get('path_from'))!==Boolean(query.get('path_to'))){
+      status.textContent='Enter both folder paths, or leave both blank.';return;
+    }
+    const id=++serial;
+    download.hidden=true;
+    status.textContent='Preparing preview…';
+    const url='/api/v1/frontend/portable?'+query;
+    const result=await j(url+'&preview=1').catch(()=>({error:'Could not preview the export.'}));
+    if(!current()||id!==serial)return;
+    if(result.error){status.textContent=result.error;return;}
+    status.textContent=result.games+' game(s) · '+result.filename+
+      (result.excluded?' · '+result.excluded+' unmapped, duplicate or unsupported path(s) skipped':'');
+    download.href=url;
+    download.download=result.filename;
+    download.hidden=false;
+  };
+}
 RENDER.lists=async()=>{
   const version=pageVersion;
   const current=()=>activePage==='lists'&&pageVersion===version;
@@ -4199,6 +4675,7 @@ RENDER.lists=async()=>{
           target="_blank" rel="noopener">Playnite JSON</a>
       </div>
     </details>
+    ${portableExportCard()}
     <details id="l-owned-sources" style="margin-top:10px" hidden>
       <summary>Store sync status</summary><div id="l-owned-source-status"></div>
     </details>
@@ -4366,6 +4843,7 @@ RENDER.lists=async()=>{
     }
     link.href='/api/v1/frontend/export?'+params;
   });
+  wirePortableExports(current);
   search.oninput=()=>restartSearch(200);
   provider.onchange=()=>restartSearch();
   tabs.forEach(tab=>tab.onclick=()=>{
@@ -4379,6 +4857,7 @@ RENDER.lists=async()=>{
     $('#l-owned-sources').hidden=true;
     $('#l-owned-browse').hidden=mode==='owned';
     $('#l-frontend').hidden=mode==='owned';
+    const portable=$('#l-portable');if(portable)portable.hidden=mode==='owned';
     results.textContent='Loading your games…';
     restartSearch();
   });
@@ -4964,9 +5443,18 @@ async function discoverPlatform(){
 }
 
 RENDER.peers=async()=>{
-  const d=await j('/api/v1/peer').catch(()=>({peers:[]}));
+  const version=pageVersion;
+  const current=()=>activePage==='peers'&&pageVersion===version;
+  const [d,hx]=await Promise.all([
+    j('/api/v1/peer',undefined,true).catch(()=>null),
+    j('/api/v1/hashes').catch(()=>({count:0})),
+  ]);
+  if(!current()) return;
+  if(!d||d.error){
+    $('#page').innerHTML='<div class="empty">Could not load friends. Reopen Friends to retry.</div>';
+    return;
+  }
   const list=d.peers||[];
-  const hx=await j('/api/v1/hashes').catch(()=>({count:0}));
   const scopeLabel={none:'Nothing',platforms:'Named platforms only',
     verified:'Verified dumps only',libraries:'Chosen libraries only',all:'Everything'};
   const accessLabel={catalogue:'See titles only',stream:'Play here',
@@ -5110,7 +5598,9 @@ RENDER.peers=async()=>{
             ?`<div style="color:var(--dim);font-size:11.5px">${esc(p.platforms.join(', '))}</div>`:''}${
           p.scope==='libraries'&&(p.libraries||[]).length
             ?`<div style="color:var(--dim);font-size:11.5px">${esc(p.libraries.join(', '))}</div>`:''}${
-          p.share_emulators?' <span class="pill">emulators &amp; BIOS</span>':''}</td>
+          p.share_emulators?' <span class="pill">emulators &amp; BIOS</span>':''}${
+          p.share_saves?' <span class="pill">keeps saves here</span>':''}${
+          p.sync_saves?' <span class="pill">my saves sync</span>':''}</td>
         <td>${p.access==='fetch'?'<span class="pill imported">Download from me</span>':esc(accessLabel[p.access]||p.access)}${
           p.delegate_users?' <span class="pill">their users too</span>':''}</td>
         <td>${p.confirmed?'<span class="pill imported">confirmed</span>'
@@ -5126,24 +5616,26 @@ RENDER.peers=async()=>{
             :`<button data-pconfirm="${esc(p.peer_id)}">Confirm</button>`}
           <button data-prevoke="${esc(p.peer_id)}">Remove</button>
         </div></td></tr>`).join('')}</tbody></table>
-      <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px;font-size:12px">
-        <label class="check" style="margin:0"><input type="checkbox" id="p-ready"${d.ready_to_play?' checked':''}>
-          <span>Set up the emulator for games I copy, so they are ready to play</span></label>
-        <span class="dim">${d.emulators_folder
-          ?`Emulators folder you can share: <code>${esc(d.emulators_folder)}</code>`
-          :'No <code>emulators</code> folder found beside your libraries to share.'}</span>
-      </div>
-      <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px">
-        <label for="p-bios" class="dim">BIOS folder</label>
-        <input type="text" id="p-bios" style="flex:1;min-width:240px" value="${esc(d.bios_folder_setting||'')}"
-          placeholder="${esc(d.bios_folder||'\\\\nas\\games\\bios  (one folder per platform)')}">
-        <button class="mini" id="p-bios-save">Save</button>
-        <span class="dim" id="p-bios-found">${d.bios_folder?'Using <code>'+esc(d.bios_folder)+'</code>':''}</span>
-      </div>
+      </div>`:'<div class="empty">No friends yet. Invite someone, or paste an invitation they sent you.</div>'}
+    <div class="card"><h3>Transfer and sharing settings</h3>
+      <label class="check"><input type="checkbox" id="p-ready"${d.ready_to_play?' checked':''}>
+        <span>Set up the emulator for games I copy, so they are ready to play</span></label>
+      <p class="help">Friends can only download from these folders when you explicitly allow access to emulators and BIOS.
+        Leave either path blank to look beside your libraries instead.</p>
+      ${[['bios','BIOS folder',d.bios_folder_setting,d.bios_folder],
+        ['emu','Emulators folder',d.emulators_folder_setting,d.emulators_folder]].map(([id,label,setting,found])=>`
+        <form class="row" id="p-share-${id}" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+          <label for="p-${id}-path">${label}</label>
+          <input type="text" id="p-${id}-path" style="flex:1;min-width:240px" value="${esc(setting||'')}"
+            placeholder="${esc(found||'Automatic')}">
+          <button class="mini" type="submit">Save</button>
+          <span class="dim" id="p-${id}-found">${found?'Using <code>'+esc(found)+'</code>':'No folder found'}</span>
+        </form>`).join('')}
       <div id="p-transfers" style="margin-top:14px"></div>
       <div id="p-emus"></div>
-      <div id="p-shelf"></div></div>`
-      :'<div class="empty">No friends yet. Invite someone, or paste an invitation they sent you.</div>'}`;
+      <div id="p-shelf"></div></div>
+    <div id="p-saves"></div>`;
+  saveSyncCard();
 
   //: Two halves, shown as two halves. The link is safe to paste anywhere a
   //: link goes because it authorises nothing; the code is the credential and
@@ -5303,22 +5795,40 @@ RENDER.peers=async()=>{
     friendShelf(b.dataset.pbrowse));
   document.querySelectorAll('[data-pemu]').forEach(b=>b.onclick=()=>
     friendEmulators(b.dataset.pemu, d.emulator_source));
-  const biosSave=$('#p-bios-save');
-  if(biosSave) biosSave.onclick=async()=>{
-    const r=await j('/api/v1/peer/bios-folder',{method:'POST',
-      headers:{'content-type':'application/json'},
-      body:JSON.stringify({path:$('#p-bios').value})});
-    if(r.ok){
-      $('#p-bios-found').innerHTML=r.folder?'Using <code>'+esc(r.folder)+'</code>':'No BIOS folder found';
-      toast('BIOS folder saved');
-    }else toast(r.error||'Could not use that folder');
-  };
+  [['bios','bios-folder'],['emu','emulators-folder']].forEach(([id,endpoint])=>{
+    const form=$('#p-share-'+id);
+    form.onsubmit=async(event)=>{
+      event.preventDefault();
+      const button=form.querySelector('button');
+      if(button.disabled) return;
+      button.disabled=true;
+      try{
+        const r=await j('/api/v1/peer/'+endpoint,{method:'POST',
+          headers:{'content-type':'application/json'},
+          body:JSON.stringify({path:$('#p-'+id+'-path').value})});
+        if(!current()) return;
+        if(!r.ok){toast(r.error||'Could not use that folder');return;}
+        $('#p-'+id+'-found').innerHTML=r.folder?'Using <code>'+esc(r.folder)+'</code>':'No folder found';
+        toast('Folder saved');
+      }catch(_){if(current()) toast('Could not save that folder');}
+      finally{button.disabled=false;}
+    };
+  });
   const ready=$('#p-ready');
-  if(ready) ready.onchange=async()=>{
-    const r=await j('/api/v1/friends/emulators/source',{method:'POST',
-      headers:{'content-type':'application/json'},
-      body:JSON.stringify({ready_to_play:ready.checked})});
-    toast(r.ready_to_play?'Copied games will be set up ready to play':'Copied games are imported only');
+  ready.onchange=async()=>{
+    const checked=ready.checked;
+    ready.disabled=true;
+    try{
+      const r=await j('/api/v1/friends/emulators/source',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify({ready_to_play:checked})});
+      if(!r.ok) throw new Error(r.error||'Could not save transfer settings');
+      if(current()){
+        ready.checked=r.ready_to_play;
+        toast(r.ready_to_play?'Copied games will be set up ready to play':'Copied games are imported only');
+      }
+    }catch(_){
+      if(current()){ready.checked=!checked;toast('Could not save transfer settings');}
+    }finally{ready.disabled=false;}
   };
 
   //: Poll while the background read is running, so the page shows it moving
@@ -5995,6 +6505,160 @@ function netplayVerdict(r, fetchCtx){
     ${extra}</div>`;
 }
 
+//: Save sync lives on the Friends page because the devices it syncs with are
+//: the friends listed above it (your own other ROMarrs), plus RomM. Nothing
+//: syncs until this device is switched on here AND a target is chosen.
+async function saveSyncCard(){
+  const version=pageVersion;
+  const box=$('#p-saves');
+  if(!box) return;
+  const s=await j('/api/v1/saves').catch(()=>null);
+  if(!s||version!==pageVersion||!box.isConnected) return;
+  const folder=k=>((s.folders||[]).find(f=>f.kind===k)||{}).path||'';
+  box.innerHTML=`<div class="card"><h3>Game saves across devices</h3>
+    <p class="help">Keeps in-game saves and save states the same on every device that takes part.
+      A save changed on two devices since the last sync is never overwritten: both copies are
+      backed up and the newer one wins. Saves are never deleted.</p>
+    <label class="check"><input type="checkbox" id="ss-on"${s.enabled?' checked':''}>
+      <span>Sync game saves on this device</span></label>
+    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px">
+      <label for="ss-saves" class="dim">Saves folder</label>
+      <input type="text" id="ss-saves" style="flex:1;min-width:220px" value="${esc(s.saves_path||'')}"
+        placeholder="${esc(folder('saves'))}">
+      <label for="ss-states" class="dim">States folder</label>
+      <input type="text" id="ss-states" style="flex:1;min-width:220px" value="${esc(s.states_path||'')}"
+        placeholder="${esc(folder('states'))}">
+    </div>
+    <label class="check" style="margin-top:8px"><input type="checkbox" id="ss-romm"${s.romm?' checked':''}
+      ${s.romm_available?'':' disabled'}><span>Sync with RomM${s.romm_available?''
+      :' (add a RomM library first)'} so Argosy and other RomM apps see the same saves</span></label>
+    <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12px">
+      <label for="ss-share" class="dim">Shared saves folder (optional)</label>
+      <input type="text" id="ss-share" style="flex:1;min-width:240px" value="${esc(s.share_folder||'')}"
+        placeholder="\\\\nas\\games\\saves-sync">
+    </div>
+    <div class="row" style="gap:8px;margin-top:10px;align-items:center;flex-wrap:wrap">
+      <button class="btn" id="ss-save">Save</button>
+      <button class="btn ghost" id="ss-now"${s.enabled?'':' disabled'}>Sync now</button>
+    </div>
+    <div id="ss-status"></div>
+  </div>`;
+  // This drawing of the card owns its status box. Saving the settings draws
+  // the card again, which replaces the box, so a late answer meant for the
+  // old drawing is dropped instead of written into the new one.
+  const statusBox=box.querySelector('#ss-status');
+  const owns=()=>version===pageVersion&&box.isConnected&&statusBox.isConnected;
+  let polling=false;
+  // Each status request is numbered; only the newest one's answer is drawn,
+  // so an older answer that arrives late never undoes a finished result.
+  let asked=0;
+  // Only the status part is redrawn after a sync or a restore, so anything
+  // typed in the settings above is never thrown away. Returns the status,
+  // null when there was no answer, or false when a newer request took over.
+  const status=async()=>{
+    const mine=++asked;
+    const t=await j('/api/v1/saves').catch(()=>null);
+    if(mine!==asked) return false;
+    if(!t||!owns()) return null;
+    renderSaveSyncStatus(statusBox,t);
+    return t;
+  };
+  // One handler on the box, so every Restore button works however the
+  // status was drawn, including from the first answer.
+  statusBox.onclick=async e=>{
+    const b=e.target.closest('[data-ssrestore]');
+    if(!b) return;
+    if(!confirm('Put this save back? The save it replaces is backed up first.')) return;
+    // A restore whose answer never came is not sent again: it may have
+    // happened. The status is read instead, which shows what is there now.
+    const r=await j('/api/v1/saves/restore',{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({id:b.dataset.ssrestore})}).catch(()=>null);
+    if(!owns()) return;
+    toast(r?(r.error||'Save restored'):'No answer about the restore. The list below shows what is there now.');
+    status();
+  };
+  // Polls until the pass ends or the card goes away. A status request that
+  // fails is tried again, more slowly, so the result is never left hidden.
+  const poll=async()=>{
+    if(polling) return;
+    polling=true;
+    try{
+      let wait=2000;
+      while(owns()){
+        await new Promise(res=>setTimeout(res,wait));
+        if(!owns()) break;
+        const t=await status();
+        if(t===false) continue;
+        if(t&&!t.running) break;
+        wait=t?2000:Math.min(wait*2,30000);
+      }
+    }finally{ polling=false; }
+  };
+  renderSaveSyncStatus(statusBox,s);
+  status();
+  if(s.running) poll();
+  $('#ss-save').onclick=async()=>{
+    const body=JSON.stringify({enabled:$('#ss-on').checked,romm:$('#ss-romm').checked,
+        saves_path:$('#ss-saves').value.trim(),states_path:$('#ss-states').value.trim(),
+        share_folder:$('#ss-share').value.trim()});
+    // The settings can't be changed while they are being saved, so the card
+    // drawn again afterwards never throws away something typed meanwhile.
+    const controls=[...box.querySelectorAll('input,button:not([data-ssrestore])')];
+    const was=controls.map(c=>c.disabled);
+    controls.forEach(c=>{ c.disabled=true; });
+    const r=await j('/api/v1/saves/settings',{method:'POST',headers:{'content-type':'application/json'},
+      body}).catch(()=>null);
+    if(!owns()) return;
+    if(!r||r.error) controls.forEach((c,i)=>{ c.disabled=was[i]; });
+    if(!r){ toast('The settings could not be saved. Try again.'); return; }
+    toast(r.error||'Save sync settings saved'); if(!r.error) saveSyncCard();
+  };
+  $('#ss-now').onclick=async()=>{
+    const r=await j('/api/v1/saves/sync',{method:'POST'}).catch(()=>null);
+    if(!owns()) return;
+    // With no answer the sync may still have started, so its status is followed.
+    if(!r){ toast('No answer from ROMarr. Checking whether the sync started.'); poll(); return; }
+    toast(r.error||r.message||'Syncing saves'); if(!r.error) poll();
+  };
+}
+
+function renderSaveSyncStatus(el,s){
+  if(!el) return;
+  const last=s.last||{};
+  const peers=(s.peers||[]).filter(p=>p.sync_saves);
+  const stamp=v=>String(v||'').replace(/^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)?.*$/,'$1-$2-$3 $4:$5 UTC');
+  const when=stamp(last.finished);
+  el.innerHTML=`<div class="dim" style="font-size:12px;margin-top:8px">Linked ROMarrs syncing: ${peers.length
+      ?peers.map(p=>esc(p.name)).join(', ')
+      :'none yet. Open <b>Sharing</b> on your own device above and tick <b>Sync my game saves</b>.'}</div>
+    ${(s.notes||[]).map(n=>`<div class="dim" style="font-size:12px;margin-top:4px">${esc(n)}</div>`).join('')}
+    <div class="dim" style="font-size:12px;margin-top:8px">${s.running?'Syncing now…'
+      :when?`Last sync ${esc(when)}: ${Number(last.uploaded||0)} sent, `
+        +`${Number(last.downloaded||0)} received, ${Number(last.conflicts||0)} conflict(s)`
+        +((last.errors||[]).length?`, <span style="color:var(--bad)">${esc(last.errors[0])}</span>`:''):''}</div>
+    ${(s.failed||{}).error&&!s.running?`<div style="font-size:12px;margin-top:4px;color:var(--bad)">The last
+      sync did not run: ${esc(s.failed.error)}</div>`:''}
+    ${(()=>{
+      // Files left out of the last pass, with why: a copy still being
+      // written, one too large, or an unfinished copy whose marker to remove.
+      const rows=(last.remotes||[]).flatMap(r=>[...(r.failed||[]).map(x=>[r.remote,x,true]),
+        ...(r.skipped||[]).map(x=>[r.remote,x,false])]);
+      return rows.length?`<details style="margin-top:8px"><summary class="dim" style="font-size:12px">
+        Not synced last time (${rows.length})</summary><div class="compact-list">
+        ${rows.slice(0,100).map(([who,why,bad])=>`<div style="font-size:12px${bad?';color:var(--bad)':''}"
+          class="${bad?'':'dim'}">${esc(who)}: ${esc(why)}</div>`).join('')}</div></details>`:'';
+    })()}
+    ${(last.conflict_list||[]).length?`<div style="margin-top:8px;font-size:12px"><b>Conflicts</b>
+      ${last.conflict_list.slice(0,20).map(c=>`<div class="dim">${esc(c.path)}: kept ${esc(c.kept)}. ${esc(c.detail||'')}</div>`).join('')}</div>`:''}
+    ${(s.backups||[]).length?`<details style="margin-top:8px"><summary class="dim" style="font-size:12px">
+      Backups (${s.backups.length})</summary><div class="compact-list">
+      ${s.backups.slice(0,100).map(b=>`<div class="row" style="gap:8px;align-items:center;font-size:12px">
+        <span style="flex:1">${esc(b.path)} <span class="dim">kept ${esc(stamp(b.kept))}, version
+          ${esc(b.version||'?')}, ${b.reason==='conflict'?`conflict copy from ${b.side==='this device'
+          ?'this device':esc(b.source)}`:`replaced, from ${esc(b.source)}`}</span></span>
+        <button class="mini" data-ssrestore="${esc(b.id)}">Restore</button></div>`).join('')}</div></details>`:''}`;
+}
+
 function sharingEditor(peer){
   const m=document.createElement('div');
   m.className='modal';
@@ -6030,13 +6694,18 @@ function sharingEditor(peer){
     <label class="check"><input type="checkbox" data-f="share_emulators"
       ${peer.share_emulators?'checked':''}><span>They may install the emulators
       and BIOS files on this server</span></label>
+    ${peer.kind==='romm'?'':`<label class="check"><input type="checkbox" data-f="share_saves"
+      ${peer.share_saves?'checked':''}><span>They may keep their game saves here
+      (sync saves)</span></label>
+    <label class="check"><input type="checkbox" data-f="sync_saves"
+      ${peer.sync_saves?'checked':''}><span>Sync my game saves with this ROMarr</span></label>`}
     <div class="field"><label>Their address on your home network (optional)</label>
       <input type="text" data-f="lan_url" value="${esc(peer.lan_url||'')}"
         placeholder="http://192.168.1.20:6868">
       <div style="color:var(--dim);font-size:11.5px;margin-top:4px">
         Tried first, so copies run at home-network speed when you are home.</div></div>
     <div class="foot">
-      <button class="btn ghost" id="p-mine" title="Share everything, allow downloads and emulators">This is my own device</button>
+      <button class="btn ghost" id="p-mine" title="Share everything, allow downloads, emulators and save sync">This is my own device</button>
       <button class="btn ghost sp" data-close>Cancel</button>
       <button class="btn" id="p-save">Save</button></div></div>`;
   document.body.append(m);
@@ -6053,6 +6722,7 @@ function sharingEditor(peer){
     m.querySelector('[data-f="scope"]').value='all';
     m.querySelector('[data-f="access"]').value='fetch';
     m.querySelector('[data-f="share_emulators"]').checked=true;
+    const keep=m.querySelector('[data-f="share_saves"]'); if(keep) keep.checked=true;
     toast('Set to share everything with your own device. Press Save to keep it.');
   };
   m.onclick=e=>{ if(e.target===m||e.target.dataset.close!==undefined) closeModal(); };
@@ -6063,6 +6733,7 @@ function sharingEditor(peer){
       body:JSON.stringify({peer_id:peer.peer_id,scope:f.scope,
         access:f.access,platforms:f.platforms,
         delegate_users:f.delegate_users,share_emulators:f.share_emulators,
+        ...(peer.kind==='romm'?{}:{share_saves:!!f.share_saves,sync_saves:!!f.sync_saves}),
         lan_url:f.lan_url||'',
         libraries:[...m.querySelectorAll('[data-lib]:checked')].map(x=>x.dataset.lib)})});
     closeModal(); toast(r.error||'Saved'); go('peers');
@@ -6767,7 +7438,7 @@ RENDER.agents=async()=>{
 // Handheld Sync: the built-in plugin that brings RetroBridge's curate, project
 // and deploy workflow to ROMarr. Every RomM read, projection and push is a job
 // on the server; this page starts jobs and polls /api/v1/handheld/job.
-let HH_TIMER=null, HH_TAB='overview';
+let HH_TIMER=null, HH_TAB='overview', HH_TABLE='', HH_LAST_JOB=null;
 const hhCur=v=>activePage==='handheld'&&pageVersion===v;
 const hhPost=(url,body)=>fetch(url,{method:'POST',headers:{'content-type':'application/json'},
   body:JSON.stringify(body||{})}).then(async r=>{const d=await r.json().catch(()=>({}));
@@ -6778,7 +7449,15 @@ RENDER.handheld=async()=>{
   const version=pageVersion;
   if(HH_TIMER){clearInterval(HH_TIMER);HH_TIMER=null;}
   $('#page').innerHTML='<div class="empty">Loading Handheld Sync…</div>';
-  const cat=await j('/api/v1/plugins/builtin').catch(()=>({plugins:[]}));
+  let cat;
+  try{ cat=await j('/api/v1/plugins/builtin'); if(cat&&cat.error) throw new Error(cat.error); }
+  catch(e){
+    // A failed read is not the same as "switched off": say what went wrong.
+    if(hhCur(version)){ $('#page').innerHTML=`<div class="empty">Could not load Handheld Sync: ${esc(e.message)}
+      <div class="row" style="justify-content:center"><button class="btn" id="hh-retry">Try again</button></div></div>`;
+      $('#hh-retry').onclick=()=>{ if(hhCur(version)) RENDER.handheld(); }; }
+    return;
+  }
   if(!hhCur(version)) return;
   const plugin=(cat.plugins||[]).find(p=>p.slug==='handheld-sync')||{};
   const about=`<p class="help">${esc(plugin.summary||'')}</p>
@@ -6787,7 +7466,8 @@ RENDER.handheld=async()=>{
     $('#page').innerHTML=`<div class="card"><h3>Handheld Sync</h3>${about}
       <div class="row"><button class="btn" id="hh-on">Turn on Handheld Sync</button>
       <a class="btn ghost" href="${esc(plugin.upstream_url||'https://github.com/gerpy/retrobridge')}" target="_blank" rel="noopener noreferrer">RetroBridge on GitHub</a></div></div>`;
-    $('#hh-on').onclick=async()=>{try{await hhPost('/api/v1/plugins/builtin/toggle',{slug:'handheld-sync',enabled:true});toast('Handheld Sync is on');RENDER.handheld();}catch(e){toast(e.message);}};
+    $('#hh-on').onclick=async()=>{try{await hhPost('/api/v1/plugins/builtin/toggle',{slug:'handheld-sync',enabled:true});
+      toast('Handheld Sync is on'); if(hhCur(version)) RENDER.handheld();}catch(e){toast(e.message);}};
     return;
   }
   let st, presets, tables;
@@ -6796,7 +7476,11 @@ RENDER.handheld=async()=>{
     if(st.error) throw new Error(st.error);
   }catch(e){ if(hhCur(version)) $('#page').innerHTML=`<div class="empty">Could not load Handheld Sync: ${esc(e.message)}</div>`; return; }
   if(!hhCur(version)) return;
-  const names=(tables.tables||[]).map(t=>t.name);
+  let names=(tables.tables||[]).map(t=>t.name);
+  let paintSeq=0;
+  // True while the same page and the same tab view are on screen: a late
+  // answer must not write into a view the user has left.
+  const still=seq=>hhCur(version)&&seq===paintSeq;
   const opts=(list,sel)=>list.map(n=>`<option value="${esc(n)}"${n===sel?' selected':''}>${esc(n)}</option>`).join('');
   const tabs=[['overview','Overview'],['project','Projections'],['deploy','Deploy'],['mappings','Mappings'],['tools','Collection tools'],['audits','Audits']];
   const jobBox=`<div class="card" id="hh-job-card"><h3>Current job</h3><div id="hh-job" class="help">No job yet.</div>
@@ -6840,7 +7524,8 @@ RENDER.handheld=async()=>{
       <label>LAN port and bandwidth limit<input id="${kind}-lanport" placeholder="22, off"></label>
       <label>WAN host (Tailscale etc.)<input id="${kind}-wanhost"></label>
       <label>WAN port and bandwidth limit<input id="${kind}-wanport" placeholder="22, 2M"></label>
-      ${kind==='deploy-rom'?`<label>Stop if more than this many deletes<input id="${kind}-maxdel" type="number" value="200"></label>`:''}
+      <label>SSH host keys (required; one line per address, from <code>ssh-keyscan host</code>)<textarea id="${kind}-keys" rows="2" spellcheck="false" placeholder="192.168.1.50 ssh-ed25519 AAAA..."></textarea></label>
+      ${kind==='deploy-rom'?`<label>Stop once this many files are deleted (0 or more; rclone may delete up to this many before it stops)<input id="${kind}-maxdel" type="number" min="0" step="1" value="200"></label>`:''}
       <label>Exclude templates<span>${Object.keys(st.templates||{}).map(t=>`<label class="inline"><input type="checkbox" data-hh-tpl="${kind}" value="${esc(t)}"> ${esc(t)}</label>`).join(' ')}</span></label>
     </div>
     <label>Per-system excludes (JSON, optional)<textarea id="${kind}-excl" rows="3" placeholder='{"psx":["*.sbi"]}'></textarea></label>
@@ -6848,12 +7533,13 @@ RENDER.handheld=async()=>{
   const table=(kind,title,cols)=>`<div class="card"><h3>${title}</h3>
     <table class="tbl"><thead><tr><th>Name</th><th>${cols[0]}</th><th>${cols[1]}</th><th></th></tr></thead><tbody>${presetRows(kind)}</tbody></table>
     ${kind.startsWith('project')?projectForm(kind):deployForm(kind)}</div>`;
-  const s=st.settings||{};
+  let s=st.settings||{};
   const views={
     overview:()=>`<div class="card"><h3>Handheld Sync</h3>${about}
       <div class="grid2"><label>Projections folder (same disk as the library)<input id="hh-root" value="${esc(s.projections_root)}" placeholder="${esc(s.suggested_projections_root)}"></label>
       <label>RomM address (optional; ROMarr's RomM is used when empty)<input id="hh-romm" value="${esc(s.romm_url)}"></label>
       <label>RomM API token (optional, needs collections.write to create collections)<input id="hh-token" type="password" autocomplete="off" placeholder="${s.romm_token_set?'saved; type to replace':''}"></label></div>
+      ${s.secrets_problem?`<div class="panel-note">${esc(s.secrets_problem)}</div>`:''}
       <div class="row"><button class="btn" id="hh-save-settings">Save</button>
       <button class="btn ghost" id="hh-health">Run health check</button><button class="btn ghost" id="hh-purge">Purge temp files and history</button>
       <button class="btn ghost" id="hh-off">Turn off Handheld Sync</button></div>
@@ -6863,7 +7549,8 @@ RENDER.handheld=async()=>{
       +table('deploy-rom','ROM deploys',['Pushes','Host'])+table('deploy-bios','BIOS deploys',['Pushes','Host']),
     mappings:()=>`<div class="card"><h3>OS folder mapping tables</h3>
       <p class="help">One line per platform: RomM slug, a tab, the device folder. BIOS tables use <code>.</code> for the BIOS root and <code>-</code> to skip.</p>
-      <div class="row"><select id="hh-table">${opts(names)}</select><input id="hh-newtable" placeholder="roms-mydevice"></div>
+      <div class="row"><select id="hh-table">${opts(names,HH_TABLE)}</select><input id="hh-newtable" placeholder="roms-mydevice"></div>
+      <div id="hh-table-note" class="help"></div>
       <textarea id="hh-table-text" rows="16" spellcheck="false"></textarea>
       <div class="row"><button class="btn" id="hh-table-save">Save table</button><button class="btn ghost" id="hh-table-restore">Restore default</button>
       <button class="btn ghost" id="hh-table-del">Delete table</button></div></div>
@@ -6896,11 +7583,14 @@ RENDER.handheld=async()=>{
       <div class="row"><button class="btn" data-hh-audit="arcade">Compare arcade sources</button></div></div>`,
   };
   const paint=()=>{
-    $('#page').innerHTML=`<div class="card"><div class="cat-bar" style="border-bottom:0;margin-bottom:0;padding-bottom:0">${tabs.map(([id,label])=>
-      `<span class="chip${HH_TAB===id?' on':''}" data-hh-tab="${id}">${esc(label)}</span>`).join('')}</div></div>${views[HH_TAB]()}${jobBox}`;
+    paintSeq++;
+    $('#page').innerHTML=`<div class="card"><div class="cat-bar" role="tablist" aria-label="Handheld Sync" style="border-bottom:0;margin-bottom:0;padding-bottom:0">${tabs.map(([id,label])=>
+      `<button type="button" role="tab" class="chip${HH_TAB===id?' on':''}" aria-selected="${HH_TAB===id}" data-hh-tab="${id}">${esc(label)}</button>`).join('')}</div></div>${views[HH_TAB]()}${jobBox}`;
     wire();
+    if(HH_LAST_JOB) showJob(HH_LAST_JOB);
   };
   const showJob=d=>{
+    HH_LAST_JOB=d;
     const el=$('#hh-job'); if(!el) return;
     const job=d.job;
     if(!job){el.textContent='No job yet.';return;}
@@ -6921,8 +7611,13 @@ RENDER.handheld=async()=>{
     if(!d.job||d.job.state!=='running'){clearInterval(HH_TIMER);HH_TIMER=null;}
   };
   const startPoll=()=>{if(HH_TIMER) clearInterval(HH_TIMER); HH_TIMER=setInterval(poll,2000); poll();};
-  const go2=async(url,body,msg)=>{try{const d=await hhPost(url,body); if(msg) toast(msg); startPoll(); return d;}catch(e){toast(e.message);}};
-  const reload=async()=>{presets=await j('/api/v1/handheld/presets'); tables=await j('/api/v1/handheld/mappings'); if(hhCur(version)) paint();};
+  const go2=async(url,body,msg)=>{try{const d=await hhPost(url,body); if(!hhCur(version)) return d; if(msg) toast(msg); startPoll(); return d;}catch(e){if(hhCur(version)) toast(e.message);}};
+  const reload=async()=>{
+    try{ const [p,t]=await Promise.all([j('/api/v1/handheld/presets'),j('/api/v1/handheld/mappings')]);
+      if(!hhCur(version)) return;
+      presets=p; tables=t; names=(tables.tables||[]).map(x=>x.name); paint();
+    }catch(e){ if(hhCur(version)) toast(e.message); }
+  };
   const fill=(kind,p)=>{
     const set=(id,v)=>{const el=$('#'+kind+'-'+id); if(el) el.value=v==null?'':v;};
     set('name',p.name);
@@ -6937,6 +7632,7 @@ RENDER.handheld=async()=>{
       set('lanhost',lan.host); set('lanport',[lan.port||22,lan.bwlimit||''].filter(Boolean).join(', '));
       set('wanhost',wan.host); set('wanport',[wan.port||22,wan.bwlimit||''].filter(Boolean).join(', '));
       set('maxdel',p.max_delete??200); set('excl',p.excludes?JSON.stringify(p.excludes):'');
+      set('keys',p.known_hosts||'');
       document.querySelectorAll(`[data-hh-tpl="${kind}"]`).forEach(c=>c.checked=(p.templates||[]).includes(c.value));
     }
     const det=$('#'+kind+'-name').closest('details'); if(det) det.open=true;
@@ -6944,6 +7640,7 @@ RENDER.handheld=async()=>{
   };
   const collect=kind=>{
     const v=id=>{const el=$('#'+kind+'-'+id); return el?el.value.trim():'';};
+    const raw=id=>{const el=$('#'+kind+'-'+id); return el?el.value:'';};
     const p={name:v('name')};
     if(kind.startsWith('project')){
       Object.assign(p,{target:v('target')||v('name'),mapping:v('mapping'),platforms:{mode:v('pmode'),slugs:hhList(v('pslugs'))}});
@@ -6954,20 +7651,27 @@ RENDER.handheld=async()=>{
     Object.assign(p,{source:v('source'),user:v('user'),remote_path:v('path'),use:v('use'),
       endpoints:{lan:ep(v('lanhost'),v('lanport')),wan:ep(v('wanhost'),v('wanport'))},
       templates:[...document.querySelectorAll(`[data-hh-tpl="${kind}"]:checked`)].map(c=>c.value),
-      excludes:hhJson(v('excl'),{})});
-    if(kind==='deploy-rom') p.max_delete=Number(v('maxdel')||200);
-    if(v('pass')) p.password=v('pass');
+      excludes:hhJson(v('excl'),{}),known_hosts:v('keys')});
+    if(kind==='deploy-rom'){
+      const md=v('maxdel');
+      if(md!==''&&!/^\d+$/.test(md)) throw new Error('Stop once this many files are deleted: give a whole number, 0 or more');
+      p.max_delete=md===''?200:Number(md);
+    }
+    // The password is sent exactly as typed: spaces are part of it.
+    if(raw('pass')) p.password=raw('pass');
     return p;
   };
   const tool=body=>go2('/api/v1/handheld/tools',body,'Started');
   const wire=()=>{
+    const seq=paintSeq;
     document.querySelectorAll('[data-hh-tab]').forEach(el=>el.onclick=()=>{HH_TAB=el.dataset.hhTab;paint();});
     $('#hh-cancel').onclick=()=>hhPost('/api/v1/handheld/job/cancel').then(()=>toast('Asked the job to stop')).catch(e=>toast(e.message));
     $('#hh-reset').onclick=()=>hhPost('/api/v1/handheld/job/reset').then(()=>{toast('Job reset');poll();}).catch(e=>toast(e.message));
     document.querySelectorAll('[data-hh-save]').forEach(el=>el.onclick=async()=>{
       const kind=el.dataset.hhSave; let preset;
-      try{preset=collect(kind);}catch(e){toast('The JSON box is not valid JSON');return;}
-      try{await hhPost('/api/v1/handheld/presets/save',{kind,preset,previous_name:$('#'+kind+'-name').dataset.previous||''});toast('Saved');reload();}catch(e){toast(e.message);}
+      try{preset=collect(kind);}catch(e){toast(e instanceof SyntaxError?'The JSON box is not valid JSON':e.message);return;}
+      try{await hhPost('/api/v1/handheld/presets/save',{kind,preset,previous_name:$('#'+kind+'-name').dataset.previous||''});
+        if(hhCur(version)){toast('Saved');reload();}}catch(e){if(hhCur(version)) toast(e.message);}
     });
     document.querySelectorAll('[data-hh-edit]').forEach(el=>el.onclick=()=>{
       const kind=el.dataset.hhEdit; const p=(presets[kind]||[]).find(x=>x.name===el.dataset.name); if(p) fill(kind,p);});
@@ -6993,24 +7697,48 @@ RENDER.handheld=async()=>{
     if(HH_TAB==='overview'){
       $('#hh-save-settings').onclick=async()=>{const body={projections_root:$('#hh-root').value.trim(),romm_url:$('#hh-romm').value.trim()};
         if($('#hh-token').value) body.romm_api_token=$('#hh-token').value;
-        try{await hhPost('/api/v1/handheld/settings',body);toast('Saved');}catch(e){toast(e.message);}};
+        // The fields are locked while the save runs, so nothing typed after
+        // pressing Save is lost when the saved values are painted back.
+        const locked=['#hh-root','#hh-romm','#hh-token','#hh-save-settings'].map(q=>$(q)).filter(Boolean);
+        locked.forEach(el=>el.disabled=true);
+        try{const saved=await hhPost('/api/v1/handheld/settings',body);
+          if(!hhCur(version)) return;
+          // Keep what the server saved, so another tab and back shows it.
+          s=saved; st.settings=saved; toast('Saved'); if(still(seq)) paint();
+        }catch(e){if(hhCur(version)) toast(e.message);}
+        finally{locked.forEach(el=>{if(el.isConnected) el.disabled=false;});}};
       $('#hh-health').onclick=async()=>{const d=await j('/api/v1/handheld/health').catch(e=>({checks:[],error:e.message}));
-        if(!hhCur(version)) return;
-        $('#hh-health-out').innerHTML=`<table class="tbl"><tbody>${(d.checks||[]).map(c=>`<tr><td>${esc(c.check)}</td><td>${esc(c.state)}</td><td>${esc(c.detail)}</td></tr>`).join('')}</tbody></table>`;};
-      $('#hh-purge').onclick=()=>hhPost('/api/v1/handheld/purge').then(d=>toast(`Removed ${d.temp_files_removed} temporary files`)).catch(e=>toast(e.message));
-      $('#hh-off').onclick=async()=>{try{await hhPost('/api/v1/plugins/builtin/toggle',{slug:'handheld-sync',enabled:false});RENDER.handheld();}catch(e){toast(e.message);}};
+        if(!still(seq)) return;
+        $('#hh-health-out').innerHTML=d.error?`<div class="panel-note">${esc(d.error)}</div>`:
+          `<table class="tbl"><tbody>${(d.checks||[]).map(c=>`<tr><td>${esc(c.check)}</td><td>${esc(c.state)}</td><td>${esc(c.detail)}</td></tr>`).join('')}</tbody></table>`;};
+      $('#hh-purge').onclick=()=>hhPost('/api/v1/handheld/purge').then(d=>{if(hhCur(version)) toast(`Removed ${d.temp_files_removed} temporary files`);}).catch(e=>{if(hhCur(version)) toast(e.message);});
+      $('#hh-off').onclick=async()=>{try{await hhPost('/api/v1/plugins/builtin/toggle',{slug:'handheld-sync',enabled:false}); if(hhCur(version)) RENDER.handheld();}catch(e){if(hhCur(version)) toast(e.message);}};
     }
     if(HH_TAB==='mappings'){
-      const load=async()=>{const n=$('#hh-table').value; if(!n) return; const d=await j('/api/v1/handheld/mapping?name='+encodeURIComponent(n)).catch(()=>({text:''})); if(hhCur(version)) $('#hh-table-text').value=d.text||'';};
+      // Each read gets a number; only the newest one for this view may fill
+      // the editor, and a failed read leaves Save off so a blank box can
+      // never be written over a table.
+      let loadSeq=0, loaded=false;
+      const saveBtn=$('#hh-table-save'), note=$('#hh-table-note');
+      const load=async()=>{const n=$('#hh-table').value; if(!n) return; HH_TABLE=n;
+        const mine=++loadSeq; loaded=false; saveBtn.disabled=!$('#hh-newtable').value.trim(); note.textContent='Loading…';
+        let d;
+        try{ d=await j('/api/v1/handheld/mapping?name='+encodeURIComponent(n)); if(d&&d.error) throw new Error(d.error); }
+        catch(e){ if(still(seq)&&mine===loadSeq){ note.textContent=`Could not read ${n}: ${e.message}. Save stays off until it loads.`; $('#hh-table-text').value=''; } return; }
+        if(!still(seq)||mine!==loadSeq) return;
+        $('#hh-table-text').value=d.text||''; note.textContent=''; loaded=true; saveBtn.disabled=false;};
       $('#hh-table').onchange=load; load();
-      j('/api/v1/handheld/protected').then(d=>{if(hhCur(version)) $('#hh-prot').value=d.text||'';});
+      // A new table name saves the box as a new table, so it needs no read.
+      $('#hh-newtable').oninput=()=>{ saveBtn.disabled=!($('#hh-newtable').value.trim()||loaded); };
+      j('/api/v1/handheld/protected').then(d=>{if(still(seq)) $('#hh-prot').value=d.text||'';}).catch(e=>{if(still(seq)) toast(e.message);});
       const tname=()=>$('#hh-newtable').value.trim()||$('#hh-table').value;
-      $('#hh-table-save').onclick=async()=>{try{const d=await hhPost('/api/v1/handheld/mappings/save',{name:tname(),text:$('#hh-table-text').value});
-        if(d.ok===false){toast((d.errors||[]).slice(0,3).join('; '));return;} toast('Saved');reload();}catch(e){toast(e.message);}};
-      $('#hh-table-restore').onclick=async()=>{try{const d=await hhPost('/api/v1/handheld/mappings/restore',{name:$('#hh-table').value});if(d.ok===false) toast(d.error); else load();}catch(e){toast(e.message);}};
-      $('#hh-table-del').onclick=async()=>{if(!confirm('Delete this table?')) return; try{await hhPost('/api/v1/handheld/mappings/delete',{name:$('#hh-table').value});reload();}catch(e){toast(e.message);}};
-      $('#hh-prot-save').onclick=()=>hhPost('/api/v1/handheld/protected/save',{text:$('#hh-prot').value}).then(()=>toast('Saved')).catch(e=>toast(e.message));
-      $('#hh-prot-restore').onclick=()=>hhPost('/api/v1/handheld/protected/restore').then(()=>{toast('Restored');paint();}).catch(e=>toast(e.message));
+      saveBtn.onclick=async()=>{const name=tname(); try{const d=await hhPost('/api/v1/handheld/mappings/save',{name,text:$('#hh-table-text').value});
+        if(!hhCur(version)) return;
+        if(d.ok===false){toast((d.errors||[]).slice(0,3).join('; '));return;} toast('Saved'); HH_TABLE=name; reload();}catch(e){if(hhCur(version)) toast(e.message);}};
+      $('#hh-table-restore').onclick=async()=>{try{const d=await hhPost('/api/v1/handheld/mappings/restore',{name:$('#hh-table').value}); if(!still(seq)) return; if(d.ok===false) toast(d.error); else load();}catch(e){if(hhCur(version)) toast(e.message);}};
+      $('#hh-table-del').onclick=async()=>{if(!confirm('Delete this table?')) return; try{await hhPost('/api/v1/handheld/mappings/delete',{name:$('#hh-table').value}); if(hhCur(version)){HH_TABLE=''; reload();}}catch(e){if(hhCur(version)) toast(e.message);}};
+      $('#hh-prot-save').onclick=()=>hhPost('/api/v1/handheld/protected/save',{text:$('#hh-prot').value}).then(()=>{if(hhCur(version)) toast('Saved');}).catch(e=>{if(hhCur(version)) toast(e.message);});
+      $('#hh-prot-restore').onclick=()=>hhPost('/api/v1/handheld/protected/restore').then(()=>{if(!hhCur(version)) return; toast('Restored'); if(still(seq)) paint();}).catch(e=>{if(hhCur(version)) toast(e.message);});
     }
     if(HH_TAB==='tools'){
       const sel=id=>{try{return hhJson($('#'+id).value,null);}catch(e){toast('Selection '+id.slice(-1).toUpperCase()+' is not valid JSON');throw e;}};
@@ -7272,6 +8000,7 @@ RENDER.stats=async()=>{
       <div><b>${num(s.library_games)}</b><span>Total known</span></div>
       <div><b>${s.wanted}</b><span>Wanted</span></div>
       <div><b>${hours}h</b><span>Uptime</span></div>
+      <div><b>${esc(playDuration(s.play_time?.seconds||0))}</b><span>Play time logged</span></div>
       <div><b>${(s.events||{}).grabbed||0}</b><span>Grabbed, ever</span></div>
       <div><b>${(s.events||{}).imported||0}</b><span>Imported, ever</span></div>
       <div><b>${(s.events||{}).failed||0}</b><span>Failures</span></div>
@@ -7302,7 +8031,9 @@ RENDER.stats=async()=>{
         <option value="playing">From Playing</option>
         <option value="shelved,playing">From both</option></select>
         <button class="btn" id="rl-go">Pick my next game</button></div>
-      <div id="rl-out" style="margin-top:8px"></div></div>
+      <div id="rl-out" style="margin-top:8px"></div>
+      <details id="never-backlog" style="margin-top:8px"><summary>Never-played backlog</summary>
+        <div id="never-backlog-out" aria-live="polite"></div></details></div>
     <div class="card"><h3>Stats card and friends</h3>
       <p class="help">Download a card of your library to share wherever you like. Nothing is posted for you.
         Friends you have linked on the Peers page see a leaderboard only if they turn on
@@ -7361,6 +8092,21 @@ RENDER.stats=async()=>{
       +rows.map(r=>'<tr><td>'+(r.rank??'—')+'</td><td>'+esc(r.name||'')+(r.me?' <span class="help">(you)</span>':'')
         +'</td>'+(r.shared?['completed','hours','games','platforms'].map(k=>'<td>'+esc(String(r[k]??0))+'</td>').join('')
         :'<td colspan="4" class="help">'+esc(r.note||'Not shared')+'</td>')+'</tr>').join('')+'</table>';};
+  const never=$('#never-backlog');
+  if(never)never.ontoggle=async()=>{
+    if(!never.open)return;
+    const out=never.querySelector('#never-backlog-out');
+    out.textContent='Loading backlog…';
+    try{
+      const b=await j('/api/v1/backlog?never_played=1&limit=100');
+      if(!out.isConnected||!never.open)return;
+      if(!Array.isArray(b.items)){out.textContent='Could not load the backlog.';return;}
+      out.innerHTML=b.items.length
+        ?'<ul>'+b.items.map(row=>`<li><a href="${esc(gameHref(row.platform,'',row.title))}">${esc(row.title)}</a> <span class="help">${esc(row.platform)} · ${esc(row.status)}</span></li>`).join('')+'</ul>'
+          +(b.items.length===100?'<p class="help">Showing the first 100 entries.</p>':'')
+        :'<p class="help">No backlog entries without recorded play time.</p>';
+    }catch{if(out.isConnected)out.textContent='Could not load the backlog.';}
+  };
   const rl=document.getElementById('rl-go');
   if(rl)rl.onclick=async()=>{
     const out=document.getElementById('rl-out');
@@ -8288,6 +9034,36 @@ const sel=(k,label,options,val,help='')=>`<div class="field"><label>${label}</la
     `<option value="${v}"${String(val)===v?' selected':''}>${t}</option>`).join('')}</select>
   ${help?`<div style="color:var(--dim);font-size:11.5px;margin-top:4px">${help}</div>`:''}</div>`;
 
+// A small settings form embedded in a page with unrelated actions.
+const inlineConfig=(id,title,body)=>`<form class="card" id="${id}">
+  <h3>${title}</h3>${body}<button class="btn" type="submit">${esc(t('Save'))}</button></form>`;
+function wireInlineConfig(id, afterSave){
+  const form=document.getElementById(id);
+  if(!form) return;
+  form.onsubmit=async(event)=>{
+    event.preventDefault();
+    const button=form.querySelector('button[type="submit"]');
+    if(button.disabled||!form.reportValidity()) return;
+    const patch={};
+    form.querySelectorAll('[data-k]').forEach(el=>{
+      patch[el.dataset.k]=el.type==='checkbox'?el.checked
+        :el.type==='number'?el.valueAsNumber:el.value.trim();
+    });
+    button.disabled=true;
+    try{
+      const saved=await j('/api/v1/config',{method:'PUT',
+        headers:{'content-type':'application/json'},body:JSON.stringify(patch)});
+      if(saved.error){toast(saved.error);return;}
+      Object.keys(patch).forEach(k=>{SETTINGS[k]=saved[k];});
+      if(form.isConnected){
+        if(afterSave) afterSave(saved);
+        toast(t('Saved'));
+      }
+    }catch(_){if(form.isConnected) toast('Could not save settings');}
+    finally{button.disabled=false;}
+  };
+}
+
 const mapLines=m=>(m||[]).map(x=>(x.remote||'')+' = '+(x.local||'')).join('\n');
 const folderLines=m=>Array.isArray(m)
   ?m.map(x=>(x.platform||x.slug||'')+' = '+(x.folder||x.name||'')).join('\n')
@@ -8994,7 +9770,14 @@ RENDER.clients=async()=>{
       bot-detection challenge is reported as unavailable rather than worked
       around.</p>`:''}
     </details>
-  </div>`;
+  </div>`+inlineConfig('download-handling-settings','Failed and stalled downloads',
+    chk('blocklist_failed_downloads','Blocklist failed downloads and look for replacements',
+      SETTINGS.blocklist_failed_downloads!==false)
+    +fld('stalled_timeout_minutes','Stalled download timeout (minutes)',
+      SETTINGS.stalled_timeout_minutes??180,'number','required min="0" max="2147483647" step="1"')
+    +'<p class="help">Set the timeout to 0 to leave stalled downloads alone. '
+    +'A stalled download is only replaced when both the blocklist and timeout are enabled.</p>');
+  wireInlineConfig('download-handling-settings');
   $('#c-add').onclick=()=>addItem('downloadclient');
   const quickBtn=$('#c-quick-builtin');
   if(quickBtn) quickBtn.onclick=async()=>{
@@ -9160,7 +9943,12 @@ RENDER.libraries=async()=>{
         <td><div class="rowact">${['folder','retrobat'].includes(String(l.type||'').toLowerCase())?`<button class="btn ghost" data-lscrape="${esc(l.id||'')}">Scrape media</button> `:''}<button class="btn ghost" data-lshell="${esc(l.url||'')}" data-lname="${esc(l.name||'')}">Open in Shell</button> <button data-ledit="${i}">Edit</button></div></td>
         </tr>`).join('')}</tbody></table>`
     :'<div class="empty">No library yet. Add one, or nothing can be imported.</div>'}
-  </div><div id="l-scrape"></div>`;
+  </div><div id="l-scrape"></div>`+inlineConfig('romm-link-settings','RomM links',
+    fld('romm_public_url','Public RomM URL (optional)',SETTINGS.romm_public_url||'',
+      'url','placeholder="https://romm.example.com"')
+    +'<p class="help">Address your browser uses to open RomM when one library is configured. '
+    +'A public URL set on that library takes priority. Leave blank to use its configured address.</p>');
+  wireInlineConfig('romm-link-settings');
   $('#l-add').onclick=()=>addItem('library');
   document.querySelectorAll('[data-lscrape]').forEach(b=>b.onclick=()=>scrapePreview(b.dataset.lscrape));
   document.querySelectorAll('[data-lshell]').forEach(b=>b.onclick=()=>{
@@ -9506,6 +10294,12 @@ RENDER.general=async()=>{
       the issuer blank to keep it off. Set your public URL above first — the
       callback is <code>&lt;public-url&gt;/oidc/callback</code>, which is the
       redirect URI to register with your provider.</p>`
+  +`<div class="panel-note${SETTINGS.oidc_signature_verification_requested===false?' panel-warn':''}">
+    OIDC signature verification setting: <b>${SETTINGS.oidc_signature_verification_requested===false
+      ?'Disabled':'Enabled'}</b> (read-only).
+    ${SETTINGS.oidc_signature_verification_requested===false
+      ?' Warning: ROMarr is not checking token signatures. Re-enable verification in your server configuration.'
+      :' Asymmetric signatures require the cryptography package. Without it, eligible HTTPS providers use TLS channel trust instead.'}</div>`
   +chk('oidc_enabled','Enable OIDC sign-in',SETTINGS.oidc_enabled)
   +fld('oidc_display_name','Button label',SETTINGS.oidc_display_name||'SSO',
        'text','placeholder="Authentik"')
@@ -9575,6 +10369,7 @@ RENDER.general=async()=>{
     <p class="help">Discord status shows the game ROMarr launches on this computer while it runs. It needs the
       Discord desktop app open on the same computer, and a Discord application ID from the Discord developer portal.
       Android cannot show it.</p>`
+  +chk('auto_play_time','Record supported game launches in my play journal',!!SETTINGS.auto_play_time)
   +chk('discord_presence_enabled','Show what I am playing in Discord',!!SETTINGS.discord_presence_enabled)
   +fld('discord_presence_client_id','Discord application ID',SETTINGS.discord_presence_client_id||'',
        'text','inputmode="numeric" placeholder="123456789012345678"')
@@ -9696,7 +10491,7 @@ RENDER.status=async()=>{
     </div><p class="help"><a href="https://romarr.app/privacy" target="_blank" rel="noopener noreferrer">Privacy policy</a> · <a href="mailto:me@romarr.app">Contact support</a> · <a href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Discord</a> · <a href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Open Collective</a> · <a href="https://github.com/BlizzHacker/romarr" target="_blank" rel="noopener noreferrer">GitHub</a></p></div>
     <section class="card status-advanced" id="status-advanced-card" aria-labelledby="status-advanced-heading" hidden><h3 id="status-advanced-heading">Advanced Options</h3>
     <div class="card status-section"><h3>Backup and Export</h3>
-    <div class="status-action-group"><div><p class="help">Download a backup or restore settings from a file. The standard backup excludes credentials.</p></div>
+    <div class="status-action-group"><div><p class="help">Download a backup or restore settings from a file. The standard backup excludes credentials. If state encryption is enabled, credential backups are encrypted and need the original key, which is not included.</p></div>
     <div class="row" style="flex-wrap:wrap;gap:8px">
       <button class="btn ghost accent-label" id="bk-dl">Download Settings Backup</button>
       <button class="btn ghost" id="bk-dls">Download Backup with Credentials</button>
@@ -9735,7 +10530,7 @@ RENDER.status=async()=>{
 
   $('#bk-dl').onclick=()=>save('/api/v1/backup','romarr-backup.json');
   $('#bk-dls').onclick=()=>{
-    if(confirm('This file contains sensitive credentials, including your ROMarr API key.\n\nDownload it?'))
+    if(confirm('This backup includes sensitive credentials, including your ROMarr API key. If state encryption is enabled, they are encrypted and the key is not included.\n\nDownload it?'))
       save('/api/v1/backup?secrets=1','romarr-backup-with-credentials.json');
   };
   $('#bk-rs').onclick=()=>$('#bk-file').click();
@@ -10054,6 +10849,11 @@ RENDER.connections=async()=>{
     +'<button class="btn ghost" id="ctest">Send a test notification</button>'
     +'<span id="ctestmsg" class="help" style="margin:0"></span></div></div>'
 
+    +'<div class="card"><h3>Custom Script (host-managed)</h3>'
+    +'<p class="help">'+esc(conns.local_script?.enabled
+      ?'Enabled from the host. This connection cannot be edited here.'
+      :conns.local_script?.message||'Disabled by default. Configure it on the host.')
+    +' See the <a href="https://github.com/BlizzHacker/romarr/blob/main/docs/INSTALL.md#local-custom-script-notifications">host setup</a> for the local test.</p></div>'
     +'<div class="card"><h3>Available providers</h3>'
     +'<div class="pgrid">'+types.map(t=>
       '<div class="pcard"><h4>'+esc(t.label)+'</h4>'
@@ -10524,9 +11324,12 @@ RENDER.metadata=async()=>{
     metadataProviderRevision=mine.revision;
   }
   $('#page').innerHTML='<div class="card"><h3>Configured providers</h3>'
-    +'<p class="help"><b>This is where the keys go.</b> Add RAWG (a free key) '
-    +'or IGDB (a Twitch client id + bearer token) and lookups, Discover and '
-    +'the Calendar light up.</p>'
+    +'<p class="help">Providers are used in the order you add them. RAWG and IGDB '
+    +'also power Discover and Calendar. LaunchBox needs no key; MobyGames needs a v2 API key.</p>'
+    +(schema.launchbox?'<p class="help" id="mlb-status">LaunchBox catalog: '+esc(
+      ({waiting:'waiting for the background index',indexing:'downloading and indexing',ready:'ready',
+        error:schema.launchbox.available?'refresh failed; using the last index':'not available; will retry'})[schema.launchbox.state]||'waiting')
+      +'.</p>':'')
     +'<div class="row" style="margin-bottom:10px">'
     +'<button class="btn" id="mp-add">Add Provider</button></div>'
     +(!providerVerified ? '<div class="empty">Unable to verify provider settings. '
@@ -10558,6 +11361,10 @@ RENDER.metadata=async()=>{
     +'<p class="help">A live lookup against whatever you have configured.</p>'
     +'<div class="field"><label>Filename</label>'
     +'<input id="mfn" value="'+esc(metadataFilename)+'"></div>'
+    +'<div class="field"><label for="mplatform">Platform (required for LaunchBox and MobyGames)</label>'
+    +'<select id="mplatform"><option value="">Choose a platform</option>'
+    +(typeof PLATFORMS==='undefined'?[]:PLATFORMS).map(p=>'<option value="'+esc(p.slug)+'">'+esc(p.name)+'</option>').join('')
+    +'</select></div>'
     +'<details><summary class="help">Look up by a verified dump\'s hashes (ScreenScraper)</summary>'
     +'<div class="row" style="gap:8px;flex-wrap:wrap">'
     +'<div class="field"><label>CRC</label><input id="mcrc" placeholder="8 hex"></div>'
@@ -10567,11 +11374,11 @@ RENDER.metadata=async()=>{
     +'<button class="mini accent" id="mgo">Identify</button>'
     +'<div id="mout" role="status" style="margin-top:12px"></div></div></details>';
 
-  const input=$('#mfn'), output=$('#mout');
+  const input=$('#mfn'), output=$('#mout'), platform=$('#mplatform');
   const lookup=async()=>{
     if(!current() || !output.isConnected) return;
     metadataLookup?.abort();
-    const filename=input.value.trim();
+    const filename=input.value.trim(), chosen=platform?.value||'';
     metadataFilename=input.value;
     if(!filename){
       metadataLookup=null;
@@ -10586,18 +11393,19 @@ RENDER.metadata=async()=>{
       const hashQuery=['crc','md5','sha1'].map(k=>{const v=($('#m'+k)?.value||'').trim().toLowerCase();
         return v?'&'+k+'='+encodeURIComponent(v):'';}).join('');
       result=await j('/api/v1/metadata/lookup?filename='
-        +encodeURIComponent(filename)+hashQuery,{signal:request.signal});
+        +encodeURIComponent(filename)+hashQuery+(chosen?'&platform='+encodeURIComponent(chosen):''),
+        {signal:request.signal});
       if(result?.error) throw new Error('Lookup returned an error');
     }catch(e){failed=true;}
     if(metadataLookup!==request) return;
     metadataLookup=null;
-    if(current() && output.isConnected && input.value.trim()===filename){
+    if(current() && output.isConnected && input.value.trim()===filename && (platform?.value||'')===chosen){
       if(failed){
         if(metadataCachedFilename===filename) metadataInvalidate();
         output.textContent='Lookup failed. Click Identify to retry.';
       }else{
         output.innerHTML=metaResult(result);
-        if(providerVerified && result?.found && result.title && result.matched_by){
+        if(providerVerified && !chosen && result?.found && result.title && result.matched_by){
           metadataCachedFilename=filename;
           metadataCachedResult=result;
         }else if(providerVerified && metadataCachedFilename===filename) metadataInvalidate();
@@ -10611,7 +11419,7 @@ RENDER.metadata=async()=>{
     const filename=input.value.trim();
     if(!providerVerified)
       output.textContent='Provider settings unavailable. Click Identify to try a fresh lookup.';
-    else if(filename && metadataCachedResult && metadataCachedFilename===filename)
+    else if(!platform?.value && filename && metadataCachedResult && metadataCachedFilename===filename)
       output.innerHTML=metaResult(metadataCachedResult);
     else output.textContent=filename
       ? 'Click Identify to run a lookup.' : 'Enter a filename to identify.';
@@ -10619,10 +11427,11 @@ RENDER.metadata=async()=>{
   input.onkeydown=e=>{
     if(e.key==='Enter'){e.preventDefault();lookup();}
   };
+  if(platform)platform.onchange=input.oninput;
   $('#mgo').onclick=lookup;
   if(!providerVerified)
     output.textContent='Provider settings unavailable. Click Identify to try a fresh lookup.';
-  else if(metadataCachedResult && metadataCachedFilename===input.value.trim())
+  else if(!platform?.value && metadataCachedResult && metadataCachedFilename===input.value.trim())
     output.innerHTML=metaResult(metadataCachedResult);
   else lookup();
   $('#mp-add').onclick=()=>addItem('metadataprovider');
@@ -10630,14 +11439,38 @@ RENDER.metadata=async()=>{
     editItem('metadataprovider', mine.items[Number(b.dataset.mpedit)]));
 };
 
+function metadataCredit(data){
+  if(!data?.source_url)return '';
+  const names={'MobyGames':'Data by MobyGames.com','LaunchBox Games Database':'LaunchBox Games Database'};
+  const name=names[data.source];
+  if(!name)return '';
+  try{
+    const source=new URL(data.source_url);
+    const expected=data.source==='MobyGames'?'www.mobygames.com':'gamesdb.launchbox-app.com';
+    if(source.protocol!=='https:'||source.host!==expected||source.username||source.password)return '';
+    return '<p class="help"><a href="'+esc(source.href)+'" target="_blank" rel="noopener noreferrer">'
+      +esc(name)+'</a></p>';
+  }catch(_){return '';}
+}
 const metaResult=d=>{
   if(!d||!d.matched_by) return '<div class="help">No answer.</div>';
   const badge = d.matched_by==='dat'
     ? '<span class="pill" style="background:var(--ok);color:#08210d">matched by DAT — exact</span>'
     : '<span class="pill">matched by filename — a guess</span>';
-  return '<div class="pcard"><h4>'+esc(d.title||'Not identified')+'</h4>'
+  let cover='';
+  if(d.cover_url&&['MobyGames','LaunchBox Games Database'].includes(d.source)){
+    try{
+      const url=new URL(d.cover_url);
+      const allowed=d.source==='MobyGames'
+        ?['www.mobygames.com','cdn.mobygames.com','mobygames.com']:['images.launchbox-app.com'];
+      if(url.protocol==='https:'&&allowed.includes(url.host)&&!url.username&&!url.password)
+        cover='<img width="120" loading="lazy" alt="Cover for '+esc(d.title)+'" referrerpolicy="no-referrer" src="'+esc(url.href)+'">';
+    }catch(_){}
+  }
+  return '<div class="pcard"><h4>'+esc(d.title||'Not identified')+'</h4>'+cover
     +'<div class="meta">'+badge+(d.source?'<span class="pill">'+esc(d.source)+'</span>':'')+'</div>'
     +(d.summary?'<div class="desc">'+esc(d.summary)+'</div>':'')
+    +metadataCredit(d)
     +(d.found?'':'<div class="help" style="margin:0">Configure a provider above to '
       +'turn this into a title, cover and description.</div>')+'</div>';
 };
@@ -10910,13 +11743,14 @@ RENDER.reports=async()=>{
 };
 
 // The optional guide uses the same editors and connection checks as Settings.
-const SETUP={step:0,mode:'organize',initialized:false};
+const SETUP={step:0,mode:'organize',initialized:false,picked:false,automatic:false,automaticTouched:false};
 const setupDatState=state=>state.dat_loading
   ?'<p class="help"><b>Loading DATs…</b> Verification starts when they are ready.</p>'
   :(state.dat_loaded?'<p class="help"><b>'+fmt(state.dat_loaded)+' DAT(s) loaded</b> · '+fmt(state.dat_games)+' games</p>':'');
 RENDER.setup=async()=>{
   const version=typeof pageVersion==='number'?pageVersion:null;
   const current=()=>version===null||(version===pageVersion&&activePage==='setup');
+  if(ROUTE_ARGS[0]==='quick-start')return renderSetupQuickStart(current);
   const state=await j('/api/v1/setup/status').catch(()=>null);
   if(!current())return;
   if(state&&state.dat_loading){
@@ -10932,15 +11766,26 @@ RENDER.setup=async()=>{
     setTimeout(poll,3000);
   }
   if(!state||state.error){
-    $('#page').innerHTML='<div class="card"><h3>Setup Guide</h3><p class="help">We could not read your setup. Refresh this page to try again.</p></div>';
+    $('#page').innerHTML='<div class="card"><h3>Setup Guide</h3><p class="help">We could not read your setup. Refresh this page to try again.</p><a class="btn ghost" href="#setup/quick-start">Quick Start reference</a></div>';
     return;
   }
-  if(!SETUP.initialized){SETUP.mode=state.mode||'organize';SETUP.initialized=true;}
+  presentSetupProfile(state);
+  const profileLocked=state.profile_source==='environment';
+  const effective=state.profile==='full'?'download':state.profile==='lite'?'organize':state.mode||'organize';
+  if(!SETUP.initialized){SETUP.mode=effective;SETUP.initialized=true;SETUP.automatic=state.automatic_downloads===true;}
+  if(profileLocked){SETUP.mode=effective;if(!SETUP.automaticTouched)SETUP.automatic=state.automatic_downloads===true;}
+  const mustChoose=!profileLocked&&!['lite','full'].includes(state.profile)&&!SETUP.picked;
+  if(mustChoose)SETUP.step=0;
+  const selectedProfile=SETUP.mode==='organize'?'lite':'full';
+  const shownProfile=profileName(selectedProfile);
+  const profileStatus='<p class="help"><b>Active: '+profileName(state.profile)+'</b>'
+    +(profileLocked?' (profile set by server operator; automatic downloads can be changed separately).':'. A different profile takes effect only when you finish.')
+    +'</p>';
   const titles=['Start here','Your library','Downloads','Search sources','Optional extras','Your next step'];
   const order=SETUP.mode==='organize'?[0,1,4,5]:[0,1,2,3,4,5];
   const active=SETUP.step;
   const added=rows=>rows.length?'<ul style="padding-left:20px;margin:12px 0">'
-    +rows.map(row=>'<li><b>'+esc(row.name)+'</b>'+(row.enabled?' <span class="pill" style="background:var(--ok);color:#08210d">✓ Proven &amp; Ready</span>':' <span class="help">(disabled)</span>')+'</li>').join('')+'</ul>':'';
+    +rows.map(row=>'<li><b>'+esc(row.name)+'</b>'+(row.enabled?' <span class="pill">Configured</span>':' <span class="help">(disabled)</span>')+'</li>').join('')+'</ul>':'';
   const action=(id,label)=>'<button class="btn ghost" id="'+id+'">'+label+'</button>';
   const hasLib=(state.libraries||[]).some(r=>r&&r.enabled!==false);
   const hasClient=(state.download_clients||[]).some(r=>r&&r.enabled!==false);
@@ -10948,7 +11793,7 @@ RENDER.setup=async()=>{
   const hasDat=(state.dat_loaded||0)>0;
   const proofPill=(ok,label)=>'<span class="proof-pill'+(ok?' ok':'')+'">'+(ok?'✓ ':'○ ')+'<b>'+label+'</b></span>';
   const proofBar='<div class="proof-bar"><div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">'
-    +'<span><b>Live Readiness Proof</b></span>'
+    +'<span><b>Setup checklist</b><small> Configured or loaded only; connections and playback are not tested here.</small></span>'
     +'<div class="row" style="flex-wrap:wrap;gap:6px">'
     +proofPill(hasLib,'Library')
     +(SETUP.mode==='download'?proofPill(hasClient,'Downloads')+proofPill(hasSource,'Search Sources'):'')
@@ -10957,8 +11802,10 @@ RENDER.setup=async()=>{
   let content='';
   if(active===0){
     content='<h3>Welcome to ROMarr</h3><p class="help">Let’s get one game into your library. Choose a starting point; you can add more connections later.</p>'
-      +'<div class="pick"><button data-setup-mode="organize" aria-pressed="'+(SETUP.mode==='organize')+'">ROMarr Lite · I already have ROMs<small>Use your own folders or connect a library you already run. Add search, downloads, or integrations whenever you need them.</small></button>'
-      +'<button data-setup-mode="download" aria-pressed="'+(SETUP.mode==='download')+'">Find and download games<small>Choose a library, a download client, and a search source. Use built-in engines or services you already run.</small></button></div>'
+      +profileStatus
+      +(mustChoose?'<p class="help">Choose Lite or Full to continue, or set up later to keep your current setup.</p>':'')
+      +'<div class="pick"><button data-setup-mode="organize" '+(profileLocked?'disabled':'')+' aria-pressed="'+(!mustChoose&&SETUP.mode==='organize')+'">ROMarr Lite - I already have ROMs<small>Organize, import, and verify files you already have. Starts with a library-focused menu; you can reveal integration tools at any time.</small></button>'
+      +'<button data-setup-mode="download" '+(profileLocked?'disabled':'')+' aria-pressed="'+(!mustChoose&&SETUP.mode==='download')+'">ROMarr Full - Find and download games<small>Choose a library, download client, and search sources. Nothing connects or starts downloading just because you choose Full.</small></button></div>'
       +'<p class="help" style="margin-top:16px"><b>ROMarr finds, checks and organizes games.</b> Your emulator plays them. <b>RomM</b> is an optional library frontend with playback support for supported systems. If you already use Sonarr or Radarr, the search-and-import workflow will feel familiar.</p>';
     content+='<p><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></p><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p><p class="help">If a full ROMarr server feels like a bit much, you’re always welcome to use our <a href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">standalone qBittorrent plugin ↗</a> directly with qBittorrent instead.</p>';
   }else if(active===1){
@@ -11000,7 +11847,7 @@ RENDER.setup=async()=>{
       +'<div id="setup-dat-state">'+setupDatState(state)+'</div>'
       +'<div class="field"><label for="setup-dat-path">Folder containing your DAT files</label><input id="setup-dat-path" value="'+esc(state.dat_path)+'" placeholder="/dats"></div>'
       +action('setup-dats','Check and load DATs')+'<div id="setup-dat-result" role="status" class="testline"></div>'
-      +'<h4 style="margin-top:22px">Connect Your Plugins (Self-Hosted Forges)</h4>'
+      +(SETUP.mode==='download'?'<h4 style="margin-top:22px">Connect Your Plugins (Self-Hosted Forges)</h4>'
       +'<p class="help"><b>ROMarr ships completely independent</b> with zero preinstalled plugins. Plugin repositories are hosted on dedicated self-hosted Git forges (<code>git.romarr.app</code>, <code>git.moveweight.com</code>, and <code>git.blizzhackers.net</code>) so your sources stay independent, fast, and always available.</p>'
       +(state.hub_available
         ?'<div class="row" style="flex-wrap:wrap;gap:8px;margin:10px 0">'
@@ -11011,41 +11858,54 @@ RENDER.setup=async()=>{
           +'<div id="setup-hub-result" role="status" class="testline"></div>'
           +'<p class="help"><b>Official starter pack</b> connects <code>git.romarr.app</code> and installs 5 freeware/homebrew sources (Archive.org, Homebrew Hub, Libretro Content, ScummVM Freeware, Universal-DB). <b>Community &amp; Unofficial catalogs</b> adds the MoveWeight, BlizzHackers, and Unofficial listings (all 60 plugins, including separated downloaders). See the <a href="https://github.com/BlizzHacker/rom-hub/wiki/Unofficial-search-plugins" target="_blank" rel="noopener">Unofficial Plugins Wiki</a> or <a href="https://romarr.app/#plugin-contact" target="_blank" rel="noopener">contact the maintainer</a>.</p>'
         :'<a class="btn ghost" href="#hub">Browse ROM Hub plugins</a>'
-          +'<p class="help">ROM Hub is not available in this installation. The Plugins page explains how to add it; your folder and indexer setup can still work.</p>');
+          +'<p class="help">ROM Hub is not available in this installation. The Plugins page explains how to add it; your folder and indexer setup can still work.</p>'):'');
   }else{
-    content='<h3>Choose your first small task</h3><p class="help">You’re ready to try one small task. Finishing this guide saves your choices; check History after your first import to confirm it worked. You can reopen this guide from <b>Settings → Setup Guide</b> whenever you need it.</p>'
+    content='<h3>'+shownProfile+': choose a first task</h3>'+profileStatus+'<p class="help">Finish to save the selected setup. Check History after your first import to confirm it worked.</p>'
       +(SETUP.mode==='organize'
         ?'<p><a class="btn" href="#manualimport">Preview existing ROMs</a></p><p class="help">Manual Import shows what ROMarr recognizes before you import. For missing games and DAT comparison, open <a href="#collections">Collections</a>. Exact duplicate cleanup starts with an audit under <a href="#stats">Stats</a>.</p>'
         :'<p><a class="btn" href="#search">Preview a game search</a></p><p class="help">Interactive Search shows the available releases before you choose one. Follow its progress in <a href="#queue">Queue</a>. If you prefer to start with files you already have, use <a href="#manualimport">Manual Import</a>.</p>')
+      +(((state.profile==='legacy'||!state.profile)&&!SETUP.picked)?'':'<label><input type="checkbox" id="setup-auto-downloads" '+(SETUP.automatic?'checked':'')+'> Allow automatic downloads</label><p class="help">Optional. Manual actions still require you to choose what to do.</p>')
       +'<h4 style="margin-top:22px">Want a dedicated player?</h4><p class="help">Cartridge is an optional companion for a RomM library. Choose the version for your device; ROMarr works without it.</p>'
       +'<div class="row" style="flex-wrap:wrap"><a class="btn ghost" href="https://github.com/BlizzHacker/romarr/releases/download/v1.8.0/Cartridge-Windows-Portable-0.2.0-x64.exe" target="_blank" rel="noopener">Cartridge for Windows</a><a class="btn ghost" href="https://apps.microsoft.com/detail/9MXC51W17LH4" target="_blank" rel="noopener">Cartridge for Xbox</a></div>'
       +'<h4 style="margin-top:22px">Mobile App Beta &amp; Community</h4><p class="help">Help ROMarr reach Google Play: join the testers group with the Google account you use on Play, then tap Become a tester. You can connect with the community on Discord or back ROMarr on Open Collective.</p>'
       +'<div class="row" style="flex-wrap:wrap"><a class="btn ghost" href="https://groups.google.com/g/romarr-testers" target="_blank" rel="noopener">📲 1. Join the Android testers group</a><a class="btn ghost" href="https://play.google.com/apps/testing/org.romarr.android" target="_blank" rel="noopener noreferrer">2. Become a tester on Google Play</a><a class="btn ghost" href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Join ROMarr Discord</a><a class="btn ghost" href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Support on Open Collective</a></div>'
       +'<p class="help">Stuck? You do not need to know the technical terms. Tell us the last step you reached. <a href="https://github.com/BlizzHacker/romarr/issues" target="_blank" rel="noopener">Open a GitHub issue</a> with your ROMarr version, what you expected, and the relevant error. Remove passwords and API keys from logs.</p>';
   }
-  $('#page').innerHTML='<div class="card" style="max-width:900px"><div class="row" style="justify-content:space-between"><span class="help">Setup Guide</span><button class="btn ghost" id="setup-dismiss">Set up later</button></div>'
+  $('#page').innerHTML='<div class="card" style="max-width:900px"><div class="row" style="justify-content:space-between"><span class="help">Setup Guide</span><div class="row"><a class="btn ghost" href="#setup/quick-start">Quick Start reference</a><button class="btn ghost" id="setup-dismiss">Set up later</button></div></div>'
     +proofBar
     +'<div class="row" style="flex-wrap:wrap;gap:6px;margin:12px 0 24px">'+order.map((step,n)=>
-      '<button class="chip '+(step===active?'on':'')+'" data-setup-step="'+step+'">'+(n+1)+'. '+titles[step]+'</button>').join('')+'</div>'
+      '<button class="chip '+(step===active?'on':'')+'" data-setup-step="'+step+'" '+(mustChoose&&step!==0?'disabled':'')+'>'+(n+1)+'. '+titles[step]+'</button>').join('')+'</div>'
     +content+'<div class="row" style="margin-top:24px;justify-content:space-between">'
     +'<button class="btn ghost" id="setup-back" '+(active===0?'disabled':'')+'>Back</button>'
     +'<span class="row">'+(active>0&&active<5?'<button class="btn ghost" id="setup-skip">Skip this step</button>':'')
-    +'<button class="btn" id="setup-next">'+(active===5?'Finish guide':'Continue')+'</button></span></div></div>';
-  const finish=async()=>{
+    +'<button class="btn" id="setup-next" '+(mustChoose?'disabled':'')+'>'+(active===5?'Finish guide':'Continue')+'</button></span></div></div>';
+  const finish=async(applyProfile=true)=>{
+    const body={mode:applyProfile?SETUP.mode:state.mode||'organize'};
+    if(applyProfile){
+      if(SETUP.picked&&!profileLocked)body.profile=selectedProfile;
+      if(SETUP.automaticTouched)body.automatic_downloads=SETUP.automatic;
+    }
     const result=await j('/api/v1/setup/complete',{method:'POST',
-      headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:SETUP.mode})}).catch(()=>({error:'Could not save. Please try again.'}));
-    if(result.error){toast(result.error);return;}
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).catch(()=>({error:'Could not save. Please try again.'}));
+    if(!result||result.error){toast(result?.error||'Could not save setup.');return;}
+    presentSetupProfile(result);
+    SETUP.initialized=false;SETUP.picked=false;SETUP.automaticTouched=false;SETUP.step=0;
     go('library');
   };
-  $('#setup-dismiss').onclick=finish;
+  $('#setup-dismiss').onclick=()=>finish(false);
+  const auto=$('#setup-auto-downloads');
+  if(auto)auto.onchange=()=>{SETUP.automatic=auto.checked;SETUP.automaticTouched=true;};
   $('#setup-back').onclick=()=>{SETUP.step=order[Math.max(0,order.indexOf(active)-1)];RENDER.setup();};
-  const next=()=>{if(active===5){finish();return;}SETUP.step=order[order.indexOf(active)+1];RENDER.setup();};
+  const next=()=>{if(mustChoose)return;if(active===5){finish();return;}SETUP.step=order[order.indexOf(active)+1];RENDER.setup();};
   $('#setup-next').onclick=next;
   const skip=$('#setup-skip');if(skip)skip.onclick=next;
   document.querySelectorAll('[data-setup-step]').forEach(btn=>btn.onclick=()=>{
+    if(mustChoose)return;
     SETUP.step=Number(btn.dataset.setupStep);RENDER.setup();});
   document.querySelectorAll('[data-setup-mode]').forEach(btn=>btn.onclick=()=>{
-    SETUP.mode=btn.dataset.setupMode;RENDER.setup();});
+    if(profileLocked)return;
+    if(SETUP.mode!==btn.dataset.setupMode){SETUP.automatic=btn.dataset.setupMode===effective&&state.automatic_downloads===true;SETUP.automaticTouched=false;}
+    SETUP.mode=btn.dataset.setupMode;SETUP.picked=true;RENDER.setup();});
   const bind=(id,fn)=>{const button=$('#'+id);if(button)button.onclick=fn;};
   const saved=()=>{if(current())RENDER.setup();};
   bind('setup-folder',()=>editItem('library',{type:'folder',name:'My ROMs',path:state.library_path,is_default:true},saved));
@@ -11127,7 +11987,7 @@ RENDER.setup=async()=>{
   });
 };
 
-RENDER.getstarted=async()=>{
+async function renderSetupQuickStart(current){
   // The question a capable new self-hoster actually asked: "if I host ROMs,
   // where do I play them?" ROMarr acquires and files; something else plays.
   // Saying so plainly beats implying ROMarr is a frontend it is not.
@@ -11137,6 +11997,7 @@ RENDER.getstarted=async()=>{
     j('/api/v1/library').catch(()=>({items:[]})),
     j('/api/platforms').catch(()=>({platforms:[]}))
   ]);
+  if(!current())return;
   const items=libs.items||[];
   const platforms=plat.platforms||[];
   const ok=x=>x?'<span class="pill" style="background:var(--ok);color:#08210d">ready</span>'
@@ -11176,10 +12037,10 @@ RENDER.getstarted=async()=>{
      +'<td class="help" style="margin:0">'+what+'</td></tr>':'';
 
   $('#page').innerHTML=
-    '<div class="card"><h3>Quick Start</h3>'
+    '<div class="card"><h3>Get Started</h3>'
     +'<p class="help">Find, verify, and organize your games in minutes. Press <b>Ctrl+K</b> (or <b>⌘K</b>) anywhere to jump to any game, search, or setting.</p>'
     +'<div class="row" style="flex-wrap:wrap;gap:10px;margin:12px 0">'
-    +'<a class="btn" href="#setup">Open Setup Guide</a>'
+    +'<a class="btn" href="#setup">Back to setup steps</a>'
     +'<a class="btn ghost" href="#search">Interactive Search</a>'
     +'<a class="btn ghost" href="#hub">Starter Plugins</a>'
     +'<a class="btn ghost" href="#manualimport">Adopt Existing ROMs</a>'
@@ -11251,12 +12112,85 @@ RENDER.getstarted=async()=>{
     +'If you want a whole system at once, <a href="#collections">Collections</a> '
     +'compares a DAT against your shelf and requests only what is missing.'
     +'</p></div>';
-};
+}
 
 // Shared torrent clients also hold films and TV. The picker lists only
 // game-looking torrents; the rest are fetched too but stay hidden until
 // "Show them anyway" reveals them in place, so DAT, platform and plan
 // choices already made on this page are kept.
+function arcadeRebuildCard(st){
+  if(!st.arcade_layouts)return '';
+  const platforms=[['arcade','Arcade / MAME'],['neogeoaes','Neo Geo AES'],['neogeomvs','Neo Geo MVS']];
+  return `<details class="adv" style="margin-top:16px"><summary>Rebuild an arcade set (Igir)</summary>
+    <section class="card" style="margin-top:8px" id="arcade-rebuild">
+      <p class="help">Use a MAME XML DAT with parent and clone entries. Preview what Igir can match; a rebuild writes a separate set and leaves the original alone.</p>
+      <form id="arc-rebuild-form">
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="arc-platform">Platform</label>
+          <select id="arc-platform">${platforms.map(([v,label])=>`<option value="${v}">${label}</option>`).join('')}</select>
+          <label for="arc-layout">Set layout</label>
+          <select id="arc-layout" required><option value="">Choose a layout</option>
+            ${Object.entries(st.arcade_layouts).map(([v,label])=>`<option value="${esc(v)}">${esc(label)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+          <label for="arc-source">Source library folder</label><input id="arc-source" required maxlength="4096" placeholder="/library/arcade">
+          <label for="arc-dat">MAME DAT file</label><input id="arc-dat" required maxlength="4096"
+            placeholder="${esc(st.arcade_dat_root?st.arcade_dat_root+'/MAME.dat':'/config/dats/MAME.dat')}">
+        </div>
+        <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button type="submit" class="btn ghost">Preview rebuild</button>
+          <button type="button" class="btn" id="arc-apply" hidden>Build separate set</button>
+        </div>
+      </form>
+      <div id="arc-result" style="margin-top:8px" aria-live="polite"></div>
+    </section></details>`;
+}
+function wireArcadeRebuild(current){
+  const form=$('#arc-rebuild-form');
+  if(!form)return;
+  const out=$('#arc-result'), apply=$('#arc-apply');
+  let token='', pending=false, request=0;
+  const data=()=>({platform:$('#arc-platform').value,layout:$('#arc-layout').value,
+    source:$('#arc-source').value.trim(),dat:$('#arc-dat').value.trim()});
+  const mode=()=>{
+    token='';apply.hidden=true;
+    if(!pending)out.textContent='';
+    request++;
+  };
+  form.oninput=mode;
+  form.onchange=mode;
+  const send=async(build)=>{
+    if(pending||!form.reportValidity()||(build&&!token))return;
+    pending=true;
+    const ticket=++request, payload=data();
+    if(build)Object.assign(payload,{apply:true,preview_token:token});
+    token='';apply.hidden=true;
+    const controls=[...form.elements];
+    controls.forEach(x=>x.disabled=true);
+    out.textContent=build?'Igir is copying and verifying the separate set…':'Reading the DAT and checking source archives…';
+    const result=await j('/api/v1/collection/arcade-rebuild',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify(payload)})
+      .catch(()=>({error:'Could not read the Igir result.'}));
+    pending=false;
+    if(!current()||ticket!==request)return;
+    controls.forEach(x=>x.disabled=false);
+    if(!result.ok){out.textContent=[result.error,result.detail].filter(Boolean).join(' ');return;}
+    const counts=result.counts||{};
+    const summary=`${counts.FOUND||0} complete · ${counts.MISSING||0} missing · ${counts.UNUSED||0} unused`;
+    const location=result.output||result.output_parent;
+    out.innerHTML=`<p class="help"><b>${esc(summary)}</b> · ${result.output?'Built in':'Output parent'} <code>${esc(location)}</code>.</p>
+      ${result.rows?.length?`<div class="tablewrap"><table><thead><tr><th>Set</th><th>Status</th>
+        <th>${result.output?'Output files':'Matching source files'}</th></tr></thead><tbody>
+        ${result.rows.map(row=>`<tr><td>${esc(row.set||'—')}</td><td>${esc(row.status)}</td>
+          <td>${esc(row.files||'—')}</td></tr>`).join('')}</tbody></table></div>`:''}
+      ${result.truncated?'<p class="help">Showing the first 100 rows.</p>':''}
+      ${!result.output&&!result.preview_token?'<p class="help">No current build is ready. Check the source and preview again.</p>':''}`;
+    if(result.preview_token){token=result.preview_token;apply.hidden=false;}
+  };
+  form.onsubmit=e=>{e.preventDefault();send(false);};
+  apply.onclick=()=>send(true);
+}
 RENDER.collections=async()=>{
   const version=pageVersion;
   const current=()=>activePage==='collections'&&pageVersion===version;
@@ -11347,6 +12281,7 @@ RENDER.collections=async()=>{
        +'<span class="help" style="margin:0">Reads the DAT and your library. Nothing is downloaded.</span></div>'
       :collectionsNoDat())
     +'<div id="cres" style="margin-top:16px"></div></div>'
+    +arcadeRebuildCard(st)
     +'<details class="adv" style="margin-top:16px"><summary>Advanced: Fill a set from a whole-set torrent you already have (optional)</summary>'
     +'<div class="card" style="margin-top:8px"><h3>Fill a set from a torrent you already have (optional)</h3>'
     +(sourceState.errors||[]).map(error=>'<div class="panel-note panel-warn">'+esc(error)+'</div>').join('')
@@ -11382,9 +12317,16 @@ RENDER.collections=async()=>{
          +'then come back here.</p>'))
     +'<div id="csrc-jobs" style="margin-top:10px"></div></div></details>'
     +'<div class="card" style="margin-top:16px"><h3>Sets in progress</h3>'
-    +'<p class="help">Each set requests a few titles per pass, by itself every '+esc(String(passMinutes))
-    +' minutes. <b>Run next</b> does a pass now. Requested games show up under Queue and Wanted like any other request.</p>'
-    +'<div id="cbatch"></div></div>';
+    +'<p class="help">Each set requests a few titles per pass, by itself every <span id="collection-pass-minutes">'
+    +esc(String(passMinutes))+'</span> minutes. <b>Run next</b> does a pass now. Requested games show up under Queue and Wanted like any other request.</p>'
+    +'<div id="cbatch"></div></div>'
+    +inlineConfig('collection-schedule-settings','Collection schedule',
+      fld('collection_batch_interval_minutes','Minutes between automatic set passes',passMinutes,
+        'number','required min="1" max="2147483647" step="1"'));
+  wireInlineConfig('collection-schedule-settings',saved=>{
+    $('#collection-pass-minutes').textContent=String(saved.collection_batch_interval_minutes);
+  });
+  wireArcadeRebuild(current);
   const showAllSources=$('#csrc-show-all');
   if(showAllSources)showAllSources.onclick=e=>{
     e.preventDefault();
@@ -11810,6 +12752,271 @@ function wireCollectionPlanRows(root,titles){
   refresh();
 }
 
+let conversionWork=null, conversionCleanup=null;
+RENDER.conversion=()=>{
+  const version=pageVersion, current=()=>activePage==='conversion'&&pageVersion===version;
+  const page=$('#page');
+  page.innerHTML=`<section class="card"><h3>Plan a conversion</h3>
+    <p class="help">Preview a folder before writing anything. A run converts selected items through Compressatorium and keeps every original. <a href="#hub">Manage Compressatorium in Plugins</a>.</p>
+    <form id="cv-form">
+      <fieldset id="cv-fields" style="border:0;padding:0;margin:0">
+        <div class="row">
+          <label>Source folder <input id="cv-dir" placeholder="/library/psx" maxlength="1024" required></label>
+          <label>Output folder (optional) <input id="cv-output" placeholder="Beside the originals" maxlength="1024"></label>
+        </div>
+        <div class="row">
+          <label>Platform <select id="cv-platform" aria-label="Platform"><option value="">Detect from folder</option></select></label>
+          <label>Player <select id="cv-player" aria-label="Player" disabled><option value="">Platform default</option></select></label>
+          <label>Target format <select id="cv-format" aria-label="Target format" disabled><option value="">Recommend for player</option></select></label>
+          <button type="submit" class="btn">Preview conversion</button>
+        </div>
+      </fieldset>
+    </form>
+    <p id="cv-message" class="help" role="status"></p>
+    <div id="cv-plan"></div>
+  </section>
+  <section class="card"><h3>Run history</h3>
+    <div class="row">
+      <label>Recorded run <select id="cv-runs" aria-label="Recorded run"><option value="">Choose a run</option></select></label>
+      <button type="button" id="cv-refresh" class="btn ghost">Refresh history</button>
+    </div>
+    <p id="cv-history-status" class="help" role="status"></p>
+    <div id="cv-detail"></div>
+  </section>`;
+  const q=s=>page.querySelector(s);
+  const platform=q('#cv-platform'), player=q('#cv-player'), format=q('#cv-format');
+  const plans=q('#cv-plan'), messages=q('#cv-message'), detail=q('#cv-detail');
+  const history=q('#cv-runs'), histStatus=q('#cv-history-status');
+  const post=(verb,body)=>j('/api/v1/conversion/'+verb,{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const params=()=>({directory:q('#cv-dir').value.trim(),output_dir:q('#cv-output').value.trim(),
+    platform:platform.value,player:player.value,format:format.value});
+  const opts=(rows,label)=>'<option value="">'+esc(label)+'</option>'
+    +rows.map(([value,text])=>'<option value="'+esc(value)+'">'+esc(text)+'</option>').join('');
+  const counts=c=>Object.entries(c||{}).map(([k,v])=>fmt(v)+' '+k).join(' · ')||'No items';
+  const table=(headers,rows)=>`<div style="overflow-x:auto"><table><thead><tr>${headers.map(h=>'<th scope="col">'+esc(h)+'</th>').join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  let formatRows=[], planSeq=0, formatSeq=0, historySeq=0, detailSeq=0;
+  let previewing=false, formatsLoading=false, loadingHistory=false;
+  const sync=()=>{
+    q('#cv-fields').disabled=Boolean(conversionWork)||Boolean(conversionCleanup)||previewing||formatsLoading;
+    history.disabled=Boolean(conversionCleanup)||loadingHistory;
+    q('#cv-refresh').disabled=Boolean(conversionCleanup)||loadingHistory;
+    const go=q('#cv-run');
+    if(go)go.disabled=Boolean(conversionWork)||Boolean(conversionCleanup)||!plans.querySelector('.cv-source:checked');
+    detail.querySelectorAll('.cv-original').forEach(c=>{c.disabled=Boolean(conversionCleanup);});
+    const clean=q('#cv-clean');
+    if(clean)clean.disabled=Boolean(conversionWork)||Boolean(conversionCleanup)||!detail.querySelector('.cv-original:checked');
+  };
+  const clearPlan=()=>{
+    ++planSeq;
+    plans.innerHTML='';
+    messages.textContent='';
+  };
+  q('#cv-dir').oninput=clearPlan;
+  q('#cv-output').oninput=clearPlan;
+  format.onchange=clearPlan;
+  const updateTargets=()=>{
+    const picked=formatRows.find(p=>p.player===player.value)||formatRows.find(p=>p.selected);
+    format.disabled=!picked;
+    format.innerHTML=opts((picked?.formats||[]).filter(f=>f.supported).map(f=>[f.id,f.label]),
+      'Recommend for player');
+  };
+  player.onchange=()=>{clearPlan();updateTargets();};
+  platform.onchange=async()=>{
+    clearPlan();
+    const ticket=++formatSeq, slug=platform.value;
+    formatRows=[];
+    player.innerHTML=opts([],'Platform default');
+    player.disabled=true;
+    updateTargets();
+    if(!slug)return;
+    formatsLoading=true;
+    sync();
+    try{
+      const result=await j('/api/v1/conversion/formats?platform='+encodeURIComponent(slug),undefined,true);
+      if(!current()||ticket!==formatSeq)return;
+      formatRows=result.players||[];
+      player.innerHTML=opts(formatRows.map(p=>[p.player,p.label]),'Platform default');
+      player.disabled=!formatRows.length;
+      updateTargets();
+    }catch{
+      if(current()&&ticket===formatSeq)messages.textContent='Could not load players and formats. The preview can use platform defaults.';
+    }finally{
+      if(current()&&ticket===formatSeq){formatsLoading=false;sync();}
+    }
+  };
+  j('/api/v1/conversion/formats',undefined,true).then(data=>{
+    if(!current())return;
+    const labels=new Map(PLATFORMS.map(p=>[p.slug,p.name]));
+    const slugs=[...new Set([...labels.keys(),...data.platforms])];
+    const rows=slugs.map(slug=>[slug,labels.get(slug)||slug]).sort((a,b)=>a[1].localeCompare(b[1]));
+    platform.innerHTML=opts(rows,'Detect from folder');
+  }).catch(()=>{
+    if(!current())return;
+    platform.innerHTML=opts(PLATFORMS.map(p=>[p.slug,p.name]),'Detect from folder');
+  });
+
+  const readRun=async id=>{
+    const ticket=++detailSeq;
+    detail.innerHTML='';
+    if(!id)return;
+    histStatus.textContent='Reading the run…';
+    try{
+      const data=await j('/api/v1/conversion/runs?id='+encodeURIComponent(id),undefined,true);
+      if(!current()||ticket!==detailSeq)return;
+      histStatus.textContent='';
+      showRun(data);
+    }catch{
+      if(current()&&ticket===detailSeq)histStatus.textContent='Could not read this run. Refresh history and try again.';
+    }
+  };
+  const refreshHistory=async selected=>{
+    const ticket=++historySeq;
+    loadingHistory=true;
+    sync();
+    try{
+      const data=await j('/api/v1/conversion/runs',undefined,true);
+      if(!current()||ticket!==historySeq)return;
+      const rows=(data.runs||[]).filter(r=>r.run_id).map(r=>[r.run_id,
+        fmtDateTime(r.created)+' · '+r.root+' · '+counts(r.counts)]);
+      history.innerHTML=opts(rows,rows.length?'Choose a run':'No recorded runs');
+      history.value=rows.some(r=>r[0]===selected)?selected:'';
+      histStatus.textContent='';
+      if(history.value)await readRun(history.value);
+    }catch{
+      if(current()&&ticket===historySeq)histStatus.textContent='Could not refresh run history.';
+    }finally{
+      if(current()&&ticket===historySeq){loadingHistory=false;sync();}
+    }
+  };
+  history.onchange=()=>{histStatus.textContent='';readRun(history.value);};
+  q('#cv-refresh').onclick=()=>refreshHistory(history.value);
+
+  function showRun(data){
+    const rows=(data.items||[]).map((item,i)=>{
+      const eligible=item.status==='verified'&&item.cleanup?.eligible&&!item.cleanup.done;
+      const files=(item.payload||[]).map(file=>file.path);
+      const summary=item.cleanup?.done?'Originals already cleaned up':item.error||item.cleanup?.reason||'';
+      return `<tr><td>${eligible&&files.length?`<label><input type="checkbox" class="cv-original" data-index="${i}" aria-label="Select originals for ${esc(item.source)}"> Select</label>`:'—'}</td>
+        <td>${esc(item.source)}${files.length?`<details><summary>Original files (${fmt(files.length)})</summary><ul>${files.map(f=>'<li>'+esc(f)+'</li>').join('')}</ul></details>`:''}</td>
+        <td>${esc(item.status)}</td><td>${esc(item.output||'—')}</td><td>${esc(summary)}</td></tr>`;
+    }).join('');
+    const cleanupLog=(data.cleanup_log||[]).flatMap(l=>[...(l.results||[]),...(l.playlists||[])]
+      .map(r=>[l.at,r]));
+    detail.innerHTML=`<p class="help"><strong>${esc(data.run_id)}</strong> · ${esc(counts(data.counts))}</p>
+      ${data.error?'<p role="alert">'+esc(data.error)+'</p>':''}
+      ${rows?table(['Cleanup','Source','Result','Output','Notes'],rows):'<p class="help">No recorded items.</p>'}
+      ${cleanupLog.length?`<details open><summary>Cleanup log</summary><ul>${cleanupLog.map(([at,r])=>
+        `<li>${esc(fmtDateTime(at))}: ${esc(r.status)} · ${esc(r.source||r.playlist)}${r.reason?' · '+esc(r.reason):''}</li>`).join('')}</ul></details>`:''}
+      ${(data.items||[]).some(i=>i.status==='verified'&&i.cleanup?.eligible&&!i.cleanup.done&&i.payload?.length)?
+        '<p class="help">Cleanup permanently removes selected originals. ROMarr rechecks that the verified outputs and originals have not changed. Completed multi-disc sets may update their original playlists.</p><button type="button" id="cv-clean" class="btn danger" disabled>Remove selected originals…</button>':''}`;
+    detail.querySelectorAll('.cv-original').forEach(c=>c.onchange=sync);
+    const clean=q('#cv-clean');
+    if(clean)clean.onclick=()=>{
+      if(Boolean(conversionCleanup)||conversionWork||!current())return;
+      const selected=[...detail.querySelectorAll('.cv-original:checked')].map(c=>data.items[Number(c.dataset.index)]);
+      if(!selected.length)return;
+      const originals=selected.reduce((n,i)=>n+i.payload.length,0);
+      if(!confirm(`Permanently remove ${originals} original file(s) from ${selected.length} selected conversion(s)? Verified outputs stay. This cannot be undone.`))return;
+      const work={id:data.run_id};
+      work.request=post('cleanup',{run_id:work.id,only:selected.map(i=>i.source),authorize:true})
+        .finally(()=>{if(conversionCleanup===work)conversionCleanup=null;});
+      conversionCleanup=work;
+      watchCleanup(work);
+      sync();
+    };
+    sync();
+  }
+
+  function watchCleanup(work){
+    histStatus.textContent='Rechecking selected originals and verified outputs…';
+    work.request.then(async res=>{
+      if(!current())return;
+      if(!res.ok){histStatus.textContent=res.error||'Cleanup was refused.';return;}
+      const summary=Object.create(null);
+      for(const item of res.results||[])summary[item.status]=(summary[item.status]||0)+1;
+      await refreshHistory(work.id);
+      if(current())histStatus.textContent='Cleanup result: '+counts(summary)+'. See the cleanup log for each item.';
+    }).catch(()=>{
+      if(current())histStatus.textContent='Cleanup result unavailable. Check history before retrying.';
+    }).finally(()=>{if(current())sync();});
+  }
+
+  function showPlan(data,body,ticket){
+    const totals=data.totals||{}, savings=totals.estimated_saving_bytes||[0,0];
+    const items=data.items||[];
+    const ready=items.filter(i=>i.status==='ready').length;
+    const rows=items.map((item,i)=>`<tr>
+      <td>${item.status==='ready'?`<label><input type="checkbox" class="cv-source" data-index="${i}" aria-label="Select ${esc(item.source)}"> Select</label>`:'—'}</td>
+      <td>${esc(item.source)}</td><td>${esc(item.status)}</td><td>${esc(item.expected_output||item.format||'—')}</td>
+      <td>${[item.reason,item.verification,...(item.warnings||[])].filter(Boolean).map(esc).join('<br>')}</td>
+      </tr>`).join('');
+    plans.innerHTML=`<p class="help">${esc(data.platform||'Unknown platform')} · ${esc(data.player||'Default player')} · ${esc(counts(totals.by_status))}.
+      ${ready?'Estimated savings for all ready items: '+fmtBytes(savings[0])+' to '+fmtBytes(savings[1])+'. ':''}No files were written.</p>
+      ${(data.notes||[]).map(n=>'<p class="help">'+esc(n)+'</p>').join('')}
+      ${rows?table(['Convert','Source','Plan','Target','Verification / notes'],rows):'<p class="help">No files were found.</p>'}
+      ${(data.sets||[]).length?'<details><summary>Multi-disc sets</summary><ul>'+data.sets.map(s=>'<li>'+esc(s.title)+': '+esc((s.problems||[]).join('; ')||'Playlist groups the discs')+'</li>').join('')+'</ul></details>':''}
+      ${ready?'<div class="row"><button type="button" id="cv-all" class="btn ghost">Select all ready</button><button type="button" id="cv-run" class="btn" disabled>Run selected conversions</button></div>':''}`;
+    plans.querySelectorAll('.cv-source').forEach(c=>c.onchange=sync);
+    const all=q('#cv-all');
+    if(all)all.onclick=()=>{plans.querySelectorAll('.cv-source').forEach(c=>{c.checked=true;});sync();};
+    const run=q('#cv-run');
+    if(run)run.onclick=()=>{
+      if(!current()||ticket!==planSeq||conversionWork||Boolean(conversionCleanup))return;
+      const only=[...plans.querySelectorAll('.cv-source:checked')].map(c=>items[Number(c.dataset.index)].source);
+      if(!only.length)return;
+      plans.innerHTML='';
+      messages.textContent='Conversion request in progress. The server does not report per-file progress. Originals are kept.';
+      const work=post('run',{...body,only,dry_run:false}).finally(()=>{if(conversionWork===work)conversionWork=null;});
+      conversionWork=work;
+      sync();
+      watchRun(work);
+    };
+    sync();
+  }
+  function watchRun(work){
+    work.then(async data=>{
+      if(!current())return;
+      messages.textContent=data.error?(data.run_id?'Run stopped: ':'Conversion was not started: ')+data.error:
+        'Run finished: '+counts(data.counts)+'. No originals were removed by the run.';
+      await refreshHistory(data.run_id||history.value);
+    }).catch(()=>{
+      if(!current())return;
+      messages.textContent='Run result unavailable. Check run history before retrying. The server may still be working.';
+      refreshHistory(history.value);
+    }).finally(()=>{if(current())sync();});
+  }
+  q('#cv-form').onsubmit=async e=>{
+    e.preventDefault();
+    if(previewing||conversionWork||Boolean(conversionCleanup)||formatsLoading)return;
+    const body=params();
+    clearPlan();
+    const ticket=planSeq;
+    if(!body.directory){messages.textContent='Enter a source folder.';return;}
+    previewing=true;
+    messages.textContent='Reading the folder…';
+    sync();
+    try{
+      const data=await post('preview',body);
+      if(!current()||ticket!==planSeq)return;
+      if(data.error){messages.textContent=data.error;return;}
+      messages.textContent='';
+      showPlan(data,body,ticket);
+    }catch{
+      if(current()&&ticket===planSeq)messages.textContent='Could not preview the folder.';
+    }finally{
+      if(current()){previewing=false;sync();}
+    }
+  };
+  if(conversionWork){
+    messages.textContent='Conversion request in progress. The server does not report per-file progress.';
+    watchRun(conversionWork);
+  }
+  if(conversionCleanup){watchCleanup(conversionCleanup);sync();}
+  else refreshHistory('');
+};
+
+const manualBrowserUpload={files:[],receipt:null,busy:false,message:'',paint:()=>{}};
 RENDER.manualimport=async()=>{
   $('#page').innerHTML='<div class="card"><h3>Manual Import</h3>'
     +'<p class="help">Point ROMarr at a directory you already have. It works out '
@@ -11820,6 +13027,19 @@ RENDER.manualimport=async()=>{
     +'border:1px solid var(--line);border-radius:6px">'
     +'<button class="btn" id="miscan">Scan</button></div>'
     +'<div id="mires" style="margin-top:14px"></div></div>';
+
+  const uploadPanel=document.createElement('section');
+  uploadPanel.className='card';
+  uploadPanel.innerHTML='<h3>Upload from this device</h3>'
+    +'<p class="help">Drop files here or choose files. Add all tracks of a disc together. Uploads are staged only; preview and confirm before importing. Stay in this browser tab to resume if the connection drops.</p>'
+    +'<div class="row"><label>Choose ROM files <input id="mi-upload-input" type="file" multiple></label></div>'
+    +'<p class="help" id="mi-upload-files"></p><progress id="mi-upload-progress" aria-label="Uploaded bytes" hidden></progress>'
+    +'<p class="help" id="mi-upload-msg" role="status"></p><div class="row">'
+    +'<button type="button" class="btn" id="mi-upload-go" disabled>Stage selected files</button>'
+    +'<button type="button" class="btn" id="mi-upload-review" hidden>Preview uploaded files</button>'
+    +'<button type="button" class="btn ghost" id="mi-upload-discard" hidden>Discard staged files</button></div>';
+  const page=$('#page');
+  page.insertBefore(uploadPanel,page.firstChild);
 
   const opts=sel=>PLATFORMS.map(p=>'<option value="'+esc(p.slug)+'"'
       +(p.slug===sel?' selected':'')+'>'+esc(p.name)+'</option>').join('');
@@ -11861,7 +13081,7 @@ RENDER.manualimport=async()=>{
       return;
     }
     const bad=(d.refused||[])[0]||{};
-    st.innerHTML='<span style="color:var(--bad)">'+esc(bad.reason||'refused')+'</span>';
+    st.innerHTML='<span style="color:var(--bad)">'+esc(bad.reason||d.reason||'refused')+'</span>';
     btn.disabled=false;
     if(bad.needs_force){
       // Never a silent reinterpretation: forcing is a second, separate act,
@@ -11874,6 +13094,43 @@ RENDER.manualimport=async()=>{
           +'ROMarr will not claim it is verified.')) adopt(row,true);
       };
     }
+  }
+
+  async function patchImport(row){
+    const btn=row.querySelector('.mi-patch');
+    const normal=row.querySelector('.mi-go');
+    const st=row.querySelector('.mi-st');
+    const filename=row.querySelector('.mi-sidecar').value;
+    const ips=filename.toLowerCase().endsWith('.ips');
+    const digest=ips?prompt('Enter the expected SHA-256 of the original ROM from a trusted patch source. IPS does not check the original ROM by itself.',''):'';
+    if(digest===null)return;
+    if(ips&&!/^[a-f0-9]{64}$/i.test(digest.trim())){
+      st.textContent='Enter a 64-character SHA-256.'; return;
+    }
+    const body={path:row.dataset.path,platform:row.querySelector('.mi-pf').value,
+      sidecar:filename,expected_sha256:digest.trim()};
+    const send=(payload)=>j('/api/v1/manualimport/patch',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    btn.disabled=true;
+    if(normal)normal.disabled=true;
+    st.textContent='Reviewing patch…';
+    try{
+      const d=await send(body);
+      if(!row.isConnected)return;
+      if(!d.ok||!d.preview||!d.review){st.textContent=d.error||'Could not preview patch.';return;}
+      const out=d.preview;
+      if(!confirm('Import a patched copy?\n\n'+filename+' → '+out.filename+'\n'
+        +d.library+' / '+d.directory+'\n\nSource SHA-256: '+out.base_sha256
+        +'\nOutput SHA-256: '+out.output_sha256+'\n\nThe original ROM and patch will not be changed.')){
+        st.textContent='Patch not imported.'; return;
+      }
+      const saved=await send({...body,confirm:true,review:d.review});
+      if(!row.isConnected)return;
+      st.textContent=saved.ok
+        ?'Imported patched copy: '+saved.imported.filename+(saved.warning?' ('+saved.warning+')':'')
+        :saved.error||'Could not import patched copy.';
+    }catch(_){st.textContent='Patch request failed.';}
+    finally{btn.disabled=false;if(normal)normal.disabled=false;}
   }
 
   const miView=typeof pageVersion==='number'?pageVersion:null;
@@ -11913,7 +13170,12 @@ RENDER.manualimport=async()=>{
            +'<td><select class="mi-pf">'+opts(x.platform)+'</select></td>'
            +'<td class="help" style="margin:0">'+esc(x.reason)+'</td>'
            +'<td>'+(x.hollow?'<span class="pill" style="background:var(--bad);color:#2a0b0b" title="'+esc(x.hollow)+'">EMPTY FILE</span><br>':'')+verdict(x.verdict)+headerPill(x)+'</td>'
-           +'<td><button class="btn mi-go">Import</button></td>'
+           +'<td><button class="btn mi-go">Import</button>'
+           +((x.patch_sidecars||[]).length
+             ?'<div><select class="mi-sidecar" aria-label="Matching patch">'
+              +x.patch_sidecars.map(name=>'<option value="'+esc(name)+'">'+esc(name)+'</option>').join('')
+              +'</select> <button class="btn ghost mi-patch">Review patch import</button></div>'
+             :'')+'</td>'
            +'<td class="mi-st help" style="margin:0"></td></tr>').join('')
          +'</tbody></table>'
         :'<div class="empty-cat"><b>Nothing importable there</b>'
@@ -11923,12 +13185,19 @@ RENDER.manualimport=async()=>{
     if(prev)prev.onclick=()=>scanPage(path,Math.max(0,offset-miPageSize));
     if(next)next.onclick=()=>scanPage(path,d.next_offset);
     out.querySelectorAll('.mi-pf').forEach(el=>enhancePlatformSelect(el));
+    const uploaded=path===manualBrowserUpload.receipt?.directory;
     out.querySelectorAll('tbody tr').forEach(row=>{
       const btn=row.querySelector('.mi-go');
-      if(btn) btn.onclick=()=>adopt(row,false);
+      if(btn) btn.onclick=()=>{
+        if(uploaded&&!confirm('Import this staged file into your selected library?'))return;
+        adopt(row,false);
+      };
+      const patch=row.querySelector('.mi-patch');
+      if(patch)patch.onclick=()=>patchImport(row);
     });
     const all=out.querySelector('#miall');
     if(all) all.onclick=async()=>{
+      if(uploaded&&!confirm('Import the verified staged files on this page?'))return;
       all.disabled=true;
       // Verified only. A bulk button that also forced bad dumps would be a
       // way to override verification without ever deciding to.
@@ -11939,6 +13208,125 @@ RENDER.manualimport=async()=>{
     };
   }
   $('#miscan').onclick=()=>scanPage($('#mipath').value,0);
+  const upload = manualBrowserUpload;
+  const byUpload = selector => uploadPanel.querySelector(selector);
+  const uploadInput = byUpload('#mi-upload-input');
+  const uploadGo = byUpload('#mi-upload-go');
+  const uploadDiscard = byUpload('#mi-upload-discard');
+  const uploadReview = byUpload('#mi-upload-review');
+  const uploadMessage = byUpload('#mi-upload-msg');
+  const uploadProgress = byUpload('#mi-upload-progress');
+  const uploadFiles = byUpload('#mi-upload-files');
+  const paintUpload = () => {
+    if(!uploadPanel.isConnected)return;
+    const staged=upload.receipt, complete=Boolean(staged?.done);
+    const total=upload.files.reduce((n,f)=>n+f.size,0);
+    const sent=staged?.files.reduce((n,f)=>n+f.offset,0)||0;
+    uploadInput.disabled=upload.busy||Boolean(staged);
+    uploadGo.hidden=complete;
+    uploadGo.disabled=upload.busy||!upload.files.length;
+    uploadGo.textContent=upload.busy?'Staging upload…':staged?'Resume upload':'Stage selected files';
+    uploadDiscard.hidden=!staged;
+    uploadDiscard.disabled=upload.busy;
+    uploadReview.hidden=!complete;
+    uploadReview.disabled=upload.busy;
+    uploadFiles.textContent=upload.files.length
+      ?upload.files.map(f=>f.name).join(', ')+' · '+fmtBytes(total):'No files selected.';
+    uploadMessage.textContent=upload.message;
+    uploadProgress.hidden=!staged;
+    uploadProgress.max=total||1;
+    uploadProgress.value=sent;
+  };
+  upload.paint=paintUpload;
+  const setFiles = list => {
+    if(upload.busy||upload.receipt)return;
+    upload.files=Array.from(list);
+    upload.message='';
+    if(!upload.files.length){paintUpload();return;}
+    const total=upload.files.reduce((n,f)=>n+f.size,0);
+    if(upload.files.length>32||total>8*1024**3||upload.files.some(f=>!f.size)){
+      upload.files=[];
+      uploadInput.value='';
+      upload.message='Choose up to 32 nonempty files, no more than 8 GiB total.';
+    }
+    paintUpload();
+  };
+  uploadInput.onchange=()=>setFiles(uploadInput.files);
+  uploadPanel.ondragover=e=>{if(e.dataTransfer?.types.includes('Files'))e.preventDefault();};
+  uploadPanel.ondrop=e=>{e.preventDefault();setFiles(e.dataTransfer?.files||[]);};
+  const requestUpload=async (action,options,query={})=>{
+    const args=new URLSearchParams(query);
+    const response=await fetch('/api/v1/manualimport/upload/'+action+(args.size?'?'+args:''),
+      {cache:'no-store',...options});
+    const result=await response.json().catch(()=>({}));
+    if(!response.ok||result.error){
+      const err=new Error(result.error||'Upload request failed (HTTP '+response.status+').');
+      err.status=response.status;
+      throw err;
+    }
+    return result;
+  };
+  const controlUpload=(action,body)=>requestUpload(action,{method:'POST',
+    headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  uploadGo.onclick=async()=>{
+    if(upload.busy||!upload.files.length||upload.receipt?.done)return;
+    upload.busy=true;upload.message='Checking staging space…';upload.paint();
+    try{
+      if(upload.receipt){
+        upload.receipt=await requestUpload('status',undefined,{id:upload.receipt.id});
+      }else{
+        upload.receipt=await controlUpload('start',{files:upload.files.map(f=>({name:f.name,size:f.size}))});
+      }
+      const batch=upload.receipt;
+      for(let i=0;!batch.done&&i<upload.files.length;i++){
+        const file=upload.files[i], entry=batch.files[i];
+        if(!entry||entry.name!==file.name||entry.size!==file.size){
+          throw new Error('The selected files do not match this upload.');
+        }
+        while(entry.offset<file.size){
+          upload.message='Staging '+file.name+' ('+fmtBytes(entry.offset)+' of '+fmtBytes(file.size)+')…';
+          upload.paint();
+          const offset=entry.offset, end=Math.min(file.size,offset+batch.chunk_bytes);
+          const result=await requestUpload('chunk',{method:'PUT',headers:{'Content-Type':'application/octet-stream'},
+            body:file.slice(offset,end)},{id:batch.id,index:i,offset});
+          if(result.offset!==end)throw new Error('The upload server returned an unexpected offset.');
+          entry.offset=result.offset;
+        }
+      }
+      if(!batch.done)upload.receipt=await controlUpload('finish',{id:batch.id});
+      upload.message='Files staged, not imported. Preview them before choosing what to import.';
+    }catch(err){
+      if(err.status===404||err.status===410)upload.receipt=null;
+      upload.message=(err.message||'The upload paused.')
+        +(upload.receipt?' Select Resume upload to continue from the saved offset.':'');
+    }finally{upload.busy=false;upload.paint();}
+  };
+  uploadReview.onclick=()=>{
+    if(!upload.receipt?.done)return;
+    const path=upload.receipt.directory;
+    $('#mipath').value=path;
+    scanPage(path,0);
+  };
+  uploadDiscard.onclick=async()=>{
+    if(!upload.receipt||upload.busy)return;
+    if(!confirm('Discard this staged upload? Files already in the library are not removed.'))return;
+    const path=upload.receipt.directory;
+    upload.busy=true;upload.paint();
+    try{
+      await controlUpload('discard',{id:upload.receipt.id});
+      upload.receipt=null;upload.files=[];
+      uploadInput.value='';
+      upload.message='Staged files discarded.';
+      if(uploadPanel.isConnected&&$('#mipath').value===path){
+        $('#mipath').value='';$('#mires').textContent='';++miScanId;
+      }
+    }catch(err){
+      if(err.status===404||err.status===410){upload.receipt=null;upload.files=[];}
+      upload.message=err.message||'Could not discard staged files.';
+    }finally{upload.busy=false;upload.paint();}
+  };
+  paintUpload();
+
 };
 
 
@@ -15108,6 +16496,7 @@ async function refreshCounts(){
     j('/api/v1/setup/status').catch(()=>({}))]);
   PLATFORMS.sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:'base',numeric:true}));
   await loadI18n();
+  presentSetupProfile(setupState);
   go(location.hash.slice(1)||(setupState.suggested?'setup':'library'));
   refreshCounts(); setInterval(refreshCounts,15000);
 })();

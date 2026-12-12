@@ -362,6 +362,45 @@ ZIP handling is built in. Install `bsdtar` for supported `.7z` and `.rar` archiv
 
 `.env.example` documents additional environment options. Python does not automatically load a `.env` file; source it or supply an environment file through your service manager. Configure connections in the UI after first startup.
 
+## Optional Bonjour/mDNS LAN advertising
+
+Source installs can opt into announcing the server as `_romarr._tcp.local.`
+on one LAN interface. It is off by default. With the same Python environment
+that runs ROMarr:
+
+```sh
+python -m pip install -r requirements-mdns.txt
+```
+
+Set `ROMARR_MDNS=1` and `ROMARR_MDNS_ADDRESS` to the server's **actual private
+LAN IPv4 address**. The HTTP listener must bind that address or all IPv4
+interfaces; loopback-only and private-access mode do not advertise. Claim the
+install and keep ROMarr authentication enabled before advertising. Use only a
+LAN you trust. Use HTTPS where possible, and verify the server's identity
+before entering credentials: mDNS records are discovery hints, not proof of
+identity. If ROMarr was configured to use native HTTPS but falls back to HTTP,
+advertising is refused.
+
+The record contains one LAN address, the actual listener port, scheme and
+root path. It contains no account, library details, pairing code or API key.
+It creates no additional HTTP route and does not change firewall, router,
+authentication or proxy settings. Clients on the same multicast segment
+can see the record; VLANs, isolated Wi-Fi and Docker bridge networks may
+block it. Do not forward or reflect it beyond the intended network.
+
+The stock image and native bundles do not install the optional **server**
+dependency. In the Windows desktop app, open **Connections**, then **Find on LAN**
+to ask Windows for local ROMarr advertisements. Pick an address you recognize
+and choose **Use address** to fill the address field, then choose **Connect to
+server** separately. Discovery neither connects nor signs in, and does not
+override certificate checks. When an HTTPS service uses a DNS-name certificate,
+enter its verified hostname manually rather than using the discovered IP.
+Use the same manual path if network policy prevents discovery.
+
+Android discovery and QR pairing are not implemented here. The Windows client
+has fixture coverage for converting discovery results into address suggestions;
+live discovery across physical devices has not been verified.
+
 ## Windows app
 
 ![ROMarr Windows Desktop App showing Cartridge menu and Emulator Hub](img/editions/romarr-windows-edition.png)
@@ -768,7 +807,9 @@ Do not set both names for the same thing — the new one wins.
 
 ## ROMarr Lite and private administration
 
-Choose **ROMarr Lite** in the setup guide to organize folders or connect a library you already use. To start a fresh server in Lite mode, set `ROMARR_INSTALL_PROFILE=lite`. It defaults a new installation to a folder library and skips automatic ROM Hub plugin installation. Set `LIBRARY_KIND` explicitly to use another library and add individual plugins or services from Settings or Hub.
+ROMarr uses one package. **Lite** and **Full** are server profiles, not separate downloads. Lite is for organizing, importing and verifying existing files; it keeps automatic downloads off unless you opt in. Full shows the acquisition and integration setup, but does not itself configure a connector, install a plugin or turn on automatic downloads. Neither choice deletes or replaces existing library paths or credentials.
+
+Choose the profile in the Setup Guide. Administrators may set `ROMARR_INSTALL_PROFILE=lite` or `ROMARR_INSTALL_PROFILE=full` to control the effective profile from the environment; it takes precedence over the saved choice. A fresh environment-configured Lite install defaults to a folder library unless `LIBRARY_KIND` is set. Installations without an explicit profile retain their previous behavior. Simple and Advanced are browser display preferences, not server profiles.
 
 On a direct install, set `ROMARR_PRIVATE_ACCESS=1` to bind ROMarr to IPv4 loopback. Access it locally or via a trusted private tunnel. In Docker, use a loopback host port such as `127.0.0.1:6868:6868` for local administration, or a dedicated private Docker network for connections from other containers. Keep authentication enabled and verify the admin port is inaccessible from outside your private network.
 
@@ -981,7 +1022,7 @@ somebody running it.
 | Imported ROM never appears in the library | The rescan was refused. | RomM: grant the account task permission. Or the ROM landed outside the tree your library scans. |
 | A RAR release split into volumes fails with "split RAR archive" | Neither 7-Zip with RAR support nor `unar` is installed; bsdtar reads one volume at a time. | Use the browser image, or install `unar` or the official `7zz` (see above). Alpine has no package that joins split RAR sets. |
 | Every PlayStation / PS2 / Wii import fails on the archive | `bsdtar` is missing. Those sets ship as `.7z`, and busybox/GNU `tar` is not a substitute — ROMarr will not pretend otherwise. | Docker and the Proxmox installer include it. From source: install `libarchive-tools`. |
-| Hub tab says plugins are unavailable | `rom-hub` is not installed. Expected on armv7, where its `pydantic` dependency has no musl wheel. | Elsewhere: `pip install "rom-hub @ git+https://github.com/BlizzHacker/rom-hub@02e9a1dbc7ebca5191b4a977233a4d6d0466ed4b"` |
+| Hub tab says plugins are unavailable | `rom-hub` is not installed. Every Docker image (amd64, arm64, armv7) and the Android app include it; a Homebrew or hand-made source install does not. | Elsewhere: `pip install "rom-hub @ git+https://github.com/BlizzHacker/rom-hub@02e9a1dbc7ebca5191b4a977233a4d6d0466ed4b"` |
 | ROM imports but will not play in the browser | The platform has no emulator core in your library's web player. | Expected. The ROM is catalogued, not playable in-browser. |
 | Scheduled jobs never run on a freshly rebooted host | Fixed in `5cb6a75`. "Never run" was recorded as time `0.0`, and `time.monotonic()` counts from boot on Linux, so on a machine with less uptime than the job's interval every job looked "not due". | Update. |
 
@@ -1075,3 +1116,110 @@ On the first start ROMarr copies `romarr.json` into the database and keeps the f
 ## Share a cache between instances
 
 Several ROMarr instances can share lookups, such as time-to-beat answers, through Redis or Valkey. Set **Redis address** (for example `redis://redis:6379/0`, or `rediss://` for TLS) and an optional password under Settings, General. If Redis stops answering, ROMarr carries on with its in-memory cache and tries Redis again after 30 seconds.
+
+### Local Custom Script notifications
+
+This Linux-only connection is **off by default** and administered from the
+host, not the web editor. It runs as the unprivileged ROMarr service user.
+Do not enable it for a root-run service or with ROMarr authentication disabled.
+Native Windows is unsupported.
+
+1. Provision a trusted local executable in the `scripts/` directory beside
+   `ROMARR_DATA` (for example, `/config/scripts/notify-hook`). The directory
+   must not be group- or world-writable. The file must be a regular read-only
+   executable with no symlinks, hardlinks or set-ID bits. A root-owned,
+   read-only volume is preferred. A filesystem mounted `noexec` stays
+   non-executable; this feature will not override it.
+2. Set these in the service environment and restart ROMarr:
+   - `ROMARR_CUSTOM_SCRIPT_ENABLED=1`
+   - `ROMARR_CUSTOM_SCRIPT_NAME=notify-hook` (basename only)
+   - `ROMARR_CUSTOM_SCRIPT_SHA256=<lowercase SHA-256 from sha256sum>`
+   - Optional: `ROMARR_CUSTOM_SCRIPT_EVENTS=grab,import,failure` (the default).
+   Changing the script requires an operator to approve and update its digest.
+3. Open **Settings → Connections** to confirm the hook is enabled. For an
+   explicit test, send `POST /api/v1/connection/test` directly to the loopback
+   listener with a trusted administrator client, the `X-Api-Key` header, and
+   only `{"type":"custom-script"}` as JSON. The ordinary Test button never
+   runs local scripts. Do not expose the local test through a reverse proxy.
+
+Scripts receive only `ROMARR_EVENT_TYPE` (`grab`, `import`, `failure`, or
+`test`) and `ROMARR_PLATFORM` (an official slug such as `snes`, or empty),
+plus fixed `PATH` and locale values. ROMarr passes no arguments, inherited
+secrets, event title, URLs, download paths or other message data. It does not
+use a shell to launch the executable. Input and output are discarded and only
+the exit code, timeout or safe validation message is logged. The hook runs one
+process group at a time, with a five-second limit; overlapping events are
+skipped rather than queued.
+
+This is not a sandbox for arbitrary software. Only provision scripts you
+trust to run as the service user. Do not have them detach processes, alter
+ownership or permissions, or access credentials. Future multi-user deployments
+must retain the host-only provisioning and explicit local administrator test.
+
+### Opt-in encrypted state (Linux/POSIX preview)
+
+This encrypts the entire persisted state document, including connection settings,
+tokens, queue metadata and history. It uses AES-256-GCM with a separate key file.
+It does not encrypt other applications, service logs, environment variables,
+rclone/plugin stores outside the ROMarr state document, or older files and
+database pages that were previously written in plaintext.
+
+Use a source install (or an image you build with the optional dependency) and
+install `requirements-state-encryption.txt` into the ROMarr environment. Stock
+images do not explicitly install the optional encryption requirements. This
+preview requires POSIX ownership and permission checks; **native Windows is
+not supported**. Unsupported hosts or installs missing the optional package
+refuse encryption before resolving or creating the key path, or opening state
+storage. Installing the optional dependency does not enable Windows support.
+Run the following as the account that runs ROMarr:
+
+```sh
+python -m romarr.state_crypto --create-key /private/romarr-keys
+```
+
+Set `ROMARR_KEYS_DIR=/private/romarr-keys` and `ROMARR_ENCRYPT_STATE=1` in the
+service environment. The directory must be owned by the service account and
+private (0700); the key must be a regular owner-only file (0600 or 0400). Keep
+a separate protected copy of the key before changing the state. This command
+does not overwrite an existing key. **Do not regenerate a missing key for an
+existing encrypted store. Restore its original key instead.**
+
+If `ROMARR_KEYS_DIR` is omitted the default is `keys/` next to the configured
+state file. Use a separate directory or dedicated volume outside the data
+backup scope when your backup system captures the entire config directory. A
+filesystem backup that copies both the ciphertext and the key does not provide
+this separation. Keep key and data backup access distinct.
+
+- **Existing JSON:** Stop ROMarr and other writers. Make a rollback copy of
+  the plaintext file in an appropriately protected location, not a hardlink.
+  Use a regular state file, not a symlink. Only when you are ready, add `ROMARR_MIGRATE_PLAINTEXT_STATE=1` for one startup. The service
+  validates the original document and atomically replaces it with ciphertext.
+  Remove the migration flag afterward. The state key is still required.
+- **Database:** Use a fresh, dedicated database. A fresh database can be
+  initialized without a file or seeded from an authenticated, encrypted JSON
+  file; the latter remains unchanged. This preview refuses in-place
+  conversion of a plaintext database. Old database pages, WAL/binlogs and
+  prior backups may retain plaintext even if a logical row is later replaced.
+  SQLite was exercised in the preview; PostgreSQL and MariaDB use the same
+  encrypted Store format but have not been integration-tested here. Use a
+  single ROMarr writer during migration.
+- **Backups:** The standard settings download and scheduled cloud settings
+  exports in protected mode include only a limited set of basic
+  preferences. Download **Backup with Credentials** for a sealed settings
+  backup that requires the original key. Health snapshots contain the
+  authenticated ciphertext from the currently used file or database. None
+  includes the encryption key. For disaster recovery, test both the backup
+  and the independently stored key on an isolated installation. A health
+  snapshot is a state file, not a settings import.
+- **Rollback and recovery:** Do not downgrade an encrypted store to a
+  release without this feature, or disable encryption while using that
+  store. Keep and secure the original rollback copy until your recovery
+  test passes. Restoring the prior version requires using a separate copy
+  of the original plaintext data; it will not include changes made since
+  migration. There is no automatic plaintext downgrade or key recovery.
+  The built-in LXC updater's plaintext queue preflight is not compatible
+  with this preview; use a separately tested manual update and stay on a
+  release that understands encrypted state.
+
+An unreadable, unauthenticated or unsupported encrypted document fails startup
+without being reset to an unclaimed install.

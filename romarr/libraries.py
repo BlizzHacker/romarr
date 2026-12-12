@@ -28,9 +28,10 @@ import re
 import time
 from collections import deque
 from itertools import islice
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from dataclasses import dataclass, field
 from typing import Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 from .platforms import CARTRIDGE, resolve as resolve_platform
 
@@ -691,12 +692,19 @@ _JELLYEMU_PLATFORM_ALIASES: dict[str, str] = {
     "dos": "dos", "ms-dos": "dos", "pico-8": "pico8", "pico8": "pico8", "flash": "flash",
 }
 
-_JELLYEMU_ROM_EXTS: frozenset[str] = frozenset({
-    ".nes", ".fds", ".sfc", ".smc", ".z64", ".n64", ".v64", ".gb", ".gbc", ".gba",
-    ".nds", ".3ds", ".cia", ".iso", ".cue", ".bin", ".chd", ".rvz", ".cso", ".pbp",
-    ".md", ".gen", ".smd", ".sms", ".gg", ".pce", ".a26", ".a78", ".zip", ".7z",
-    ".p8", ".png", ".swf", ".nsp", ".xci", ".wbfs", ".wad", ".vpk", ".pkg",
-})
+def jellyfin_auth_headers(token: str) -> dict[str, str]:
+    """Build Jellyfin's modern API-key header without permitting delimiters."""
+    if not token:
+        return {}
+    if not re.fullmatch(r'[A-Za-z0-9._~+/=-]{1,512}', token):
+        raise ValueError("Invalid Jellyfin API key format")
+    return {"Authorization": f'MediaBrowser Client="ROMarr", Device="Server", '
+                             f'DeviceId="romarr-library", Version="1.0", Token="{token}"'}
+
+
+def preserve_jellyfin_auth(request):
+    """Keep explicit authorization from being replaced by an ambient netrc entry."""
+    return request
 
 
 @dataclass(frozen=True)
@@ -711,8 +719,9 @@ class JellyEmuConfig:
 class JellyEmuLibrary:
     """Jellyfin + JellyEmu game library over Jellyfin's REST API.
 
-    Connects with a standard Jellyfin API key (`X-Emby-Token`), optionally
-    scoped to a specific Jellyfin Games library (`library_id` / `ParentId`).
+    Connects with a Jellyfin API key in the MediaBrowser Authorization header, optionally
+    scoped to a specific Jellyfin library (`library_id` / `ParentId`). JellyEmu
+    registers ROMs as Jellyfin Books tagged `JellyEmu`.
     Deep-links directly to JellyEmu's in-browser player (`/jellyemu/play/{id}`)
     and triggers Jellyfin library scans (`POST /Library/Refresh` or targeted
     `POST /Items/{library_id}/Refresh`) after ROMarr imports a new game.
@@ -726,15 +735,13 @@ class JellyEmuLibrary:
         self.base = (config.base_url or "").rstrip("/")
         self.public_base = (config.public_url or config.base_url or "").rstrip("/")
         self.s = session or requests.Session()
-        if config.api_key:
-            self.s.headers["X-Emby-Token"] = config.api_key
 
     @property
     def configured(self) -> bool:
         return bool(self.base and self.cfg.api_key)
 
     def _headers(self) -> dict[str, str]:
-        return {"X-Emby-Token": self.cfg.api_key} if self.cfg.api_key else {}
+        return jellyfin_auth_headers(self.cfg.api_key)
 
     def _get(self, path: str, *, params: dict | None = None,
              timeout: int | None = None) -> dict | list:
@@ -743,7 +750,11 @@ class JellyEmuLibrary:
             params=params,
             headers=self._headers(),
             timeout=timeout or self.cfg.timeout,
+            auth=preserve_jellyfin_auth,
+            allow_redirects=False,
         )
+        if 300 <= r.status_code < 400:
+            raise requests.HTTPError("Use Jellyfin's final server URL, without a redirect")
         r.raise_for_status()
         return r.json()
 
@@ -775,13 +786,21 @@ class JellyEmuLibrary:
         except Exception:  # noqa: BLE001
             return False
 
-    def _items_params(self, *, limit: int, offset: int) -> dict[str, str | int]:
+    def _items_params(self, *, limit: int, offset: int, count_only: bool = False) -> dict[str, str | int]:
         params: dict[str, str | int] = {
             "Recursive": "true",
             "StartIndex": max(0, int(offset)),
             "Limit": max(0, int(limit)),
-            "Fields": "Path,Genres,Overview,PremiereDate,ProductionYear,CommunityRating,DateCreated,Studios,Tags",
+            "IncludeItemTypes": "Book",
+            "Tags": "JellyEmu",
+            "EnableTotalRecordCount": "true" if count_only else "false",
         }
+        if count_only:
+            params.update({"EnableImages": "false", "EnableUserData": "false"})
+        else:
+            # PremiereDate, ProductionYear and CommunityRating are ordinary DTO
+            # fields, not valid Jellyfin ItemFields query values.
+            params["Fields"] = "Path,Genres,DateCreated,Studios,Tags"
         if self.cfg.library_id:
             params["ParentId"] = self.cfg.library_id
         return params
@@ -790,7 +809,9 @@ class JellyEmuLibrary:
         if not self.configured:
             return 0
         try:
-            data = self._get("/Items", params=self._items_params(limit=0, offset=0),
+            # Limit the returned records even on servers that treat zero as
+            # unlimited; TotalRecordCount describes the full filtered query.
+            data = self._get("/Items", params=self._items_params(limit=1, offset=0, count_only=True),
                              timeout=HEALTH_TIMEOUT)
             if isinstance(data, dict):
                 return int(data.get("TotalRecordCount") or 0)
@@ -806,6 +827,11 @@ class JellyEmuLibrary:
         return f"{self.public_base}/jellyemu/play/{clean}"
 
     @staticmethod
+    def _item_path(raw_path: str) -> PurePosixPath | PureWindowsPath:
+        # Jellyfin may run on Windows even when ROMarr runs in Linux.
+        return PureWindowsPath(raw_path) if "\\" in raw_path else PurePosixPath(raw_path)
+
+    @staticmethod
     def _resolve_item_platform(item: dict) -> str:
         raw_path = str(item.get("Path") or "")
         tags = item.get("Tags") if isinstance(item.get("Tags"), list) else []
@@ -815,7 +841,7 @@ class JellyEmuLibrary:
             if s:
                 candidates.append(s)
         if raw_path:
-            p = Path(raw_path)
+            p = JellyEmuLibrary._item_path(raw_path)
             for parent in (p.parent.name, p.parent.parent.name):
                 if parent:
                     candidates.append(parent)
@@ -829,16 +855,15 @@ class JellyEmuLibrary:
         return ""
 
     @staticmethod
-    def _is_game_item(item: dict, *, scoped: bool) -> bool:
+    def _is_game_item(item: dict) -> bool:
         if not isinstance(item, dict) or item.get("IsFolder"):
             return False
-        if scoped:
-            return True
-        item_type = str(item.get("Type") or "").lower()
-        if item_type in ("game", "rom"):
-            return True
-        raw_path = str(item.get("Path") or "")
-        return bool(raw_path and Path(raw_path).suffix.lower() in _JELLYEMU_ROM_EXTS)
+        tags = item.get("Tags")
+        return (
+            str(item.get("Type") or "").casefold() == "book"
+            and isinstance(tags, list)
+            and any(isinstance(tag, str) and tag.casefold() == "jellyemu" for tag in tags)
+        )
 
     def games(self, limit: int = 60, offset: int = 0,
               timeout: int | None = None) -> list[Game]:
@@ -849,10 +874,9 @@ class JellyEmuLibrary:
         rows = data.get("Items") if isinstance(data, dict) else []
         if not isinstance(rows, list):
             return []
-        scoped = bool(self.cfg.library_id)
         out: list[Game] = []
         for item in rows:
-            if not self._is_game_item(item, scoped=scoped):
+            if not self._is_game_item(item):
                 continue
             item_id = str(item.get("Id") or "").strip()
             name = str(item.get("Name") or "").strip()
@@ -885,7 +909,7 @@ class JellyEmuLibrary:
                 released=released,
                 added=added,
                 companies=studios,
-                file_name=Path(raw_path).name if raw_path else "",
+                file_name=self._item_path(raw_path).name if raw_path else "",
             ))
         return out
 
@@ -898,12 +922,16 @@ class JellyEmuLibrary:
                     f"{self.base}/Items/{self.cfg.library_id}/Refresh",
                     params={"Recursive": "true", "MetadataRefreshMode": "Default"},
                     headers=self._headers(),
+                    auth=preserve_jellyfin_auth,
+                    allow_redirects=False,
                     timeout=HEALTH_TIMEOUT,
                 )
             else:
                 r = self.s.post(
                     f"{self.base}/Library/Refresh",
                     headers=self._headers(),
+                    auth=preserve_jellyfin_auth,
+                    allow_redirects=False,
                     timeout=HEALTH_TIMEOUT,
                 )
             return r.status_code in (200, 202, 204)
@@ -911,13 +939,38 @@ class JellyEmuLibrary:
             return False
 
 
+def library_environment_profile(kind: str, env: dict[str, str]) -> dict[str, str]:
+    """Resolve configured credentials for the initial backend without mixing origins."""
+    primary = str(env.get("LIBRARY_URL") or "").strip()
+    legacy = str(env.get("ROMM_URL") or "").strip() if kind == "romm" else ""
+    primary_origin = library_credential_origin(primary)
+    legacy_origin = library_credential_origin(legacy)
+    # An explicitly malformed primary is a configuration error, never a
+    # request to fall back to another destination.
+    url = (primary if primary_origin is not None else "") if primary else (
+        legacy if legacy_origin is not None else "")
+    destination = primary_origin if primary else legacy_origin
+    allow_generic = destination is not None and destination == primary_origin
+    allow_legacy = destination is not None and destination == legacy_origin
+
+    def value(generic: str, old: str) -> str:
+        return ((env.get(generic) or "") if allow_generic else "") or (
+            (env.get(old) or "") if allow_legacy else "")
+
+    return {
+        "url": url,
+        "username": "" if kind == "jellyemu" else value("LIBRARY_USERNAME", "ROMM_USERNAME"),
+        "password": "" if kind == "jellyemu" else value("LIBRARY_PASSWORD", "ROMM_PASSWORD"),
+        "api_key": value("LIBRARY_API_KEY", "ROMM_API_TOKEN"),
+    }
+
+
 def build_library(kind: str, env: dict[str, str]):
     """Construct the configured library backend.
 
     Reads the same generic variables for every backend -- LIBRARY_URL and
-    friends -- so switching is a one-line change rather than a rewrite, while
-    still honouring the original ROMM_* names so existing installs keep
-    working untouched.
+    friends. The original ROMM_* names still work for RomM when ROMM_URL
+    identifies the matching origin.
     """
     from .clients import Romm, RommConfig  # local import: avoids a cycle
 
@@ -927,10 +980,9 @@ def build_library(kind: str, env: dict[str, str]):
             f"unknown library kind {kind!r}; expected one of {', '.join(LIBRARY_KINDS)}"
         )
 
-    url = env.get("LIBRARY_URL") or env.get("ROMM_URL", "")
-    key = env.get("LIBRARY_API_KEY") or env.get("ROMM_API_TOKEN", "")
-    user = env.get("LIBRARY_USERNAME") or env.get("ROMM_USERNAME", "")
-    pw = env.get("LIBRARY_PASSWORD") or env.get("ROMM_PASSWORD", "")
+    profile = library_environment_profile(kind, env)
+    url, key = profile["url"], profile["api_key"]
+    user, pw = profile["username"], profile["password"]
 
     if kind == "gaseous":
         return GaseousLibrary(GaseousConfig(base_url=url, api_key=key,
@@ -1682,17 +1734,37 @@ def redact_library(cfg: dict) -> dict:
     }
 
 
+def library_credential_origin(value: object) -> tuple[str, str, int] | None:
+    """Identify the HTTP origin eligible to reuse stored library credentials."""
+    try:
+        raw = str(value or "").strip()
+        if "\\" in raw or any(ord(char) < 33 or ord(char) == 127 for char in raw):
+            return None
+        url = urlsplit(raw)
+        if (url.scheme not in ("http", "https") or not url.hostname or "%" in url.netloc
+                or url.username is not None or url.password is not None):
+            return None
+        port = url.port
+        if port == 0:
+            return None
+        return url.scheme, url.hostname, port if port is not None else (443 if url.scheme == "https" else 80)
+    except ValueError:
+        return None
+
+
 def merge_library_secrets(new: dict, old: dict | None) -> dict:
-    """Keep the stored secret when the form sends back the placeholder."""
-    if not old:
-        return new
-    spec = LIBRARY_TYPES.get(str(new.get("type") or "").lower(), {})
+    """Reuse masked values only for the same backend type and credential origin."""
+    kind = str(new.get("type") or "").strip().lower()
+    origin = library_credential_origin(new.get("url"))
+    retain = (old is not None and str(old.get("type") or "").strip().lower() == kind
+              and origin is not None and library_credential_origin(old.get("url")) == origin)
+    spec = LIBRARY_TYPES.get(kind, {})
     for field in spec.get("fields", []):
         if field["type"] != "secret":
             continue
         name = field["name"]
         if new.get(name) in (SECRET_PLACEHOLDER, "", None):
-            new[name] = old.get(name, "")
+            new[name] = (old or {}).get(name, "") if retain else ""
     return new
 
 

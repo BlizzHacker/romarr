@@ -18,6 +18,7 @@ import hashlib
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 from .backlog import normalize_key
@@ -82,6 +83,7 @@ class PlayJournal:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         with self._connect() as con:
+            con.execute("BEGIN IMMEDIATE")
             con.execute(
                 """
                 CREATE TABLE IF NOT EXISTS play_journal (
@@ -109,13 +111,23 @@ class PlayJournal:
                 )
                 """
             )
+            columns = {row[1] for row in con.execute("PRAGMA table_info(play_journal)")}
+            if "seconds" not in columns:
+                con.execute("ALTER TABLE play_journal ADD COLUMN seconds INTEGER NOT NULL DEFAULT 0")
+            if "source" not in columns:
+                con.execute("ALTER TABLE play_journal ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
             con.execute("CREATE INDEX IF NOT EXISTS idx_journal_game ON play_journal(game_key)")
             con.execute("CREATE INDEX IF NOT EXISTS idx_shots_game ON play_screenshots(game_key)")
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextmanager
+    def _connect(self):
         con = sqlite3.connect(str(self.db_path), timeout=10)
-        con.row_factory = sqlite3.Row
-        return con
+        try:
+            con.row_factory = sqlite3.Row
+            with con:
+                yield con
+        finally:
+            con.close()
 
     @staticmethod
     def key(game_key: str = "", *, title: str = "", platform: str = "") -> str:
@@ -144,10 +156,28 @@ class PlayJournal:
             row = con.execute("SELECT * FROM play_journal WHERE id = ?", (cur.lastrowid,)).fetchone()
         return self._entry(row)
 
+    def add_automatic(self, *, title: str, platform: str, played_on, seconds: int,
+                      source: str) -> dict:
+        if source not in {"native", "browser"} or not 1 <= seconds <= MAX_MINUTES * 60:
+            raise ValueError("Invalid automatic play session")
+        key = self.key(title=title, platform=platform)
+        with self._lock, self._connect() as con:
+            cursor = con.execute(
+                "INSERT INTO play_journal (game_key, title, platform, played_on, minutes, note,"
+                " created_at, seconds, source) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?)",
+                (key, title.strip()[:300], platform.lower()[:64], _played_on(played_on),
+                 seconds // 60, time.time(), seconds, source))
+            row = con.execute("SELECT * FROM play_journal WHERE id = ?", (cursor.lastrowid,)).fetchone()
+        return self._entry(row)
+
     @staticmethod
     def _entry(row: sqlite3.Row) -> dict:
-        return {"id": int(row["id"]), "game_key": row["game_key"], "played_on": row["played_on"],
-                "minutes": int(row["minutes"]), "note": row["note"]}
+        values = dict(row)
+        item = {"id": int(values["id"]), "game_key": values["game_key"], "played_on": values["played_on"],
+                "minutes": int(values["minutes"]), "note": values["note"]}
+        if values["source"] != "manual":
+            item.update(seconds=int(values["seconds"]), source=values["source"])
+        return item
 
     def entries(self, game_key: str, limit: int = 200) -> list[dict]:
         with self._lock, self._connect() as con:
@@ -157,13 +187,24 @@ class PlayJournal:
                 (game_key, max(1, min(int(limit), 1000)))).fetchall()
         return [self._entry(r) for r in rows]
 
-    def totals(self) -> dict:
-        """Minutes logged and games played, for the stats card and leaderboards."""
+    def summary(self, game_key: str = "") -> dict:
+        """Second-precision totals across all entries, not just a page of results."""
         with self._lock, self._connect() as con:
             row = con.execute(
-                "SELECT COALESCE(SUM(minutes), 0), COUNT(DISTINCT game_key) FROM play_journal"
-            ).fetchone()
-        return {"minutes": int(row[0] or 0), "games": int(row[1] or 0)}
+                "SELECT COALESCE(SUM(CASE WHEN source='manual' THEN minutes*60 ELSE seconds END),0), "
+                "COUNT(DISTINCT game_key), COUNT(*) FROM play_journal WHERE (?='' OR game_key=?)",
+                (game_key, game_key)).fetchone()
+        return {"seconds": int(row[0]), "games": int(row[1]), "sessions": int(row[2])}
+
+    def played_keys(self) -> set[str]:
+        with self._lock, self._connect() as con:
+            return {str(row[0]) for row in con.execute(
+                "SELECT DISTINCT game_key FROM play_journal WHERE minutes>0 OR seconds>0")}
+
+    def totals(self) -> dict:
+        """Compatibility summary for the stats card and friend leaderboard."""
+        summary = self.summary()
+        return {"minutes": summary["seconds"] // 60, "games": summary["games"]}
 
     def delete_entry(self, entry_id) -> bool:
         with self._lock, self._connect() as con:

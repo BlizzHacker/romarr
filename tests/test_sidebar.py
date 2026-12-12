@@ -19,7 +19,7 @@ def run_sidebar(checks):
     assert start >= 0, 'responsive sidebar controller is missing'
     end = ui.JS.index('/* ---------------- pages ---------------- */', start)
     script = 'const NAV=' + json.dumps(ui.NAV) + ';\n' + fixture + ui.JS[start:end] + checks
-    result = subprocess.run([node, '-e', script], capture_output=True, text=True, timeout=30)
+    result = subprocess.run([node, "-"], input=script, encoding="utf-8", capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
 
 
@@ -41,9 +41,24 @@ go('ecosystem');
 assert.equal($('.navgroup[open]').dataset.group,'hub');
 location.hash='#getstarted';
 window.events.hashchange[0]();
-assert.equal(rendered,'getstarted');
+assert.equal(rendered,'setup');
+assert.deepEqual(ROUTE_ARGS,['quick-start']);
+assert.equal(location.hash.replace(/^#/,''),'getstarted');
+assert.equal($('.nav[aria-current="page"]').dataset.page,'setup');
 assert.equal($('.navgroup[open]').dataset.group,'settings');
 assert.equal(document.querySelectorAll('.navgroup[open]').length,1);
+location.hash='#setup/quick-start';
+window.events.hashchange[0]();
+assert.equal(rendered,'setup');
+assert.deepEqual(ROUTE_ARGS,['quick-start']);
+location.hash='#collections';
+window.events.hashchange[0]();
+assert.equal(rendered,'collections');
+assert.equal($('.navgroup[open]').dataset.group,'wanted');
+location.hash='#manualimport';
+window.events.hashchange[0]();
+assert.equal(rendered,'manualimport');
+assert.equal($('.navgroup[open]').dataset.group,'activity');
 ''')
 
 def test_mobile_drawer_is_modal_and_categories_keep_it_open():
@@ -220,11 +235,11 @@ def test_base_theme_rules_survive_an_unsupported_has_selector():
 def test_native_navigation_preserves_routes_in_requested_order():
     expected = {
         'Library': 'library add discover search soundtracks',
-        'Wanted': 'missing lists calendar',
-        'Activity': 'queue history blocklist reports switch',
-        'Hub': 'hub emulators portal handheld peers ecosystem agents assistant',
-        'Settings': 'general themes media profiles indexers clients libraries cloud connections metadata setup getstarted',
-        'System': 'status health stats update platforms collections manualimport tasks logs',
+        'Wanted': 'missing lists calendar collections',
+        'Activity': 'queue history blocklist reports switch manualimport',
+        'Hub': 'hub emulators portal handheld peers agents assistant ecosystem',
+        'Settings': 'general themes media profiles indexers clients libraries cloud connections metadata setup',
+        'System': 'status health stats update platforms tasks logs conversion',
     }
     nodes = Elements(ui._nav_html()).nodes
     groups = [a for t, a in nodes if t == 'details']
@@ -235,10 +250,12 @@ def test_native_navigation_preserves_routes_in_requested_order():
     assert [g['data-group'] for g in groups if 'open' in g] == ['library']
     assert all(g['name'] == 'romarr-groups' for g in groups)
     links = [a for t, a in nodes if t == 'a']
-    assert len(links) == len({a['data-page'] for a in links}) == 42
+    assert len(links) == len({a['data-page'] for a in links}) == sum(len(pages.split()) for pages in expected.values())
     assert all(a['href'] == '#' + a['data-page'] for a in links)
     assert [a['data-ct'] for _, a in nodes if 'data-ct' in a] == [
         'games', 'missing', 'queued', 'queued', 'switch_gaps']
+    assert [a['aria-labelledby'] for _, a in nodes if a.get('role') == 'group'] == [
+        'nav-subgroup-plugins', 'nav-subgroup-devices', 'nav-subgroup-ai']
     heads = [a for t, a in nodes if t == 'summary']
     assert [h['data-first-page'] for h in heads] == [p.split()[0] for p in expected.values()]
 

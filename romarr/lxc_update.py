@@ -16,6 +16,12 @@ from urllib.request import ProxyHandler, build_opener
 
 from . import release_controls, selfupdate, update_safety
 
+# Windows has neither flag. The LXC updater itself only runs on Linux, but the
+# status page reads its receipt on every system, and a missing flag there was an
+# AttributeError instead of "no update recorded".
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+
 ROOT = Path("/opt/romarr")
 SERVICE = "romarr.service"
 UNIT = "romarr-lxc-update.service"
@@ -156,7 +162,7 @@ def _import_slot(*, exclusive):
     import fcntl
 
     try:
-        fd = os.open(ROOT / IMPORT_LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        fd = os.open(ROOT / IMPORT_LOCK, os.O_CREAT | os.O_RDWR | _NOFOLLOW | _NONBLOCK, 0o600)
     except OSError:
         yield False
         return
@@ -193,7 +199,7 @@ def reserved():
         import fcntl
 
         try:
-            fd = os.open(ROOT / LOCK, os.O_NOFOLLOW | os.O_NONBLOCK | os.O_RDONLY)
+            fd = os.open(ROOT / LOCK, _NOFOLLOW | _NONBLOCK | os.O_RDONLY)
         except FileNotFoundError:
             pass
         else:
@@ -219,7 +225,7 @@ def reserved():
 def last_result():
     """Read the operator message and attempt ID from one worker receipt."""
     try:
-        with os.fdopen(os.open(ROOT / RESULT, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as handle:
+        with os.fdopen(os.open(ROOT / RESULT, os.O_RDONLY | _NOFOLLOW | _NONBLOCK)) as handle:
             raw = handle.read(64)
         state, _, attempt_id = raw.partition(" ")
         if not re.fullmatch(r"[a-f0-9]{32}", attempt_id):
@@ -432,7 +438,7 @@ def run_worker(target, pid, health, attempt_id):
             or _run("systemd-detect-virt", "--container") != "lxc"
             or endpoint.hostname not in ("127.0.0.1", "::1", "localhost")):
         raise WorkerError("Invalid LXC worker identity, target, or health endpoint.")
-    with os.fdopen(os.open(ROOT / LOCK, os.O_CREAT | os.O_NOFOLLOW | os.O_RDWR, 0o600), "r+") as handle:
+    with os.fdopen(os.open(ROOT / LOCK, os.O_CREAT | _NOFOLLOW | os.O_RDWR, 0o600), "r+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if os.path.lexists(ROOT / RECOVERY):
             raise WorkerError("An interrupted LXC update needs recovery.")

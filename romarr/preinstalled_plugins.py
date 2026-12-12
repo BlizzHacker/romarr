@@ -20,6 +20,8 @@ import json
 import logging
 import os
 import shutil
+import stat
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -111,6 +113,24 @@ def preinstall(slug: str, repo: str, ref: str, *, home: Path | None = None,
     return outcome
 
 
+def remove_tree(path: Path) -> None:
+    """Delete a plugin checkout, including the read-only files git leaves.
+
+    Git marks every object under .git read-only, and on Windows os.unlink
+    refuses a read-only file, so a plain rmtree stopped repairs and removals
+    on the Windows app with "Access is denied". Clearing the flag and trying
+    again is what `rm -rf` does on every other platform.
+    """
+    def retry(func, target, *_):
+        os.chmod(target, stat.S_IWRITE | stat.S_IREAD)
+        func(target)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=retry)
+    else:  # pragma: no cover - ROMarr runs on 3.12 and newer
+        shutil.rmtree(path, onerror=retry)
+
+
 def _install_bundled(reg, bundled: Path, home: Path, slug: str) -> None:
     """Install the bundled checkout from a copy the runtime user owns.
 
@@ -128,7 +148,7 @@ def _install_bundled(reg, bundled: Path, home: Path, slug: str) -> None:
         staged = Path(stage) / slug
         shutil.copytree(bundled, staged, symlinks=True)
         if target.exists():
-            shutil.rmtree(target)
+            remove_tree(target)
         os.replace(staged, target)
     reg.install(str(target))
 

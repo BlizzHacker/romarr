@@ -5198,6 +5198,23 @@ def match_queue_item(queue, download: dict, *,
     return review_matches[0] if len(review_matches) == 1 else None
 
 
+def accepts_unverified_torrent(client) -> bool:
+    """A paste can carry private tracker metadata even without a private flag."""
+    from .clients import QBittorrent
+
+    if isinstance(client, TorBox):
+        # This is a stored, operator-controlled opt-in, not a claim in the
+        # request or in the unverified magnet/URL.
+        return client.allows_private_torrents
+    # Only client adapters for operator-managed torrent clients. Opaque
+    # adapters, including ones that can delegate to another service, do not
+    # become trusted simply because no cloud adapter was recognized.
+    return isinstance(client, (
+        QBittorrent, Transmission, Deluge, Rtorrent, SynologyDownloadStation,
+        UTorrent, Aria2, Flood, FreeboxDownload, Hadouken, Porla, Blackhole,
+    ))
+
+
 def pick_client(protocol: str, clients: list) -> object | None:
     """The first configured, reachable client that speaks this protocol.
 

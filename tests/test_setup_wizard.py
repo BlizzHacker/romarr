@@ -133,6 +133,8 @@ def test_explicit_loopback_preserves_container_default(monkeypatch, env, host):
                         lambda address, handler: calls.append(address)
                         or SimpleNamespace(serve_forever=lambda: lifecycle.append("serve HTTP"),
                                            server_close=lambda: lifecycle.append("close HTTP")))
+    monkeypatch.setattr(app.lan_discovery, "advertise", lambda *_args, **_kw: pytest.fail(
+        "default-off discovery cannot invoke the provider"))
     app.serve(6868, env)
     assert calls == [(host, 6868)]
     assert lifecycle == ["start bot", "serve HTTP", "stop bot", "close HTTP"]
@@ -146,14 +148,14 @@ def test_existing_rom_path_skips_download_steps_and_finish_is_optional():
     if not node:
         pytest.skip("Node.js needed for the guide interaction check")
     start = ui.JS.index("const SETUP=")
-    end = ui.JS.index("RENDER.getstarted=", start)
+    end = ui.JS.index("async function renderSetupQuickStart(", start)
     harness = r"""
 const assert=require('assert');
-const RENDER={},nodes={},modes=['organize','download'].map(mode=>({dataset:{setupMode:mode}}));
-const state={libraries:[],download_clients:[],indexers:[],dat_path:'',dat_loaded:0,hub_available:false,mode:'organize'};
+const RENDER={},nodes={},ROUTE_ARGS=[],modes=['organize','download'].map(mode=>({dataset:{setupMode:mode}}));
+const state={profile:'legacy',profile_source:'legacy',libraries:[],download_clients:[],indexers:[],dat_path:'',dat_loaded:0,hub_available:false,mode:'organize'};
 const calls=[];
 const $=selector=>nodes[selector]||(nodes[selector]={innerHTML:'',value:'',className:'',disabled:false});
-const document={querySelectorAll:selector=>selector==='[data-setup-mode]'?modes:[]};
+const activePage='setup'; const document={querySelector:()=>null,querySelectorAll:selector=>selector==='[data-setup-mode]'?modes:[]};
 const j=async(url,options)=>{calls.push([url,options]);return url.endsWith('/status')?state:{ok:true};};
 const esc=x=>String(x??''); const fmt=x=>String(x); const toast=()=>{};
 const go=page=>calls.push(['go',page]);
@@ -163,7 +165,12 @@ const editItem=()=>{};const addItem=()=>{};
 (async()=>{
  await RENDER.setup();
  assert($('#page').innerHTML.includes('I already have ROMs'));
+ assert($('#page').innerHTML.includes('href="#setup/quick-start"'));
  assert(!$('#page').innerHTML.includes('3. Downloads'));
+ assert($('#page').innerHTML.includes('id="setup-next" disabled'));
+ $('#setup-next').onclick(); await new Promise(setImmediate);
+ assert($('#page').innerHTML.includes('Welcome to ROMarr'));
+ modes[0].onclick(); await new Promise(setImmediate);
  $('#setup-next').onclick(); await new Promise(setImmediate);
  assert($('#page').innerHTML.includes('Where should your ROMs live?'));
  $('#setup-next').onclick(); await new Promise(setImmediate);
@@ -177,7 +184,9 @@ const editItem=()=>{};const addItem=()=>{};
  assert(calls.some(c=>c[0]==='go'&&c[1]==='library'));
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
-    result = subprocess.run([node, "-e", harness + ui.JS[start:end] + checks],
+    profile_start = ui.JS.index("let appProfile=")
+    profile_end = ui.JS.index("function sidebarSyncNav(", profile_start)
+    result = subprocess.run([node, "-"], input=harness + ui.JS[profile_start:profile_end] + ui.JS[start:end] + checks, encoding="utf-8",
                             text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
 
@@ -260,7 +269,7 @@ def test_explicit_dat_selection_survives_environment_default_on_restart(tmp_path
     assert restarted.dats.dats[0].name == "Chosen"
 
 
-def test_get_started_reads_current_client_and_indexer_shapes_and_legacy_status(tmp_path):
+def test_setup_quick_start_reads_current_and_legacy_status_and_ignores_stale_response():
     import shutil
     import subprocess
     from romarr import ui
@@ -268,7 +277,7 @@ def test_get_started_reads_current_client_and_indexer_shapes_and_legacy_status(t
     node = shutil.which("node")
     if not node:
         pytest.skip("Node.js needed for the guide interaction check")
-    start = ui.JS.index("RENDER.getstarted=async()=>{")
+    start = ui.JS.index("async function renderSetupQuickStart(current){")
     end = ui.JS.index("\nRENDER.collections=", start)
     harness = r"""
 const assert=require('assert');
@@ -281,7 +290,8 @@ async function render(status,setup){
  responses['/api/v1/setup/status']=setup;
  responses['/api/v1/library']={items:[]};
  responses['/api/platforms']={platforms:[]};
- await RENDER.getstarted();
+ await renderSetupQuickStart(()=>true);
+ assert($('#page').innerHTML.includes('<h3>Get Started</h3>'));
  return $('#page').innerHTML;
 }
 """
@@ -298,9 +308,17 @@ async function render(status,setup){
    {clients:[{configured:true,ok:false}],prowlarr:false},
    {download_clients:[{enabled:true}],indexers:[{type:'torznab',enabled:false}]});
  assert(!offline.includes('>ready</span>'),offline);
+ assert(offline.includes('href="#setup">Back to setup steps'));
+ let active=true;
+ const pending=renderSetupQuickStart(()=>active);
+ active=false;
+ $('#page').innerHTML='Other route';
+ await pending;
+ assert.equal($('#page').innerHTML,'Other route');
+
 })().catch(error=>{console.error(error);process.exitCode=1;});
 """
-    result = subprocess.run([node, "-e", harness + ui.JS[start:end] + checks],
+    result = subprocess.run([node, "-"], input=harness + ui.JS[start:end] + checks, encoding="utf-8",
                             text=True, capture_output=True)
     assert result.returncode == 0, result.stderr
 
@@ -382,3 +400,69 @@ def test_setup_wizard_explains_dmca_resilient_forges_and_guided_buttons():
     assert "romarr.app/#plugin-contact" in html
     assert "docs.romm.app/latest/Getting-Started/Quick-Start-Guide/" in html
     assert "github.com/rommapp/romm" in html
+
+
+def test_profile_lifecycle_preserves_connections_and_never_enables_automation(tmp_path):
+    svc = service(tmp_path)
+    assert svc.setup_status()["profile"] == "legacy"
+    assert svc.setup_status()["automatic_downloads"] is True
+    folder = tmp_path / "games"
+    folder.mkdir()
+    svc.store.put_item("libraries", {"type": "folder", "name": "Local", "path": str(folder)})
+    svc.store.put_item("indexers", {"type": "torznab", "name": "Kept", "api_key": "private",
+                                    "enable": False})
+    for profile, recommended in (("lite", "folder"), ("full", "romm")):
+        result = svc.finish_setup_guide(profile=profile)
+        assert result["profile"] == profile and result["profile_source"] == "saved"
+        assert result["recommended_library_kind"] == recommended
+        svc = service(tmp_path)
+        assert svc.setup_status()["profile"] == profile
+        assert svc.setup_status()["automatic_downloads"] is False
+        assert svc.store.list_items("libraries")[0]["path"] == str(folder)
+        indexer = svc.store.list_items("indexers")[0]
+        assert indexer["api_key"] == "private" and indexer["enable"] is False
+        assert not svc.store.list_items("download_clients")
+    svc.finish_setup_guide(automatic_downloads=True)
+    assert service(tmp_path).setup_status()["automatic_downloads"] is True
+
+
+def test_environment_profile_is_explicit_and_does_not_destroy_saved_choice(tmp_path):
+    svc = service(tmp_path)
+    svc.finish_setup_guide(profile="lite", automatic_downloads=False)
+    enforced = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"),
+                       "ROMARR_INSTALL_PROFILE": "  Full "})
+    assert enforced.setup_status()["profile"] == "full"
+    assert enforced.setup_status()["profile_source"] == "environment"
+    assert enforced.setup_status()["automatic_downloads"] is False
+    with pytest.raises(PermissionError):
+        enforced.finish_setup_guide(profile="lite")
+    assert service(tmp_path).setup_status()["profile"] == "lite"
+
+
+def test_lite_automation_pauses_before_search_but_owner_manual_action_still_runs(tmp_path, monkeypatch):
+    svc = service(tmp_path)
+    svc.finish_setup_guide(profile="lite")
+    svc.store.want("Example", "nes")
+    calls = []
+    monkeypatch.setattr(svc, "request", lambda *args: calls.append(args) or {"ok": True})
+    assert not svc.search_missing(auto=True)["searched"]
+    assert svc.rss_sync() == "Automatic downloads are off."
+    assert svc._automatic_request("Example", "nes")["automation_disabled"]
+    assert svc._automatic_grab(None, "Example", "nes")["automation_disabled"]
+    assert svc.collection_tick()["message"] == "Automatic downloads are off."
+    assert not calls
+    assert svc.search_missing()["grabbed"] == 1
+    assert calls == [("Example", "nes")]
+
+
+def test_profile_post_validation_and_persistence_failure(server, monkeypatch):
+    base, svc = server
+    endpoint = "/api/v1/setup/complete"
+    assert request(base, endpoint, "POST", {"profile": "lite"}, "testkey")[0] == 200
+    for bad in ({"profile": "unknown"}, {"profile": []}, {"automatic_downloads": "false"}):
+        assert request(base, endpoint, "POST", bad, "testkey")[0] == 400
+    def fail(**kwargs):
+        raise OSError("synthetic write failure")
+    monkeypatch.setattr(svc.store, "save", fail)
+    assert request(base, endpoint, "POST", {"profile": "full"}, "testkey")[0] == 503
+    assert svc.setup_status()["profile"] == "lite"

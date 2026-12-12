@@ -24,6 +24,8 @@ public sealed class MainWindow : Form
     readonly Button start = new() { Text = "Start ROMarr", AutoSize = true };
     readonly TextBox serverAddress = new() { Width = 280, PlaceholderText = "https://romarr.example.com" };
     readonly Button connect = new() { Text = "Connect to server", AutoSize = true };
+    readonly Button findLanServers = new() { Text = "Find on LAN", AutoSize = true };
+    readonly CancellationTokenSource windowLifetime = new();
     bool remoteConnected;
     bool remoteSessionActive;
     bool remoteTrustPending;
@@ -31,6 +33,7 @@ public sealed class MainWindow : Form
     readonly HashSet<string> signInOrigins = new(StringComparer.OrdinalIgnoreCase);
     string? resumedSignInUrl;
     TaskCompletionSource? remoteLoadReady;
+    CancellationTokenSource? remoteLoadLifetime;
     string preferredMode = "local";
     string savedServerOrigin = "";
     readonly Button stop = new() { Text = "Stop", AutoSize = true, Enabled = false };
@@ -104,7 +107,7 @@ public sealed class MainWindow : Form
         options.Controls.Add(new Label { Text = "Port", AutoSize = true, Padding = new Padding(8,8,0,0) });
         options.Controls.Add(port); options.Controls.Add(start); options.Controls.Add(stop);
         options.Controls.Add(new Label { Text = "Or server", AutoSize = true, Padding = new Padding(8,8,0,0) });
-        options.Controls.Add(serverAddress); options.Controls.Add(connect);
+        options.Controls.Add(serverAddress); options.Controls.Add(connect); options.Controls.Add(findLanServers);
         foreach (Control control in options.Controls)
         {
             control.Margin = new Padding(4, 5, 4, 5);
@@ -124,7 +127,9 @@ public sealed class MainWindow : Form
         start.Click += async (_,_) => await StartWithMessage();
         stop.Click += (_,_) => { if (remoteConnected) DisconnectServer(); else StopBackend(); };
         connect.Click += async (_,_) => await ConnectServerWithMessage();
-        FormClosing += (_,_) => { closing = true; ClearRemoteSignIn(); StopBackend(); http.Dispose(); };
+        findLanServers.Click += async (_,_) => await FindLanServers();
+        FormClosed += (_,_) => windowLifetime.Dispose();
+        FormClosing += (_,_) => { closing = true; windowLifetime.Cancel(); ClearRemoteSignIn(); StopBackend(); http.Dispose(); };
         Shown += async (_,_) =>
         {
             if (smokeRoot is not null) await Smoke();
@@ -134,6 +139,52 @@ public sealed class MainWindow : Form
                 else await StartWithMessage();
             }
         };
+    }
+
+    /// <summary>Offers one-time address suggestions; selecting one only fills the address field.</summary>
+    async Task FindLanServers()
+    {
+        findLanServers.Enabled = false;
+        try
+        {
+            var addresses = await LanServerDiscovery.BrowseAsync(windowLifetime.Token);
+            if (closing) return;
+            if (addresses.Length == 0)
+            {
+                MessageBox.Show(this, "No servers advertised on this local network. You can still enter an address manually.",
+                    "Find on LAN", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            using var picker = new Form { Text = "ROMarr addresses found nearby", AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink, StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false };
+            var layout = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, WrapContents = false,
+                Padding = new Padding(12), AutoSize = true, Dock = DockStyle.Fill };
+            layout.Controls.Add(new Label { Text = "LAN advertisements are not verified.\nUse only an address you recognize. This does not connect or sign in.\nUse a verified HTTPS address when entering credentials.",
+                AutoSize = true });
+            var list = new ListBox { Width = 410, Height = 170, AccessibleName = "Discovered server addresses" };
+            list.Items.AddRange(addresses);
+            layout.Controls.Add(list);
+            var useAddress = new Button { Text = "Use address", AutoSize = true, Enabled = false, DialogResult = DialogResult.OK };
+            var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
+            var actions = new FlowLayoutPanel { AutoSize = true };
+            actions.Controls.Add(useAddress); actions.Controls.Add(cancel); layout.Controls.Add(actions);
+            list.SelectedIndexChanged += (_,_) => useAddress.Enabled = list.SelectedIndex >= 0;
+            picker.CancelButton = cancel;
+            picker.Controls.Add(layout);
+            if (picker.ShowDialog(this) == DialogResult.OK && list.SelectedItem is string selected)
+                serverAddress.Text = selected;
+        }
+        catch (Exception) when (closing) { }
+        catch (Exception)
+        {
+            MessageBox.Show(this, "Could not complete LAN discovery. Enter your server address manually.",
+                "Find on LAN", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        }
+        finally
+        {
+            if (!closing) findLanServers.Enabled = true;
+        }
     }
 
     [DllImport("dwmapi.dll", EntryPoint = "DwmSetWindowAttribute")]
@@ -232,6 +283,7 @@ public sealed class MainWindow : Form
     /// <summary>Starts the packaged backend on loopback and opens its isolated interface.</summary>
     async Task StartBackend()
     {
+        var cancellationToken = windowLifetime.Token;
         if (busy || backend is { HasExited: false }) return;
         if (remoteSessionActive || remoteConnected) DisconnectServer();
         ClearRemoteSignIn();
@@ -284,17 +336,18 @@ public sealed class MainWindow : Form
                 if (backend is null || backend.HasExited) throw new IOException("ROMarr stopped while starting. Open the desktop log from the ROMarr menu for details.");
                 try
                 {
-                    var health = await http.GetFromJsonAsync<JsonElement>(origin + "/api/health");
+                    var health = await http.GetFromJsonAsync<JsonElement>(origin + "/api/health", cancellationToken);
                     if (health.TryGetProperty("ok", out var healthy) && healthy.ValueKind == JsonValueKind.True) break;
                 }
                 catch (HttpRequestException) { }
-                catch (TaskCanceledException) { }
+                catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested) { }
                 if (i == 119) throw new IOException("ROMarr is taking too long to start. Check the desktop log.");
-                await Task.Delay(500);
+                await Task.Delay(500, cancellationToken);
             }
             if (closing) return;
             var selectedBrowserData = Path.Combine(dataPath.Text, "browser-data");
-            await EnsureBrowser(runtime, selectedBrowserData);
+            await EnsureBrowser(runtime, selectedBrowserData, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             var ready = new TaskCompletionSource();
             void Loaded(object? sender, CoreWebView2NavigationCompletedEventArgs e)
             {
@@ -302,9 +355,13 @@ public sealed class MainWindow : Form
                 if (e.IsSuccess) ready.TrySetResult(); else ready.TrySetException(new IOException("The desktop interface could not load."));
             }
             browser.NavigationCompleted += Loaded;
-            browser.CoreWebView2.Navigate(origin + "/");
-            browserReady = ready.Task;
-            await browserReady.WaitAsync(TimeSpan.FromSeconds(30));
+            try
+            {
+                browser.CoreWebView2.Navigate(origin + "/");
+                browserReady = ready.Task;
+                await browserReady.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+            }
+            finally { browser.NavigationCompleted -= Loaded; }
             dataPath.Enabled = false; libraryPath.Enabled = false; port.Enabled = false;
             foreach (var button in folderButtons) button.Enabled = false;
             stop.Enabled = true; status.Text = "This PC · library stored locally";
@@ -315,7 +372,7 @@ public sealed class MainWindow : Form
     }
 
     /// <summary>Creates an isolated embedded browser profile for the selected server.</summary>
-    async Task EnsureBrowser(string runtime, string selectedBrowserData)
+    async Task EnsureBrowser(string runtime, string selectedBrowserData, CancellationToken cancellationToken)
     {
             if (browser.CoreWebView2 is not null && browserData != selectedBrowserData)
             {
@@ -327,7 +384,9 @@ public sealed class MainWindow : Form
             {
                 PrepareWindows10Runtime(runtime);
                 var environment = await CoreWebView2Environment.CreateAsync(runtime, selectedBrowserData);
+                cancellationToken.ThrowIfCancellationRequested();
                 await browser.EnsureCoreWebView2Async(environment);
+                cancellationToken.ThrowIfCancellationRequested();
                 browserData = selectedBrowserData;
                 browser.CoreWebView2.Settings.AreDevToolsEnabled = false;
                 browser.CoreWebView2.NewWindowRequested += (_, e) => { e.Handled = true; OpenWebLink(e.Uri); };
@@ -358,7 +417,16 @@ public sealed class MainWindow : Form
         remoteSessionVersion++;
         remoteSessionActive = false; remoteTrustPending = false;
         signInOrigins.Clear(); resumedSignInUrl = null;
-        remoteLoadReady?.TrySetCanceled(); remoteLoadReady = null;
+        var pendingLoad = remoteLoadLifetime;
+        var pendingReady = remoteLoadReady;
+        remoteLoadLifetime = null;
+        remoteLoadReady = null;
+        if (pendingLoad is not null)
+        {
+            var pendingToken = pendingLoad.Token;
+            pendingLoad.Cancel();
+            pendingReady?.TrySetCanceled(pendingToken);
+        }
     }
 
     /// <summary>Rejects callbacks belonging to a closed or previously selected server view.</summary>
@@ -456,6 +524,7 @@ public sealed class MainWindow : Form
 
     async void RunCartridgeAction(string endpoint)
     {
+        var cancellationToken = windowLifetime.Token;
         if (string.IsNullOrEmpty(origin) || (!remoteConnected && backend is not { HasExited: false }))
         {
             MessageBox.Show(this, "Start ROMarr or connect to a server before running Cartridge setup.", "Cartridge", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -465,8 +534,8 @@ public sealed class MainWindow : Form
         {
             status.Text = "Running Cartridge action...";
             using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(2) };
-            var response = await client.PostAsync(origin + endpoint, null);
-            var content = await response.Content.ReadAsStringAsync();
+            using var response = await client.PostAsync(origin + endpoint, null, cancellationToken);
+            var content = await response.Content.ReadAsStringAsync(cancellationToken);
             if (response.IsSuccessStatusCode)
             {
                 status.Text = "Cartridge action completed.";
@@ -478,6 +547,7 @@ public sealed class MainWindow : Form
                 MessageBox.Show(this, "Failed (" + (int)response.StatusCode + "):\n\n" + content, "Cartridge", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (Exception ex)
         {
             status.Text = "Cartridge action error: " + ex.Message;
@@ -487,6 +557,7 @@ public sealed class MainWindow : Form
 
     async void LaunchCartridge()
     {
+        var cancellationToken = windowLifetime.Token;
         if (string.IsNullOrEmpty(origin) || (!remoteConnected && backend is not { HasExited: false }))
         {
             MessageBox.Show(this, "Start ROMarr or connect to a server before launching Cartridge.", "Cartridge", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -495,13 +566,14 @@ public sealed class MainWindow : Form
         try
         {
             using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-            var response = await client.PostAsync(origin + "/api/v1/cartridge/launch", null);
-            var content = await response.Content.ReadAsStringAsync();
+            using var response = await client.PostAsync(origin + "/api/v1/cartridge/launch", null, cancellationToken);
+            var content = await response.Content.ReadAsStringAsync(cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 MessageBox.Show(this, "Could not launch Cartridge:\n\n" + content, "Cartridge", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (Exception ex)
         {
             MessageBox.Show(this, "Could not launch Cartridge: " + ex.Message, "Cartridge", MessageBoxButtons.OK, MessageBoxIcon.Error);
@@ -511,6 +583,7 @@ public sealed class MainWindow : Form
     /// <summary>Connects to a user-selected server without starting a local backend.</summary>
     async Task ConnectServerWithMessage()
     {
+        var cancellationToken = windowLifetime.Token;
         if (busy) return;
         var transitioned = false;
         try
@@ -525,11 +598,14 @@ public sealed class MainWindow : Form
             origin = target; remoteSessionActive = true;
             var sessionVersion = remoteSessionVersion;
             var profile = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(target)));
-            await EnsureBrowser(runtime, Path.Combine(dataPath.Text, "remote-browser-data", profile));
+            await EnsureBrowser(runtime, Path.Combine(dataPath.Text, "remote-browser-data", profile), cancellationToken);
             serverAddress.Text = savedServerOrigin = target;
             if (!CurrentRemoteSession(sessionVersion, target, browser)) return;
             var selectedBrowser = browser;
-            var ready = new TaskCompletionSource(); remoteLoadReady = ready;
+            using var loadLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            remoteLoadLifetime = loadLifetime;
+            remoteLoadReady = ready;
             ulong? expectedNavigation = null;
             void RemoteStarting(object? sender, CoreWebView2NavigationStartingEventArgs e)
             {
@@ -563,7 +639,8 @@ public sealed class MainWindow : Form
                 {
                     var prompting = remoteTrustPending;
                     var elapsed = Stopwatch.StartNew();
-                    await Task.WhenAny(ready.Task, Task.Delay(250));
+                    await Task.WhenAny(ready.Task, Task.Delay(250, cancellationToken));
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (!prompting && !remoteTrustPending) remaining -= elapsed.Elapsed;
                     if (remaining <= TimeSpan.Zero) throw new IOException("The server page took too long to load.");
                 }
@@ -573,7 +650,11 @@ public sealed class MainWindow : Form
             {
                 selectedBrowser.CoreWebView2.NavigationStarting -= RemoteStarting;
                 selectedBrowser.NavigationCompleted -= RemoteLoaded;
-                if (ReferenceEquals(remoteLoadReady, ready)) remoteLoadReady = null;
+                if (ReferenceEquals(remoteLoadReady, ready))
+                {
+                    remoteLoadReady = null;
+                    remoteLoadLifetime = null;
+                }
             }
             if (!CurrentRemoteSession(sessionVersion, target, selectedBrowser)) return;
             remoteConnected = true; preferredMode = "remote";
@@ -582,6 +663,7 @@ public sealed class MainWindow : Form
             SetConnectionOptionsVisible(false);
             SavePreferences();
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         catch (Exception ex)
         {
             if (!closing) { if (transitioned) DisconnectServer(); MessageBox.Show(this, ex.Message, "Could not connect to ROMarr", MessageBoxButtons.OK, MessageBoxIcon.Error); }
@@ -641,11 +723,14 @@ public sealed class MainWindow : Form
     static void OpenWebLink(string value) { if (Uri.TryCreate(value, UriKind.Absolute, out var u) && (u.Scheme == "https" || u.Scheme == "http")) OpenExternal(value); }
 
     /// <summary>Proves server mode without a local backend, then checks disconnect leaves it running.</summary>
-    async Task ProveRemoteView()
+    async Task ProveRemoteView(CancellationToken cancellationToken)
     {
         var remoteOrigin = "http://127.0.0.1:" + FreePort();
         using var listener = new HttpListener();
         listener.Prefixes.Add(remoteOrigin + "/"); listener.Start();
+        using var fixtureLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var fixtureToken = fixtureLifetime.Token;
+        using var listenerShutdown = fixtureToken.Register(listener.Close);
         var worker = Task.Run(async () =>
         {
             while (listener.IsListening)
@@ -656,13 +741,14 @@ public sealed class MainWindow : Form
                     var bytes = System.Text.Encoding.UTF8.GetBytes("<!doctype html><title>ROMarr remote fixture</title><p>Remote server is running</p>");
                     context.Response.ContentType = "text/html";
                     context.Response.ContentLength64 = bytes.Length;
-                    await context.Response.OutputStream.WriteAsync(bytes);
+                    await context.Response.OutputStream.WriteAsync(bytes, fixtureToken);
                     context.Response.Close();
                 }
                 catch (HttpListenerException) { break; }
                 catch (ObjectDisposedException) { break; }
+                catch (OperationCanceledException) when (fixtureToken.IsCancellationRequested) { break; }
             }
-        });
+        }, fixtureToken);
         try
         {
             serverAddress.Text = remoteOrigin;
@@ -677,10 +763,20 @@ public sealed class MainWindow : Form
             if (!remoteConnected || !browser.CoreWebView2.Source.StartsWith(remoteOrigin + "/", StringComparison.OrdinalIgnoreCase))
                 throw new Exception("An old blank-page navigation completed the fresh connection.");
             DisconnectServer();
-            if (!(await http.GetStringAsync(remoteOrigin + "/")).Contains("Remote server is running"))
+            if (!(await http.GetStringAsync(remoteOrigin + "/", cancellationToken)).Contains("Remote server is running"))
                 throw new Exception("Disconnect stopped the remote fixture.");
         }
-        finally { listener.Stop(); await worker.WaitAsync(TimeSpan.FromSeconds(5)); }
+        finally
+        {
+            fixtureLifetime.Cancel();
+            using var shutdownDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try { await worker.WaitAsync(shutdownDeadline.Token); }
+            catch (OperationCanceledException) when (shutdownDeadline.IsCancellationRequested)
+            {
+                throw new TimeoutException("The remote smoke fixture did not stop within five seconds.");
+            }
+            catch (OperationCanceledException) when (fixtureToken.IsCancellationRequested) { }
+        }
         await StartBackend();
     }
 
@@ -717,6 +813,9 @@ public sealed class MainWindow : Form
     /// <summary>Exercises the actual packaged window, backend, browser and server modes.</summary>
     async Task Smoke()
     {
+        using var smokeLifetime = CancellationTokenSource.CreateLinkedTokenSource(windowLifetime.Token);
+        smokeLifetime.CancelAfter(TimeSpan.FromMinutes(10));
+        var cancellationToken = smokeLifetime.Token;
         Directory.CreateDirectory(smokeRoot!);
         try
         {
@@ -733,7 +832,7 @@ public sealed class MainWindow : Form
             {
                 var result = await browser.ExecuteScriptAsync("!!document.getElementById('page') && typeof RENDER !== 'undefined'");
                 if (result == "true") { interfaceLoaded = true; break; }
-                await Task.Delay(250);
+                await Task.Delay(250, cancellationToken);
             }
             if (!interfaceLoaded) throw new Exception("The embedded interface did not load after sign-in.");
             await browser.ExecuteScriptAsync("window.__romarrSmokeAuthProbe='pending'; fetch('/api/v1/config',{cache:'no-store'}).then(r=>window.__romarrSmokeAuthProbe=r.ok?'ok':'denied').catch(()=>window.__romarrSmokeAuthProbe='failed');");
@@ -742,7 +841,7 @@ public sealed class MainWindow : Form
             {
                 var result = await browser.ExecuteScriptAsync("window.__romarrSmokeAuthProbe === 'ok'");
                 if (result == "true") { authenticated = true; break; }
-                await Task.Delay(250);
+                await Task.Delay(250, cancellationToken);
             }
             if (!authenticated) throw new Exception("The embedded interface did not authenticate its API session.");
             await browser.ExecuteScriptAsync("location.hash='setup'");
@@ -751,43 +850,43 @@ public sealed class MainWindow : Form
             {
                 var result = await browser.ExecuteScriptAsync("document.body.innerText.includes('I already have ROMs') && document.body.innerText.includes('Find and download games')");
                 if (result == "true") { guideReady = true; break; }
-                await Task.Delay(250);
+                await Task.Delay(250, cancellationToken);
             }
             if (!guideReady) throw new Exception("The embedded setup guide did not render.");
-            await ProveShellLayout();
+            await ProveShellLayout(cancellationToken);
             using (var screenshot = File.Create(Path.Combine(smokeRoot!, "smoke-ui.png")))
                 await browser.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, screenshot);
-            var anon = await http.GetAsync(origin + "/api/v1/config");
+            var anon = await http.GetAsync(origin + "/api/v1/config", cancellationToken);
             if (anon.StatusCode != HttpStatusCode.Unauthorized) throw new Exception("Private API was not protected.");
             http.DefaultRequestHeaders.Add("X-Api-Key", key);
-            var versionInfo = await http.GetFromJsonAsync<JsonElement>(origin + "/api/v1/stats");
+            var versionInfo = await http.GetFromJsonAsync<JsonElement>(origin + "/api/v1/stats", cancellationToken);
             if (!SameVersionIdentity(versionInfo.GetProperty("version").GetString(), typeof(MainWindow).Assembly.GetName().Version,
                 typeof(MainWindow).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion))
                 throw new Exception("The packaged backend version does not match the native application.");
-            var hub = await http.GetFromJsonAsync<JsonElement>(origin + "/api/v1/hub/catalogue");
+            var hub = await http.GetFromJsonAsync<JsonElement>(origin + "/api/v1/hub/catalogue", cancellationToken);
             if (hub.GetProperty("items").GetArrayLength() == 0) throw new Exception("Bundled ROM Hub catalogue is unavailable.");
             using (var installer = new HttpClient { Timeout = TimeSpan.FromMinutes(3) })
             {
                 installer.DefaultRequestHeaders.Add("X-Api-Key", key);
                 var installed = await installer.PostAsync(origin + "/api/v1/hub/plugin",
                     new StringContent(JsonSerializer.Serialize(new { slug = "archive-org", action = "install" }),
-                                      System.Text.Encoding.UTF8, "application/json"));
-                var installedResult = await installed.Content.ReadFromJsonAsync<JsonElement>();
+                                      System.Text.Encoding.UTF8, "application/json"), cancellationToken);
+                var installedResult = await installed.Content.ReadFromJsonAsync<JsonElement>(cancellationToken);
                 if (!installed.IsSuccessStatusCode || !installedResult.GetProperty("ok").GetBoolean())
                     throw new Exception("The packaged Git/Python could not install a catalogue plugin: " + installedResult);
             }
-            var installedHub = await http.GetFromJsonAsync<JsonElement>(origin + "/api/v1/hub/catalogue");
+            var installedHub = await http.GetFromJsonAsync<JsonElement>(origin + "/api/v1/hub/catalogue", cancellationToken);
             if (!installedHub.GetProperty("items").EnumerateArray().Any(p => p.GetProperty("slug").GetString() == "archive-org" && p.GetProperty("installed").GetBoolean()))
                 throw new Exception("The installed plugin was not present in the catalogue.");
             var put = await http.PutAsync(origin + "/api/v1/config",
                 new StringContent(JsonSerializer.Serialize(new { preferred_regions = new[] { "EUR", "USA" } }),
-                                  System.Text.Encoding.UTF8, "application/json"));
+                                  System.Text.Encoding.UTF8, "application/json"), cancellationToken);
             put.EnsureSuccessStatusCode();
             StopBackend();
             await StartBackend();
-            var config = await http.GetFromJsonAsync<JsonElement>(origin + "/api/v1/config");
+            var config = await http.GetFromJsonAsync<JsonElement>(origin + "/api/v1/config", cancellationToken);
             if (config.GetProperty("preferred_regions")[0].GetString() != "EUR") throw new Exception("Settings did not survive restart.");
-            await ProveRemoteView();
+            await ProveRemoteView(cancellationToken);
             File.WriteAllText(Path.Combine(smokeRoot!, "smoke-proof.json"), JsonSerializer.Serialize(new {
                 nativeWindow = true, shellLayout = true, embeddedInterface = true, bundledPython = true, bundledHub = true, pluginInstall = true,
                 authentication = true, persistence = true, setupGuide = true, versionIdentity = true, remoteView = true, remoteDisconnectKeepsServer = true, remoteSignInPolicy = true, port = port.Value
@@ -799,7 +898,7 @@ public sealed class MainWindow : Form
     }
 
     /// <summary>Checks the real browser never sits underneath the native toolbar or settings.</summary>
-    async Task ProveShellLayout()
+    async Task ProveShellLayout(CancellationToken cancellationToken)
     {
         if (!SameVersionIdentity("1.11.0-beta.2", new Version(1,11,0,0), "1.11.0-beta.2+fixture")
             || SameVersionIdentity("1.11.0-beta.2", new Version(1,11,0,0), "1.11.0-beta.3"))
@@ -814,7 +913,7 @@ public sealed class MainWindow : Form
                 connectionOptions.MaximumSize = new Size(ClientSize.Width, ClientSize.Height / 2);
                 SetConnectionOptionsVisible(expanded);
                 PerformLayout(); shell.PerformLayout(); browserHost.PerformLayout();
-                await Task.Delay(100);
+                await Task.Delay(100, cancellationToken);
                 var header = shell.GetControlFromPosition(0, 0)!;
                 var lowerEdge = expanded ? connectionOptions.Bottom : header.Bottom;
                 if (browserHost.Top < lowerEdge || browserHost.Bottom > shell.ClientSize.Height + 1

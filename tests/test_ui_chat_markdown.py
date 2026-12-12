@@ -29,7 +29,7 @@ def _md(text):
     start = js.index("const mdLite=")
     end = js.index("\n};\n", start) + 3
     prog = esc + "\n" + js[start:end] + "\nprocess.stdout.write(mdLite(" + json.dumps(text) + "));"
-    return subprocess.run([node, "-e", prog], capture_output=True, text=True, check=True).stdout
+    return subprocess.run([node, "-"], input=prog, encoding="utf-8", capture_output=True, text=True, check=True).stdout
 
 
 def test_bold_inside_a_code_span_stays_literal():
@@ -65,5 +65,5 @@ def test_a_successful_tool_result_with_a_null_error_is_not_failed():
     cases = [json.dumps({"game": "x", "error": None, "results": []}),
              json.dumps({"error": "timed out"}), json.dumps({"declined": True}), "not json"]
     prog = js[start:end] + "\nprocess.stdout.write(JSON.stringify(" + json.dumps(cases) + ".map(chatToolFailed)));"
-    out = subprocess.run([node, "-e", prog], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([node, "-"], input=prog, encoding="utf-8", capture_output=True, text=True, check=True).stdout
     assert json.loads(out) == [False, True, True, False]

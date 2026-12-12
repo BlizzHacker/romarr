@@ -398,9 +398,27 @@ def _candidates(name: str, fragment: str, sonames: tuple[str, ...]) -> list[str]
     paths.extend(sonames)
     seen: list[str] = []
     for path in paths:
-        if path and path not in seen:
+        if path and path not in seen and not _unsafe_on_macos(path):
             seen.append(path)
     return seen
+
+
+def _unsafe_on_macos(path: str) -> bool:
+    """macOS's own libcrypto and libssl abort any process that loads them.
+
+    /usr/lib/libcrypto.dylib is a stub kept for old binaries: dlopen of it
+    prints "loading libcrypto in an unsafe way" and calls abort(), which no
+    try/except can catch, so ROMarr died the first time anything asked
+    whether NSZ conversion could run. `find_library("crypto")` returns
+    exactly that path on a Mac. Versioned copies (Python.org's own
+    libcrypto.3.dylib, Homebrew's openssl@3) are fine.
+    """
+    if sys.platform != "darwin":
+        return False
+    name = os.path.basename(path)
+    if not name.startswith(("libcrypto", "libssl")):
+        return False
+    return "/" not in path or os.path.realpath(path).startswith("/usr/lib/")
 
 
 _backend_lock = threading.Lock()

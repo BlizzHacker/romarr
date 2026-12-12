@@ -20,13 +20,13 @@ def test_german_is_offered_and_english_is_first():
         assert code in langs, code
 
 
-def test_every_language_file_has_every_shipped_string():
-    """Each catalog translates the same strings, so no language lags."""
-    keys = set(i18n.strings("de"))
+def test_each_locale_uses_registered_source_keys():
+    """Languages can add translations independently without fake English values."""
+    english = json.loads((i18n.LOCALE_DIR / "en.json").read_text(encoding="utf-8"))
     for code in i18n.languages():
         if code == "en":
             continue
-        assert set(i18n.strings(code)) == keys, code
+        assert i18n.strings(code).keys() <= english.keys(), code
 
 
 def test_every_sidebar_label_has_a_german_string():
@@ -39,6 +39,7 @@ def test_every_sidebar_label_has_a_german_string():
 
 
 def test_every_catalog_key_is_text_the_ui_shows():
+    from html import unescape
     from pathlib import Path
     import romarr.ui
     source = Path(romarr.ui.__file__).read_text(encoding="utf-8").replace("\\u2014", "\u2014")
@@ -48,7 +49,11 @@ def test_every_catalog_key_is_text_the_ui_shows():
             if key.startswith("_"):
                 continue
             assert isinstance(value, str) and value.strip(), (path.name, key)
-            assert key in source, f"{path.name}: {key!r} is not in the UI"
+            # A literal apostrophe in a JS string is escaped in source, but
+            # the rendered text and its catalog key omit the backslash.
+            assert key in source or key in unescape(source).replace(r"\'", "'"), (
+                f"{path.name}: {key!r} is not in the UI"
+            )
 
 
 def test_english_has_no_strings_and_unknown_languages_fall_back():
@@ -102,5 +107,5 @@ def test_translate_helper_falls_back_to_english():
     src = (JS[start:end]
            + "I18N={language:'de',languages:{},strings:{Games:'Spiele'}};"
            + "process.stdout.write(JSON.stringify([t('Games'),t('Not translated')]));")
-    out = subprocess.run([node, "-e", src], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run([node, "-"], input=src, encoding="utf-8", capture_output=True, text=True, check=True).stdout
     assert json.loads(out) == ["Spiele", "Not translated"]

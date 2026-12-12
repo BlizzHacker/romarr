@@ -26,7 +26,12 @@ from .handheld_projection import (ARCADE_PLATFORMS, arcade_source, membership,
                                   platform_keys, rom_source_path)
 
 _DISC = re.compile(r"\((?:disc|disk|cd)\s*\d[^)]*\)", re.I)
-_HACK = re.compile(r"[\(\[](t[-+ ]?[a-z]{2,3}[^\)\]]*|hack[^\)\]]*|translat[^\)\]]*)[\)\]]", re.I)
+#: A translation tag is ``T``, an optional ``-``/``+``, a 2-3 letter language
+#: code and then a delimiter, a version digit or the closing bracket:
+#: ``[T-En]``, ``(T+Eng v1.1)``, ``[T+Ger1.0]``.
+#: ``(Taiwan)`` and ``(Turkey)`` are regions, not translations.
+_HACK = re.compile(r"[\(\[](t[-+ ]?[a-z]{2,3}(?:[ ,_+\-\d][^\)\]]*)?|hack[^\)\]]*|translat[^\)\]]*)"
+                   r"[\)\]]", re.I)
 
 
 def _strip_tags(name: str) -> str:
@@ -62,10 +67,13 @@ HOME_50_60 = frozenset({"nes", "snes", "genesis", "genesis-slash-megadrive", "me
 
 
 def fold(text: str) -> str:
-    """Lower case, accents off, punctuation to single spaces."""
+    """Lower case, accents off, punctuation to single spaces.
+
+    Letters and digits of every script stay, so 将棋 and 囲碁 are two titles.
+    """
     text = unicodedata.normalize("NFKD", str(text or ""))
     text = "".join(c for c in text if not unicodedata.combining(c)).lower()
-    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+    return re.sub(r"[\W_]+", " ", text).strip()
 
 
 def base_title(rom: dict) -> str:
@@ -96,7 +104,12 @@ def key(rom: dict, mode: str = "strict"):
     if is_arcade(rom):
         stem = re.sub(r"\.(zip|7z)$", "", str(rom.get("fs_name") or "").lower())
         return ("arcade", stem)
-    return (platform_of(rom), base_title(rom))
+    title = base_title(rom)
+    if not title:
+        # Nothing left once tags are gone: fall back to the file itself, so two
+        # such games never become one.
+        return (platform_of(rom), "", str(rom.get("fs_name") or rom.get("id") or "").lower())
+    return (platform_of(rom), title)
 
 
 # -- lists --------------------------------------------------------------------
@@ -238,12 +251,21 @@ def parse_list(text: str) -> tuple[list[dict], list[str]]:
     """Entries of a txt list or a TSV with a platform column; plus line errors."""
     entries, errors = [], []
     lines = [ln for ln in str(text or "").splitlines()]
-    first = next((ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")), "")
+    records = [(n, ln) for n, ln in enumerate(lines, start=1)
+               if ln.strip() and not ln.lstrip().startswith("#")]
+    first = records[0][1] if records else ""
     if "\t" in first and "platform" in [c.strip().lower() for c in first.split("\t")]:
-        reader = csv.DictReader(io.StringIO("\n".join(
-            ln for ln in lines if not ln.lstrip().startswith("#"))), delimiter="\t")
-        for number, row in enumerate(reader, start=2):
-            row = {str(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+        # Records are read one at a time, so a blank or comment line between
+        # records is skipped before it is parsed, while a quoted title that
+        # runs over several lines (export() writes those) stays one record.
+        # Each error names the line its record starts on.
+        header = [c.strip().lower() for c in next(csv.reader([first], delimiter="\t"))]
+        for number, cells in _tsv_records(lines, records[0][0]):
+            if cells is None:
+                errors.append(f"line {number}: a quoted field is never closed")
+                continue
+            row = {name: (cells[i] if i < len(cells) else "").strip()
+                   for i, name in enumerate(header)}
             if not row.get("platform") or not (row.get("file") or row.get("title")):
                 errors.append(f"line {number}: needs a platform and a file or title")
                 continue
@@ -265,6 +287,37 @@ def parse_list(text: str) -> tuple[list[dict], list[str]]:
     return entries, errors
 
 
+#: The most physical lines one quoted TSV record may span.
+TSV_RECORD_LINES = 50
+
+
+def _tsv_records(lines: list[str], header_line: int):
+    """(line number, cells) for each TSV record after the header line."""
+    buf: list[str] = []
+    start = 0
+    for number, line in enumerate(lines[header_line:], start=header_line + 1):
+        if not buf and (not line.strip() or line.lstrip().startswith("#")):
+            continue
+        if not buf:
+            start = number
+        buf.append(line)
+        text = "\n".join(buf)
+        try:
+            rows = list(csv.reader(io.StringIO(text), delimiter="\t", strict=True))
+        except csv.Error as exc:
+            if "end of data" in str(exc):
+                if len(buf) < TSV_RECORD_LINES:
+                    continue  # a quoted field is still open
+                yield start, None  # never closed: report it, read on from here
+                buf = []
+                continue
+            rows = list(csv.reader(io.StringIO(text), delimiter="\t"))
+        buf = []
+        yield start, (rows[0] if rows else [])
+    if buf:
+        yield start, None
+
+
 def match_list(entries: list[dict], roms: list[dict], *, strict: bool = False) -> dict:
     """Find each entry in the catalogue: found, not found and ambiguous."""
     by_file: dict = defaultdict(list)
@@ -278,13 +331,17 @@ def match_list(entries: list[dict], roms: list[dict], *, strict: bool = False) -
                     by_title[(slug, fold(rom["name"]))].append(rom)
     found, missing, ambiguous = [], [], []
     for entry in entries:
-        hits = by_file.get((entry["platform"], entry["file"].lower()), [])
-        if entry["subfolder"] and len(hits) > 1:
-            hits = [r for r in hits if subfolder(r) == entry["subfolder"]] or hits
+        want = str(entry.get("subfolder") or "").lower()
+
+        def in_place(found, want=want):
+            # A named source ([fbneo/cps2]) is a requirement, not a preference.
+            return [r for r in found if subfolder(r).lower() == want] if want else found
+
+        hits = in_place(by_file.get((entry["platform"], entry["file"].lower()), []))
         if not hits and not strict:
             for probe in (base_title({"fs_name": entry["file"]}), fold(entry["title"])):
                 if probe:
-                    hits = by_title.get((entry["platform"], probe), [])
+                    hits = in_place(by_title.get((entry["platform"], probe), []))
                     if hits:
                         break
         unique = {int(r["id"]): r for r in hits}
@@ -332,7 +389,7 @@ def audit_coverage(roms: list[dict], collections: list[dict], *, library_root: P
                     resolved = entry.resolve()
                     if resolved in known or any(parent in known for parent in resolved.parents):
                         continue
-                    unindexed.append(str(entry.relative_to(root)))
+                    unindexed.append(entry.relative_to(root).as_posix())
             if (root / "roms").is_dir():
                 break
     else:
@@ -466,7 +523,7 @@ def audit_hygiene(roms: list[dict], *, library_root: Path | None, limit: int = 5
                     _cue_files(text))
             gone = [r for r in refs if not (sheet.parent / r).exists()]
             if gone:
-                broken.append({"file": str(sheet.relative_to(library_root)), "missing": gone[:10]})
+                broken.append({"file": sheet.relative_to(library_root).as_posix(), "missing": gone[:10]})
     unidentified = [list_line(r) for r in roms
                     if r.get("is_unidentified") or r.get("is_identified") is False]
     return {"pal_only": {"count": len(pal), "items": pal[:limit]},

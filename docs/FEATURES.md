@@ -6,6 +6,8 @@ Start with the [setup walkthrough](GETTING-STARTED.md) for your first import. Th
 
 **Interactive Search** shows releases from configured indexers and enabled searchable plugins, with scores and rejection reasons. You choose the grab. **Add New** asks ROMarr to select a suitable result. Requests without a usable result can remain on **Wanted**.
 
+**Paste a link** (in Interactive Search, or `POST /api/v1/release/push`) grabs a magnet, `.torrent`, `.nzb`, file-host or direct link you already have, and sends it through Queue, History and import like any grab. See [Paste a link](PASTE-A-LINK.md).
+
 **System → Tasks** shows scheduled jobs, their intervals and their latest results. Completed-download import, wanted searches, RSS, lists and update checks can be managed there. A working connection does not guarantee that a source holds the file you want.
 
 Failed or stalled releases may be blocklisted with a reason, allowing another result to be tried. Inspect **Queue**, **History** and **Blocklist** when a request is not progressing.
@@ -25,6 +27,31 @@ Console sources such as Redump, No-Intro and Rutracker consoles name each row's 
 The importer reads supported archives, identifies ROM candidates and files them under the destination platform. Multi-track discs need all referenced tracks. Arcade/Neo Geo and DOS archives can be kept intact because their internal layout matters to the emulator.
 
 DAT checksums distinguish **verified**, **bad dump** and **unknown**. Every member must match for a multi-file set to be verified; a conflicting member makes the set bad, while an unidentified member prevents verification. A matching title alone does not verify the bytes. Manual Import refuses bad dumps unless explicitly overridden. Completed-download imports record the verdict and can retain them; verified-only workflows refuse any result that is not verified. Unknown files are not automatically treated as bad dumps.
+
+### Browser uploads for Manual Import
+
+In **Manual Import**, drop or pick files, then choose **Stage selected files**.
+Put all paths referenced by a loose disc set in the same batch as separate files
+at the same level; uploads do not accept directory trees. This does not add
+anything to your library. Once the transfer is complete, choose **Preview
+uploaded files** and confirm which files to import. The existing Manual Import
+pipeline handles archive reading, DAT verification, and any scanner you enabled.
+Staging alone is not a malware scan or a verification verdict.
+
+The authenticated upload accepts up to 32 files and 8 GiB per batch (eight
+staged or active batches per ROMarr process). It streams at most 8 MiB per HTTP
+request and checks staging disk space before accepting a batch and each chunk.
+If using a reverse proxy, allow at least an 8 MiB request body. On a dropped
+connection, keep the same browser tab open and select **Resume upload**; ROMarr
+continues from its last acknowledged byte. Refreshing the tab or restarting
+ROMarr loses the browser's resumable session. A session identifier alone is
+not a credential; uploads require the same operator authentication used by
+Manual Import and are unavailable when ROMarr authentication is disabled.
+
+Staging lives under the configured ROMarr data directory, separate from the
+library. Choose **Discard staged files** to remove staging immediately without
+removing anything already imported. Staging expires after 24 hours without
+activity and is checked hourly.
 
 **Settings → Media Management → Rename on import** controls canonical naming for verified single-file imports. With it enabled, a verified file can use the DAT's canonical name while retaining its source extension. Disable it to preserve the source filename. Unknown files preserve their names. Importing preserves the source, and an existing destination is not overwritten. This does not rename a library in place or migrate its platform folders; those need a separate preview and are [planned](../ROADMAP.md).
 
@@ -56,6 +83,8 @@ If the torrent client is offline when you cancel, the batch stays in *restore ne
 
 To grab an exact file directly from Search, use qBittorrent, Standalone BitTorrent (MDM), TorBox or Real-Debrid. A collection row goes to the first enabled client that can pick one file, so a Transmission client earlier in the list does not block it. TorBox fetches the whole collection torrent on its own servers, or uses its cache, and ROMarr downloads only the chosen file. Real-Debrid downloads only the chosen file. A very large collection can still be refused by the debrid account's size limit; the queue row says so.
 
+[Rebuild MAME sets](ARCADE-REBUILDS.md) into a separate verified copy with Igir.
+
 ## Exact duplicates
 
 Open **Stats → Audit** and select a platform. Review the exact duplicate preview, including the keeper, candidate and recoverable bytes. Select candidates to move them into quarantine under the library root.
@@ -63,6 +92,8 @@ Open **Stats → Audit** and select a platform. Review the exact duplicate previ
 Quarantine rechecks the selected bytes and keeper before moving files and writes a manifest for recovery. **Restore** refuses to overwrite another file and checks that the quarantined content still matches. Region variants, revisions and different-platform releases are not duplicates merely because their titles look alike.
 
 Quarantine is reversible storage; it is not permanent deletion. Keep the quarantine directory and manifests together if moving or backing up your library.
+
+[LaunchBox and MobyGames metadata catalogs](METADATA-CATALOGS.md) can identify compatible games by platform and title.
 
 ## Multiple libraries
 
@@ -73,6 +104,25 @@ For Gaseous, use the appropriate import directory or its background library scan
 The **folder** destination needs only a path. Frontends such as ES-DE, Batocera and EmuDeck still have their own expected directory names and emulator configuration. Check a small import before adopting a whole collection. A folder or RetroBat library can also get box art and gamelist metadata on disk; see [Box art for folder libraries](FOLDER-MEDIA.md).
 
 Genesis imports use the RomM filesystem slug `genesis`. Existing `genesis-slash-megadrive` folders are not moved automatically; keep an explicit mapping or plan a migration.
+
+[Export RetroArch playlists, Pegasus metadata and Steam Deck desktop launchers](PORTABLE-EXPORTS.md) without changing your device.
+
+## Game tags
+
+Open a library game to add or remove labels in **Tags**. In **Games**,
+use **Filters and sort → Any tag** to narrow the list, or **Edit tags for
+selected games** to add or remove one label from the checked games.
+**Select all shown** selects the loaded games, not the entire library.
+
+Tags are saved in ROMarr and apply to a specific library entry. Playnite JSON
+includes a `tags` array where present; LaunchBox XML includes tag text in Notes
+and ES-DE / EmulationStation includes it in the gamelist description.
+
+## ROM translations and hacks
+
+[Apply an IPS, BPS or UPS patch](ROM-PATCHES.md) from a local folder game without changing its base ROM.
+
+[Track play time for supported launches](PLAY-TIME.md) alongside your manual journal.
 
 ## Players and modern consoles
 
@@ -121,7 +171,7 @@ Connect Google Drive, OneDrive, Dropbox, MEGA, Box, pCloud, S3/B2/Wasabi/R2 and 
 
 ## Handheld Sync
 
-A built-in plugin, off until you switch it on in **Hub → Handheld Sync**. It builds a folder per handheld OS from RomM (ROMs hardlinked, BIOS files downloaded and MD5-checked), pushes it to the device over SFTP with rclone, and adds RomM collection tools and catalogue audits. The workflow comes from [RetroBridge](https://github.com/gerpy/retrobridge) by Tokumeino, rewritten for ROMarr. See [Handheld Sync](HANDHELD-SYNC.md).
+A built-in plugin, off until you switch it on in **Hub → Handheld Sync**. It builds a folder per handheld OS from RomM (ROMs hardlinked, BIOS files downloaded and checked against RomM's MD5 when RomM has one), pushes it to the device over SFTP with rclone, and adds RomM collection tools and catalogue audits. The workflow comes from [RetroBridge](https://github.com/gerpy/retrobridge) by Tokumeino, rewritten for ROMarr. See [Handheld Sync](HANDHELD-SYNC.md).
 
 ## Notifications
 
@@ -162,7 +212,8 @@ The schema at `/api/v1/openapi.json` describes the current routes on your instal
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /api/v1/game` | Library catalogue |
+| `GET /api/v1/game?tag=…` | Library catalogue, optionally filtered by a tag |
+| `POST /api/v1/tag` | Add or remove labels using the catalogue row’s `tag_id`, or a bulk `ids` array |
 | `GET /api/v1/wanted/missing` | Requested games not imported yet |
 | `GET /api/v1/queue` | Current downloads |
 | `GET /api/v1/history` | Recorded actions and results |
@@ -180,6 +231,7 @@ Release grabs use the ID returned by search so clients do not need indexer downl
 - [Unpacking FitGirl and DODI PC repacks](PC-REPACK-UNPACKER.md)
 - [Federation protocol](FEDERATION-PROTOCOL.md)
 - [Copy games between your own ROMarrs, and with friends](LINKED-DEVICES.md)
+- [Keep game saves the same on every device](SAVE-SYNC.md)
 - [Dated test evidence and known gaps](PROOF.md)
 - [Roadmap and community requests](../ROADMAP.md)
 
