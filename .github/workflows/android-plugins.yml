@@ -76,8 +76,16 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+          # avdmanager and the emulator have each looked for AVDs in a
+          # different home on these runners ("Unknown AVD name"), so both
+          # are pointed at one folder.
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force -n romarr \
-            -k "system-images;android-34;google_apis;x86_64" -d pixel_6
+            -k "system-images;android-34;google_apis;x86_64" -d pixel_6 -p "$ANDROID_AVD_HOME/romarr.avd"
+          [ -f "$ANDROID_AVD_HOME/romarr.ini" ] || {
+            echo "::error::avdmanager did not create $ANDROID_AVD_HOME/romarr.ini"; ls -la "$ANDROID_AVD_HOME"; exit 1; }
           nohup emulator -avd romarr -no-window -no-audio -no-boot-anim -no-snapshot \
             -gpu swiftshader_indirect -memory 4096 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           emulator_pid=$!
