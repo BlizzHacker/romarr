@@ -74,6 +74,8 @@ The **folder** destination needs only a path. Frontends such as ES-DE, Batocera 
 
 Genesis imports use the RomM filesystem slug `genesis`. Existing `genesis-slash-megadrive` folders are not moved automatically; keep an explicit mapping or plan a migration.
 
+[Track play time for supported launches](PLAY-TIME.md) alongside your manual journal.
+
 ## Players and modern consoles
 
 **System → Platforms** reports the routes configured for your install. A browser player, RetroArch server or Moonlight host is a separate component with its own core, format and firmware requirements. A catalogue row without a file cannot be played or downloaded locally.

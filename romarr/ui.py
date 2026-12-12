@@ -3317,7 +3317,8 @@ RENDER.library=async()=>{
       ${d.error?` · <span style="color:var(--warn)">last refresh: ${esc(d.error)}</span>`:''}
       ${d.scan&&d.scan.stage==='unchanged'?` · <span title="${esc(d.scan_message||'')}">up to date</span>`:''}
       ${scanRunning?'':' · <button class="btn ghost" id="lib-rescan" style="padding:2px 8px;font-size:12px" title="Read every library again now. ROMarr also re-reads automatically when it detects new or changed files.">Rescan</button>'}
-      · <button class="btn ghost" id="lib-roulette" style="padding:2px 8px;font-size:12px" title="Spin Backlog Roulette to pick a random unplayed game from your library">Backlog Roulette</button></p>
+      · <button class="btn ghost" id="lib-roulette" style="padding:2px 8px;font-size:12px" title="Spin Backlog Roulette to pick a random game from your library">Backlog Roulette</button>
+      <label class="help"><input type="checkbox" id="lib-never-played"> Never played only</label></p>
       <div id="lib-roulette-box"></div>`;
   };
 
@@ -3361,6 +3362,7 @@ RENDER.library=async()=>{
     box.innerHTML='<div class="card"><p class="help">Spinning Backlog Roulette…</p></div>';
     const qs=new URLSearchParams();
     if(LIB.platform)qs.set('platform',LIB.platform);
+    if(p.querySelector('#lib-never-played')?.checked)qs.set('never_played','1');
     const r=await j('/api/v1/backlog/roulette'+(qs.toString()?'?'+qs.toString():'')).catch(()=>({ok:false}));
     if(!current())return;
     if(!r.ok||!r.pick){
@@ -4023,6 +4025,12 @@ async function gameTrendingMods(d,current){
 // Play journal and screenshots: dated sessions with a length and a note,
 // and the user's own screenshots. Keyed like the backlog, by platform and
 // title, so it follows the game whichever library row is showing.
+function playDuration(seconds){
+  const s=Math.max(0,Math.floor(Number(seconds)||0));
+  const parts=[s>=3600?Math.floor(s/3600)+'h':'',s>=60?Math.floor(s/60)%60+'m':'',
+    (s<60||s%60)?s%60+'s':''];
+  return parts.filter(Boolean).join(' ');
+}
 async function gameJournal(d,current){
   const ident={title:d.title,platform:d.platform};
   const box=$('#game-journal');
@@ -4031,15 +4039,14 @@ async function gameJournal(d,current){
   if(!current()||!box)return;
   if(!r||r.error){box.innerHTML='<h3>Play journal</h3><p class="help">The journal could not be read.</p>';return;}
   const today=new Date().toISOString().slice(0,10);
-  const hm=m=>m?(m>=60?`${Math.floor(m/60)}h${m%60?` ${m%60}m`:''}`:`${m}m`):'';
-  const total=(r.entries||[]).reduce((n,e)=>n+(e.minutes||0),0);
-  box.innerHTML=`<h3>Play journal${total?` <span class="help" style="font-weight:400">· ${esc(hm(total))} logged</span>`:''}</h3>
+  const total=r.play_time?.seconds??(r.entries||[]).reduce((n,e)=>n+(e.seconds??(e.minutes||0)*60),0);
+  box.innerHTML=`<h3>Play journal${total?` <span class="help" style="font-weight:400">· ${esc(playDuration(total))} logged</span>`:''}</h3>
     <div class="row" style="gap:6px;flex-wrap:wrap;align-items:flex-end">
       <div class="field"><label for="gj-day">Played on</label><input id="gj-day" type="date" value="${today}" max="${today}"></div>
       <div class="field"><label for="gj-min">Minutes</label><input id="gj-min" type="number" min="0" max="1440" step="5" style="width:90px"></div>
       <div class="field" style="flex:1;min-width:200px"><label for="gj-note">Note</label><input id="gj-note" maxlength="2000" placeholder="What happened this session"></div>
       <button class="btn ghost" id="gj-add">Add entry</button></div>
-    ${(r.entries||[]).length?`<ul style="margin:8px 0;padding-left:18px">${r.entries.map(e=>`<li><strong>${esc(e.played_on)}</strong>${e.minutes?` · ${esc(hm(e.minutes))}`:''}${e.note?` · ${esc(e.note)}`:''}
+    ${(r.entries||[]).length?`<ul style="margin:8px 0;padding-left:18px">${r.entries.map(e=>`<li><strong>${esc(e.played_on)}</strong> ${e.seconds||e.minutes?` · ${esc(playDuration(e.seconds??e.minutes*60))}`:''}${e.source?` · ${e.source==='browser'?'Browser player':'Local emulator'}`:''}${e.note?` · ${esc(e.note)}`:''}
       <button class="mini" data-gj-del="${e.id}" aria-label="Delete entry from ${esc(e.played_on)}">Delete</button></li>`).join('')}</ul>`
       :'<p class="help">No sessions logged yet.</p>'}
     <h3 style="margin-top:12px">Screenshots</h3>
@@ -7272,6 +7279,7 @@ RENDER.stats=async()=>{
       <div><b>${num(s.library_games)}</b><span>Total known</span></div>
       <div><b>${s.wanted}</b><span>Wanted</span></div>
       <div><b>${hours}h</b><span>Uptime</span></div>
+      <div><b>${esc(playDuration(s.play_time?.seconds||0))}</b><span>Play time logged</span></div>
       <div><b>${(s.events||{}).grabbed||0}</b><span>Grabbed, ever</span></div>
       <div><b>${(s.events||{}).imported||0}</b><span>Imported, ever</span></div>
       <div><b>${(s.events||{}).failed||0}</b><span>Failures</span></div>
@@ -7302,7 +7310,9 @@ RENDER.stats=async()=>{
         <option value="playing">From Playing</option>
         <option value="shelved,playing">From both</option></select>
         <button class="btn" id="rl-go">Pick my next game</button></div>
-      <div id="rl-out" style="margin-top:8px"></div></div>
+      <div id="rl-out" style="margin-top:8px"></div>
+      <details id="never-backlog" style="margin-top:8px"><summary>Never-played backlog</summary>
+        <div id="never-backlog-out" aria-live="polite"></div></details></div>
     <div class="card"><h3>Stats card and friends</h3>
       <p class="help">Download a card of your library to share wherever you like. Nothing is posted for you.
         Friends you have linked on the Peers page see a leaderboard only if they turn on
@@ -7361,6 +7371,21 @@ RENDER.stats=async()=>{
       +rows.map(r=>'<tr><td>'+(r.rank??'—')+'</td><td>'+esc(r.name||'')+(r.me?' <span class="help">(you)</span>':'')
         +'</td>'+(r.shared?['completed','hours','games','platforms'].map(k=>'<td>'+esc(String(r[k]??0))+'</td>').join('')
         :'<td colspan="4" class="help">'+esc(r.note||'Not shared')+'</td>')+'</tr>').join('')+'</table>';};
+  const never=$('#never-backlog');
+  if(never)never.ontoggle=async()=>{
+    if(!never.open)return;
+    const out=never.querySelector('#never-backlog-out');
+    out.textContent='Loading backlog…';
+    try{
+      const b=await j('/api/v1/backlog?never_played=1&limit=100');
+      if(!out.isConnected||!never.open)return;
+      if(!Array.isArray(b.items)){out.textContent='Could not load the backlog.';return;}
+      out.innerHTML=b.items.length
+        ?'<ul>'+b.items.map(row=>`<li><a href="${esc(gameHref(row.platform,'',row.title))}">${esc(row.title)}</a> <span class="help">${esc(row.platform)} · ${esc(row.status)}</span></li>`).join('')+'</ul>'
+          +(b.items.length===100?'<p class="help">Showing the first 100 entries.</p>':'')
+        :'<p class="help">No backlog entries without recorded play time.</p>';
+    }catch{if(out.isConnected)out.textContent='Could not load the backlog.';}
+  };
   const rl=document.getElementById('rl-go');
   if(rl)rl.onclick=async()=>{
     const out=document.getElementById('rl-out');
@@ -9571,6 +9596,7 @@ RENDER.general=async()=>{
     <p class="help">Discord status shows the game ROMarr launches on this computer while it runs. It needs the
       Discord desktop app open on the same computer, and a Discord application ID from the Discord developer portal.
       Android cannot show it.</p>`
+  +chk('auto_play_time','Record supported game launches in my play journal',!!SETTINGS.auto_play_time)
   +chk('discord_presence_enabled','Show what I am playing in Discord',!!SETTINGS.discord_presence_enabled)
   +fld('discord_presence_client_id','Discord application ID',SETTINGS.discord_presence_client_id||'',
        'text','inputmode="numeric" placeholder="123456789012345678"')
