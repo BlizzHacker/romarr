@@ -134,7 +134,7 @@ def _render_harness(status, checks):
     node = shutil.which("node")
     if not node:
         pytest.skip("Node is required for the Collections renderer harness")
-    start = JS.index("RENDER.collections=async()=>{")
+    start = JS.index("function arcadeRebuildCard(")
     end = JS.index("\nRENDER.manualimport=", start)
     harness = """
 const assert=require('node:assert/strict');

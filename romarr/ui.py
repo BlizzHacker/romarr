@@ -11539,6 +11539,79 @@ async function renderSetupQuickStart(current){
 // game-looking torrents; the rest are fetched too but stay hidden until
 // "Show them anyway" reveals them in place, so DAT, platform and plan
 // choices already made on this page are kept.
+function arcadeRebuildCard(st){
+  if(!st.arcade_layouts)return '';
+  const platforms=[['arcade','Arcade / MAME'],['neogeoaes','Neo Geo AES'],['neogeomvs','Neo Geo MVS']];
+  return `<details class="adv" style="margin-top:16px"><summary>Rebuild an arcade set (Igir)</summary>
+    <section class="card" style="margin-top:8px" id="arcade-rebuild">
+      <p class="help">Use a MAME XML DAT with parent and clone entries. Preview what Igir can match; a rebuild writes a separate set and leaves the original alone.</p>
+      <form id="arc-rebuild-form">
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="arc-platform">Platform</label>
+          <select id="arc-platform">${platforms.map(([v,label])=>`<option value="${v}">${label}</option>`).join('')}</select>
+          <label for="arc-layout">Set layout</label>
+          <select id="arc-layout" required><option value="">Choose a layout</option>
+            ${Object.entries(st.arcade_layouts).map(([v,label])=>`<option value="${esc(v)}">${esc(label)}</option>`).join('')}
+          </select>
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+          <label for="arc-source">Source library folder</label><input id="arc-source" required maxlength="4096" placeholder="/library/arcade">
+          <label for="arc-dat">MAME DAT file</label><input id="arc-dat" required maxlength="4096"
+            placeholder="${esc(st.arcade_dat_root?st.arcade_dat_root+'/MAME.dat':'/config/dats/MAME.dat')}">
+        </div>
+        <div class="row" style="gap:8px;margin-top:12px;flex-wrap:wrap">
+          <button type="submit" class="btn ghost">Preview rebuild</button>
+          <button type="button" class="btn" id="arc-apply" hidden>Build separate set</button>
+        </div>
+      </form>
+      <div id="arc-result" style="margin-top:8px" aria-live="polite"></div>
+    </section></details>`;
+}
+function wireArcadeRebuild(current){
+  const form=$('#arc-rebuild-form');
+  if(!form)return;
+  const out=$('#arc-result'), apply=$('#arc-apply');
+  let token='', pending=false, request=0;
+  const data=()=>({platform:$('#arc-platform').value,layout:$('#arc-layout').value,
+    source:$('#arc-source').value.trim(),dat:$('#arc-dat').value.trim()});
+  const mode=()=>{
+    token='';apply.hidden=true;
+    if(!pending)out.textContent='';
+    request++;
+  };
+  form.oninput=mode;
+  form.onchange=mode;
+  const send=async(build)=>{
+    if(pending||!form.reportValidity()||(build&&!token))return;
+    pending=true;
+    const ticket=++request, payload=data();
+    if(build)Object.assign(payload,{apply:true,preview_token:token});
+    token='';apply.hidden=true;
+    const controls=[...form.elements];
+    controls.forEach(x=>x.disabled=true);
+    out.textContent=build?'Igir is copying and verifying the separate set…':'Reading the DAT and checking source archives…';
+    const result=await j('/api/v1/collection/arcade-rebuild',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify(payload)})
+      .catch(()=>({error:'Could not read the Igir result.'}));
+    pending=false;
+    if(!current()||ticket!==request)return;
+    controls.forEach(x=>x.disabled=false);
+    if(!result.ok){out.textContent=[result.error,result.detail].filter(Boolean).join(' ');return;}
+    const counts=result.counts||{};
+    const summary=`${counts.FOUND||0} complete · ${counts.MISSING||0} missing · ${counts.UNUSED||0} unused`;
+    const location=result.output||result.output_parent;
+    out.innerHTML=`<p class="help"><b>${esc(summary)}</b> · ${result.output?'Built in':'Output parent'} <code>${esc(location)}</code>.</p>
+      ${result.rows?.length?`<div class="tablewrap"><table><thead><tr><th>Set</th><th>Status</th>
+        <th>${result.output?'Output files':'Matching source files'}</th></tr></thead><tbody>
+        ${result.rows.map(row=>`<tr><td>${esc(row.set||'—')}</td><td>${esc(row.status)}</td>
+          <td>${esc(row.files||'—')}</td></tr>`).join('')}</tbody></table></div>`:''}
+      ${result.truncated?'<p class="help">Showing the first 100 rows.</p>':''}
+      ${!result.output&&!result.preview_token?'<p class="help">No current build is ready. Check the source and preview again.</p>':''}`;
+    if(result.preview_token){token=result.preview_token;apply.hidden=false;}
+  };
+  form.onsubmit=e=>{e.preventDefault();send(false);};
+  apply.onclick=()=>send(true);
+}
 RENDER.collections=async()=>{
   const version=pageVersion;
   const current=()=>activePage==='collections'&&pageVersion===version;
@@ -11629,6 +11702,7 @@ RENDER.collections=async()=>{
        +'<span class="help" style="margin:0">Reads the DAT and your library. Nothing is downloaded.</span></div>'
       :collectionsNoDat())
     +'<div id="cres" style="margin-top:16px"></div></div>'
+    +arcadeRebuildCard(st)
     +'<details class="adv" style="margin-top:16px"><summary>Advanced: Fill a set from a whole-set torrent you already have (optional)</summary>'
     +'<div class="card" style="margin-top:8px"><h3>Fill a set from a torrent you already have (optional)</h3>'
     +(sourceState.errors||[]).map(error=>'<div class="panel-note panel-warn">'+esc(error)+'</div>').join('')
@@ -11667,6 +11741,7 @@ RENDER.collections=async()=>{
     +'<p class="help">Each set requests a few titles per pass, by itself every '+esc(String(passMinutes))
     +' minutes. <b>Run next</b> does a pass now. Requested games show up under Queue and Wanted like any other request.</p>'
     +'<div id="cbatch"></div></div>';
+  wireArcadeRebuild(current);
   const showAllSources=$('#csrc-show-all');
   if(showAllSources)showAllSources.onclick=e=>{
     e.preventDefault();

@@ -68,6 +68,7 @@ import unicodedata
 import requests
 
 from .backlog import BacklogStore, pc_intel_links
+from . import arcade_rebuild
 from .scene_feed import SceneFeed
 from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
@@ -7277,6 +7278,12 @@ class ROMarr:
     #: stays in the store for Retry failed.
     _BATCH_FAILURES_SHOWN = 20
 
+    def collection_arcade_rebuild(self, body: dict) -> dict:
+        roots = [str(self.library_root(cfg)) for cfg, _ in self.game_libraries]
+        roots.append(str(self.library))
+        dat_dir = str(self.store.settings.get("dat_path") or self._env.get("DAT_PATH") or "")
+        return arcade_rebuild.run(body, roots, dat_dir, self.store.path.parent)
+
     def collection_status(self) -> dict:
         dats = self.dat_names()
         return {"batches": [
@@ -7287,7 +7294,9 @@ class ROMarr:
                     for b in self._batches().values()],
                 "dats": dats,
                 "dat_platforms": {name: self._dat_platform(name) for name in dats},
-                "interval_minutes": self._collection_interval_minutes()}
+                "interval_minutes": self._collection_interval_minutes(),
+                "arcade_dat_root": str(self.store.settings.get("dat_path") or self._env.get("DAT_PATH") or ""),
+                "arcade_layouts": arcade_rebuild.LAYOUTS}
 
     def _is_source_torrent(self, client, row) -> bool:
         """Keep active DAT sources out of ordinary completion and import previews."""
@@ -16601,6 +16610,9 @@ def make_handler(service: ROMarr):
             route = urlparse(self.path)
             query = parse_qs(route.query)
             length = int(self.headers.get("Content-Length") or 0)
+            if route.path == "/api/v1/collection/arcade-rebuild" and not 0 < length <= 16384:
+                self.close_connection = True
+                return self._json(413, {"error": "Arcade rebuild request exceeds the allowed size."})
             if route.path.startswith("/api/v1/update/lxc/") and not 0 < length <= 4096:
                 return self._json(413, {"error": "Invalid LXC update request size"})
             if route.path.startswith("/api/v1/soundtracks/") and (length < 0 or length > 65536):
@@ -16904,6 +16916,9 @@ def make_handler(service: ROMarr):
                     region_mode=body.get("region_mode") or None,
                     exclude=body.get("exclude")
                     if body.get("exclude") is not None else None))
+            if route.path == "/api/v1/collection/arcade-rebuild":
+                result = service.collection_arcade_rebuild(body)
+                return self._json(200 if result.get("ok") else 400, result)
             if route.path == "/api/v1/collection/source/plan":
                 return self._json(200, service._collection_source_plan(
                     str(body.get("client_id") or ""),

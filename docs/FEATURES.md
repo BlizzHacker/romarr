@@ -58,6 +58,8 @@ If the torrent client is offline when you cancel, the batch stays in *restore ne
 
 To grab an exact file directly from Search, use qBittorrent, Standalone BitTorrent (MDM), TorBox or Real-Debrid. A collection row goes to the first enabled client that can pick one file, so a Transmission client earlier in the list does not block it. TorBox fetches the whole collection torrent on its own servers, or uses its cache, and ROMarr downloads only the chosen file. Real-Debrid downloads only the chosen file. A very large collection can still be refused by the debrid account's size limit; the queue row says so.
 
+[Rebuild MAME sets](ARCADE-REBUILDS.md) into a separate verified copy with Igir.
+
 ## Exact duplicates
 
 Open **Stats → Audit** and select a platform. Review the exact duplicate preview, including the keeper, candidate and recoverable bytes. Select candidates to move them into quarantine under the library root.
