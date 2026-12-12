@@ -909,10 +909,6 @@ class ROMarr:
         # xREL.to scene release dates for Discover, fetched on demand and cached.
         self.scene_feed = SceneFeed()
         self.time_to_beat_cache = TimeToBeat()
-        try:
-            self.configure_shared_cache()
-        except Exception:  # noqa: BLE001 - a bad Redis address must not stop startup
-            log.warning("Shared cache: Redis settings could not be applied; using memory")
         self.trending_mods_cache = nexus_mods.TrendingMods(VERSION)
         self.lancache_prefill = lancache.PrefillRunner()
 
@@ -988,7 +984,13 @@ class ROMarr:
         # History, Wanted and settings survive a restart. Without this a restart
         # lost everything you had asked for, which is the difference between a
         # tool and a demo.
-        self.store = Store(e.get("ROMARR_DATA", "/opt/romarr/romarr.json"))
+        from .state_db import from_env as database_from_env
+        self.store = Store(e.get("ROMARR_DATA", "/opt/romarr/romarr.json"),
+                           database=database_from_env(e))
+        try:
+            self.configure_shared_cache()
+        except Exception:  # noqa: BLE001 - a bad Redis address must not stop startup
+            log.warning("Shared cache: Redis settings could not be applied; using memory")
         self.free_game_collector = FreeGameCollector(
             region=e.get("ROMARR_GIVEAWAY_COUNTRY", "US"), store=self.store)
         self._remember_collection_owners()
@@ -2458,7 +2460,7 @@ class ROMarr:
             patch[key] = fixed
         for key in list(patch):
             if (isinstance(patch[key], str) and patch[key] == SECRET_MASK
-                    and any(t in key.lower() for t in _SECRET_KEY_WORDS)):
+                    and (key == "redis_url" or any(t in key.lower() for t in _SECRET_KEY_WORDS))):
                 patch[key] = self.store.settings.get(key, "")
         # Settings owned by their own endpoints (/api/v1/chat/config,
         # /api/v1/cloud/*): a settings save echoes them, and must not rewrite them.
@@ -17666,7 +17668,10 @@ def make_handler(service: ROMarr):
                         body = service.restore_masked_items(dict(body))
                         if "update_channel" in body and service._installed_update_channel():
                             body.pop("update_channel")
-                        updated = service.store.update_settings(body)
+                        try:
+                            updated = service.store.update_settings(body)
+                        except OSError:
+                            return self._json(503, {"error": "Could not save settings to the state database; retry after it is available."})
                         if "redis_url" in body or "redis_password" in body:
                             service.configure_shared_cache()
                         if "flaresolverr_url" in body:

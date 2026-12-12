@@ -36,6 +36,9 @@ log = logging.getLogger(__name__)
 OP_HANDSHAKE = 0
 OP_FRAME = 1
 OP_CLOSE = 2
+OP_PING = 3
+OP_PONG = 4
+IO_TIMEOUT = 2.0
 MAX_FRAME = 64 * 1024
 
 
@@ -74,6 +77,37 @@ def ipc_paths(environ=None, platform: str | None = None) -> list[str]:
             for base in bases for sub in subs for i in range(10)]
 
 
+def _wait_pipe_bytes(available, deadline, *, clock=time.monotonic, sleep=time.sleep) -> int:
+    """Wait for bytes without entering a blocking Windows pipe read."""
+    while (remaining := deadline - clock()) > 0:
+        count = available()
+        if count:
+            return count
+        sleep(min(0.02, remaining))
+    raise TimeoutError("Discord IPC read timed out")
+
+
+def _pipe_bytes_available(fh):
+    """Poll the synchronous pipe without consuming any bytes."""
+    import ctypes
+    from ctypes import wintypes
+    from msvcrt import get_osfhandle
+
+    handle = wintypes.HANDLE(get_osfhandle(fh.fileno()))
+    peek = ctypes.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
+    peek.argtypes = (wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD,
+                     ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p)
+    peek.restype = wintypes.BOOL
+
+    def available() -> int:
+        count = wintypes.DWORD()
+        if not peek(handle, None, 0, None, ctypes.byref(count), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return count.value
+
+    return available
+
+
 class _Channel:
     """A connected IPC endpoint with read and write."""
 
@@ -82,27 +116,46 @@ class _Channel:
         if path.startswith("\\\\.\\pipe\\"):
             self._fh = open(path, "r+b", buffering=0)  # noqa: SIM115 - kept open
             self._sock = None
+            try:
+                self._pipe_available = _pipe_bytes_available(self._fh)
+            except Exception:
+                self._fh.close()
+                raise
         else:
             sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            sock.settimeout(2.0)
-            sock.connect(path)
+            sock.settimeout(IO_TIMEOUT)
+            try:
+                sock.connect(path)
+            except OSError:
+                sock.close()
+                raise
             self._sock, self._fh = sock, None
 
     def write(self, data: bytes) -> None:
         if self._sock is not None:
+            self._sock.settimeout(IO_TIMEOUT)
             self._sock.sendall(data)
-        else:
-            self._fh.write(data)
+        elif self._fh.write(data) != len(data):
+            raise ConnectionError("Discord IPC write was incomplete")
 
     def read(self, size: int) -> bytes:
-        out = b""
+        deadline = time.monotonic() + IO_TIMEOUT
+        out = bytearray()
         while len(out) < size:
-            chunk = self._sock.recv(size - len(out)) if self._sock is not None \
-                else self._fh.read(size - len(out))
+            left = size - len(out)
+            if self._sock is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("Discord IPC read timed out")
+                self._sock.settimeout(remaining)
+                chunk = self._sock.recv(left)
+            else:
+                count = _wait_pipe_bytes(self._pipe_available, deadline)
+                chunk = self._fh.read(min(left, count))
             if not chunk:
                 raise ConnectionError("Discord closed the IPC channel")
-            out += chunk
-        return out
+            out.extend(chunk)
+        return bytes(out)
 
     def close(self) -> None:
         for thing in (self._sock, self._fh):
@@ -128,20 +181,48 @@ def connect(client_id: str, *, paths=None, opener=_Channel):
             continue
         try:
             channel.write(encode_frame(OP_HANDSHAKE, {"v": 1, "client_id": str(client_id)}))
-            _read_frame(channel)
+            _await_reply(channel)
             return channel
-        except (OSError, ValueError, ConnectionError):
+        except (OSError, ValueError):
             channel.close()
     return None
 
 
-def _read_frame(channel) -> tuple[int, dict]:
-    opcode, length = decode_header(channel.read(8))
-    body = channel.read(length) if length else b"{}"
-    try:
-        return opcode, json.loads(body)
-    except ValueError:
-        return opcode, {}
+class ReplyRejected(ValueError):
+    """The Discord desktop client rejected the request."""
+
+
+def _await_reply(channel, *, nonce: str | None = None) -> None:
+    """Wait for READY or the matching SET_ACTIVITY acknowledgement."""
+    deadline = time.monotonic() + IO_TIMEOUT
+    for _ in range(16):
+        if time.monotonic() >= deadline:
+            break
+        opcode, length = decode_header(channel.read(8))
+        body = channel.read(length) if length else b""
+        if opcode == OP_CLOSE:
+            raise ConnectionError("Discord closed the IPC connection")
+        if opcode == OP_PING:
+            channel.write(struct.pack("<II", OP_PONG, len(body)) + body)
+            continue
+        if opcode == OP_PONG:
+            continue
+        if opcode != OP_FRAME:
+            raise ValueError("Unexpected Discord IPC opcode")
+        reply = json.loads(body)
+        if not isinstance(reply, dict):
+            raise ValueError("Invalid Discord IPC response")
+        if nonce is None:
+            if reply.get("evt") == "ERROR":
+                raise ReplyRejected("Discord rejected the handshake")
+            if reply.get("cmd") == "DISPATCH" and reply.get("evt") == "READY":
+                return
+        elif reply.get("nonce") == nonce:
+            if reply.get("evt") == "ERROR":
+                raise ReplyRejected("Discord rejected the presence update")
+            if reply.get("cmd") == "SET_ACTIVITY":
+                return
+    raise TimeoutError("Discord IPC acknowledgement timed out")
 
 
 def activity_payload(title: str, platform: str, started: float, *, pid: int | None = None) -> dict:
@@ -168,6 +249,9 @@ class Presence:
         self._connector = connector
         self._clock = clock
         self._lock = threading.Lock()
+        self._pending_lock = threading.Lock()
+        self._pending: tuple | None = None
+        self._working = False
         self._channel = None
         self._client_id = ""
         self._generation = 0
@@ -197,11 +281,40 @@ class Presence:
                 return False
             try:
                 channel.write(encode_frame(OP_FRAME, payload))
-                _read_frame(channel)
+                _await_reply(channel, nonce=payload["nonce"])
                 return True
-            except (OSError, ValueError, ConnectionError):
+            except ReplyRejected:
+                self._close()
+                return False
+            except (OSError, ValueError):
                 self._close()
         return False
+
+    def submit(self, client_id: str, title: str, platform: str, process=None) -> None:
+        """Queue the latest launch; a slow Discord client never holds up a game."""
+        with self._pending_lock:
+            self._pending = (client_id, title, platform, process)
+            if self._working:
+                return
+            self._working = True
+            try:
+                threading.Thread(target=self._drain, name="discord-presence-io", daemon=True).start()
+            except RuntimeError:
+                self._working = False
+                self._pending = None
+                raise
+
+    def _drain(self) -> None:
+        while True:
+            with self._pending_lock:
+                job, self._pending = self._pending, None
+                if job is None:
+                    self._working = False
+                    return
+            try:
+                self.start(*job)
+            except Exception as err:  # noqa: BLE001 - only the optional worker fails
+                log.debug("Discord presence failed: %s", type(err).__name__)
 
     def start(self, client_id: str, title: str, platform: str, process=None) -> bool:
         """Show the game; when `process` is given, clear it once it exits."""
@@ -246,14 +359,15 @@ def presence() -> Presence:
 
 
 def on_launch(settings: dict, title: str, platform: str, process) -> bool:
-    """Called after ROMarr starts an emulator here; shows presence if enabled."""
+    """Queue Discord presence after an emulator starts; return whether queued."""
     if not settings.get("discord_presence_enabled"):
         return False
     client_id = str(settings.get("discord_presence_client_id") or "").strip()
     if not client_id.isdigit():
         return False
     try:
-        return _PRESENCE.start(client_id, title, platform, process)
+        _PRESENCE.submit(client_id, title, platform, process)
+        return True
     except Exception as err:  # noqa: BLE001 - presence must never break a launch
         log.debug("Discord presence failed: %s", type(err).__name__)
         return False

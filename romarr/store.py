@@ -1383,14 +1383,28 @@ class Store:
                     and (mapping if mapping is not None
                          else self.settings.get("dat_catalog_platforms") or {})):
                 raise ValueError("Clear DAT catalog mappings before changing the DAT directory")
+            durable = self.database is not None
+            previous_settings = self.settings.copy() if durable else None
+            previous_queue = self.queue
             self._invalidate_update_check_if_channel_changed(patch)
             for key, value in patch.items():
                 if key in DEFAULT_SETTINGS:
                     self.settings[key] = mapping if key == "dat_catalog_platforms" else value
             if "max_queue" in patch:
                 self._trim_queue_locked()
+            if durable:
+                # Do not tell the config caller a remote write worked unless it
+                # committed. Hold the store lock until the write or rollback.
+                try:
+                    self.save(raise_on_error=True)
+                except OSError:
+                    self.settings.clear()
+                    self.settings.update(previous_settings)
+                    self.queue = previous_queue
+                    raise
             out = dict(self.settings)
-        self.save()
+        if not durable:
+            self.save()
         return out
 
     # -- Integration request identity ------------------------------------
