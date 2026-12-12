@@ -300,6 +300,7 @@ def _exchange(target: Broker, hello: bytes, publishes, qos: int) -> None:
     try:
         if target.tls:
             context = ssl.create_default_context()
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             sock = context.wrap_socket(raw, server_hostname=target.host)
         sock.settimeout(TIMEOUT)
         sock.sendall(hello)

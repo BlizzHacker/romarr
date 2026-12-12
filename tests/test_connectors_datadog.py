@@ -66,7 +66,7 @@ def test_missing_key_is_named():
 def test_the_test_button_validates_without_posting(srv):
     srv.reply("GET", "/api/v1/validate", 200, {"valid": True})
     ok, detail = TEST({"key": "abc"})
-    assert ok and "datadoghq.com" in detail
+    assert ok and detail == "Datadog accepted the API key on datadoghq.com"
     assert [h.method for h in srv.requests] == ["GET"]
 
 

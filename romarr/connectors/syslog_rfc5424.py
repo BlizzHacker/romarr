@@ -154,8 +154,10 @@ def frame(msg: bytes) -> bytes:
 
 
 def _tls_context() -> ssl.SSLContext:
-    """Certificate and host name checked against the system's trust store."""
-    return ssl.create_default_context()
+    """Use TLS 1.2 or later, verifying the certificate and host name."""
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
 
 
 def deliver(scheme: str, host: str, port: int, msg: bytes) -> str:
