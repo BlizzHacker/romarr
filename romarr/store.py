@@ -106,6 +106,7 @@ class Event:
     # libraries, and for events that never reached one.
     library: str = ""
     at: str = field(default_factory=now_iso)
+    patch: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -912,11 +913,19 @@ class Store:
 
     # -- history -----------------------------------------------------------
 
-    def record(self, event: Event) -> Event:
+    def record(self, event: Event, *, durable: bool = False) -> Event:
         with self._lock:
+            previous = self.events[:] if durable else None
             self.events.append(event)
             if len(self.events) > self.MAX_EVENTS:
                 del self.events[: len(self.events) - self.MAX_EVENTS]
+            if durable:
+                try:
+                    self.save(raise_on_error=True)
+                except OSError:
+                    self.events[:] = previous
+                    raise
+                return event
         self.save()
         return event
 

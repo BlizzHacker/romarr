@@ -4130,6 +4130,75 @@ function wireGameManual(d,current){
   });
 }
 
+function gamePatchCard(d){
+  if(!d.patchable)return '';
+  const variants=d.patch_variants||[];
+  return `<section class="card" id="game-patches" aria-labelledby="game-patches-title">
+    <h3 id="game-patches-title">Patched variants</h3>
+    <div id="game-patch-variants">${variants.length?`<ul>${variants.map(v=>
+      `<li><b>${esc(v.filename)}</b> · ${esc(v.patch_filename)}</li>`).join('')}</ul>`:
+      '<p class="help">No patches applied to this ROM yet.</p>'}</div>
+    <details><summary>Apply a translation or hack</summary>
+      <p class="help">Use an IPS, BPS or UPS file up to 16 MiB. ROMarr writes a new ROM beside the original and will not replace either file.</p>
+      <form id="game-patch-form">
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="game-patch-file">Upload a patch</label>
+          <input id="game-patch-file" type="file" accept=".ips,.bps,.ups">
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="game-patch-sidecar">Or use a patch beside the ROM</label>
+          <input id="game-patch-sidecar" maxlength="160" placeholder="Translation.bps">
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <label for="game-patch-sha">Expected base SHA-256 (required for IPS)</label>
+          <input id="game-patch-sha" maxlength="64" pattern="[a-fA-F0-9]{64}" placeholder="64 hex characters">
+        </div>
+        <button type="submit" class="btn ghost">Apply patch</button>
+        <p id="game-patch-result" class="help" role="status"></p>
+      </form>
+    </details></section>`;
+}
+function wireGamePatches(d,current){
+  const form=$('#game-patch-form');
+  if(!form)return;
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const file=$('#game-patch-file').files?.[0];
+    const beside=$('#game-patch-sidecar').value.trim();
+    const status=$('#game-patch-result');
+    const sha=$('#game-patch-sha').value.trim();
+    if(Boolean(file)===Boolean(beside)){status.textContent='Choose exactly one patch input.';return;}
+    if(file&&file.size>16*1024*1024){status.textContent='Patch must be at most 16 MiB.';return;}
+    const filename=file?.name||beside;
+    if(filename.toLowerCase().endsWith('.ips')&&!sha){status.textContent='Enter the expected base SHA-256 for IPS.';return;}
+    const controls=[...form.elements];
+    if(controls.some(control=>control.disabled))return;
+    controls.forEach(control=>control.disabled=true);
+    status.textContent='Checking and applying the patch…';
+    try{
+      const body={id:d.rom_id,library_id:d.library_id,source:d.source,filename,base_sha256:sha};
+      if(file){
+        body.data=await new Promise((resolve,reject)=>{
+          const reader=new FileReader();
+          reader.onload=()=>resolve(String(reader.result).split(',',2)[1]);
+          reader.onerror=reject;
+          reader.readAsDataURL(file);
+        });
+      }else body.beside=true;
+      if(!current())return;
+      const result=await j('/api/v1/game/patch',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+      if(!current())return;
+      if(!result.ok){status.textContent=result.error||'Patch could not be applied.';return;}
+      const row=document.createElement('p');
+      row.textContent='Created '+result.variant.filename;
+      $('#game-patch-variants').prepend(row);
+      status.textContent=result.warning||'Patched variant saved. The original is unchanged.';
+      form.reset();
+    }catch(_){if(current())status.textContent='Patch result could not be read.';}
+    finally{if(current())controls.forEach(control=>control.disabled=false);}
+  };
+}
 RENDER.game=async()=>{
   const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;
   const current=()=>version===pageVersion&&activePage==='game';
@@ -4188,6 +4257,7 @@ RENDER.game=async()=>{
       <div id="game-manual-content"><p class="help">Loading manual…</p></div></details>`:''}
     ${gameVersionsCard(d)}
     ${gameOtherPlatformsCard(d)}
+    ${gamePatchCard(d)}
     <div class="card" id="game-journal"><h3>Play journal</h3><p class="help">Loading…</p></div>
     <div class="card"><h3>Downloads</h3>${(d.queue||[]).map(q=>`<p>${esc(q.release)} · ${esc(q.state)}<br><span class="help">${esc(q.detail||'')}</span></p>`).join('')||'<p class="help">No downloads for this game.</p>'}</div>
     <div class="card"><h3>History</h3>${(d.history||[]).map(h=>`<p>${esc(h.kind)} · ${esc(h.detail||'')}</p>`).join('')||'<p class="help">No events yet.</p>'}</div>`;
@@ -4195,6 +4265,7 @@ RENDER.game=async()=>{
   wireOtherPlatforms(d,current);
   wireGameTags(d,current);
   wireGameManual(d,current);
+  wireGamePatches(d,current);
   if(d.title)gameJournal(d,current);
   if(d.title)gameTimeToBeat(d,current);
   if(d.title)gameTrendingMods(d,current);
@@ -12856,6 +12927,43 @@ RENDER.manualimport=async()=>{
     }
   }
 
+  async function patchImport(row){
+    const btn=row.querySelector('.mi-patch');
+    const normal=row.querySelector('.mi-go');
+    const st=row.querySelector('.mi-st');
+    const filename=row.querySelector('.mi-sidecar').value;
+    const ips=filename.toLowerCase().endsWith('.ips');
+    const digest=ips?prompt('Enter the expected SHA-256 of the original ROM from a trusted patch source. IPS does not check the original ROM by itself.',''):'';
+    if(digest===null)return;
+    if(ips&&!/^[a-f0-9]{64}$/i.test(digest.trim())){
+      st.textContent='Enter a 64-character SHA-256.'; return;
+    }
+    const body={path:row.dataset.path,platform:row.querySelector('.mi-pf').value,
+      sidecar:filename,expected_sha256:digest.trim()};
+    const send=(payload)=>j('/api/v1/manualimport/patch',{method:'POST',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    btn.disabled=true;
+    if(normal)normal.disabled=true;
+    st.textContent='Reviewing patch…';
+    try{
+      const d=await send(body);
+      if(!row.isConnected)return;
+      if(!d.ok||!d.preview||!d.review){st.textContent=d.error||'Could not preview patch.';return;}
+      const out=d.preview;
+      if(!confirm('Import a patched copy?\n\n'+filename+' → '+out.filename+'\n'
+        +d.library+' / '+d.directory+'\n\nSource SHA-256: '+out.base_sha256
+        +'\nOutput SHA-256: '+out.output_sha256+'\n\nThe original ROM and patch will not be changed.')){
+        st.textContent='Patch not imported.'; return;
+      }
+      const saved=await send({...body,confirm:true,review:d.review});
+      if(!row.isConnected)return;
+      st.textContent=saved.ok
+        ?'Imported patched copy: '+saved.imported.filename+(saved.warning?' ('+saved.warning+')':'')
+        :saved.error||'Could not import patched copy.';
+    }catch(_){st.textContent='Patch request failed.';}
+    finally{btn.disabled=false;if(normal)normal.disabled=false;}
+  }
+
   const miView=typeof pageVersion==='number'?pageVersion:null;
   let miScanId=0;
   const miPageSize=200;
@@ -12893,7 +13001,12 @@ RENDER.manualimport=async()=>{
            +'<td><select class="mi-pf">'+opts(x.platform)+'</select></td>'
            +'<td class="help" style="margin:0">'+esc(x.reason)+'</td>'
            +'<td>'+(x.hollow?'<span class="pill" style="background:var(--bad);color:#2a0b0b" title="'+esc(x.hollow)+'">EMPTY FILE</span><br>':'')+verdict(x.verdict)+headerPill(x)+'</td>'
-           +'<td><button class="btn mi-go">Import</button></td>'
+           +'<td><button class="btn mi-go">Import</button>'
+           +((x.patch_sidecars||[]).length
+             ?'<div><select class="mi-sidecar" aria-label="Matching patch">'
+              +x.patch_sidecars.map(name=>'<option value="'+esc(name)+'">'+esc(name)+'</option>').join('')
+              +'</select> <button class="btn ghost mi-patch">Review patch import</button></div>'
+             :'')+'</td>'
            +'<td class="mi-st help" style="margin:0"></td></tr>').join('')
          +'</tbody></table>'
         :'<div class="empty-cat"><b>Nothing importable there</b>'
@@ -12910,6 +13023,8 @@ RENDER.manualimport=async()=>{
         if(uploaded&&!confirm('Import this staged file into your selected library?'))return;
         adopt(row,false);
       };
+      const patch=row.querySelector('.mi-patch');
+      if(patch)patch.onclick=()=>patchImport(row);
     });
     const all=out.querySelector('#miall');
     if(all) all.onclick=async()=>{

@@ -118,6 +118,10 @@ Tags are saved in ROMarr and apply to a specific library entry. Playnite JSON
 includes a `tags` array where present; LaunchBox XML includes tag text in Notes
 and ES-DE / EmulationStation includes it in the gamelist description.
 
+## ROM translations and hacks
+
+[Apply an IPS, BPS or UPS patch](ROM-PATCHES.md) from a local folder game without changing its base ROM.
+
 ## Players and modern consoles
 
 **System → Platforms** reports the routes configured for your install. A browser player, RetroArch server or Moonlight host is a separate component with its own core, format and firmware requirements. A catalogue row without a file cannot be played or downloaded locally.
