@@ -3148,7 +3148,7 @@ RENDER.hub=async()=>{
   render(await load());
 };
 
-let LIB={platform:'',genre:'',region:'',decade:'',origin:'',source:'',sort:'',
+let LIB={platform:'',genre:'',region:'',decade:'',origin:'',source:'',sort:'',tag:'',
          offset:0,limit:120,filtersOpen:null};
 // What each catalogue is called on screen. Spelled out rather than shown as
 // the raw key, because "archive" and "flashpoint" mean nothing to somebody
@@ -3201,7 +3201,7 @@ RENDER.library=async()=>{
     +`&decade=${encodeURIComponent(LIB.decade)}`
     +`&origin=${encodeURIComponent(LIB.origin)}`
     +`&source=${encodeURIComponent(LIB.source)}`
-    +`&sort=${encodeURIComponent(LIB.sort)}`)
+    +`&sort=${encodeURIComponent(LIB.sort)}&tag=${encodeURIComponent(LIB.tag)}`)
     .catch(()=>({items:[],error:'unreachable'}));
   if(!current())return;
   if((d.scan&&d.scan.running)||(d.loading&&!d.error&&!(d.scan&&d.scan.stage==='error'))){
@@ -3280,7 +3280,7 @@ RENDER.library=async()=>{
         ?`<p class="help" style="margin:6px 0 0">${num(d.cached_total)} of those
           are loaded and browsable here${scanRunning?' — still reading':d.partial?' — scan incomplete':''}.</p>`:'')}
   </div>`;
-  const filterCount=[LIB.genre,LIB.region,LIB.decade,LIB.origin,LIB.source,LIB.sort].filter(Boolean).length;
+  const filterCount=[LIB.genre,LIB.region,LIB.decade,LIB.origin,LIB.source,LIB.sort,LIB.tag].filter(Boolean).length;
   const head=()=>{
     const filtersOpen=LIB.filtersOpen===null?(typeof matchMedia!=='function'||!matchMedia('(max-width:700px)').matches):LIB.filtersOpen;
     return libraryScanHelp(d)+banner+`<div class="library-platform-choice">${sel('platform','All platforms',(d.platforms||[]).map(x=>({value:x.platform,count:x.count})))}</div>
@@ -3297,13 +3297,18 @@ RENDER.library=async()=>{
         v=>v==='local'?'On disk (plays now)':'Catalogued (needs fetching)'):''}
       ${(f.sources||[]).length>1?sel('source','Any source',f.sources,
         v=>SOURCE_LABEL[v]||v):''}
+      <select data-lf="tag" aria-label="Filter by tag" style="padding:4px 8px;font-size:12px">
+        <option value="">Any tag</option>
+        ${[...new Set([...(d.tag_options||[]),...(LIB.tag?[LIB.tag]:[])])].map(t=>
+          `<option value="${esc(t)}"${t===LIB.tag?' selected':''}>${esc(t)}</option>`).join('')}
+      </select>
       <select data-lf="sort" style="padding:4px 8px;font-size:12px">
         <option value=""${LIB.sort?'':' selected'}>Platform, then name</option>
         <option value="name"${LIB.sort==='name'?' selected':''}>Name A–Z</option>
         <option value="rating"${LIB.sort==='rating'?' selected':''}>Top rated</option>
         <option value="year"${LIB.sort==='year'?' selected':''}>Newest first</option>
       </select>
-      ${(LIB.genre||LIB.region||LIB.decade||LIB.origin||LIB.source||LIB.sort)
+      ${filterCount
         ?'<button class="btn ghost" id="lf-clear" style="padding:4px 10px;font-size:12px">Clear filters</button>':''}
       ${(f.genres||[]).length?`<span class="help" style="margin:0;font-size:11.5px">
         genre/year known for ${f.identified} of ${d.grand_total} (${coverage}%) —
@@ -3323,7 +3328,7 @@ RENDER.library=async()=>{
 
   if(!items.length){
     p.innerHTML=head()+`<div class="empty">
-      ${q||LIB.platform?'No game matches that.':'No games returned by the library.'}</div>`;
+      ${q||LIB.platform||filterCount?'No game matches that.':'No games returned by the library.'}</div>`;
     bindLibraryChips(p); return;
   }
   // The shelf: status, rating and notes set by the operator, overlaid on the
@@ -3342,17 +3347,56 @@ RENDER.library=async()=>{
     if(x.status) bits.push(`<span class="pill" data-ttb-title="${esc(g.name||'')}" hidden></span>`);
     return bits.length?`<div style="margin-top:2px">${bits.join(' ')}</div>`:'';
   };
-  const grid=`<div class="grid" id="lib-grid">${items.map((g,i)=>`<div class="tile"
+  const bulk=`<details id="lib-tag-editor" style="margin:0 0 10px">
+    <summary>Edit tags for selected games</summary>
+    <form id="lib-tag-form" class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">
+      <label for="lib-tag-label">Tag</label><input id="lib-tag-label" required maxlength="64">
+      <button type="submit" class="btn" value="add">Add tag</button>
+      <button type="submit" class="btn ghost" value="remove">Remove tag</button>
+      <button type="button" id="lib-tag-all" class="btn ghost">Select all shown</button>
+      <span id="lib-tag-count" class="help" aria-live="polite">0 selected</span>
+    </form></details>`;
+  const grid=`<div class="grid" id="lib-grid">${items.map((g,i)=>`<div>
+    ${g.tag_id?`<label data-lib-tag-choice hidden><input type="checkbox" value="${i}" aria-label="Select ${esc(g.name)}"> Select</label>`:''}
+    <div class="tile"
       data-shelf="${i}" role="button" tabindex="0" aria-label="${esc(g.name)} · ${esc(g.platform||'')}" style="cursor:pointer" title="Open game details and notes">
     <div class="art" style="background-image:url('${esc(g.cover||'')}')"></div>
     <div class="nm">${esc(g.name)}</div>
-    <div class="pf">${esc(g.platform||'')}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}</div>`).join('')}</div>`;
+    <div class="pf">${esc(g.platform||'')}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}
+    ${(g.tags||[]).map(tag=>`<span class="pill">${esc(tag)}</span>`).join('')}</div></div>`).join('')}</div>`;
   const more=LIB.offset+items.length<d.total
     ?`<div class="row" style="justify-content:center;margin:16px 0">
        <button class="btn" id="lib-more">Show more
          (${d.total-LIB.offset-items.length} left)</button></div>`:'';
-  p.innerHTML=head()+grid+more;
+  p.innerHTML=head()+bulk+grid+more;
   bindLibraryChips(p);
+  const tagEditor=p.querySelector('#lib-tag-editor');
+  const tagForm=p.querySelector('#lib-tag-form');
+  const choices=[...p.querySelectorAll('[data-lib-tag-choice]')];
+  const selected=()=>choices.map(label=>label.querySelector('input')).filter(input=>input.checked);
+  const count=()=>p.querySelector('#lib-tag-count').textContent=selected().length+' selected';
+  tagEditor.ontoggle=()=>{choices.forEach(label=>label.hidden=!tagEditor.open);};
+  choices.forEach(label=>label.querySelector('input').onchange=count);
+  p.querySelector('#lib-tag-all').onclick=()=>{
+    const check=selected().length!==choices.length;
+    choices.forEach(label=>label.querySelector('input').checked=check);
+    count();
+  };
+  tagForm.onsubmit=async e=>{
+    e.preventDefault();
+    const ids=selected().map(input=>items[Number(input.value)].tag_id);
+    const value=p.querySelector('#lib-tag-label').value.trim();
+    if(!ids.length||!value){toast('Select games and enter a tag first');return;}
+    const action=e.submitter?.value==='remove'?'remove':'add';
+    const controls=[...tagForm.elements];
+    controls.forEach(control=>control.disabled=true);
+    const result=await editGameTags({ids,[action]:[value]});
+    if(!current())return;
+    controls.forEach(control=>control.disabled=false);
+    if(result.error||!result.tags){toast(result.error||'Could not save tags');return;}
+    toast('Tags updated on '+ids.length+' game'+(ids.length===1?'':'s'));
+    go('library');
+  };
   const moreBtn=p.querySelector('#lib-more');
   if(moreBtn) moreBtn.onclick=()=>{LIB.limit+=240;go('library');};
   const spinRoulette=async()=>{
@@ -3448,7 +3492,7 @@ function bindLibraryChips(p){
   };
   const clear=p.querySelector('#lf-clear');
   if(clear) clear.onclick=()=>{
-    LIB.genre=LIB.region=LIB.decade=LIB.origin=LIB.source=LIB.sort='';
+    LIB.genre=LIB.region=LIB.decade=LIB.origin=LIB.source=LIB.sort=LIB.tag='';
     LIB.offset=0; LIB.limit=120; go('library');
   };
 }
@@ -3882,6 +3926,41 @@ function wireVersionActions(d,current){
   if(jump)jump.onclick=()=>{const r=$('#page').querySelector('[data-ver-current]');if(r){r.scrollIntoView({block:'center'});r.focus({preventScroll:true});}};
 }
 
+async function editGameTags(change){
+  return j('/api/v1/tag',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify(change)}).catch(()=>({error:'Could not save tags'}));
+}
+function wireGameTags(d,current){
+  const card=$('#game-tags');
+  if(!card)return;
+  const draw=tags=>{
+    card.querySelector('#game-tag-chips').innerHTML=tags.length?tags.map(tag=>
+      `<button type="button" class="pill" data-game-tag-remove="${esc(tag)}"
+        aria-label="Remove tag ${esc(tag)}">${esc(tag)} ×</button>`).join(' '):
+      '<span class="help">No tags yet.</span>';
+    card.querySelectorAll('[data-game-tag-remove]').forEach(button=>button.onclick=()=>
+      change({remove:[button.dataset.gameTagRemove]},true));
+  };
+  const field=card.querySelector('#game-tag-label');
+  const change=async (edit,focusAfter)=>{
+    const controls=[...card.querySelectorAll('button,input')];
+    if(controls.some(control=>control.disabled))return;
+    controls.forEach(control=>control.disabled=true);
+    const result=await editGameTags({id:d.tag_id,...edit});
+    if(!current())return;
+    controls.forEach(control=>control.disabled=false);
+    if(result.error||!Array.isArray(result.tags)){toast(result.error||'Could not save tags');return;}
+    if(edit.add)field.value='';
+    draw(result.tags);
+    if(focusAfter)field.focus();
+  };
+  card.querySelector('form').onsubmit=e=>{
+    e.preventDefault();
+    const value=field.value.trim();
+    if(value)change({add:[value]},true);
+  };
+  draw(d.tags||[]);
+}
 RENDER.game=async()=>{
   const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;
   const current=()=>version===pageVersion&&activePage==='game';
@@ -3929,6 +4008,11 @@ RENDER.game=async()=>{
     ${w?`<button class="btn ghost" id="game-monitor" aria-pressed="${w.monitored}">${w.monitored?'Pause monitoring':'Resume monitoring'}</button>`:''}
     <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
     <p class="help">${esc(it.summary||'')}</p></div>
+    ${d.tag_id?`<section class="card" id="game-tags" aria-labelledby="game-tags-title">
+      <h3 id="game-tags-title">Tags</h3><p id="game-tag-chips" aria-live="polite"></p>
+      <form class="row" style="gap:8px;flex-wrap:wrap"><label for="game-tag-label">New tag</label>
+        <input id="game-tag-label" required maxlength="64"><button type="submit" class="btn ghost">Add tag</button>
+      </form></section>`:''}
     ${gameVersionsCard(d)}
     ${gameOtherPlatformsCard(d)}
     <div class="card" id="game-journal"><h3>Play journal</h3><p class="help">Loading…</p></div>
@@ -3936,6 +4020,7 @@ RENDER.game=async()=>{
     <div class="card"><h3>History</h3>${(d.history||[]).map(h=>`<p>${esc(h.kind)} · ${esc(h.detail||'')}</p>`).join('')||'<p class="help">No events yet.</p>'}</div>`;
   wireVersionActions(d,current);
   wireOtherPlatforms(d,current);
+  wireGameTags(d,current);
   if(d.title)gameJournal(d,current);
   if(d.title)gameTimeToBeat(d,current);
   if(d.title)gameTrendingMods(d,current);
