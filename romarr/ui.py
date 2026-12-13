@@ -1642,7 +1642,7 @@ def _theme_control_html() -> str:
         '<div id="beta-apps-box" style="margin:8px 10px 4px;padding:7px 8px;border:1px solid var(--border,#333);border-radius:6px;background:var(--accent-soft,rgba(62,166,255,0.08));">'
         '<div style="font-size:11px;font-weight:700;margin-bottom:5px;color:var(--accent-text,#3ea6ff);">📲 Get Apps &amp; Join Beta</div>'
         '<div style="display:flex;flex-direction:column;gap:4px;">'
-        '<a id="ios-beta-link" href="https://discord.gg/ywNFceuAd" '
+        '<a id="ios-beta-link" href="https://testflight.apple.com/join/a4KFaVjZ" '
         'target="_blank" rel="noopener noreferrer" class="nav" '
         'title="Join iOS &amp; macOS TestFlight Beta" '
         'style="margin:0;padding:4px 7px;font-size:11.5px;font-weight:600;border:1px solid var(--border,#333);border-radius:5px;display:flex;align-items:center;gap:6px;">'

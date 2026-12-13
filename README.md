@@ -28,7 +28,7 @@ Find games, verify ROMs, and import them into your library.
 [![Unraid Community Apps](https://img.shields.io/badge/Unraid-Community_Apps-orange?logo=unraid&logoColor=white)](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr)
 [![Submit Package](https://img.shields.io/badge/Package_Submissions-Submit_ROMarr-purple?logo=github&logoColor=white)](docs/SUBMISSIONS.md)
 
-[![iOS & macOS TestFlight Beta](https://img.shields.io/badge/iOS_%26_macOS-Join_TestFlight_Beta-0D96F6?style=for-the-badge&logo=apple&logoColor=white)](https://discord.gg/ywNFceuAd)
+[![iOS & macOS TestFlight Beta](https://img.shields.io/badge/iOS_%26_macOS-Join_TestFlight_Beta-0D96F6?style=for-the-badge&logo=apple&logoColor=white)](https://testflight.apple.com/join/a4KFaVjZ)
 [![Android Google Play Beta](https://img.shields.io/badge/Android-Join_Google_Play_Beta-3DDC84?style=for-the-badge&logo=googleplay&logoColor=white)](https://groups.google.com/g/romarr-testers)
 [![Windows Microsoft Store](https://img.shields.io/badge/Windows-Microsoft_Store-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://apps.microsoft.com/detail/9PN1VX549NSW)
 [![Android APK](https://img.shields.io/badge/Android-Download_APK-2EA043?style=for-the-badge&logo=android&logoColor=white)](https://github.com/BlizzHacker/romarr/releases/latest)
@@ -37,7 +37,7 @@ Find games, verify ROMs, and import them into your library.
 
 ![ROMarr tour: Games, Interactive Search, Wanted, Plugins and Friends](docs/img/tour/tour.gif)
 
-**[Install](#install)** · **[First setup](docs/GETTING-STARTED.md)** · **[Discord](https://discord.gg/ywNFceuAd)** · **[Open Collective](https://opencollective.com/romarr)** · **[GG Requestz](https://github.com/XTREEMMAK/ggrequestz)** · **[RomM](https://github.com/rommapp/romm)** · **[r/romm](https://www.reddit.com/r/romm)** · **[r/arr](https://www.reddit.com/r/arr)** · **[Android App & APK](docs/ANDROID.md)** · **[Apple apps](#apple-apps)** · **[Unraid App](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr)** · **[Plugins](docs/PLUGINS.md)** · **[qBittorrent Plugin](https://github.com/BlizzHacker/romarr-qbittorrent-plugin)** · **[Roadmap](ROADMAP.md)** · **[Releases](https://github.com/BlizzHacker/romarr/releases)** · **[Submit Package](docs/SUBMISSIONS.md)** · **[Privacy](docs/PRIVACY.md)**
+**[Install](#install)** · **[First setup](docs/GETTING-STARTED.md)** · **[Discord](https://discord.gg/ywNFceuAd)** · **[Open Collective](https://opencollective.com/romarr)** · **[GG Requestz](https://github.com/XTREEMMAK/ggrequestz)** · **[RomM](https://github.com/rommapp/romm)** · **[r/romm](https://www.reddit.com/r/romm)** · **[r/arr](https://www.reddit.com/r/arr)** · **[Android App & APK](docs/ANDROID.md)** · **[iOS & macOS TestFlight](https://testflight.apple.com/join/a4KFaVjZ)** · **[Unraid App](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr)** · **[Plugins](docs/PLUGINS.md)** · **[qBittorrent Plugin](https://github.com/BlizzHacker/romarr-qbittorrent-plugin)** · **[Roadmap](ROADMAP.md)** · **[Releases](https://github.com/BlizzHacker/romarr/releases)** · **[Submit Package](docs/SUBMISSIONS.md)** · **[Privacy](docs/PRIVACY.md)**
 
 ## What's new
 
@@ -66,7 +66,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/BlizzHacker/romarr/main/
 | Platform | Install |
 |---|---|
 | **Windows 10/11** | [Microsoft Store](https://apps.microsoft.com/detail/9PN1VX549NSW), `winget install MoveWeight.ROMarr`, or the [ZIP / MSIX](https://github.com/BlizzHacker/romarr/releases/latest) (Standalone + Remote) |
-| **iPhone, iPad & Mac** | [iOS & macOS TestFlight Beta](#apple-apps) — 100% Standalone (embedded Python 3.13 + ROM Hub) or Remote Controller; join via [Discord](https://discord.gg/ywNFceuAd) |
+| **iPhone, iPad & Mac** | [Join TestFlight Beta](https://testflight.apple.com/join/a4KFaVjZ) — 100% Standalone (embedded Python 3.13 + ROM Hub) or Remote Controller |
 | **macOS & Linux** (Homebrew) | `brew install blizzhacker/romarr/romarr` |
 | **Android** phones, tablets, handhelds | Signed `ROMarr-<version>-android.apk` from the [latest release](https://github.com/BlizzHacker/romarr/releases/latest) *(note: `romarr_<version>_any.apk` is for Asustor NAS, not Android)*, or the Google Play closed beta: first [join the testers group](https://groups.google.com/g/romarr-testers) with the Google account signed into Play Store, then [opt in](https://play.google.com/apps/testing/org.romarr.android) *(Google Play returns 404 until you join the group first)* |
 | **Unraid** | Apps → search **ROMarr** ([listing](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr)) |
@@ -205,7 +205,7 @@ The separated vector icon ([`romarr-icon.svg`](docs/img/brand/romarr-icon.svg)) 
 | **Unraid** | Unraid NAS & server arrays | [Install from Unraid Community Applications](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr) |
 | **Docker Compose** | Most servers, NAS hosts, or Docker Desktop | [Quick start below](#docker-compose-quick-start) |
 | **Windows app** | Windows 10/11 on x64 | [Download the Windows ZIP](docs/INSTALL.md#windows-app), extract it and double-click **ROMarr.exe**. No Python, PowerShell or .NET installation required. |
-| **Native Apple app** | iPhone, iPad or Mac with a ROMarr server | [Apple client and distribution](#apple-apps) |
+| **Native Apple app** | iPhone, iPad or Mac (Standalone or Remote) | [Join TestFlight Beta](https://testflight.apple.com/join/a4KFaVjZ) or see [Apple apps](#apple-apps) |
 | **macOS, Linux & SteamOS** | Desktop PCs, MacBooks, Steam Deck & Handhelds (Non-Server) | [Standalone Desktop Launcher](docs/INSTALL.md#macos-linux--steamos-standalone-launcher-non-server-users): run `./scripts/start-desktop.sh` |
 | **Android & Handhelds** | Android 7+ on ARM64/x86_64 (Odin, Retroid, phones, tablets) | [Join the beta testers group](https://groups.google.com/g/romarr-testers) (then [opt in](https://play.google.com/apps/testing/org.romarr.android)) or download APK from [Releases](https://github.com/BlizzHacker/romarr/releases). Embedded Chaquopy core, emulator handoff, and [Argosy Launcher](docs/ANDROID.md#argosy-launcher-and-frontend-integration) compatibility. Read [Android setup](docs/ANDROID.md). |
 | **Proxmox LXC** | A Proxmox host | [LXC installer](docs/INSTALL.md#proxmox-lxc) |
@@ -218,9 +218,9 @@ For Docker, have Docker Engine or Docker Desktop with Compose installed. Reserve
 
 ### Apple apps
 
-The native iPhone, iPad and Mac clients connect to a ROMarr server you already run. They offer saved server connections, native dialogs and file downloads. The Mac client can open files in Finder, and iPhone and iPad share downloads through the system share sheet.
+Join the public beta on **[TestFlight](https://testflight.apple.com/join/a4KFaVjZ)** for iPhone, iPad, and Mac. ROMarr runs **100% standalone** on-device (embedded Python 3.13 server with full ROM Hub, plugins, and downloaders) or as a **Remote Controller** connected to an existing ROMarr server, with native dialogs, file downloads, Finder integration on macOS, and the iOS/iPadOS share sheet.
 
-GitHub Actions builds and tests the Apple apps on macOS. Signing and TestFlight uploads require App Store Connect setup. See the [Apple build guide](desktop/apple/BUILDING.md) and the [release workflow](docs/RELEASING.md) for current distribution details.
+GitHub Actions builds, tests, and uploads signed Apple builds to TestFlight on macOS. See the [Apple build guide](desktop/apple/BUILDING.md) and the [release workflow](docs/RELEASING.md) for current distribution details.
 
 ### Docker Compose quick start
 
