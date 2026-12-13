@@ -344,8 +344,6 @@ jobs:
     if: github.event_name != 'pull_request' && needs.validate.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    permissions:
-      contents: write
     # Promotion gate: add required reviewers to this environment (docs/RELEASING.md).
     environment: release
     concurrency:
@@ -414,10 +412,9 @@ jobs:
           VERSION: ${{ needs.validate.outputs.version }}
           VERSION_CODE: ${{ needs.validate.outputs.version_code }}
         run: scripts/release/play_publish.sh signed.aab play/android
-      - name: Build & attach signed universal Android APK to GitHub Release
+      - name: Build signed universal Android APK artifact
         if: steps.cfg.outputs.configured == 'true' && needs.validate.outputs.dry_run != 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.validate.outputs.version }}
           KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
@@ -435,9 +432,17 @@ jobs:
             --ks-pass="env:KEYSTORE_PASSWORD" \
             --ks-key-alias="$KEY_ALIAS" \
             --key-pass="env:KEY_PASSWORD"
-          unzip -p "$RUNNER_TEMP/universal.apks" universal.apk > "ROMarr-${VERSION}-android.apk"
-          gh release upload "v${VERSION}" "ROMarr-${VERSION}-android.apk" --clobber
-          rm -f "ROMarr-${VERSION}-android.apk" "$RUNNER_TEMP/universal.apks"
+          mkdir -p dist-apk
+          unzip -p "$RUNNER_TEMP/universal.apks" universal.apk > "dist-apk/ROMarr-${VERSION}-android.apk"
+          sha256sum "dist-apk/ROMarr-${VERSION}-android.apk" > "dist-apk/ROMarr-${VERSION}-android.apk.sha256"
+          rm -f "$RUNNER_TEMP/universal.apks"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.cfg.outputs.configured == 'true' && needs.validate.outputs.dry_run != 'true'
+        with:
+          name: android-apk-signed
+          path: dist-apk/
+          if-no-files-found: error
+          retention-days: 14
       - name: Remove the signing material
         if: always()
         run: rm -f signed.aab "$RUNNER_TEMP"/upload.keystore
