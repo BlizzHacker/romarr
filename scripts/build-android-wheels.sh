@@ -30,6 +30,12 @@ declare -A target_sha256=(
 )
 declare -A triple=([arm64-v8a]=aarch64-linux-android [x86_64]=x86_64-linux-android)
 
+if [[ "${1:-}" == --target-cache-key ]]; then
+  printf '%s\n' "$chaquopy_target" "${target_sha256[arm64-v8a]}" "${target_sha256[x86_64]}" |
+    sha256sum | cut -d ' ' -f 1
+  exit
+fi
+
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 

@@ -53,12 +53,20 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Identify pinned Chaquopy targets
+        id: chaquopy-pins
+        run: |
+          key=$(scripts/build-android-wheels.sh --target-cache-key)
+          printf 'key=android-chaquopy-targets-v2-%s\n' "$key" >> "$GITHUB_OUTPUT"
+
       - name: Restore pinned Chaquopy targets
         id: chaquopy-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: ${{ runner.temp }}/chaquopy-targets
-          key: android-chaquopy-targets-v1-${{ hashFiles('scripts/build-android-wheels.sh') }}
+          key: ${{ steps.chaquopy-pins.outputs.key }}
+          # Reuse the archive pair saved under the previous script-based key.
+          restore-keys: android-chaquopy-targets-v1-f05fc72545514ef8a7c39f83876b82e72c4e1c2cd3c66b367223ea26a676ed90
 
       - name: Verify or fetch pinned Chaquopy targets
         run: scripts/build-android-wheels.sh --prepare-targets "$RUNNER_TEMP/chaquopy-targets"
