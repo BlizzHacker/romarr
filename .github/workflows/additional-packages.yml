@@ -76,7 +76,9 @@ jobs:
         shell: pwsh
         run: |
           $env:SCOOP = Join-Path $env:RUNNER_TEMP 'scoop'
-          New-Item -ItemType Directory -Force -Path (Join-Path $env:SCOOP 'shims') | Out-Null
+          foreach ($dir in @('apps', 'buckets', 'cache', 'persist', 'shims')) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $env:SCOOP $dir) | Out-Null
+          }
           $manifest = Resolve-Path -LiteralPath 'packaging/scoop/bucket/romarr.json'
           & ./scoop-engine/bin/scoop.ps1 install --no-update-scoop $manifest.Path
           if ($LASTEXITCODE -ne 0) { throw 'Scoop failed to install the manifest.' }
