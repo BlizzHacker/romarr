@@ -2345,12 +2345,68 @@ def _igir_cache_path(scratch: str):
         yield cache
 
 
+_IGIR_LEFTOVER_RE = None
+
+
+def _find_igir_leftovers(output_dir: str, since_ts: float, *, remove: bool = False, limit: int = 100) -> list[str]:
+    """Find (and optionally remove) Igir leftover temp files (<name>.<ext>.<random>) newer than since_ts."""
+    import re
+
+    global _IGIR_LEFTOVER_RE
+    if _IGIR_LEFTOVER_RE is None:
+        _IGIR_LEFTOVER_RE = re.compile(
+            r"\.(?:iso|bin|cue|gdi|chd|rvz|wbfs|gcz|ciso|nsp|xci|nsz|zip|7z|rar|rom|nes|sfc|smc|"
+            r"gba|gb|gbc|nds|3ds|n64|z64|v64|md|gen|sms|pce|a26|psx|pkg|pbp|cso|img|mdf)\.[a-z0-9]{4,16}$",
+            re.IGNORECASE,
+        )
+    raw = str(output_dir or "").strip()
+    if not raw:
+        return []
+    # Strip trailing Igir token segments like /{romm}
+    parts = Path(raw).parts
+    static_parts: list[str] = []
+    for part in parts:
+        if "{" in part or "}" in part:
+            break
+        static_parts.append(part)
+    if not static_parts:
+        return []
+    root = Path(*static_parts)
+    if not root.is_dir():
+        return []
+    found: list[str] = []
+    scanned = 0
+    for dirpath, _dirnames, filenames in os.walk(root):
+        for fname in filenames:
+            scanned += 1
+            if scanned > 50000:
+                return found
+            if not _IGIR_LEFTOVER_RE.search(fname):
+                continue
+            fpath = Path(dirpath) / fname
+            try:
+                st = fpath.stat()
+            except OSError:
+                continue
+            if st.st_mtime >= since_ts - 2.0:
+                found.append(str(fpath))
+                if remove:
+                    try:
+                        fpath.unlink()
+                    except OSError:
+                        pass
+                if len(found) >= limit:
+                    return found
+    return found
+
+
 def run_igir(cfg: dict | None = None, timeout: int | None = None) -> dict:
     """Execute Igir with the configured timeout, or preview the command."""
     import logging
     import shlex
     import subprocess
     import tempfile
+    import time
     import uuid
 
     if timeout is None:
@@ -2439,6 +2495,7 @@ def run_igir(cfg: dict | None = None, timeout: int | None = None) -> dict:
             reports.mkdir(parents=True, exist_ok=True)
         owned_matched = 0
         cache_mode = "disabled"
+        run_started = time.time()
         with tempfile.TemporaryDirectory(prefix="romarr-igir-") as scratch:
             with _igir_cache_acquire(scratch) as (cache, cache_mode):
                 if cache_mode == "scratch":
@@ -2508,6 +2565,22 @@ def run_igir(cfg: dict | None = None, timeout: int | None = None) -> dict:
             "code": proc.returncode,
             "cache": cache_mode,
         }
+        if proc.returncode != 0 and not effective_cfg.get("dry_run"):
+            do_cleanup = bool(effective_cfg.get("cleanup_leftovers"))
+            leftovers = _find_igir_leftovers(
+                str(effective_cfg.get("output_dir") or DEFAULT_IGIR_PROFILE["output_dir"]),
+                run_started,
+                remove=do_cleanup,
+            )
+            if leftovers:
+                res["leftover_temps"] = leftovers
+                if do_cleanup:
+                    warnings.append(f"Removed {len(leftovers)} leftover temp file(s) from failed run.")
+                else:
+                    warnings.append(
+                        f"Leftover temp file(s) from failed run found in output folder ({len(leftovers)}): "
+                        + ", ".join(Path(p).name for p in leftovers[:5])
+                    )
         if prefer_owned:
             res["owned_matched"] = owned_matched
         if archive_fallback:
@@ -2518,7 +2591,23 @@ def run_igir(cfg: dict | None = None, timeout: int | None = None) -> dict:
             res["report"] = report_data
         return res
     except subprocess.TimeoutExpired:
-        return {"ok": False, "command": cmd_str, "error": f"Igir timed out after {timeout} seconds", "out": ""}
+        out_res: dict = {"ok": False, "command": cmd_str, "error": f"Igir timed out after {timeout} seconds", "out": ""}
+        if not effective_cfg.get("dry_run"):
+            do_cleanup = bool(effective_cfg.get("cleanup_leftovers"))
+            leftovers = _find_igir_leftovers(
+                str(effective_cfg.get("output_dir") or DEFAULT_IGIR_PROFILE["output_dir"]),
+                run_started,
+                remove=do_cleanup,
+            )
+            if leftovers:
+                out_res["leftover_temps"] = leftovers
+                out_res["warning"] = (
+                    f"Removed {len(leftovers)} leftover temp file(s) after timeout."
+                    if do_cleanup else
+                    f"Leftover temp file(s) from timed-out run found in output folder ({len(leftovers)}): "
+                    + ", ".join(Path(p).name for p in leftovers[:5])
+                )
+        return out_res
     except Exception as exc:
         return {"ok": False, "command": cmd_str, "error": str(exc), "out": ""}
 

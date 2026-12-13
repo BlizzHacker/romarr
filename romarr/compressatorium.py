@@ -275,19 +275,52 @@ DOLPHIN_CONTAINERS = frozenset({".rvz", ".wia", ".gcz"})
 DOLPHIN_PLATFORMS = frozenset({"ngc", "wii"})
 
 
-def verify_dolphin_image(path: Path, dats, client=None):
-    """Match reconstructed disc bytes; never identify an ISO by the wrapper hash."""
-    from .dat import VERIFIED, Match
+def _dolphin_verify_timeout(path: Path) -> int:
+    """Compute dolphin-tool timeout from ROMARR_DOLPHIN_TIMEOUT (default 180s), scaled by file size."""
+    import os
+
+    base = 180
+    raw = (os.environ.get("ROMARR_DOLPHIN_TIMEOUT") or "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            if val > 0:
+                base = val
+        except ValueError:
+            pass
+    try:
+        size_gb = path.stat().st_size / (1024 ** 3)
+    except OSError:
+        size_gb = 0.0
+    scaled = int(size_gb * 120)
+    return max(base, min(1800, scaled))
+
+
+def verify_dolphin_image_detailed(path: Path, dats, client=None):
+    """Verify a GameCube/Wii container and return (Match | None, reason, disc_sha1).
+
+    Reasons distinguish tool/runtime failures from a valid hash that matched no DAT:
+      - 'verified'
+      - 'hash computed, no DAT match'
+      - 'timeout'
+      - 'read error'
+      - 'tool missing'
+    """
+    from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match
 
     executable = shutil.which("dolphin-tool") if dats is not None and dats.dats else None
+    reason = "tool missing"
     if executable:
+        timeout = _dolphin_verify_timeout(path)
         try:
             result = subprocess.run(
                 [executable, "verify", "-i", str(path.resolve()), "--algorithm", "sha1"],
-                check=True, capture_output=True, text=True, errors="replace", timeout=180,
+                check=True, capture_output=True, text=True, errors="replace", timeout=timeout,
             )
+        except subprocess.TimeoutExpired:
+            reason = "timeout"
         except (OSError, subprocess.SubprocessError):
-            pass
+            reason = "read error"
         else:
             sha1 = re.fullmatch(r"\s*(?:SHA-?1:\s*)?([0-9a-f]{40})\s*",
                                 result.stdout, flags=re.IGNORECASE)
@@ -295,13 +328,29 @@ def verify_dolphin_image(path: Path, dats, client=None):
                 digest = sha1[1].lower()
                 match = dats.lookup(sha1=digest)
                 if match.status == VERIFIED:
-                    return Match(VERIFIED, game=match.game, dat=match.dat, disc_sha1=digest)
+                    return Match(VERIFIED, game=match.game, dat=match.dat, disc_sha1=digest), "verified", digest
+                detail = f"hash computed ({digest[:12]}), no DAT match"
+                if match.status == BAD_DUMP:
+                    return Match(BAD_DUMP, game=match.game, dat=match.dat, detail=detail, disc_sha1=digest), "hash computed, no DAT match", digest
+                return Match(UNKNOWN, detail=detail, disc_sha1=digest), "hash computed, no DAT match", digest
+            reason = "read error"
 
     if client is not None:
         match = client.match_file(str(path.resolve()))
         if (match.matched and match.match_type == "dolphin_disc_sha1"
                 and re.fullmatch(r"[0-9a-f]{40}", match.file_hash, flags=re.IGNORECASE)):
-            return Match(VERIFIED, game=match.game, dat=match.dat, disc_sha1=match.file_hash.lower())
+            digest = match.file_hash.lower()
+            return Match(VERIFIED, game=match.game, dat=match.dat, disc_sha1=digest), "verified", digest
+    return None, reason, ""
+
+
+def verify_dolphin_image(path: Path, dats, client=None):
+    """Match reconstructed disc bytes; never identify an ISO by the wrapper hash."""
+    from .dat import VERIFIED
+
+    match, _reason, _digest = verify_dolphin_image_detailed(path, dats, client=client)
+    if match is not None and match.status == VERIFIED:
+        return match
     return None
 
 
