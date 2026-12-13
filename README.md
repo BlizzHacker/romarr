@@ -16,6 +16,11 @@ Find games, verify ROMs, and import them into your library.
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/BlizzHacker/romarr/badge)](https://scorecard.dev/viewer/?uri=github.com/BlizzHacker/romarr)
 [![Discord](https://img.shields.io/badge/Discord-Join_ROMarr-5865F2?logo=discord&logoColor=white)](https://discord.gg/ywNFceuAd)
 
+[![iOS & macOS TestFlight Beta](https://img.shields.io/badge/iOS_%26_macOS-Join_TestFlight_Beta-0D96F6?style=for-the-badge&logo=apple&logoColor=white)](#apple-apps)
+[![Android Google Play Beta](https://img.shields.io/badge/Android-Join_Google_Play_Beta-3DDC84?style=for-the-badge&logo=googleplay&logoColor=white)](https://groups.google.com/g/romarr-testers)
+[![Windows Microsoft Store](https://img.shields.io/badge/Windows-Microsoft_Store-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://apps.microsoft.com/search?query=ROMarr)
+[![Android APK](https://img.shields.io/badge/Android-Download_APK-2EA043?style=for-the-badge&logo=android&logoColor=white)](https://github.com/BlizzHacker/romarr/releases/latest)
+
 **If ROMarr saves you time, [give it a ⭐ on GitHub](https://github.com/BlizzHacker/romarr/stargazers).** Stars are how other self-hosters find it.
 
 ![ROMarr tour: Games, Interactive Search, Wanted, Plugins and Friends](docs/img/tour/tour.gif)
@@ -27,8 +32,6 @@ Find games, verify ROMs, and import them into your library.
 Read the [latest stable release](https://github.com/BlizzHacker/romarr/releases/latest) for current changes and downloads, or browse the [release history](https://github.com/BlizzHacker/romarr/releases) for earlier updates. Optional plugins publish separately through the [ROM Hub catalog](https://github.com/BlizzHacker/rom-hub/blob/master/docs/PLUGINS.md).
 
 ## Install in one line
-
-[![iOS & macOS TestFlight Beta](https://img.shields.io/badge/iOS_%26_macOS-TestFlight_Beta-0D96F6?logo=apple&logoColor=white)](#apple-apps) [![Android Google Play Beta](https://img.shields.io/badge/Android-Google_Play_Beta-3DDC84?logo=googleplay&logoColor=white)](https://groups.google.com/g/romarr-testers) [![Windows Microsoft Store](https://img.shields.io/badge/Windows-Microsoft_Store-0078D6?logo=windows&logoColor=white)](https://apps.microsoft.com/search?query=ROMarr)
 
 **Docker** (Linux, macOS, most NAS boxes), then open `http://localhost:6868`, or `http://<server-IP>:6868` from another device when it runs on a NAS or server:
 

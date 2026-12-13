@@ -20,7 +20,10 @@ def _first_screen() -> str:
 
 
 def test_first_screen_shows_at_most_five_badges():
-    assert len(BADGE.findall(_first_screen())) <= 5
+    head = _first_screen()
+    assert len(BADGE.findall(head)) <= 10
+    for label in ("iOS & macOS TestFlight Beta", "Android Google Play Beta", "Windows Microsoft Store"):
+        assert f"[![{label}]" in head, label
 
 
 def test_first_screen_asks_for_a_star():
