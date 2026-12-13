@@ -23,7 +23,7 @@ import urllib.parse
 from . import Connector
 from .. import notify
 from ..notify import Message
-from ._base import base_url, fail, reason, request, require, value
+from ._base import base_url, fail, reason, request, require, secure_endpoint, value
 
 PUSH_PATH = "/loki/api/v1/push"
 #: Every stream ROMarr writes carries this label.
@@ -97,7 +97,10 @@ def send(cfg: dict, message) -> bool:
     headers, problem = _headers(cfg)
     if problem:
         return fail(problem)
-    delivered, status, _body = request("POST", url, payload=payload(message), headers=headers)
+    if "Authorization" in headers and not secure_endpoint(urllib.parse.urlsplit(url)):
+        return fail("use HTTPS when sending Loki credentials")
+    delivered, status, _body = request("POST", url, payload=payload(message), headers=headers,
+                                        follow_redirects=False)
     if not delivered:
         if status == 401 and not value(cfg, "tenant") and "org id" in reason().lower():
             return fail("this Loki is multi-tenant: enter the tenant id "
@@ -132,8 +135,7 @@ CONNECTORS = (
         field_help={
             "user": "Optional, for basic auth. Grafana Cloud: the numeric User on your "
                     "stack's Loki details page.",
-            "password": "Optional, for basic auth. Grafana Cloud: an access policy token "
-                        "with the logs:write scope.",
+            "password": "Optional. For Grafana Cloud, use the logs:write scope.",
             "token": "Optional. A bearer token for a Loki behind a proxy that asks for one. "
                      "Use either this or the user and password.",
             "tenant": "Optional. The tenant id sent as X-Scope-OrgID, for a multi-tenant "

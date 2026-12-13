@@ -1,7 +1,7 @@
 """Hubitat: hand each event to a Hubitat hub through its Maker API app.
 
-The Maker API app's page lists ready-made URLs such as
-``http://192.168.1.20/apps/api/12/devices?access_token=...``. ROMarr takes
+Copy the Maker API cloud HTTPS URL or use an HTTPS reverse proxy for a local hub, e.g.
+``https://hub.example/apps/api/12/devices?access_token=...``. ROMarr takes
 the app's base (``/apps/api/<app id>``, or ``/api/<hub id>/apps/<app id>``
 for a cloud URL) and the access token from whichever of them is pasted, then:
 
@@ -25,7 +25,7 @@ import re
 import urllib.parse
 
 from . import Connector
-from ._base import base_url, fail, ok, quote, reason, request, test_message, value
+from ._base import base_url, fail, ok, quote, reason, request, secure_endpoint, test_message, value
 
 MAX_TEXT = 255
 DEFAULT_COMMAND = "deviceNotification"
@@ -41,11 +41,7 @@ def text(message) -> str:
     """Title and body on one line, safe for Maker API's last path segment."""
     parts = [message.title, *str(message.body or "").splitlines()]
     joined = " — ".join(" ".join(part.split()) for part in parts if part.strip())
-    # Commas and slashes end Maker API's path segment. Split on them and
-    # trim each piece, rather than a regex that backtracks on long spaces.
-    for sep in (",", "/", "\\"):
-        joined = " - ".join(piece.strip() for piece in joined.split(sep))
-    joined = joined.strip()
+    joined = re.sub(r" ?[,/\\] ?", " - ", joined).strip()
     return joined if len(joined) <= MAX_TEXT else joined[:MAX_TEXT - 1] + "…"
 
 
@@ -54,13 +50,16 @@ def endpoint(cfg: dict) -> tuple[str, str]:
     raw = value(cfg, "url")
     if not raw:
         raise ValueError("Hubitat needs one of the URLs from the Maker API app page")
-    if not base_url(cfg):
-        raise ValueError("enter the Maker API URL as an http:// or https:// address")
-    parts = urllib.parse.urlsplit(raw)
+    try:
+        parts = urllib.parse.urlsplit(base_url(cfg))
+    except ValueError as exc:
+        raise ValueError("enter a valid Maker API address") from exc
+    if not secure_endpoint(parts) or parts.fragment:
+        raise ValueError("use an HTTPS Maker API URL or a numeric loopback address")
     found = _LAN.match(parts.path) or _CLOUD.match(parts.path)
     if not found:
         raise ValueError("paste one of the URLs from the Maker API app page, like "
-                         "http://<hub>/apps/api/<number>/devices?access_token=...")
+                         "https://hub.example/apps/api/12/devices?access_token=...")
     token = urllib.parse.parse_qs(parts.query).get("access_token", [""])[0].strip()
     if not token:
         raise ValueError("the Maker API URL must include its ?access_token=...; copy a URL "
@@ -88,6 +87,12 @@ def _url(base: str, token: str, *segments: str) -> str:
     return f"{base}/{path}?access_token={quote(token)}"
 
 
+def _call(base: str, token: str, *segments: str) -> tuple[bool, int, object]:
+    """Send the token only to the configured endpoint and ignore echoed credentials."""
+    return request("GET", _url(base, token, *segments),
+                   follow_redirects=False, include_error_detail=False)
+
+
 def _refused(status: int, doing: str) -> bool:
     detail = reason()
     if status == 401:
@@ -106,11 +111,11 @@ def send(cfg: dict, message) -> bool:
         return fail(str(exc))
     shown = text(message)
     if variable:
-        done, status, _ = request("GET", _url(base, token, "hubvariables", variable, shown))
+        done, status, _ = _call(base, token, "hubvariables", variable, shown)
         if not done:
             return _refused(status, f"set the hub variable {variable}")
     if device:
-        done, status, _ = request("GET", _url(base, token, "devices", device, command, shown))
+        done, status, _ = _call(base, token, "devices", device, command, shown)
         if not done:
             return _refused(status, f"run {command} on device {device}")
     return ok()
@@ -123,7 +128,7 @@ def test(cfg: dict) -> tuple[bool, str]:
         variable, device, command = _targets(cfg)
     except ValueError as exc:
         return False, str(exc)[0].upper() + str(exc)[1:] + "."
-    done, status, devices = request("GET", _url(base, token, "devices"))
+    done, status, devices = _call(base, token, "devices")
     if not done:
         _refused(status, "list the Maker API devices")
         return False, reason()[0].upper() + reason()[1:] + "."
@@ -134,7 +139,7 @@ def test(cfg: dict) -> tuple[bool, str]:
         return False, (f"Device {device} is not among the devices this Maker API app may use. "
                        "Select it in the Maker API app, or check the id.")
     if variable:
-        done, status, _ = request("GET", _url(base, token, "hubvariables", variable))
+        done, status, _ = _call(base, token, "hubvariables", variable)
         if not done:
             _refused(status, f"find the hub variable {variable}")
             return False, (reason()[0].upper() + reason()[1:] + ". Allow the variable in the "
@@ -154,8 +159,9 @@ CONNECTORS = (
         type="hubitat", label="Hubitat", category="home-automation",
         summary="Hands each grab, import and failure to a Hubitat hub through Maker API: "
                 "sets a hub variable, or sends it to a device such as the Hubitat mobile app.",
-        help="Any URL from the Maker API app page, with its access_token, e.g. "
-             "http://192.168.1.20/apps/api/12/devices?access_token=...",
+        help="An HTTPS Maker API URL with its access_token. For a local hub, use an HTTPS "
+             "reverse proxy, e.g. "
+             "https://hub.example/apps/api/12/devices?access_token=...",
         fields=("url", "variable", "device", "command"),
         required=("url",),
         field_labels={"url": "Maker API URL", "variable": "Hub Variable",

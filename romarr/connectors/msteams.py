@@ -27,7 +27,7 @@ import json
 import urllib.parse
 
 from . import Connector
-from ._base import base_url, fail, ok, reason, request, require
+from ._base import base_url, fail, ok, reason, request, require, secure_endpoint
 
 #: Hosts of the retired Office 365 connector webhooks.
 LEGACY_HOSTS: tuple[str, ...] = ("webhook.office.com",)
@@ -126,11 +126,16 @@ def _hint(url: str, legacy: bool, status: int) -> str:
 def send(cfg: dict, message) -> bool:
     if require(cfg, "url"):
         return fail("Microsoft Teams needs the webhook URL from its Workflows app")
-    url = base_url(cfg)
-    if not url:
-        return fail("enter the Teams webhook URL as an http:// or https:// address")
+    try:
+        url = base_url(cfg)
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return fail("enter a valid Teams webhook URL")
+    if not secure_endpoint(parts) or parts.fragment:
+        return fail("use an HTTPS Teams webhook URL or a numeric loopback address")
     legacy = _legacy(url)
-    delivered, status, answer = request("POST", url, payload=card(message))
+    delivered, status, answer = request("POST", url, payload=card(message), follow_redirects=False,
+                                        include_error_detail=False)
     if not delivered:
         return fail(reason() + _hint(url, legacy, status), status)
     if legacy and str(answer if answer is not None else "").strip() != "1":

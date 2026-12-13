@@ -52,6 +52,11 @@ def test_posts_an_adaptive_card_message_envelope():
     assert notify._last.reason == ""
 
 
+def test_refuses_to_send_to_a_remote_cleartext_webhook():
+    assert not SEND(cfg("http://example.test" + FLOW), Message("grab", "x"))
+    assert "HTTPS" in notify._last.reason
+
+
 def test_text_is_literal_and_never_mentions_anyone():
     title = "**Bold** [click](https://evil.example) <at>General</at> @General"
     with CaptureServer() as srv:
@@ -139,7 +144,7 @@ def test_a_missing_url_is_named():
 
 def test_a_non_http_url_is_refused():
     assert not SEND(cfg("file:///etc/passwd"), Message("grab", "x"))
-    assert "http://" in notify._last.reason
+    assert "HTTPS" in notify._last.reason
 
 
 def test_a_down_server_does_not_raise_through_the_notifier(monkeypatch):

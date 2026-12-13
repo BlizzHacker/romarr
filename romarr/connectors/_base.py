@@ -9,6 +9,7 @@ on, the Android app included.
 from __future__ import annotations
 
 import html
+import ipaddress
 import json
 import logging
 import urllib.error
@@ -74,6 +75,19 @@ def base_url(cfg: dict, name: str = "url") -> str:
     return url if scheme in ("http", "https") and "://" in url else ""
 
 
+def secure_endpoint(parts: urllib.parse.SplitResult) -> bool:
+    """Allow credentials over verified HTTPS or on a numeric loopback address."""
+    try:
+        host = parts.hostname
+        if not host or parts.username is not None or parts.port == 0:
+            return False
+        if parts.scheme == "https":
+            return True
+        return parts.scheme == "http" and ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def require(cfg: dict, *names: str) -> str:
     """The first missing field among `names`, or '' when all are set."""
     for name in names:
@@ -89,7 +103,8 @@ def quote(text: str) -> str:
 
 def request(method: str, url: str, *, payload=None, form: dict | None = None,
             data: bytes | None = None, headers: dict | None = None,
-            timeout: float | None = None, follow_redirects: bool = True) -> tuple[bool, int, object]:
+            timeout: float | None = None, follow_redirects: bool = True,
+            include_error_detail: bool = True) -> tuple[bool, int, object]:
     """Make one HTTP request and say how it went.
 
     Returns ``(ok, status, body)``: ``ok`` is a 2xx answer, ``body`` the
@@ -127,7 +142,7 @@ def request(method: str, url: str, *, payload=None, form: dict | None = None,
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
-            text = exc.read(4096).decode("utf-8", "replace")
+            text = (exc.read(4096) if include_error_detail else b"").decode("utf-8", "replace")
             parsed = _decode(text.encode(), exc.headers.get("Content-Type", "") if exc.headers else "")
             if isinstance(parsed, dict):
                 for key in ("message", "error", "detail", "errmsg", "msg"):
@@ -141,7 +156,7 @@ def request(method: str, url: str, *, payload=None, form: dict | None = None,
         log.warning("connection to %s rejected: HTTP %s", notify._safe(url), exc.code)
         return fail(f"the server answered HTTP {exc.code}{detail}", exc.code), exc.code, None
     except Exception as exc:              # a server that is down is routine
-        log.warning("connection to %s failed: %s", notify._safe(url), exc)
+        log.warning("connection to %s failed (%s)", notify._safe(url), type(exc).__name__)
         return fail(f"could not reach the server ({exc.__class__.__name__})"), 0, None
 
 

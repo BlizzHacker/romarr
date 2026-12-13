@@ -172,7 +172,7 @@ def topic_problem(topic: str) -> str:
 def broker(url: str) -> Broker:
     """The broker an ``mqtt://`` or ``mqtts://`` address names. ValueError says why not."""
     if not url:
-        raise ValueError("MQTT needs the broker address, like mqtt://192.168.1.10:1883")
+        raise ValueError("MQTT needs the broker address, like mqtt://broker.example:1883")
     parts = urllib.parse.urlsplit(url)
     scheme = parts.scheme.lower()
     if scheme not in PORTS or "://" not in url:
@@ -187,7 +187,7 @@ def broker(url: str) -> Broker:
     host = parts.hostname or ""
     if not host or not _HOST.match(host):
         raise ValueError("the broker address needs a host name or IP address, "
-                         "like mqtt://192.168.1.10:1883")
+                         "like mqtt://broker.example:1883")
     if parts.path not in ("", "/") or parts.query or parts.fragment:
         raise ValueError("enter only the broker's host and port, like mqtt://host:1883; "
                          "the topic goes in Topic Prefix")

@@ -72,7 +72,8 @@ def test_a_url_without_the_app_path_or_token_is_refused_with_a_reason():
     cases = {
         "http://127.0.0.1:9/devices?access_token=a": "/apps/api/",
         "http://127.0.0.1:9/apps/api/12/devices": "access_token",
-        "file:///apps/api/12/devices?access_token=a": "http://",
+        "file:///apps/api/12/devices?access_token=a": "HTTPS",
+        "http://hub.example/apps/api/12/devices?access_token=a": "HTTPS",
         "": "Maker API app page",
     }
     for url, words in cases.items():
