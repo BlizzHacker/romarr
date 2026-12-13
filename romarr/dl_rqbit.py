@@ -54,7 +54,8 @@ import requests
 
 from .downloaders import (
     FIELD, _COMMON, _PATH_MAPPING_FIELDS, _bounded_timeout, _retry_after,
-    _safe_stem, base_url_for,
+    _safe_stem, _stamp_client as _stamp, _torrent_rows_active,
+    _torrent_rows_progress, base_url_for,
 )
 
 log = logging.getLogger(__name__)
@@ -548,10 +549,7 @@ class Rqbit:
         """Every torrent, shaped for the stall check: alive or not."""
         if not self.configured:
             return []
-        return [{"hash": row["hash"], "id": row["hash"], "name": row["name"],
-                 "progress": row["fraction"], "dlspeed": row["speed"],
-                 "num_seeds": row["seeds"], "state": self._qbit_state(row)}
-                for row in self._rows()]
+        return _torrent_rows_active(self._rows(), self._qbit_state)
 
     def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
         """Per-infohash progress for the queue page, inside `deadline`."""
@@ -559,10 +557,8 @@ class Rqbit:
             return {}
         if deadline is None:
             deadline = time.monotonic() + 2
-        return {row["hash"]: {"progress": round(row["fraction"] * 100, 1),
-                              "eta": row["eta"], "speed": row["speed"],
-                              "dl_state": self._qbit_state(row)}
-                for row in self._rows(_deadline=deadline)}
+        return _torrent_rows_progress(
+            self._rows(_deadline=deadline), self._qbit_state)
 
     def remove_download(self, download_id: str, *,
                         delete_files: bool = False) -> bool:
@@ -579,18 +575,6 @@ class Rqbit:
         action = "delete" if delete_files else "forget"
         return self._request("post", f"/torrents/{identity}/{action}",
                              expect_json=False) is not None
-
-
-def _stamp(client, cfg: dict, label: str):
-    """The identity build_client gives every client it makes."""
-    client.config_id = cfg.get("id")
-    client.display_name = cfg.get("name") or label
-    client.enabled = bool(cfg.get("enable", True))
-    remote_path = str(cfg.get("remote_path") or "").strip()
-    local_path = str(cfg.get("local_path") or "").strip()
-    if remote_path and local_path:
-        client.romarr_path_mapping = {"remote": remote_path, "local": local_path}
-    return client
 
 
 CLIENT_TYPES = {

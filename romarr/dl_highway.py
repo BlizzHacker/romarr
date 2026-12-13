@@ -356,7 +356,7 @@ class HighWay(DebridClient):
 
     @staticmethod
     def _key(url: str) -> str:
-        return "link:" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:24]
+        return "link:" + hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
 
     def add(self, magnet_or_url: str, *, save_path: str | None = None,
             name: str = "") -> bool:

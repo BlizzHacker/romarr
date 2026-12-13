@@ -245,7 +245,7 @@ class MegaDebrid(DebridClient):
         if not self._is_hoster_link(url):
             return self._refuse("Mega-Debrid takes file-host links only; send torrents "
                                 "to a torrent client or another debrid service.")
-        key = "link:" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:24]
+        key = "link:" + hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
         title = str(name or "").strip() or _basename_of(url)
         if not self._remember(key, link=url, name=title):
             return self._refuse("ROMarr could not save the Mega-Debrid job.")
@@ -292,7 +292,7 @@ class MegaDebrid(DebridClient):
     def _resolve(self, link) -> tuple[str, str]:
         """`getLink`: the direct URL and Mega-Debrid's name for the file."""
         url = str(link or "")
-        key = "link:" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:24]
+        key = "link:" + hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
         body = self._call("getLink", data={"link": url})
         if body is None:
             # A refused token is the account's problem, not the link's: the

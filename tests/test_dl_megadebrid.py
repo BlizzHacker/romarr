@@ -84,7 +84,7 @@ DIRECT = "https://dl.mega-debrid.test/f/Super%20Metroid%20(USA).zip"
 
 
 def key_of(url):
-    return "link:" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:24]
+    return "link:" + hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
 
 
 def service(*, get_link=None):

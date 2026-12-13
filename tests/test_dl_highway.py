@@ -87,7 +87,7 @@ USER = {"loggedin": 1, "premium": 1,
 
 
 def key_of(url):
-    return "link:" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:24]
+    return "link:" + hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
 
 
 def unlocked(name="Super Metroid (USA).zip"):

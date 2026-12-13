@@ -41,7 +41,7 @@ import requests
 
 from .downloaders import (
     FIELD, _COMMON, _PATH_MAPPING_FIELDS, _bounded_timeout, _retry_after,
-    base_url_for,
+    _stamp_client as _stamp, base_url_for,
 )
 
 log = logging.getLogger(__name__)
@@ -363,18 +363,6 @@ class QnapDownloadStation:
                 row["id"] = job
             out.append(row)
         return out
-
-
-def _stamp(client, cfg: dict, label: str):
-    """The identity build_client gives every client it makes."""
-    client.config_id = cfg.get("id")
-    client.display_name = cfg.get("name") or label
-    client.enabled = bool(cfg.get("enable", True))
-    remote_path = str(cfg.get("remote_path") or "").strip()
-    local_path = str(cfg.get("local_path") or "").strip()
-    if remote_path and local_path:
-        client.romarr_path_mapping = {"remote": remote_path, "local": local_path}
-    return client
 
 
 CLIENT_TYPES = {

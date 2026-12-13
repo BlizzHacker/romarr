@@ -6010,6 +6010,34 @@ def merge_secrets(new: dict, old: dict | None) -> dict:
     return new
 
 
+def _stamp_client(client, cfg: dict, label: str):
+    """Apply the standard build_client identity and path mapping to a client."""
+    client.config_id = cfg.get("id")
+    client.display_name = cfg.get("name") or label
+    client.enabled = bool(cfg.get("enable", True))
+    remote_path = str(cfg.get("remote_path") or "").strip()
+    local_path = str(cfg.get("local_path") or "").strip()
+    if remote_path and local_path:
+        client.romarr_path_mapping = {"remote": remote_path, "local": local_path}
+    return client
+
+
+def _torrent_rows_active(rows: list[dict], state_fn) -> list[dict]:
+    """Shape normalized torrent rows for the stall check."""
+    return [{"hash": row["hash"], "id": row["hash"], "name": row["name"],
+             "progress": row["fraction"], "dlspeed": row["speed"],
+             "num_seeds": row["seeds"], "state": state_fn(row)}
+            for row in rows]
+
+
+def _torrent_rows_progress(rows: list[dict], state_fn) -> dict[str, dict]:
+    """Shape normalized torrent rows for the queue page."""
+    return {row["hash"]: {"progress": round(row["fraction"] * 100, 1),
+                          "eta": row["eta"], "speed": row["speed"],
+                          "dl_state": state_fn(row)}
+            for row in rows}
+
+
 # --------------------------------------------------- clients in own modules --
 #
 # Newer clients live in their own `dl_<kind>.py` module, each exporting its
