@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "blue-turnstile",
+  "name": "Blue Turnstile",
+  "author": "ROMarr",
+  "description": "Lit cabinet trim over deep stage-black surfaces.",
+  "base": "dark",
+  "radius": "round",
+  "font": "rounded",
+  "style": "neon",
+  "texture": "glow",
+  "colors": {
+    "bg": "#080813",
+    "surface": "#0d1021",
+    "surface-2": "#131a30",
+    "surface-3": "#1c2d46",
+    "rail": "#090b16",
+    "rail-2": "#181330",
+    "line": "#3c3482",
+    "line-soft": "#252f5d",
+    "fg": "#f4f4fa",
+    "fg-2": "#d7d7ea",
+    "dim": "#a4a5cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#10100a",
+    "accent": "#e9f084"
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "ash-handheld",
+  "name": "Ash Handheld",
+  "author": "ROMarr",
+  "description": "Handheld-inspired dot texture, shaded cases and low-luminance screens.",
+  "base": "dark",
+  "radius": "default",
+  "font": "mono",
+  "texture": "grid",
+  "colors": {
+    "bg": "#0d101d",
+    "surface": "#13192a",
+    "surface-2": "#192137",
+    "surface-3": "#22324c",
+    "rail": "#0e1420",
+    "rail-2": "#1a1937",
+    "line": "#363a79",
+    "line-soft": "#273656",
+    "fg": "#f4f4fa",
+    "fg-2": "#d7d9ea",
+    "dim": "#a4abcb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#121d15",
+    "accent": "#84f0a1"
+  }
+}

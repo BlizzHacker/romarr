@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "copper-mastering",
+  "name": "Copper Mastering",
+  "author": "ROMarr",
+  "description": "Layered disc-deck surfaces with a narrow scan texture and metallic trim.",
+  "base": "dark",
+  "radius": "default",
+  "style": "bevel",
+  "colors": {
+    "bg": "#1b1310",
+    "surface": "#271d16",
+    "surface-2": "#362b1f",
+    "surface-3": "#4d412c",
+    "rail": "#1d1311",
+    "rail-2": "#362b1f",
+    "line": "#715641",
+    "line-soft": "#50342e",
+    "fg": "#faf6f4",
+    "fg-2": "#eaddd7",
+    "dim": "#cbb1a4",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#121d19",
+    "accent": "#84f0cc"
+  }
+}

@@ -193,6 +193,7 @@ class BacklogStore:
         platform: str = "",
         q: str = "",
         limit: int = 500,
+        never_played: bool = False,
     ) -> dict:
         clean_status = status.strip().lower() if status else ""
         if clean_status and clean_status not in VALID_STATUSES:
@@ -201,15 +202,23 @@ class BacklogStore:
         clean_q = f"%{q.strip().lower()}%" if q and q.strip() else ""
         lim = max(1, min(2000, int(limit)))
         with self._lock, self._connect() as con:
+            played = ""
+            if never_played:
+                # The app initializes the journal before applying the filter.
+                # Reuse the same Unicode-normalized key as native/web sessions.
+                con.create_function("journal_key", 2, lambda title, platform:
+                                    normalize_key(title=title, platform=platform))
+                played = (
+                    " AND NOT EXISTS (SELECT 1 FROM play_journal j WHERE "
+                    "(j.game_key=backlog.game_key OR j.game_key=journal_key(backlog.title,backlog.platform))"
+                    " AND (j.minutes>0 OR j.seconds>0))")
             rows = con.execute(
                 """
                 SELECT * FROM backlog
                 WHERE (? = '' OR status = ?)
                   AND (? = '' OR LOWER(platform) = ?)
                   AND (? = '' OR LOWER(title) LIKE ?)
-                ORDER BY updated_at DESC
-                LIMIT ?
-                """,
+                """ + played + " ORDER BY updated_at DESC LIMIT ?",
                 (clean_status, clean_status, clean_platform, clean_platform, clean_q, clean_q, lim),
             ).fetchall()
             counts_rows = con.execute(
@@ -239,6 +248,7 @@ class BacklogStore:
         genre: str = "",
         status: str = "",
         rng: random.Random | None = None,
+        played_keys: set[str] | None = None,
     ) -> dict:
         """Pick one random game matching the filters (defaults to excluding completed/shelved)."""
         plat_filter = platform.strip().lower()
@@ -263,6 +273,8 @@ class BacklogStore:
             entry = statuses.get(key) or statuses.get(normalize_key(title=title, platform=plat))
             if entry is not None:
                 seen.add(entry.game_key)
+            if played_keys and (key in played_keys or normalize_key(title=title, platform=plat) in played_keys):
+                continue
             cur_status = entry.status if entry else "unplayed"
             if status_filter:
                 if cur_status != status_filter:
@@ -294,6 +306,9 @@ class BacklogStore:
         # Also include tracked backlog entries when library_games is empty or filtered to wanted
         for entry in statuses.values():
             if entry.game_key in seen:
+                continue
+            if played_keys and (entry.game_key in played_keys or
+                                normalize_key(title=entry.title, platform=entry.platform) in played_keys):
                 continue
             if status_filter:
                 if entry.status != status_filter:

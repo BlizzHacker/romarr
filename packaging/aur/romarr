@@ -1,0 +1,12 @@
+#!/bin/bash
+set -eu
+state="${XDG_DATA_HOME:-$HOME/.local/share}/romarr"
+export ROMARR_HOST="${ROMARR_HOST:-127.0.0.1}"
+export ROMARR_DATA="${ROMARR_DATA:-$state/romarr.json}"
+export ROM_HUB_HOME="${ROM_HUB_HOME:-$state/rom-hub}"
+# LIBRARY_PATH can be the toolchain's search path, not a ROM library.
+unset ROMM_LIBRARY
+export LIBRARY_PATH="${ROMARR_LIBRARY:-$HOME/Games/ROMs}"
+export PYTHONPATH="@romarr_lib@${PYTHONPATH:+:$PYTHONPATH}"
+mkdir -p "$(dirname "$ROMARR_DATA")"
+exec @romarr_python@ -m romarr "$@"

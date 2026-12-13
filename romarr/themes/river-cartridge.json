@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "river-cartridge",
+  "name": "River Cartridge",
+  "author": "ROMarr",
+  "description": "Handheld-inspired dot texture, shaded cases and low-luminance screens.",
+  "base": "dark",
+  "radius": "default",
+  "font": "mono",
+  "colors": {
+    "bg": "#0f2120",
+    "surface": "#152e2a",
+    "surface-2": "#1a3a33",
+    "surface-3": "#245041",
+    "rail": "#10231f",
+    "rail-2": "#1a353a",
+    "line": "#38787d",
+    "line-soft": "#285950",
+    "fg": "#f4fafa",
+    "fg-2": "#d7eaea",
+    "dim": "#a4cbc9",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#1d1a12",
+    "accent": "#f0d184"
+  }
+}

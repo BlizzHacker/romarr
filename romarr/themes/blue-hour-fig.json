@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "blue-hour-fig",
+  "name": "Blue Hour Fig",
+  "author": "ROMarr",
+  "description": "Glazed panels and horizons drawn from the last light of evening.",
+  "base": "dark",
+  "radius": "round",
+  "style": "glass",
+  "texture": "dots",
+  "colors": {
+    "bg": "#130f21",
+    "surface": "#1b152d",
+    "surface-2": "#261c3d",
+    "surface-3": "#362652",
+    "rail": "#111023",
+    "rail-2": "#291c3d",
+    "line": "#4c3879",
+    "line-soft": "#2a2856",
+    "fg": "#f5f4fa",
+    "fg-2": "#dbd7ea",
+    "dim": "#aca4cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#20141a",
+    "accent": "#f084bc"
+  }
+}

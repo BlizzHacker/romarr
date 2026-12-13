@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "reed-transceiver",
+  "name": "Reed Transceiver",
+  "author": "ROMarr",
+  "description": "Dimmed instrument bays inspired by bench meters and calibration consoles.",
+  "base": "dark",
+  "radius": "sharp",
+  "font": "mono",
+  "style": "bevel",
+  "texture": "scanlines",
+  "colors": {
+    "bg": "#13150d",
+    "surface": "#1d1f14",
+    "surface-2": "#262b1b",
+    "surface-3": "#353e27",
+    "rail": "#17160f",
+    "rail-2": "#262b1b",
+    "line": "#616c45",
+    "line-soft": "#4d4d31",
+    "fg": "#f9faf4",
+    "fg-2": "#e7ead7",
+    "dim": "#c5cba4",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#0f1618",
+    "accent": "#84e3f0"
+  }
+}

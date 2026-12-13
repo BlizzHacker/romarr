@@ -211,7 +211,7 @@ const j = async () => ({{ items: {json.dumps(rows)} }});
   assert(!html.includes('data-qplan="3"'), 'imported row must not offer Preview import');
 }})().catch(err => {{ console.error(err); process.exit(1); }});
 """
-    res = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=15)
+    res = subprocess.run([node, "-"], input=script, encoding="utf-8", capture_output=True, text=True, timeout=15)
     assert res.returncode == 0, res.stderr
 
 
@@ -778,7 +778,7 @@ const j = async () => ({{ items: pollCount++ === 0 ? {json.dumps(pending)} : {js
   assert(pageEl.innerHTML.includes('data-qplan="0"'), 'Preview button appears after completion update');
 }})().catch(err => {{ console.error(err); process.exit(1); }});
 """
-    res = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=15)
+    res = subprocess.run([node, "-"], input=script, encoding="utf-8", capture_output=True, text=True, timeout=15)
     assert res.returncode == 0, res.stderr
 
 
@@ -947,5 +947,5 @@ const j = (url) => {{
   verified = true;
 }})().catch(err => {{ console.error(err); process.exit(1); }});
 """
-    res = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=15)
+    res = subprocess.run([node, "-"], input=script, encoding="utf-8", capture_output=True, text=True, timeout=15)
     assert res.returncode == 0, res.stderr

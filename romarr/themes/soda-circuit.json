@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "soda-circuit",
+  "name": "Soda Circuit",
+  "author": "ROMarr",
+  "description": "Lit cabinet trim over deep stage-black surfaces.",
+  "base": "dark",
+  "radius": "round",
+  "font": "rounded",
+  "style": "neon",
+  "texture": "grid",
+  "colors": {
+    "bg": "#070f10",
+    "surface": "#0c191e",
+    "surface-2": "#12242d",
+    "surface-3": "#1b3143",
+    "rail": "#081312",
+    "rail-2": "#12242d",
+    "line": "#336c7f",
+    "line-soft": "#245a5a",
+    "fg": "#f4f9fa",
+    "fg-2": "#d7e7ea",
+    "dim": "#a4c6cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#100a0d",
+    "accent": "#f084b7"
+  }
+}

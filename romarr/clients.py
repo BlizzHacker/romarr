@@ -1525,6 +1525,40 @@ class Romm:
         return self._write_token or None
 
 
+    #: For save sync: read and upload the account's own saves and states.
+    #: A separate grant from the library token, so switching save sync on
+    #: never widens what every other call can do.
+    ASSET_SCOPES = "roms.read assets.read assets.write"
+
+    def assets_token(self, refresh: bool = False) -> str | None:
+        """A bearer token that may read and upload this account's saves and states.
+
+        An operator-configured API token is used as it is. Otherwise this is a
+        password grant with the asset scopes, cached and renewed shortly before
+        it expires. Returns None when RomM refuses; the body of a refusal is
+        never logged.
+        """
+        if self._config.api_token:
+            return self._config.api_token
+        cached = getattr(self, "_assets_token", "")
+        if cached and not refresh:
+            expiry = self._jwt_expiry(cached)
+            if expiry is None or expiry - time.time() >= self.REFRESH_MARGIN:
+                return cached
+        if not (self._config.username and self._config.password):
+            return None
+        response = self._session.post(
+            f"{self._config.base_url.rstrip('/')}/api/token",
+            data={"grant_type": "password", "username": self._config.username,
+                  "password": self._config.password, "scope": self.ASSET_SCOPES},
+            timeout=self._config.timeout, allow_redirects=False)
+        if not response.ok:
+            log.warning("romm save-sync auth failed with status %s", response.status_code)
+            self._assets_token = ""
+            return None
+        self._assets_token = response.json().get("access_token", "")
+        return self._assets_token or None
+
     def _token_refused_with_500(self) -> bool:
         """Whether a 500 is RomM 5.3.1 rejecting our expired bearer token.
 
