@@ -10418,7 +10418,9 @@ RENDER.general=async()=>{
       <code id="g-keyout" style="font-size:12px;color:var(--dim)"></code></div>`
   +(SETTINGS.account_roles_enabled?`<details class="adv" id="g-requests">
     <summary>${esc(t('Account requests'))}</summary>
-    <p role="status" id="g-request-message"></p><ul id="g-request-list"></ul>
+    <p role="status" id="g-request-message"></p>
+    <button type="button" class="mini" id="g-request-reload" hidden>Retry</button>
+    <ul id="g-request-list"></ul>
   </details>`:'')
   +`<details class="adv"><summary>Advanced: Scheduler intervals (The clock)</summary>
     <h3 style="margin-top:12px">${esc(t('The clock'))}</h3>
@@ -10586,36 +10588,62 @@ RENDER.general=async()=>{
   ()=>{
     const requestPanel=$('#g-requests');
     if(requestPanel){
-      const message=$('#g-request-message'), list=$('#g-request-list');
+      const message=$('#g-request-message'), list=$('#g-request-list'), retry=$('#g-request-reload');
       const requestLabels={pending:'Pending review',approved:'Approved',declined:'Declined'};
-      const reviewRequest=async(item, status)=>{
-        const result=await j('/api/v1/account-requests',{
-          method:'PUT',headers:{'Content-Type':'application/json','X-ROMarr-Request':'1'},
-          body:JSON.stringify({id:item.id,status}),
-        });
-        if(result.error) throw new Error(result.error);
-      };
+      const decisions=new Map(), reviewing=new Set();
+      let loadVersion=0;
       async function loadAccountRequests(){
-        const result=await j('/api/v1/account-requests');
-        if(!requestPanel.isConnected) return;
-        if(!Array.isArray(result.items)) throw new Error(result.error);
+        const version=++loadVersion;
+        retry.hidden=true;
+        let items;
+        try{
+          const result=await j('/api/v1/account-requests');
+          if(!Array.isArray(result.items)) throw new Error(result.error);
+          items=result.items;
+        } catch(_){
+          if(version!==loadVersion||!requestPanel.isConnected) return;
+          message.textContent=t('Could not load account requests.');
+          retry.hidden=false;
+          return;
+        }
+        if(version!==loadVersion||!requestPanel.isConnected) return;
         list.replaceChildren();
-        if(!result.items.length) message.textContent=t('No account requests.');
-        else message.textContent='';
-        result.items.forEach(item=>{
-          const row=document.createElement('li');
-          row.textContent=item.title+' · '+item.platform+' · '+t(requestLabels[item.status]);
-          if(item.status==='pending'){
-            [['approved','Approve request'],['declined','Decline request']].forEach(([status,label])=>{
+        message.textContent=items.length?'':t('No account requests.');
+        items.forEach(item=>{
+          const row=document.createElement('li'), description=document.createElement('span');
+          const status=decisions.get(item.id)||item.status;
+          const describe=value=>[item.title,item.platform,item.username,t(requestLabels[value])].join(' · ');
+          description.textContent=describe(status);
+          row.append(description);
+          if(status==='pending'){
+            [['approved','Approve request'],['declined','Decline request']].forEach(([decision,label])=>{
               const button=document.createElement('button');
               button.type='button';
               button.className='mini';
               button.textContent=t(label);
+              button.disabled=reviewing.has(item.id);
               button.onclick=async()=>{
+                reviewing.add(item.id);
+                ++loadVersion;
                 row.querySelectorAll('button').forEach(control=>control.disabled=true);
-                try{ await reviewRequest(item,status); await loadAccountRequests(); }
-                catch(_){ message.textContent=t('Could not save the request decision.');
-                  row.querySelectorAll('button').forEach(control=>control.disabled=false); }
+                let saved=false;
+                try{
+                  const result=await j('/api/v1/account-requests',{
+                    method:'PUT',headers:{'Content-Type':'application/json','X-ROMarr-Request':'1'},
+                    body:JSON.stringify({id:item.id,status:decision}),
+                  });
+                  saved=result.ok===true;
+                } catch(_) {}
+                reviewing.delete(item.id);
+                if(!saved){
+                  message.textContent=t('Could not save the request decision.');
+                  if(row.isConnected) row.querySelectorAll('button').forEach(control=>control.disabled=false);
+                  retry.hidden=false;
+                  return;
+                }
+                decisions.set(item.id,decision);
+                description.textContent=describe(decision);
+                await loadAccountRequests();
               };
               row.append(' ',button);
             });
@@ -10623,9 +10651,9 @@ RENDER.general=async()=>{
           list.append(row);
         });
       }
+      retry.onclick=loadAccountRequests;
       requestPanel.addEventListener('toggle',()=>{
-        if(requestPanel.open) loadAccountRequests()
-          .catch(()=>{ message.textContent=t('Could not load account requests.'); });
+        if(requestPanel.open) loadAccountRequests();
       });
     }
     const pairButton=$('#g-pair-show');
@@ -10653,7 +10681,7 @@ RENDER.general=async()=>{
           if(cell==='1') context.fillRect(x*scale,y*scale,scale,scale);
         }));
         $('#g-pair-link').value=result.link;
-        $('#g-pair-status').textContent=t('Scan the code or paste the link in the app to review the address.');
+        $('#g-pair-status').textContent=t('Copy the scanned text and paste it through Paste pairing invitation in the Android app.');
         pairResult.hidden=false;
       } catch (_) {
         if(activePage==='general'&&pageVersion===opVer)

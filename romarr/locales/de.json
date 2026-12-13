@@ -883,6 +883,6 @@
   "Show pairing QR code": "QR-Code zum Koppeln anzeigen",
   "Device pairing QR code": "QR-Code zum Koppeln eines Geräts",
   "Pairing link": "Kopplungslink",
-  "Scan the code or paste the link in the app to review the address.": "Scanne den Code oder füge den Link in der App ein, um die Adresse zu prüfen.",
+  "Copy the scanned text and paste it through Paste pairing invitation in the Android app.": "Kopiere den gescannten Text und füge ihn über Kopplungseinladung einfügen in der Android-App ein.",
   "Enter an HTTPS server address.": "Gib eine HTTPS-Serveradresse ein."
 }

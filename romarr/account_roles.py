@@ -123,7 +123,7 @@ def render_portal(platforms, role: str, *, api_keys: bool = False) -> str:
         '<title>ROMarr account</title><main><h1>ROMarr account</h1>'
         + member
         + '<section><h2>My requests</h2><form id="request">'
-        '<label>Game title <input id="title" required maxlength="180"></label> '
+        '<label>Game title <input id="title" required maxlength="160"></label> '
         '<label>Platform <select id="platform">' + options + '</select></label> '
         '<button type="submit">Submit request</button></form><ul id="requests"></ul></section>'
         + keys + '<p id="status" role="status"></p></main>'

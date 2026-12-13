@@ -15805,7 +15805,8 @@ def make_handler(service: ROMarr):
             redirect_uri = service.oidc_redirect_uri(host, proto)
             try:
                 identity = oidc.authenticate(
-                    code, redirect_uri, verifier, state, expected_state, nonce)
+                    code, redirect_uri, verifier, state, expected_state, nonce,
+                    require_signature=roles_by_group is not None)
             except OidcError as exc:
                 log.warning("oidc login refused: %s", exc)
                 return self._oidc_error(str(exc), code=403)
@@ -15829,7 +15830,7 @@ def make_handler(service: ROMarr):
             if roles_by_group is not None:
                 if oidc is not service.oidc:
                     return self._oidc_error("OIDC settings changed during sign-in. Try again.", code=403)
-                roles = {roles_by_group.get(group) for group in identity.groups}
+                roles = {roles_by_group.get(group) for group in identity.role_groups}
                 role = next((r for r in ("admin", "member", "request-only") if r in roles), "")
                 if not identity.subject:
                     return self._oidc_error("No ROMarr role assigned", code=403)
@@ -15960,6 +15961,8 @@ def make_handler(service: ROMarr):
                         self._using_account_key = True
                     else:
                         result = service.auth.session_account(token, policy)
+                        if result[0]:
+                            self._account_session_key_policy = key_policy
             self._role_identity = result
             return result
 
@@ -16137,7 +16140,10 @@ def make_handler(service: ROMarr):
             if self.command == "POST":
                 if not username or body:
                     return self._account_payload(400, {"error": "Sign in to an account and send an empty object."})
-                key = inbox.create_key(username, role, policy)
+                authenticated_policy = getattr(self, "_account_session_key_policy", "")
+                if authenticated_policy != policy:
+                    return self._account_payload(403, {"error": "Sign in again to create an API key."})
+                key = inbox.create_key(username, role, authenticated_policy)
                 if key is None:
                     return self._account_payload(409, {"error": "Revoke an existing key first."})
                 return self._account_payload(201, key)

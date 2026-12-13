@@ -257,3 +257,32 @@ def test_personal_oidc_keys_inherit_roles_are_hidden_and_can_be_revoked(server, 
     assert call("GET", account_roles.LIBRARY, headers=header)[0] == 401
     assert call("DELETE", path, headers=owner, body={"id": item["id"]}) == (200, {"ok": True})
     assert call("DELETE", path, headers=owner, body={"id": item["id"]})[0] == 404
+
+
+def test_personal_key_issuance_uses_the_policy_from_the_admitted_session(server, monkeypatch):
+    """Changing OIDC settings in flight requires a new session to issue a key."""
+    from types import SimpleNamespace
+
+    from romarr import account_roles
+
+    service, call = server
+    service.sso = None
+    service.forward_roles = None
+    service.oidc_roles = {"players": "member"}
+    old = SimpleNamespace(verify_signature=True, issuer="https://idp.example", client_id="old")
+    new = SimpleNamespace(verify_signature=True, issuer=old.issuer, client_id="new")
+    service.oidc = old
+    policy = account_roles.oidc_policy(old, service.oidc_roles)
+    token = service.auth.issue_session(subject="oidc:member", role="member", policy=policy)
+    validate = service.auth.session_account
+
+    def validate_before_settings_change(cookie, candidate):
+        principal = validate(cookie, candidate)
+        service.oidc = new
+        return principal
+
+    monkeypatch.setattr(service.auth, "session_account", validate_before_settings_change)
+    status, _ = call("POST", account_roles.KEYS, headers={"Cookie": f"{SESSION_COOKIE}={token}"}, body={})
+    assert status == 403
+    updated = account_roles.oidc_policy(new, service.oidc_roles)
+    assert not service.account_inbox.keys(None, account_roles.key_policy(updated, service.auth.api_key))

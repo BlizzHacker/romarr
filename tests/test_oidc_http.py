@@ -256,9 +256,13 @@ def test_oidc_role_session_is_bound_to_issuer_subject_and_current_policy(tmp_pat
     svc, handler, sent = _callback_handler(
         tmp_path, "S", ROMARR_OIDC_ROLE_GROUPS='{"library":"member"}',
     )
-    svc.oidc.authenticate = lambda *a: Identity(
-        ok=True, user="Display name", groups=("library",), subject="stable-subject",
-    )
+    def authenticated(*args, require_signature=False):
+        assert require_signature
+        return Identity(ok=True, user="Display name", subject="stable-subject",
+                        groups=("library", "operators"), role_groups=("library",))
+
+    svc.oidc_roles["operators"] = "admin"
+    svc.oidc.authenticate = authenticated
     handler._oidc_callback({"code": ["C"], "state": ["S"]})
     assert ("status", 200) in sent
     value = next(v for k, v in sent if k == "Set-Cookie" and v.startswith(f"{SESSION_COOKIE}="))
