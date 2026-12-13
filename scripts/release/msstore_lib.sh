@@ -37,7 +37,11 @@ msstore_ready() {
       # runner the CLI needs a freedesktop secret service, which hosted runners lack.
       [ -n "${MSSTORE_WIN_SHA256:-}" ] || die "MSSTORE_WIN_SHA256 is not set."
       fetch_pinned "$base/MSStoreCLI-win-x64.zip" "$MSSTORE_WIN_SHA256" "$tool.zip"
-      unzip -q -o "$tool.zip" -d "$tool"
+      if command -v unzip >/dev/null 2>&1; then
+        unzip -q -o "$tool.zip" -d "$tool"
+      else
+        tar -xf "$tool.zip" -C "$tool"
+      fi
       ;;
     *)
       fetch_pinned "$base/MSStoreCLI-linux-x64.tar.gz" "$MSSTORE_SHA256" "$tool.tar.gz"
