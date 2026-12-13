@@ -7,14 +7,14 @@ if (-not [Environment]::Is64BitOperatingSystem -or ($env:PROCESSOR_ARCHITECTURE 
 $toolsDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $packageArgs = @{
     PackageName = $env:ChocolateyPackageName
-    Url64bit = 'https://github.com/BlizzHacker/romarr/releases/download/v1.24.5/ROMarr-1.24.5-win-x64.zip'
-    Checksum64 = '295ab4b4bb7d9c6c60a716fde11ebeefe123302de767c8a048da880df6538008'
+    Url64bit = 'https://github.com/BlizzHacker/romarr/releases/download/v1.30.0/ROMarr-1.30.0-win-x64.zip'
+    Checksum64 = 'f632d4e968f7f1031a5acf67d188dc2ded1b1f800e9735488cfa4e5311426b73'
     ChecksumType64 = 'sha256'
     UnzipLocation = $toolsDir
 }
 Install-ChocolateyZipPackage @packageArgs
 
-$app = Join-Path $toolsDir 'ROMarr-1.24.5-win-x64\ROMarr.exe'
+$app = Join-Path $toolsDir 'ROMarr-1.30.0-win-x64\ROMarr.exe'
 if (-not (Test-Path -LiteralPath $app -PathType Leaf)) {
     throw 'The verified ROMarr archive did not contain its desktop executable.'
 }

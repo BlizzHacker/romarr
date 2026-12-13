@@ -412,18 +412,18 @@ def test_the_next_tag_refuses_to_go_backwards(tags, stage, problem):
 
 
 def test_rc_tags_are_atomic_and_cannot_be_used_as_stable_references(packaging_tree):
-    v = "1.30.0-rc.1"
-    assert pkg.swap(f"1.30.0 {v}", "1.30.0", "2.0.0") == f"2.0.0 {v}"
+    v = "9.99.0-rc.1"
+    assert pkg.swap(f"9.99.0 {v}", "9.99.0", "2.0.0") == f"2.0.0 {v}"
     pkg.bump(packaging_tree, v, facts())
     assert pkg.verify(packaging_tree, v, facts()) == []
     aur = (packaging_tree / pkg.AUR).read_text()
-    assert "pkgver=1.30.0rc1\n" in aur
-    assert "_upstream_version=1.30.0-rc.1\n" in aur
+    assert "pkgver=9.99.0rc1\n" in aur
+    assert "_upstream_version=9.99.0-rc.1\n" in aur
     assert 'cd "$srcdir/romarr-$_upstream_version"' in aur
-    assert "v1.30.0-rc.1.tar.gz" in (packaging_tree / pkg.AUR_INFO).read_text()
-    assert any(v in p and "still points" in p for p in pkg.verify(packaging_tree, "1.30.0"))
-    pkg.bump(packaging_tree, "1.30.0", facts())
-    assert pkg.verify(packaging_tree, "1.30.0", facts()) == []
+    assert "v9.99.0-rc.1.tar.gz" in (packaging_tree / pkg.AUR_INFO).read_text()
+    assert any(v in p and "still points" in p for p in pkg.verify(packaging_tree, "9.99.0"))
+    pkg.bump(packaging_tree, "9.99.0", facts())
+    assert pkg.verify(packaging_tree, "9.99.0", facts()) == []
 
 
 @pytest.mark.parametrize("channel, old, new", [
