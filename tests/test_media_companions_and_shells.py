@@ -165,6 +165,12 @@ def test_site_downloader_uses_archive_org_login_only_for_archive_hosts(tmp_path)
         def close(self):
             pass
 
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self.close()
+
     class _FakeSess:
         def get(self, url, **kwargs):
             seen_headers.append((url, dict(kwargs.get("headers") or {})))
