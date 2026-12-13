@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "forest-on-pulp",
+  "name": "Forest on Pulp",
+  "author": "ROMarr",
+  "description": "Plain high-contrast geometry with no decoration or moving texture.",
+  "base": "light",
+  "radius": "sharp",
+  "colors": {
+    "bg": "#f9fbf9",
+    "surface": "#fafbfa",
+    "surface-2": "#eef2ef",
+    "surface-3": "#dde4df",
+    "rail": "#f2f4f2",
+    "rail-2": "#e2e9e3",
+    "line": "#95ac98",
+    "line-soft": "#b5c5b5",
+    "fg": "#121f12",
+    "fg-2": "#243d25",
+    "dim": "#3e603f",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#e6ebe7",
+    "accent": "#1e8f3c"
+  }
+}

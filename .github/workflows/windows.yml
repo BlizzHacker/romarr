@@ -78,27 +78,39 @@ jobs:
             $owned = [Collections.Generic.List[Diagnostics.Process]]::new()
             $owned.Add($Process)
             if (-not $Process.HasExited) {
-              # Retain handles before taskkill so restart waits for Python too.
+              # Compare process birth times before retaining handles, so a recycled PID
+              # cannot turn a stale parent record into an unrelated kill target.
               $snapshot = @(Get-CimInstance Win32_Process)
-              $parents = @($Process.Id)
-              while ($parents.Count) {
-                $children = @($snapshot | Where-Object { $_.ParentProcessId -in $parents })
-                $parents = @($children | ForEach-Object { $_.ProcessId })
-                foreach ($child in $children) {
-                  $handle = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
-                  if ($handle) { $owned.Add($handle) }
+              $seen = [Collections.Generic.HashSet[int]]::new()
+              [void]$seen.Add($Process.Id)
+              for ($i=0; $i -lt $owned.Count; $i++) {
+                $parent = $owned[$i]
+                if ($parent.HasExited) { continue }
+                $parentStarted = $parent.StartTime.ToUniversalTime()
+                foreach ($child in $snapshot | Where-Object ParentProcessId -eq $parent.Id) {
+                  $born = $child.CreationDate.ToUniversalTime()
+                  if ($born -lt $parentStarted.AddMilliseconds(-1)) { continue }
+                  $candidate = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
+                  if (-not $candidate) { continue }
+                  try {
+                    if ($candidate.HasExited -or [Math]::Abs(($candidate.StartTime.ToUniversalTime() - $born).TotalMilliseconds) -gt 1) { continue }
+                    $null = $candidate.Handle
+                    if (-not $candidate.HasExited -and $seen.Add($candidate.Id)) { $owned.Add($candidate) }
+                  } catch [InvalidOperationException] {
+                    if (-not $candidate.HasExited) { throw }
+                  }
                 }
               }
-              & taskkill.exe /PID $Process.Id /T /F | Out-Null
-              $killCode = $LASTEXITCODE
-              if ($killCode -ne 0 -and -not $Process.HasExited) {
-                throw "Could not stop the owned launcher tree (taskkill $killCode)."
-              }
+            }
+            # Stop individual retained descendants deepest-first; taskkill /T can
+            # leave a child behind when its launcher exits during tree enumeration.
+            for ($i=$owned.Count-1; $i -ge 0; $i--) {
+              $handle = $owned[$i]
+              try { if (-not $handle.HasExited) { $handle.Kill() } }
+              catch { if (-not $handle.HasExited) { throw } }
             }
             foreach ($handle in $owned) {
-              if (-not $handle.WaitForExit(10000)) {
-                throw "Owned process $($handle.Id) did not exit before restart."
-              }
+              if (-not $handle.WaitForExit(10000)) { throw "Owned process $($handle.Id) did not exit." }
               $handle.Refresh()
               if (-not $handle.HasExited) { throw "Owned process $($handle.Id) is still running." }
             }
@@ -130,14 +142,14 @@ jobs:
             Get-ChildItem -LiteralPath $root -Filter '*.log' | ForEach-Object { Get-Content -LiteralPath $_.FullName }
           }
 
-      - name: Test file reports without writing antivirus fixtures
+      - name: Test file reports and unsupported encryption guards
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $python = Join-Path $env:RUNNER_TEMP 'ROMarr native smoke/python environment/Scripts/python.exe'
           & $python -m pip install pytest
           if ($LASTEXITCODE -ne 0) { throw 'Report test dependency installation failed' }
-          & $python -m pytest tests/test_file_reports.py tests/test_file_report_paths.py tests/test_clamav.py tests/test_sidecars.py -q
+          & $python -m pytest tests/test_file_reports.py tests/test_file_report_paths.py tests/test_clamav.py tests/test_sidecars.py tests/test_state_crypto_prereqs.py -q
           if ($LASTEXITCODE -ne 0) { throw 'Windows report/path checks failed' }
 
   desktop:

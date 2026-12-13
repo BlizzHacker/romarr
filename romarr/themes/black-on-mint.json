@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "black-on-mint",
+  "name": "Black on Mint",
+  "author": "ROMarr",
+  "description": "Plain high-contrast geometry with no decoration or moving texture.",
+  "base": "light",
+  "radius": "sharp",
+  "colors": {
+    "bg": "#f9fbfa",
+    "surface": "#fafbfb",
+    "surface-2": "#eef2f1",
+    "surface-3": "#dde4e4",
+    "rail": "#f2f4f3",
+    "rail-2": "#e2e9e8",
+    "line": "#95aca7",
+    "line-soft": "#b5c5bf",
+    "fg": "#121f1b",
+    "fg-2": "#243d36",
+    "dim": "#3e6057",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#e6ebeb",
+    "accent": "#1e8f84"
+  }
+}

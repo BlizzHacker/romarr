@@ -47,9 +47,16 @@ def usable_root(root: str) -> bool:
         drive, rest = os.path.splitdrive(real)
         lowered = rest.replace("/", "\\").rstrip("\\").lower()
         return bool(lowered) and not lowered.startswith(("\\windows", "\\program files", "\\programdata"))
-    if real in _TOO_BROAD:
+    return usable_posix_root(real)
+
+
+def usable_posix_root(real: str) -> bool:
+    """Whether a resolved POSIX path can serve as a confinement root."""
+    # macOS resolves system paths such as /etc and /tmp under /private.
+    if real in _TOO_BROAD or real in map(os.path.realpath, _TOO_BROAD):
         return False
-    return not any(real == tree or real.startswith(tree + "/") for tree in _SYSTEM_TREES)
+    system_trees = (*_SYSTEM_TREES, *map(os.path.realpath, _SYSTEM_TREES))
+    return not any(real == tree or real.startswith(tree + "/") for tree in system_trees)
 
 
 def mapped(path: str, mappings) -> str:

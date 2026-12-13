@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "engraved-cobalt",
+  "name": "Engraved Cobalt",
+  "author": "ROMarr",
+  "description": "Warm stock, ink-colored typography and editorial rules.",
+  "base": "sepia",
+  "radius": "sharp",
+  "font": "serif",
+  "colors": {
+    "bg": "#f4f0e9",
+    "surface": "#f9f7f3",
+    "surface-2": "#ede9dc",
+    "surface-3": "#e3dec7",
+    "rail": "#efe7df",
+    "rail-2": "#e6e0cd",
+    "line": "#b8a372",
+    "line-soft": "#cbb497",
+    "fg": "#1f1a12",
+    "fg-2": "#3d3424",
+    "dim": "#60543e",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#e8e5d2",
+    "accent": "#1e358f"
+  }
+}
