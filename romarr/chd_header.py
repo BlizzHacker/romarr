@@ -179,7 +179,7 @@ def verify_cd_or_gd_chd(path: str | Path, dats, *, timeout: int = 300):
         cue_out = Path(tmp) / "disc.cue"
         try:
             proc = subprocess.run(
-                [chdman, "extractcd", "-i", str(chd_path), "-o", str(cue_out)],
+                [chdman, "extractcd", "--splitbin", "-i", str(chd_path), "-o", str(cue_out)],
                 capture_output=True, text=True, timeout=timeout,
             )
         except subprocess.TimeoutExpired:
@@ -196,13 +196,10 @@ def verify_cd_or_gd_chd(path: str | Path, dats, *, timeout: int = 300):
         all_matched: list[tuple[str, str, str]] = []
         data_total = 0
         data_matched: list[tuple[str, str, str]] = []
-        first_sha = ""
         for trk_path, is_data in tracks:
             if not trk_path.is_file():
                 continue
             sha = _hash_file_sha1(trk_path)
-            if not first_sha:
-                first_sha = sha
             m = dats.lookup(sha1=sha)
             if is_data:
                 data_total += 1
@@ -213,18 +210,18 @@ def verify_cd_or_gd_chd(path: str | Path, dats, *, timeout: int = 300):
 
         existing_tracks = sum(1 for p, _ in tracks if p.is_file())
         if existing_tracks > 0 and len(all_matched) == existing_tracks:
-            game, dat_name, sha = all_matched[0]
-            return Match(VERIFIED, game=game, dat=dat_name, detail="verified (all tracks via chdman)"), {"sha1": sha}
+            games = {g for g, _, _ in all_matched if g}
+            if len(games) == 1:
+                game, dat_name, _sha = all_matched[0]
+                return Match(VERIFIED, game=game, dat=dat_name, detail="verified (all tracks via chdman)"), {}
 
         if data_total > 0 and len(data_matched) == data_total:
             games = {g for g, _, _ in data_matched if g}
             if len(games) == 1:
-                game, dat_name, sha = data_matched[0]
-                return Match(VERIFIED, game=game, dat=dat_name, detail="verified (data tracks)"), {"sha1": sha}
+                game, dat_name, _sha = data_matched[0]
+                return Match(VERIFIED, game=game, dat=dat_name, detail="verified (data tracks)"), {}
 
-        if first_sha:
-            return Match(UNKNOWN, detail=f"tracks extracted ({len(all_matched)}/{existing_tracks} matched), no full DAT match"), {"sha1": first_sha}
-        return Match(UNKNOWN, detail="no readable tracks in CHD"), {}
+        return Match(UNKNOWN, detail=f"tracks extracted ({len(all_matched)}/{existing_tracks} matched), no full DAT match"), {}
 
 
 def _read_media(handle) -> str:

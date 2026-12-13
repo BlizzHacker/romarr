@@ -12209,6 +12209,7 @@ class ROMarr:
                 skipped = False
                 is_unavailable = False
                 is_chd = suffix == ".chd"
+                disc_sha = ""
                 digest = None
                 try:
                     st_before = path.stat()
@@ -12243,18 +12244,17 @@ class ROMarr:
                             dkey = (str(path), st_before.st_size, st_before.st_mtime_ns, id(dats))
                             cached = dolphin_cache.get(dkey)
                             if cached is not None:
-                                verdict, is_unavailable = cached
+                                verdict, is_unavailable, disc_sha = cached
                             else:
                                 dmatch, dreason, dsha = verify_dolphin_image_detailed(path, dats, disc_client)
+                                disc_sha = dsha
                                 if dmatch is not None:
                                     verdict = dmatch
-                                    if dsha:
-                                        digest = {**(digest or {}), "sha1": dsha}
                                     is_unavailable = False
                                 else:
                                     verdict = Match(UNKNOWN, detail=dreason)
                                     is_unavailable = dreason in ("tool missing", "timeout", "read error")
-                                dolphin_cache[dkey] = (verdict, is_unavailable)
+                                dolphin_cache[dkey] = (verdict, is_unavailable, disc_sha)
                     after = archive_file_stamp(path.stat())
                 except OSError:
                     continue
@@ -12309,9 +12309,9 @@ class ROMarr:
                         })
                 if archive_hashes and verdict.status == VERIFIED:
                     verified_archives[path] = (after, archive_hashes)
-                if sha:
+                if sha or disc_sha:
                     self.hashes.add(
-                        sha, verdict.game or path.stem, platform.slug,
+                        disc_sha or sha, verdict.game or path.stem, platform.slug,
                         verdict.status == VERIFIED,
                         relative, physical_sha1=raw_sha)
                 if raw_sha:

@@ -74,7 +74,7 @@ def test_661_verify_cd_or_gd_chd_accepts_dreamcast_data_tracks_match(tmp_path: P
     assert match.status == VERIFIED
     assert match.game == "Sonic Adventure (USA)"
     assert match.detail == "verified (data tracks)"
-    assert digest["sha1"] == sha1_t1
+    assert digest == {}
 
 
 # --- #662: Library Audit skips .cue/.gdi referenced tracks from Exact Duplicates ---

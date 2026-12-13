@@ -326,7 +326,7 @@ def verify_dolphin_image_detailed(path: Path, dats, client=None):
                                 result.stdout, flags=re.IGNORECASE)
             if sha1:
                 digest = sha1[1].lower()
-                match = dats.lookup(sha1=digest, filename=path.name)
+                match = dats.lookup(sha1=digest)
                 if match.status == VERIFIED:
                     return Match(VERIFIED, game=match.game, dat=match.dat, disc_sha1=digest), "verified", digest
                 detail = f"hash computed ({digest[:12]}), no DAT match"
