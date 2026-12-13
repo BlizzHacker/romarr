@@ -13874,7 +13874,7 @@ class ROMarr:
                 "/web/", "/web", "/System/", "/Users/", "/Branding/",
                 "/Items/", "/Library/", "/DisplayPreferences/", "/Sessions/",
                 "/Devices/", "/Plugins/", "/Playback/", "/Videos/",
-                "/Audio/", "/Images/", "/jellyemu/",
+                "/Audio/", "/Images/", "/jellyemu/", "/sso/",
             )
             if sub_path.startswith(_jf_prefixes):
                 for _orig, _meta in targets.items():
@@ -15498,6 +15498,7 @@ def is_portal_subpath(path: str) -> bool:
                         "/api/saves", "/api/states", "/api/screenshots",
                         "/api/platforms/", "/api/platform", "/api/activity",
                         "/api/client_tokens", "/api/client-tokens", "/api/auth/device",
+                        "/api/auth/login", "/api/auth/callback", "/login",
                         "/api/search/cover", "/api/search",
                         "/api/play_sessions",
                         "/api/recommendations", "/api/music", "/api/sync",
@@ -15511,7 +15512,7 @@ def is_portal_subpath(path: str) -> bool:
             "/web/", "/System/", "/Users/", "/Branding/", "/Items/",
             "/Library/", "/Sessions/", "/DisplayPreferences/", "/Plugins/",
             "/QuickConnect/", "/Localization/", "/UserViews", "/Shows/",
-            "/Movies/", "/Audio/", "/Videos/", "/Images/", "/jellyemu/",
+            "/Movies/", "/Audio/", "/Videos/", "/Images/", "/jellyemu/", "/sso/",
             "/emby/", "/socket", "/Playback/", "/Search/", "/Genres/",
             "/Studios/", "/Persons/", "/Artists/", "/MusicGenres/",
             "/Playlists/", "/UserImage", "/UserItems/"))
@@ -16595,6 +16596,9 @@ def make_handler(service: ROMarr):
                                 "/service-worker.js", "/app-icon-192.png", "/app-icon-512.png")
                     or is_portal_asset(path)
                     or path.startswith("/netplay/invite/")
+                    or path.startswith("/sso/OID/redirect/")
+                    or path.startswith("/sso/OID/Auth/")
+                    or path.startswith("/api/auth/callback")
                     or path.startswith("/api/v1/netplay/public/")
                     or self._authorised()):
                 return self._guard(handler)
@@ -18113,23 +18117,79 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"error": "game is required"})
                 return self._json(200, service.search(game, (query.get("platform") or [""])[0]))
             if route.path.startswith("/sso/"):
-                jf_origin = ""
+                jf_url = ""
+                jf_public = ""
                 for lib in (service.store.settings.get("libraries") or []):
                     if not isinstance(lib, dict):
                         continue
                     kind = str(lib.get("type") or lib.get("kind") or "").lower()
                     if kind in ("jellyemu", "jellyfin") and lib.get("enable", True):
-                        candidate = str(lib.get("public_url") or lib.get("url") or "").strip().rstrip("/")
-                        if candidate.startswith(("http://", "https://")) and "\r" not in candidate and "\n" not in candidate:
-                            jf_origin = candidate
+                        u = str(lib.get("url") or "").strip().rstrip("/")
+                        pub = str(lib.get("public_url") or u).strip().rstrip("/")
+                        if u.startswith(("http://", "https://")) and "\r" not in u and "\n" not in u:
+                            jf_url = u
+                            jf_public = pub if (pub.startswith(("http://", "https://")) and "\r" not in pub and "\n" not in pub) else u
                             break
-                if jf_origin:
+                if jf_url:
                     from urllib.parse import quote as _url_quote, urlencode as _url_encode
                     safe_path = _url_quote(route.path.replace("\r", "").replace("\n", ""), safe="/-._~")
                     safe_qs = _url_encode(query, doseq=True) if query else ""
-                    target_loc = f"{jf_origin}{safe_path}" + (f"?{safe_qs}" if safe_qs else "")
+                    suffix = f"{safe_path}?{safe_qs}" if safe_qs else safe_path
+                    req_host = (self.headers.get("Host") or "").strip()
+                    req_proto = (self.headers.get("X-Forwarded-Proto") or "https").split(",")[0].strip() or "https"
+                    fwd_headers = {"X-Forwarded-Proto": req_proto}
+                    if req_host and "\r" not in req_host and "\n" not in req_host:
+                        fwd_headers["Host"] = req_host
+                        fwd_headers["X-Forwarded-Host"] = req_host
+                    raw_cookie = self.headers.get("Cookie") or ""
+                    if raw_cookie:
+                        safe_cookies = [
+                            part.strip() for part in raw_cookie.split(";")
+                            if part.strip() and not part.strip().lower().startswith(("romarr_session=", "romarr_"))
+                        ]
+                        if safe_cookies:
+                            fwd_headers["Cookie"] = "; ".join(safe_cookies)
+                    try:
+                        import requests as _req
+                        resp = _req.get(
+                            f"{jf_url}{suffix}",
+                            headers=fwd_headers,
+                            allow_redirects=False,
+                            timeout=10,
+                        )
+                        body_bytes = resp.content[:5 * 1024 * 1024]
+                        self.send_response(resp.status_code)
+                        if resp.headers.get("Content-Type"):
+                            self.send_header("Content-Type", resp.headers["Content-Type"])
+                        loc = resp.headers.get("Location")
+                        if loc and "\r" not in loc and "\n" not in loc:
+                            self.send_header("Location", loc)
+                        raw_hdrs = getattr(resp.raw, "headers", None)
+                        cookies = raw_hdrs.getlist("Set-Cookie") if raw_hdrs and hasattr(raw_hdrs, "getlist") else []
+                        for ck in cookies:
+                            if "\r" not in ck and "\n" not in ck:
+                                self.send_header("Set-Cookie", ck)
+                        self.send_header("Content-Length", str(len(body_bytes)))
+                        self.end_headers()
+                        if body_bytes:
+                            self.wfile.write(body_bytes)
+                        return
+                    except Exception:
+                        target_loc = f"{jf_public}{suffix}"
+                        self.send_response(302)
+                        self.send_header("Location", target_loc)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+            if route.path.startswith("/api/auth/") and route.path.rsplit("/", 1)[-1] in ("login", "callback") and getattr(service, "ggrequestz_url", ""):
+                gg_origin = str(service.ggrequestz_url).strip().rstrip("/")
+                if gg_origin.startswith(("http://", "https://")) and "\r" not in gg_origin and "\n" not in gg_origin:
+                    from urllib.parse import quote as _url_quote, urlencode as _url_encode
+                    safe_path = _url_quote(route.path.replace("\r", "").replace("\n", ""), safe="/-._~")
+                    safe_qs = _url_encode(query, doseq=True) if query else ""
+                    suffix = f"{safe_path}?{safe_qs}" if safe_qs else safe_path
                     self.send_response(302)
-                    self.send_header("Location", target_loc)
+                    self.send_header("Location", f"{gg_origin}{suffix}")
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
