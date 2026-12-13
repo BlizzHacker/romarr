@@ -12211,7 +12211,7 @@ class ROMarr:
                         "size": raw_size})
                 else:
                     seen[key] = path.relative_to(library_root).as_posix()
-            self.hashes.save()
+            self.hashes.save(strict=True)
             self._archive_audit_hashes[platform.slug] = verified_archives
             state["status"] = "done"
             state["indexed"] = len(self.hashes)
@@ -12267,7 +12267,8 @@ class ROMarr:
             state = self._audit_state or {}
             if state.get("status") != "done" or state.get("platform") != platform_slug:
                 return {"error": "run a completed audit for this platform first"}
-            if (audit_id is not None and audit_id != state.get("audit_id")
+            if ((kind == "bad-dump" or audit_id is not None)
+                    and audit_id != state.get("audit_id")
                     or audit_started is not None and audit_started != state.get("started")):
                 return {"error": "the audit results changed; review the current results"}
             library_root = self.library.resolve()
@@ -12425,7 +12426,11 @@ class ROMarr:
 
             self._library_rename_thread = _threading.Thread(
                 target=run, name="romarr-library-rename-preview", daemon=True)
-            self._library_rename_thread.start()
+            try:
+                self._library_rename_thread.start()
+            except RuntimeError:
+                log.exception("could not start library rename preview")
+                state.update(status="failed", error="Could not start the library rename preview.")
             return dict(state)
         finally:
             self._library_rename_lock.release()
@@ -12471,7 +12476,7 @@ class ROMarr:
             preview_root = getattr(self, "_library_rename_root", None)
             if preview_root is None:
                 return {"error": "library path changed since preview; run a new preview"}
-            if (preview_id is not None and preview_id != state.get("preview_id")
+            if (preview_id is None or preview_id != state.get("preview_id")
                     or state is not self._library_rename_state):
                 return {"error": "the rename preview changed; run a new preview"}
             manifest_id = _uuid.uuid4().hex

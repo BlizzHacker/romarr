@@ -257,14 +257,16 @@ class HashIndex:
                          item.get("platform", ""), item.get("verified", False),
                          item.get("path", ""), item.get("physical_sha1", ""))
 
-    def save(self) -> None:
+    def save(self, *, strict: bool = False) -> None:
         with self._lock:
             payload = {"entries": [asdict(e) for e in self._by_sha1.values()]}
-        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(payload), encoding="utf-8")
-            os.replace(tmp, self.path)
-        except OSError as err:
-            log.warning("could not write the hash index to %s: %s",
-                        self.path, err)
+            tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                tmp.write_text(json.dumps(payload), encoding="utf-8")
+                os.replace(tmp, self.path)
+            except OSError as err:
+                if strict:
+                    raise
+                log.warning("could not write the hash index to %s: %s",
+                            self.path, err)

@@ -30,7 +30,7 @@ def _wait_done(svc, seconds=10):
     raise AssertionError("audit never finished")
 
 
-def test_failed_hash_save_releases_the_audit_gate(tmp_path, monkeypatch):
+def test_failed_hash_save_releases_the_audit_gate(tmp_path):
     """A failed final save must leave a terminal status and permit later maintenance."""
     from romarr.dat import DatIndex
 
@@ -38,12 +38,10 @@ def test_failed_hash_save_releases_the_audit_gate(tmp_path, monkeypatch):
     other = _svc(tmp_path / "other")
     service.dats = DatIndex()
 
-    def fail_save():
-        """Simulate an unavailable hash index destination."""
-        raise OSError("disk write failed")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(service.hashes, "save", fail_save)
+    index_temp_path = service.hashes.path.with_suffix(service.hashes.path.suffix + ".tmp")
+    index_temp_path.parent.mkdir(parents=True, exist_ok=True)
+    index_temp_path.mkdir()
+    try:
         service.audit_library("snes")
         service._audit_thread.join(timeout=5)
         assert not service._audit_thread.is_alive()
@@ -53,6 +51,8 @@ def test_failed_hash_save_releases_the_audit_gate(tmp_path, monkeypatch):
         assert not service._audit_blocks_rename("snes")
         assert service.restore_duplicate("missing", "missing")["error"] != (
             "wait for the current library audit to finish")
+    finally:
+        index_temp_path.rmdir()
     service.audit_library("snes")
     service._audit_thread.join(timeout=5)
     assert service._audit_state["status"] == "done"
@@ -563,7 +563,9 @@ def test_audit_and_plan_use_7z_contents_and_rename_keeps_the_archive(tmp_path):
     svc._library_rename_thread.join(10)
     preview = svc._library_rename_state
     assert preview["eligible"] == 1
-    renamed = svc.apply_library_renames("nes", ["nes/" + path.name])
+    renamed = svc.apply_library_renames(
+        "nes", ["nes/" + path.name],
+        preview_id=svc.library_rename_state()["preview"]["preview_id"])
     assert renamed["ok"]
     assert (folder / (title + ".7z")).read_bytes() == original
 
@@ -870,6 +872,8 @@ def test_bad_dump_quarantine_checks_audit_category_and_raw_hash(tmp_path):
         "snes", selection, "bad-dump", audit_started="older audit")
     assert after_new_audit == {"error": "the audit results changed; review the current results"}
     assert bad_file.read_bytes() == original
+    missing_id = svc.quarantine_audit_files("snes", selection, "bad-dump")
+    assert missing_id == {"error": "the audit results changed; review the current results"}
     old_library = svc.library
     svc.library = tmp_path / "different-library"
     other_file = svc.library / "snes" / rom_name
@@ -882,10 +886,12 @@ def test_bad_dump_quarantine_checks_audit_category_and_raw_hash(tmp_path):
     svc.library = old_library
     assert "error" in svc.quarantine_duplicates("snes", selection)
     assert "displayed audit" in svc.quarantine_audit_files(
-        "snes", [{"file": row["file"], "sha1": "0" * 40}], "bad-dump")["error"]
+        "snes", [{"file": row["file"], "sha1": "0" * 40}], "bad-dump",
+        audit_id=state["audit_id"])["error"]
 
     bad_file.write_bytes(b"NEWDUMPS")
-    assert "error" in svc.quarantine_audit_files("snes", selection, "bad-dump")
+    assert "error" in svc.quarantine_audit_files(
+        "snes", selection, "bad-dump", audit_id=state["audit_id"])
     assert bad_file.read_bytes() == b"NEWDUMPS"
     bad_file.write_bytes(original)
 

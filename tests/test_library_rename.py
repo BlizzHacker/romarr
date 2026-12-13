@@ -172,6 +172,8 @@ def test_service_preview_apply_rollback_and_hash_index_paths(tmp_path, monkeypat
     service._library_rename_thread.join(timeout=5)
     latest = service.library_rename_state()["preview"]
     assert latest["preview_id"] != current["preview_id"]
+    missing = service.apply_library_renames("nes", ["nes/archive.nes"])
+    assert missing == {"error": "the rename preview changed; run a new preview"}
     stale = service.apply_library_renames(
         "nes", ["nes/archive.nes"], preview_id=current["preview_id"])
     assert stale == {"error": "the rename preview changed; run a new preview"}
@@ -218,7 +220,9 @@ def test_service_apply_refuses_library_changed_after_preview(tmp_path):
     service.preview_library_renames("nes")
     service._library_rename_thread.join(timeout=5)
     service.library = other
-    result = service.apply_library_renames("nes", ["nes/archive.nes"])
+    result = service.apply_library_renames(
+        "nes", ["nes/archive.nes"],
+        preview_id=service.library_rename_state()["preview"]["preview_id"])
     assert "changed since preview" in result["error"]
     assert source.exists() and (other / "nes/archive.nes").exists()
     assert not (other / "nes/Canonical Game (USA).nes").exists()
@@ -380,7 +384,9 @@ def test_service_rename_uses_platform_routed_library_and_rolls_back(tmp_path):
     preview = service.library_rename_state()["preview"]
     assert preview["status"] == "done"
     assert [row["file"] for row in preview["entries"]] == ["nes/from-route.nes"]
-    result = service.apply_library_renames("nes", ["nes/from-route.nes"])
+    result = service.apply_library_renames(
+        "nes", ["nes/from-route.nes"],
+        preview_id=service.library_rename_state()["preview"]["preview_id"])
     target = routed / "nes/Canonical Game (USA).nes"
     assert result["ok"] and target.read_bytes() == b"rom"
     assert (default / "nes/default.nes").read_bytes() == b"rom"
@@ -500,7 +506,9 @@ def test_service_partial_apply_reconciles_hashes_and_invalidates_audit(
 
     monkeypatch.setattr(rename_module, "apply", interrupted_apply)
     service._audit_state = {"status": "done", "platform": "nes"}
-    result = service.apply_library_renames("nes", ["nes/archive.nes"])
+    result = service.apply_library_renames(
+        "nes", ["nes/archive.nes"],
+        preview_id=service.library_rename_state()["preview"]["preview_id"])
     assert "simulated interruption" in result["error"]
     assert service.hashes.by_sha1(index.sha1).path == row["target"]
     assert service._audit_state["status"] == "stale"
@@ -524,7 +532,9 @@ def test_service_partial_rollback_reconciles_restored_files_and_audit(
                        "nes/archive.nes")
     service.preview_library_renames("nes")
     service._library_rename_thread.join(timeout=5)
-    applied = service.apply_library_renames("nes", ["nes/archive.nes"])
+    applied = service.apply_library_renames(
+        "nes", ["nes/archive.nes"],
+        preview_id=service.library_rename_state()["preview"]["preview_id"])
     target = library / "nes/Canonical Game (USA).nes"
     entry = applied["entries"][0]
 
@@ -604,7 +614,9 @@ def test_plan_apply_and_rollback_support_custom_platform_folders(tmp_path):
     service._library_rename_thread.join(timeout=5)
     svc_preview = service.library_rename_state()["preview"]
     assert svc_preview["status"] == "done" and svc_preview["eligible"] == 1
-    svc_applied = service.apply_library_renames("psx", ["Sony - PSX/old-name.nes"])
+    svc_applied = service.apply_library_renames(
+        "psx", ["Sony - PSX/old-name.nes"],
+        preview_id=service.library_rename_state()["preview"]["preview_id"])
     assert svc_applied["ok"]
     assert service.hashes.by_sha1(hashlib.sha1(body).hexdigest()).path == "Sony - PSX/Castlevania (USA).nes"
 
@@ -625,7 +637,9 @@ def test_custom_platform_folder_rejects_unsafe_or_changed_folders(tmp_path):
     service.preview_library_renames("nes")
     service._library_rename_thread.join(timeout=5)
     service.store.update_settings({"platform_folders": {"nes": "nes2"}})
-    result = service.apply_library_renames("nes", ["nes/archive.nes"])
+    result = service.apply_library_renames(
+        "nes", ["nes/archive.nes"],
+        preview_id=service.library_rename_state()["preview"]["preview_id"])
     assert "changed since preview" in result["error"]
 
 

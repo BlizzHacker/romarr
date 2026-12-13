@@ -8829,7 +8829,9 @@ RENDER.stats=async()=>{
     const pageSize=200;
     const badOpen=out.querySelector('#stats-bad-dumps')?.open??false;
     const duplicatesOpen=out.querySelector('#stats-exact-duplicates')?.open??true;
-    if(auditDuplicateOffset>=allDupes.length)auditDuplicateOffset=Math.max(0,allDupes.length-pageSize);
+    if(auditDuplicateOffset>=allDupes.length){
+      auditDuplicateOffset=Math.floor(Math.max(0,allDupes.length-1)/pageSize)*pageSize;
+    }
     const dupes=allDupes.slice(auditDuplicateOffset,auditDuplicateOffset+pageSize);
     const showPages=allDupes.length>pageSize;
     out.innerHTML=`<div class="stats-maintenance-head stats-audit-heading"><h4>${platform}</h4>
