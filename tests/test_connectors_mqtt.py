@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import struct
+import threading
 import time
 
 import pytest
@@ -96,21 +97,22 @@ class FakeBroker:
     def __init__(self, code: int = 0, puback: bool = True):
         self.code = code
         self.puback = puback
-        self.answered = 0
+        # RawServer handles each TCP connection in its own thread.
+        self._connection = threading.local()
 
     def __call__(self, got: bytes):
         if not got:              # a new connection
-            self.answered = 0
+            self._connection.answered = 0
             return None
         reply = b""
         packets = split_packets(got)
-        for first, body in packets[self.answered:]:
+        for first, body in packets[self._connection.answered:]:
             kind = first >> 4
             if kind == 1:
                 reply += bytes((0x20, 0x02, 0x00, self.code))
             elif kind == 3 and (first >> 1) & 3 == 1 and self.puback:
                 reply += bytes((0x40, 0x02)) + decode_publish(first, body)["packet_id"].to_bytes(2, "big")
-        self.answered = len(packets)
+        self._connection.answered = len(packets)
         return reply or None
 
 
