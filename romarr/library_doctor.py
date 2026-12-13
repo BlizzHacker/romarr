@@ -28,8 +28,11 @@ _SAME_RELEASE_REGIONS = frozenset({
     "australia", "au", "canada", "ca", "france", "fr", "germany", "de",
     "spain", "es", "italy", "it", "korea", "kr", "china", "cn", "taiwan", "tw",
     "asia", "brazil", "br", "netherlands", "nl", "sweden", "se", "uk",
-    "united kingdom", "germany", "scandinavia", "hong kong", "russia", "ru",
-    "poland", "pl", "unknown", "pal", "ntsc",
+    "united kingdom", "scandinavia", "hong kong", "russia", "ru",
+    "poland", "pl", "norway", "no", "denmark", "dk", "finland", "fi",
+    "mexico", "mx", "greece", "gr", "portugal", "pt", "belgium", "be",
+    "austria", "at", "switzerland", "ch", "ireland", "ie", "new zealand", "nz",
+    "argentina", "ar", "latin america", "unknown", "pal", "ntsc",
 })
 _LANG_CODE_RE = re.compile(
     r"^(?:en|fr|de|es|it|ja|ko|zh|pt|nl|sv|no|da|fi|pl|ru|cs|hu|el|tr|he|ar|ca|hr|sk|sl|uk|vi|th|id|ms|bg|ro|sr|eu|gl|cy|ga|is|mt|lv|lt|et|hi)(?:-[a-z]{2,4})?$",
@@ -85,7 +88,7 @@ def _doctor_dedup_key(fname: str) -> str:
         if not raw or _is_same_release_paren(raw):
             continue
         low = re.sub(r"\s+", " ", raw.lower())
-        if low in bt:
+        if re.search(rf"\b{re.escape(low)}\b", bt):
             continue
         extra_tags.append(low)
     m_dt = _DISC_TRACK_RE.search(fname)
@@ -184,19 +187,22 @@ def scan_library_health(root: Path, *, max_files: int | None = None) -> dict:
         rel_dir = cur_dir.relative_to(base)
         platform = rel_dir.parts[0].lower() if rel_dir.parts else "root"
 
-        # Pre-collect track filenames owned by .cue / .gdi / .m3u in this folder
+        # Pre-collect track paths owned by .cue / .gdi / .m3u in this folder
         owned_tracks: set[str] = set()
         for fname in filenames:
             low_ext = Path(fname).suffix.lower()
+            refs: list[str] = []
             if low_ext == ".cue":
-                for trk in _parse_cue_tracks(cur_dir / fname):
-                    owned_tracks.add(Path(trk).name.lower())
+                refs = _parse_cue_tracks(cur_dir / fname)
             elif low_ext == ".gdi":
-                for trk in _parse_gdi_tracks(cur_dir / fname):
-                    owned_tracks.add(Path(trk).name.lower())
+                refs = _parse_gdi_tracks(cur_dir / fname)
             elif low_ext == ".m3u":
-                for trk in _parse_m3u_tracks(cur_dir / fname):
-                    owned_tracks.add(Path(trk).name.lower())
+                refs = _parse_m3u_tracks(cur_dir / fname)
+            for trk in refs:
+                try:
+                    owned_tracks.add(os.path.normcase(str((cur_dir / trk).resolve())))
+                except OSError:
+                    pass
 
         for fname in filenames:
             if total_files >= limit:
@@ -240,8 +246,11 @@ def scan_library_health(root: Path, *, max_files: int | None = None) -> dict:
                     })
 
             if ext not in (".cue", ".gdi", ".m3u", ".txt", ".nfo", ".xml", ".png", ".jpg", ".jpeg", ".webp", ".json"):
-                if fname.lower() in owned_tracks:
-                    continue
+                try:
+                    if os.path.normcase(str(fpath.resolve())) in owned_tracks:
+                        continue
+                except OSError:
+                    pass
                 subparts_lower = {part.lower() for part in rel_dir.parts[1:]}
                 is_extra_folder = bool(subparts_lower & {
                     "update", "updates", "dlc", "dlcs", "patch", "patches", "extras", "translations",
@@ -259,7 +268,8 @@ def scan_library_health(root: Path, *, max_files: int | None = None) -> dict:
                     dedup_key = _doctor_dedup_key(fname)
                     if dedup_key:
                         units = by_platform_title.setdefault((platform, dedup_key), {})
-                        unit_key = f"dir:{rel_dir}" if len(rel_dir.parts) >= 2 else f"file:{rel}"
+                        is_structure_b_roms = len(rel_dir.parts) == 2 and rel_dir.parts[1].lower() == "roms"
+                        unit_key = f"dir:{rel_dir}" if (len(rel_dir.parts) >= 2 and not is_structure_b_roms) else f"file:{rel}"
                         prev = units.get(unit_key)
                         if prev is None:
                             units[unit_key] = (rel, size)

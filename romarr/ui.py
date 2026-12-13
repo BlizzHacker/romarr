@@ -14394,7 +14394,8 @@ RENDER.health=async()=>{
       ? `<span class="pill" style="background:var(--warn);color:#211400">Partial Health Score: ${d.health_score}/100</span>`
       : `<span class="pill" style="background:var(--ok);color:#08210d">Health Score: ${d.health_score}/100</span>`;
     const dupGroups=(d.duplicate_groups||[]);
-    const dupHtml=dupGroups.length?`<details style="margin-top:8px"><summary>Duplicate groups (${dupGroups.length})</summary><ul>${dupGroups.slice(0,50).map(g=>`<li><b>${esc(g.platform)}</b> · ${esc(g.title)} (${g.count} files, ${fmtMB(g.reclaimable_bytes||0)}): ${g.files.map(f=>`<code>${esc(f)}</code>`).join(', ')}</li>`).join('')}</ul></details>`:'';
+    const dupMore=dupGroups.length>50?`<p class="help">Showing first 50 of ${dupGroups.length} duplicate groups.</p>`:'';
+    const dupHtml=dupGroups.length?`<details style="margin-top:8px"><summary>Duplicate groups (${dupGroups.length})</summary><ul>${dupGroups.slice(0,50).map(g=>`<li><b>${esc(g.platform)}</b> · ${esc(g.title)} (${g.count} files, ${fmtMB(g.reclaimable_bytes||0)}): ${g.files.map(f=>`<code>${esc(f)}</code>`).join(', ')}</li>`).join('')}</ul>${dupMore}</details>`:'';
     out.innerHTML=`${truncBanner}<div class="row" style="gap:10px;flex-wrap:wrap">
       ${scorePill}
       <span class="pill">Files: ${d.total_files}${d.truncated?'+':''}</span>
