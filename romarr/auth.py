@@ -120,7 +120,7 @@ class Auth:
 
     # -- sessions -----------------------------------------------------------
 
-    def issue_session(self, subject: str = "") -> str:
+    def issue_session(self, subject: str = "", *, role: str = "", policy: str = "") -> str:
         """A signed `<expiry>.<signature>` token.
 
         Signed with the API key, so a session cannot be carried to another
@@ -136,33 +136,43 @@ class Auth:
         claims = {"exp": expires}
         if subject:
             claims["sub"] = subject
+        if subject and role and policy:
+            claims.update(role=role, policy=policy)
         body = base64.urlsafe_b64encode(
             json.dumps(claims).encode()).decode().rstrip("=")
         return f"{body}.{self._sign(body)}"
 
-    def check_session(self, token: str | None) -> bool:
+    def _session_claims(self, token: str | None) -> dict | None:
         if not token or not self.api_key or "." not in token:
-            return False
+            return None
         body, _, signature = token.rpartition(".")
-        if not hmac.compare_digest(signature, self._sign(body)):
-            return False
+        if not signature.isascii() or not hmac.compare_digest(signature, self._sign(body)):
+            return None
         try:
             padding = "=" * (-len(body) % 4)
             claims = json.loads(base64.urlsafe_b64decode(body + padding))
-            return int(claims["exp"]) > time.time()
-        except Exception:
-            return False
+            if isinstance(claims, dict) and int(claims["exp"]) > time.time():
+                return claims
+        except (KeyError, ValueError, TypeError, OverflowError):
+            return None
+        return None
+
+    def check_session(self, token: str | None) -> bool:
+        """Check a general session. Role sessions require their own live policy."""
+        claims = self._session_claims(token)
+        return claims is not None and "role" not in claims and "policy" not in claims
 
     def session_subject(self, token: str | None) -> str:
         """The `sub` claim of a valid session, or "" (password and key logins have none)."""
-        if not self.check_session(token):
-            return ""
-        body = str(token).rpartition(".")[0]
-        try:
-            claims = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
-        except ValueError:  # binascii.Error and JSONDecodeError are both ValueErrors
-            return ""
-        return str(claims.get("sub") or "") if isinstance(claims, dict) else ""
+        claims = self._session_claims(token)
+        return str(claims.get("sub") or "") if claims else ""
+
+    def session_account(self, token: str | None, policy: str) -> tuple[str, str]:
+        """Return the role and subject of a session issued under the same policy."""
+        claims = self._session_claims(token)
+        if not claims or not policy or claims.get("policy") != policy:
+            return "", ""
+        return str(claims.get("role") or ""), str(claims.get("sub") or "")
 
     def _sign(self, body: str) -> str:
         return hmac.new(self.api_key.encode(), body.encode(),

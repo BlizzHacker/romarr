@@ -53,30 +53,15 @@ To add a language, copy the template to `<code>.json`, set `_language` to its
 native name, translate the common navigation and controls, and remove
 untranslated entries. Check the result in a browser and run the tests above.
 
-## Optional community translation hosting
+## Translate in Weblate
 
-No hosted project is linked yet. Use **one** provider and send translation
-changes through a reviewed pull request. Leave the English template
-maintainer-owned and preserve every locale's native `_language` value.
+Open the [ROMarr interface in Hosted Weblate](https://hosted.weblate.org/projects/romarr/interface/)
+and select an existing language. The component reads the public repository's
+main branch. English is the maintained source, and _language is each
+locale's native display name. Leave those entries to maintainers.
 
-- **Weblate:** create a component using the Git repository and integration
-  branch, format **JSON file**, mask `romarr/locales/*.json`, monolingual base
-  file `romarr/locales/en.json`. Review the preview to ensure generated
-  changes retain locale filenames and metadata. [Weblate JSON setup](https://docs.weblate.org/en/latest/formats/json.html)
-- **Crowdin:** use the following map as a starting point. Set English as the
-  source language, use the existing runtime language codes (map variants
-  explicitly where needed), and skip untranslated strings in exports.
-  [Crowdin file maps](https://support.crowdin.com/developer/configuration-file/)
-
-```yaml
-files:
-  - source: /romarr/locales/en.json
-    translation: /romarr/locales/%two_letters_code%.json
-```
-
-Before enabling synchronization, review how the provider handles untranslated
-strings, language aliases and the metadata field. Never commit credentials,
-enable direct writes to `main`, or publish a provider integration from an
-unreviewed export.
+Maintainers export updated JSON locales from Weblate and submit them in a
+reviewed GitHub pull request. Keep the existing locale filenames, omit
+untranslated entries, and run the tests above before opening the PR.
 
 The All Capabilities page also uses the locale files for its labels, filters, and guidance. Run the coverage checks against the current source rather than relying on a fixed translation count.

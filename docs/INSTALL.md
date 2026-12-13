@@ -1230,9 +1230,13 @@ without being reset to an unclaimed install.
 
 #### Share an Android server address
 
-Run `python3 scripts/android_pairing_link.py https://romarr.example.org` to create
-an address-only ROMarr pairing invitation. Copy the invitation and in Android
-choose **ROMarr menu → Paste pairing invitation**, review the displayed HTTPS
+In **Settings → General → Pair a device**, enter the HTTPS server address and
+select **Show pairing QR code**. Scan the code and copy the text from your QR
+reader, or copy the link displayed in Settings. ROMarr generates the code
+locally and includes only the server address.
+
+The command `python3 scripts/android_pairing_link.py https://romarr.example.org`
+prints the same pairing link. To use a copied link, in Android choose **ROMarr menu → Paste pairing invitation**, review the displayed HTTPS
 origin, give it a new profile name, and select **Save address**. ROMarr saves the
 address only; connect from **Servers…** and sign in separately. An invitation is
 not a login credential. Keep normal TLS verification enabled.

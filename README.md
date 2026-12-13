@@ -345,6 +345,8 @@ Bug reports, documentation fixes and integration field reports are welcome. Read
 
 Source plugins live in [ROM Hub](https://github.com/BlizzHacker/rom-hub); see its [contribution guide](https://github.com/BlizzHacker/rom-hub/blob/master/CONTRIBUTING.md). ROMarr's API schema is available at `/api/v1/openapi.json` on your own install.
 
+Help translate the interface on [Hosted Weblate](https://hosted.weblate.org/projects/romarr/interface/). See the [translation guide](docs/TRANSLATING.md) for locale rules and review.
+
 ### Acknowledgements
 
 Thanks to the library, emulator and preservation projects ROMarr works with, and to [Radarr](https://github.com/Radarr/Radarr), [Sonarr](https://github.com/Sonarr/Sonarr), [Questarr](https://github.com/Doezer/Questarr) and [gamarr](https://github.com/JeremiahM37/gamarr) for ideas and familiar workflows.
