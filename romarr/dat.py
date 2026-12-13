@@ -711,7 +711,7 @@ def _logiqx_record(xml_text: str):
                 if node.tag == "header" and not name and not version:
                     name = (node.findtext("name") or "").strip()
                     version = (node.findtext("version") or "").strip()
-                elif node.tag == "game":
+                elif node.tag in ("game", "machine"):
                     game = (node.get("name") or "").strip()
                     node_id = (node.get("id") or "").strip()
                     if node_id and game:

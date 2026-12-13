@@ -975,6 +975,9 @@ class ROMarr:
         self._candidates: dict[str, dict] = {}
         self._lock = threading.Lock()
         self._audit_quarantine_lock = threading.Lock()
+        self._igir_job_lock = threading.Lock()
+        self._igir_jobs: dict[str, dict] = {}
+        self._igir_active_job_id: str | None = None
         self._quarantine_revision = 0
         self._audit_state: dict = {}
         self._audit_thread = None
@@ -17784,7 +17787,19 @@ def make_handler(service: ROMarr):
                 result = plugin_dashboard.detail(slug)
                 return self._json(200 if result.get("ok") else 404, result)
             if route.path == "/api/v1/hub/igir":
-                return self._json(200, hub.igir_status(settings=service.store.settings))
+                job_id = (query.get("job_id") or [""])[0].strip()
+                if job_id:
+                    with service._igir_job_lock:
+                        job = service._igir_jobs.get(job_id)
+                        payload = dict(job) if job else None
+                    if payload is None:
+                        return self._json(404, {"ok": False, "error": "Igir job not found"})
+                    return self._json(200, payload)
+                st = hub.igir_status(settings=service.store.settings)
+                with service._igir_job_lock:
+                    if service._igir_active_job_id:
+                        st["active_job_id"] = service._igir_active_job_id
+                return self._json(200, st)
             if route.path.startswith("/netplay/invite/"):
                 from .netplay_invites import render_public_invite_html
                 token = route.path[len("/netplay/invite/"):].strip("/")
@@ -19416,9 +19431,69 @@ def make_handler(service: ROMarr):
                 return self._json(200 if result.get("ok") else 500, result)
             if route.path == "/api/v1/hub/igir":
                 cfg = hub.igir_profile_from_settings(service.store.settings)
+                run_async = False
                 if isinstance(body, dict):
-                    cfg.update({k: v for k, v in body.items() if v is not None})
-                res = hub.run_igir(cfg)
+                    run_async = bool(body.get("async"))
+                    cfg.update({k: v for k, v in body.items() if k != "async" and v is not None})
+                if cfg.get("preview_only"):
+                    res = hub.run_igir(cfg)
+                    return self._json(200 if res.get("ok") else 400, res)
+                with service._igir_job_lock:
+                    if service._igir_active_job_id:
+                        return self._json(409, {
+                            "ok": False,
+                            "error": "Another Igir run is already in progress and using the cache.",
+                            "job_id": service._igir_active_job_id,
+                        })
+                    job_id = uuid.uuid4().hex[:12]
+                    service._igir_active_job_id = job_id
+                    if run_async:
+                        service._igir_jobs[job_id] = {
+                            "ok": True,
+                            "job_id": job_id,
+                            "status": "running",
+                            "started_at": time.time(),
+                        }
+                        if len(service._igir_jobs) > 20:
+                            oldest = [k for k in service._igir_jobs if k != job_id][:-19]
+                            for k in oldest:
+                                service._igir_jobs.pop(k, None)
+                if run_async:
+                    def _run_igir_bg(jid: str, run_cfg: dict) -> None:
+                        try:
+                            res = hub.run_igir(run_cfg)
+                            with service._igir_job_lock:
+                                service._igir_jobs[jid] = {
+                                    **res,
+                                    "job_id": jid,
+                                    "status": "done" if res.get("ok") else "error",
+                                    "finished_at": time.time(),
+                                }
+                        except Exception as exc:
+                            with service._igir_job_lock:
+                                service._igir_jobs[jid] = {
+                                    "ok": False,
+                                    "job_id": jid,
+                                    "status": "error",
+                                    "error": str(exc),
+                                    "finished_at": time.time(),
+                                }
+                        finally:
+                            with service._igir_job_lock:
+                                if service._igir_active_job_id == jid:
+                                    service._igir_active_job_id = None
+
+                    threading.Thread(
+                        target=_run_igir_bg, args=(job_id, cfg),
+                        name=f"romarr-igir-{job_id}", daemon=True,
+                    ).start()
+                    return self._json(202, {"ok": True, "job_id": job_id, "status": "running"})
+                try:
+                    res = hub.run_igir(cfg)
+                finally:
+                    with service._igir_job_lock:
+                        if service._igir_active_job_id == job_id:
+                            service._igir_active_job_id = None
                 return self._json(200 if res.get("ok") else 400, res)
             if route.path == "/api/v1/hub/exo2romm":
                 res = hub.run_exo2romm(body if isinstance(body, dict) else {},

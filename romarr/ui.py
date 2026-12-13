@@ -2875,13 +2875,13 @@ RENDER.hub=async()=>{
       +'<div class="field"><label>1G1R Region Priority (--prefer-region)</label><input id="igir-reg" value="USA,WORLD,EUR,JPN"></div>'
       +'<div class="field"><label>Preferred Languages (--prefer-language)</label><input id="igir-lang" value="EN"></div>'
       +'<div class="field"><label for="igir-rev">Revision Preference (--prefer-revision)</label>'
-      +'<select id="igir-rev"><option value="newer" selected>Newest revision (recommended)</option><option value="older">Oldest revision</option><option value="">No preference (DAT order)</option></select></div>'
+      +'<select id="igir-rev"><option value="newer" selected>Newest revision (recommended)</option><option value="owned">Prefer what I own, then newest</option><option value="older">Oldest revision</option><option value="">No preference (DAT order)</option></select></div>'
       +'</div>'
       +'<div class="row" style="margin-top:6px;gap:14px;flex-wrap:wrap">'
       +'<label class="check"><input type="checkbox" id="igir-strict"><span>Strict: only these regions (--filter-region); languages are ranked, not filtered, so regional tags like En-US are kept</span></label>'
       +'<label class="check"><input type="checkbox" id="igir-retail" checked><span>Prefer retail releases (--prefer-retail)</span></label>'
       +'<label class="check"><input type="checkbox" id="igir-clean"><span>Exclude unlicensed &amp; BIOS (--no-unlicensed --no-bios)</span></label>'
-      +'<label class="check"><input type="checkbox" id="igir-link"><span>Hardlink instead of copy (unarchived files only; archives fall back to copy + extract)</span></label>'
+      +'<label class="check"><input type="checkbox" id="igir-link"><span>Hardlink instead of copy (unarchived files only; console archives fall back to copy + extract, while Arcade/MAME/FBNeo/Neo Geo keep .zip romsets intact)</span></label>'
       +'</div>'
       +'<div class="row" style="margin-top:8px">'
       +'<button class="btn" id="igir-dry">Dry-run preview (test + report)</button>'
@@ -3025,11 +3025,10 @@ RENDER.hub=async()=>{
         prefer_verified:true,
         prefer_good:true,
         dry_run:dryRun,
-        preview_only:false
+        preview_only:false,
+        async:true
       };
-      try{
-        const r=await fetch('/api/v1/hub/igir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-        const res=await r.json();
+      const renderIgirResult=(res)=>{
         let repHtml='';
         if(res.report){
           const c=res.report.counts||{};
@@ -3050,6 +3049,24 @@ RENDER.hub=async()=>{
         box.innerHTML=(res.warning?'<div class="panel-note panel-warn" style="margin-bottom:6px">'+esc(res.warning)+'</div>':'')
           +'<div class="panel-note'+(res.ok?'':' panel-warn')+'"><b>Command:</b> <code>'+esc(res.command||'')+'</code><br>'
           +esc(res.out||res.error||res.err||'Done.')+repHtml+'</div>';
+      };
+      try{
+        const r=await fetch('/api/v1/hub/igir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+        let res=await r.json();
+        if(r.status===202&&res.job_id&&res.status==='running'){
+          const jobId=res.job_id;
+          const startedAt=Date.now();
+          while(true){
+            await new Promise(resolve=>setTimeout(resolve,2000));
+            if(activePage!=='hub'||(typeof pageVersion==='number'&&pageVersion!==igirPageVer)) return;
+            const elapsed=Math.max(1,Math.round((Date.now()-startedAt)/1000));
+            box.textContent=(dryRun?'Running Igir dry-run preview (test + report)… ':'Running Igir 1G1R sort… ')+'('+elapsed+'s)';
+            const pr=await fetch('/api/v1/hub/igir?job_id='+encodeURIComponent(jobId));
+            res=await pr.json();
+            if(res.status!=='running') break;
+          }
+        }
+        renderIgirResult(res);
       }catch(e){
         box.innerHTML='<div class="panel-note panel-warn">Could not reach /api/v1/hub/igir</div>';
       }
