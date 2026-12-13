@@ -43,7 +43,7 @@ def test_posts_an_adaptive_card_message_envelope():
     assert attachment["contentUrl"] is None
     card = attachment["content"]
     assert card["type"] == "AdaptiveCard" and card["version"] == "1.2"
-    assert card["$schema"] == "http://adaptivecards.io/schemas/adaptive-card.json"
+    assert card["$schema"] == "https://adaptivecards.io/schemas/adaptive-card.json"
     assert [r["text"] for r in runs(body)] == [
         "Grabbed Chrono Trigger (USA)", "Super Nintendo", "• +50 verified good dump [!]"]
     assert runs(body)[0]["weight"] == "bolder"

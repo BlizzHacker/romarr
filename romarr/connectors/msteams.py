@@ -41,7 +41,7 @@ OLD_FLOW_HOST = "logic.azure.com"
 #: under this many bytes of JSON.
 MAX_BYTES = 27_000
 
-CARD_SCHEMA = "http://adaptivecards.io/schemas/adaptive-card.json"
+CARD_SCHEMA = "https://adaptivecards.io/schemas/adaptive-card.json"
 CARD_TYPE = "application/vnd.microsoft.card.adaptive"
 
 #: Title colour per event, from Adaptive Cards' named colours.

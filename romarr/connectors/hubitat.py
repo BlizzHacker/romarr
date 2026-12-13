@@ -41,7 +41,11 @@ def text(message) -> str:
     """Title and body on one line, safe for Maker API's last path segment."""
     parts = [message.title, *str(message.body or "").splitlines()]
     joined = " — ".join(" ".join(part.split()) for part in parts if part.strip())
-    joined = re.sub(r"\s*[,/\\]\s*", " - ", joined).strip()
+    # Commas and slashes end Maker API's path segment. Split on them and
+    # trim each piece, rather than a regex that backtracks on long spaces.
+    for sep in (",", "/", "\\"):
+        joined = " - ".join(piece.strip() for piece in joined.split(sep))
+    joined = joined.strip()
     return joined if len(joined) <= MAX_TEXT else joined[:MAX_TEXT - 1] + "…"
 
 
