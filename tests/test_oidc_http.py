@@ -135,9 +135,9 @@ def test_callback_refuses_a_state_that_does_not_match_the_cookie(tmp_path):
     assert "state mismatch" in body
 
 
-def _callback_handler(tmp_path, cookie_state):
+def _callback_handler(tmp_path, cookie_state, **env):
     """A real handler wired to record what it sends, with the flow cookies set."""
-    svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json")})
+    svc = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json"), **env})
     svc.store.update_settings({
         "oidc_enabled": True, "oidc_issuer": ISSUER,
         "oidc_client_id": "romarr",
@@ -247,3 +247,45 @@ def test_send_refuses_a_header_with_a_line_break(tmp_path):
     with pytest.raises(ValueError):
         handler._send(200, b"x", "text/plain", [("Set-Cookie", "a=b\r\nX-Evil: 1")])
     assert not [k for k, _ in sent if k == "X-Evil"]
+
+
+def test_oidc_role_session_is_bound_to_issuer_subject_and_current_policy(tmp_path):
+    from romarr.account_roles import oidc_policy, oidc_principal
+    from romarr.sso import Identity
+
+    svc, handler, sent = _callback_handler(
+        tmp_path, "S", ROMARR_OIDC_ROLE_GROUPS='{"library":"member"}',
+    )
+    def authenticated(*args, require_signature=False):
+        assert require_signature
+        return Identity(ok=True, user="Display name", subject="stable-subject",
+                        groups=("library", "operators"), role_groups=("library",))
+
+    svc.oidc_roles["operators"] = "admin"
+    svc.oidc.authenticate = authenticated
+    handler._oidc_callback({"code": ["C"], "state": ["S"]})
+    assert ("status", 200) in sent
+    value = next(v for k, v in sent if k == "Set-Cookie" and v.startswith(f"{SESSION_COOKIE}="))
+    token = value.split("=", 1)[1].split(";", 1)[0]
+    policy = oidc_policy(svc.oidc, svc.oidc_roles)
+    subject = oidc_principal(svc.oidc.issuer, "stable-subject")
+    assert svc.auth.session_account(token, policy) == ("member", subject)
+    assert subject != oidc_principal("https://other-issuer.example", "stable-subject")
+    assert svc.auth.session_account(token, oidc_policy(svc.oidc, {"library": "admin"})) == ("", "")
+    svc.oidc.verify_signature = False
+    assert svc.auth.session_account(token, oidc_policy(svc.oidc, svc.oidc_roles)) == ("", "")
+
+
+def test_oidc_role_login_fails_before_exchange_without_signature_verification(tmp_path):
+    svc, handler, sent = _callback_handler(
+        tmp_path, "S", ROMARR_OIDC_ROLE_GROUPS='{"library":"member"}',
+    )
+    svc.oidc.verify_signature = False
+
+    def unexpected(*args):
+        raise AssertionError("unverified OIDC configuration attempted a token exchange")
+
+    svc.oidc.authenticate = unexpected
+    handler._oidc_callback({"code": ["C"], "state": ["S"]})
+    assert ("status", 403) in sent
+    assert not any(k == "Set-Cookie" and v.startswith(f"{SESSION_COOKIE}=") for k, v in sent)

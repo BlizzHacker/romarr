@@ -189,6 +189,8 @@ def test_rs256_without_cryptography_over_https_falls_back_to_channel_trust(
     tok = f"{head}.{payload}.c2ln"          # signature never checked here
     claims = client.verify_id_token(tok, "NONCE")
     assert claims["sub"] == "42"
+    with pytest.raises(OidcError, match="account roles require cryptography"):
+        client.verify_id_token(tok, "NONCE", require_signature=True)
 
 
 def test_rs256_without_cryptography_over_http_is_refused(monkeypatch):
@@ -234,12 +236,14 @@ def _patch_token_exchange(monkeypatch, client, id_token):
 
 def test_authenticate_returns_an_identity(monkeypatch):
     client = _client()
-    _patch_token_exchange(monkeypatch, client,
-                          _hs256_token(_claims(), "sekrit"))
+    claims = _claims(groups=["library helpers"], roles=["administrators"], group="legacy,roles")
+    _patch_token_exchange(monkeypatch, client, _hs256_token(claims, "sekrit"))
     ident = client.authenticate("CODE", "https://romarr/oidc/callback",
-                                "VERIFIER", "ST", "ST", "NONCE")
+                                "VERIFIER", "ST", "ST", "NONCE", require_signature=True)
     assert ident.ok and ident.user == "wade"
     assert ident.email == "wade@example.com"
+    assert ident.role_groups == ("library helpers",)
+    assert set(ident.groups) == {"library helpers", "administrators", "legacy", "roles"}
 
 
 def test_authenticate_refuses_a_state_mismatch(monkeypatch):

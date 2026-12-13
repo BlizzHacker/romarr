@@ -1,0 +1,54 @@
+name: macOS rclone transfers
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  macos-rclone:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install locked test dependencies and rclone
+        run: |
+          python -m pip install --only-binary :all: --require-hashes -r locks/ci.txt
+          brew install rclone
+          command -v rclone
+          rclone version
+      - name: Require both real rclone transfers to pass
+        run: |
+          report="$RUNNER_TEMP/macos-rclone.xml"
+          status=0
+          python -m pytest -q --junitxml="$report" \
+            tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates \
+            tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync \
+            >"$RUNNER_TEMP/macos-rclone.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status in the macOS rclone transfer tests."
+            cat "$RUNNER_TEMP/macos-rclone.log" || echo "::warning::Could not read the pytest log."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          expected = {
+              "test_rclone_preserves_device_saves_in_nested_folders_without_templates",
+              "test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync",
+          }
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
+              or any(case.find(result) is not None
+                     for case in cases for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected both named rclone transfer tests to run and pass.")
+          print("Both rclone transfer tests passed with zero skips.")
+          PY

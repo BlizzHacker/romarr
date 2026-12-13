@@ -275,7 +275,7 @@ class OidcClient:
             raise OidcError("token endpoint returned a non-JSON body") from exc
 
     def authenticate(self, code: str, redirect_uri: str, verifier: str,
-                     state: str, expected_state: str, nonce: str):
+                     state: str, expected_state: str, nonce: str, *, require_signature: bool = False):
         """Complete a login: exchange, verify, gate, and return an Identity.
 
         Raises OidcError with an operator-readable reason on any failure —
@@ -289,23 +289,30 @@ class OidcClient:
                             "tab); start again")
         tokens = self.exchange_code(code, redirect_uri, verifier)
         id_token = tokens.get("id_token") or ""
-        claims = self.verify_id_token(id_token, nonce)
+        claims = self.verify_id_token(id_token, nonce, require_signature=require_signature)
 
         # The subject is the identity; prefer a human-readable name/email for
         # display but never let those decide WHO this is.
+        subject = claims.get("sub")
+        if not isinstance(subject, str) or not subject.strip():
+            raise OidcError("the id_token carried no subject")
         user = str(claims.get("preferred_username")
                    or claims.get("nickname")
                    or claims.get("name")
                    or claims.get("email")
-                   or claims.get("sub") or "")
+                   or subject)
         email = str(claims.get("email") or "")
         groups = _claim_groups(claims)
-        if not user:
-            raise OidcError("the id_token carried no subject")
-
         self._gate(user, email, groups)
+        # The legacy gate can accept aliases. Role escalation uses only
+        # exact string values explicitly supplied by the provider in groups.
+        role_claim = claims.get("groups")
+        role_groups = (role_claim,) if isinstance(role_claim, str) else (
+            tuple(group for group in role_claim if isinstance(group, str))
+            if isinstance(role_claim, list) else ()
+        )
         return Identity(ok=True, user=user, email=email, groups=groups,
-                        reason="")
+                        subject=subject, role_groups=role_groups)
 
     def _gate(self, user: str, email: str, groups: tuple[str, ...]) -> None:
         """Enforce the optional group / email allowlist. Raises on refusal."""
@@ -322,7 +329,7 @@ class OidcClient:
 
     # -- id_token verification ------------------------------------------------
 
-    def verify_id_token(self, id_token: str, nonce: str) -> dict:
+    def verify_id_token(self, id_token: str, nonce: str, *, require_signature: bool = False) -> dict:
         """Decode AND validate an id_token. Returns its claims or raises.
 
         Signature verification uses `cryptography` against the JWKS when
@@ -344,7 +351,7 @@ class OidcClient:
                             ) from exc
 
         self._validate_claims(claims, nonce)
-        self._verify_signature(id_token, header, sig_b64)
+        self._verify_signature(id_token, header, sig_b64, required=require_signature)
         return claims
 
     def _validate_claims(self, claims: dict, nonce: str) -> None:
@@ -373,9 +380,11 @@ class OidcClient:
             raise OidcError("id_token authorized party is not this client")
 
     def _verify_signature(self, id_token: str, header: dict,
-                          sig_b64: str) -> None:
+                          sig_b64: str, *, required: bool = False) -> None:
         alg = str(header.get("alg") or "").upper()
         if not self.verify_signature:
+            if required:
+                raise OidcError("account roles require OIDC signature verification")
             log.warning("OIDC signature verification is DISABLED by config")
             return
         # HS256: signed with the client secret. Verifyable with stdlib.
@@ -399,7 +408,9 @@ class OidcClient:
         if have_crypto:
             self._verify_asymmetric(id_token, header, sig_b64, alg)
             return
-        # No crypto library: fall back to channel trust, https only.
+        if required:
+            raise OidcError("account roles require cryptography to verify asymmetric OIDC signatures")
+        # Existing deployments can use channel trust over HTTPS.
         if self.token_url.startswith("https://") and \
                 self.issuer.startswith("https://"):
             log.warning(
