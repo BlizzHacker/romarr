@@ -55,4 +55,20 @@ enum ServerAddress {
         if let port = url.port, port != 443 { return "\(host):\(port)" }
         return host
     }
+
+    /// True only for the embedded standalone loopback server (`http://127.0.0.1:<port>`).
+    static func isLoopback(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "http",
+              url.host?.lowercased() == "127.0.0.1",
+              let port = url.port, (1...65535).contains(port) else {
+            return false
+        }
+        return true
+    }
+
+    /// `127.0.0.1:<port>` for the local loopback server, else nil.
+    static func loopbackAuthority(of url: URL) -> String? {
+        guard isLoopback(url), let port = url.port else { return nil }
+        return "127.0.0.1:\(port)"
+    }
 }

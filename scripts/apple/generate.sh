@@ -19,4 +19,5 @@ if [ ! -x "$binary" ]; then
   unzip -q -o "$tools/xcodegen.zip" -d "$tools"
 fi
 
+"$root/scripts/apple/prepare_python.sh"
 "$binary" generate --quiet --spec "$root/desktop/apple/project.yml" --project "$root/desktop/apple"
