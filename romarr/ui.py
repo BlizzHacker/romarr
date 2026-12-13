@@ -7145,7 +7145,7 @@ RENDER.portal=async()=>{
             return;
           }
           $('#portal-add-msg').textContent='Saving shell…';
-          const r=await j('/api/v1/library/config',{
+          const r=await j('/api/v1/library',{
             method:'POST',
             headers:{'Content-Type':'application/json'},
             body:JSON.stringify({name,type:addPreset.type,url,public_url,api_key,enable:true}),
