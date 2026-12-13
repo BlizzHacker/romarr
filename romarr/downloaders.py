@@ -5787,6 +5787,10 @@ def build_client(cfg: dict, *, data_dir: str = ""):
     spec = CLIENT_TYPES.get(kind)
     if spec is None:
         return None
+    builder = _MODULE_BUILDERS.get(kind)
+    if builder is not None:
+        # Clients kept in their own dl_*.py module build and stamp themselves.
+        return builder(cfg, data_dir=data_dir)
     url = base_url_for(cfg)
     category = cfg.get("category") or "romarr"
 
@@ -6004,3 +6008,52 @@ def merge_secrets(new: dict, old: dict | None) -> dict:
         if new.get(name) in (SECRET_PLACEHOLDER, "", None):
             new[name] = old.get(name, "")
     return new
+
+
+def _stamp_client(client, cfg: dict, label: str):
+    """Apply the standard build_client identity and path mapping to a client."""
+    client.config_id = cfg.get("id")
+    client.display_name = cfg.get("name") or label
+    client.enabled = bool(cfg.get("enable", True))
+    remote_path = str(cfg.get("remote_path") or "").strip()
+    local_path = str(cfg.get("local_path") or "").strip()
+    if remote_path and local_path:
+        client.romarr_path_mapping = {"remote": remote_path, "local": local_path}
+    return client
+
+
+def _torrent_rows_active(rows: list[dict], state_fn) -> list[dict]:
+    """Shape normalized torrent rows for the stall check."""
+    return [{"hash": row["hash"], "id": row["hash"], "name": row["name"],
+             "progress": row["fraction"], "dlspeed": row["speed"],
+             "num_seeds": row["seeds"], "state": state_fn(row)}
+            for row in rows]
+
+
+def _torrent_rows_progress(rows: list[dict], state_fn) -> dict[str, dict]:
+    """Shape normalized torrent rows for the queue page."""
+    return {row["hash"]: {"progress": round(row["fraction"] * 100, 1),
+                          "eta": row["eta"], "speed": row["speed"],
+                          "dl_state": state_fn(row)}
+            for row in rows}
+
+
+# --------------------------------------------------- clients in own modules --
+#
+# Newer clients live in their own `dl_<kind>.py` module, each exporting its
+# CLIENT_TYPES rows and a `build(cfg, data_dir=...)`. They are imported here,
+# after everything they import from this module exists, so `CLIENT_TYPES`,
+# `build_client`, `redact` and `merge_secrets` see them like any other row.
+from . import (  # noqa: E402
+    dl_easydebrid, dl_highway, dl_megadebrid, dl_qnap, dl_rqbit, dl_tribler,
+)
+
+_MODULE_BUILDERS: dict = {}
+for _module in (dl_tribler, dl_rqbit, dl_qnap,
+                dl_easydebrid, dl_highway, dl_megadebrid):
+    for _kind, _spec in _module.CLIENT_TYPES.items():
+        if _kind in CLIENT_TYPES:
+            raise RuntimeError(f"download client kind {_kind!r} is defined twice")
+        CLIENT_TYPES[_kind] = _spec
+        _MODULE_BUILDERS[_kind] = _module.build
+del _module, _kind, _spec

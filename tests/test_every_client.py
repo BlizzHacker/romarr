@@ -960,11 +960,12 @@ EXPECTED = {
                 "freebox", "hadouken", "porla", "torrentblackhole",
                 "realdebrid", "alldebrid", "premiumize", "torbox",
                 "debridlink", "offcloud", "putio", "linksnappy",
-                "mdm_torrent"},
+                "mdm_torrent", "tribler", "rqbit", "qnap", "easydebrid"},
     "usenet": {"sabnzbd", "nzbget", "nzbvortex", "usenetblackhole",
                "builtin_nzb"},
     "direct": {"direct", "mdm_http"},
     "browser": {"browser"},
+    "hoster": {"highway", "megadebrid"},
 }
 
 
@@ -990,7 +991,7 @@ def filled_in(kind: str) -> dict:
 
 
 @pytest.mark.parametrize("kind", sorted(
-    EXPECTED["torrent"] | EXPECTED["usenet"]))
+    EXPECTED["torrent"] | EXPECTED["usenet"] | EXPECTED["hoster"]))
 def test_every_client_can_be_built_and_routed(kind):
     client = build_client(filled_in(kind))
     assert client is not None, kind
@@ -1002,7 +1003,12 @@ def test_every_client_can_be_built_and_routed(kind):
     # A required field the builder does not read is a row that saves, tests
     # and is then skipped at grab time with nothing on screen.
     assert getattr(client, "configured", True), kind
-    assert pick_client(client.protocol, [client]) is client
+    if client.protocol == "hoster":
+        # File-host unlockers are reached through the route that tries each
+        # one in turn, never picked directly.
+        assert client in pick_client("hoster", [client]).debrid
+    else:
+        assert pick_client(client.protocol, [client]) is client
 
 
 @pytest.mark.parametrize("kind", sorted(CLIENT_TYPES))
