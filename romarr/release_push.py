@@ -17,8 +17,11 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import hydra
+from . import hosters, hydra
 from .selection import Release
+
+#: Allowed explicit `protocol` overrides on `POST /api/v1/release/push`.
+PROTOCOLS = frozenset({"direct", "hoster", "torrent", "usenet"})
 
 #: Longest link accepted. A signed S3 URL runs to a few kilobytes; anything
 #: longer is not a download link.
@@ -99,20 +102,36 @@ def check_size(size) -> int:
     return size
 
 
+def check_protocol(protocol) -> str | None:
+    """Explicit protocol override (`direct`, `hoster`, `torrent`, `usenet`), or None."""
+    if protocol is None:
+        return None
+    if not isinstance(protocol, str):
+        raise PushError("protocol must be one of: direct, hoster, torrent, usenet")
+    cleaned = protocol.strip().lower()
+    if not cleaned:
+        return None
+    if cleaned not in PROTOCOLS:
+        raise PushError("protocol must be one of: direct, hoster, torrent, usenet")
+    return cleaned
+
+
 def protocol_for(url: str) -> str:
     """Where a link goes: `usenet`, `torrent`, `direct` or `hoster`.
 
-    The URL's path decides first: an `.nzb` is a Usenet job and a `.torrent`
-    a torrent, whatever host serves it. Otherwise `hydra.link_kind` decides,
-    as it does for a Hydra source's rows: a magnet is a torrent, a file on a
-    known file host goes to the file-host route, a URL that names a file is a
-    direct download, and anything else falls back to the file-host route.
+    The URL's path (or signed `response-content-disposition` file name) decides
+    first: an `.nzb` is a Usenet job and a `.torrent` a torrent, whatever host
+    serves it. Otherwise `hydra.link_kind` decides, as it does for a Hydra
+    source's rows: a magnet is a torrent, a file on a known file host goes to
+    the file-host route, a URL that names a file is a direct download, and
+    anything else falls back to the file-host route.
     """
     if not url.lower().startswith("magnet:"):
         path = urlsplit(url).path.lower()
-        if path.endswith(".nzb"):
+        disp = hosters.disposition_filename(url).lower()
+        if path.endswith(".nzb") or disp.endswith(".nzb"):
             return "usenet"
-        if path.endswith(".torrent"):
+        if path.endswith(".torrent") or disp.endswith(".torrent"):
             return "torrent"
     return hydra.link_kind(url) or "hoster"
 
@@ -120,9 +139,11 @@ def protocol_for(url: str) -> str:
 def default_title(url: str) -> str:
     """A title for a link sent without one: the magnet's `dn` or the file name.
 
-    The case is kept: `Phantasy Star IV (USA).zip` is matched to its queue
-    row and renamed by the title, and lower-casing it would lose the region
-    tag's capitals for no reason.
+    For signed cloud URLs whose path is an opaque object id, the file name in
+    `response-content-disposition` is preferred over the path segment. The case
+    is kept: `Phantasy Star IV (USA).zip` is matched to its queue row and
+    renamed by the title, and lower-casing it would lose the region tag's
+    capitals for no reason.
     """
     if url.lower().startswith("magnet:"):
         query = url.split("?", 1)[1] if "?" in url else ""
@@ -130,7 +151,7 @@ def default_title(url: str) -> str:
         name = names[0].strip() if names else ""
         return name[:MAX_TITLE_LENGTH] or "Pasted magnet"
     parts = urlsplit(url)
-    name = unquote(PurePosixPath(parts.path).name).strip()
+    name = hosters.disposition_filename(url) or unquote(PurePosixPath(parts.path).name).strip()
     return (name or parts.hostname or "Pasted link")[:MAX_TITLE_LENGTH]
 
 
@@ -151,5 +172,6 @@ def parse(body) -> Push:
             raise PushError(f"{label} must not contain control characters")
     title = (title or "").strip()[:MAX_TITLE_LENGTH] or default_title(url)
     game = (game or "").strip()[:MAX_TITLE_LENGTH] or title
+    protocol = check_protocol(body.get("protocol")) or protocol_for(url)
     return Push(download_url=url, platform=platform.strip(), title=title, game=game,
-                size=check_size(body.get("size")), protocol=protocol_for(url))
+                size=check_size(body.get("size")), protocol=protocol)

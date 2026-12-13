@@ -28,7 +28,8 @@ from __future__ import annotations
 import logging
 import re
 from collections import deque
-from urllib.parse import urlsplit
+from pathlib import PurePosixPath
+from urllib.parse import parse_qs, unquote, urlsplit
 
 log = logging.getLogger(__name__)
 
@@ -81,6 +82,52 @@ _FILE_SUFFIXES = (
     ".md", ".gen", ".sms", ".gg", ".pce", ".a26", ".lnx", ".exe", ".msi",
 )
 _PART_SUFFIX = re.compile(r"\.(?:r\d{2}|z\d{2}|\d{3}|part\d+\.rar)$")
+_CD_FILENAME_STAR = re.compile(r"(?:^|;)\s*filename\*\s*=\s*([^;]+)", re.IGNORECASE)
+_CD_FILENAME = re.compile(r'(?:^|;)\s*filename\s*=\s*(?:"([^"]+)"|([^;\s]+))', re.IGNORECASE)
+
+
+def _has_file_suffix(name: str) -> bool:
+    lowered = name.lower()
+    return lowered.endswith(_FILE_SUFFIXES) or bool(_PART_SUFFIX.search(lowered))
+
+
+def disposition_filename(url: str) -> str:
+    """File name declared in a signed URL's `response-content-disposition` query param, or ""."""
+    try:
+        query = urlsplit(url).query
+    except ValueError:
+        return ""
+    if not query:
+        return ""
+    raw = ""
+    for key, values in parse_qs(query, keep_blank_values=False).items():
+        if key.lower() == "response-content-disposition" and values:
+            raw = values[0]
+            break
+    if not raw:
+        return ""
+    candidate = ""
+    star = _CD_FILENAME_STAR.search(raw)
+    if star:
+        val = star.group(1).strip().strip('"')
+        # RFC 5987 ext-value: charset'language'value
+        if "''" in val:
+            candidate = unquote(val.split("''", 1)[1])
+        else:
+            parts = val.split("'", 2)
+            candidate = unquote(parts[2] if len(parts) == 3 else val)
+    if not candidate:
+        plain = _CD_FILENAME.search(raw)
+        if plain:
+            candidate = (plain.group(1) or plain.group(2) or "").strip()
+    if not candidate:
+        return ""
+    cleaned = "".join(
+        ch for ch in candidate.replace("\\", "/")
+        if ord(ch) >= 0x20 and not (0x7F <= ord(ch) <= 0x9F)
+    ).strip()
+    name = PurePosixPath(cleaned).name.strip()
+    return "" if name in ("", ".", "..") else name
 
 
 def host_of(url: str) -> str:
@@ -113,10 +160,13 @@ def looks_like_file(url: str) -> bool:
     if any(host == d or host.endswith("." + d) for d in DIRECT_HOSTS):
         return True
     try:
-        path = urlsplit(url).path.lower()
+        path = urlsplit(url).path
     except ValueError:
         return False
-    return path.endswith(_FILE_SUFFIXES) or bool(_PART_SUFFIX.search(path))
+    if _has_file_suffix(path):
+        return True
+    disp = disposition_filename(url)
+    return bool(disp and _has_file_suffix(disp))
 
 
 _PIXELDRAIN_FILE = re.compile(r"^/u/([A-Za-z0-9]+)/?$")
