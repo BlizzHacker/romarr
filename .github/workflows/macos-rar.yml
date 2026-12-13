@@ -31,7 +31,7 @@ jobs:
           tool_dir="$RUNNER_TEMP/romarr-sevenzip"
           mkdir "$tool_dir"
           archive="$tool_dir/7z2605-mac.tar.xz"
-          curl --fail --silent --show-error --location --output "$archive" \
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$archive" \
             https://github.com/ip7z/7zip/releases/download/26.05/7z2605-mac.tar.xz
           printf '%s  %s\n' 12ef6830317743cfd3f0ab1724bde43fcc270d8b6d8564f8c12c2a2b7f993570 "$archive" \
             | shasum -a 256 -c -
