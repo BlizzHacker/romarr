@@ -46,7 +46,8 @@ rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' \
   "$root/romarr/" "$app_dir/romarr/"
 cp "$root/desktop/apple/Resources/apple_backend.py" "$app_dir/apple_backend.py"
 
-python3 -m pip install --quiet --no-compile --upgrade \
+CHARSET_NORMALIZER_USE_MYPYC=0 python3 -m pip install --quiet --no-compile --upgrade \
+  --no-binary charset-normalizer \
   --target "$app_dir/site-packages" \
   requests urllib3 certifi charset-normalizer idna \
   httpx httpcore h11 anyio sniffio \
@@ -57,8 +58,15 @@ python3 -m pip install --quiet --no-compile --no-deps \
   --target "$app_dir/site-packages" \
   "git+https://github.com/BlizzHacker/rom-hub.git" || true
 
-# Strip any __pycache__ or dist-info bloat to keep the iOS/macOS bundle lean
+# Strip compiled native binaries (.so/.dylib), CLI shims, and bytecode caches.
+# App Store Connect rejects standalone Mach-O binaries inside python-app/site-packages/ (error 90171).
 find "$app_dir" -type d -name '__pycache__' -exec rm -rf {} + 2>/dev/null || true
-find "$app_dir" -type f -name '*.pyc' -delete 2>/dev/null || true
+find "$app_dir" -type f \( -name '*.pyc' -o -name '*.so' -o -name '*.dylib' \) -delete 2>/dev/null || true
+rm -rf "$app_dir/site-packages/bin"
+
+if find "$app_dir" -type f \( -name '*.so' -o -name '*.dylib' \) | grep -q .; then
+  echo "::error::Native .so/.dylib binaries remain inside $app_dir" >&2
+  exit 1
+fi
 
 echo "Prepared Apple standalone Python runtime in $gen"
