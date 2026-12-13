@@ -6747,13 +6747,23 @@ class ROMarr:
     def tags_for(self, item_id: str) -> list[str]:
         return self.store.item_tags_for(str(item_id))
 
-    def scan(self, directory: str, *, offset: int = 0, limit: int = 2000) -> dict:
+    def scan(self, directory: str, *, offset: int = 0, limit: int = 2000,
+             name_filter: str = "", progress_cb=None) -> dict:
         """Manual import: what is already on disk that ROMarr could adopt."""
         from .sniff import identify_file, looks_hollow
 
+        hash_cache = getattr(self, "_manual_scan_hash_cache", None)
+        if hash_cache is None:
+            hash_cache = {}
+            self._manual_scan_hash_cache = hash_cache
+
         try:
             with self.manual_uploads.review_scope(directory):
-                result = scan_directory(directory, PLATFORMS, self.dats, offset=offset, limit=limit, dat_platform=self._dat_platform)
+                result = scan_directory(
+                    directory, PLATFORMS, self.dats, offset=offset, limit=limit,
+                    dat_platform=self._dat_platform, name_filter=name_filter,
+                    hash_cache=hash_cache, progress_cb=progress_cb,
+                )
         except manual_upload.UploadError as exc:
             return {"candidates": [], "error": str(exc)}
         except Exception as exc:  # noqa: BLE001 - never fail silently with 500
@@ -6769,11 +6779,11 @@ class ROMarr:
         warnings = list(getattr(result, "warnings", []) or [])
         for candidate in result.candidates:
             row = vars(candidate).copy()
-            # One small read per candidate, and it settles two different
-            # problems: a file whose name lies, and a file whose extension is
-            # honest but shared.
+            # Never let a header sniff overwrite a DAT-verified platform: the DAT
+            # that verified the file's bytes is the stronger witness.
+            is_verified = row.get("verdict") == "verified"
             try:
-                sniffed = identify_file(row.get("path", ""))
+                sniffed = None if is_verified else identify_file(row.get("path", ""))
             except OSError as exc:
                 log.warning("manual import header sniff failed for %s: %s", row.get("path", ""), exc)
                 if len(warnings) < 20:
@@ -12119,7 +12129,8 @@ class ROMarr:
         self._audit_scope = (audit_id, library_root, root.resolve())
         state = {"status": "running", "platform": platform.slug,
                  "audit_id": audit_id,
-                 "scanned": 0, "verified": 0, "bad": 0, "unknown": 0,
+                 "scanned": 0, "total": 0, "current": "", "bytes_done": 0,
+                 "verified": 0, "bad": 0, "unknown": 0, "unavailable": 0,
                  "bad_files": [], "duplicates": [], "archive_skipped": 0,
                  "started": datetime.now(timezone.utc).isoformat()}
         self._audit_state = state
@@ -12128,11 +12139,16 @@ class ROMarr:
         def run():
             from .audit_archive import (CHIP_ARCHIVES, EXTERNAL_ARCHIVES, ZIP_ARCHIVES,
                                         archive_file_stamp, audit_external, audit_zip)
+            from .chd_header import DVD, chd_media, chd_raw_sha1
             from .dat import (BAD_DUMP, UNKNOWN, VERIFIED, Match, file_hash_variants,
-                              hash_file, lookup_hash_variants)
+                              hash_file, header_size, lookup_hash_variants)
             from .compressatorium import DOLPHIN_CONTAINERS, DOLPHIN_PLATFORMS, verify_dolphin_image
             from .quarantine import raw_sha1
             disc_client = self._disc_match_client(platform.slug)
+            dolphin_cache = getattr(self, "_dolphin_audit_cache", None)
+            if dolphin_cache is None:
+                dolphin_cache = {}
+                self._dolphin_audit_cache = dolphin_cache
             seen: dict[tuple[str, int], str] = {}
             verified_archives = {}
             # Replace this platform's hashes rather than accumulating them,
@@ -12144,14 +12160,20 @@ class ROMarr:
             except OSError as err:
                 state.update(status="failed", error=str(err))
                 return
+            state["total"] = len(files)
             inspect_archive = not platform.archive_is_the_rom or platform.slug in CHIP_ARCHIVES
             for path in files:
+                state["current"] = path.name
                 suffix = path.suffix.lower()
                 archive = suffix in ZIP_ARCHIVES or suffix in EXTERNAL_ARCHIVES
                 archive_hashes = ()
                 skipped = False
+                is_unavailable = False
+                is_chd = suffix == ".chd"
+                digest = None
                 try:
-                    before = archive_file_stamp(path.stat())
+                    st_before = path.stat()
+                    before = archive_file_stamp(st_before)
                     if archive and inspect_archive:
                         digest = hash_file(path)
                         verdict = dats.lookup(**digest) if platform.archive_is_the_rom else Match(UNKNOWN)
@@ -12164,11 +12186,30 @@ class ROMarr:
                                     verdict, archive_hashes = audit_external(path, platform, dats)
                                 except (OSError, ValueError):
                                     verdict, skipped = Match(UNKNOWN), True
+                    elif is_chd:
+                        media = chd_media(path)
+                        raw_chd_sha = chd_raw_sha1(path) if media == DVD else ""
+                        if raw_chd_sha:
+                            digest = {"sha1": raw_chd_sha}
+                            verdict = dats.lookup(sha1=raw_chd_sha)
+                        else:
+                            digest = {}
+                            verdict = Match(UNKNOWN, detail="CHD container (not verifiable without decompression)")
                     else:
                         verdict, digest = lookup_hash_variants(dats, file_hash_variants(path))
                         if (verdict.status != VERIFIED and platform.slug in DOLPHIN_PLATFORMS
                                 and suffix in DOLPHIN_CONTAINERS):
-                            verdict = verify_dolphin_image(path, dats, disc_client) or verdict
+                            dkey = (str(path), st_before.st_size, st_before.st_mtime_ns)
+                            cached = dolphin_cache.get(dkey)
+                            if cached is not None:
+                                verdict, is_unavailable = cached
+                            else:
+                                dmatch = verify_dolphin_image(path, dats, disc_client)
+                                if dmatch is not None:
+                                    verdict = dmatch
+                                    dolphin_cache[dkey] = (verdict, False)
+                                elif disc_client is not None:
+                                    is_unavailable = True
                     after = archive_file_stamp(path.stat())
                 except OSError:
                     continue
@@ -12181,22 +12222,31 @@ class ROMarr:
                     state["verified"] += 1
                 elif verdict.status == BAD_DUMP:
                     state["bad"] += 1
+                elif is_unavailable:
+                    state["unavailable"] += 1
+                    state["unknown"] += 1
                 else:
                     state["unknown"] += 1
                 sha = (digest or {}).get("sha1", "")
-                # Keep the hash. Netplay is decided on bytes, and this walk
-                # is the only place ROMarr ever computes them; discarding
-                # them here is what left an offer with nothing to carry.
-                # DAT verification strips copier headers on some platforms.
-                # Quarantine candidates must match every physical byte instead.
+                # Reuse the single-pass SHA-1 when no copier header was stripped;
+                # only re-hash if a header was skipped. Skip physical full-file
+                # hashing for non-verifiable CHDs to avoid reading gigabytes twice.
                 try:
-                    raw_sha = digest["sha1"] if archive else raw_sha1(path)
                     final = path.stat()
                     raw_size = final.st_size
+                    if archive and sha:
+                        raw_sha = sha
+                    elif is_chd:
+                        raw_sha = sha
+                    elif sha and header_size(path) == 0:
+                        raw_sha = sha
+                    else:
+                        raw_sha = raw_sha1(path)
                 except OSError:
                     continue
                 if after != archive_file_stamp(final):
                     continue
+                state["bytes_done"] += raw_size
                 relative = path.relative_to(library_root).as_posix()
                 if verdict.status == BAD_DUMP:
                     if len(state["bad_files"]) < 200:
@@ -17074,6 +17124,13 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/manualimport/upload/status":
                 return self._upload("status", query)
             if route.path == "/api/v1/manualimport":
+                job_id = (query.get("job_id") or [""])[0].strip()
+                if job_id:
+                    jobs = getattr(service, "_manual_scan_jobs", {})
+                    job = jobs.get(job_id)
+                    if job is None:
+                        return self._json(404, {"error": "scan job not found"})
+                    return self._json(200, dict(job))
                 try:
                     offset = int(query.get("offset", ["0"])[0])
                     limit = int(query.get("limit", ["2000"])[0])
@@ -17081,8 +17138,34 @@ def make_handler(service: ROMarr):
                     offset, limit = -1, 0
                 if offset < 0 or not 1 <= limit <= 2000:
                     return self._json(400, {"error": "offset must be nonnegative and limit must be 1–2000"})
+                name_filter = (query.get("name") or query.get("filter") or [""])[0]
+                scan_path = query.get("path", [""])[0]
+                if (query.get("async") or [""])[0] in ("1", "true", "yes"):
+                    jobs = getattr(service, "_manual_scan_jobs", None)
+                    if jobs is None:
+                        jobs = {}
+                        service._manual_scan_jobs = jobs
+                    if len(jobs) > 20:
+                        for old_k in list(jobs.keys())[:-10]:
+                            jobs.pop(old_k, None)
+                    jid = uuid.uuid4().hex
+                    state = {"job_id": jid, "status": "running", "scanned": 0, "total": 0, "current": ""}
+                    jobs[jid] = state
+
+                    def _run_scan():
+                        def _cb(done, total, cur):
+                            state["scanned"] = done
+                            state["total"] = total
+                            state["current"] = cur
+                        res = service.scan(scan_path, offset=offset, limit=limit,
+                                           name_filter=name_filter, progress_cb=_cb)
+                        state.update(res)
+                        state["status"] = "done"
+
+                    threading.Thread(target=_run_scan, name=f"romarr-mi-scan-{jid[:8]}", daemon=True).start()
+                    return self._json(202, dict(state))
                 return self._json(200, service.scan(
-                    query.get("path", [""])[0], offset=offset, limit=limit))
+                    scan_path, offset=offset, limit=limit, name_filter=name_filter))
             if route.path == "/api/v1/collection/plan":
                 return self._json(200, service.collection_plan(
                     query.get("dat", [""])[0],
