@@ -1,0 +1,2 @@
+-r alpine-runtime.in
+-r ../requirements-discord.txt

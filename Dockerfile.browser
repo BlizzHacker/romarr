@@ -26,6 +26,7 @@ FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5
 # gosu takes su-exec's "uid:gid cmd" arguments, so the shared entrypoint
 # remains unchanged. Preserve the archive tools and the Node runtime's libs.
 # Verify vendor patch floors for the SQLite, glibc and (if present) D-Bus alerts.
+# ROMarr starts through its own entrypoint. Remove the base image's unused Pebble manager.
 RUN export DEBIAN_FRONTEND=noninteractive \
  && apt-get update \
  && apt-get upgrade -y \
@@ -37,6 +38,7 @@ RUN export DEBIAN_FRONTEND=noninteractive \
  && { ! dpkg-query -W libdbus-1-3 >/dev/null 2>&1 \
       || dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libdbus-1-3)" ge 1.16.2-2ubuntu4.1; } \
  && ln -s "$(command -v gosu)" /usr/local/bin/su-exec \
+ && rm -f /usr/bin/pebble \
  && rm -rf /var/lib/apt/lists/*
 
 ENV VIRTUAL_ENV=/opt/romarr-browser-venv

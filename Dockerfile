@@ -1,47 +1,37 @@
+# syntax=docker/dockerfile:1.7.1
 # ROMarr -- the *arr for games.
-#
-# Two stages, because of one dependency. ROMarr is stdlib plus `requests`, and
-# requests pulls in charset-normalizer, which ships no musl wheel for every
-# architecture. On linux/arm/v7 pip therefore compiles it, and a compiler in
-# the final image would be ~180MB of toolchain nobody runs. So the build stage
-# owns the toolchain and the runtime stage receives only the result.
+# The build stage installs verified dependencies without shipping the toolchain.
 
 FROM python:3.15.3-alpine3.24@sha256:6947c3eacf26112c4cfe9197abade4e09c985bf27213f8be46a86e0c7a51a71e AS builder
-
-# build-base is needed only where a wheel is missing for the target arch. It is
-# unused on amd64/arm64 and load-bearing on armv7. libseccomp-dev is what
-# pyseccomp compiles against -- the sandbox ROM Hub confines plugins with.
-RUN apk add --no-cache build-base libseccomp-dev
 
 # Igir runs against container mounts. npm stays in the build stage.
 RUN apk add --no-cache npm
 COPY docker/igir/package.json docker/igir/package-lock.json /opt/romarr/igir/
 RUN npm ci --prefix /opt/romarr/igir --omit=dev --ignore-scripts --engine-strict --no-audit --no-fund
 
-COPY requirements.txt /tmp/requirements.txt
-RUN pip install --no-cache-dir --prefix=/install -r /tmp/requirements.txt
-
-# Opt-in Discord Gateway dependencies. The default build leaves them out.
+# Select the complete runtime lock. Discord remains optional and unavailable on armv7.
 ARG TARGETARCH
 ARG ROMARR_WITH_DISCORD=0
-COPY requirements-discord.txt /tmp/requirements-discord.txt
-RUN if [ "$ROMARR_WITH_DISCORD" = "1" ] && [ "$TARGETARCH" != "arm" ]; then \
-      pip install --no-cache-dir --prefix=/install -r /tmp/requirements-discord.txt; \
-    fi
+COPY locks/alpine-runtime.txt locks/alpine-discord.txt /tmp/
+RUN lock=/tmp/alpine-runtime.txt \
+ && if [ "$ROMARR_WITH_DISCORD" = "1" ] && [ "$TARGETARCH" != "arm" ]; then lock=/tmp/alpine-discord.txt; fi \
+ && python -m pip install --isolated --no-cache-dir --index-url https://pypi.org/simple \
+      --prefix=/install --only-binary=:all: --require-hashes -r "$lock"
 
-# ROM Hub, the plugin host the Hub tab drives (issue #10: the image shipped
-# the bridge but never the package, so Docker installs reported "rom_hub is
-# missing" with nothing to be done about it). Pinned to a commit, because
-# "whatever master was when the image built" is not a version.
-#
-# Every architecture, armv7 included: pydantic-core, the one compiled package
-# rom-hub needs, now publishes a musl wheel for 32-bit ARM (musllinux armv7l),
-# so plugins no longer have to be missing on those NAS boxes and SBCs.
-# --only-binary keeps that true: a missing wheel fails the build rather than
-# quietly pulling a Rust toolchain into it.
-RUN pip install --no-cache-dir --prefix=/install --only-binary=pydantic-core \
-      "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"
-
+# Build the checksum-verified ROM Hub source using the pinned backend shared
+# with the browser image, without contacting an index or resolving dependencies.
+COPY locks/browser-build.txt /tmp/rom-hub-build.txt
+RUN python -m venv /tmp/rom-hub-build \
+ && /tmp/rom-hub-build/bin/python -m pip install --isolated --no-cache-dir \
+      --index-url https://pypi.org/simple --only-binary=:all: --require-hashes -r /tmp/rom-hub-build.txt
+ADD --checksum=sha256:3e783a5d43b946113b1e87a5494622cf44dd5c463df1f420b1635ef41b27a8fd https://codeload.github.com/BlizzHacker/rom-hub/tar.gz/985ddf50373dc42fcab578ee2792537f02333814 /tmp/rom-hub.tar.gz
+RUN --network=none /tmp/rom-hub-build/bin/python -m pip wheel --isolated \
+      --no-cache-dir --no-index --no-deps --no-build-isolation \
+      --wheel-dir /tmp/rom-hub-wheel /tmp/rom-hub.tar.gz \
+ && wheel=/tmp/rom-hub-wheel/rom_hub-0.1.0-py3-none-any.whl \
+ && printf '%s --hash=sha256:%s\n' "$wheel" "$(sha256sum "$wheel" | cut -d ' ' -f 1)" > /tmp/rom-hub-local.txt \
+ && python -m pip install --isolated --no-cache-dir --prefix=/install \
+      --no-index --no-deps --only-binary=:all: --require-hashes -r /tmp/rom-hub-local.txt
 
 FROM python:3.15.3-alpine3.24@sha256:6947c3eacf26112c4cfe9197abade4e09c985bf27213f8be46a86e0c7a51a71e
 
