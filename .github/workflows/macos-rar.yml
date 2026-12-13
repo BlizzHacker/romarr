@@ -1,0 +1,55 @@
+name: macOS archive tools
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  macos-rar:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install test dependencies and RAR tools
+        run: |
+          python -m pip install --only-binary :all: --require-hashes -r locks/ci.txt
+          brew install sevenzip unar
+          command -v 7zz
+          command -v unar
+          command -v lsar
+      - name: Require the RAR extraction and import cases to pass
+        run: |
+          report="$RUNNER_TEMP/macos-rar.xml"
+          status=0
+          python -m pytest -q --junitxml="$report" \
+            tests/test_decompress_engines.py::test_a_real_split_rar_set_extracts_with_7zip \
+            tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc \
+            tests/test_split_rar_sets.py::test_missing_last_volume_fails_instead_of_importing_a_short_image \
+            tests/test_split_rar_sets.py::test_bracketed_member_name_is_matched_literally \
+            tests/test_split_rar_sets.py::test_single_rar_download_uses_the_rar_tool \
+            tests/test_split_rar_sets.py::test_a_one_part_numbered_set_opens_with_either_tool \
+            tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool \
+            >"$RUNNER_TEMP/macos-rar.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status in the RAR extraction and import tests."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != 21 or any(case.find(result) is not None
+                                     for case in cases for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected all 21 RAR cases to run and pass.")
+          print("All 21 RAR cases passed.")
+          PY
