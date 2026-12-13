@@ -975,6 +975,8 @@ class ROMarr:
         self._candidates: dict[str, dict] = {}
         self._lock = threading.Lock()
         self._audit_quarantine_lock = threading.Lock()
+        self._manual_scan_lock = threading.Lock()
+        self._manual_scan_jobs: dict[str, dict] = {}
         self._quarantine_revision = 0
         self._audit_state: dict = {}
         self._audit_thread = None
