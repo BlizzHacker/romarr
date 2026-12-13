@@ -132,7 +132,9 @@ def test_portal_shim_breaks_out_sso_links():
 
 
 def test_komga_and_plex_subpaths_recognized():
-    from romarr.app import is_portal_subpath
+    from romarr.app import is_portal_asset, is_portal_subpath
+    for p in ("/js/app.aa66eaf9.js", "/css/app.c113e1ad.css", "/fonts/roboto.woff2", "/img/logo.png"):
+        assert is_portal_asset(p), f"expected portal asset: {p}"
     for p in ("/js/app.aa66eaf9.js", "/css/app.c113e1ad.css", "/api/v2/users/me",
               "/api/v1/libraries", "/api/v1/series", "/api/v1/books",
               "/web/js/main.js", "/myplex/account", "/photo/:/transcode"):

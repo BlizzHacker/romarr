@@ -13672,6 +13672,7 @@ class ROMarr:
                 "origin": origin,
                 "profile_id": str(profile.get("id") or ""),
                 "profile_target": raw_url.strip().rstrip("/"),
+                "public_url": str(profile.get("public_url") or "").strip().rstrip("/"),
                 "type": kind,
                 "username": "" if kind == "jellyemu" else credential("username"),
                 "password": "" if kind == "jellyemu" else credential("password"),
@@ -14026,6 +14027,30 @@ class ROMarr:
             headers["Accept"] = accept
         if range_header:
             headers["Range"] = range_header
+        pub_url = str(creds.get("public_url") or "").strip().rstrip("/")
+        pub_parts = urlsplit(pub_url) if pub_url else None
+        csrf_origin = (
+            f"{pub_parts.scheme}://{pub_parts.netloc}"
+            if pub_parts and pub_parts.scheme in ("http", "https") and pub_parts.netloc
+            else origin
+        )
+        if method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
+            # SvelteKit / CSRF-protected web apps (e.g. GG Requestz) require
+            # Origin to match their configured public ORIGIN on proxied writes.
+            headers["Origin"] = csrf_origin
+        if (with_credentials and str(creds.get("type") or "").lower() == "ggrequestz"
+                and creds.get("username") and creds.get("password")
+                and not session.cookies):
+            try:
+                session.post(
+                    f"{origin}/login/basic?/login",
+                    data={"identifier": creds["username"], "password": creds["password"]},
+                    headers={"Origin": csrf_origin, "Referer": f"{csrf_origin}/login/basic"},
+                    timeout=8,
+                    allow_redirects=False,
+                )
+            except _requests.RequestException:
+                pass
         if with_credentials and creds.get("api_key") and not auth:
             _kind = str(creds.get("type") or "").lower()
             if is_jellyfin:
@@ -15503,7 +15528,8 @@ def has_unsafe_path_segments(path: str) -> bool:
 
 def is_portal_asset(path: str) -> bool:
     """Whether `path` is a static asset or manifest requested by the embedded portal shell."""
-    if path.startswith(("/assets/", "/_next/", "/_app/", "/static/", "/emulatorjs/", "/web/")):
+    if path.startswith(("/assets/", "/_next/", "/_app/", "/static/", "/emulatorjs/", "/web/",
+                        "/js/", "/css/", "/fonts/", "/img/")):
         return True
     if path in ("/site.webmanifest", "/manifest.webmanifest", "/manifest.json",
                 "/apple-touch-icon.png", "/safari-pinned-tab.svg",
