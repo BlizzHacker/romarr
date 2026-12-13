@@ -102,15 +102,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
       - name: Validate the Cosmos template and resolve its image
         run: |
-          python -m pip install --require-hashes -r locks/ci.txt
-          python -m pytest -q tests/test_packaging.py -k 'cosmos_market'
-          image=$(jq -er '.services["{ServiceName}"].image' \
-            packaging/cosmos/servapps/ROMarr/cosmos-compose.json)
-          docker buildx imagetools inspect --raw "$image" \
+          template=packaging/cosmos/servapps/ROMarr/cosmos-compose.json
+          jq -e '.services["{ServiceName}"]
+            | (has("ports") | not) and (.routes | length == 1)
+            and (.routes[0] | .AuthEnabled and .AuthAdmin)' "$template"
+          image=$(jq -er '.services["{ServiceName}"].image' "$template")
+          reference=$(printf '%s' "$image" | sed -E 's/:[^:/]+@/@/')
+          docker buildx imagetools inspect --raw "$reference" \
             | jq -e '[.manifests[] | select(.platform.os == "linux") | .platform.architecture]
               | (index("amd64") != null and index("arm64") != null)'
