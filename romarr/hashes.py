@@ -151,6 +151,34 @@ class HashIndex:
             self.save()
         return changed
 
+    def remove_paths(self, paths: set[str], *, root: str | Path) -> None:
+        """Forget indexed files that no longer belong to the playable library."""
+        if not paths:
+            return
+        keys = {os.path.normcase(_relative_library_path(path, root)) for path in paths}
+        with self._lock:
+            removed = {sha: entry for sha, entry in self._by_sha1.items()
+                       if os.path.normcase(_relative_library_path(entry.path, root)) in keys}
+            if not removed:
+                return
+            for sha in removed:
+                del self._by_sha1[sha]
+            aliases = {entry.physical_sha1 for entry in removed.values()} - {""}
+            games = {game for game, sha in self._by_game.items() if sha in removed}
+            for alias in aliases:
+                self._by_physical.pop(alias, None)
+            for game in games:
+                del self._by_game[game]
+            for sha, entry in self._by_sha1.items():
+                if entry.physical_sha1 in aliases:
+                    self._by_physical[entry.physical_sha1] = entry
+                game = (entry.platform.lower(), normalise(entry.name))
+                if game in games:
+                    prior = self._by_game.get(game)
+                    if prior is None or (entry.verified and not self._by_sha1[prior].verified):
+                        self._by_game[game] = sha
+            self.save()
+
     def clear_platform(self, platform: str) -> int:
         """Forget one platform, so re-auditing it replaces rather than adds."""
         slug = str(platform or "").lower()

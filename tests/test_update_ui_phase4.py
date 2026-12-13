@@ -500,38 +500,25 @@ def test_update_page_escapes_identity_and_preserves_optional_sections():
     assert 'id="up-plugin-status-slot"' in html
 
 
-def test_stats_banner_requires_real_availability_and_effective_capability():
-    """Rendered Stats wording must respect Docker's inability to self-apply."""
+def test_stats_banner_links_to_update_only_when_attention_needed():
+    """Stats shows the verified verdict and links to the detailed Update page."""
     stats = {"version": "1.8.1"}
-    status = _payload(check_status={"state": "available"},
-                      update_available=True)
+    status = _payload(check_status={"state": "available"}, update_available=True)
     banner = _stats_banner(stats, status)
-    assert "Update available" in banner and "Docker cannot apply" in banner
-    assert "applies on the next daily check" not in banner
+    assert "Update available" in banner
+    assert 'href="#update"' in banner
     assert _stats_banner(stats, _payload(check_status={"state": "current"})) == ""
-
-
-def test_stats_banner_explains_disabled_scheduled_checks():
-    """An available release does not turn a disabled scheduler back on."""
-    stats = {"version": "1.8.1"}
-    state = _payload(check_status={"state": "available"},
-                     install={"kind": "git", "can_apply": True},
-                     settings={"auto_update": True,
-                               "auto_update_effective": False,
-                               "update_check": False})
-    banner = _stats_banner(stats, state)
-    assert "Scheduled update checks are disabled" in banner
-    assert "applies on the next daily check" not in banner
 
 
 def test_stats_banner_handles_failed_and_mismatched_status():
     """Do not reuse a stale or mismatched Update API verdict as current."""
     stats = {"version": "1.8.1"}
-    assert "Update status: error" in _stats_banner(
+    assert "Update status unavailable" in _stats_banner(
         stats, _payload(check_status={"state": "error"}))
     assert "Update status unavailable" in _stats_banner(
         stats, _payload(running_version="1.8.2"))
     assert "Update status unavailable" in _stats_banner(stats, None)
+    assert "Not checked yet" in _stats_banner(stats, _payload())
 
 
 def test_update_ignores_late_api_response_after_navigation():
@@ -557,7 +544,7 @@ pending.then(()=>console.log(JSON.stringify(root.innerHTML)))
 def test_stats_ignores_late_update_response_after_navigation():
     """An extra Stats update-status fetch must respect page generation."""
     start = ui.JS.index("RENDER.stats=async()=>")
-    stop = ui.JS.index("RENDER.queue=async()=>", start)
+    stop = ui.JS.index("  enhancePlatformSelect(", start)
     setup = _BASE.replace(
         "const j=async()=>data;",
         "let activePage='stats',pageVersion=1,resume;"
@@ -565,18 +552,23 @@ def test_stats_ignores_late_update_response_after_navigation():
         ":url==='/api/v1/update'?new Promise(resolve=>{resume=resolve;})"
         ":Promise.reject(new Error('optional audit unavailable'));",
     )
-    script = setup + _helpers() + ui.JS[start:stop] + """
-const pending=RENDER.stats();
-root.innerHTML='<div>New page</div>';
-activePage='status';pageVersion=2;
-resume(data.update);
-pending.then(()=>console.log(JSON.stringify(root.innerHTML)))
-  .catch(e=>{console.error(String(e));process.exitCode=1;});
+    duration_start = ui.JS.index("function playDuration(")
+    duration_end = ui.JS.index("async function gameJournal(", duration_start)
+    duration_helper = ui.JS[duration_start:duration_end]
+    script = setup + _helpers() + duration_helper + "const num=String, PLATFORMS=[];" + ui.JS[start:stop] + "};" + """
+RENDER.stats().then(async()=>{
+  const updateState=$('#stats-update-state');
+  root.innerHTML='<div>New page</div>';
+  activePage='status';pageVersion=2;
+  resume(data.update);
+  await new Promise(resolve=>setImmediate(resolve));
+  console.log(JSON.stringify([root.innerHTML,updateState.innerHTML]));
+}).catch(e=>{console.error(String(e));process.exitCode=1;});
 """
     assert json.loads(_node(script, {
         "stats": {"version": "1.8.1"},
         "update": _payload(),
-    })) == "<div>New page</div>"
+    })) == ["<div>New page</div>", ""]
 
 
 def test_status_ignores_late_health_response_after_navigation():
@@ -605,18 +597,16 @@ def test_stats_and_status_share_verified_build_metadata():
     assert "esc(statusVersionLabel(h.build,h.version,h.installed_channel,h))" in source
     assert "installedBuildIdentity(build,data.running_version,nightlyRevision)" in source
     assert "installedBuildIdentity(build,runningVersion)" in source
-    assert "up.running_version===s.version?up.build:null,s.version" in source
+    assert "if(up?.running_version===s.version)" in source
+    assert "statusVersionLabel(up.build,s.version,channel,up.check_status)" in source
     result = json.loads(_node(_helpers() + """
-const esc=String;
 const official={type:'development',source_ref:'refs/heads/main',
   source_repository:'BlizzHacker/romarr',source_revision:'a'.repeat(40)};
 const fork={...official,source_repository:'TenchiMisaki/romarr'};
-console.log(JSON.stringify([buildIdentityLine(official,'0.0.0+unknown'),
-  buildIdentityLine(fork,'0.0.0+unknown')]));
+console.log(JSON.stringify([installedBuildIdentity(official,'0.0.0+unknown').label,
+  installedBuildIdentity(fork,'0.0.0+unknown').label]));
 """, {}))
-    assert "<b>Nightly · aaaaaaaa</b>" in result[0]
-    assert "<b>Development · aaaaaaaa</b>" in result[1]
-    assert all("<code>refs/heads/main</code>" in line for line in result)
+    assert result == ["Nightly · aaaaaaaa", "Development · aaaaaaaa"]
     for marker in ("RENDER.stats=async()=>", "RENDER.status=async()=>",
                    "RENDER.update=async()=>", "RENDER.queue=async()=>"):
         assert marker in source
@@ -848,7 +838,7 @@ def test_nightly_update_shows_the_verified_candidate_when_the_date_is_missing():
     assert f'<code class="update-build-revision" title="{"b" * 40}">bbbbbbbb</code>' in html
 
 
-def test_stats_nightly_banner_reports_revisions_not_release_versions():
+def test_stats_nightly_banner_leaves_release_details_on_update():
     """Stats must not describe a Nightly check as a stable release update."""
     running, latest = "a" * 40, "b" * 40
     update = _payload(
@@ -856,8 +846,8 @@ def test_stats_nightly_banner_reports_revisions_not_release_versions():
         check_status={"state": "available", "channel": "nightly",
                       "running_revision": running, "latest_revision": latest})
     banner = _stats_banner({"version": "0.0.0+unknown"}, update)
-    assert "Nightly revision" in banner and "bbbbbbbb" in banner
-    assert "aaaaaaaa" in banner
+    assert "Update available" in banner and 'href="#update"' in banner
+    assert "bbbbbbbb" not in banner and "aaaaaaaa" not in banner
     assert "1.8.1 is available" not in banner
 
 
