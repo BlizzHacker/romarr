@@ -10398,10 +10398,30 @@ RENDER.general=async()=>{
      'Stable follows published releases. RC, Beta and Alpha include more stable releases too and require manual application. Nightly follows main by exact revision. PR previews are separate, explicit choices under System → Updates.'))
   +chk('auto_update_plugins',esc(t('Update ROM Hub plugins daily from their sources')),
        SETTINGS.auto_update_plugins)
+  +`<details class="adv">
+    <summary>${esc(t('Pair a device'))}</summary>
+    <div class="field"><label for="g-pair-address">${esc(t('HTTPS server address'))}</label>
+      <input id="g-pair-address" type="url" maxlength="275"
+             placeholder="https://romarr.example.org"
+             value="${esc(SETTINGS.public_url || location.origin)}"></div>
+    <button class="btn ghost" id="g-pair-show" type="button">${esc(t('Show pairing QR code'))}</button>
+    <p class="help" id="g-pair-status" role="status"></p>
+    <div id="g-pair-result" hidden>
+      <canvas id="g-pair-qr" role="img" aria-label="${esc(t('Device pairing QR code'))}"></canvas>
+      <div class="field"><label for="g-pair-link">${esc(t('Pairing link'))}</label>
+        <input id="g-pair-link" type="text" readonly></div>
+    </div>
+  </details>`
   +`<h3 style="margin-top:18px">${esc(t('Security'))}</h3>
     <div class="row" style="gap:8px;align-items:center;margin:8px 0">
       <button class="btn ghost" id="g-key" type="button">${esc(t('Reveal API key'))}</button>
       <code id="g-keyout" style="font-size:12px;color:var(--dim)"></code></div>`
+  +(SETTINGS.account_roles_enabled?`<details class="adv" id="g-requests">
+    <summary>${esc(t('Account requests'))}</summary>
+    <p role="status" id="g-request-message"></p>
+    <button type="button" class="mini" id="g-request-reload" hidden>Retry</button>
+    <ul id="g-request-list"></ul>
+  </details>`:'')
   +`<details class="adv"><summary>Advanced: Scheduler intervals (The clock)</summary>
     <h3 style="margin-top:12px">${esc(t('The clock'))}</h3>
     <p class="help">How often the scheduled jobs run. Zero turns a job off;
@@ -10566,6 +10586,110 @@ RENDER.general=async()=>{
   +fld('redis_password','Redis password (optional)',SETTINGS.redis_password||'','password','autocomplete="new-password"')
   +`<p class="help" id="g-storage"></p></details>`,
   ()=>{
+    const requestPanel=$('#g-requests');
+    if(requestPanel){
+      const message=$('#g-request-message'), list=$('#g-request-list'), retry=$('#g-request-reload');
+      const requestLabels={pending:'Pending review',approved:'Approved',declined:'Declined'};
+      const decisions=new Map(), reviewing=new Set();
+      let loadVersion=0;
+      async function loadAccountRequests(){
+        const version=++loadVersion;
+        retry.hidden=true;
+        let items;
+        try{
+          const result=await j('/api/v1/account-requests');
+          if(!Array.isArray(result.items)) throw new Error(result.error);
+          items=result.items;
+        } catch(_){
+          if(version!==loadVersion||!requestPanel.isConnected) return;
+          message.textContent=t('Could not load account requests.');
+          retry.hidden=false;
+          return;
+        }
+        if(version!==loadVersion||!requestPanel.isConnected) return;
+        list.replaceChildren();
+        message.textContent=items.length?'':t('No account requests.');
+        items.forEach(item=>{
+          const row=document.createElement('li'), description=document.createElement('span');
+          const status=decisions.get(item.id)||item.status;
+          const describe=value=>[item.title,item.platform,item.username,t(requestLabels[value])].join(' · ');
+          description.textContent=describe(status);
+          row.append(description);
+          if(status==='pending'){
+            [['approved','Approve request'],['declined','Decline request']].forEach(([decision,label])=>{
+              const button=document.createElement('button');
+              button.type='button';
+              button.className='mini';
+              button.textContent=t(label);
+              button.disabled=reviewing.has(item.id);
+              button.onclick=async()=>{
+                reviewing.add(item.id);
+                ++loadVersion;
+                row.querySelectorAll('button').forEach(control=>control.disabled=true);
+                let saved=false;
+                try{
+                  const result=await j('/api/v1/account-requests',{
+                    method:'PUT',headers:{'Content-Type':'application/json','X-ROMarr-Request':'1'},
+                    body:JSON.stringify({id:item.id,status:decision}),
+                  });
+                  saved=result.ok===true;
+                } catch(_) {}
+                reviewing.delete(item.id);
+                if(!saved){
+                  message.textContent=t('Could not save the request decision.');
+                  if(row.isConnected) row.querySelectorAll('button').forEach(control=>control.disabled=false);
+                  retry.hidden=false;
+                  return;
+                }
+                decisions.set(item.id,decision);
+                description.textContent=describe(decision);
+                await loadAccountRequests();
+              };
+              row.append(' ',button);
+            });
+          }
+          list.append(row);
+        });
+      }
+      retry.onclick=loadAccountRequests;
+      requestPanel.addEventListener('toggle',()=>{
+        if(requestPanel.open) loadAccountRequests();
+      });
+    }
+    const pairButton=$('#g-pair-show');
+    const pairResult=$('#g-pair-result');
+    $('#g-pair-address').oninput=()=>{ pairResult.hidden=true; $('#g-pair-status').textContent=''; };
+    pairButton.onclick=async()=>{
+      const address=$('#g-pair-address').value.trim();
+      pairButton.disabled=true;
+      pairResult.hidden=true;
+      $('#g-pair-status').textContent='';
+      try {
+        const result=await j('/api/v1/device-pairing/qr',{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({address}),
+        });
+        if(activePage!=='general'||pageVersion!==opVer||$('#g-pair-address').value.trim()!==address) return;
+        if(result.error||!result.rows?.length) throw new Error();
+        const canvas=$('#g-pair-qr'), scale=Math.max(3,Math.floor(232/result.rows.length));
+        canvas.width=canvas.height=result.rows.length*scale;
+        const context=canvas.getContext('2d');
+        context.fillStyle='#fff';
+        context.fillRect(0,0,canvas.width,canvas.height);
+        context.fillStyle='#000';
+        result.rows.forEach((row,y)=>[...row].forEach((cell,x)=>{
+          if(cell==='1') context.fillRect(x*scale,y*scale,scale,scale);
+        }));
+        $('#g-pair-link').value=result.link;
+        $('#g-pair-status').textContent=t('Copy the scanned text and paste it through Paste pairing invitation in the Android app.');
+        pairResult.hidden=false;
+      } catch (_) {
+        if(activePage==='general'&&pageVersion===opVer)
+          $('#g-pair-status').textContent=t('Enter an HTTPS server address.');
+      } finally {
+        pairButton.disabled=false;
+      }
+    };
     wireLancachePrefill();
     j('/api/v1/system/storage').then(st=>{const n=$('#g-storage');if(n)n.textContent=
       'State: '+(st.state||'')+' · Cache: '+((st.cache||{}).backend||'memory')

@@ -15,11 +15,19 @@ from __future__ import annotations
 import pathlib
 import re
 
+from . import account_roles
+
 VERSION = "3.1.0"
 
 #: One line per route. Anything served and not described here fails the test,
 #: which is the whole mechanism keeping this honest.
 DESCRIPTIONS: dict[str, tuple[str, str]] = {
+    account_roles.ACCOUNT: ("GET", "Return the role and identity of the current ROMarr account."),
+    account_roles.INBOX: ("GET", "List personal account requests, or all requests for an owner."),
+    account_roles.LIBRARY: ("GET", "List library items visible to a member."),
+    account_roles.DOWNLOAD: ("GET", "Download a library file visible to a member by its scoped ID."),
+    account_roles.KEYS: ("GET", "List scoped API keys in the current OIDC account."),
+    "/api/v1/account-platforms": ("GET", "List supported platforms for a member account."),
     "/api/v1/soundtracks/game": ("GET", "What soundtrack RomM holds for a game (`id` = RomM game id) and what ROMarr added."),
     "/api/v1/soundtracks/search": ("GET", "Ranked soundtrack candidates from the enabled sources, plus manual-search links."),
     "/api/v1/soundtracks/torrents": ("GET", "Indexer search for a soundtrack with hand-typed terms; results are unscored."),
@@ -567,6 +575,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/system/apikey": ("GET", "The API key, for the Settings page. "
                                      "Authenticated, unlike safe_settings "
                                      "which exists to strip credentials."),
+    "/api/v1/device-pairing/qr": ("POST", "Render an address-only device invitation as a QR matrix. "
+                                 "Input {address} is an HTTPS origin. Credentials are never included."),
     "/api/v1/totp/enroll": ("POST", "Generate a TOTP secret and backup "
                                     "codes; two-factor gates sign-in from "
                                     "then on."),
@@ -712,6 +722,9 @@ def served_routes(source: str | None = None) -> set[str]:
     # exactly that with /api/v1/webhook.
     for group in re.findall(r'route\.path in \(([^)]*)\)', source):
         found.update(re.findall(r'"(/[^"]*)"', group))
+    if "return self._guard(lambda: self._account_route(" in source:
+        found.update((account_roles.ACCOUNT, account_roles.INBOX, account_roles.LIBRARY,
+                      account_roles.DOWNLOAD, account_roles.KEYS, "/api/v1/account-platforms"))
     if 'route.path.startswith("/api/v1/cloud/")' in source:
         # Cloud storage dispatches through cloud_routes, which lists its paths.
         from .cloud_routes import GET_PATHS, POST_PATHS
@@ -805,6 +818,14 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
     for path in sorted(DESCRIPTIONS):
         method, summary = DESCRIPTIONS[path]
         paths[path] = _operation(path, method, summary)
+    for route, method, summary in (
+        (account_roles.INBOX, "POST", "Submit a request from a member or request-only account."),
+        (account_roles.INBOX, "PUT", "Record an owner's approval or decline for an account request."),
+        (account_roles.INBOX, "DELETE", "Remove an account request as the owner."),
+        (account_roles.KEYS, "POST", "Create a 24-hour personal key from an OIDC session."),
+        (account_roles.KEYS, "DELETE", "Revoke a personal key by ID."),
+    ):
+        paths[route].update(_operation(route, method, summary))
     paths["/api/v1/game/manual"].update(_operation(
         "/api/v1/game/manual", "POST",
         "Attach or clear a manual for a game: {platform,id,library_id?,source?,kind:local|link|archive|clear,name?,url?,identifier?}."))

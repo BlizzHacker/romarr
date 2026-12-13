@@ -310,7 +310,7 @@ def test_a_disabled_list_is_left_alone(tmp_path):
     assert s.store.missing() == []
 
 
-def test_update_check_notices_a_newer_release(tmp_path, monkeypatch):
+def test_update_check_notices_a_newer_release(tmp_path, monkeypatch, unmanaged_update_channel):
     s = svc(tmp_path)
     monkeypatch.setattr("romarr.app.VERSION", "1.6.0")
     told = []
@@ -341,7 +341,7 @@ def test_update_check_notices_a_newer_release(tmp_path, monkeypatch):
     assert len(told) == 1
 
 
-def test_update_check_survives_github_being_down(tmp_path, monkeypatch, caplog):
+def test_update_check_survives_github_being_down(tmp_path, monkeypatch, caplog, unmanaged_update_channel):
     s = svc(tmp_path)
     import requests as _requests
 

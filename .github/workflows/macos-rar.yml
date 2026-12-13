@@ -1,0 +1,76 @@
+name: macOS archive tools
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  macos-rar:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install test dependencies and RAR tools
+        run: |
+          python -m pip install --only-binary :all: --require-hashes -r locks/ci.txt
+          brew install unar
+          command -v unar
+          command -v lsar
+      - name: Install and verify RAR-capable 7-Zip
+        run: |
+          # The Homebrew sevenzip formula omits the RAR decoders.
+          tool_dir="$RUNNER_TEMP/romarr-sevenzip"
+          mkdir "$tool_dir"
+          archive="$tool_dir/7z2605-mac.tar.xz"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$archive" \
+            https://github.com/ip7z/7zip/releases/download/26.05/7z2605-mac.tar.xz
+          printf '%s  %s\n' 12ef6830317743cfd3f0ab1724bde43fcc270d8b6d8564f8c12c2a2b7f993570 "$archive" \
+            | shasum -a 256 -c -
+          tar -xJf "$archive" -C "$tool_dir" 7zz License.txt
+          PYTHONPATH="$GITHUB_WORKSPACE" python - "$tool_dir/7zz" <<'PYCODE'
+          import sys
+          from romarr.library import _reads_rar
+
+          if not _reads_rar(sys.argv[1]):
+              raise SystemExit("The pinned 7-Zip binary does not provide the required RAR decoders.")
+          PYCODE
+          echo "$tool_dir" >> "$GITHUB_PATH"
+      - name: Require the RAR extraction and import cases to pass
+        run: |
+          report="$RUNNER_TEMP/macos-rar.xml"
+          status=0
+          python -m pytest -q --junitxml="$report" \
+            tests/test_decompress_engines.py::test_a_real_split_rar_set_extracts_with_7zip \
+            tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc \
+            tests/test_split_rar_sets.py::test_missing_last_volume_fails_instead_of_importing_a_short_image \
+            tests/test_split_rar_sets.py::test_bracketed_member_name_is_matched_literally \
+            tests/test_split_rar_sets.py::test_single_rar_download_uses_the_rar_tool \
+            tests/test_split_rar_sets.py::test_a_one_part_numbered_set_opens_with_either_tool \
+            tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool \
+            >"$RUNNER_TEMP/macos-rar.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status in the RAR extraction and import tests."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          skipped = sum(case.find("skipped") is not None for case in cases)
+          unsuccessful = sum(case.find("failure") is not None or case.find("error") is not None
+                             for case in cases)
+          if len(cases) != 21 or skipped or unsuccessful:
+              raise SystemExit(f"Expected 21 passing RAR cases. Collected: {len(cases)}, "
+                               f"skipped: {skipped}, failed or errored: {unsuccessful}.")
+          print("All 21 RAR cases passed.")
+          PY
