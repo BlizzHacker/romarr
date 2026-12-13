@@ -1671,6 +1671,8 @@ LIBRARY_TYPES = {
         "fields": [
             _FIELD("url", "URL", help="Internal or LAN GG Requestz URL, e.g. http://192.168.0.181:3000"),
             _FIELD("public_url", "Browser URL", help="Public GG Requestz URL, e.g. https://gamereq.example.com"),
+            _FIELD("username", "Username or Email (optional)", help="Optional GG Requestz basic-auth account for automatic shell sign-in"),
+            _FIELD("password", "Password (optional)", "secret"),
             _FIELD("api_key", "API Key (optional)", "secret"),
         ],
     },

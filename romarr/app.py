@@ -14026,6 +14026,23 @@ class ROMarr:
             headers["Accept"] = accept
         if range_header:
             headers["Range"] = range_header
+        if method.upper() in ("POST", "PUT", "PATCH", "DELETE"):
+            # SvelteKit / CSRF-protected web apps (e.g. GG Requestz) require
+            # Origin to match their own origin on proxied form/API writes.
+            headers["Origin"] = origin
+        if (with_credentials and str(creds.get("type") or "").lower() == "ggrequestz"
+                and creds.get("username") and creds.get("password")
+                and not session.cookies):
+            try:
+                session.post(
+                    f"{origin}/login/basic?/login",
+                    data={"identifier": creds["username"], "password": creds["password"]},
+                    headers={"Origin": origin, "Referer": f"{origin}/login/basic"},
+                    timeout=8,
+                    allow_redirects=False,
+                )
+            except _requests.RequestException:
+                pass
         if with_credentials and creds.get("api_key") and not auth:
             _kind = str(creds.get("type") or "").lower()
             if is_jellyfin:
@@ -15503,7 +15520,8 @@ def has_unsafe_path_segments(path: str) -> bool:
 
 def is_portal_asset(path: str) -> bool:
     """Whether `path` is a static asset or manifest requested by the embedded portal shell."""
-    if path.startswith(("/assets/", "/_next/", "/_app/", "/static/", "/emulatorjs/", "/web/")):
+    if path.startswith(("/assets/", "/_next/", "/_app/", "/static/", "/emulatorjs/", "/web/",
+                        "/js/", "/css/", "/fonts/", "/img/")):
         return True
     if path in ("/site.webmanifest", "/manifest.webmanifest", "/manifest.json",
                 "/apple-touch-icon.png", "/safari-pinned-tab.svg",
