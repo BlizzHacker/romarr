@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "ink-on-cotton",
+  "name": "Ink on Cotton",
+  "author": "ROMarr",
+  "description": "Plain high-contrast geometry with no decoration or moving texture.",
+  "base": "light",
+  "radius": "sharp",
+  "colors": {
+    "bg": "#fbfaf9",
+    "surface": "#fbfbfa",
+    "surface-2": "#f2f2ee",
+    "surface-3": "#e4e4dd",
+    "rail": "#f4f4f2",
+    "rail-2": "#e9e8e2",
+    "line": "#acaa95",
+    "line-soft": "#c5c1b5",
+    "fg": "#1f1d12",
+    "fg-2": "#3d3924",
+    "dim": "#605b3e",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#ebebe6",
+    "accent": "#1e4a8f"
+  }
+}

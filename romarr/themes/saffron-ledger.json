@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "saffron-ledger",
+  "name": "Saffron Ledger",
+  "author": "ROMarr",
+  "description": "Warm stock, ink-colored typography and editorial rules.",
+  "base": "sepia",
+  "radius": "sharp",
+  "font": "serif",
+  "colors": {
+    "bg": "#f6f3ed",
+    "surface": "#fbfaf8",
+    "surface-2": "#efede0",
+    "surface-3": "#e5e3cb",
+    "rail": "#f1ebe4",
+    "rail-2": "#e8e5d2",
+    "line": "#baac76",
+    "line-soft": "#cdbc9b",
+    "fg": "#1f1b12",
+    "fg-2": "#3d3624",
+    "dim": "#60573e",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#eae9d6",
+    "accent": "#8f481e"
+  }
+}

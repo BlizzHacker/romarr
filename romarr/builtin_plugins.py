@@ -43,6 +43,9 @@ class BuiltinPlugin:
     #: How the plugin relates to the upstream licence, stated plainly.
     licence_note: str = ""
     default_enabled: bool = False
+    #: For a "send to" target: frontend, emulator, handheld, fpga, flashcart
+    #: or ode (see romarr.targets.base.KINDS). Empty for other plugins.
+    kind: str = ""
 
 
 PLUGINS: dict[str, BuiltinPlugin] = {
@@ -61,6 +64,28 @@ PLUGINS: dict[str, BuiltinPlugin] = {
                       "for ROMarr from RetroBridge's documented behaviour."),
     ),
 }
+
+
+def _add_send_to_targets() -> None:
+    """Every "send to" target (romarr/targets) as a built-in plugin.
+
+    Each one is its own switch, off until enabled, so the Plugins list names
+    every device, frontend and emulator ROMarr can fill, and turning one off
+    closes its routes as well as its card on the Send to devices page.
+    """
+    from .targets import LOAD_PROBLEMS, registry
+
+    for target in registry().values():
+        if target.slug in PLUGINS:
+            LOAD_PROBLEMS.append(f"{target.slug}: clashes with built-in plugin of that name")
+            continue
+        PLUGINS[target.slug] = BuiltinPlugin(
+            slug=target.slug, name=target.name, summary=target.summary,
+            page="targets", credit=target.credit, upstream_url=target.upstream_url,
+            licence_note=target.licence_note, kind=target.kind)
+
+
+_add_send_to_targets()
 
 
 def _table(settings: dict) -> dict:

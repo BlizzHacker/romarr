@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "apricot-workspace",
+  "name": "Apricot Workspace",
+  "author": "ROMarr",
+  "description": "Soft workstation plastic with chromatic edge rules and bright paperlike workspace.",
+  "base": "light",
+  "radius": "default",
+  "font": "rounded",
+  "style": "bevel",
+  "texture": "grid",
+  "colors": {
+    "bg": "#f6f2ee",
+    "surface": "#f9f7f4",
+    "surface-2": "#efeae2",
+    "surface-3": "#e4decd",
+    "rail": "#f1eae5",
+    "rail-2": "#e8e0d4",
+    "line": "#b89d7a",
+    "line-soft": "#cbb29f",
+    "fg": "#1f1812",
+    "fg-2": "#3d3024",
+    "dim": "#604f3e",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#eae5d8",
+    "accent": "#8f1e3e"
+  }
+}

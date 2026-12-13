@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "iris-overpass",
+  "name": "Iris Overpass",
+  "author": "ROMarr",
+  "description": "Glazed panels and horizons drawn from the last light of evening.",
+  "base": "dark",
+  "radius": "round",
+  "style": "glass",
+  "texture": "glow",
+  "colors": {
+    "bg": "#1d0e1f",
+    "surface": "#24142c",
+    "surface-2": "#2e1b3c",
+    "surface-3": "#362550",
+    "rail": "#1c1022",
+    "rail-2": "#3c1b3a",
+    "line": "#753777",
+    "line-soft": "#472755",
+    "fg": "#f9f4fa",
+    "fg-2": "#e8d7ea",
+    "dim": "#c5a4cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#1c2014",
+    "accent": "#c7f084"
+  }
+}

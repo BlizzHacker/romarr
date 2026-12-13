@@ -72,7 +72,7 @@ class _NoWholeReads(_PathSource):
 
 
 def test_verify_set_does_not_read_members_whole(tmp_path: Path):
-    (tmp_path / "Game (USA).cue").write_text('FILE "Game (USA).bin" BINARY\n')
+    (tmp_path / "Game (USA).cue").write_bytes(b'FILE "Game (USA).bin" BINARY\n')
     (tmp_path / "Game (USA).bin").write_bytes(b"\x00" * 4096)
 
     class Dats:

@@ -496,6 +496,14 @@ def _claim_groups(claims: dict) -> tuple[str, ...]:
     return tuple(seen.keys())
 
 
+def signature_verification_enabled(settings: dict, env=None) -> bool:
+    """Read the effective signature check, with environment taking precedence."""
+    verify = (env or {}).get("ROMARR_OIDC_VERIFY_SIGNATURE")
+    if verify is None:
+        verify = settings.get("oidc_verify_signature")
+    return verify is None or str(verify).strip().lower() not in ("0", "false", "no", "off", "")
+
+
 def client_from_settings(settings: dict, env=None, session=None) -> OidcClient | None:
     """Build the OIDC client from stored settings + environment, or None when
     it is not configured. Environment wins over stored settings, so an
@@ -518,13 +526,6 @@ def client_from_settings(settings: dict, env=None, session=None) -> OidcClient |
     emails = settings.get("oidc_allowed_emails") or []
     if isinstance(emails, str):
         emails = [e for e in emails.replace(",", " ").split() if e]
-    # Not through pick(): a stored False is a value, and `or` would read it as
-    # absent and restore the default — the off switch that cannot be switched.
-    verify = env.get("ROMARR_OIDC_VERIFY_SIGNATURE")
-    if verify is None:
-        verify = settings.get("oidc_verify_signature")
-    if verify is None:
-        verify = True
     return OidcClient(
         issuer=issuer,
         client_id=client_id,
@@ -539,6 +540,5 @@ def client_from_settings(settings: dict, env=None, session=None) -> OidcClient |
         jwks_uri=pick("ROMARR_OIDC_JWKS_URL", "oidc_jwks_uri"),
         userinfo_url=pick("ROMARR_OIDC_USERINFO_URL", "oidc_userinfo_url"),
         session=session,
-        verify_signature=(str(verify).strip().lower()
-                          not in ("0", "false", "no", "off", "")),
+        verify_signature=signature_verification_enabled(settings, env),
     )

@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "archive-briar",
+  "name": "Archive Briar",
+  "author": "ROMarr",
+  "description": "Warm stock, ink-colored typography and editorial rules.",
+  "base": "sepia",
+  "radius": "sharp",
+  "font": "serif",
+  "texture": "dots",
+  "colors": {
+    "bg": "#f5f5eb",
+    "surface": "#fafbf6",
+    "surface-2": "#ecefde",
+    "surface-3": "#dde4c9",
+    "rail": "#f0efe2",
+    "rail-2": "#e4e7d0",
+    "line": "#b1b975",
+    "line-soft": "#cccb9a",
+    "fg": "#1e1f12",
+    "fg-2": "#3b3d24",
+    "dim": "#5f603e",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#e3e9d4",
+    "accent": "#1e8f35"
+  }
+}

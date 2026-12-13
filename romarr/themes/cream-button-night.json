@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "cream-button-night",
+  "name": "Cream Button Night",
+  "author": "ROMarr",
+  "description": "Handheld-inspired dot texture, shaded cases and low-luminance screens.",
+  "base": "dark",
+  "radius": "default",
+  "font": "mono",
+  "colors": {
+    "bg": "#201e0e",
+    "surface": "#2d2914",
+    "surface-2": "#39341a",
+    "surface-3": "#4f4623",
+    "rail": "#221c0f",
+    "rail-2": "#37391a",
+    "line": "#7c7b38",
+    "line-soft": "#594b28",
+    "fg": "#fafaf4",
+    "fg-2": "#eae8d7",
+    "dim": "#cbc6a4",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#1d1612",
+    "accent": "#f0aa84"
+  }
+}

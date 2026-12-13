@@ -25,8 +25,10 @@ PLAYER_SHIM = r"""
     const fail=()=>node.dispatchEvent(new Event('error'));
     const bundledRoot=rw(assetRoot);
     const attach=()=>{
-      if(stillHere())append.call(destination,node);
-      else fail();
+      if(stillHere()){
+        if(typeof romarrObserveBrowserPlay==='function')romarrObserveBrowserPlay();
+        append.call(destination,node);
+      }else fail();
     };
     const bundled=()=>{
       window.EJS_pathtodata=bundledRoot;
@@ -54,5 +56,116 @@ PLAYER_SHIM = r"""
     start();
     return node;
   };
+})();
+"""
+
+# EmulatorJS sets these documented callbacks before its loader is attached.
+# The wrapper uses the original same-origin fetch so the portal's RomM proxy
+# never rewrites or forwards private journal events.
+PLAY_TRACKER = r"""
+const romarrObserveBrowserPlay=(function(){
+  const pathId=()=>location.pathname.match(/^\/rom\/(\d{1,18})\/ejs\/?$/)?.[1]||'';
+  const endpoint='/api/v1/backlog/browser-play';
+  const idleLimit=5*60*1000;
+  const interval=15000;
+  let tab=null, bound='', timer=null, padState='';
+  const visible=()=>document.visibilityState==='visible'&&document.hasFocus();
+  function emit(data,keepalive=false){
+    return _f.call(window,endpoint,{method:'POST',credentials:'same-origin',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify(data),keepalive})
+      .then(r=>r.ok?r.json():{}).catch(()=>({}));
+  }
+  function stop(row,credit){
+    if(row.token){
+      const token=row.token;
+      row.token='';
+      emit({action:'end',token,credit},true);
+    }
+    row.epoch++;
+    row.loading=false;
+  }
+  function canCount(row){
+    return row.started&&row.id===pathId()&&visible()&&Date.now()-row.used<idleLimit;
+  }
+  async function begin(row){
+    if(row.loading||row.token||row.unsupported||!canCount(row))return;
+    row.loading=true;
+    const epoch=++row.epoch;
+    const response=await emit({action:'begin',target:TARGET,rom_id:row.id});
+    if(tab!==row||row.epoch!==epoch){
+      if(response.token)emit({action:'end',token:response.token,credit:false},true);
+      return;
+    }
+    row.loading=false;
+    if(response.token)row.token=response.token;
+    else row.unsupported=true;
+  }
+  function tick(){
+    const row=tab;
+    if(!row||!row.started)return;
+    if(row.id!==pathId()){stop(row,false);row.started=false;return;}
+    if(visible()){
+      try{
+        const pads=Array.from(navigator.getGamepads?.()||[]);
+        const next=pads.map(p=>p?p.buttons.map(b=>b.pressed?'1':'0').join('')+
+          p.axes.map(n=>n>0.5?'1':n< -0.5?'2':'0').join(''):'').join('|');
+        if(next!==padState&&/[12]/.test(next))row.used=Date.now();
+        padState=next;
+      }catch(_){}
+    }
+    if(!canCount(row)){stop(row,false);return;}
+    if(!row.token){begin(row);return;}
+    if(row.sending)return;
+    row.sending=true;
+    const current=row.token;
+    emit({action:'pulse',token:current,credit:true}).then(result=>{
+      row.sending=false;
+      if(row.token===current&&!result.tracked)row.token='';
+    });
+  }
+  function input(event){
+    if(!event.isTrusted||!tab?.started||tab.id!==pathId()||!visible())return;
+    tab.used=Date.now();
+    begin(tab);
+  }
+  for(const name of ['pointerdown','keydown','touchstart'])
+    window.addEventListener(name,input,{capture:true,passive:true});
+  const onAway=()=>{
+    if(tab?.started)stop(tab,tab.id===pathId()&&Date.now()-tab.used<idleLimit);
+  };
+  document.addEventListener('visibilitychange',()=>{
+    if(document.visibilityState!=='visible')onAway();
+  });
+  window.addEventListener('blur',onAway);
+  window.addEventListener('pagehide',onAway);
+  function observe(){
+    const id=pathId();
+    if(!id||typeof _f!=='function')return;
+    if(!timer)timer=setInterval(tick,interval);
+    const currentStart=window.EJS_onGameStart;
+    if(bound===id&&currentStart?.romarrWrapped)return;
+    bound=id;
+    const currentExit=window.EJS_onExit;
+    const priorStart=currentStart?.romarrWrapped?currentStart.romarrPrevious:currentStart;
+    const priorExit=currentExit?.romarrWrapped?currentExit.romarrPrevious:currentExit;
+    function onStart(...args){
+      try{return typeof priorStart==='function'?priorStart.apply(this,args):undefined;}
+      finally{
+        if(pathId()===id){
+          if(tab)stop(tab,false);
+          tab={id,started:true,used:Date.now(),token:'',epoch:0,loading:false,sending:false,unsupported:false};
+          begin(tab);
+        }
+      }
+    }
+    function onExit(...args){
+      if(tab?.id===id){stop(tab,true);tab.started=false;}
+      if(typeof priorExit==='function')return priorExit.apply(this,args);
+    }
+    onStart.romarrWrapped=onExit.romarrWrapped=true;
+    onStart.romarrPrevious=priorStart;onExit.romarrPrevious=priorExit;
+    window.EJS_onGameStart=onStart;window.EJS_onExit=onExit;
+  }
+  return observe;
 })();
 """

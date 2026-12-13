@@ -39,7 +39,7 @@ def issue_draft(title, body):
 
 
 def _move_no_replace(source, destination, *, source_dir_fd=None, destination_dir_fd=None):
-    """Atomically rename without replacement, anchored to pinned parents on Linux/Android."""
+    """Atomically rename without replacement, anchored to pinned parents on Linux, Android and macOS."""
     if sys.platform == "win32":
         _windows_move(source, destination, source_dir_fd, destination_dir_fd)
         return
@@ -60,6 +60,22 @@ def _move_no_replace(source, destination, *, source_dir_fd=None, destination_dir
                 raise OSError(errno.ENOSYS, "Non-overwriting move is unavailable")
             result = libc.syscall(ctypes.c_long(number), ctypes.c_int(args[0]), ctypes.c_char_p(args[1]),
                                   ctypes.c_int(args[2]), ctypes.c_char_p(args[3]), ctypes.c_uint(args[4]))
+        if result:
+            code = ctypes.get_errno()
+            raise OSError(code, os.strerror(code))
+        return
+    if sys.platform == "darwin":
+        # macOS has had the same primitive since 10.12: renameatx_np with
+        # RENAME_EXCL fails with EEXIST instead of replacing the destination.
+        # Its AT_FDCWD is -2, not Linux's -100.
+        import ctypes
+        libc = ctypes.CDLL(None, use_errno=True)
+        fn = libc.renameatx_np
+        fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+        fn.restype = ctypes.c_int
+        result = fn(source_dir_fd if source_dir_fd is not None else -2, os.fsencode(source),
+                    destination_dir_fd if destination_dir_fd is not None else -2,
+                    os.fsencode(destination), 0x00000004)
         if result:
             code = ctypes.get_errno()
             raise OSError(code, os.strerror(code))
@@ -121,7 +137,7 @@ def _windows_handle(path, directory, parent=None, create=False):
     return handle
 
 
-def _windows_relative_open(parent, name, directory, *, create=False, deleting=False):
+def _windows_relative_open(parent, name, directory, *, create=False, deleting=False, exclusive_write=False):
     """Open one entry through an existing directory handle, without reparse traversal."""
     import ctypes
     from ctypes import wintypes
@@ -150,10 +166,16 @@ def _windows_relative_open(parent, name, directory, *, create=False, deleting=Fa
                           ctypes.POINTER(StatusBlock), ctypes.c_void_p, wintypes.ULONG, wintypes.ULONG,
                           wintypes.ULONG, wintypes.ULONG, ctypes.c_void_p, wintypes.ULONG]
     open_file.restype = wintypes.LONG
+    if exclusive_write and (directory or create or deleting):
+        raise ValueError("Exclusive staging must create one new regular file")
     access = (0xa0 if directory else 0x80000000) | (0x10000 if deleting else 0) | 0x100000
+    if exclusive_write:
+        access = 0x40000000 | 0x10000 | 0x100000  # GENERIC_WRITE | DELETE | SYNCHRONIZE
     options = 0x00200000 | 0x20 | (1 if directory else 0x40)
+    share = 0 if exclusive_write else (3 if directory else 1)
+    disposition = 2 if exclusive_write else (3 if create else 1)  # FILE_CREATE, never overwrite
     status = open_file(ctypes.byref(handle), access, ctypes.byref(attributes), ctypes.byref(io), None,
-                       0, 3 if directory else 1, 3 if create else 1, options, None, 0)
+                       0, share, disposition, options, None, 0)
     if status < 0:
         error = native.RtlNtStatusToDosError
         error.argtypes = [wintypes.LONG]
@@ -179,32 +201,128 @@ def _windows_move(source, destination, source_parent, destination_parent):
             owned.append(destination_parent)
         source_handle = _windows_relative_open(source_parent, Path(source).name, False, deleting=True)
         owned.append(source_handle)
-        name = Path(destination).name
-        if _parts(name) != [name]:
-            raise ValueError("Unsafe native destination name")
-        class RenameInformation(ctypes.Structure):
-            """Native FILE_RENAME_INFORMATION, replacement disabled."""
-            _fields_ = [("replace", wintypes.BOOLEAN), ("root", wintypes.HANDLE),
-                        ("length", wintypes.ULONG), ("name", wintypes.WCHAR * (len(name.encode("utf-16-le")) // 2 + 1))]
-        class StatusBlock(ctypes.Structure):
-            """Native I/O status for the rename request."""
-            _fields_ = [("status", ctypes.c_void_p), ("information", ctypes.c_size_t)]
-        information = RenameInformation(False, destination_parent, len(name.encode("utf-16-le")), name)
-        io = StatusBlock()
-        native = ctypes.WinDLL("ntdll")
-        rename = native.NtSetInformationFile
-        rename.argtypes = [wintypes.HANDLE, ctypes.POINTER(StatusBlock), ctypes.c_void_p,
-                           wintypes.ULONG, wintypes.ULONG]
-        rename.restype = wintypes.LONG
-        status = rename(source_handle, ctypes.byref(io), ctypes.byref(information), ctypes.sizeof(information), 10)
-        if status < 0:
-            error = native.RtlNtStatusToDosError
-            error.argtypes = [wintypes.LONG]
-            error.restype = wintypes.ULONG
-            raise ctypes.WinError(error(status))
+        _windows_rename_handle(source_handle, destination_parent, Path(destination).name)
     finally:
         for handle in reversed(owned):
             close(handle)
+
+
+def _windows_rename_handle(source_handle, destination_parent, name):
+    """Publish the already-open file to a pinned destination; never replace."""
+    import ctypes
+    from ctypes import wintypes
+    if _parts(name) != [name]:
+        raise ValueError("Unsafe native destination name")
+    class RenameInformation(ctypes.Structure):
+        """Native FILE_RENAME_INFORMATION, replacement disabled."""
+        _fields_ = [("replace", wintypes.BOOLEAN), ("root", wintypes.HANDLE),
+                    ("length", wintypes.ULONG), ("name", wintypes.WCHAR * (len(name.encode("utf-16-le")) // 2 + 1))]
+    class StatusBlock(ctypes.Structure):
+        """Native I/O status for the rename request."""
+        _fields_ = [("status", ctypes.c_void_p), ("information", ctypes.c_size_t)]
+    information = RenameInformation(False, destination_parent, len(name.encode("utf-16-le")), name)
+    io = StatusBlock()
+    native = ctypes.WinDLL("ntdll")
+    rename = native.NtSetInformationFile
+    rename.argtypes = [wintypes.HANDLE, ctypes.POINTER(StatusBlock), ctypes.c_void_p,
+                       wintypes.ULONG, wintypes.ULONG]
+    rename.restype = wintypes.LONG
+    status = rename(source_handle, ctypes.byref(io), ctypes.byref(information), ctypes.sizeof(information), 10)
+    if status < 0:
+        error = native.RtlNtStatusToDosError
+        error.argtypes = [wintypes.LONG]
+        error.restype = wintypes.ULONG
+        raise ctypes.WinError(error(status))
+
+
+def _windows_binding_id(handle):
+    """Get exact file ID and volume identity from the open directory handle."""
+    import ctypes
+    from ctypes import wintypes
+
+    class FileIdInfo(ctypes.Structure):
+        _fields_ = [("volume", ctypes.c_ulonglong), ("identifier", ctypes.c_ubyte * 16)]
+
+    class FileAttributeTagInfo(ctypes.Structure):
+        _fields_ = [("attributes", wintypes.DWORD), ("tag", wintypes.DWORD)]
+
+    info, attrs = FileIdInfo(), FileAttributeTagInfo()
+    get = ctypes.WinDLL("kernel32", use_last_error=True).GetFileInformationByHandleEx
+    get.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    get.restype = wintypes.BOOL
+    if (not get(handle, 9, ctypes.byref(attrs), ctypes.sizeof(attrs))
+            or not get(handle, 18, ctypes.byref(info), ctypes.sizeof(info))):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if attrs.attributes & 0x400 or not attrs.attributes & 0x10 or not any(info.identifier):
+        raise ValueError("Windows directory handle is not a stable non-reparse directory")
+    return info.volume, bytes(info.identifier)
+
+
+def _windows_verify_binding(path, pinned):
+    """Compare a fresh path observation directly against the pinned object."""
+    import ctypes
+    from ctypes import wintypes
+    observed = _windows_handle(path, True)
+    close = ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    try:
+        # Both opens participate in enforcing directory/non-reparse checks.
+        if _windows_binding_id(pinned) != _windows_binding_id(observed):
+            raise ValueError("A pinned library directory changed")
+    finally:
+        close(observed)
+
+
+def _windows_discard_handle(handle):
+    """Remove only the object opened for exclusive staging, not a pathname."""
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    mark = kernel.SetFileInformationByHandle
+    mark.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    mark.restype = wintypes.BOOL
+    delete = ctypes.c_bool(True)
+    if not mark(handle, 4, ctypes.byref(delete), ctypes.sizeof(delete)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def _windows_publish_new(parent, name, data, validate):
+    """Write, flush, and publish one new child using exclusively held handles."""
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+    if _parts(name) != [name]:
+        raise ValueError("Unsafe native destination name")
+    staged = ".romarr-stage-" + uuid.uuid4().hex + ".tmp"
+    close = ctypes.WinDLL("kernel32", use_last_error=True).CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    validate()
+    handle = _windows_relative_open(parent, staged, False, exclusive_write=True)
+    fd = None
+    published = False
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_WRONLY | os.O_BINARY)
+        view = memoryview(data).cast("B")
+        for start in range(0, len(view), 1024 * 1024):
+            block = view[start:start + 1024 * 1024]
+            while block:
+                written = os.write(fd, block)
+                if written <= 0:
+                    raise OSError("Incomplete Windows staging write")
+                block = block[written:]
+        os.fsync(fd)
+        validate()
+        _windows_rename_handle(handle, parent, name)
+        published = True
+    finally:
+        try:
+            if not published:
+                _windows_discard_handle(handle)
+        finally:
+            if fd is None:
+                close(handle)
+            else:
+                os.close(fd)
 
 
 class _PinnedLibrary:
@@ -262,7 +380,8 @@ class _PinnedLibrary:
             handle = _windows_handle(path, True, parent=parent, create=create)
             self.handles.append(handle)
             identity = _object_id(os.stat(path, follow_symlinks=False))
-            self.bindings.append((path, identity))
+            _windows_verify_binding(path, handle)
+            self.bindings.append((path, identity, handle))
             return handle
         if not (os.open in os.supports_dir_fd and hasattr(os, "O_NOFOLLOW")):
             raise ValueError("Secure library operations are unavailable on this platform")
@@ -274,8 +393,10 @@ class _PinnedLibrary:
             self.bindings.append((parent, component, descriptor))
         return descriptor
 
-    def parent(self, relative, create_quarantine=False):
+    def parent(self, relative, create_quarantine=False, *, create_windows_parents=False):
         """Return a pinned parent and final name without following mutable parent paths."""
+        if create_windows_parents and not self.windows:
+            raise ValueError("Native Windows directory creation is unavailable")
         components = _parts(relative)
         parent, path = self.root_fd, self.root
         for component in components[:-1]:
@@ -286,15 +407,17 @@ class _PinnedLibrary:
                         os.mkdir(component, mode=0o700, dir_fd=parent)
                 except FileExistsError:
                     pass
-            parent = self._pin(path, parent, component, create=(self.windows and create_quarantine
-                               and component == ".romarr-file-quarantine" and path.parent == self.root))
+            parent = self._pin(path, parent, component, create=(create_windows_parents or (
+                self.windows and create_quarantine and component == ".romarr-file-quarantine"
+                and path.parent == self.root)))
         self.validate()
         return parent, path, components[-1]
 
     def validate(self):
         """Refuse a detached, replaced or linked directory before any read or publication."""
         if self.windows:
-            for path, identity in self.bindings:
+            for path, identity, handle in self.bindings:
+                _windows_verify_binding(path, handle)
                 observation = os.stat(path, follow_symlinks=False)
                 if _object_id(observation) != identity or getattr(observation, "st_file_attributes", 0) & 0x400:
                     raise ValueError("A pinned library directory changed")
@@ -368,6 +491,21 @@ class _PinnedLibrary:
                 source.close()
             if fd is not None:
                 os.close(fd)
+
+    def windows_root_id(self) -> tuple[int, str]:
+        """Return a stable native identity for an open, validated Windows root."""
+        if not self.windows or self.root_fd is None:
+            raise ValueError("A pinned Windows library root is required")
+        self.validate()
+        volume, identifier = _windows_binding_id(self.root_fd)
+        return volume, identifier.hex()
+
+    def publish_new_windows(self, destination, data, *, create_parents=False):
+        """Publish through this binding on Windows; callers must supply a relative path."""
+        if not self.windows:
+            raise ValueError("Native Windows writer is unavailable")
+        parent, _, name = self.parent(destination, create_windows_parents=create_parents)
+        _windows_publish_new(parent, name, data, self.validate)
 
     def move(self, source, destination):
         """Publish a non-replacing rename relative to the same pinned library root."""

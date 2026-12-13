@@ -466,6 +466,9 @@ class Release:
     # Other links to the same release, best first, tried in order when the
     # download link cannot be fetched (a Hydra row's other file hosts).
     mirrors: tuple[str, ...] = ()
+    # A pasted magnet or torrent URL has no trusted tracker-privacy
+    # provenance. This is distinct from both known-public and known-private.
+    torrent_privacy_unknown: bool = False
 
 
 def collection_content_kind(path: str) -> str:

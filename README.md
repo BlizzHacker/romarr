@@ -112,6 +112,7 @@ Forks and code reuse are welcome; independent projects should use their own bran
 | Chat with your own model about your library | **Hub → Chat Agent** | Ollama, an OpenAI-compatible endpoint or an Anthropic key. Searches, explains refusals and finds set gaps; asks before grabbing or changing Wanted. [How it works](docs/CHAT-AGENT.md). |
 | Discord bot | **Hub → Plugins** | Optional slash commands for library and plugin search, Wishlist requests, and AI chat. Can post GG Requestz and import activity. [Set up Discord](docs/DISCORD.md). |
 | Put your RomM library on a handheld | **Hub → Handheld Sync** | A built-in plugin, off by default: hardlinked folders for KNULLI, ROCKNIX, muOS, OnionOS, MinUI and more, pushed over SFTP, plus collection tools and audits. The RetroBridge workflow, rewritten for ROMarr. [Guide](docs/HANDHELD-SYNC.md). |
+| Send games to an emulator, frontend, FPGA console or flash cart | **Hub → Send to devices** | Built-in plugins, off by default, one per device: games laid out the way it expects, BIOS, saves and its settings files merged in. Never deletes. [Guide](docs/SEND-TO.md). |
 | Back up, offload, mount or import from cloud storage | **Settings → Cloud & File Hosts** | Google Drive, OneDrive, Dropbox, MEGA, S3 and 70+ more through rclone, or the built-in Google Drive and OneDrive. Also Rapidgator and 1fichier premium accounts and MultiUp mirrors for downloads. [Guide](docs/CLOUD-STORAGE.md). |
 | Reclaim space taken by exact duplicates | **Stats → Audit** | A local library; review the preview before moving duplicates to quarantine. Restore is available. |
 | Add another game source | **Hub → Plugins** | ROM Hub, included in the Windows app and amd64/arm64 Docker images. [Details](docs/PLUGINS.md). |
@@ -246,7 +247,7 @@ Open **http://localhost:6868** on that computer, or **http://YOUR-SERVER-IP:6868
 
 Already have a download client? Its completed files must be visible to ROMarr. If the client reports `/downloads`, both containers should use that path for the same files. A client in a different container is reached by its Docker service name on a shared network, or by its host's address; `localhost` inside ROMarr means ROMarr itself. [Path examples and troubleshooting](docs/GETTING-STARTED.md#paths-that-need-to-agree).
 
-The image includes archive tools. **ROM Hub is included on amd64/arm64; it is unavailable in the armv7 image.** [Image tags, permissions, backup and updates](docs/INSTALL.md).
+The image includes archive tools. **ROM Hub and its plugins are included on amd64, arm64 and armv7.** [Image tags, permissions, backup and updates](docs/INSTALL.md).
 
 ## Get your first result
 
@@ -254,7 +255,7 @@ The image includes archive tools. **ROM Hub is included on amd64/arm64; it is un
 
 **Want automatic downloads?** Add a library, a download client and a search source in **Setup Guide**. Use **Interactive Search** for your first game so you can inspect the results before grabbing one. Follow it through **Queue** and **History**. [Walkthrough](docs/GETTING-STARTED.md#find-and-download-a-game).
 
-**Want plugins?** Open **Hub → Plugins**, choose a plugin, click **Install**, and add a **ROM Hub** download client for searchable plugins. ROM Hub is the plugin host; each plugin adds a particular source or capability. [Available examples and exact steps](docs/PLUGINS.md).
+**Want plugins?** Open **Hub → Plugins**, choose a plugin, click **Install**, and add a **ROM Hub** download client for searchable plugins. ROM Hub is the plugin host; each plugin adds a particular source or capability. [Available examples and exact steps](docs/PLUGINS.md). To see every feature and plugin in one list, open **Hub → All Capabilities**. [Capability directory](docs/CAPABILITIES.md).
 
 ## What else is included?
 
@@ -304,7 +305,9 @@ You can use Cartridge alongside your existing setup or keep using your favorite 
 | Safely rename existing library files | [Preview, selection and rollback guide](docs/EXISTING-LIBRARY-RENAME.md) |
 | Installation, Windows, backups, updates and environment variables | [Install guide](docs/INSTALL.md) |
 | Update channels, Nightly requirements and PR previews | [Update channels guide](docs/UPDATE-CHANNELS.md) |
+| Everything ROMarr can do, in one searchable list | [Capability directory](docs/CAPABILITIES.md) |
 | Plugin availability and installation | [ROM Hub guide](docs/PLUGINS.md) |
+| Homepage and Homarr dashboard setup | [Dashboard widgets](docs/DASHBOARD-WIDGETS.md) |
 | API, library routing, players and browser downloads | [Feature reference](docs/FEATURES.md) |
 | Current work and requested features | [Roadmap](ROADMAP.md) |
 | Test evidence and known validation gaps | [Proof notes](docs/PROOF.md) — dated records, not a guarantee for every integration |

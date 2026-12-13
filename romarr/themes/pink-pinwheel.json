@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "pink-pinwheel",
+  "name": "Pink Pinwheel",
+  "author": "ROMarr",
+  "description": "Lit cabinet trim over deep stage-black surfaces.",
+  "base": "dark",
+  "radius": "round",
+  "font": "rounded",
+  "style": "neon",
+  "texture": "glow",
+  "colors": {
+    "bg": "#0f060c",
+    "surface": "#1c0b19",
+    "surface-2": "#2c1128",
+    "surface-3": "#421a3f",
+    "rail": "#120710",
+    "rail-2": "#2c111f",
+    "line": "#7d325e",
+    "line-soft": "#592351",
+    "fg": "#faf4f8",
+    "fg-2": "#ead7e4",
+    "dim": "#cba4bf",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#0a0d10",
+    "accent": "#84b8f0"
+  }
+}
