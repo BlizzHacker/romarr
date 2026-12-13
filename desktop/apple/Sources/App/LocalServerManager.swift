@@ -33,20 +33,17 @@ final class LocalServerManager: ObservableObject {
         DispatchQueue.global(qos: .userInitiated).async {
             do {
                 try FileManager.default.createDirectory(atPath: dataDir, withIntermediateDirectories: true)
-                var bridgeError: NSError?
-                let urlString = ROMarrPythonBridge.startStandalone(
+                let urlString = try ROMarrPythonBridge.startStandalone(
                     withDataDir: dataDir,
-                    bundlePath: bundlePath,
-                    error: &bridgeError
+                    bundlePath: bundlePath
                 )
-                if let urlString, let url = URL(string: urlString) {
+                if let url = URL(string: urlString) {
                     Task { @MainActor in
                         self.state = .running(url)
                     }
                 } else {
-                    let message = bridgeError?.localizedDescription ?? "Standalone ROMarr engine could not start."
                     Task { @MainActor in
-                        self.state = .failed(message)
+                        self.state = .failed("Standalone ROMarr returned an invalid loopback URL.")
                     }
                 }
             } catch {
