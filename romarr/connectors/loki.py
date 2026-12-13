@@ -97,10 +97,11 @@ def send(cfg: dict, message) -> bool:
     headers, problem = _headers(cfg)
     if problem:
         return fail(problem)
-    if "Authorization" in headers and not secure_endpoint(urllib.parse.urlsplit(url)):
+    authenticated = "Authorization" in headers
+    if authenticated and not secure_endpoint(urllib.parse.urlsplit(url)):
         return fail("use HTTPS when sending Loki credentials")
     delivered, status, _body = request("POST", url, payload=payload(message), headers=headers,
-                                        follow_redirects=False)
+                                        follow_redirects=False, include_error_detail=not authenticated)
     if not delivered:
         if status == 401 and not value(cfg, "tenant") and "org id" in reason().lower():
             return fail("this Loki is multi-tenant: enter the tenant id "
@@ -127,7 +128,8 @@ CONNECTORS = (
         summary="Pushes each event to Grafana Loki as a JSON log line labelled "
                 "app=\"romarr\" and the event name, ready for Grafana.",
         help="Your Loki address, e.g. http://loki:3100, or the full push URL. Grafana "
-             "Cloud: the URL on your stack's Loki details page.",
+             "Cloud: use the URL and numeric user from your stack's Loki details page, "
+             "with an access policy token scoped to logs:write as the password.",
         fields=("url", "user", "password", "token", "tenant"),
         required=("url",),
         field_labels={"url": "Loki URL", "user": "User", "password": "Password",
@@ -135,7 +137,6 @@ CONNECTORS = (
         field_help={
             "user": "Optional, for basic auth. Grafana Cloud: the numeric User on your "
                     "stack's Loki details page.",
-            "password": "Optional. For Grafana Cloud, use the logs:write scope.",
             "token": "Optional. A bearer token for a Loki behind a proxy that asks for one. "
                      "Use either this or the user and password.",
             "tenant": "Optional. The tenant id sent as X-Scope-OrgID, for a multi-tenant "
