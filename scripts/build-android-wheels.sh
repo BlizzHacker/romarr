@@ -38,29 +38,18 @@ declare -A triple=([arm64-v8a]=aarch64-linux-android [x86_64]=x86_64-linux-andro
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 
-fetch() {  # url sha256 dest [alternate_url]
-  local url="$1" http_status
-  local -a curl_args=(--proto '=https' --proto-redir '=https' --fail --silent
-    --show-error --location --retry 4 --output "$3")
+fetch() {  # url sha256 dest [curl options...]
+  local url="$1" checksum="$2" destination="$3"
+  shift 3
   printf 'Downloading %s\n' "$url"
-  if ! http_status=$(curl "${curl_args[@]}" --write-out '%{http_code}' "$url"); then
-    if [[ "$http_status" != 429 || -z "${4:-}" ]]; then
-      printf 'Download failed for %s (HTTP %s).\n' "$url" "$http_status" >&2
-      return 1
-    fi
-    url="$4"
-    printf 'Maven Central returned HTTP 429. Trying %s\n' "$url"
-    if ! http_status=$(curl "${curl_args[@]}" --write-out '%{http_code}' "$url"); then
-      printf 'Download failed for %s (HTTP %s).\n' "$url" "$http_status" >&2
-      return 1
-    fi
-  fi
-  printf '%s  %s\n' "$2" "$3" | sha256sum --check --quiet ||
+  curl --proto '=https' --proto-redir '=https' --fail --silent \
+    --show-error --location --output "$destination" "$@" "$url" || return 1
+  printf '%s  %s\n' "$checksum" "$destination" | sha256sum --check --quiet ||
     { printf 'Hash mismatch for %s.\n' "$url" >&2; return 1; }
 }
 
 fetch "https://files.pythonhosted.org/packages/source/p/pydantic-core/pydantic_core-$pydantic_core.tar.gz" \
-  "$pydantic_core_sha256" "$work/pydantic_core.tar.gz"
+  "$pydantic_core_sha256" "$work/pydantic_core.tar.gz" --retry 4
 mkdir "$work/sdist"
 tar -xzf "$work/pydantic_core.tar.gz" -C "$work/sdist"
 src="$work/sdist/pydantic_core-$pydantic_core"
@@ -71,9 +60,10 @@ for abi in arm64-v8a x86_64; do
     echo "pydantic-core $pydantic_core for $abi is already built"; continue
   fi
   target_path="com/chaquo/python/target/$chaquopy_target/target-$chaquopy_target-$abi.zip"
-  fetch "https://repo1.maven.org/maven2/$target_path" \
+  # Retry once in the same job. curl honors Maven's Retry-After header.
+  fetch "https://repo.maven.apache.org/maven2/$target_path" \
     "${target_sha256[$abi]}" "$work/target-$abi.zip" \
-    "https://repo.maven.apache.org/maven2/$target_path"
+    --retry 1 --retry-delay 60 --retry-max-time 180 --max-time 90
   mkdir -p "$work/python-$abi"
   unzip -q -j "$work/target-$abi.zip" "jniLibs/$abi/libpython3.13.so" -d "$work/python-$abi"
 
