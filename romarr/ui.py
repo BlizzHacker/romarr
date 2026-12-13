@@ -7000,6 +7000,7 @@ RENDER.portal=async()=>{
   let useProxy=window._portalUseProxy!==undefined?window._portalUseProxy:true;
   let showShieldHelp=false;
   let showAddShell=false;
+  let showEditShell=false;
   let booksQuery='', booksLib='', booksSource='', booksData=null, booksLoading=false;
   let musicQuery='', musicLib='', musicSource='', musicData=null, musicLoading=false;
   let nowPlaying=null;
@@ -7092,6 +7093,26 @@ RENDER.portal=async()=>{
         </div>
       </div>`:'';
 
+      const editShellPanel=(showEditShell&&activeSrv)?`<div class="panel-note" style="margin-bottom:12px;border-left-color:var(--acc)">
+        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+          <b>Edit Shell: ${esc(activeSrv.name)} <span class="n">(${esc(activeSrv.type||'library')})</span></b>
+          <button class="btn ghost sm" id="portal-edit-close">Close</button>
+        </div>
+        <div class="panels" style="margin-bottom:8px">
+          <div class="field"><label>Label / Display Name</label><input id="edit-sh-name" value="${esc(activeSrv.name||'')}"></div>
+          <div class="field"><label>Server URL (LAN or HTTPS)</label><input id="edit-sh-url" value="${esc(activeSrv.url||'')}"></div>
+          <div class="field"><label>Public Browser URL (optional)</label><input id="edit-sh-pub" value="${esc(activeSrv.public_url||'')}"></div>
+          <div class="field"><label>API Key / Token (leave blank to keep existing)</label><input id="edit-sh-key" type="password" placeholder="Keep existing"></div>
+        </div>
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap">
+          <div class="row">
+            <button class="btn" id="portal-edit-save">Save Changes</button>
+            <span class="help" id="portal-edit-msg"></span>
+          </div>
+          ${activeSrv.id?`<button class="btn ghost sm" id="portal-edit-del" style="color:var(--bad,#ef4444)">Remove Shell</button>`:''}
+        </div>
+      </div>`:'';
+
       $('#page').innerHTML=`<div class="card">
         <h3>Your library app</h3>
         <p class="help">Open any configured library or companion app (<b>RomM</b>, <b>Jellyfin / JellyEmu</b>, <b>GG Requestz</b>, <b>Gaseous</b>, <b>Retrom</b>, <b>Gameyfin</b>, <b>Komga</b>, <b>Kavita</b>, <b>Plex</b>, <b>Navidrome</b>, or any custom web app) right inside ROMarr.</p>
@@ -7099,12 +7120,14 @@ RENDER.portal=async()=>{
         <div class="row" style="margin-bottom:10px;flex-wrap:wrap">
           ${srvBtns||'<span class="help">No library server configured yet — click <b>+ Add Shell</b> or enter a URL below.</span>'}
           <button class="btn ghost" id="portal-add-btn">+ Add Shell</button>
+          ${activeSrv?`<button class="btn ghost" id="portal-edit-btn" title="Rename label or edit URL / credentials">✎ Edit Shell</button>`:''}
           <input id="portal-url" placeholder="http://192.168.1.50:8080" value="${esc(currentUrl)}" style="flex:1;min-width:220px;padding:7px 11px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:var(--r-sm)">
           <button class="btn" id="portal-load">Open</button>
           <button class="btn ghost" id="portal-rescan">Refresh Library</button>
           ${currentUrl?`<a class="btn ghost" id="portal-popout" href="${esc(popOutHref)}" target="_blank" rel="noopener noreferrer">Open in New Tab ↗</a>`:''}
         </div>
         ${addShellPanel}
+        ${editShellPanel}
         <details class="adv" style="margin-bottom:10px"><summary>Advanced library actions (1G1R preview, Netplay hash seed, Same-Origin proxy toggle)</summary>
           <div class="row" style="margin-top:8px;flex-wrap:wrap">
             <button class="btn ghost" id="portal-1g1r">Preview 1G1R (Igir)</button>
@@ -7128,7 +7151,51 @@ RENDER.portal=async()=>{
           : `<div class="empty-cat"><b>No library server selected</b>Choose a configured library above, click <b>+ Add Shell</b>, or paste a URL to open it here.</div>`}
       </div>`;
 
-      $('#portal-add-btn').onclick=()=>{ showAddShell=!showAddShell; draw(); };
+      $('#portal-add-btn').onclick=()=>{ showAddShell=!showAddShell; if(showAddShell) showEditShell=false; draw(); };
+      const editBtn=$('#portal-edit-btn');
+      if(editBtn) editBtn.onclick=()=>{ showEditShell=!showEditShell; if(showEditShell) showAddShell=false; draw(); };
+      if(showEditShell&&activeSrv){
+        $('#portal-edit-close').onclick=()=>{ showEditShell=false; draw(); };
+        $('#portal-edit-save').onclick=async()=>{
+          const name=$('#edit-sh-name').value.trim()||activeSrv.name;
+          const url=$('#edit-sh-url').value.trim();
+          const public_url=$('#edit-sh-pub').value.trim();
+          const api_key=$('#edit-sh-key').value.trim();
+          if(!url||!/^https?:\/\//i.test(url)){
+            $('#portal-edit-msg').textContent='Enter a valid http:// or https:// URL.';
+            return;
+          }
+          $('#portal-edit-msg').textContent='Saving…';
+          const payload={...activeSrv,name,url,public_url};
+          if(api_key) payload.api_key=api_key;
+          const r=await j('/api/v1/library',{
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify(payload),
+          }).catch(e=>({error:String(e)}));
+          if(r&&r.error){ $('#portal-edit-msg').textContent=r.error; return; }
+          activeSrv.name=name; activeSrv.url=url; activeSrv.public_url=public_url;
+          if(r&&r.id) activeSrv.id=r.id;
+          currentUrl=url; currentName=name;
+          window._portalTargetUrl=currentUrl; window._portalTargetName=currentName;
+          showEditShell=false;
+          toast('Updated shell: '+name);
+          draw();
+        };
+        const delBtn=$('#portal-edit-del');
+        if(delBtn) delBtn.onclick=async()=>{
+          if(!activeSrv.id) return;
+          await fetch('/api/v1/library/'+encodeURIComponent(activeSrv.id),{method:'DELETE'}).catch(()=>null);
+          const idx=servers.indexOf(activeSrv);
+          if(idx>=0) servers.splice(idx,1);
+          currentUrl=(servers[0]&&servers[0].url)||'';
+          currentName=(servers[0]&&servers[0].name)||'Library Server';
+          window._portalTargetUrl=currentUrl; window._portalTargetName=currentName;
+          showEditShell=false;
+          toast('Removed shell: '+activeSrv.name);
+          draw();
+        };
+      }
       if(showAddShell){
         $('#portal-add-close').onclick=()=>{ showAddShell=false; draw(); };
         document.querySelectorAll('[data-addpreset]').forEach(b=>b.onclick=()=>{

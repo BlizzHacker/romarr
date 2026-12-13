@@ -13876,27 +13876,43 @@ class ROMarr:
         # Disambiguate subpath requests when both RomM (/assets/...) and
         # Jellyfin/JellyEmu (/web/..., /System/..., etc.) are configured.
         if not explicit_url and targets:
-            _jf_prefixes = (
-                "/web/", "/web", "/System/", "/Users/", "/Branding/",
+            _cur_type = str(targets.get(wanted.rstrip("/"), {}).get("type") or "").lower()
+            _jf_only_prefixes = (
+                "/System/", "/Users/", "/Branding/",
                 "/Items/", "/Library/", "/DisplayPreferences/", "/Sessions/",
                 "/Devices/", "/Plugins/", "/Playback/", "/Videos/",
                 "/Audio/", "/Images/", "/jellyemu/", "/sso/",
             )
-            if sub_path.startswith(_jf_prefixes):
+            if sub_path.startswith(_jf_only_prefixes):
                 for _orig, _meta in targets.items():
                     if str(_meta.get("type") or "").lower() == "jellyemu":
                         wanted = _orig
                         break
-            elif sub_path.startswith(("/_app/", "/GGR_Logo")):
+            elif sub_path.startswith(("/web/", "/web")) and _cur_type not in ("jellyemu", "plex"):
+                for _orig, _meta in targets.items():
+                    if str(_meta.get("type") or "").lower() == "jellyemu":
+                        wanted = _orig
+                        break
+            elif sub_path.startswith(("/myplex/", "/hubs/", "/identity", "/:/", "/photo/")):
+                for _orig, _meta in targets.items():
+                    if str(_meta.get("type") or "").lower() == "plex":
+                        wanted = _orig
+                        break
+            elif sub_path.startswith(("/js/", "/css/", "/fonts/", "/img/", "/api/v2/", "/sse/", "/api/v1/libraries", "/api/v1/series", "/api/v1/books", "/api/v1/readlists", "/api/v1/announcements")):
+                if _cur_type != "komga":
+                    for _orig, _meta in targets.items():
+                        if str(_meta.get("type") or "").lower() == "komga":
+                            wanted = _orig
+                            break
+            elif sub_path.startswith(("/_app/", "/GGR_Logo", "/GGR_icon")):
                 for _orig, _meta in targets.items():
                     if str(_meta.get("type") or "").lower() == "ggrequestz":
                         wanted = _orig
                         break
             elif sub_path.startswith("/assets/"):
-                _cur_meta = targets.get(wanted.rstrip("/"), {})
-                if str(_cur_meta.get("type") or "").lower() == "jellyemu":
+                if _cur_type in ("jellyemu", "plex", "komga"):
                     for _orig, _meta in targets.items():
-                        if str(_meta.get("type") or "").lower() != "jellyemu":
+                        if str(_meta.get("type") or "").lower() not in ("jellyemu", "plex", "komga"):
                             wanted = _orig
                             break
 
@@ -14061,7 +14077,7 @@ class ROMarr:
             if "text/html" in ctype.lower() and method.upper() == "GET":
                 raw = response.content[:10 * 1024 * 1024]
                 final_path = urlsplit(str(getattr(response, "url", "") or "")).path
-                is_jf_web = final_path.startswith("/web/") or final_path == "/web"
+                is_jf_web = is_jellyfin and (final_path.startswith("/web/") or final_path == "/web")
                 effective_path = final_path or sub_path
                 if self._play_time_enabled() and with_credentials:
                     raw = self._inject_portal_shim(raw, origin, effective_path, track_play=True)
@@ -15528,7 +15544,12 @@ def is_portal_subpath(path: str) -> bool:
             "/emby/", "/socket", "/Playback/", "/Search/", "/Genres/",
             "/Studios/", "/Persons/", "/Artists/", "/MusicGenres/",
             "/Playlists/", "/UserImage", "/UserItems/",
-            "/oauth2/", "/login/oauth2/", "/library/", "/hubs/", "/identity", "/:/prefs"))
+            "/oauth2/", "/login/oauth2/", "/library/", "/hubs/", "/identity", "/:/",
+            "/myplex/", "/media/", "/photo/",
+            "/js/", "/css/", "/fonts/", "/img/", "/api/v2/", "/sse/",
+            "/api/v1/libraries", "/api/v1/series", "/api/v1/books",
+            "/api/v1/readlists", "/api/v1/collections", "/api/v1/releases",
+            "/api/v1/announcements", "/api/v1/pages"))
             or path in ("/collections", "/stats", "/activity", "/web", "/Items")):
         return True
     return False

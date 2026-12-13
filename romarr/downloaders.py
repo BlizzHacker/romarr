@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlparse, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import requests
@@ -4814,6 +4814,43 @@ class SiteDownloader(_LedgerClient):
             return
         row.update(state="done", detail="", file=str(saved))
 
+    @staticmethod
+    def _is_archive_org_host(url: str) -> bool:
+        host = (urlparse(url).hostname or "").lower().rstrip(".")
+        return host == "archive.org" or host.endswith(".archive.org")
+
+    @staticmethod
+    def _archive_org_session():
+        try:
+            from . import hub
+            from .ia_session import get_session
+            return get_session(hub.HOME)
+        except Exception:
+            return None
+
+    def _get_with_archive_auth(self, url: str, base_headers: dict[str, str],
+                               ia_cookie: str):
+        """Follow redirects while attaching Archive.org cookies ONLY to archive.org hosts."""
+        current = url
+        for _ in range(8):
+            hdrs = dict(base_headers)
+            if ia_cookie and self._is_archive_org_host(current):
+                hdrs["Cookie"] = ia_cookie
+            resp = self._session.get(
+                current, stream=True, timeout=self._config.timeout,
+                headers=hdrs, allow_redirects=False,
+            )
+            if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("Location"):
+                nxt = urljoin(current, resp.headers["Location"])
+                resp.close()
+                current = nxt
+                continue
+            return resp
+        return self._session.get(
+            current, stream=True, timeout=self._config.timeout,
+            headers=base_headers,
+        )
+
     def _direct_fetch(self, url: str, target: Path) -> Path:
         """A plain GET, streamed to disk, with the manners turned on.
 
@@ -4821,16 +4858,40 @@ class SiteDownloader(_LedgerClient):
         Retry-After and mean "later". Everything else that is not a 200 is
         reported as it stands; in particular a 403 stops this host for the
         rest of the session rather than being tried again with a different
-        hat on.
+        hat on. For archive.org / *.archive.org URLs, attaches the saved
+        Archive.org login cookie (never sent to other hosts) and explains a
+        401 clearly when no Archive.org login is configured.
         """
         target.mkdir(parents=True, exist_ok=True)
+        is_ia = self._is_archive_org_host(url)
+        ia_sess = self._archive_org_session() if is_ia else None
+        ia_cookie = (ia_sess.header() or "") if ia_sess is not None else ""
+        renewed_ia = False
         attempts = 3
         for attempt in range(attempts):
             self._policy.wait(url)
-            response = self._session.get(
-                url, stream=True, timeout=self._config.timeout,
-                headers={"User-Agent": self._config.user_agent})
+            base_headers = {"User-Agent": self._config.user_agent}
+            if is_ia and ia_cookie:
+                response = self._get_with_archive_auth(url, base_headers, ia_cookie)
+            else:
+                response = self._session.get(
+                    url, stream=True, timeout=self._config.timeout,
+                    headers=base_headers)
             status = response.status_code
+            if status == 401 and is_ia:
+                response.close()
+                if ia_sess is not None and ia_cookie and not renewed_ia:
+                    renewed_ia = True
+                    ia_sess.renew_after_failure()
+                    ia_cookie = ia_sess.header() or ""
+                    if ia_cookie:
+                        continue
+                if ia_cookie:
+                    raise RuntimeError(
+                        "Archive.org returned 401 Unauthorized; check or re-save "
+                        "your Archive.org login (ROM Hub -> Archive.org card)")
+                raise RuntimeError(
+                    "this item needs an Archive.org login (ROM Hub -> Archive.org card)")
             if status == SITE_FORBIDDEN:
                 response.close()
                 self._forbidden.add(SitePolicy._host(url))

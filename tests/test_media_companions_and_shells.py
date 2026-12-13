@@ -129,3 +129,71 @@ def test_portal_shim_breaks_out_sso_links():
     assert "/api/auth/login" in text
     assert "/oauth2/authorization/" in text
     assert 'var INIT_PATH="/login";' in text
+
+
+def test_komga_and_plex_subpaths_recognized():
+    from romarr.app import is_portal_subpath
+    for p in ("/js/app.aa66eaf9.js", "/css/app.c113e1ad.css", "/api/v2/users/me",
+              "/api/v1/libraries", "/api/v1/series", "/api/v1/books",
+              "/web/js/main.js", "/myplex/account", "/photo/:/transcode"):
+        assert is_portal_subpath(p), f"expected portal subpath: {p}"
+
+
+def test_site_downloader_uses_archive_org_login_only_for_archive_hosts(tmp_path):
+    from romarr.downloaders import SiteConfig, SiteDownloader
+
+    assert SiteDownloader._is_archive_org_host("https://archive.org/download/foo/bar.zip")
+    assert SiteDownloader._is_archive_org_host("https://ia801409.us.archive.org/12/items/foo/bar.zip")
+    assert not SiteDownloader._is_archive_org_host("https://evilarchive.org/download/foo.zip")
+    assert not SiteDownloader._is_archive_org_host("https://example.com/file.zip")
+
+    seen_headers = []
+
+    class _FakeResp:
+        def __init__(self, status_code, headers=None, chunks=b"ROMDATA"):
+            self.status_code = status_code
+            self.headers = headers or {}
+            self._chunks = chunks
+
+        def iter_content(self, chunk_size=65536):
+            yield self._chunks
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def close(self):
+            pass
+
+    class _FakeSess:
+        def get(self, url, **kwargs):
+            seen_headers.append((url, dict(kwargs.get("headers") or {})))
+            if "archive.org/download/" in url:
+                return _FakeResp(302, {"Location": "https://ia801409.us.archive.org/1/items/test/game.zip"})
+            return _FakeResp(200, {"Content-Disposition": 'attachment; filename="game.zip"'})
+
+    dl = SiteDownloader(SiteConfig(save_path=str(tmp_path)), session=_FakeSess())
+    dl._policy.wait = lambda _u: None
+    fake_ia = SimpleNamespace(header=lambda: "logged-in-sig=abc; logged-in-user=test", renew_after_failure=lambda: None)
+    with patch.object(SiteDownloader, "_archive_org_session", return_value=fake_ia):
+        out = dl._direct_fetch("https://archive.org/download/test/game.zip", tmp_path)
+    assert out.exists()
+    assert len(seen_headers) == 2
+    assert seen_headers[0][1].get("Cookie") == "logged-in-sig=abc; logged-in-user=test"
+    assert seen_headers[1][1].get("Cookie") == "logged-in-sig=abc; logged-in-user=test"
+
+    # When Archive.org auth is NOT configured, a 401 explains what to do
+    class _UnauthSess:
+        def get(self, url, **kwargs):
+            return _FakeResp(401)
+
+    dl2 = SiteDownloader(SiteConfig(save_path=str(tmp_path)), session=_UnauthSess())
+    dl2._policy.wait = lambda _u: None
+    no_ia = SimpleNamespace(header=lambda: None, renew_after_failure=lambda: None)
+    with patch.object(SiteDownloader, "_archive_org_session", return_value=no_ia):
+        try:
+            dl2._direct_fetch("https://archive.org/download/test/game.zip", tmp_path)
+            assert False, "expected RuntimeError on 401"
+        except RuntimeError as err:
+            assert "Archive.org login" in str(err)
+
