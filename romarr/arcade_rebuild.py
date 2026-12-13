@@ -190,7 +190,9 @@ def _run(binary: str, source: Path, dat: Path, layout: str, out: Path,
     command = [binary, *commands, "--dat", _literal(dat), "--input", _literal(source),
                "--output", _literal(out), "--merge-roms", layout, "--report-output", str(report),
                "--cache-path", str(scratch / "cache.json"), "--temp-dir", str(scratch / "igir-temp")]
-    proc = subprocess.run(command, capture_output=True, text=True, timeout=600)
+    from .hub import igir_timeout
+
+    proc = subprocess.run(command, capture_output=True, text=True, timeout=igir_timeout())
     if proc.returncode or not report.is_file():
         msg = (proc.stderr or proc.stdout or "").strip()[-2000:]
         raise RebuildError("Igir could not complete the rebuild." if build else

@@ -2087,6 +2087,12 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
         rev = str(merged.get("prefer_revision") or "").strip().lower()
         if rev in ("newer", "older"):
             args.extend(["--prefer-revision", rev])
+        elif rev == "owned":
+            args.extend(["--prefer-revision", "newer"])
+
+        prefer_game_regex = str(merged.get("prefer_game_regex") or "").strip()
+        if prefer_game_regex:
+            args.extend(["--prefer-game-regex", prefer_game_regex])
 
         if merged.get("prefer_retail", True):
             args.append("--prefer-retail")
@@ -2122,6 +2128,114 @@ def build_igir_command(cfg: dict | None = None) -> list[str]:
 
 
 _IGIR_ARCHIVE_EXTS = frozenset({".zip", ".zipx", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz"})
+_IGIR_ARCHIVE_ROM_TOKENS = frozenset({
+    "arcade", "mame", "fbneo", "fba", "finalburn", "neogeo",
+    "neogeoaes", "neogeomvs", "cps1", "cps2", "cps3",
+})
+
+
+def igir_timeout(default: int = 600) -> int:
+    """Return the configured Igir subprocess timeout in seconds (ROMARR_IGIR_TIMEOUT)."""
+    try:
+        val = int(os.environ.get("ROMARR_IGIR_TIMEOUT", str(default)))
+    except ValueError:
+        return default
+    return val if val > 0 else default
+
+
+def _is_archive_rom_target(cfg: dict) -> bool:
+    """Return True when the Igir target platform treats .zip/.7z archives as the ROM itself."""
+    from . import platforms as _platforms
+
+    explicit = str(cfg.get("platform") or "").strip()
+    if explicit:
+        p = _platforms.resolve(explicit)
+        if p is not None:
+            return bool(p.archive_is_the_rom)
+        return explicit.lower() in _IGIR_ARCHIVE_ROM_TOKENS
+
+    def _part_matches(text: str) -> bool:
+        low = text.strip().lower()
+        if not low or low.startswith("{") or low in ("roms", "library", "downloads", "config", "dats", "rom-hub", "input", "output"):
+            return False
+        if low in _IGIR_ARCHIVE_ROM_TOKENS:
+            return True
+        p = _platforms.resolve(low)
+        return bool(p and p.archive_is_the_rom)
+
+    out_dir = str(cfg.get("output_dir") or "").strip()
+    if out_dir:
+        for part in Path(out_dir).parts:
+            if _part_matches(part):
+                return True
+
+    for d in cfg.get("input_dirs") or []:
+        raw = str(d).strip()
+        if raw:
+            for part in Path(raw).parts:
+                if _part_matches(part):
+                    return True
+
+    import re as _re
+    _dat_token_re = _re.compile(r"(?:^|[^a-z0-9])(mame|fbneo|finalburn|neo\s*geo|neogeo|arcade)(?:$|[^a-z0-9])")
+    for d in cfg.get("dat_dirs") or []:
+        raw = str(d).strip()
+        if not raw:
+            continue
+        dp = Path(raw)
+        if _dat_token_re.search(dp.name.lower()):
+            return True
+        if dp.is_dir():
+            try:
+                dat_files = [f for f in dp.iterdir() if f.is_file() and f.suffix.lower() in (".dat", ".xml")]
+            except OSError:
+                dat_files = []
+            if dat_files and all(_dat_token_re.search(f.name.lower()) for f in dat_files[:20]):
+                return True
+    return False
+
+
+def _parse_igir_found_games(csv_paths: list[Path]) -> list[str]:
+    """Return unique FOUND game names from one or more Igir CSV reports."""
+    import csv
+
+    found: list[str] = []
+    seen: set[str] = set()
+    for csv_path in csv_paths:
+        try:
+            with csv_path.open("r", encoding="utf-8-sig", errors="replace", newline="") as fh:
+                reader = csv.DictReader(fh)
+                for row in reader:
+                    norm = {str(k or "").strip().lower(): str(v or "").strip() for k, v in row.items()}
+                    if norm.get("status", "").upper() != "FOUND":
+                        continue
+                    game_name = norm.get("game name") or norm.get("game") or ""
+                    if game_name and game_name not in seen:
+                        seen.add(game_name)
+                        found.append(game_name)
+        except OSError:
+            continue
+    return found
+
+
+def _build_prefer_game_regex(game_names: list[str], max_len: int = 16000) -> tuple[str, bool]:
+    """Build an anchored escaped alternation regex for Igir --prefer-game-regex."""
+    import re
+
+    escaped: list[str] = []
+    total = 4  # ^(...)$
+    truncated = False
+    for name in game_names:
+        part = re.escape(name)
+        added = len(part) + (1 if escaped else 0)
+        if total + added > max_len:
+            truncated = True
+            break
+        escaped.append(part)
+        total += added
+    if not escaped:
+        return "", False
+    return f"^({'|'.join(escaped)})$", truncated
 
 
 def _input_has_archives(input_dirs: list[str] | tuple[str, ...], max_files: int = 50000) -> bool:
@@ -2193,9 +2307,10 @@ def parse_igir_report_csv(csv_path: Path, limit: int = 100) -> dict:
 
 
 @contextmanager
-def _igir_cache_path(scratch: str):
-    """Hold a per-cache, cross-process lock while Igir uses the persistent cache."""
+def _igir_cache_acquire(scratch: str):
+    """Hold a per-cache, cross-process lock and yield (cache_path, cache_mode)."""
     cache = Path(scratch) / "cache.json"
+    mode = "disabled"
     configured = os.environ.get("ROMARR_IGIR_CACHE", "").strip()
     with ExitStack() as stack:
         if configured.casefold() != "off":
@@ -2216,33 +2331,47 @@ def _igir_cache_path(scratch: str):
 
                     fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
-                pass  # A busy or unwritable location can use a scratch cache.
+                mode = "scratch"  # A busy or unwritable location falls back to scratch.
             else:
                 cache = persistent
+                mode = "persistent"
+        yield cache, mode
+
+
+@contextmanager
+def _igir_cache_path(scratch: str):
+    """Hold a per-cache, cross-process lock while Igir uses the persistent cache."""
+    with _igir_cache_acquire(scratch) as (cache, _mode):
         yield cache
 
 
 def run_igir(cfg: dict | None = None, timeout: int | None = None) -> dict:
     """Execute Igir with the configured timeout, or preview the command."""
+    import logging
     import shlex
     import subprocess
     import tempfile
     import uuid
 
     if timeout is None:
-        try:
-            timeout = int(os.environ.get("ROMARR_IGIR_TIMEOUT", "600"))
-        except ValueError:
-            timeout = 600
-        if timeout <= 0:
-            timeout = 600
+        timeout = igir_timeout()
 
     effective_cfg = dict(cfg) if isinstance(cfg, dict) else {}
     archive_fallback = False
-    warning = ""
+    warnings: list[str] = []
+    archive_rom_target = _is_archive_rom_target(effective_cfg)
 
     cmd = build_igir_command(effective_cfg)
     commands = cmd[1:next(i for i, arg in enumerate(cmd) if arg.startswith("--"))]
+    if archive_rom_target and not effective_cfg.get("dry_run"):
+        if "extract" in commands:
+            effective_cfg["commands"] = [c for c in commands if c != "extract"] or ["copy", "test", "report"]
+            warnings.append(
+                "Archive-ROM platform detected (Arcade/MAME/FBNeo/Neo Geo): "
+                "disabled extract so ROM .zip archives stay intact."
+            )
+            cmd = build_igir_command(effective_cfg)
+            commands = cmd[1:next(i for i, arg in enumerate(cmd) if arg.startswith("--"))]
     if (
         "link" in commands
         and not effective_cfg.get("dry_run")
@@ -2250,16 +2379,27 @@ def run_igir(cfg: dict | None = None, timeout: int | None = None) -> dict:
         and _input_has_archives(effective_cfg.get("input_dirs") or DEFAULT_IGIR_PROFILE["input_dirs"])
     ):
         archive_fallback = True
-        warning = (
-            "Archived files (.zip/.zipx/.7z/.rar) or unresolved glob inputs were detected. "
-            "Igir link mode cannot read archives, so this run fell back to copy + extract."
-        )
         effective_cfg["prefer_hardlinks"] = False
-        effective_cfg["commands"] = [
-            "copy",
-            "extract",
-            *[c for c in commands if c not in ("link", "copy", "extract", "zip")],
-        ]
+        if archive_rom_target:
+            warnings.append(
+                "Archived files were detected for an archive-ROM platform (Arcade/Neo Geo). "
+                "Igir link mode cannot read archives, so this run fell back to copy + zip (keeping archives intact)."
+            )
+            effective_cfg["commands"] = [
+                "copy",
+                "zip",
+                *[c for c in commands if c not in ("link", "copy", "extract", "zip")],
+            ]
+        else:
+            warnings.append(
+                "Archived files (.zip/.zipx/.7z/.rar) or unresolved glob inputs were detected. "
+                "Igir link mode cannot read archives, so this run fell back to copy + extract."
+            )
+            effective_cfg["commands"] = [
+                "copy",
+                "extract",
+                *[c for c in commands if c not in ("link", "copy", "extract", "zip")],
+            ]
         cmd = build_igir_command(effective_cfg)
         commands = cmd[1:next(i for i, arg in enumerate(cmd) if arg.startswith("--"))]
 
@@ -2272,7 +2412,8 @@ def run_igir(cfg: dict | None = None, timeout: int | None = None) -> dict:
         res: dict = {"ok": True, "command": cmd_str, "out": f"Planned 1G1R command: {cmd_str}", "err": ""}
         if archive_fallback:
             res["archive_fallback"] = True
-            res["warning"] = warning
+        if warnings:
+            res["warning"] = " ".join(warnings)
         return res
     status = igir_status()
     if not status["available"]:
@@ -2285,13 +2426,67 @@ def run_igir(cfg: dict | None = None, timeout: int | None = None) -> dict:
         }
         if archive_fallback:
             res["archive_fallback"] = True
-            res["warning"] = warning
+        if warnings:
+            res["warning"] = " ".join(warnings)
         return res
     try:
-        if "report" in commands:
+        prefer_owned = (
+            bool(effective_cfg.get("single_1g1r", True))
+            and str(effective_cfg.get("prefer_revision") or "").strip().lower() == "owned"
+            and not str(effective_cfg.get("prefer_game_regex") or "").strip()
+        )
+        if "report" in commands or prefer_owned:
             reports.mkdir(parents=True, exist_ok=True)
+        owned_matched = 0
+        cache_mode = "disabled"
         with tempfile.TemporaryDirectory(prefix="romarr-igir-") as scratch:
-            with _igir_cache_path(scratch) as cache:
+            with _igir_cache_acquire(scratch) as (cache, cache_mode):
+                if cache_mode == "scratch":
+                    msg = (
+                        "Another Igir run is already using the persistent cache; "
+                        "this run used an empty scratch cache and may re-hash files."
+                    )
+                    logging.getLogger(__name__).warning("Igir cache busy: %s", msg)
+                    warnings.append(msg)
+                if prefer_owned:
+                    pass1_id = uuid.uuid4().hex[:8]
+                    pass1_cfg = {
+                        **effective_cfg,
+                        "single_1g1r": False,
+                        "dry_run": True,
+                        "commands": ["report"],
+                    }
+                    pass1_cmd = build_igir_command(pass1_cfg)
+                    pass1_cmd.extend(["--report-output", str(reports / f"igir-owned-%x-{pass1_id}.csv")])
+                    p1_proc = subprocess.run(
+                        [status["binary"], *pass1_cmd[1:], "--cache-path", str(cache), "--temp-dir", scratch],
+                        capture_output=True, text=True, timeout=timeout, env=_host_env(),
+                    )
+                    pass1_csvs = sorted(reports.glob(f"igir-owned-*-{pass1_id}.csv"))
+                    found_games = _parse_igir_found_games(pass1_csvs) if p1_proc.returncode == 0 else []
+                    for p1 in pass1_csvs:
+                        try:
+                            p1.unlink()
+                        except OSError:
+                            pass
+                    if p1_proc.returncode != 0:
+                        warnings.append(
+                            "Owned-title discovery pass did not complete cleanly; falling back to newest revision."
+                        )
+                    if found_games:
+                        owned_matched = len(found_games)
+                        pattern, regex_truncated = _build_prefer_game_regex(found_games)
+                        if pattern:
+                            effective_cfg["prefer_game_regex"] = pattern
+                            cmd = build_igir_command(effective_cfg)
+                            commands = cmd[1:next(i for i, arg in enumerate(cmd) if arg.startswith("--"))]
+                            if "report" in commands:
+                                cmd.extend(["--report-output", str(reports / f"igir-%x-{run_id}.csv")])
+                            cmd_str = " ".join(shlex.quote(part) for part in cmd)
+                        if regex_truncated:
+                            warnings.append(
+                                "Large owned library: --prefer-game-regex was capped to fit command-line limits."
+                            )
                 proc = subprocess.run(
                     [status["binary"], *cmd[1:], "--cache-path", str(cache), "--temp-dir", scratch],
                     capture_output=True, text=True, timeout=timeout, env=_host_env(),
@@ -2311,10 +2506,14 @@ def run_igir(cfg: dict | None = None, timeout: int | None = None) -> dict:
             "out": (proc.stdout or "")[-4000:],
             "err": (proc.stderr or "")[-2000:],
             "code": proc.returncode,
+            "cache": cache_mode,
         }
+        if prefer_owned:
+            res["owned_matched"] = owned_matched
         if archive_fallback:
             res["archive_fallback"] = True
-            res["warning"] = warning
+        if warnings:
+            res["warning"] = " ".join(warnings)
         if report_data is not None:
             res["report"] = report_data
         return res
