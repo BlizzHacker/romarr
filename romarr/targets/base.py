@@ -254,6 +254,10 @@ class Target:
     #: What the destination folder usually is on the device, shown as a hint
     #: and used for paths inside generated files when none is given.
     default_root: str = ""
+
+    def device_path_style(self, _root: str) -> str:
+        """Path style used for configuration consumed by the target device."""
+        return self.path_style
     #: How the layout was checked, said plainly in the card and the README.
     verified: str = "Checked against the project's documentation, not on the device."
     options: tuple[Option, ...] = ()

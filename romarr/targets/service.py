@@ -108,7 +108,7 @@ class SendTo:
     def _context(self, target: Target, body: dict, destination: str = "") -> Context:
         device_root = _s(body, "device_root") or target.default_root or destination
         return Context(options=target.clean_options(body.get("options")),
-                       device_root=device_root, path_style=target.path_style)
+                       device_root=device_root, path_style=target.device_path_style(device_root))
 
     def build(self, body: dict) -> tuple[Target, engine.Plan, Context]:
         target = self.target(_s(body, "slug"))
@@ -137,8 +137,9 @@ class SendTo:
         out = [Path(self.service.store.path.parent)]
         try:
             out.extend(Path(p) for p in self.service._library_roots() if p)
-        except Exception:
-            log.debug("no library roots", exc_info=True)
+        except Exception as err:
+            log.warning("Unable to verify library folders before a device send", exc_info=True)
+            raise TargetError("Could not verify the library folders; no files were sent", 503) from err
         return out
 
     def send(self, body: dict) -> dict:

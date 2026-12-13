@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "orchid-oscilloscope",
+  "name": "Orchid Oscilloscope",
+  "author": "ROMarr",
+  "description": "Dimmed instrument bays inspired by bench meters and calibration consoles.",
+  "base": "dark",
+  "radius": "sharp",
+  "font": "mono",
+  "style": "bevel",
+  "texture": "scanlines",
+  "colors": {
+    "bg": "#160f18",
+    "surface": "#1d1623",
+    "surface-2": "#251d2e",
+    "surface-3": "#302941",
+    "rail": "#16111a",
+    "rail-2": "#2e1d2e",
+    "line": "#6b476f",
+    "line-soft": "#453350",
+    "fg": "#f9f4fa",
+    "fg-2": "#e7d7ea",
+    "dim": "#c3a4cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#18170f",
+    "accent": "#f0e584"
+  }
+}

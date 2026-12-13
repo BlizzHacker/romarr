@@ -30,6 +30,7 @@ import fnmatch
 import json
 import os
 import re
+import tempfile
 import threading
 from pathlib import Path
 
@@ -264,19 +265,23 @@ def bundled_tables() -> dict[str, str]:
     return out
 
 
-def parse_table(text: str) -> dict[str, str]:
-    """``key<TAB>value`` rows; blank lines and ``#`` comments are ignored."""
-    rows: dict[str, str] = {}
-    for line in str(text or "").splitlines():
+def _rows(text: str):
+    """(line number, key, value) for each row; key is None for a malformed row."""
+    for number, line in enumerate(str(text or "").splitlines(), 1):
         line = line.strip("\r")
         if not line.strip() or line.lstrip().startswith("#"):
             continue
         key, sep, value = line.partition("\t")
         key, value = key.strip(), value.strip()
         if not sep or not key or not value:
+            yield number, None, line
             continue
-        rows[key.lower()] = value
-    return rows
+        yield number, key, value
+
+
+def parse_table(text: str) -> dict[str, str]:
+    """``key<TAB>value`` rows; blank lines and ``#`` comments are ignored."""
+    return {key.lower(): value for _, key, value in _rows(text) if key is not None}
 
 
 def safe_folder(value: str) -> bool:
@@ -291,11 +296,21 @@ def validate_table(name: str, text: str) -> list[str]:
     problems = []
     if not _NAME.match(name or ""):
         problems.append("Name a table roms-<name> or bios-<name> in lower case")
-    for key, value in parse_table(text).items():
+    bios = str(name or "").startswith("bios-")
+    for number, key, value in _rows(text):
+        if key is None:
+            problems.append(f"line {number}: {value[:60]!r} needs a RomM slug, a tab, then a "
+                            "folder (comments start with #)")
+            continue
         if value in (".", "-"):
+            if bios:
+                continue  # BIOS root, or skip: only the BIOS planner has these
+            problems.append(f"line {number}: {key}: {value!r} only works in a BIOS table; "
+                            "give a ROM folder, or delete the row to leave the system out")
             continue
         if not safe_folder(value):
-            problems.append(f"{key}: {value!r} must be a folder inside the device root")
+            problems.append(f"line {number}: {key}: {value!r} must be a folder inside the "
+                            "device root")
     return problems
 
 
@@ -378,7 +393,10 @@ class MappingStore:
         bundled = bundled_tables()
         out = []
         for name in self.names():
-            text = self.read(name)
+            try:
+                text = self.read(name)
+            except FileNotFoundError:
+                continue  # deleted while the list was being read
             out.append({"name": name, "kind": name.split("-", 1)[0],
                         "bundled": name in bundled,
                         "modified": name in bundled and bundled[name] != text,
@@ -433,7 +451,13 @@ def is_protected(name: str, patterns) -> bool:
 
 
 def _write(path: Path, text: str) -> None:
+    """Replace ``path`` with ``text`` through a temp file of this write's own."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    except OSError:
+        Path(tmp).unlink(missing_ok=True)
+        raise

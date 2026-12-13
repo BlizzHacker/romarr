@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "ultramarine-tray",
+  "name": "Ultramarine Tray",
+  "author": "ROMarr",
+  "description": "Layered disc-deck surfaces with a narrow scan texture and metallic trim.",
+  "base": "dark",
+  "radius": "default",
+  "style": "bevel",
+  "colors": {
+    "bg": "#11131d",
+    "surface": "#171b28",
+    "surface-2": "#202638",
+    "surface-3": "#2d364f",
+    "rail": "#12171f",
+    "rail-2": "#212038",
+    "line": "#424473",
+    "line-soft": "#2f3a52",
+    "fg": "#f4f4fa",
+    "fg-2": "#d7d9ea",
+    "dim": "#a4abcb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#121b1d",
+    "accent": "#84dcf0"
+  }
+}

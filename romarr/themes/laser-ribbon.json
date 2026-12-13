@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "laser-ribbon",
+  "name": "Laser Ribbon",
+  "author": "ROMarr",
+  "description": "Lit cabinet trim over deep stage-black surfaces.",
+  "base": "dark",
+  "radius": "round",
+  "font": "rounded",
+  "style": "neon",
+  "texture": "glow",
+  "colors": {
+    "bg": "#0c060e",
+    "surface": "#130b1c",
+    "surface-2": "#1a112b",
+    "surface-3": "#1f1a41",
+    "rail": "#0c0711",
+    "rail-2": "#29112b",
+    "line": "#70327d",
+    "line-soft": "#412358",
+    "fg": "#f9f4fa",
+    "fg-2": "#e5d7ea",
+    "dim": "#c0a4cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#100b0a",
+    "accent": "#f09184"
+  }
+}

@@ -19,7 +19,16 @@ It sends no BIOS or saves: those belong to the emulator Attract-Mode launches.
 3. If Attract-Mode reads the folder under another path, set **Path on the device** so `rompath` is right.
 4. Send, then in Attract-Mode add a display for each system and pick its romlist.
 
-An emulator file or romlist you already have is kept unless you tick **Replace files that differ**.
+A destination is an existing folder visible to the ROMarr server, not a device
+address. ROMarr does not mount shares, connect directly to the device, or
+configure the network. On Linux servers sending to a Windows device, give
+the server's mounted destination separately from the Windows **Path on the
+device** (for example, `D:\Attract`).
+
+An emulator file or romlist you already have is kept unless you tick
+**Replace files that differ**. Existing saves are never replaced. A hardlink,
+if requested, shares the underlying game file with the source; prefer copies
+when the device might edit game files.
 
 ## What was checked
 

@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "sapphire-cartridge",
+  "name": "Sapphire Cartridge",
+  "author": "ROMarr",
+  "description": "Layered disc-deck surfaces with a narrow scan texture and metallic trim.",
+  "base": "dark",
+  "radius": "default",
+  "style": "bevel",
+  "texture": "scanlines",
+  "colors": {
+    "bg": "#0f1319",
+    "surface": "#151a25",
+    "surface-2": "#1e2434",
+    "surface-3": "#2b304b",
+    "rail": "#10171c",
+    "rail-2": "#1e2334",
+    "line": "#404d6f",
+    "line-soft": "#2d3f4e",
+    "fg": "#f4f6fa",
+    "fg-2": "#d7deea",
+    "dim": "#a4b4cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#1d1218",
+    "accent": "#f084c5"
+  }
+}

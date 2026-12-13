@@ -301,6 +301,23 @@ def test_check_destination_refuses_system_library_and_missing(tmp_path):
     assert engine.check_destination(str(ok), [lib]) == Path(os.path.realpath(ok))
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX system trees")
+def test_destination_and_confinement_reject_resolved_system_tree(tmp_path, monkeypatch):
+    from romarr import path_guard
+
+    system = tmp_path / "private" / "etc"
+    child = system / "settings"
+    child.mkdir(parents=True)
+    alias = tmp_path / "etc"
+    alias.symlink_to(system, target_is_directory=True)
+    monkeypatch.setattr(path_guard, "_SYSTEM_TREES", (str(alias),))
+
+    for path in (alias, system, alias / child.name, child):
+        assert not path_guard.usable_root(str(path))
+        with pytest.raises(engine.Refused, match="system folder"):
+            engine.check_destination(str(path))
+
+
 def test_bundle_holds_settings_and_bios_and_lists_games(library):
     rows, bios = library
     plan = engine.plan(Demo(), rows, Context({}), include=("games", "bios", "settings"),

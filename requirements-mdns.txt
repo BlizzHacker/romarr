@@ -1,0 +1,2 @@
+# Optional Bonjour/mDNS provider for explicitly enabled LAN discovery.
+zeroconf==0.154.1

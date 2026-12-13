@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "storm-pedometer",
+  "name": "Storm Pedometer",
+  "author": "ROMarr",
+  "description": "Handheld-inspired dot texture, shaded cases and low-luminance screens.",
+  "base": "dark",
+  "radius": "default",
+  "font": "mono",
+  "texture": "grid",
+  "colors": {
+    "bg": "#0f1821",
+    "surface": "#15252e",
+    "surface-2": "#1a313b",
+    "surface-3": "#244a50",
+    "rail": "#101d24",
+    "rail-2": "#1a233b",
+    "line": "#38507d",
+    "line-soft": "#28475a",
+    "fg": "#f4f6fa",
+    "fg-2": "#d7dfea",
+    "dim": "#a4b6cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#1d1812",
+    "accent": "#f0be84"
+  }
+}

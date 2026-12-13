@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "blue-porcelain",
+  "name": "Blue Porcelain",
+  "author": "ROMarr",
+  "description": "Soft workstation plastic with chromatic edge rules and bright paperlike workspace.",
+  "base": "light",
+  "radius": "default",
+  "font": "rounded",
+  "style": "bevel",
+  "colors": {
+    "bg": "#f2f4f8",
+    "surface": "#f8f9fb",
+    "surface-2": "#e5e8f1",
+    "surface-3": "#d1d5e6",
+    "rail": "#e9eef3",
+    "rail-2": "#d7dcea",
+    "line": "#7e92b9",
+    "line-soft": "#a2b6cd",
+    "fg": "#12171f",
+    "fg-2": "#242e3d",
+    "dim": "#3e4c60",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#dbdeec",
+    "accent": "#1e378f"
+  }
+}

@@ -100,3 +100,27 @@ def test_send_refuses_the_library_and_bad_input(service, tmp_path):
 def test_bundle_is_a_zip(service):
     code, (name, data) = targets_routes.bundle_route(service, {"slug": "attract-mode"})
     assert code == 200 and name == "romarr-attract-mode.zip" and data[:2] == b"PK"
+
+def test_attract_send_uses_the_windows_path_seen_by_the_device(service, tmp_path):
+    dest = tmp_path / "card"
+    dest.mkdir()
+    payload = {"slug": "attract-mode", "destination": str(dest), "device_root": "D:\\Attract"}
+    code, _ = targets_routes.post_route(service, "/api/v1/targets/send", payload)
+    assert code == 200
+    assert _wait(targets_routes.for_service(service))["state"] == "finished"
+    cfg = (dest / "emulators" / "snes.cfg").read_text(encoding="utf-8")
+    assert "rompath              D:\\Attract\\roms\\snes" in cfg
+    assert (dest / "roms" / "snes" / "Game (USA).sfc").read_bytes() == b"rom"
+
+
+def test_send_leaves_device_untouched_when_library_cannot_be_verified(service, tmp_path, monkeypatch):
+    dest = tmp_path / "card"
+    dest.mkdir()
+    def unavailable():
+        raise OSError("mock library inventory failure")
+    monkeypatch.setattr(service, "_library_roots", unavailable)
+    code, body = targets_routes.post_route(service, "/api/v1/targets/send",
+                                          {"slug": "attract-mode", "destination": str(dest)})
+    assert code == 503
+    assert "no files were sent" in body["error"]
+    assert list(dest.iterdir()) == []

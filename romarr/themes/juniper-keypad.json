@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "juniper-keypad",
+  "name": "Juniper Keypad",
+  "author": "ROMarr",
+  "description": "Handheld-inspired dot texture, shaded cases and low-luminance screens.",
+  "base": "dark",
+  "radius": "default",
+  "font": "mono",
+  "colors": {
+    "bg": "#0e1f16",
+    "surface": "#142c20",
+    "surface-2": "#19382a",
+    "surface-3": "#234d3a",
+    "rail": "#0f2115",
+    "rail-2": "#19382f",
+    "line": "#377a62",
+    "line-soft": "#275739",
+    "fg": "#f4faf7",
+    "fg-2": "#d7eae1",
+    "dim": "#a4cbb8",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#121d1b",
+    "accent": "#84f0da"
+  }
+}

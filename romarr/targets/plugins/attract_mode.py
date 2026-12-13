@@ -14,6 +14,8 @@ not guess which emulator someone uses.
 
 from __future__ import annotations
 
+from pathlib import PureWindowsPath
+
 from ..base import Context, Generated, Option, Placed, Target, join, safe_component
 from .common import ESDE_STYLE_FOLDERS, group_by_folder
 
@@ -49,6 +51,9 @@ class AttractMode(Target):
                help="[romfilename] is the game's full path; add -L <core> for RetroArch."),
     )
     folders = dict(ESDE_STYLE_FOLDERS)
+
+    def device_path_style(self, root: str) -> str:
+        return "windows" if PureWindowsPath(root).is_absolute() else "posix"
 
     def game_path(self, row: dict, ctx: Context) -> str | None:
         folder = self.folder_for(row, ctx)

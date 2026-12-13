@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "violet-pin-matrix",
+  "name": "Violet Pin Matrix",
+  "author": "ROMarr",
+  "description": "Handheld-inspired dot texture, shaded cases and low-luminance screens.",
+  "base": "dark",
+  "radius": "default",
+  "font": "mono",
+  "texture": "dots",
+  "colors": {
+    "bg": "#180f22",
+    "surface": "#22152f",
+    "surface-2": "#2c1b3b",
+    "surface-3": "#3d2451",
+    "rail": "#161025",
+    "rail-2": "#311b3b",
+    "line": "#62397e",
+    "line-soft": "#39295b",
+    "fg": "#f7f4fa",
+    "fg-2": "#e1d7ea",
+    "dim": "#b7a4cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#1d121d",
+    "accent": "#ec84f0"
+  }
+}
