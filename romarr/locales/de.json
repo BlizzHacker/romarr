@@ -868,5 +868,21 @@
   "BIOS and firmware": "BIOS und Firmware",
   "Plays or opens in the browser": "Spielt oder öffnet im Browser",
   "Counts what a source holds": "Zählt, was eine Quelle enthält",
-  "Send to devices": "An Geräte senden"
+  "Send to devices": "An Geräte senden",
+  "Account requests": "Anfragen von Konten",
+  "No account requests.": "Keine Anfragen von Konten.",
+  "Pending review": "Prüfung ausstehend",
+  "Approved": "Genehmigt",
+  "Declined": "Abgelehnt",
+  "Approve request": "Anfrage genehmigen",
+  "Decline request": "Anfrage ablehnen",
+  "Could not save the request decision.": "Die Entscheidung zur Anfrage konnte nicht gespeichert werden.",
+  "Could not load account requests.": "Die Anfragen konnten nicht geladen werden.",
+  "Pair a device": "Gerät koppeln",
+  "HTTPS server address": "HTTPS-Serveradresse",
+  "Show pairing QR code": "QR-Code zum Koppeln anzeigen",
+  "Device pairing QR code": "QR-Code zum Koppeln eines Geräts",
+  "Pairing link": "Kopplungslink",
+  "Copy the scanned text and paste it through Paste pairing invitation in the Android app.": "Kopiere den gescannten Text und füge ihn über Kopplungseinladung einfügen in der Android-App ein.",
+  "Enter an HTTPS server address.": "Gib eine HTTPS-Serveradresse ein."
 }

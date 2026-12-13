@@ -74,3 +74,11 @@ def isolate_github_metadata_state(monkeypatch):
             stream=True, allow_redirects=False)
 
     monkeypatch.setattr(github_metadata, "_fetch_response", fetch)
+
+
+@pytest.fixture
+def unmanaged_update_channel(monkeypatch):
+    """Exercise saved update settings independently of the CI checkout channel."""
+    from romarr.app import ROMarr
+
+    monkeypatch.setattr(ROMarr, "_installed_update_channel", lambda self: None)

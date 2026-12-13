@@ -868,5 +868,21 @@
   "through your ROMarr server": "through your ROMarr server",
   "works": "works",
   "works with limits": "works with limits",
-  "Send to devices": "Send to devices"
+  "Send to devices": "Send to devices",
+  "Account requests": "Account requests",
+  "No account requests.": "No account requests.",
+  "Pending review": "Pending review",
+  "Approved": "Approved",
+  "Declined": "Declined",
+  "Approve request": "Approve request",
+  "Decline request": "Decline request",
+  "Could not save the request decision.": "Could not save the request decision.",
+  "Could not load account requests.": "Could not load account requests.",
+  "Pair a device": "Pair a device",
+  "HTTPS server address": "HTTPS server address",
+  "Show pairing QR code": "Show pairing QR code",
+  "Device pairing QR code": "Device pairing QR code",
+  "Pairing link": "Pairing link",
+  "Copy the scanned text and paste it through Paste pairing invitation in the Android app.": "Copy the scanned text and paste it through Paste pairing invitation in the Android app.",
+  "Enter an HTTPS server address.": "Enter an HTTPS server address."
 }
