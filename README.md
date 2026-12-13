@@ -56,10 +56,10 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/BlizzHacker/romarr/main/
 | **Windows 10/11** | [Microsoft Store](https://apps.microsoft.com/search?query=ROMarr), `winget install MoveWeight.ROMarr`, or the [ZIP / MSIX](https://github.com/BlizzHacker/romarr/releases/latest) (Standalone + Remote) |
 | **iPhone, iPad & Mac** | [iOS & macOS TestFlight Beta](#apple-apps) — 100% Standalone (embedded Python 3.13 + ROM Hub) or Remote Controller; join via [Discord](https://discord.gg/ywNFceuAd) |
 | **macOS & Linux** (Homebrew) | `brew install blizzhacker/romarr/romarr` |
-| **Android** phones, tablets, handhelds | [APK from the latest release](https://github.com/BlizzHacker/romarr/releases/latest) or the Google Play beta: [join the testers group](https://groups.google.com/g/romarr-testers), then [opt in](https://play.google.com/apps/testing/org.romarr.android) |
+| **Android** phones, tablets, handhelds | Signed `ROMarr-<version>-android.apk` from the [latest release](https://github.com/BlizzHacker/romarr/releases/latest) *(note: `romarr_<version>_any.apk` is for Asustor NAS, not Android)*, or the Google Play closed beta: first [join the testers group](https://groups.google.com/g/romarr-testers) with the Google account signed into Play Store, then [opt in](https://play.google.com/apps/testing/org.romarr.android) *(Google Play returns 404 until you join the group first)* |
 | **Unraid** | Apps → search **ROMarr** ([listing](https://ca.unraid.net/apps/romarr-04jslct0riva81?q=romarr)) |
 | **TrueNAS SCALE** | Apps → Discover → **ROMarr** (Community train) |
-| **Synology, QNAP, Asustor** | `.spk`, `.qpkg` and `.apk` packages on the [latest release](https://github.com/BlizzHacker/romarr/releases/latest); [NAS guide](docs/NAS.md) |
+| **Synology, QNAP, Asustor** | `.spk` (Synology), `.qpkg` (QNAP) and `romarr_<version>_any.apk` (Asustor NAS — not Android) on the [latest release](https://github.com/BlizzHacker/romarr/releases/latest); [NAS guide](docs/NAS.md) |
 | **qBittorrent only** (standalone) | If a full server is a bit much, install the [ROMarr qBittorrent Plugin](https://github.com/BlizzHacker/romarr-qbittorrent-plugin) directly in qBittorrent (`Search → Search plugins → Install a new one → Web link`: `https://raw.githubusercontent.com/BlizzHacker/romarr-qbittorrent-plugin/main/romarr_games.py`) |
 
 More choices, Docker Compose and first-run steps are under [Install](#install) below.
