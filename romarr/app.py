@@ -12096,12 +12096,12 @@ class ROMarr:
                 self._audit_platform_thread.start()
         return {"status": "running", "platforms": []}
 
-    def audit_library(self, platform_slug: str) -> dict:
+    def audit_library(self, platform_slug: str, *, deep_chd: bool = False) -> dict:
         """Start an audit while excluding concurrent library mutations."""
         with self._audit_quarantine_lock:
-            return self._start_library_audit(platform_slug)
+            return self._start_library_audit(platform_slug, deep_chd=deep_chd)
 
-    def _start_library_audit(self, platform_slug: str) -> dict:
+    def _start_library_audit(self, platform_slug: str, *, deep_chd: bool = False) -> dict:
         """Verify what is already on the shelf, one platform at a time.
 
         The import path verifies files at the border; this walks files that
@@ -12133,10 +12133,11 @@ class ROMarr:
         audit_id = uuid.uuid4().hex
         self._audit_scope = (audit_id, library_root, root.resolve())
         state = {"status": "running", "platform": platform.slug,
-                 "audit_id": audit_id,
+                 "audit_id": audit_id, "deep_chd": bool(deep_chd),
                  "scanned": 0, "total": 0, "current": "", "bytes_done": 0,
                  "verified": 0, "bad": 0, "unknown": 0, "unavailable": 0,
-                 "bad_files": [], "duplicates": [], "archive_skipped": 0,
+                 "shared_tracks": 0,
+                 "bad_files": [], "unknown_files": [], "duplicates": [], "archive_skipped": 0,
                  "started": datetime.now(timezone.utc).isoformat()}
         self._audit_state = state
         dats = self.dats
@@ -12144,17 +12145,50 @@ class ROMarr:
         def run():
             from .audit_archive import (CHIP_ARCHIVES, EXTERNAL_ARCHIVES, ZIP_ARCHIVES,
                                         archive_file_stamp, audit_external, audit_zip)
-            from .chd_header import DVD, chd_media, chd_raw_sha1
+            from .chd_header import CD, DVD, GDROM, chd_media, chd_raw_sha1, verify_cd_or_gd_chd
             from .dat import (BAD_DUMP, UNKNOWN, VERIFIED, Match, file_hash_variants,
                               hash_file, header_size, lookup_hash_variants)
-            from .compressatorium import DOLPHIN_CONTAINERS, DOLPHIN_PLATFORMS, verify_dolphin_image
+            from .compressatorium import (DOLPHIN_CONTAINERS, DOLPHIN_PLATFORMS,
+                                          verify_dolphin_image_detailed)
+            from .library_doctor import _parse_cue_tracks, _parse_gdi_tracks, _parse_m3u_tracks
             from .quarantine import raw_sha1
             disc_client = self._disc_match_client(platform.slug)
             dolphin_cache = getattr(self, "_dolphin_audit_cache", None)
             if dolphin_cache is None:
                 dolphin_cache = {}
                 self._dolphin_audit_cache = dolphin_cache
-            seen: dict[tuple[str, int], str] = {}
+            seen: dict[tuple[str, int], tuple[str, str]] = {}
+            sheet_tracks_by_dir: dict[Path, set[str]] = {}
+
+            def _is_sheet_referenced(fpath: Path) -> bool:
+                parent = fpath.parent
+                owned = sheet_tracks_by_dir.get(parent)
+                if owned is None:
+                    owned = set()
+                    try:
+                        for entry in parent.iterdir():
+                            if not entry.is_file():
+                                continue
+                            ext = entry.suffix.lower()
+                            refs: list[str] = []
+                            if ext == ".cue":
+                                refs = _parse_cue_tracks(entry)
+                            elif ext == ".gdi":
+                                refs = _parse_gdi_tracks(entry)
+                            elif ext == ".m3u":
+                                refs = _parse_m3u_tracks(entry)
+                            for trk in refs:
+                                try:
+                                    owned.add(os.path.normcase(str((parent / trk).resolve())))
+                                except OSError:
+                                    pass
+                    except OSError:
+                        pass
+                    sheet_tracks_by_dir[parent] = owned
+                try:
+                    return os.path.normcase(str(fpath.resolve())) in owned
+                except OSError:
+                    return False
             verified_archives = {}
             # Replace this platform's hashes rather than accumulating them,
             # so a re-audit after a cleanup does not leave netplay offering
@@ -12197,6 +12231,8 @@ class ROMarr:
                         if raw_chd_sha:
                             digest = {"sha1": raw_chd_sha}
                             verdict = dats.lookup(sha1=raw_chd_sha)
+                        elif deep_chd and media in (CD, GDROM):
+                            verdict, digest = verify_cd_or_gd_chd(path, dats)
                         else:
                             digest = {}
                             verdict = Match(UNKNOWN, detail="CHD container (not verifiable without decompression)")
@@ -12209,13 +12245,16 @@ class ROMarr:
                             if cached is not None:
                                 verdict, is_unavailable = cached
                             else:
-                                dmatch = verify_dolphin_image(path, dats, disc_client)
+                                dmatch, dreason, dsha = verify_dolphin_image_detailed(path, dats, disc_client)
                                 if dmatch is not None:
                                     verdict = dmatch
-                                    dolphin_cache[dkey] = (verdict, False)
+                                    if dsha:
+                                        digest = {**(digest or {}), "sha1": dsha}
+                                    is_unavailable = False
                                 else:
-                                    is_unavailable = True
-                                    dolphin_cache[dkey] = (verdict, True)
+                                    verdict = Match(UNKNOWN, detail=dreason)
+                                    is_unavailable = dreason in ("tool missing", "timeout", "read error")
+                                dolphin_cache[dkey] = (verdict, is_unavailable)
                     after = archive_file_stamp(path.stat())
                 except OSError:
                     continue
@@ -12260,6 +12299,14 @@ class ROMarr:
                             "file": relative, "detail": verdict.detail or "", "sha1": raw_sha})
                     else:
                         state["bad_files_truncated"] = True
+                elif verdict.status != VERIFIED and verdict.detail:
+                    if len(state["unknown_files"]) < 200:
+                        state["unknown_files"].append({
+                            "file": relative,
+                            "status": "unavailable" if is_unavailable else "unknown",
+                            "detail": verdict.detail,
+                            "sha1": sha or raw_sha,
+                        })
                 if archive_hashes and verdict.status == VERIFIED:
                     verified_archives[path] = (after, archive_hashes)
                 if sha:
@@ -12268,14 +12315,22 @@ class ROMarr:
                         verdict.status == VERIFIED,
                         relative, physical_sha1=raw_sha)
                 if raw_sha:
-                    key = (raw_sha, raw_size)
-                    if key in seen:
-                        state["duplicates"].append({
-                            "file": path.relative_to(library_root).as_posix(),
-                            "same_as": seen[key], "sha1": raw_sha,
-                            "size": raw_size})
+                    if _is_sheet_referenced(path):
+                        state["shared_tracks"] += 1
                     else:
-                        seen[key] = path.relative_to(library_root).as_posix()
+                        key = (raw_sha, raw_size)
+                        cur_game = verdict.game or ""
+                        if key in seen:
+                            prev_rel, prev_game = seen[key]
+                            if cur_game and prev_game and cur_game != prev_game:
+                                state["shared_tracks"] += 1
+                            else:
+                                state["duplicates"].append({
+                                    "file": relative,
+                                    "same_as": prev_rel, "sha1": raw_sha,
+                                    "size": raw_size})
+                        else:
+                            seen[key] = (relative, cur_game)
             self.hashes.save(strict=True)
             self._archive_audit_hashes[platform.slug] = verified_archives
             state["status"] = "done"
@@ -19111,7 +19166,9 @@ def make_handler(service: ROMarr):
                     str(body.get("entry_id") or "")))
             if route.path == "/api/v1/audit":
                 return self._json(200, service.audit_library(
-                    str(body.get("platform") or "")))
+                    str(body.get("platform") or ""),
+                    deep_chd=bool(body.get("deep_chd")),
+                ))
             if route.path == "/api/v1/queue/import-plan":
                 return self._json(200, service.queue_import_plan(int(body.get("index", -1)), body))
             if route.path == "/api/v1/queue/action":
