@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "cicada-sunset",
+  "name": "Cicada Sunset",
+  "author": "ROMarr",
+  "description": "Glazed panels and horizons drawn from the last light of evening.",
+  "base": "dark",
+  "radius": "round",
+  "style": "glass",
+  "texture": "glow",
+  "colors": {
+    "bg": "#251115",
+    "surface": "#321722",
+    "surface-2": "#411e32",
+    "surface-3": "#56284e",
+    "rail": "#27121a",
+    "rail-2": "#411f1e",
+    "line": "#7d3a3e",
+    "line-soft": "#5a293a",
+    "fg": "#faf4f4",
+    "fg-2": "#ead7da",
+    "dim": "#cba4ab",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#201f14",
+    "accent": "#f0e784"
+  }
+}

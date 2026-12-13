@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "torch-on-charcoal",
+  "name": "Torch on Charcoal",
+  "author": "ROMarr",
+  "description": "Plain high-contrast geometry with no decoration or moving texture.",
+  "base": "dark",
+  "radius": "sharp",
+  "colors": {
+    "bg": "#0d0b0b",
+    "surface": "#141110",
+    "surface-2": "#1b1715",
+    "surface-3": "#241f1c",
+    "rail": "#0f0d0c",
+    "rail-2": "#1b1815",
+    "line": "#675a51",
+    "line-soft": "#4a3d3a",
+    "fg": "#faf6f4",
+    "fg-2": "#eaddd7",
+    "dim": "#cbb0a4",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#0d0b08",
+    "accent": "#f0c384"
+  }
+}

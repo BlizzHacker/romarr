@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "last-ferry",
+  "name": "Last Ferry",
+  "author": "ROMarr",
+  "description": "Glazed panels and horizons drawn from the last light of evening.",
+  "base": "dark",
+  "radius": "round",
+  "style": "glass",
+  "colors": {
+    "bg": "#101c24",
+    "surface": "#162330",
+    "surface-2": "#1d2b40",
+    "surface-3": "#273355",
+    "rail": "#122226",
+    "rail-2": "#1d2b40",
+    "line": "#39597c",
+    "line-soft": "#294d59",
+    "fg": "#f4f7fa",
+    "fg-2": "#d7e2ea",
+    "dim": "#a4bbcb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#201415",
+    "accent": "#f0848d"
+  }
+}

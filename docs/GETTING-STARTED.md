@@ -4,7 +4,7 @@ Returning to games after a long break? Start with [your first game](FIRST-GAME.m
 
 The first useful result is one imported ROM in the folder you expected. Start there before adding a large collection or scheduling downloads.
 
-After installing, open ROMarr, set a password and choose **Settings → Setup Guide** (`/#setup`). Choose **I already have ROMs** or **Find and download games**. The existing-ROM path skips download and indexer setup; both paths offer optional DAT/ROM Hub steps. Each step can be skipped, and you can return later.
+After installing, open ROMarr, set a password and choose **Settings → Setup Guide** (`/#setup`). Choose **Lite** to organize and verify files you already have, or **Full** if you want to set up acquisition and integrations. Both use the same ROMarr app and save the profile on the server. You can keep using manual imports in Lite; automatic downloads are off unless you expressly turn them on. Choosing Full alone does not connect a downloader or turn on automatic downloads.
 
 ## Choose what you want to do
 
@@ -29,7 +29,7 @@ If you use RomM, Gaseous or Retrom, choose that integration and enter its addres
 ## Import a ROM you already have
 
 1. Copy a small ROM you are allowed to use into the folder mounted as `/downloads`.
-2. Open **Manual Import** and enter `/downloads` (or the source path as ROMarr sees it).
+2. Open **Manual Import** and enter `/downloads` (or the source path as ROMarr sees it). On a phone or laptop, use **Upload from this device** instead. Stage the files, then preview them before approving an import. If the network drops, keep the tab open and choose **Resume upload**. [Upload limits and staging details](FEATURES.md#browser-uploads-for-manual-import).
 3. Click **Scan**. Scanning lists candidates; it does not import them.
 4. Check the platform. Change it if the guess is wrong, especially for `.bin` and `.iso` files used by several systems.
 5. Read the DAT result, then click **Import** on that row.

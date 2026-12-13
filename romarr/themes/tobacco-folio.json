@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "tobacco-folio",
+  "name": "Tobacco Folio",
+  "author": "ROMarr",
+  "description": "Warm stock, ink-colored typography and editorial rules.",
+  "base": "sepia",
+  "radius": "sharp",
+  "font": "serif",
+  "colors": {
+    "bg": "#f6f2ed",
+    "surface": "#fcfaf8",
+    "surface-2": "#f0eae0",
+    "surface-3": "#e5ddcb",
+    "rail": "#f2e9e4",
+    "rail-2": "#e8e0d2",
+    "line": "#ba9c77",
+    "line-soft": "#cdb09c",
+    "fg": "#1f1812",
+    "fg-2": "#3d3024",
+    "dim": "#604e3e",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#eae5d6",
+    "accent": "#1e8f66"
+  }
+}

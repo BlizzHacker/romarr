@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "vesper-orchard",
+  "name": "Vesper Orchard",
+  "author": "ROMarr",
+  "description": "Glazed panels and horizons drawn from the last light of evening.",
+  "base": "dark",
+  "radius": "round",
+  "style": "glass",
+  "texture": "glow",
+  "colors": {
+    "bg": "#190e1f",
+    "surface": "#1f142b",
+    "surface-2": "#261b3b",
+    "surface-3": "#2b2550",
+    "rail": "#180f21",
+    "rail-2": "#371b3b",
+    "line": "#6a3777",
+    "line-soft": "#3f2754",
+    "fg": "#f8f4fa",
+    "fg-2": "#e5d7ea",
+    "dim": "#bfa4cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#201b14",
+    "accent": "#f0c084"
+  }
+}

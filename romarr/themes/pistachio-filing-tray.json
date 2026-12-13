@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "pistachio-filing-tray",
+  "name": "Pistachio Filing Tray",
+  "author": "ROMarr",
+  "description": "Soft workstation plastic with chromatic edge rules and bright paperlike workspace.",
+  "base": "light",
+  "radius": "default",
+  "font": "rounded",
+  "style": "bevel",
+  "colors": {
+    "bg": "#f3f6ee",
+    "surface": "#f7f9f4",
+    "surface-2": "#e9efe1",
+    "surface-3": "#d7e4cd",
+    "rail": "#eff1e5",
+    "rail-2": "#dfe7d3",
+    "line": "#a0b77a",
+    "line-soft": "#c0cb9e",
+    "fg": "#1b1f12",
+    "fg-2": "#353d24",
+    "dim": "#55603e",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#dfead7",
+    "accent": "#1e8f5a"
+  }
+}

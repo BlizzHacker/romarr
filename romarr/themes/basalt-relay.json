@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "basalt-relay",
+  "name": "Basalt Relay",
+  "author": "ROMarr",
+  "description": "Dimmed instrument bays inspired by bench meters and calibration consoles.",
+  "base": "dark",
+  "radius": "sharp",
+  "font": "mono",
+  "style": "bevel",
+  "colors": {
+    "bg": "#100e16",
+    "surface": "#161521",
+    "surface-2": "#1d1e2d",
+    "surface-3": "#292f3f",
+    "rail": "#101019",
+    "rail-2": "#231d2d",
+    "line": "#53466e",
+    "line-soft": "#34324e",
+    "fg": "#f5f4fa",
+    "fg-2": "#dcd7ea",
+    "dim": "#ada4cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#18110f",
+    "accent": "#f09f84"
+  }
+}

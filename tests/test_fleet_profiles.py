@@ -1,5 +1,9 @@
 """Tests for multi-device fleet and standalone gaming launcher profiles."""
 
+import os
+
+import pytest
+
 from romarr import hub
 
 
@@ -162,6 +166,7 @@ def test_device_plan_page_offers_copy_and_shows_errors():
     assert "Could not build the plan" in portal
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the command runs on the device's POSIX shell, which a Windows runner lacks")
 def test_home_relative_device_folders_still_expand_in_the_shell():
     """`~/ROMs` inside single quotes is a folder named "~", not home."""
     import subprocess
@@ -312,5 +317,5 @@ const fetch = (url, opts) => new Promise((resolve) => {
   assert.equal(els['#fl-out'].innerHTML, '');
 })().catch((err) => { console.error(err); process.exit(1); });
 '''
-    result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30)
+    result = subprocess.run([node, "-"], input=script, encoding="utf-8", capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr + result.stdout

@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "mint-memory",
+  "name": "Mint Memory",
+  "author": "ROMarr",
+  "description": "Handheld-inspired dot texture, shaded cases and low-luminance screens.",
+  "base": "dark",
+  "radius": "default",
+  "font": "mono",
+  "texture": "grid",
+  "colors": {
+    "bg": "#0d1e1a",
+    "surface": "#132b24",
+    "surface-2": "#19372d",
+    "surface-3": "#224d3d",
+    "rail": "#0f2019",
+    "rail-2": "#193736",
+    "line": "#377a72",
+    "line-soft": "#275744",
+    "fg": "#f4faf9",
+    "fg-2": "#d7eae6",
+    "dim": "#a4cbc2",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#161d12",
+    "accent": "#acf084"
+  }
+}

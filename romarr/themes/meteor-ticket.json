@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "meteor-ticket",
+  "name": "Meteor Ticket",
+  "author": "ROMarr",
+  "description": "Lit cabinet trim over deep stage-black surfaces.",
+  "base": "dark",
+  "radius": "round",
+  "font": "rounded",
+  "style": "neon",
+  "texture": "glow",
+  "colors": {
+    "bg": "#080c15",
+    "surface": "#0e1722",
+    "surface-2": "#142432",
+    "surface-3": "#1d3b48",
+    "rail": "#091017",
+    "rail-2": "#141632",
+    "line": "#344183",
+    "line-soft": "#263e5f",
+    "fg": "#f4f5fa",
+    "fg-2": "#d7dcea",
+    "dim": "#a4afcb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#100d0a",
+    "accent": "#f0b584"
+  }
+}

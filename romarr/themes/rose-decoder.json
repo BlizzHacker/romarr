@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "rose-decoder",
+  "name": "Rose Decoder",
+  "author": "ROMarr",
+  "description": "Layered disc-deck surfaces with a narrow scan texture and metallic trim.",
+  "base": "dark",
+  "radius": "default",
+  "style": "bevel",
+  "texture": "scanlines",
+  "colors": {
+    "bg": "#1f1217",
+    "surface": "#2a1822",
+    "surface-2": "#3a2232",
+    "surface-3": "#512f4b",
+    "rail": "#21131b",
+    "rail-2": "#3a2226",
+    "line": "#754351",
+    "line-soft": "#543044",
+    "fg": "#faf4f6",
+    "fg-2": "#ead7de",
+    "dim": "#cba4b4",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#121d16",
+    "accent": "#84f0af"
+  }
+}

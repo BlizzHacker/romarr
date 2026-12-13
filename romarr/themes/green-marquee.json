@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "green-marquee",
+  "name": "Green Marquee",
+  "author": "ROMarr",
+  "description": "Lit cabinet trim over deep stage-black surfaces.",
+  "base": "dark",
+  "radius": "round",
+  "font": "rounded",
+  "style": "neon",
+  "texture": "glow",
+  "colors": {
+    "bg": "#06100a",
+    "surface": "#0c1d11",
+    "surface-2": "#122c19",
+    "surface-3": "#1b4322",
+    "rail": "#071209",
+    "rail-2": "#122c21",
+    "line": "#327e58",
+    "line-soft": "#245a30",
+    "fg": "#f4faf7",
+    "fg-2": "#d7eadf",
+    "dim": "#a4cbb3",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#100f0a",
+    "accent": "#f0da84"
+  }
+}

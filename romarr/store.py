@@ -25,6 +25,7 @@ import copy
 import json
 import logging
 import os
+import stat
 import tempfile
 import threading
 from dataclasses import asdict, dataclass, field, fields as dataclass_fields, is_dataclass
@@ -66,7 +67,7 @@ def validate_dat_catalog_platforms(value: Any) -> dict[str, str]:
 
 
 class StateUnreadable(RuntimeError):
-    """The state file is there and we are not allowed to read it.
+    """The persisted state could not be safely read or migrated.
 
     Its own class rather than a bare RuntimeError so the entry point can tell
     this apart from a crash and print the fix instead of a traceback.
@@ -106,6 +107,7 @@ class Event:
     # libraries, and for events that never reached one.
     library: str = ""
     at: str = field(default_factory=now_iso)
+    patch: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -454,6 +456,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "discover_saved_filters": [],   # see discover_saved.py
     # 1.30.0 (#580, #582, #583, #585). Each is off or blank until the
     # operator sets it, so an upgrade changes nothing on its own.
+    "auto_play_time": False,   # keep locally observed game time in the journal
     "discord_presence_enabled": False,  # show the game ROMarr launched in Discord
     "discord_presence_client_id": "",   # your Discord application ID (digits); needed to show presence
     "redis_url": "",                    # redis://host:6379/0 to share caches between instances
@@ -510,6 +513,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # only outright failures to be retired. Generous by default: a large disc
     # image on a thin swarm is slow, not dead.
     "stalled_timeout_minutes": 180,
+    "collection_batch_interval_minutes": 10,
     # Maximum number of rows kept in the Activity queue (50-50,000). Failed
     # entries are trimmed before active downloads when the cap is reached.
     "max_queue": 500,
@@ -606,6 +610,22 @@ class Store:
         with self._lock:
             return sum(1 for q in self.queue if q.state not in self.TERMINAL_QUEUE_STATES)
 
+    def widget_counts(self) -> dict:
+        """Read dashboard scalars from one in-memory snapshot."""
+        with self._lock:
+            queued = failed = 0
+            for row in self.queue:
+                if row.state in ("failed", "import-failed"):
+                    failed += 1
+                elif row.state not in self.TERMINAL_QUEUE_STATES:
+                    queued += 1
+            last_import = next(
+                (event.at for event in reversed(self.events) if event.kind == "imported"),
+                None,
+            )
+            return {"wanted": len(self.wanted), "queued": queued, "failed": failed,
+                    "last_import": last_import}
+
     @property
     def queue_room(self) -> int:
         """How many more downloads fit under the queue cap."""
@@ -639,15 +659,21 @@ class Store:
         if len(self.queue) > self.MAX_QUEUE_LIMIT:
             self.queue = self.queue[-self.MAX_QUEUE_LIMIT:]
 
-    def __init__(self, path: str | Path, database: Any = "env"):
+    def __init__(self, path: str | Path, database: Any = "env", *, env=None):
         self.path = Path(path)
         self._lock = threading.RLock()
+        env = os.environ if env is None else env
+        from .state_crypto import StateCryptoError, from_env as state_crypto_from_env
+        try:
+            self.state_crypto, self._allow_state_migration = state_crypto_from_env(env, self.path)
+        except StateCryptoError as err:
+            raise StateUnreadable(str(err)) from None
         # ROMARR_DATABASE_URL moves the same document into SQLite, Postgres or
         # MariaDB (see state_db.py). "env" reads that variable; None forces
         # the file; tests pass a StateDatabase directly.
         if database == "env":
             from .state_db import from_env
-            database = from_env()
+            database = from_env(env)
         self.database = database
         # Deep, not shallow. DEFAULT_SETTINGS holds mutable lists
         # (download_clients, indexers, preferred_regions); a shallow copy hands
@@ -663,91 +689,160 @@ class Store:
 
     # -- persistence -------------------------------------------------------
 
-    def _read_text(self) -> str | None:
-        """The stored document: from the database when one is set, else the file."""
-        if self.database is not None:
-            from .state_db import DatabaseUnavailable
-            try:
-                text = self.database.read()
-            except DatabaseUnavailable:
-                raise
-            except Exception as err:  # noqa: BLE001 - drivers share no base class
-                # Same reasoning as an unreadable file: starting from defaults
-                # would overwrite the stored password hash and API key.
-                raise StateUnreadable(
-                    f"the state database could not be read ({type(err).__name__}); "
-                    "starting from defaults would overwrite it. Fix the database "
-                    "connection and start ROMarr again.") from None
-            if text is None and self.path.exists():
-                # First start on a database: bring the existing romarr.json
-                # across once. The file stays where it is as a backup.
-                text = self.path.read_text(encoding="utf-8")
-                try:
-                    json.loads(text)
-                except json.JSONDecodeError:
-                    return text  # load() reports it; a broken file is not copied
-                self.database.write(text)
-                log.warning("copied %s into the state database; the file is kept "
-                            "as a backup and is no longer written", self.path)
-            return text
-        if not self.path.exists():
+    def _database_text(self) -> str | None:
+        """Read the database without adopting defaults on a connection error."""
+        from .state_db import DatabaseUnavailable
+        try:
+            return self.database.read()
+        except DatabaseUnavailable:
+            raise
+        except Exception as err:  # noqa: BLE001 - drivers share no base class
+            raise StateUnreadable(
+                f"the state database could not be read ({type(err).__name__}); "
+                "starting from defaults would overwrite it. Fix the database "
+                "connection and start ROMarr again.") from None
+
+    def _file_text(self) -> str | None:
+        """Read state without adopting a symlink, hardlink or special file in protected mode."""
+        if self.state_crypto is None:
+            return self.path.read_text(encoding="utf-8") if self.path.exists() else None
+        try:
+            fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
             return None
-        return self.path.read_text(encoding="utf-8")
+        except OSError:
+            raise StateUnreadable("Cannot safely open protected state. Use a regular state file, not a symlink.") from None
+        with os.fdopen(fd, "r", encoding="utf-8") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise StateUnreadable("Protected state must be a regular file with no hardlinks.")
+            return source.read()
+
+    def _read_text(self) -> tuple[str | None, bool]:
+        """Read persisted text; mark a filesystem snapshot that may seed an empty DB."""
+        if self.database is not None:
+            text = self._database_text()
+            if text is not None:
+                return text, False
+        text = self._file_text()
+        return text, text is not None and self.database is not None
+
+    def _write_state(self, document: str | dict, *, sync: bool = False) -> None:
+        """Replace persisted state atomically; never stage plaintext when protected."""
+        if self.database is not None:
+            try:
+                text = json.dumps(document, indent=1) if isinstance(document, dict) else document
+                self.database.write(text)
+            except Exception as err:  # noqa: BLE001 - drivers share no base class
+                raise OSError(f"state database write failed: {type(err).__name__}") from None
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".romarr-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                if isinstance(document, dict):
+                    json.dump(document, out, indent=1)
+                else:
+                    out.write(document)
+                if sync:
+                    out.flush()
+                    os.fsync(out.fileno())
+            os.replace(tmp, self.path)
+            tmp = None
+            if sync:
+                dir_fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(dir_fd)
+                finally:
+                    os.close(dir_fd)
+        finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+
+    def encrypted_snapshot(self) -> str | None:
+        """Return the authenticated ciphertext actually persisted, never a legacy file fallback."""
+        if self.state_crypto is None:
+            raise StateUnreadable("Encrypted state is not enabled.")
+        with self._lock:
+            text = self._database_text() if self.database is not None else self._file_text()
+            if text is not None:
+                try:
+                    self.state_crypto.open(json.loads(text))
+                except ValueError:
+                    raise StateUnreadable("Cannot authenticate the persisted snapshot; no backup was written.") from None
+            return text
 
     def load(self) -> None:
-        if self.database is None and not self.path.exists():
-            return
+        """Load authenticated state or deliberately migrate one validated local JSON file."""
+        from .state_crypto import StateCryptoError
         try:
-            text = self._read_text()
-            if text is None:
-                return
-        except OSError as err:
-            # Unreadable and unparseable used to share this handler, and they
-            # are not the same failure. A file we cannot read is one that is
-            # intact and belongs to somebody else -- typically a root-owned
-            # romarr.json under a container running as PUID. Starting from
-            # defaults recovers nothing there; it destroys. The next save
-            # replaces the API key, the password hash and the whole history,
-            # and the install comes back unclaimed, so whoever reaches the port
-            # next gets to set the password. Refusing to start costs an outage
-            # and loses nothing.
+            text, seed_db = self._read_text()
+        except (OSError, UnicodeError):
             raise StateUnreadable(
-                f"{self.path} exists but cannot be read ({err}). This file "
-                "holds the API key, the password hash and the request "
-                "history; starting from defaults would overwrite it and leave "
-                "the install unclaimed. Fix the ownership or permissions -- in "
-                "Docker, PUID/PGID must own /config and everything inside it "
-                "-- and start ROMarr again."
-            ) from err
+                f"{self.path} exists but cannot be read. Starting from defaults would "
+                "overwrite the API key, password hash and request history and could "
+                "leave the install unclaimed. Fix the ownership or permissions and "
+                "start ROMarr again."
+            ) from None
+        if text is None:
+            return
         try:
             raw = json.loads(text)
         except json.JSONDecodeError as err:
-            # A corrupt file must not stop the service from starting; the
-            # defaults are always a usable configuration. Unlike the case
-            # above there is nothing here to preserve -- the bytes no longer
-            # parse, so no version of this file can be handed back.
+            if self.state_crypto is not None or text.lstrip().startswith('["romarr-state-'):
+                raise StateUnreadable("Stored ROMarr state is damaged; restore an intact backup.") from None
+            # Preserve the existing recovery behaviour for legacy plaintext installations.
             log.warning("could not read %s (%s); starting from defaults", self.path, err)
             return
+        migrate = False
+        if isinstance(raw, list):
+            if self.state_crypto is None:
+                raise StateUnreadable("Encrypted ROMarr data requires ROMARR_ENCRYPT_STATE=1 and the original key.")
+            try:
+                raw = json.loads(self.state_crypto.open(raw))
+            except (StateCryptoError, json.JSONDecodeError):
+                raise StateUnreadable(
+                    "Cannot authenticate or decode encrypted state; restore the original key "
+                    "and an intact backup.") from None
+        elif self.state_crypto is not None:
+            if self.database is not None:
+                raise StateUnreadable(
+                    "ROMarr will not migrate a plaintext database in place. Use a fresh database "
+                    "and an authenticated encrypted JSON snapshot; old databases and their backups may retain plaintext.")
+            if not self._allow_state_migration:
+                raise StateUnreadable(
+                    "Plaintext state was not changed. After securing a rollback copy, set "
+                    "ROMARR_MIGRATE_PLAINTEXT_STATE=1 for one startup to encrypt it.")
+            migrate = True
+        if not isinstance(raw, dict) or (self.state_crypto is not None
+                                        and not isinstance(raw.get("settings"), dict)):
+            raise StateUnreadable("Stored ROMarr state does not have a valid settings document.")
         with self._lock:
-            # Merged rather than replaced, so a setting added in a later
-            # version has its default instead of being absent.
-            self.settings = {**copy.deepcopy(DEFAULT_SETTINGS), **(raw.get("settings") or {})}
-            for key in normalize_legacy_update_toggles(self.settings):
+            settings = {**copy.deepcopy(DEFAULT_SETTINGS), **(raw.get("settings") or {})}
+            for key in normalize_legacy_update_toggles(settings):
                 log.warning("Invalid stored setting %s; disabled it", key)
-            self.events = _rows(raw.get("events"), Event)
-            self.wanted = _rows(raw.get("wanted"), WantedItem)
-            # Absent in files written before the queue was persisted, which is
-            # simply an empty queue -- the same thing those installs had after
-            # every restart anyway.
-            self.queue = _rows(raw.get("queue"), QueueItem)
-            self._switch_compression = {
-                job.source: job for job in _rows(raw.get("switch_compression"), SwitchCompressionJob)}
+            events = _rows(raw.get("events"), Event)
+            wanted = _rows(raw.get("wanted"), WantedItem)
+            queue = _rows(raw.get("queue"), QueueItem)
+            switch = {job.source: job for job in _rows(raw.get("switch_compression"), SwitchCompressionJob)}
+            if migrate or seed_db:
+                try:
+                    stored = json.dumps(self.state_crypto.seal(text)) if migrate else text
+                    self._write_state(stored, sync=migrate)
+                except (OSError, StateCryptoError):
+                    raise StateUnreadable("State conversion could not be committed; check storage before starting ROMarr again.") from None
+                if migrate:
+                    log.warning("Encrypted the local state file. Secure or retire older plaintext backups separately.")
+                else:
+                    log.warning("Copied validated state into the database; the original file is retained.")
+            self.settings, self.events, self.wanted, self.queue = settings, events, wanted, queue
+            self._switch_compression = switch
 
     def save(self, *, raise_on_error: bool = False) -> None:
-        """Write state atomically while holding the Store lock through replacement.
-
-        Propagate write errors only for callers requiring durable persistence.
-        """
+        """Write a snapshot atomically while holding the Store lock."""
         with self._lock:
             payload = {
                 "settings": self.settings,
@@ -756,34 +851,78 @@ class Store:
                 "queue": [asdict(q) for q in self.queue],
                 "switch_compression": [asdict(j) for j in self._switch_compression.values()],
             }
-            if self.database is not None:
-                try:
-                    self.database.write(json.dumps(payload, indent=1))
-                except Exception as err:  # noqa: BLE001 - drivers share no base class
-                    log.warning("could not write the state database: %s", type(err).__name__)
-                    if raise_on_error:
-                        raise OSError(f"state database write failed: {type(err).__name__}") from None
-                return
-            tmp = None
             try:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
-                # Replace the state only after the new JSON is complete.
-                fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".romarr-",
-                                           suffix=".tmp")
-                with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                    json.dump(payload, fh, indent=1)
-                os.replace(tmp, self.path)
-                tmp = None
+                document = (json.dumps(self.state_crypto.seal(json.dumps(payload, indent=1)))
+                            if self.state_crypto is not None else payload)
+                self._write_state(document, sync=self.state_crypto is not None)
             except OSError as err:
-                log.warning("could not write %s: %s", self.path, err)
+                log.warning("Could not write ROMarr state (%s)", type(err).__name__)
                 if raise_on_error:
                     raise
-            finally:
-                if tmp is not None:
-                    try:
-                        os.unlink(tmp)
-                    except OSError:
-                        pass
+
+    def game_manual(self, key: str) -> dict:
+        """Read the single manual reference bound to a library game."""
+        with self._lock:
+            table = self.settings.get("_game_manuals")
+            row = table.get(key) if isinstance(table, dict) else None
+            return dict(row) if isinstance(row, dict) else {}
+
+    def set_game_manual(self, key: str, value: dict) -> None:
+        """Durably replace or clear a single game manual reference."""
+        with self._lock:
+            previous = self.settings.get("_game_manuals")
+            changed = dict(previous) if isinstance(previous, dict) else {}
+            if value:
+                changed[key] = dict(value)
+            else:
+                changed.pop(key, None)
+            self.settings["_game_manuals"] = changed
+            try:
+                self.save(raise_on_error=True)
+            except OSError:
+                if previous is None:
+                    self.settings.pop("_game_manuals", None)
+                else:
+                    self.settings["_game_manuals"] = previous
+                raise
+
+    def item_tags(self) -> dict[str, list[str]]:
+        """Take a snapshot for a whole page, filter, or export."""
+        with self._lock:
+            return {key: list(value) for key, value in
+                    (self.settings.get("_tags") or {}).items()}
+
+    def item_tags_for(self, item_id: str) -> list[str]:
+        with self._lock:
+            return list((self.settings.get("_tags") or {}).get(item_id) or ())
+
+    def update_item_tags(self, item_ids: list[str], add=None, remove=None) -> dict[str, list[str]]:
+        """Persist a whole selection atomically, or leave it unchanged."""
+        from .upgrade import merge_tags
+
+        with self._lock:
+            previous = self.settings.get("_tags")
+            tags = dict(previous or {})
+            updated = {}
+            for key in dict.fromkeys(item_ids):
+                result = merge_tags(tags.get(key), add, remove)
+                if result:
+                    tags[key] = result
+                else:
+                    tags.pop(key, None)
+                updated[key] = result
+            if tags == (previous or {}):
+                return updated
+            self.settings["_tags"] = tags
+            try:
+                self.save(raise_on_error=True)
+            except OSError:
+                if previous is None:
+                    self.settings.pop("_tags", None)
+                else:
+                    self.settings["_tags"] = previous
+                raise
+            return updated
 
     def track_switch_compression(self, job: SwitchCompressionJob) -> None:
         """Persist the conversion before the service may remove the source."""
@@ -832,11 +971,19 @@ class Store:
 
     # -- history -----------------------------------------------------------
 
-    def record(self, event: Event) -> Event:
+    def record(self, event: Event, *, durable: bool = False) -> Event:
         with self._lock:
+            previous = self.events[:] if durable else None
             self.events.append(event)
             if len(self.events) > self.MAX_EVENTS:
                 del self.events[: len(self.events) - self.MAX_EVENTS]
+            if durable:
+                try:
+                    self.save(raise_on_error=True)
+                except OSError:
+                    self.events[:] = previous
+                    raise
+                return event
         self.save()
         return event
 
@@ -1285,8 +1432,31 @@ class Store:
                 if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
                     raise ValueError("FlareSolverr URL must start with http:// or https://")
             patch = dict(patch, flaresolverr_url=raw_solver)
+        if "romm_public_url" in patch:
+            from urllib.parse import urlsplit
+            value = patch["romm_public_url"]
+            if not isinstance(value, str):
+                raise ValueError("RomM public URL must be text")
+            value = value.strip()
+            try:
+                parts = urlsplit(value)
+                if parts.port == 0:
+                    raise ValueError("Port must be positive")
+            except ValueError as exc:
+                raise ValueError("Invalid RomM public URL") from exc
+            if value and (parts.scheme not in ("http", "https") or not parts.hostname
+                          or parts.username is not None or parts.password is not None
+                          or parts.query or parts.fragment or any(ch.isspace() for ch in value)):
+                raise ValueError("RomM public URL must be an HTTP(S) address without credentials, query or fragment")
+            patch = dict(patch, romm_public_url=value)
+        for key, minimum in (("stalled_timeout_minutes", 0),
+                             ("collection_batch_interval_minutes", 1)):
+            if key in patch and (type(patch[key]) is not int or patch[key] < minimum
+                                 or patch[key] > 2_147_483_647):
+                raise ValueError(f"{key} must be a whole number of minutes from {minimum} to 2147483647")
         for key in ("compress_switch_imports", "compress_switch_xci", "auto_clear_failed_queue",
-                    "decompress_switch_imports", "unpack_pc_repacks"):
+                    "decompress_switch_imports", "unpack_pc_repacks",
+                    "blocklist_failed_downloads"):
             if key in patch and not isinstance(patch[key], bool):
                 raise ValueError(f"{key} must be true or false")
         compress_on = patch.get("compress_switch_imports",
@@ -1388,7 +1558,7 @@ class Store:
                     and (mapping if mapping is not None
                          else self.settings.get("dat_catalog_platforms") or {})):
                 raise ValueError("Clear DAT catalog mappings before changing the DAT directory")
-            durable = self.database is not None
+            durable = self.database is not None or self.state_crypto is not None
             previous_settings = self.settings.copy() if durable else None
             previous_queue = self.queue
             self._invalidate_update_check_if_channel_changed(patch)

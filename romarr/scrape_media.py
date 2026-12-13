@@ -198,9 +198,15 @@ def gamelist_fields(identity: dict) -> dict:
     """The gamelist elements a provider's identity fills in."""
     identity = identity or {}
     genres = identity.get("genres") or []
+    description = str(identity.get("summary") or "")
+    source = identity.get("source")
+    if source in ("MobyGames", "LaunchBox Games Database") and identity.get("source_url"):
+        credit = "Data by MobyGames.com" if source == "MobyGames" else "LaunchBox Games Database"
+        line = f"{credit}: {identity['source_url']}"
+        description = f"{description}\n\n{line}" if description else line
     return {k: v for k, v in {
         "name": str(identity.get("title") or ""),
-        "desc": str(identity.get("summary") or ""),
+        "desc": description,
         "releasedate": es_date(str(identity.get("released") or "")),
         "developer": str(identity.get("developer") or ""),
         "genre": ", ".join(str(g) for g in genres if g),
@@ -378,7 +384,13 @@ def run(items: list[dict], identify, *, style: str, kinds=KINDS, root: Path | No
             if not url:
                 continue
             try:
-                path = save_image(target, fetch(url))
+                if fetch is fetch_image and identity.get("source") in (
+                        "LaunchBox Games Database", "MobyGames"):
+                    from .catalog_metadata import fetch_cover
+                    data = fetch_cover(identity["source"], url, MAX_IMAGE_BYTES)
+                else:
+                    data = fetch(url)
+                path = save_image(target, data)
             except Exception as exc:               # noqa: BLE001 - a dead link is routine
                 state.failed += 1
                 state.detail = f"{rom.name}: {exc.__class__.__name__}"

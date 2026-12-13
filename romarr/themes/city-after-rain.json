@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "city-after-rain",
+  "name": "City After Rain",
+  "author": "ROMarr",
+  "description": "Glazed panels and horizons drawn from the last light of evening.",
+  "base": "dark",
+  "radius": "round",
+  "style": "glass",
+  "texture": "glow",
+  "colors": {
+    "bg": "#112026",
+    "surface": "#172e32",
+    "surface-2": "#1e3f42",
+    "surface-3": "#285756",
+    "rail": "#122628",
+    "rail-2": "#1e3142",
+    "line": "#3a647e",
+    "line-soft": "#2a555b",
+    "fg": "#f4f8fa",
+    "fg-2": "#d7e4ea",
+    "dim": "#a4c1cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#1f2014",
+    "accent": "#e7f084"
+  }
+}
