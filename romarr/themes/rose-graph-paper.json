@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "rose-graph-paper",
+  "name": "Rose Graph Paper",
+  "author": "ROMarr",
+  "description": "Soft workstation plastic with chromatic edge rules and bright paperlike workspace.",
+  "base": "light",
+  "radius": "default",
+  "font": "rounded",
+  "style": "bevel",
+  "texture": "grid",
+  "colors": {
+    "bg": "#f6eff1",
+    "surface": "#faf5f6",
+    "surface-2": "#f0e2e4",
+    "surface-3": "#e5cece",
+    "rail": "#f2e6ea",
+    "rail-2": "#e8d5d7",
+    "line": "#b87b84",
+    "line-soft": "#cca0ac",
+    "fg": "#1f1215",
+    "fg-2": "#3d242a",
+    "dim": "#603e45",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#ead9d9",
+    "accent": "#8f1e57"
+  }
+}

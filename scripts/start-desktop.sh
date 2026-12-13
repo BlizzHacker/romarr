@@ -51,10 +51,12 @@ case "${OS_TYPE}" in
 esac
 
 DATA_DIR="${DATA_DIR:-${DEFAULT_DATA}}"
-LIBRARY_DIR="${LIBRARY_DIR:-${DEFAULT_ROMS}}"
+LIBRARY_DIR="${LIBRARY_PATH:-${LIBRARY_DIR:-${DEFAULT_ROMS}}}"
+# Keep an explicitly configured backend state path, including custom DB filenames.
+ROMARR_DATA="${ROMARR_DATA:-${DATA_DIR}/romarr.json}"
 VENV_DIR="${VENV_DIR:-${REPO_DIR}/.venv-${PLATFORM}}"
 
-mkdir -p "${DATA_DIR}"
+mkdir -p "$(dirname -- "${ROMARR_DATA}")"
 mkdir -p "${LIBRARY_DIR}"
 
 # Locate Python 3.11+
@@ -95,8 +97,8 @@ if [ ! -f "${MARKER_FILE}" ] || [ "${REQ_FILE}" -nt "${MARKER_FILE}" ]; then
 fi
 
 # Save environment variables for local non-server run
-export ROMARR_DATA_DIR="${DATA_DIR}"
-export ROMARR_LIBRARY_DIR="${LIBRARY_DIR}"
+export ROMARR_DATA
+export LIBRARY_PATH="${LIBRARY_DIR}"
 export ROMARR_PORT="${PORT}"
 export ROMARR_HOST="127.0.0.1"
 export ROMARR_DESKTOP_MODE="1"
@@ -105,14 +107,14 @@ APP_URL="http://127.0.0.1:${PORT}"
 
 echo "=========================================================="
 echo " Starting ROMarr Desktop / Standalone (${PLATFORM})"
-echo " Data:    ${DATA_DIR}"
+echo " Data:    ${ROMARR_DATA}"
 echo " Library: ${LIBRARY_DIR}"
 echo " URL:     ${APP_URL}"
 echo "=========================================================="
 
 # Start backend in background or foreground
 if [ "${NO_BROWSER}" -eq 0 ]; then
-    "${VENV_PY}" -m romarr --port "${PORT}" --data-dir "${DATA_DIR}" --library-dir "${LIBRARY_DIR}" &
+    "${VENV_PY}" -m romarr &
     SERVER_PID=$!
     trap "kill -TERM ${SERVER_PID} 2>/dev/null || true" EXIT INT TERM
 
@@ -137,5 +139,5 @@ if [ "${NO_BROWSER}" -eq 0 ]; then
     # Wait on backend process
     wait "${SERVER_PID}"
 else
-    exec "${VENV_PY}" -m romarr --port "${PORT}" --data-dir "${DATA_DIR}" --library-dir "${LIBRARY_DIR}"
+    exec "${VENV_PY}" -m romarr
 fi

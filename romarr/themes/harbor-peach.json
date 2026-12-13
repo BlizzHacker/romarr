@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "harbor-peach",
+  "name": "Harbor Peach",
+  "author": "ROMarr",
+  "description": "Glazed panels and horizons drawn from the last light of evening.",
+  "base": "dark",
+  "radius": "round",
+  "style": "glass",
+  "colors": {
+    "bg": "#0f1422",
+    "surface": "#151f2e",
+    "surface-2": "#1c2e3e",
+    "surface-3": "#264452",
+    "rail": "#111924",
+    "rail-2": "#1c1e3e",
+    "line": "#38407a",
+    "line-soft": "#283a57",
+    "fg": "#f4f5fa",
+    "fg-2": "#d7dbea",
+    "dim": "#a4adcb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#201814",
+    "accent": "#f0a384"
+  }
+}

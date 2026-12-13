@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "evening-pumice",
+  "name": "Evening Pumice",
+  "author": "ROMarr",
+  "description": "Glazed panels and horizons drawn from the last light of evening.",
+  "base": "dark",
+  "radius": "round",
+  "style": "glass",
+  "texture": "dots",
+  "colors": {
+    "bg": "#1a1124",
+    "surface": "#1e1631",
+    "surface-2": "#241e41",
+    "surface-3": "#272855",
+    "rail": "#181227",
+    "rail-2": "#351e41",
+    "line": "#60397c",
+    "line-soft": "#382959",
+    "fg": "#f7f4fa",
+    "fg-2": "#e0d7ea",
+    "dim": "#b6a4cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#201e14",
+    "accent": "#f0dc84"
+  }
+}

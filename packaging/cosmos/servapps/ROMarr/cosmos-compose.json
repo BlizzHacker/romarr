@@ -1,0 +1,44 @@
+{
+  "cosmos-installer": {
+    "form": [
+      {
+        "name": "libraryPath",
+        "label": "Absolute host path to your game library",
+        "initialValue": "{DefaultDataPath}/romarr/roms",
+        "type": "text"
+      },
+      {
+        "name": "downloadPath",
+        "label": "Absolute host path to completed downloads",
+        "initialValue": "{DefaultDataPath}/romarr/downloads",
+        "type": "text"
+      }
+    ]
+  },
+  "minVersion": "0.7.6",
+  "services": {
+    "{ServiceName}": {
+      "image": "ghcr.io/blizzhacker/romarr:1.24.5@sha256:3dca91ec0359a63acd5404a0e9434131aa28459f05e76d6a1a72d860cd133719",
+      "container_name": "{ServiceName}",
+      "restart": "unless-stopped",
+      "environment": ["PUID=1000", "PGID=1000", "LIBRARY_PATH=/roms"],
+      "labels": {"cosmos-force-network-secured": "true"},
+      "volumes": [
+        {"source": "{ServiceName}-config", "target": "/config", "type": "volume"},
+        {"source": "{Context.libraryPath}", "target": "/roms", "type": "bind"},
+        {"source": "{Context.downloadPath}", "target": "/downloads", "type": "bind"}
+      ],
+      "routes": [
+        {
+          "name": "{ServiceName}",
+          "description": "ROMarr web dashboard",
+          "useHost": true,
+          "target": "http://{ServiceName}:6868",
+          "mode": "SERVAPP",
+          "AuthEnabled": true,
+          "AuthAdmin": true
+        }
+      ]
+    }
+  }
+}

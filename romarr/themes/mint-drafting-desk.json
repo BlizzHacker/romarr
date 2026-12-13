@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "mint-drafting-desk",
+  "name": "Mint Drafting Desk",
+  "author": "ROMarr",
+  "description": "Soft workstation plastic with chromatic edge rules and bright paperlike workspace.",
+  "base": "light",
+  "radius": "default",
+  "font": "rounded",
+  "style": "bevel",
+  "texture": "grid",
+  "colors": {
+    "bg": "#f3f9f6",
+    "surface": "#f9fcfb",
+    "surface-2": "#e6f2ef",
+    "surface-3": "#d2e7e3",
+    "rail": "#eaf4ee",
+    "rail-2": "#d9eae5",
+    "line": "#7fbaa5",
+    "line-soft": "#a4ceb9",
+    "fg": "#121f19",
+    "fg-2": "#243d32",
+    "dim": "#3e6052",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#ddecea",
+    "accent": "#1e778f"
+  }
+}

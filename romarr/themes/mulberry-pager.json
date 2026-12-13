@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "mulberry-pager",
+  "name": "Mulberry Pager",
+  "author": "ROMarr",
+  "description": "Handheld-inspired dot texture, shaded cases and low-luminance screens.",
+  "base": "dark",
+  "radius": "default",
+  "font": "mono",
+  "texture": "dots",
+  "colors": {
+    "bg": "#1d0d1c",
+    "surface": "#26132a",
+    "surface-2": "#2d1836",
+    "surface-3": "#36224b",
+    "rail": "#1d0e1f",
+    "rail-2": "#36182e",
+    "line": "#78366d",
+    "line-soft": "#502655",
+    "fg": "#faf4f9",
+    "fg-2": "#ead7e9",
+    "dim": "#cba4c9",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#1d1a12",
+    "accent": "#f0d084"
+  }
+}

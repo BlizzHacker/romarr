@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "mulberry-and-ivory",
+  "name": "Mulberry and Ivory",
+  "author": "ROMarr",
+  "description": "Plain high-contrast geometry with no decoration or moving texture.",
+  "base": "dark",
+  "radius": "sharp",
+  "colors": {
+    "bg": "#0a0809",
+    "surface": "#110d10",
+    "surface-2": "#171217",
+    "surface-3": "#201a21",
+    "rail": "#0c090b",
+    "rail-2": "#171214",
+    "line": "#634e57",
+    "line-soft": "#473842",
+    "fg": "#faf4f7",
+    "fg-2": "#ead7e0",
+    "dim": "#cba4b9",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#0d0c08",
+    "accent": "#f0d184"
+  }
+}

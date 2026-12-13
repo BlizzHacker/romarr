@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "garnet-on-linen",
+  "name": "Garnet on Linen",
+  "author": "ROMarr",
+  "description": "Plain high-contrast geometry with no decoration or moving texture.",
+  "base": "light",
+  "radius": "sharp",
+  "colors": {
+    "bg": "#fbf9fa",
+    "surface": "#fbfafa",
+    "surface-2": "#f2eeef",
+    "surface-3": "#e4dddd",
+    "rail": "#f4f2f3",
+    "rail-2": "#e9e2e3",
+    "line": "#ac9599",
+    "line-soft": "#c5b5ba",
+    "fg": "#1f1215",
+    "fg-2": "#3d242a",
+    "dim": "#603e46",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#ebe6e6",
+    "accent": "#8f1e33"
+  }
+}

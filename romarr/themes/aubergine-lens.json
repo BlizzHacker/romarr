@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "aubergine-lens",
+  "name": "Aubergine Lens",
+  "author": "ROMarr",
+  "description": "Layered disc-deck surfaces with a narrow scan texture and metallic trim.",
+  "base": "dark",
+  "radius": "default",
+  "style": "bevel",
+  "texture": "glow",
+  "colors": {
+    "bg": "#1a0f1a",
+    "surface": "#211525",
+    "surface-2": "#2d1f35",
+    "surface-3": "#392c4c",
+    "rail": "#1a101c",
+    "rail-2": "#351f31",
+    "line": "#6f406b",
+    "line-soft": "#492d4f",
+    "fg": "#faf4fa",
+    "fg-2": "#ead7ea",
+    "dim": "#caa4cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#1d1a12",
+    "accent": "#f0da84"
+  }
+}
