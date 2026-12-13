@@ -76,7 +76,7 @@ ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
 host="$(ls "$ndk/toolchains/llvm/prebuilt" | head -n1)"
 bin="$ndk/toolchains/llvm/prebuilt/$host/bin"
 
-target_directory="${ROMARR_ANDROID_TARGET_CACHE:-$work}"
+target_directory="${ROMARR_ANDROID_TARGET_CACHE:-$work/targets}"
 mkdir -p -- "$target_directory"
 
 fetch "https://files.pythonhosted.org/packages/source/p/pydantic-core/pydantic_core-$pydantic_core.tar.gz" \

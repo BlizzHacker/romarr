@@ -241,11 +241,18 @@ jobs:
           test -c /dev/loop-control
           test -c /dev/mapper/control
           sudo dmsetup version
+          # Guest rendering can abort in SurfaceFlinger's optional shader warmup.
+          # Set the startup property in the disposable CI container before SurfaceFlinger starts.
+          cat > "$RUNNER_TEMP/romarr-arm64-ci.rc" <<'EOF'
+          on early-init
+              setprop service.sf.prime_shader_cache false
+          EOF
           start_redroid() {
             docker rm -f romarr-android-arm64 >/dev/null 2>&1 || true
             docker run --detach --name romarr-android-arm64 --privileged \
               --device /dev/loop-control --device /dev/mapper/control \
               --publish 127.0.0.1:5555:5555 \
+              --mount "type=bind,source=$RUNNER_TEMP/romarr-arm64-ci.rc,target=/system/etc/init/romarr-arm64-ci.rc,readonly" \
               redroid/redroid@sha256:0d774872e66ba99306c3e21172b251485bbb794cfb8f8e754add99d3e75f050e \
               androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
           }
@@ -280,6 +287,8 @@ jobs:
                 printf 'Android runtime ABI: %s, API level: %s\n' "$abi" "$sdk"
                 test "$abi" = arm64-v8a
                 test "$sdk" = 36
+              prime_cache=$(timeout 5s adb -s 127.0.0.1:5555 shell getprop service.sf.prime_shader_cache | tr -d '\r')
+              test "$prime_cache" = false
                 exit 0
               fi
               sleep 2
