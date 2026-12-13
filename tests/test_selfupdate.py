@@ -319,7 +319,7 @@ def test_apply_update_on_docker_returns_guidance(tmp_path, monkeypatch):
     assert out["ok"] is False and "container" in out["error"]
 
 
-def test_apply_update_launches_when_idle(tmp_path, monkeypatch):
+def test_apply_update_launches_when_idle(tmp_path, monkeypatch, unmanaged_update_channel):
     svc = _svc(tmp_path)
     svc.store.settings["_latest_version"] = "9.9.9"
     svc.store.settings["update_channel"] = "stable"
@@ -336,7 +336,7 @@ def test_apply_update_launches_when_idle(tmp_path, monkeypatch):
     assert out["target"] == "refs/tags/v9.9.9"
 
 
-def test_update_status_reports_the_shape_and_settings(tmp_path, monkeypatch):
+def test_update_status_reports_the_shape_and_settings(tmp_path, monkeypatch, unmanaged_update_channel):
     svc = _svc(tmp_path)
     monkeypatch.setattr(selfupdate, "detect", lambda root=None:
                         selfupdate.Environment(kind="git", repo=str(tmp_path),
@@ -347,7 +347,7 @@ def test_update_status_reports_the_shape_and_settings(tmp_path, monkeypatch):
     assert "running_version" in st and "plugins" in st
 
 
-def test_check_update_applies_when_auto_update_is_on(tmp_path, monkeypatch):
+def test_check_update_applies_when_auto_update_is_on(tmp_path, monkeypatch, unmanaged_update_channel):
     svc = _svc(tmp_path)
     # A real, parseable version: a build that cannot name itself is deliberately
     # never compared against a release (see test_unknown_build_...).
@@ -377,7 +377,7 @@ def test_check_update_applies_when_auto_update_is_on(tmp_path, monkeypatch):
     assert "updating" in out["message"]
 
 
-def test_check_update_does_not_apply_when_auto_update_is_off(tmp_path, monkeypatch):
+def test_check_update_does_not_apply_when_auto_update_is_off(tmp_path, monkeypatch, unmanaged_update_channel):
     svc = _svc(tmp_path)
     monkeypatch.setattr("romarr.app.VERSION", "1.6.0")
     monkeypatch.setattr(svc, "notify", lambda m: [])
@@ -411,7 +411,7 @@ def test_settings_default_to_safe(tmp_path):
     assert DEFAULT_SETTINGS["update_check"] is True
 
 
-def test_unknown_build_never_notifies_or_applies(tmp_path, monkeypatch):
+def test_unknown_build_never_notifies_or_applies(tmp_path, monkeypatch, unmanaged_update_channel):
     """A build that cannot name itself must not announce -- or act on -- an update.
 
     Every real tag outranks 0.0.0+unknown, so without this guard the check would
@@ -471,7 +471,7 @@ def test_version_parser_treats_a_tag_and_a_bare_version_as_one_release(tmp_path,
     assert told == []
 
 
-def test_version_parser_still_notices_a_genuinely_newer_release(tmp_path, monkeypatch):
+def test_version_parser_still_notices_a_genuinely_newer_release(tmp_path, monkeypatch, unmanaged_update_channel):
     svc = _svc(tmp_path)
     monkeypatch.setattr(svc, "notify", lambda m: [])
 
@@ -491,7 +491,7 @@ def test_version_parser_still_notices_a_genuinely_newer_release(tmp_path, monkey
     assert svc.check_update()["update_available"] is True
 
 
-def test_check_update_offers_final_release_to_prerelease_build(tmp_path, monkeypatch):
+def test_check_update_offers_final_release_to_prerelease_build(tmp_path, monkeypatch, unmanaged_update_channel):
     svc = _svc(tmp_path)
     told = []
     monkeypatch.setattr("romarr.app.VERSION", "1.7.0-rc.1")
