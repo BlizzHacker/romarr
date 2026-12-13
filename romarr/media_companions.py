@@ -631,14 +631,17 @@ def proxy_media_cover(service, *, source: str, item_id: str,
     try:
         if src == "komga":
             headers, auth = _komga_auth(cfg)
+            headers["Accept"] = "image/*, */*"
             r = requests.get(f"{base}/api/v1/series/{item_id}/thumbnail", headers=headers, auth=auth, timeout=8)
             if r.status_code == 404:
                 r = requests.get(f"{base}/api/v1/books/{item_id}/thumbnail", headers=headers, auth=auth, timeout=8)
         elif src == "plex":
             headers = _plex_headers(cfg)
+            headers["Accept"] = "image/*, */*"
             r = requests.get(f"{base}/library/metadata/{item_id}/thumb", headers=headers, timeout=8)
         elif src == "jellyfin":
             headers = _jf_headers(cfg)
+            headers["Accept"] = "image/*, */*"
             r = requests.get(f"{base}/Items/{item_id}/Images/Primary?maxWidth=400", headers=headers, timeout=8)
         else:
             return 400, "application/json", b'{"error":"unsupported media source"}'
