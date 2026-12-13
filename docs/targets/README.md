@@ -9,3 +9,9 @@ Each plugin puts games from ROMarr onto one emulator, frontend or device. They a
 | Plugin | Sends | Guide |
 |---|---|---|
 | Attract-Mode / Attract-Mode Plus | Games, romlists, emulator files | [Guide](ATTRACT-MODE.md) |
+
+## FPGA consoles
+
+| Plugin | Sends | Guide |
+|---|---|---|
+| MiSTer FPGA | Games, BIOS, saves | [Guide](MISTER.md) |

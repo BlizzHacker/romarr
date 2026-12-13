@@ -8,4 +8,5 @@ guaranteed; a module missing from ``MODULES`` is caught by the tests.
 
 MODULES: tuple[str, ...] = (
     "attract_mode",
+    "mister",
 )
