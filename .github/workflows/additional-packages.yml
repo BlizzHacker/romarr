@@ -1,0 +1,120 @@
+name: Additional package formats
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/additional-packages.yml'
+      - 'packaging/aur/**'
+      - 'packaging/nix/**'
+      - 'packaging/scoop/**'
+      - 'packaging/chocolatey/**'
+      - 'packaging/cosmos/**'
+      - 'tests/test_packaging.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  arch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the AUR package
+        run: |
+          docker run --rm \
+            --mount "type=bind,source=$PWD/packaging/aur,target=/recipe,readonly" \
+            archlinux:base-devel@sha256:4ae23828f35c51930f5c86bb48832100e371907cd9762bd1a1ff5dcee6dae062 \
+            bash -euxo pipefail -c '
+              useradd --create-home builder
+              cp /recipe/{PKGBUILD,romarr,.SRCINFO} /home/builder/
+              chown builder:builder /home/builder/{PKGBUILD,romarr,.SRCINFO}
+              cd /home/builder
+              runuser -u builder -- makepkg --printsrcinfo | diff -u .SRCINFO -
+              runuser -u builder -- makepkg --noconfirm --nodeps
+              pacman -Qlp ./*.pkg.tar.zst | grep -F "usr/bin/romarr"
+            '
+
+  nix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - name: Build the Nix derivation
+        run: |
+          nixpkgs=https://github.com/NixOS/nixpkgs/archive/ff8c1669a92f2e940794464130164ea73ed8c9a6.tar.gz
+          nix-build -I "nixpkgs=$nixpkgs" --out-link "$RUNNER_TEMP/romarr-nix" packaging/nix/default.nix
+          export ROMARR_DATA="$RUNNER_TEMP/nix-state/romarr.json"
+          export ROMARR_LIBRARY="$RUNNER_TEMP/nix-library"
+          export ROMARR_PORT=46897
+          (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/romarr-nix/bin/romarr" > "$RUNNER_TEMP/romarr-nix.log" 2>&1) &
+          romarr_pid=$!
+          trap 'kill "$romarr_pid" 2>/dev/null || true' EXIT
+          curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-connrefused \
+            "http://127.0.0.1:$ROMARR_PORT/api/health" | jq -e '.ok == true'
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ScoopInstaller/Scoop
+          ref: fdd8f6a77e42e9650a53b0a6f033b92f263e6dc5
+          path: scoop-engine
+          persist-credentials: false
+      - name: Install the Scoop manifest
+        shell: pwsh
+        run: |
+          $env:SCOOP = Join-Path $env:RUNNER_TEMP 'scoop'
+          foreach ($dir in @('apps\scoop', 'buckets', 'cache', 'persist', 'shims')) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $env:SCOOP $dir) | Out-Null
+          }
+          $scoopCurrent = Join-Path $env:SCOOP 'apps\scoop\current'
+          New-Item -ItemType Junction -Path $scoopCurrent -Target (Resolve-Path 'scoop-engine').Path | Out-Null
+          $manifest = Resolve-Path -LiteralPath 'packaging/scoop/bucket/romarr.json'
+          & (Join-Path $scoopCurrent 'bin\scoop.ps1') install --no-update-scoop $manifest.Path
+          if ($LASTEXITCODE -ne 0) { throw 'Scoop failed to install the manifest.' }
+          if (-not (Test-Path -LiteralPath (Join-Path $env:SCOOP 'apps/romarr/current/ROMarr.exe'))) {
+            throw 'Scoop did not install ROMarr.exe.'
+          }
+      - name: Pack and install Chocolatey
+        shell: pwsh
+        run: |
+          $output = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'romarr-choco')
+          choco pack ./packaging/chocolatey/romarr.nuspec --output-directory $output.FullName
+          if ($LASTEXITCODE -ne 0) { throw 'Chocolatey failed to pack the manifest.' }
+          choco install romarr --source $output.FullName --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw 'Chocolatey failed to install the package.' }
+          $app = Get-ChildItem -Path "$env:ChocolateyInstall/lib/romarr/tools/ROMarr-*/ROMarr.exe" -File
+          if (@($app).Count -ne 1 -or -not (Test-Path -LiteralPath "$($app.FullName).gui")) {
+            throw 'Chocolatey did not install the desktop executable and its GUI marker.'
+          }
+
+  cosmos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate the Cosmos template and resolve its image
+        run: |
+          template=packaging/cosmos/servapps/ROMarr/cosmos-compose.json
+          jq -e '.services["{ServiceName}"]
+            | (has("ports") | not) and (.routes | length == 1)
+            and (.routes[0] | .AuthEnabled and .AuthAdmin)' "$template"
+          image=$(jq -er '.services["{ServiceName}"].image' "$template")
+          reference=$(printf '%s' "$image" | sed -E 's/:[^:/]+@/@/')
+          docker buildx imagetools inspect --raw "$reference" \
+            | jq -e '[.manifests[] | select(.platform.os == "linux") | .platform.architecture]
+              | (index("amd64") != null and index("arm64") != null)'
