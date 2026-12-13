@@ -26,55 +26,12 @@ from romarr.hosters import HosterRoute
 
 # --- the fakes -------------------------------------------------------------
 
-class Reply:
-    """A canned response, in the shapes `requests` hands back."""
-
-    def __init__(self, body=None, *, status=200, text=None, content=b"", headers=None):
-        self._body = body
-        self.status_code = status
-        self.headers = headers or {}
-        self.content = content
-        self.text = ("" if body is None else json.dumps(body)) if text is None else text
-
-    def json(self):
-        if self._body is None:
-            raise ValueError("not json")
-        return self._body
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise requests.HTTPError(response=self)
-
-    def iter_content(self, chunk_size=None):
-        yield self.content
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
+from tests._dl_fakes import Reply, Router as _BaseRouter  # noqa: E402
 
 
-class Router:
-    """A session that answers from one function and remembers every call."""
-
+class Router(_BaseRouter):
     def __init__(self, handler):
-        self._handler = handler
-        self.calls = []
-
-    def _do(self, method, url, **kw):
-        self.calls.append({"method": method, "url": url, **kw})
-        return self._handler(method, url, kw) or Reply({})
-
-    def get(self, url, **kw):
-        return self._do("get", url, **kw)
-
-    def post(self, url, **kw):
-        return self._do("post", url, **kw)
-
-    def actions(self):
-        return [(c.get("params") or {}).get("action") for c in self.calls
-                if c["url"] == MegaDebrid.DEFAULT_URL]
+        super().__init__(handler, default_url=MegaDebrid.DEFAULT_URL)
 
 
 ROM = b"ROMBYTES"
