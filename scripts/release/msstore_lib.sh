@@ -39,8 +39,10 @@ msstore_ready() {
       fetch_pinned "$base/MSStoreCLI-win-x64.zip" "$MSSTORE_WIN_SHA256" "$tool.zip"
       if command -v unzip >/dev/null 2>&1; then
         unzip -q -o "$tool.zip" -d "$tool"
+      elif command -v pwsh >/dev/null 2>&1; then
+        pwsh -NoProfile -Command "Expand-Archive -LiteralPath '$tool.zip' -DestinationPath '$tool' -Force"
       else
-        tar -xf "$tool.zip" -C "$tool"
+        powershell.exe -NoProfile -Command "Expand-Archive -LiteralPath '$tool.zip' -DestinationPath '$tool' -Force"
       fi
       ;;
     *)
