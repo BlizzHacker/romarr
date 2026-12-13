@@ -225,7 +225,7 @@ environment. The Homebrew job reads the public tap and compares the rendered for
 | Job | A dry run proves |
 |---|---|
 | `packaging-pr` | The bump for that tag renders and passes every checksum check; the patch is attached as `packaging-patch`. No branch or PR. |
-| `render-packaging` | If the packaging PR has not merged, the same files are rendered in place and checked against the release. |
+| `render-packaging` | Packaging is rendered if needed and checked against the release using the same checkout as the rehearsal scripts. |
 | `android-build` | The tag builds, and the bundle names the right package and version. |
 | `play` | Play accepts the signed bundle for the track (`fastlane supply --validate_only`). |
 | `msstore` | The Entra app can read the product. The MSIX matches `SHA256SUMS.txt`. Nothing is submitted. |
@@ -233,7 +233,9 @@ environment. The Homebrew job reads the public tap and compares the rendered for
 | `homebrew` | The formula names the release, passes Ruby syntax validation when Ruby is available, and is compared with the public tap. This check requires no token. |
 
 A change to the pipeline itself also runs the jobs that need no secrets, against
-the latest release, on its pull request.
+the latest release, on its pull request. Rehearsals use the tested commit's
+packaging files, including any new channel manifests added in the PR. Only a
+real release waits for packaging to merge into the default branch.
 
 ## Rehearsal record
 

@@ -164,8 +164,8 @@ def quarantine(library: Path, platform_root: Path, candidates: list[dict],
         _verify_unchanged(keeper, expected)
         entries.append({
             "id": uuid.uuid4().hex,
-            "original": str(Path(relative).relative_to(platform_root.name)),
-            "keeper": str(Path(keeper_rel).relative_to(platform_root.name)),
+            "original": Path(relative).relative_to(platform_root.name).as_posix(),
+            "keeper": Path(keeper_rel).relative_to(platform_root.name).as_posix(),
             "sha1": expected,
             "size": src.stat().st_size, "status": "pending",
             "object": f"{ident}/{uuid.uuid4().hex}",

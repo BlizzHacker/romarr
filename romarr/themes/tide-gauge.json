@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "tide-gauge",
+  "name": "Tide Gauge",
+  "author": "ROMarr",
+  "description": "Dimmed instrument bays inspired by bench meters and calibration consoles.",
+  "base": "dark",
+  "radius": "sharp",
+  "font": "mono",
+  "style": "bevel",
+  "texture": "grid",
+  "colors": {
+    "bg": "#101819",
+    "surface": "#172423",
+    "surface-2": "#1e2f2d",
+    "surface-3": "#2a423c",
+    "rail": "#111b1a",
+    "rail-2": "#1e2a2f",
+    "line": "#486870",
+    "line-soft": "#34514f",
+    "fg": "#f4f9fa",
+    "fg-2": "#d7e8ea",
+    "dim": "#a4c8cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#18140f",
+    "accent": "#f0ca84"
+  }
+}

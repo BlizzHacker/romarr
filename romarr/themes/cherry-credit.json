@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "cherry-credit",
+  "name": "Cherry Credit",
+  "author": "ROMarr",
+  "description": "Lit cabinet trim over deep stage-black surfaces.",
+  "base": "dark",
+  "radius": "round",
+  "font": "rounded",
+  "style": "neon",
+  "texture": "glow",
+  "colors": {
+    "bg": "#0d0507",
+    "surface": "#1b0b12",
+    "surface-2": "#2a111f",
+    "surface-3": "#411a3a",
+    "rail": "#10060a",
+    "rail-2": "#2a1211",
+    "line": "#7c3135",
+    "line-soft": "#582334",
+    "fg": "#faf4f4",
+    "fg-2": "#ead7d9",
+    "dim": "#cba4ab",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#100f0a",
+    "accent": "#f0d784"
+  }
+}

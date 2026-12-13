@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "sandstone-studio",
+  "name": "Sandstone Studio",
+  "author": "ROMarr",
+  "description": "Soft workstation plastic with chromatic edge rules and bright paperlike workspace.",
+  "base": "light",
+  "radius": "default",
+  "font": "rounded",
+  "style": "bevel",
+  "colors": {
+    "bg": "#f8f6f1",
+    "surface": "#fbfaf7",
+    "surface-2": "#f1efe4",
+    "surface-3": "#e6e4d0",
+    "rail": "#f3eee8",
+    "rail-2": "#e9e6d7",
+    "line": "#b9ac7d",
+    "line-soft": "#cdbea2",
+    "fg": "#1f1b12",
+    "fg-2": "#3d3624",
+    "dim": "#60573e",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#ebebdb",
+    "accent": "#8f531e"
+  }
+}

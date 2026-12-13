@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "radar-sweep",
+  "name": "Radar Sweep",
+  "author": "ROMarr",
+  "description": "Dimmed instrument bays inspired by bench meters and calibration consoles.",
+  "base": "dark",
+  "radius": "sharp",
+  "font": "mono",
+  "style": "bevel",
+  "texture": "scanlines",
+  "colors": {
+    "bg": "#0d140d",
+    "surface": "#141f14",
+    "surface-2": "#1b2a1b",
+    "surface-3": "#273d27",
+    "rail": "#0f160e",
+    "rail-2": "#1b2a1f",
+    "line": "#446b4c",
+    "line-soft": "#324c31",
+    "fg": "#f4faf5",
+    "fg-2": "#d7ead9",
+    "dim": "#a4cba8",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#15180f",
+    "accent": "#d3f084"
+  }
+}

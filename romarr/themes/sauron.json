@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "sauron",
+  "name": "Sauron",
+  "author": "ROMarr",
+  "description": "Dark iron, blue-slate panels and a restrained antique amber accent.",
+  "base": "dark",
+  "radius": "sharp",
+  "colors": {
+    "bg": "#101319",
+    "surface": "#191d26",
+    "surface-2": "#242932",
+    "surface-3": "#303641",
+    "rail": "#12161c",
+    "rail-2": "#232832",
+    "line": "#4a5160",
+    "line-soft": "#343c48",
+    "fg": "#eeedf0",
+    "fg-2": "#c7c8d2",
+    "dim": "#a0a6b4",
+    "ok": "#8fcba5",
+    "warn": "#e5bb76",
+    "bad": "#f19485",
+    "info": "#9abcf1",
+    "art": "#141922",
+    "accent": "#d1a05c"
+  }
+}
