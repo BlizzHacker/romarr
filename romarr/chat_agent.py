@@ -457,9 +457,9 @@ def _manage_plugin(service, args, user):
     elif action == "disable":
         res = hub.disable(slug)
     elif action == "repair":
-        res = hub.repair(slug) if hasattr(hub, "repair") else {"ok": False, "error": "repair unavailable"}
+        res = hub.repair_plugin(slug) if hasattr(hub, "repair_plugin") else {"ok": False, "error": "repair unavailable"}
     elif action == "update":
-        res = hub.update(slug) if hasattr(hub, "update") else hub.install(slug)
+        res = hub.update_plugin(slug) if hasattr(hub, "update_plugin") else hub.install(slug)
     else:
         raise ValueError("action must be install, enable, disable, repair, or update")
     return {"ok": bool(res.get("ok")), "slug": slug, "action": action,
@@ -495,8 +495,7 @@ def _plugin_detail(service, args, user):
 
 
 def _plugin_hub_status(service, args, user):
-    from . import hub
-    st = hub.status(service.store.settings) if hasattr(hub, "status") else {}
+    st = service.hub_status() if hasattr(service, "hub_status") else {}
     return {
         "available": st.get("available"),
         "sandboxed": st.get("sandboxed"),
@@ -511,13 +510,10 @@ def _plugin_hub_status(service, args, user):
 
 def _add_unofficial_catalog(service, args, user):
     from . import hub
-    if hasattr(hub, "add_catalog_presets"):
-        res = hub.add_catalog_presets(["unofficial"])
-    elif hasattr(hub, "register_catalog_preset"):
-        res = hub.register_catalog_preset("unofficial")
-    else:
-        return {"ok": False, "error": "Catalog preset registration unavailable"}
-    return {"ok": bool(res.get("ok", True)), "detail": res}
+    if hasattr(hub, "connect_forge_presets"):
+        res = hub.connect_forge_presets(["unofficial"])
+        return {"ok": bool(res.get("ok", True)), "detail": res}
+    return {"ok": False, "error": "Catalog preset registration unavailable"}
 
 
 def _library_doctor_scan(service, args, user):
@@ -600,8 +596,9 @@ def _igir_preview(service, args, user):
 
 
 def _system_health_report(service, args, user):
-    if hasattr(service, "health_report"):
-        rep = service.health_report()
+    from . import health
+    if hasattr(health, "build_report"):
+        rep = health.build_report(service)
         return {
             "status": rep.get("status"),
             "summary": rep.get("summary"),

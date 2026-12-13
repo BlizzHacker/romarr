@@ -16595,6 +16595,7 @@ def make_handler(service: ROMarr):
                                 "/service-worker.js", "/app-icon-192.png", "/app-icon-512.png")
                     or is_portal_asset(path)
                     or path.startswith("/netplay/invite/")
+                    or path.startswith("/sso/OID/redirect/")
                     or path.startswith("/api/v1/netplay/public/")
                     or self._authorised()):
                 return self._guard(handler)
@@ -18137,8 +18138,14 @@ def make_handler(service: ROMarr):
                     if req_host and "\r" not in req_host and "\n" not in req_host:
                         fwd_headers["Host"] = req_host
                         fwd_headers["X-Forwarded-Host"] = req_host
-                    if self.headers.get("Cookie"):
-                        fwd_headers["Cookie"] = self.headers.get("Cookie")
+                    raw_cookie = self.headers.get("Cookie") or ""
+                    if raw_cookie:
+                        safe_cookies = [
+                            part.strip() for part in raw_cookie.split(";")
+                            if part.strip() and not part.strip().lower().startswith(("romarr_session=", "romarr_"))
+                        ]
+                        if safe_cookies:
+                            fwd_headers["Cookie"] = "; ".join(safe_cookies)
                     try:
                         import requests as _req
                         resp = _req.get(
