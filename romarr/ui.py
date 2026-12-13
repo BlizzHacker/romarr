@@ -10398,6 +10398,20 @@ RENDER.general=async()=>{
      'Stable follows published releases. RC, Beta and Alpha include more stable releases too and require manual application. Nightly follows main by exact revision. PR previews are separate, explicit choices under System → Updates.'))
   +chk('auto_update_plugins',esc(t('Update ROM Hub plugins daily from their sources')),
        SETTINGS.auto_update_plugins)
+  +`<details class="adv">
+    <summary>${esc(t('Pair a device'))}</summary>
+    <div class="field"><label for="g-pair-address">${esc(t('HTTPS server address'))}</label>
+      <input id="g-pair-address" type="url" maxlength="275"
+             placeholder="https://romarr.example.org"
+             value="${esc(SETTINGS.public_url || location.origin)}"></div>
+    <button class="btn ghost" id="g-pair-show" type="button">${esc(t('Show pairing QR code'))}</button>
+    <p class="help" id="g-pair-status" role="status"></p>
+    <div id="g-pair-result" hidden>
+      <canvas id="g-pair-qr" role="img" aria-label="${esc(t('Device pairing QR code'))}"></canvas>
+      <div class="field"><label for="g-pair-link">${esc(t('Pairing link'))}</label>
+        <input id="g-pair-link" type="text" readonly></div>
+    </div>
+  </details>`
   +`<h3 style="margin-top:18px">${esc(t('Security'))}</h3>
     <div class="row" style="gap:8px;align-items:center;margin:8px 0">
       <button class="btn ghost" id="g-key" type="button">${esc(t('Reveal API key'))}</button>
@@ -10614,6 +10628,40 @@ RENDER.general=async()=>{
           .catch(()=>{ message.textContent=t('Could not load account requests.'); });
       });
     }
+    const pairButton=$('#g-pair-show');
+    const pairResult=$('#g-pair-result');
+    $('#g-pair-address').oninput=()=>{ pairResult.hidden=true; $('#g-pair-status').textContent=''; };
+    pairButton.onclick=async()=>{
+      const address=$('#g-pair-address').value.trim();
+      pairButton.disabled=true;
+      pairResult.hidden=true;
+      $('#g-pair-status').textContent='';
+      try {
+        const result=await j('/api/v1/device-pairing/qr',{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({address}),
+        });
+        if(activePage!=='general'||pageVersion!==opVer||$('#g-pair-address').value.trim()!==address) return;
+        if(result.error||!result.rows?.length) throw new Error();
+        const canvas=$('#g-pair-qr'), scale=Math.max(3,Math.floor(232/result.rows.length));
+        canvas.width=canvas.height=result.rows.length*scale;
+        const context=canvas.getContext('2d');
+        context.fillStyle='#fff';
+        context.fillRect(0,0,canvas.width,canvas.height);
+        context.fillStyle='#000';
+        result.rows.forEach((row,y)=>[...row].forEach((cell,x)=>{
+          if(cell==='1') context.fillRect(x*scale,y*scale,scale,scale);
+        }));
+        $('#g-pair-link').value=result.link;
+        $('#g-pair-status').textContent=t('Scan the code or paste the link in the app to review the address.');
+        pairResult.hidden=false;
+      } catch (_) {
+        if(activePage==='general'&&pageVersion===opVer)
+          $('#g-pair-status').textContent=t('Enter an HTTPS server address.');
+      } finally {
+        pairButton.disabled=false;
+      }
+    };
     wireLancachePrefill();
     j('/api/v1/system/storage').then(st=>{const n=$('#g-storage');if(n)n.textContent=
       'State: '+(st.state||'')+' · Cache: '+((st.cache||{}).backend||'memory')

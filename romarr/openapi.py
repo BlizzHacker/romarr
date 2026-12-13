@@ -575,6 +575,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/system/apikey": ("GET", "The API key, for the Settings page. "
                                      "Authenticated, unlike safe_settings "
                                      "which exists to strip credentials."),
+    "/api/v1/device-pairing/qr": ("POST", "Render an address-only device invitation as a QR matrix. "
+                                 "Input {address} is an HTTPS origin. Credentials are never included."),
     "/api/v1/totp/enroll": ("POST", "Generate a TOTP secret and backup "
                                     "codes; two-factor gates sign-in from "
                                     "then on."),

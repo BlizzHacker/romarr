@@ -21,3 +21,6 @@ project or distribution. Crediting and linking to ROMarr as upstream is welcome.
 
 See docs/OFFICIAL-DISTRIBUTION.md for supported sources and the branding
 and support policy.
+
+The device pairing QR encoder is qrcodegen.py from Project Nayuki, v1.8.0 (MIT).
+The original license is in romarr/vendor/qrcodegen.py.

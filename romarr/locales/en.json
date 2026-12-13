@@ -877,5 +877,12 @@
   "Approve request": "Approve request",
   "Decline request": "Decline request",
   "Could not save the request decision.": "Could not save the request decision.",
-  "Could not load account requests.": "Could not load account requests."
+  "Could not load account requests.": "Could not load account requests.",
+  "Pair a device": "Pair a device",
+  "HTTPS server address": "HTTPS server address",
+  "Show pairing QR code": "Show pairing QR code",
+  "Device pairing QR code": "Device pairing QR code",
+  "Pairing link": "Pairing link",
+  "Scan the code or paste the link in the app to review the address.": "Scan the code or paste the link in the app to review the address.",
+  "Enter an HTTPS server address.": "Enter an HTTPS server address."
 }

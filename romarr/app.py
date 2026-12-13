@@ -17814,6 +17814,20 @@ def make_handler(service: ROMarr):
                               "/api/v1/manualimport/upload/discard"):
                 return self._upload(route.path.rsplit("/", 1)[-1], query)
             length = int(self.headers.get("Content-Length") or 0)
+            if route.path == "/api/v1/device-pairing/qr":
+                from .device_pairing import qr_invitation
+                if not 0 < length <= 1024 or self.headers.get("Transfer-Encoding"):
+                    self.close_connection = True
+                    return self._json(400, {"error": "Enter an HTTPS server address."})
+                try:
+                    value = json.loads(self.rfile.read(length))
+                    if not isinstance(value, dict) or set(value) != {"address"}:
+                        raise ValueError
+                    pairing = qr_invitation(value["address"])
+                except (ValueError, RecursionError):
+                    return self._json(400, {"error": "Enter an HTTPS server address."})
+                return self._send(200, json.dumps(pairing).encode(), "application/json",
+                                  [("Cache-Control", "no-store")])
             if route.path == "/api/v1/collection/arcade-rebuild" and not 0 < length <= 16384:
                 self.close_connection = True
                 return self._json(413, {"error": "Arcade rebuild request exceeds the allowed size."})
