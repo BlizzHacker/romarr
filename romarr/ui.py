@@ -2757,7 +2757,7 @@ RENDER.hub=async()=>{
         : '<div class="panel-note"><b>Optional FlareSolverr support:</b> Set a FlareSolverr URL in <a href="#general">Settings &rarr; General</a> to unlock Cloudflare-protected sources like GameFAQs and ModDB alongside open APIs (StrategyWiki, Modrinth, Thunderstore, GameBanana, Nexus Mods, GitHub, YouTube).</div>');
 
     const items=(d.items||[]).filter(item=>!unofficialOnly
-      ||(item.origin==='catalogue'&&item.catalogue==='unofficial'));
+      ||(item.origin==='catalogue'&&item.catalogue!=='bundled'));
     const facets=(d.facets&&d.facets.capabilities)||[];
     const chips=facets.map(([name,n])=>
       '<span class="chip'+(cap===name?' on':'')+'" data-cap="'+esc(name)+'">'
@@ -2832,8 +2832,11 @@ RENDER.hub=async()=>{
       +(actionError?'<div class="panel-note panel-warn">'+esc(actionError)+'</div>':'')
       +'<div class="cat-scroll">'
       +(items.length?'<div class="pgrid">'+items.map(card).join('')+'</div>'
-        :'<div class="empty-cat"><b>Nothing matches</b>'
-         +'Try a different search, or add your own plugin below.</div>')
+        :inst==='0'&&(d.total||0)>0
+          ?'<div class="empty-cat"><b>All matching plugins are already installed</b>'
+           +'Switch to Installed or Show all catalogs to view and manage them.</div>'
+          :'<div class="empty-cat"><b>Nothing matches</b>'
+           +'Try a different search, or add your own plugin below.</div>')
       +'</div></div>'
 
       +'<details class="disclosure"><summary>Ecosystem, qBittorrent Plugin, Cartridge Player, Yarr.It &amp; Discord Bot</summary>'
