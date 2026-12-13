@@ -52,7 +52,7 @@ jobs:
           cache: pip
           cache-dependency-path: locks/connectors-ci.txt
       - name: Install ROMarr's requirements
-        run: python -m pip install --only-binary=:all: --require-hashes -r locks/connectors-ci.txt
+        run: "python -m pip install --only-binary=:all: --require-hashes -r locks/connectors-ci.txt"
       - name: Connection plugin tests
         run: python -m pytest -q -p no:cacheprovider tests/test_notify.py tests/test_signed_webhooks.py tests/test_connectors_*.py
         shell: bash
