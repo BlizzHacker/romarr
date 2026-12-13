@@ -1736,7 +1736,9 @@ class ROMarr:
                     total = None
                 self._count_cache = (total, time.monotonic())
                 self._count_split = {"total": total, "on_disk": on_disk,
-                                     "catalogued": catalogued, "partial": not ok}
+                                     "catalogued": catalogued}
+                if not ok:
+                    self._count_split["partial"] = True
                 self._publish_if_current(generation, shelf, "; ".join(failures),
                                          partial=not ok or self._library_scan["limit_reached"])
                 complete = ok and not self._library_scan["limit_reached"]
