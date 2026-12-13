@@ -137,6 +137,7 @@ CONNECTORS = (
         field_help={
             "user": "Optional, for basic auth. Grafana Cloud: the numeric User on your "
                     "stack's Loki details page.",
+            "password": "Optional. The password for the Loki user above.",
             "token": "Optional. A bearer token for a Loki behind a proxy that asks for one. "
                      "Use either this or the user and password.",
             "tenant": "Optional. The tenant id sent as X-Scope-OrgID, for a multi-tenant "
