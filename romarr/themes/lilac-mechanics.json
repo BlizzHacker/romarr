@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "lilac-mechanics",
+  "name": "Lilac Mechanics",
+  "author": "ROMarr",
+  "description": "Soft workstation plastic with chromatic edge rules and bright paperlike workspace.",
+  "base": "light",
+  "radius": "default",
+  "font": "rounded",
+  "style": "bevel",
+  "texture": "grid",
+  "colors": {
+    "bg": "#f7f2f8",
+    "surface": "#fbf8fb",
+    "surface-2": "#f0e6f1",
+    "surface-3": "#e5d1e6",
+    "rail": "#efe9f3",
+    "rail-2": "#e7d8ea",
+    "line": "#ae7eba",
+    "line-soft": "#bfa3cd",
+    "fg": "#1b121f",
+    "fg-2": "#36243d",
+    "dim": "#573e60",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#ecdcec",
+    "accent": "#1e468f"
+  }
+}

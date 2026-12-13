@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "green-diode",
+  "name": "Green Diode",
+  "author": "ROMarr",
+  "description": "Layered disc-deck surfaces with a narrow scan texture and metallic trim.",
+  "base": "dark",
+  "radius": "default",
+  "style": "bevel",
+  "colors": {
+    "bg": "#101c15",
+    "surface": "#17281c",
+    "surface-2": "#203826",
+    "surface-3": "#2d4e34",
+    "rail": "#121f14",
+    "rail-2": "#20382d",
+    "line": "#427259",
+    "line-soft": "#2f5236",
+    "fg": "#f4faf6",
+    "fg-2": "#d7eade",
+    "dim": "#a4cbb2",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#1b1d12",
+    "accent": "#e3f084"
+  }
+}

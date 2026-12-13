@@ -50,14 +50,34 @@ jobs:
         # (regenerate with scripts/lock-requirements.sh).
         run: pip install --require-hashes -r locks/ci.txt
 
+      - name: Report and validate locale coverage
+        run: |
+          python scripts/i18n_coverage.py --locale de --page settings
+          python scripts/i18n_coverage.py --locale de --page general --min-translated 50
+
       - name: Release versions only move forward
         # Google Play refuses a reused versionCode, so a version bump without a
         # versionCode bump must not reach main.
         run: python3 scripts/release/release_cli.py check-bump
       - name: Install archive test tools
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends libarchive-tools unar
+          # These packages come from Ubuntu, not the runner's optional vendor repos.
+          # Use the runner's signed Ubuntu sources and fresh job-local indexes for both commands.
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -r "$ubuntu_sources"
+          # ${RUNNER_TEMP} may have a private parent that the _apt sandbox cannot traverse.
+          apt_lists=$(mktemp -d /tmp/romarr-apt-lists.XXXXXX)
+          trap 'sudo rm -rf -- "$apt_lists"' EXIT
+          sudo chown root:root "$apt_lists"
+          sudo chmod 0755 "$apt_lists"
+          apt_options=(
+            -o "Dir::Etc::sourcelist=$ubuntu_sources"
+            -o "Dir::Etc::sourceparts=-"
+            -o "Dir::State::lists=$apt_lists"
+          )
+          sudo apt-get "${apt_options[@]}" update --error-on=any
+          sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends libarchive-tools unar
           command -v bsdtar
           command -v unar
           command -v lsar
@@ -203,6 +223,7 @@ jobs:
           provenance: false
 
       - name: Boot the image and ask it whether it is alive
+        id: smoke
         env:
           SOURCE_COMMITTED_AT: ${{ steps.source.outputs.committed_at }}
         run: |
@@ -275,7 +296,50 @@ jobs:
             romarr:smoke sh -c 'mkdir -p /tmp/src /tmp/mnt && echo ok > /tmp/src/f && rclone mount /tmp/src /tmp/mnt --allow-other --daemon --daemon-wait 10s && test "$(cat /tmp/mnt/f)" = ok && fusermount3 -u /tmp/mnt' \
             || { echo "a PUID user cannot mount with FUSE"; exit 1; }
 
+          smoke_image_id=$(docker container inspect --format '{{.Image}}' smoke)
+          printf 'image_id=%s\n' "$(docker container inspect --format '{{.Image}}' smoke)" >> "$GITHUB_OUTPUT"
           docker rm -f smoke
+
+      # A GitHub Actions artifact, not a public tag, OCI registry push, or signed release.
+      - name: Export the smoke-tested integration image
+        id: candidate_export
+        if: >-
+          ${{ success() && steps.smoke.outcome == 'success' &&
+          github.event_name == 'pull_request' && github.event.number == 618 &&
+          github.repository == 'BlizzHacker/romarr' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.head.ref == 'integration/1.30.0' &&
+          github.event.pull_request.base.ref == 'main' }}
+        env:
+          SMOKE_IMAGE_ID: ${{ steps.smoke.outputs.image_id }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SMOKE_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$PR_HEAD" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          test "$(docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' romarr:smoke)" = "$SMOKE_IMAGE_ID linux/amd64"
+          out="$RUNNER_TEMP/romarr-618-image"
+          install -d -m 0700 "$out"
+          docker image save romarr:smoke | gzip -n -1 > "$out/ROMarr-618-linux-amd64.docker.tar.gz"
+          test -s "$out/ROMarr-618-linux-amd64.docker.tar.gz"
+          printf 'kind=development\npull_request=618\npr_head=%s\ntested_revision=%s\nimage_ref=romarr:smoke\nimage_id=%s\nplatform=linux/amd64\n' \
+            "$PR_HEAD" "$GITHUB_SHA" "$SMOKE_IMAGE_ID" > "$out/BUILD-IDENTITY.txt"
+          cd "$out"
+          sha256sum ROMarr-618-linux-amd64.docker.tar.gz BUILD-IDENTITY.txt > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Upload checked amd64 integration image
+        if: ${{ success() && steps.candidate_export.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: romarr-618-checked-linux-amd64
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+          path: |
+            ${{ runner.temp }}/romarr-618-image/ROMarr-618-linux-amd64.docker.tar.gz
+            ${{ runner.temp }}/romarr-618-image/BUILD-IDENTITY.txt
+            ${{ runner.temp }}/romarr-618-image/SHA256SUMS
 
       - name: Build and push
         id: push

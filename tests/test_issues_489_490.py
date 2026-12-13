@@ -113,7 +113,7 @@ def test_490_ui_exposes_revision_and_retail_controls():
     assert "igir-retail" in html
 
 
-def test_igir_timeout_defaults_and_can_be_set_by_operator(monkeypatch):
+def test_igir_timeout_defaults_and_can_be_set_by_operator(monkeypatch, tmp_path):
     """The production subprocess uses seconds from the environment or an explicit override."""
     import subprocess
 
@@ -124,6 +124,7 @@ def test_igir_timeout_defaults_and_can_be_set_by_operator(monkeypatch):
         raise subprocess.TimeoutExpired(args[0], timeout)
 
     monkeypatch.setattr(hub, "igir_status", lambda: {"available": True, "binary": "igir"})
+    monkeypatch.setattr(hub, "HOME", tmp_path / "rom-hub")  # /opt is read-only on a Mac
     monkeypatch.setattr(subprocess, "run", expire)
     cfg = {"commands": ["copy"]}
     monkeypatch.delenv("ROMARR_IGIR_TIMEOUT", raising=False)

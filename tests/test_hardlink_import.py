@@ -25,6 +25,7 @@ def test_raw_link_preserves_bytes_permissions_and_source(tmp_path):
     assert result.destination.read_bytes() == source.read_bytes()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no owner-only file mode to protect")
 def test_private_inode_copies_without_chmod(tmp_path):
     source = raw(tmp_path)
     source.chmod(0o600)

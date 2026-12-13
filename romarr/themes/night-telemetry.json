@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "night-telemetry",
+  "name": "Night Telemetry",
+  "author": "ROMarr",
+  "description": "Dimmed instrument bays inspired by bench meters and calibration consoles.",
+  "base": "dark",
+  "radius": "sharp",
+  "font": "mono",
+  "style": "bevel",
+  "colors": {
+    "bg": "#0f1117",
+    "surface": "#161a22",
+    "surface-2": "#1d232d",
+    "surface-3": "#293340",
+    "rail": "#101519",
+    "rail-2": "#1d1f2d",
+    "line": "#464f6e",
+    "line-soft": "#33404f",
+    "fg": "#f4f5fa",
+    "fg-2": "#d7dcea",
+    "dim": "#a4b1cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#0f1817",
+    "accent": "#84f0ee"
+  }
+}

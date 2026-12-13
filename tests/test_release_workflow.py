@@ -6,6 +6,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import textwrap
 from pathlib import Path
 
@@ -15,7 +16,10 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github/workflows/release-pipeline.yml"
 SCRIPTS = ROOT / "scripts/release"
 BASH = shutil.which("bash")
-needs_bash = pytest.mark.skipif(BASH is None, reason="bash is required")
+# The scripts run on Linux runners (and msstore on Git Bash); these tests stand
+# in GNU tools on PATH, which neither macOS's BSD userland nor Git Bash match.
+needs_bash = pytest.mark.skipif(BASH is None or not sys.platform.startswith("linux"),
+                                reason="exercises the release scripts with Linux stand-in tools")
 PUBLISHING = ("play", "msstore", "winget", "homebrew")
 # Anything a person can type into a run, or a release can carry, must reach a script by environment only.
 UNTRUSTED = ("inputs.", "github.event.release", "steps.which.outputs", "needs.validate.outputs.tag", "github.head_ref")
@@ -65,6 +69,23 @@ def test_publishing_jobs_wait_for_the_release_environment_and_never_run_for_pull
     assert "require_secrets.sh" in job and "steps.cfg.outputs.configured == 'true'" in job
 
 
+@pytest.mark.parametrize("name", ["packaging-pr", "render-packaging"])
+def test_rehearsal_uses_matching_packaging_checkout(name):
+    job = jobs()[name]
+    match = ("ref: ${{ needs.validate.outputs.dry_run == 'true' && github.sha || "
+             "github.event.repository.default_branch }}\n          path: main")
+    assert match in job
+    if name == "packaging-pr":
+        assert ("needs.validate.outputs.dry_run == 'false' && github.event_name != "
+                "'pull_request' && secrets.RELEASE_PAT" in job)
+    else:
+        assert "RELEASE_PAT" not in job
+        render_branch, publish_branch = job.split('if [ "$DRY_RUN" = true ]; then', 1)[1].split("else", 1)
+        assert "--branch" not in render_branch
+        assert "--render --check-zip" in render_branch
+        assert '--branch "$DEFAULT_BRANCH" --wait-minutes 60 --check-zip' in publish_branch
+
+
 def test_only_publishing_jobs_see_publishing_secrets():
     for name, job in jobs().items():
         secrets = set(re.findall(r"secrets\.([A-Z0-9_]+)", job)) - {"GITHUB_TOKEN"}
@@ -104,7 +125,12 @@ def test_shell_helpers_are_strict_executable_and_lf(script):
     assert b"\r" not in data
     if script not in ("lib.sh", "msstore_lib.sh"):  # sourced libraries, not entry points
         assert b"set -euo pipefail" in data
-        assert path.stat().st_mode & stat.S_IXUSR, f"{script} must be executable"
+        if os.name == "nt":  # a Windows checkout has no mode bits; git keeps them
+            staged = subprocess.run(["git", "ls-files", "-s", "--", f"scripts/release/{script}"], cwd=ROOT,
+                                    capture_output=True, text=True, check=True).stdout
+            assert staged.startswith("100755"), f"{script} must be executable"
+        else:
+            assert path.stat().st_mode & stat.S_IXUSR, f"{script} must be executable"
 
 
 def env_for(tmp_path, **extra):

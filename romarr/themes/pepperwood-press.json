@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "pepperwood-press",
+  "name": "Pepperwood Press",
+  "author": "ROMarr",
+  "description": "Warm stock, ink-colored typography and editorial rules.",
+  "base": "sepia",
+  "radius": "sharp",
+  "font": "serif",
+  "colors": {
+    "bg": "#f5eeec",
+    "surface": "#fbf8f7",
+    "surface-2": "#efe5df",
+    "surface-3": "#e4d6ca",
+    "rail": "#f1e4e3",
+    "rail-2": "#e8d9d1",
+    "line": "#ba8b75",
+    "line-soft": "#cca49b",
+    "fg": "#1f1512",
+    "fg-2": "#3d2a24",
+    "dim": "#60463e",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#eadfd5",
+    "accent": "#8f331e"
+  }
+}

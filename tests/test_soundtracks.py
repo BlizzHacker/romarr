@@ -11,6 +11,9 @@ import logging
 import os
 import threading
 import time
+from email import policy
+from email.parser import BytesParser
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -254,7 +257,10 @@ def test_upload_is_multipart_named_after_the_file_with_the_filename_header(api, 
     assert romm.tracks[42][1001] == "01 Prologue.mp3"
 
 
-def test_a_401_is_retried_once_with_a_fresh_token(romm, tmp_path):
+def test_a_401_is_retried_once_with_a_fresh_token(romm, tmp_path, monkeypatch):
+    # Multipart framing can coincidentally contain the payload substring.
+    monkeypatch.setattr(st, "uuid", SimpleNamespace(
+        uuid4=lambda: SimpleNamespace(hex="abc" + "0" * 29)))
     calls = []
 
     def token(refresh=False):
@@ -263,8 +269,17 @@ def test_a_401_is_retried_once_with_a_fresh_token(romm, tmp_path):
     f = tmp_path / "t.mp3"
     f.write_bytes(b"abc")
     st.RommApi(romm.url, token).upload("42", "a.mp3", str(f), 3)
-    assert [r[2]["authorization"] for r in romm.uploads()] == ["Bearer stale", "Bearer " + TOKEN]
-    assert romm.uploads()[1][3].count(b"abc") == 1          # the retry sent a whole body again
+    assert calls == [False, True]
+    uploads = romm.uploads()
+    assert [r[2]["authorization"] for r in uploads] == ["Bearer stale", "Bearer " + TOKEN]
+    for _, _, headers, body in uploads:
+        assert int(headers["content-length"]) == len(body)
+        content_type = headers["content-type"].encode("ascii")
+        message = BytesParser(policy=policy.default).parsebytes(
+            b"Content-Type: " + content_type + b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
+        [part] = list(message.iter_parts())
+        assert part.get_filename() == "a.mp3"
+        assert part.get_payload(decode=True) == b"abc"
 
 
 def test_non_ascii_names_are_made_header_safe():

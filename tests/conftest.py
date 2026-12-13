@@ -1,5 +1,6 @@
 """Test isolation for shared GitHub metadata state."""
 
+import weakref
 from collections import OrderedDict
 
 import pytest
@@ -19,6 +20,41 @@ def disable_background_github_update_checks():
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(Scheduler, "_due", due)
         yield
+
+
+_services: "weakref.WeakSet" = weakref.WeakSet()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def track_services():
+    """Remember every ROMarr service a test builds, so it can be closed."""
+    from romarr.app import ROMarr
+
+    original_init = ROMarr.__init__
+
+    def init(service, *args, **kwargs):
+        _services.add(service)
+        original_init(service, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ROMarr, "__init__", init)
+        yield
+
+
+@pytest.fixture(scope="module", autouse=True)
+def close_services(track_services):
+    """Stop the background threads of each module's services when it ends.
+
+    Each service keeps two idle threads. The suite builds thousands of
+    services, and macOS refuses new threads past a few thousand per process,
+    so without this the later test files fail with "can't start new thread".
+    Closed per module, not per test, because some modules share one service
+    across their tests.
+    """
+    yield
+    for service in list(_services):
+        service.close()
+    _services.clear()
 
 
 @pytest.fixture(autouse=True)

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2015/06/nuspec.xsd">
+  <metadata>
+    <id>romarr</id>
+    <version>1.24.5</version>
+    <title>ROMarr</title>
+    <authors>Move Weight</authors>
+    <projectUrl>https://romarr.app</projectUrl>
+    <packageSourceUrl>https://github.com/BlizzHacker/romarr/tree/main/packaging/chocolatey</packageSourceUrl>
+    <licenseUrl>https://github.com/BlizzHacker/romarr/blob/main/LICENSE</licenseUrl>
+    <projectSourceUrl>https://github.com/BlizzHacker/romarr</projectSourceUrl>
+    <bugTrackerUrl>https://github.com/BlizzHacker/romarr/issues</bugTrackerUrl>
+    <requireLicenseAcceptance>false</requireLicenseAcceptance>
+    <tags>romarr games roms portable</tags>
+    <summary>Find, verify and file games into your library</summary>
+    <description>ROMarr requests games, verifies them against DAT checksums, and organizes them into your existing library. The portable Windows desktop package is x64 and keeps settings in your local application data.</description>
+  </metadata>
+  <files>
+    <file src="tools\**" target="tools" />
+  </files>
+</package>

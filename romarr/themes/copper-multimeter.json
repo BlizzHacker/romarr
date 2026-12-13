@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "copper-multimeter",
+  "name": "Copper Multimeter",
+  "author": "ROMarr",
+  "description": "Dimmed instrument bays inspired by bench meters and calibration consoles.",
+  "base": "dark",
+  "radius": "sharp",
+  "font": "mono",
+  "style": "bevel",
+  "texture": "grid",
+  "colors": {
+    "bg": "#13100c",
+    "surface": "#1e1a13",
+    "surface-2": "#29251a",
+    "surface-3": "#3c3826",
+    "rail": "#15100d",
+    "rail-2": "#29251a",
+    "line": "#6a5c44",
+    "line-soft": "#4b3a30",
+    "fg": "#faf7f4",
+    "fg-2": "#eae2d7",
+    "dim": "#cbb9a4",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#0f1815",
+    "accent": "#84f0cc"
+  }
+}

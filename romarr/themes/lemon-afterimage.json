@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "lemon-afterimage",
+  "name": "Lemon Afterimage",
+  "author": "ROMarr",
+  "description": "Lit cabinet trim over deep stage-black surfaces.",
+  "base": "dark",
+  "radius": "round",
+  "font": "rounded",
+  "style": "neon",
+  "texture": "grid",
+  "colors": {
+    "bg": "#121207",
+    "surface": "#1c1f0d",
+    "surface-2": "#272f13",
+    "surface-3": "#32451b",
+    "rail": "#141208",
+    "rail-2": "#2a2f13",
+    "line": "#7a8033",
+    "line-soft": "#5c5225",
+    "fg": "#fafaf4",
+    "fg-2": "#eaead7",
+    "dim": "#cbcaa4",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#0f0a10",
+    "accent": "#d584f0"
+  }
+}

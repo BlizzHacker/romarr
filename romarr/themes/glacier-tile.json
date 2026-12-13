@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "glacier-tile",
+  "name": "Glacier Tile",
+  "author": "ROMarr",
+  "description": "Soft workstation plastic with chromatic edge rules and bright paperlike workspace.",
+  "base": "light",
+  "radius": "default",
+  "font": "rounded",
+  "style": "bevel",
+  "texture": "grid",
+  "colors": {
+    "bg": "#f0f6f7",
+    "surface": "#f6f9fa",
+    "surface-2": "#e4ecf0",
+    "surface-3": "#cfdce5",
+    "rail": "#e7f2f2",
+    "rail-2": "#d6e3e9",
+    "line": "#7ca8b9",
+    "line-soft": "#a1c6cc",
+    "fg": "#121c1f",
+    "fg-2": "#24373d",
+    "dim": "#3e5960",
+    "ok": "#1c6e3e",
+    "warn": "#85560f",
+    "bad": "#9a1d30",
+    "info": "#1b5993",
+    "art": "#dae3eb",
+    "accent": "#1e718f"
+  }
+}

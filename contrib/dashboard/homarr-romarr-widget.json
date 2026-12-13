@@ -1,0 +1,25 @@
+{
+  "$schema": "homarr-custom-widget-v2",
+  "name": "ROMarr overview",
+  "description": "Read-only ROMarr library, wanted, and queue counts.",
+  "sources": {
+    "default": {
+      "name": "ROMarr",
+      "baseUrl": "https://romarr.example.invalid",
+      "auth": {
+        "type": "apiKeyHeader",
+        "name": "X-Api-Key"
+      }
+    }
+  },
+  "requests": {
+    "counts": {
+      "method": "GET",
+      "path": "/api/v1/widget",
+      "permission": "view",
+      "cacheSeconds": 0
+    }
+  },
+  "options": {},
+  "template": "<Stack gap=\"sm\" p=\"sm\">\n  <Text fw={700}>ROMarr</Text>\n  {status.counts?.loading ? <Text>Loading ROMarr…</Text> :\n    status.counts?.error || !data.counts ? <Text>ROMarr counts unavailable</Text> : (\n      <Stack gap=\"xs\">\n        <Text>Games: {data.counts.games ?? \"—\"}</Text>\n        <Text>Wanted: {data.counts.wanted}</Text>\n        <Text>Queued: {data.counts.queued}</Text>\n        <Text>Failed: {data.counts.failed}</Text>\n        <Text>Last import (UTC): {data.counts.last_import ?? \"None recorded\"}</Text>\n      </Stack>\n    )}\n</Stack>"
+}

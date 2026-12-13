@@ -28,6 +28,15 @@ it by hand. Proxmox community-scripts waits for their eligibility rules.
 | **Umbrel** | [`packaging/umbrel`](../packaging/umbrel/) `romarr/` | `lint-apps.mjs --check-images` (no issues, re-run for 1.15.0) | **Submitted** | [getumbrel/umbrel-apps#5947](https://github.com/getumbrel/umbrel-apps/pull/5947), updated to 1.15.0 |
 | **winget** (Windows) | [`packaging/winget`](../packaging/winget/) `MoveWeight.ROMarr` | `winget validate` | **Submitted** | [microsoft/winget-pkgs#481242](https://github.com/microsoft/winget-pkgs/pull/481242); sign the Microsoft CLA when the bot asks |
 | **Homebrew** (macOS, Linux) | [`packaging/homebrew`](../packaging/homebrew/) `Formula/romarr.rb` | `brew style`, `brew audit --strict --new --online`, source install, `brew test` | **Tap live** | `brew install blizzhacker/romarr/romarr` ([tap](https://github.com/BlizzHacker/homebrew-romarr)); homebrew-core later |
+| **AUR** (Arch Linux) | [PKGBUILD](../packaging/aur/) | Source archive hash, Bash syntax, staged install and launcher | Local package, **not listed** | Run native makepkg checks before publishing |
+| **Nix** (Linux) | [Derivation](../packaging/nix/) | Source archive hash and shared launcher | Prepared, **native build not yet verified** | Build on Nix and check whether to submit to nixpkgs |
+| **Scoop** (Windows x64) | [Manifest](../packaging/scoop/) | Published ZIP hash, archive layout, manifest contract | Prepared, **Windows install not yet verified** | Test Scoop install/uninstall before submitting |
+| **Chocolatey** (Windows x64) | [Package](../packaging/chocolatey/) | Published ZIP hash, archive layout, nuspec contract | Prepared, **Windows install not yet verified** | Pack and test in a Windows VM before submitting |
+| **Cosmos Cloud** | [Market template](../packaging/cosmos/) | Published image digest and architectures, template shape | Prepared, **Cosmos deployment not yet verified** | Test behind a local Cosmos admin-only route before submitting |
+
+These five definitions start from published ROMarr 1.24.5 assets and are kept
+in step by the release packaging script. Nothing has been published to the
+five external registries.
 
 ## Flathub
 

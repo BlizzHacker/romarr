@@ -51,3 +51,27 @@ def test_standalone_portal_proxy_answers_argosy_heartbeat_and_platforms():
         plats = json.loads(body.decode("utf-8"))
         assert len(plats) > 50
         assert any(p["slug"] == "nes" for p in plats)
+
+
+def test_argosy_save_calls_go_to_romm_even_while_another_library_is_open(tmp_path):
+    """With RomM and Gaseous both set up, saves must not follow the portal shell to Gaseous."""
+    from types import SimpleNamespace
+    service = ROMarr(env={"ROMARR_DATA": str(tmp_path / "romarr.json")})
+    service.scheduler.stop()
+    targets = {"http://gaseous.lan:5198": {}, "http://romm.lan:8080": {}}
+    service._save_sync_romm = lambda: SimpleNamespace(
+        _config=SimpleNamespace(base_url="http://romm.lan:8080/"))
+    for path in ("/api/saves?rom_id=3", "/api/states", "/api/sync/negotiate", "/api/devices"):
+        assert service._romm_origin_for(path, targets) == "http://romm.lan:8080"
+    assert service._romm_origin_for("/api/roms", targets) == "", "other calls follow the shell"
+    assert service._romm_origin_for("/api/saves", {"http://gaseous.lan:5198": {}}) == ""
+    service._save_sync_romm = lambda: None
+    assert service._romm_origin_for("/api/saves", targets) == ""
+
+
+def test_standalone_romarr_does_not_offer_argosy_a_save_sync_it_cannot_keep(tmp_path):
+    service = ROMarr(env={"ROMARR_DATA": str(tmp_path / "romarr.json")})
+    service.scheduler.stop()
+    code, _ctype, body = service.proxy_portal(url="", path="/api/heartbeat")
+    assert code == 200
+    assert json.loads(body)["SAVE_SYNC"]["enabled"] is False
