@@ -25,11 +25,21 @@ targets:
     sources:
       - path: Sources
       - path: Resources
+        excludes:
+          - apple_backend.py
+      - path: Generated/python-app
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - framework: Generated/Vendor/iOS/Python.xcframework
+        embed: true
+        codeSign: true
     settings:
       base:
         PRODUCT_NAME: ROMarr
         PRODUCT_BUNDLE_IDENTIFIER: org.romarr.app
         TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridge/PythonBridge.h
     info:
       path: Generated/iOS-Info.plist
       properties:
@@ -38,6 +48,8 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
         LSApplicationCategoryType: public.app-category.utilities
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -56,11 +68,21 @@ targets:
     sources:
       - path: Sources
       - path: Resources
+        excludes:
+          - apple_backend.py
+      - path: Generated/python-app
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - framework: Generated/Vendor/macOS/Python.xcframework
+        embed: true
+        codeSign: true
     settings:
       base:
         PRODUCT_NAME: ROMarr
         PRODUCT_BUNDLE_IDENTIFIER: org.romarr.app
         ENABLE_HARDENED_RUNTIME: YES
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Bridge/PythonBridge.h
     info:
       path: Generated/macOS-Info.plist
       properties:
@@ -69,12 +91,15 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         ITSAppUsesNonExemptEncryption: false
         LSApplicationCategoryType: public.app-category.utilities
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
         NSHumanReadableCopyright: Copyright © 2026 MOVE WEIGHT. MIT License.
     entitlements:
       path: Generated/macOS.entitlements
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
+        com.apple.security.network.server: true
         com.apple.security.files.user-selected.read-write: true
   ROMarrTests:
     type: bundle.unit-test

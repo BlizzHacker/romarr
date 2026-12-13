@@ -17,10 +17,12 @@ enum NavigationDecision: Equatable {
 /// server and sign-in pages the person approved for this server selection.
 struct NavigationPolicy {
     let serverAuthority: String
+    let loopbackAuthority: String?
     private(set) var approvedAuthorities: Set<String> = []
 
     init(server: URL) {
         serverAuthority = ServerAddress.authority(of: server) ?? ""
+        loopbackAuthority = ServerAddress.loopbackAuthority(of: server)
     }
 
     /// Lets one sign-in authority load inside ROMarr until the server changes.
@@ -35,13 +37,20 @@ struct NavigationPolicy {
             return .allow
         case "data":
             return isMainFrame ? .cancel : .allow
+        case "http":
+            if let local = loopbackAuthority,
+               let target = ServerAddress.loopbackAuthority(of: url),
+               local == target {
+                return .allow
+            }
+            return userInitiated ? .openExternally : .cancel
         case "https":
             guard let authority = ServerAddress.authority(of: url) else { return .cancel }
             if authority == serverAuthority || approvedAuthorities.contains(authority) { return .allow }
             if !isMainFrame { return .allow }
             return .askSignIn(authority: authority)
         default:
-            // Plain HTTP and every other scheme never load inside the app.
+            // Every other scheme never loads inside the app.
             return userInitiated ? .openExternally : .cancel
         }
     }

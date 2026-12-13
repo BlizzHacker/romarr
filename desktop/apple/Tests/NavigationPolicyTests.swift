@@ -40,4 +40,13 @@ final class NavigationPolicyTests: XCTestCase {
         XCTAssertEqual(policy.decide(URL(string: "https://www.youtube-nocookie.com/embed/x")!, isMainFrame: false, userInitiated: false), .allow)
         XCTAssertEqual(policy.decide(URL(string: "about:blank")!, isMainFrame: true, userInitiated: false), .allow)
     }
+
+    func testStandaloneLoopbackAllowsOnlyItsOwnPort() {
+        let local = URL(string: "http://127.0.0.1:49210")!
+        let policy = NavigationPolicy(server: local)
+        XCTAssertEqual(policy.decide(URL(string: "http://127.0.0.1:49210/#library")!, isMainFrame: true, userInitiated: true), .allow)
+        // A different loopback port or LAN HTTP host is still blocked.
+        XCTAssertEqual(policy.decide(URL(string: "http://127.0.0.1:9999/")!, isMainFrame: true, userInitiated: true), .openExternally)
+        XCTAssertEqual(policy.decide(URL(string: "http://192.168.0.5:7878/")!, isMainFrame: true, userInitiated: false), .cancel)
+    }
 }
