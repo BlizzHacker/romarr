@@ -189,7 +189,9 @@ def scan(directory, platforms, dats=None, *, limit: int = 2000, offset: int = 0,
             result.warnings.append(f"Skipped unreadable directory {target}: {detail}")
 
     for dirpath, dirnames, filenames in os.walk(root, onerror=_on_walk_error):
-        dirnames.sort()
+        # Browser uploads have an explicit review folder. Scanning a parent
+        # must never walk partial or already-reviewed staging implicitly.
+        dirnames[:] = sorted(name for name in dirnames if name != ".manual-uploads")
         filenames.sort()
         for fname in filenames:
             path = Path(dirpath) / fname

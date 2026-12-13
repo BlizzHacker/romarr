@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "orchid-checksum",
+  "name": "Orchid Checksum",
+  "author": "ROMarr",
+  "description": "Layered disc-deck surfaces with a narrow scan texture and metallic trim.",
+  "base": "dark",
+  "radius": "default",
+  "style": "bevel",
+  "texture": "glow",
+  "colors": {
+    "bg": "#150f1b",
+    "surface": "#1f1626",
+    "surface-2": "#2c1f36",
+    "surface-3": "#412c4c",
+    "rail": "#14111d",
+    "rail-2": "#2f1f36",
+    "line": "#5d4070",
+    "line-soft": "#392e50",
+    "fg": "#f7f4fa",
+    "fg-2": "#e1d7ea",
+    "dim": "#b7a4cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#1d1214",
+    "accent": "#f08498"
+  }
+}

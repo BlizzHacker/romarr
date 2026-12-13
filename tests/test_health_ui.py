@@ -64,7 +64,7 @@ RENDER.health().then(async () => {
   console.log(JSON.stringify({calls, message: progress.textContent, disabled: backup.disabled}));
 });
 """ % (json.dumps(report), json.dumps(click_backup), _slice())
-    done = subprocess.run(["node", "-e", harness], capture_output=True, text=True,
+    done = subprocess.run(["node", "-"], input=harness, encoding="utf-8", capture_output=True, text=True,
                           timeout=30)
     assert done.returncode == 0, done.stderr
     return done.stdout

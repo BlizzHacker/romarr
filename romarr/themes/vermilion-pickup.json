@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "vermilion-pickup",
+  "name": "Vermilion Pickup",
+  "author": "ROMarr",
+  "description": "Layered disc-deck surfaces with a narrow scan texture and metallic trim.",
+  "base": "dark",
+  "radius": "default",
+  "style": "bevel",
+  "texture": "glow",
+  "colors": {
+    "bg": "#1e1112",
+    "surface": "#29181d",
+    "surface-2": "#39212c",
+    "surface-3": "#502e47",
+    "rail": "#201216",
+    "rail-2": "#392421",
+    "line": "#734542",
+    "line-soft": "#533037",
+    "fg": "#faf4f4",
+    "fg-2": "#ead7d7",
+    "dim": "#cba4a7",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#1d1a12",
+    "accent": "#f0d784"
+  }
+}

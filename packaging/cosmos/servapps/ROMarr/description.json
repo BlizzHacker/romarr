@@ -1,0 +1,9 @@
+{
+  "name": "ROMarr",
+  "description": "Find, verify and file games into your library",
+  "longDescription": "<p>ROMarr organizes games in the library you already use. Connect an indexer and a download client for automated requests, or organize existing files. No games or BIOS files are included.</p>",
+  "tags": ["games", "media", "automation"],
+  "repository": "https://github.com/BlizzHacker/romarr",
+  "image": "ghcr.io/blizzhacker/romarr",
+  "supported_architectures": ["amd64", "arm64"]
+}

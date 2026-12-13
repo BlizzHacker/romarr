@@ -12,6 +12,20 @@ This builds on the Compressatorium integration that already powers batch
 decompression (`POST /api/v1/decompress`). That one goes from compressed to
 plain; this goes the other way, and plans it first.
 
+## Use the Conversion page
+
+Open **System → Conversion**. Enter a source folder and optionally an output
+folder. Choose a platform, player and target format, or let ROMarr recommend
+the format. Preview first, select the ready items you want, and choose **Run
+selected conversions**. A run keeps every original. The page shows that the
+request is in progress without guessing a percentage; per-file results appear
+in **Run history** when a manifest is recorded.
+
+To remove originals later, select a completed run and inspect each verified
+output and its original file list. Check only the items you want to clean up,
+choose **Remove selected originals**, then confirm the permanent deletion.
+Nothing is preselected. The cleanup log records what ROMarr removed or kept.
+
 ## The four steps
 
 | Step | Endpoint | What it does | What it writes |

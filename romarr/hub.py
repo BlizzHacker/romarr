@@ -136,7 +136,23 @@ def _wrap_download_transport(base_transport):
 
 # ROM Hub keeps its state (catalog cache, installed plugins) under this home.
 # ROMarr gives it a stable directory it owns so state survives restarts.
-HOME = Path(os.environ.get("ROM_HUB_HOME", "/opt/romarr/.rom-hub"))
+def _default_home() -> Path:
+    """Where ROM Hub keeps its state when nothing says otherwise.
+
+    /opt/romarr is the Linux convention (Docker, LXC, the systemd unit). A
+    source install on macOS cannot write there, so plugin installs failed with
+    "Permission denied: '/opt/romarr'". Off Linux, a ROM Hub folder beside
+    ROMarr's own data file is used instead, unless an older install already
+    keeps its plugins in the legacy place.
+    """
+    legacy = Path("/opt/romarr/.rom-hub")
+    data = os.environ.get("ROMARR_DATA", "").strip()
+    if sys.platform.startswith("linux") or not data or legacy.exists():
+        return legacy
+    return Path(data).expanduser().parent / "rom-hub"
+
+
+HOME = Path(os.environ.get("ROM_HUB_HOME") or _default_home())
 os.environ.setdefault("ROM_HUB_HOME", str(HOME))
 # ROM_HUB_ALLOW_UNSANDBOXED is deliberately NOT set here. It used to be pinned
 # to "1" at import time, before the Hub grew a seccomp sandbox -- which meant
@@ -196,8 +212,6 @@ def _import():
 
 def available() -> bool:
     """Report whether this runtime can use the separately installed plugin host."""
-    if os.environ.get("ROMARR_ANDROID") == "1" and "android_plugin_proof" not in sys.modules:
-        return False
     try:
         _import()
         return True
@@ -371,7 +385,7 @@ def official_catalogue(fetch=None) -> dict:
             "notice": NO_RUNTIME, "error": None}
 
 
-def plugins() -> dict:
+def plugins(*, local_only: bool = False) -> dict:
     """The whole plugin catalogue, annotated with install/enabled state.
 
     Shape mirrors ROMarr's other list endpoints: {"items": [...], "error": ...}.
@@ -380,11 +394,11 @@ def plugins() -> dict:
     added, or nowhere (installed by hand) -- because "my server has 45 and my
     PC has 43" is a question about exactly that.
     """
-    if os.environ.get("ROMARR_ANDROID") == "1":
-        return official_catalogue()
     try:
         catalog_sources, registry = _import()
     except Exception as exc:
+        if local_only:
+            return {"items": [], "runtime": False, "notice": NO_RUNTIME, "error": None}
         fallback = official_catalogue()
         if fallback["items"]:
             fallback["notice"] = f"ROM Hub is not installed here ({exc.__class__.__name__}). " + NO_RUNTIME
@@ -392,7 +406,11 @@ def plugins() -> dict:
         return {"items": [], "error": f"ROM Hub is not installed: {exc}"}
 
     try:
-        merged = catalog_sources.load_all(HOME)
+        if local_only:
+            sources = [s for s in catalog_sources.read_sources(HOME) if not s.remote]
+            merged = catalog_sources.load_all(HOME, sources=sources)
+        else:
+            merged = catalog_sources.load_all(HOME)
     except Exception as exc:
         return {"items": [], "error": f"could not read the plugin catalog: {exc}"}
 
@@ -490,8 +508,13 @@ def _host_env() -> dict:
 
 
 def _confinement_possible() -> bool:
-    """Seccomp exists only on Linux; elsewhere there is nothing to install."""
-    return sys.platform.startswith("linux")
+    """Seccomp exists only on Linux; elsewhere there is nothing to install.
+
+    On Android plugins run on a thread of the app's own interpreter (there is
+    no second Python to start), and a seccomp filter there would confine the
+    whole app, so there is nothing to install either.
+    """
+    return sys.platform.startswith("linux") and not _no_second_interpreter()
 
 
 def _sandbox_policy(*, warn: bool = True) -> bool:
@@ -610,8 +633,13 @@ def _run_cli(*args, timeout=180, verified_install=None, original_ref=""):
     # The Hub ships a `rom-hub` console script next to the interpreter; it has no
     # `python -m rom_hub` entry point. Prefer the script; fall back to the CLI
     # module's main() if the script isn't on PATH.
-    if os.environ.get("ROMARR_ANDROID") == "1" or sys.platform == "android":
-        return {"ok": False, "out": "", "err": "ROM Hub subprocess plugins are not bundled with Android. Connect to a ROMarr server for plugin sources.", "code": -1}
+    if _no_second_interpreter():
+        if verified_install is not None:
+            return {"ok": False, "out": "", "code": -1,
+                    "err": ("Checking a plugin update against its history needs git, which "
+                            "this app does not have. Remove the plugin and install it again "
+                            "to get the new version.")}
+        return _run_cli_in_process(args)
     script = Path(sys.executable).with_name("rom-hub")
     if verified_install is not None:
         cmd = [sys.executable, "-c", _VERIFIED_PLUGIN_INSTALL, *verified_install, original_ref, *args]
@@ -633,6 +661,55 @@ def _run_cli(*args, timeout=180, verified_install=None, original_ref=""):
         return {"ok": False, "out": "", "err": "timed out", "code": -1}
     except Exception as exc:  # pragma: no cover
         return {"ok": False, "out": "", "err": str(exc), "code": -1}
+
+
+def _no_second_interpreter() -> bool:
+    """Android's embedded Python cannot start another Python process."""
+    return (os.environ.get("ROMARR_ANDROID") == "1" or sys.platform == "android"
+            or not sys.executable)
+
+
+_IN_PROCESS_CLI = threading.Lock()
+
+
+def _run_cli_in_process(args) -> dict:
+    """The Hub CLI on this interpreter, for Android, where no subprocess can run it.
+
+    The CLI reads its settings from the environment, so the same sanitised
+    environment a subprocess would get is applied for the length of the call
+    and then put back, one call at a time. Plugins themselves still run
+    through ROM Hub's host, which runs them on a thread here.
+    """
+    import contextlib
+    import io
+
+    try:
+        env = _plugin_env()
+    except RuntimeError as exc:
+        return {"ok": False, "out": "", "err": str(exc), "code": -1}
+    with _IN_PROCESS_CLI:
+        saved = {name: os.environ.get(name) for name in env}
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            os.environ.update(env)
+            from rom_hub import cli  # noqa: WPS433
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    code = cli.main([str(arg) for arg in args])
+                except SystemExit as exc:
+                    code = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+        except Exception as exc:  # noqa: BLE001 - reported like a failed subprocess
+            err.write(f"{type(exc).__name__}: {exc}")
+            code = 1
+        finally:
+            for name, value in saved.items():
+                if value is None:
+                    os.environ.pop(name, None)
+                else:
+                    os.environ[name] = value
+    code = int(code or 0)
+    return {"ok": code == 0, "out": out.getvalue().strip(),
+            "err": err.getvalue().strip(), "code": code}
 
 
 def install(slug: str) -> dict:
@@ -1692,6 +1769,40 @@ def resolve_torrents(rows: list[dict]) -> list[dict]:
     finally:
         fetcher.close()
     return rows
+
+
+def manual_pdf_link(identifier: str, platform: str) -> str:
+    """Ask the Game Manuals plugin for its vetted PDF links without downloading."""
+    from .game_manuals import archive_pdf_url, archive_url
+
+    source_url = archive_url(identifier)
+    try:
+        from rom_hub import registry
+        from rom_hub.broker.fetcher import HttpxFetcher
+        from rom_hub.broker.host import PluginProcess
+        from rom_hub.types import SearchResult
+        plugin = registry.Registry(HOME).get("game-manuals")
+        if not getattr(plugin, "enabled", True):
+            return ""
+        fetcher = _build_fetcher(HttpxFetcher, timeout=12)
+        try:
+            with PluginProcess(plugin_dir=plugin.path, manifest=plugin.manifest,
+                               config=getattr(plugin, "config", {}) or {},
+                               fetcher=fetcher, timeout=12, secrets=_plugin_secrets(plugin),
+                               allow_unsandboxed=_unsandboxed()) as proc:
+                plan = proc.plan(SearchResult(source_id=identifier, title=identifier,
+                                               platform=_search_platform(platform) or "manuals",
+                                               url=source_url, plugin="game-manuals"))
+            for entry in plan.files[:32]:
+                try:
+                    return archive_pdf_url(identifier, str(entry.url))
+                except ValueError:
+                    continue
+        finally:
+            fetcher.close()
+    except Exception as exc:  # noqa: BLE001 - keep the Archive reader available
+        log.info("Game Manuals PDF plan unavailable: %s", type(exc).__name__)
+    return ""
 
 
 def fetch(row: dict, dest_dir) -> dict:
@@ -3077,6 +3188,9 @@ def connect_forge_presets(presets: list[str] | tuple[str, ...], *, home: Path | 
     for name in dict.fromkeys(names):
         url = PRIVATE_FORGE_CATALOGS[name]
         if name in existing:
+            if name == "unofficial" and existing[name].location != url:
+                errors.append("unofficial: an existing source uses a different URL; review it before connecting the preset")
+                continue
             results.append({"name": name, "url": url, "status": "present"})
             continue
         try:

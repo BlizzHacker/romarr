@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "neon-laundrette",
+  "name": "Neon Laundrette",
+  "author": "ROMarr",
+  "description": "Lit cabinet trim over deep stage-black surfaces.",
+  "base": "dark",
+  "radius": "round",
+  "font": "rounded",
+  "style": "neon",
+  "texture": "grid",
+  "colors": {
+    "bg": "#0e0713",
+    "surface": "#150d20",
+    "surface-2": "#1e132f",
+    "surface-3": "#271c46",
+    "rail": "#0d0815",
+    "rail-2": "#28132f",
+    "line": "#673381",
+    "line-soft": "#3b255d",
+    "fg": "#f8f4fa",
+    "fg-2": "#e2d7ea",
+    "dim": "#baa4cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#0a100d",
+    "accent": "#84f0b5"
+  }
+}
