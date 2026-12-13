@@ -9,5 +9,6 @@ guaranteed; a module missing from ``MODULES`` is caught by the tests.
 MODULES: tuple[str, ...] = (
     "analogue_pocket",
     "attract_mode",
+    "mame",
     "mister",
 )
