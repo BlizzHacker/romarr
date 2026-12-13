@@ -17338,7 +17338,9 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"ok": False, "error": "current and candidate query params are required"})
                 return self._json(200, compare_upgrade(cur, cand))
             if route.path == "/api/v1/doctor/scan":
-                return self._json(200, scan_library_health(Path(service.library)))
+                raw_max = (query.get("max_files") or [""])[0].strip()
+                max_files = int(raw_max) if raw_max.isdigit() and int(raw_max) > 0 else None
+                return self._json(200, scan_library_health(Path(service.library), max_files=max_files))
             if route.path == "/api/v1/switch/updates":
                 return self._json(200, service.switch_updates((query.get("refresh") or [""])[0] == "1"))
             if route.path == "/api/v1/switch/gaps":

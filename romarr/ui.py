@@ -14389,14 +14389,20 @@ RENDER.health=async()=>{
     if(!current())return;
     if(!d.ok){out.innerHTML='<p class="help" style="color:var(--warn)">'+esc(d.error||'Scan failed')+'</p>';return;}
     const s=d.summary||{};
-    out.innerHTML=`<div class="row" style="gap:10px;flex-wrap:wrap">
-      <span class="pill" style="background:var(--ok);color:#08210d">Health Score: ${d.health_score}/100</span>
-      <span class="pill">Files: ${d.total_files}</span>
+    const truncBanner=d.truncated?`<p class="help warn" style="margin:0 0 8px">Stopped after ${d.total_files} files (limit ${d.max_files||d.total_files}); this score covers only part of the library. Raise ROMARR_DOCTOR_MAX_FILES to scan everything.</p>`:'';
+    const scorePill=d.truncated
+      ? `<span class="pill" style="background:var(--warn);color:#211400">Partial Health Score: ${d.health_score}/100</span>`
+      : `<span class="pill" style="background:var(--ok);color:#08210d">Health Score: ${d.health_score}/100</span>`;
+    const dupGroups=(d.duplicate_groups||[]);
+    const dupHtml=dupGroups.length?`<details style="margin-top:8px"><summary>Duplicate groups (${dupGroups.length})</summary><ul>${dupGroups.slice(0,50).map(g=>`<li><b>${esc(g.platform)}</b> · ${esc(g.title)} (${g.count} files, ${fmtMB(g.reclaimable_bytes||0)}): ${g.files.map(f=>`<code>${esc(f)}</code>`).join(', ')}</li>`).join('')}</ul></details>`:'';
+    out.innerHTML=`${truncBanner}<div class="row" style="gap:10px;flex-wrap:wrap">
+      ${scorePill}
+      <span class="pill">Files: ${d.total_files}${d.truncated?'+':''}</span>
       <span class="pill">Broken .cue: ${s.broken_cues||0}</span>
       <span class="pill">Empty files: ${s.empty_files||0}</span>
       <span class="pill">Duplicate groups: ${s.duplicate_groups||0} (${fmtMB(s.duplicate_reclaimable_bytes||0)})</span>
       <span class="pill">CHD/RVZ savings: ~${fmtMB(s.estimated_compression_savings_bytes||0)} (${s.compressible_disc_count||0} discs)</span>
-    </div>`;
+    </div>${dupHtml}`;
   };
   const upBtn=$('#run-rev-upgrades');
   if(upBtn) upBtn.onclick=async()=>{
