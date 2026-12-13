@@ -6781,7 +6781,7 @@ class ROMarr:
             row = vars(candidate).copy()
             # Never let a header sniff overwrite a DAT-verified platform: the DAT
             # that verified the file's bytes is the stronger witness.
-            is_verified = row.get("verdict") == "verified"
+            is_verified = row.get("verdict") == "verified" and bool(row.get("platform"))
             try:
                 sniffed = None if is_verified else identify_file(row.get("path", ""))
             except OSError as exc:
@@ -12199,7 +12199,7 @@ class ROMarr:
                         verdict, digest = lookup_hash_variants(dats, file_hash_variants(path))
                         if (verdict.status != VERIFIED and platform.slug in DOLPHIN_PLATFORMS
                                 and suffix in DOLPHIN_CONTAINERS):
-                            dkey = (str(path), st_before.st_size, st_before.st_mtime_ns)
+                            dkey = (str(path), st_before.st_size, st_before.st_mtime_ns, id(dats))
                             cached = dolphin_cache.get(dkey)
                             if cached is not None:
                                 verdict, is_unavailable = cached
@@ -12208,8 +12208,9 @@ class ROMarr:
                                 if dmatch is not None:
                                     verdict = dmatch
                                     dolphin_cache[dkey] = (verdict, False)
-                                elif disc_client is not None:
+                                else:
                                     is_unavailable = True
+                                    dolphin_cache[dkey] = (verdict, True)
                     after = archive_file_stamp(path.stat())
                 except OSError:
                     continue
@@ -12238,7 +12239,7 @@ class ROMarr:
                         raw_sha = sha
                     elif is_chd:
                         raw_sha = sha
-                    elif sha and header_size(path) == 0:
+                    elif sha and header_size(suffix, raw_size) == 0:
                         raw_sha = sha
                     else:
                         raw_sha = raw_sha1(path)
@@ -12261,14 +12262,15 @@ class ROMarr:
                         sha, verdict.game or path.stem, platform.slug,
                         verdict.status == VERIFIED,
                         relative, physical_sha1=raw_sha)
-                key = (raw_sha, raw_size)
-                if key in seen:
-                    state["duplicates"].append({
-                        "file": path.relative_to(library_root).as_posix(),
-                        "same_as": seen[key], "sha1": raw_sha,
-                        "size": raw_size})
-                else:
-                    seen[key] = path.relative_to(library_root).as_posix()
+                if raw_sha:
+                    key = (raw_sha, raw_size)
+                    if key in seen:
+                        state["duplicates"].append({
+                            "file": path.relative_to(library_root).as_posix(),
+                            "same_as": seen[key], "sha1": raw_sha,
+                            "size": raw_size})
+                    else:
+                        seen[key] = path.relative_to(library_root).as_posix()
             self.hashes.save(strict=True)
             self._archive_audit_hashes[platform.slug] = verified_archives
             state["status"] = "done"
@@ -17141,29 +17143,36 @@ def make_handler(service: ROMarr):
                 name_filter = (query.get("name") or query.get("filter") or [""])[0]
                 scan_path = query.get("path", [""])[0]
                 if (query.get("async") or [""])[0] in ("1", "true", "yes"):
-                    jobs = getattr(service, "_manual_scan_jobs", None)
-                    if jobs is None:
-                        jobs = {}
-                        service._manual_scan_jobs = jobs
-                    if len(jobs) > 20:
-                        for old_k in list(jobs.keys())[:-10]:
-                            jobs.pop(old_k, None)
-                    jid = uuid.uuid4().hex
-                    state = {"job_id": jid, "status": "running", "scanned": 0, "total": 0, "current": ""}
-                    jobs[jid] = state
+                    with service._manual_scan_lock:
+                        jobs = service._manual_scan_jobs
+                        if len(jobs) > 20:
+                            finished = [k for k, v in jobs.items() if v.get("status") != "running"]
+                            for old_k in finished[:-10]:
+                                jobs.pop(old_k, None)
+                        jid = uuid.uuid4().hex
+                        state = {"job_id": jid, "status": "running", "scanned": 0, "total": 0, "current": ""}
+                        jobs[jid] = state
+                        initial = dict(state)
 
                     def _run_scan():
                         def _cb(done, total, cur):
-                            state["scanned"] = done
-                            state["total"] = total
-                            state["current"] = cur
-                        res = service.scan(scan_path, offset=offset, limit=limit,
-                                           name_filter=name_filter, progress_cb=_cb)
-                        state.update(res)
-                        state["status"] = "done"
+                            with service._manual_scan_lock:
+                                state["scanned"] = done
+                                state["total"] = total
+                                state["current"] = cur
+                        try:
+                            res = service.scan(scan_path, offset=offset, limit=limit,
+                                               name_filter=name_filter, progress_cb=_cb)
+                            with service._manual_scan_lock:
+                                state.update(res)
+                                state["status"] = "done"
+                        except Exception as exc:
+                            with service._manual_scan_lock:
+                                state["status"] = "error"
+                                state["error"] = f"Manual import scan failed: {exc.__class__.__name__}: {exc}"
 
                     threading.Thread(target=_run_scan, name=f"romarr-mi-scan-{jid[:8]}", daemon=True).start()
-                    return self._json(202, dict(state))
+                    return self._json(202, initial)
                 return self._json(200, service.scan(
                     scan_path, offset=offset, limit=limit, name_filter=name_filter))
             if route.path == "/api/v1/collection/plan":

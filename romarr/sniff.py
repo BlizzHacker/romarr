@@ -20,6 +20,7 @@ every caller treats that as "no opinion", never as "wrong".
 from __future__ import annotations
 
 import pathlib
+import re
 from dataclasses import dataclass
 
 from . import nup
@@ -241,9 +242,9 @@ def identify_file(path) -> Sniffed | None:
             result = identify(head)
             if result is not None and result.platform == "psx" and _at(head, 0x8001, b"CD001"):
                 cnf = _read_iso_system_cnf(handle)
-                if "BOOT2" in cnf.upper():
+                if re.search(r"(?m)^\s*BOOT2\s*=", cnf, re.IGNORECASE):
                     return Sniffed("ps2", "ISO9660 PLAYSTATION with PS2 SYSTEM.CNF (BOOT2)")
-                if "BOOT" in cnf.upper():
+                if re.search(r"(?m)^\s*BOOT\s*=", cnf, re.IGNORECASE):
                     return Sniffed("psx", "ISO9660 PLAYSTATION with PS1 SYSTEM.CNF (BOOT)")
             return result
     except OSError:
