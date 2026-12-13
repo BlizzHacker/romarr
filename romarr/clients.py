@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import PurePosixPath
 
 import re
 import requests
@@ -1911,13 +1912,21 @@ class Romm:
                 # guessed at: a netplay match on a missing hash is the
                 # failure this whole mechanism exists to prevent.
                 continue
+            filename = str(it.get("fs_name") or "")
+            folder = PurePosixPath(str(it.get("fs_path") or "").replace("\\", "/"))
+            parts = folder.parts
+            if parts[:1] == ("roms",):
+                parts = parts[1:]
+            path = filename
+            if not folder.is_absolute() and ".." not in parts and parts:
+                path = PurePosixPath(*parts, filename).as_posix() if filename else ""
             out.append({
                 "sha1": sha1,
                 "name": it.get("name") or it.get("fs_name_no_tags")
                         or it.get("fs_name") or "",
                 "platform": it.get("platform_slug") or "",
                 "verified": False,
-                "path": it.get("fs_name") or "",
+                "path": path,
             })
         return out, len(items)
 

@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 import hashlib
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -148,43 +149,80 @@ def test_atomic_source_replacement_during_target_hash_preserves_both_files(
     assert target.read_bytes() == body
 
 
-def test_service_preview_apply_rollback_and_hash_index_paths(tmp_path):
+def test_service_preview_apply_rollback_and_hash_index_paths(tmp_path, monkeypatch):
+    """Apply only the reviewed preview and reconcile the index through rollback."""
     library, _, source, index, body = fixture(tmp_path)
     service = ROMarr.__new__(ROMarr)
+    service._library_rename_lock = threading.Lock()
+    service._audit_quarantine_lock = threading.Lock()
+    service._audit_state = {}
     service.library = library
     service.dats = index
     service.hashes = HashIndex(tmp_path / "hashes.json")
     service.hashes.add(index.sha1, "Canonical Game (USA)", "nes", True,
                        "nes/archive.nes")
-    started = service.preview_library_renames("nes")
+    started = service.preview_library_renames("nes", request_id="a" * 32)
+    assert started["request_id"] == "a" * 32
     assert started["status"] in {"running", "done"}
     service._library_rename_thread.join(timeout=5)
     current = service.library_rename_state()["preview"]
     assert current["status"] == "done" and current["eligible"] == 1
-    result = service.apply_library_renames("nes", ["nes/archive.nes"])
+    assert current["request_id"] == "a" * 32
+    service.preview_library_renames("nes")
+    service._library_rename_thread.join(timeout=5)
+    latest = service.library_rename_state()["preview"]
+    assert latest["preview_id"] != current["preview_id"]
+    missing = service.apply_library_renames("nes", ["nes/archive.nes"])
+    assert missing == {"error": "the rename preview changed; run a new preview"}
+    stale = service.apply_library_renames(
+        "nes", ["nes/archive.nes"], preview_id=current["preview_id"])
+    assert stale == {"error": "the rename preview changed; run a new preview"}
+    assert source.is_file()
+    def apply_with_competing_preview(*args, **kwargs):
+        """A second request cannot replace the preview while files are moving."""
+        assert service.preview_library_renames("nes") == {
+            "error": "another rename operation is in progress"}
+        return apply(*args, **kwargs)
+
+    monkeypatch.setattr(rename_module, "apply", apply_with_competing_preview)
+    monkeypatch.setattr(service, "_audit_state", {"status": "running", "platform": "nes"})
+    audit_conflict = service.apply_library_renames(
+        "nes", ["nes/archive.nes"], preview_id=latest["preview_id"])
+    assert audit_conflict == {"error": "wait for the current library audit to finish"}
+    other_audit = {"status": "running", "platform": "snes"}
+    monkeypatch.setattr(service, "_audit_state", other_audit)
+    result = service.apply_library_renames(
+        "nes", ["nes/archive.nes"], preview_id=latest["preview_id"])
     assert result["ok"]
+    assert service._audit_state is other_audit
     assert service.hashes.by_sha1(index.sha1).path == "nes/Canonical Game (USA).nes"
-    ROMarr._audit_state = {"status": "done", "platform": "nes"}
+    service._audit_state = {"status": "done", "platform": "nes"}
     restored = service.rollback_library_renames(result["manifest_id"])
     assert restored["ok"] and source.read_bytes() == body
     assert service.hashes.by_sha1(index.sha1).path == "nes/archive.nes"
-    assert ROMarr._audit_state["status"] == "stale"
-    assert ROMarr._audit_state["platform"] == "nes"
+    assert service._audit_state["status"] == "stale"
+    assert service._audit_state["platform"] == "nes"
 
 
 def test_service_apply_refuses_library_changed_after_preview(tmp_path):
+    """Require a new preview after the library route changes."""
     library, _, source, index, body = fixture(tmp_path)
     other = tmp_path / "other-library"
     (other / "nes").mkdir(parents=True)
     (other / "nes/archive.nes").write_bytes(body)
     service = ROMarr.__new__(ROMarr)
+    service._library_rename_lock = threading.Lock()
+    service._audit_quarantine_lock = threading.Lock()
+    service._audit_state = {}
     service.library = library
     service.dats = index
     service.hashes = HashIndex(tmp_path / "hashes.json")
     service.preview_library_renames("nes")
     service._library_rename_thread.join(timeout=5)
     service.library = other
-    result = service.apply_library_renames("nes", ["nes/archive.nes"])
+    result = service.apply_library_renames(
+        "nes", ["nes/archive.nes"],
+        preview_id=service.library_rename_state()["preview"]["preview_id"])
     assert "changed since preview" in result["error"]
     assert source.exists() and (other / "nes/archive.nes").exists()
     assert not (other / "nes/Canonical Game (USA).nes").exists()
@@ -316,6 +354,7 @@ def test_hash_index_normalizes_absolute_import_paths_for_library_moves(tmp_path)
 
 
 def test_service_rename_uses_platform_routed_library_and_rolls_back(tmp_path):
+    """Apply and restore names under the configured routed shelf."""
     default = tmp_path / "default"
     routed = tmp_path / "routed"
     for root, name in ((default, "default.nes"), (routed, "from-route.nes")):
@@ -326,6 +365,9 @@ def test_service_rename_uses_platform_routed_library_and_rolls_back(tmp_path):
     index = Index(b"rom", rom)
     cfg = {"id": "routed", "path": str(routed), "layout": "flat"}
     service = ROMarr.__new__(ROMarr)
+    service._library_rename_lock = threading.Lock()
+    service._audit_quarantine_lock = threading.Lock()
+    service._audit_state = {}
     service.library = default
     service.game_libraries = [(cfg, object())]
     service.library_for = lambda _platform: (cfg, object())
@@ -342,7 +384,9 @@ def test_service_rename_uses_platform_routed_library_and_rolls_back(tmp_path):
     preview = service.library_rename_state()["preview"]
     assert preview["status"] == "done"
     assert [row["file"] for row in preview["entries"]] == ["nes/from-route.nes"]
-    result = service.apply_library_renames("nes", ["nes/from-route.nes"])
+    result = service.apply_library_renames(
+        "nes", ["nes/from-route.nes"],
+        preview_id=service.library_rename_state()["preview"]["preview_id"])
     target = routed / "nes/Canonical Game (USA).nes"
     assert result["ok"] and target.read_bytes() == b"rom"
     assert (default / "nes/default.nes").read_bytes() == b"rom"
@@ -389,7 +433,11 @@ def test_apply_and_rollback_share_a_journal_lock(tmp_path, monkeypatch):
     assert rollback_entered.is_set()
 
 def test_service_preview_requires_at_least_one_loaded_dat(tmp_path):
+    """Require verification data before preparing a preview."""
     service = ROMarr.__new__(ROMarr)
+    service._library_rename_lock = threading.Lock()
+    service._audit_quarantine_lock = threading.Lock()
+    service._audit_state = {}
     service.library = tmp_path / "library"
     service.dats = SimpleNamespace(dats=[])
     result = service.preview_library_renames("nes")
@@ -428,10 +476,14 @@ def test_preview_cap_explains_omitted_files_remain_unreachable_by_scope(
 
 def test_service_partial_apply_reconciles_hashes_and_invalidates_audit(
         tmp_path, monkeypatch):
+    """Reconcile completed moves after a rename failure."""
     import json
 
     library, _, source, index, _ = fixture(tmp_path)
     service = ROMarr.__new__(ROMarr)
+    service._library_rename_lock = threading.Lock()
+    service._audit_quarantine_lock = threading.Lock()
+    service._audit_state = {}
     service.library = library
     service.dats = index
     service.hashes = HashIndex(tmp_path / "hashes.json")
@@ -453,20 +505,26 @@ def test_service_partial_apply_reconciles_hashes_and_invalidates_audit(
         raise OSError("simulated interruption")
 
     monkeypatch.setattr(rename_module, "apply", interrupted_apply)
-    ROMarr._audit_state = {"status": "done", "platform": "nes"}
-    result = service.apply_library_renames("nes", ["nes/archive.nes"])
+    service._audit_state = {"status": "done", "platform": "nes"}
+    result = service.apply_library_renames(
+        "nes", ["nes/archive.nes"],
+        preview_id=service.library_rename_state()["preview"]["preview_id"])
     assert "simulated interruption" in result["error"]
     assert service.hashes.by_sha1(index.sha1).path == row["target"]
-    assert ROMarr._audit_state["status"] == "stale"
+    assert service._audit_state["status"] == "stale"
     assert target.exists() and not source.exists()
 
 
 def test_service_partial_rollback_reconciles_restored_files_and_audit(
         tmp_path, monkeypatch):
+    """Reconcile completed restores after a rollback failure."""
     import json
 
     library, _, source, index, body = fixture(tmp_path)
     service = ROMarr.__new__(ROMarr)
+    service._library_rename_lock = threading.Lock()
+    service._audit_quarantine_lock = threading.Lock()
+    service._audit_state = {}
     service.library = library
     service.dats = index
     service.hashes = HashIndex(tmp_path / "hashes.json")
@@ -474,7 +532,9 @@ def test_service_partial_rollback_reconciles_restored_files_and_audit(
                        "nes/archive.nes")
     service.preview_library_renames("nes")
     service._library_rename_thread.join(timeout=5)
-    applied = service.apply_library_renames("nes", ["nes/archive.nes"])
+    applied = service.apply_library_renames(
+        "nes", ["nes/archive.nes"],
+        preview_id=service.library_rename_state()["preview"]["preview_id"])
     target = library / "nes/Canonical Game (USA).nes"
     entry = applied["entries"][0]
 
@@ -488,11 +548,11 @@ def test_service_partial_rollback_reconciles_restored_files_and_audit(
         raise OSError("simulated rollback interruption")
 
     monkeypatch.setattr(rename_module, "rollback", interrupted_rollback)
-    ROMarr._audit_state = {"status": "done", "platform": "nes"}
+    service._audit_state = {"status": "done", "platform": "nes"}
     result = service.rollback_library_renames(applied["manifest_id"])
     assert "simulated rollback interruption" in result["error"]
     assert service.hashes.by_sha1(index.sha1).path == "nes/archive.nes"
-    assert ROMarr._audit_state["status"] == "stale"
+    assert service._audit_state["status"] == "stale"
     assert source.read_bytes() == body and not target.exists()
 
 
@@ -554,7 +614,9 @@ def test_plan_apply_and_rollback_support_custom_platform_folders(tmp_path):
     service._library_rename_thread.join(timeout=5)
     svc_preview = service.library_rename_state()["preview"]
     assert svc_preview["status"] == "done" and svc_preview["eligible"] == 1
-    svc_applied = service.apply_library_renames("psx", ["Sony - PSX/old-name.nes"])
+    svc_applied = service.apply_library_renames(
+        "psx", ["Sony - PSX/old-name.nes"],
+        preview_id=service.library_rename_state()["preview"]["preview_id"])
     assert svc_applied["ok"]
     assert service.hashes.by_sha1(hashlib.sha1(body).hexdigest()).path == "Sony - PSX/Castlevania (USA).nes"
 
@@ -575,7 +637,9 @@ def test_custom_platform_folder_rejects_unsafe_or_changed_folders(tmp_path):
     service.preview_library_renames("nes")
     service._library_rename_thread.join(timeout=5)
     service.store.update_settings({"platform_folders": {"nes": "nes2"}})
-    result = service.apply_library_renames("nes", ["nes/archive.nes"])
+    result = service.apply_library_renames(
+        "nes", ["nes/archive.nes"],
+        preview_id=service.library_rename_state()["preview"]["preview_id"])
     assert "changed since preview" in result["error"]
 
 

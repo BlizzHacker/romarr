@@ -255,6 +255,15 @@ def test_the_nav_badge_carries_the_split_beside_the_sum(tmp_path):
     assert got["games_catalogued"] == 94428
 
 
+def test_stats_waits_for_the_aggregated_count(tmp_path):
+    """A partial split cannot replace the completed library-wide count."""
+    service = shelf(tmp_path)
+    service._count_split = {"total": 0, "on_disk": 0, "catalogued": 0}
+    assert service.stats()["library_games"] is None
+    service._count_cache = (0, 1.0)
+    assert service.stats()["library_games"] == 0
+
+
 def test_the_stats_page_no_longer_reports_a_conflated_total_alone(tmp_path):
     got = shelf(tmp_path, split={"total": 166548, "on_disk": 72120,
                                  "catalogued": 94428}).stats()
@@ -297,6 +306,13 @@ def test_the_three_numbers_never_come_from_two_different_places(tmp_path):
     split = s.library_split()
     assert split["counted_from"] == "cached rows"
     assert split["on_disk"] + split["catalogued"] == split["total"]
+
+    stats = s.stats()
+    assert stats["library_games"] == 166548
+    assert stats["library_split_total"] == split["total"]
+    assert stats["library_on_disk"] == split["on_disk"]
+    assert stats["library_catalogued"] == split["catalogued"]
+    assert stats["library_counted_from"] == "cached rows"
 
 
 def test_nothing_is_known_before_the_first_refresh(tmp_path):

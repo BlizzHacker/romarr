@@ -48,6 +48,8 @@ def test_every_catalog_key_is_text_the_ui_shows():
     source = "\n".join(
         Path(module.__file__).read_text(encoding="utf-8")
         for module in (romarr.ui, romarr.capabilities)).replace("\\u2014", "\u2014")
+    # Capability names are rendered from the directory data.
+    capability_names = {row["name"] for row in romarr.capabilities.builtin_features()}
     for path in i18n.LOCALE_DIR.glob("*.json"):
         data = json.loads(path.read_text(encoding="utf-8"))
         for key, value in data.items():
@@ -56,7 +58,8 @@ def test_every_catalog_key_is_text_the_ui_shows():
             assert isinstance(value, str) and value.strip(), (path.name, key)
             # A literal apostrophe in a JS string is escaped in source, but
             # the rendered text and its catalog key omit the backslash.
-            assert key in source or key in unescape(source).replace(r"\'", "'"), (
+            assert (key in capability_names or key in source
+                    or key in unescape(source).replace(r"\'", "'")), (
                 f"{path.name}: {key!r} is not in the UI"
             )
 
