@@ -65,10 +65,20 @@ PLIST
 cd "$root/desktop/apple"
 for spec in 'ROMarr-iOS|generic/platform=iOS' 'ROMarr-macOS|generic/platform=macOS'; do
   scheme=${spec%%|*}
+  # Archive without requesting an iOS App Development profile (which fails when
+  # the team has no registered devices). Keep ROMarr-iOS unsigned; sign
+  # ROMarr-macOS ad-hoc so its App Sandbox entitlements stay embedded before
+  # -exportArchive re-signs and uploads both with cloud-managed App Store
+  # Distribution via the API key.
+  if [[ $scheme == ROMarr-macOS ]]; then
+    archive_sign=(CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=- PROVISIONING_PROFILE_SPECIFIER=)
+  else
+    archive_sign=(CODE_SIGN_STYLE=Automatic CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO)
+  fi
   xcodebuild -project ROMarr.xcodeproj -scheme "$scheme" -configuration Release -destination "${spec#*|}" \
     -archivePath "$work/$scheme.xcarchive" -derivedDataPath "$work/derived" \
     MARKETING_VERSION="$version" CURRENT_PROJECT_VERSION="$build" \
-    DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic "${auth[@]}" archive
+    DEVELOPMENT_TEAM="$APPLE_TEAM_ID" "${archive_sign[@]}" archive
   xcodebuild -exportArchive -archivePath "$work/$scheme.xcarchive" \
     -exportOptionsPlist "$work/ExportOptions.plist" -exportPath "$work/export-$scheme" "${auth[@]}"
   summary "- **App Store** ($scheme): uploaded ROMarr $version build $build to App Store Connect. It appears in TestFlight after Apple's processing."
