@@ -23,7 +23,8 @@ def test_jellyfin_sso_proxies_oidc_redirect_with_forwarded_host(tmp_path: Path):
         def do_GET(self):
             seen_headers["Host"] = self.headers.get("Host") or ""
             seen_headers["X-Forwarded-Proto"] = self.headers.get("X-Forwarded-Proto") or ""
-            loc = f"https://idp.example.com/authorize?redirect_uri=https://{seen_headers['Host']}/sso/OID/redirect/authentik"
+            safe_host = seen_headers["Host"].replace("\r", "").replace("\n", "")
+            loc = f"https://idp.example.com/authorize?redirect_uri=https://{safe_host}/sso/OID/redirect/authentik"
             self.send_response(302)
             self.send_header("Location", loc)
             self.send_header("Set-Cookie", "jf_sso_state=abc; Path=/")
