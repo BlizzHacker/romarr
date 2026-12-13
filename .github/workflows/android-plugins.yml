@@ -69,6 +69,16 @@ jobs:
       - name: Build the app and its device tests
         run: ROMARR_BUILD_PYTHON="$(command -v python)" ./scripts/build-android.sh assembleDebug assembleDebugAndroidTest
 
+      - name: Retain debug APKs for the ARM64 runtime
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-starter-plugin-apks
+          path: |
+            desktop/android/app/build/outputs/apk/debug/app-debug.apk
+            desktop/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Boot the emulator
         timeout-minutes: 17
         run: |
@@ -169,3 +179,117 @@ jobs:
             desktop/android/app/build/reports/androidTests/
             desktop/android/app/build/outputs/androidTest-results/
           if-no-files-found: ignore
+
+  starter-plugins-arm64:
+    needs: device
+    permissions: {}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: android-starter-plugin-apks
+          path: apks
+      - name: Install ADB and load Android Binder
+        shell: bash
+        run: |
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -o APT::Update::Error-Mode=any
+          sudo apt-get install --yes --no-install-recommends adb
+          sudo modprobe binder_linux devices=binder,hwbinder,vndbinder
+          if grep -qw binder /proc/filesystems; then
+            echo 'Binderfs is available for the Android container'
+          else
+            if ! test -c /dev/binder; then
+              sudo modprobe -r binder_linux
+              sudo modprobe binder_linux devices=binder,hwbinder,vndbinder
+            fi
+            for device in binder hwbinder vndbinder; do
+              number=$(cat "/sys/class/misc/$device/dev")
+              if ! test -c "/dev/$device"; then
+                sudo mknod -m 0660 "/dev/$device" c "${number%:*}" "${number#*:}"
+              fi
+              stat -c '%n %t:%T' "/dev/$device"
+            done
+          fi
+      - name: Start Android 16 on ARM64
+        shell: bash
+        run: |
+          sudo modprobe loop
+          sudo modprobe dm_mod
+          sudo udevadm settle --timeout=15
+          test -c /dev/loop-control
+          test -c /dev/mapper/control
+          sudo dmsetup version
+          start_redroid() {
+            docker rm -f romarr-android-arm64 >/dev/null 2>&1 || true
+            docker run --detach --name romarr-android-arm64 --privileged \
+              --device /dev/loop-control --device /dev/mapper/control \
+              --publish 127.0.0.1:5555:5555 \
+              redroid/redroid@sha256:0d774872e66ba99306c3e21172b251485bbb794cfb8f8e754add99d3e75f050e \
+              androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
+          }
+          start_redroid
+          diagnose() {
+            docker inspect --format '{{json .State}}' romarr-android-arm64
+            docker exec romarr-android-arm64 /system/bin/getprop sys.boot_completed || true
+            docker exec romarr-android-arm64 /system/bin/getprop init.svc.adbd || true
+            docker exec romarr-android-arm64 /system/bin/logcat -d -t 80 || true
+            sudo dmesg | grep -Ei 'binder|android|redroid|cgroup|audit.*denied|oom' | tail -45 || true
+          }
+          retried=0
+          for attempt in {1..150}; do
+            if [[ "$(docker inspect --format '{{.State.Running}}' romarr-android-arm64)" != true ]]; then
+              code=$(docker inspect --format '{{.State.ExitCode}}' romarr-android-arm64 || true)
+              if [[ "$code" == 129 && "$retried" == 0 ]]; then
+                echo "Redroid exited early with status 129; retrying once."
+                retried=1
+                start_redroid
+                sleep 2
+                continue
+              fi
+              diagnose
+              exit 1
+            fi
+            timeout 5s adb connect 127.0.0.1:5555 || true
+            boot=$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+            printf 'Boot check %s/150: %s\n' "$attempt" "${boot:-waiting}"
+            if [[ "$boot" == 1 ]]; then
+              abi=$(adb -s 127.0.0.1:5555 shell getprop ro.product.cpu.abi | tr -d '\r')
+              sdk=$(timeout 5s adb -s 127.0.0.1:5555 shell getprop ro.build.version.sdk | tr -d '\r')
+              printf 'Android runtime ABI: %s, API level: %s\n' "$abi" "$sdk"
+              test "$abi" = arm64-v8a
+              test "$sdk" = 36
+              exit 0
+            fi
+            sleep 2
+          done
+          diagnose
+          exit 1
+      - name: Run the starter-plugin instrumentation on ARM64
+        shell: bash
+        run: |
+          app=$(find apks -type f -name app-debug.apk)
+          instrumentation=$(find apks -type f -name app-debug-androidTest.apk)
+          test -s "$app"
+          test -s "$instrumentation"
+          adb -s 127.0.0.1:5555 install --abi arm64-v8a "$app"
+          adb -s 127.0.0.1:5555 install -t "$instrumentation"
+          adb -s 127.0.0.1:5555 shell pm list instrumentation |
+            grep -F 'org.romarr.android.test/androidx.test.runner.AndroidJUnitRunner'
+          timeout 12m adb -s 127.0.0.1:5555 shell am instrument -w -r \
+            -e class org.romarr.android.PluginsTest \
+            org.romarr.android.test/androidx.test.runner.AndroidJUnitRunner |
+            tee instrumentation.txt
+          grep -F 'OK (1 test)' instrumentation.txt
+          grep -F 'INSTRUMENTATION_CODE: -1' instrumentation.txt
+      - name: Retain the instrumentation report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-arm64-instrumentation
+          path: instrumentation.txt
+          if-no-files-found: ignore
+      - name: Stop the disposable Android runtime
+        if: always()
+        run: docker rm --force romarr-android-arm64 || true

@@ -321,6 +321,12 @@ def finalize(args):
             summary["source"] = "UNCHANGED"
             if failures:
                 summary["failed_cases"] = failures
+    except HTTPError as error:
+        if rate_limited(error):
+            print(
+                f"Test outcome: {summary['test']}. GitHub rate-limited source verification.",
+                file=sys.stderr,
+            )
     except (OSError, ValueError, KeyError):
         pass
     write(args.public / "summary.json", summary)

@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -65,12 +66,15 @@ def build(sdist: Path, library: Path, abi: str, api: int, out: Path) -> Path:
 
     out.mkdir(parents=True, exist_ok=True)
     wheel = out / f"{dist}-{version}-{tag}.whl"
-    with zipfile.ZipFile(wheel, "w", zipfile.ZIP_DEFLATED) as archive:
-        for arcname, data in files:
-            entry = zipfile.ZipInfo(arcname, STAMP)
-            entry.external_attr = (0o755 if arcname.endswith(".so") else 0o644) << 16
-            entry.compress_type = zipfile.ZIP_DEFLATED
-            archive.writestr(entry, data)
+    with tempfile.TemporaryDirectory(dir=out) as staging:
+        temporary = Path(staging) / wheel.name
+        with zipfile.ZipFile(temporary, "w", zipfile.ZIP_DEFLATED) as archive:
+            for arcname, data in files:
+                entry = zipfile.ZipInfo(arcname, STAMP)
+                entry.external_attr = (0o755 if arcname.endswith(".so") else 0o644) << 16
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                archive.writestr(entry, data)
+        temporary.replace(wheel)
     return wheel
 
 
