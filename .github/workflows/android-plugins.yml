@@ -221,36 +221,56 @@ jobs:
           test -c /dev/loop-control
           test -c /dev/mapper/control
           sudo dmsetup version
-          docker run --detach --name romarr-android-arm64 --privileged \
-            --device /dev/loop-control --device /dev/mapper/control \
-            --publish 127.0.0.1:5555:5555 \
-            redroid/redroid@sha256:b21c57533662275928832602f7c09b83cb198aa9b271135ae49d978857d6795f \
-            androidboot.use_memfd=true
           diagnose() {
-            docker inspect --format '{{json .State}}' romarr-android-arm64
+            docker inspect --format '{{json .State}}' romarr-android-arm64 || true
             docker exec romarr-android-arm64 /system/bin/getprop sys.boot_completed || true
             docker exec romarr-android-arm64 /system/bin/getprop init.svc.adbd || true
             docker exec romarr-android-arm64 /system/bin/logcat -d -t 80 || true
             sudo dmesg | grep -Ei 'binder|android|redroid|cgroup|audit.*denied|oom' | tail -45 || true
           }
-          for attempt in {1..90}; do
-            if [[ "$(docker inspect --format '{{.State.Running}}' romarr-android-arm64)" != true ]]; then
-              diagnose
-              exit 1
-            fi
-            timeout 5s adb connect 127.0.0.1:5555 || true
-            boot=$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
-            printf 'Boot check %s/90: %s\n' "$attempt" "${boot:-waiting}"
-            if [[ "$boot" == 1 ]]; then
-              abi=$(adb -s 127.0.0.1:5555 shell getprop ro.product.cpu.abi | tr -d '\r')
-              printf 'Android runtime ABI: %s\n' "$abi"
-              test "$abi" = arm64-v8a
-              exit 0
-            fi
-            sleep 2
-          done
-          diagnose
-          exit 1
+          boot_android() {
+            local attempt="$1" poll running result boot abi
+            docker run --detach --name romarr-android-arm64 --privileged \
+              --device /dev/loop-control --device /dev/mapper/control \
+              --publish 127.0.0.1:5555:5555 \
+              redroid/redroid@sha256:b21c57533662275928832602f7c09b83cb198aa9b271135ae49d978857d6795f \
+              androidboot.use_memfd=true || return 1
+            for poll in {1..90}; do
+              running=$(docker inspect --format '{{.State.Running}}' romarr-android-arm64) || return 1
+              if [[ "$running" != true ]]; then
+                result=$(docker inspect --format '{{.State.ExitCode}} {{.State.OOMKilled}}' romarr-android-arm64) || return 1
+                diagnose
+                if [[ "$result" == '129 false' ]]; then
+                  return 129
+                fi
+                return 1
+              fi
+              timeout 5s adb connect 127.0.0.1:5555 || true
+              boot=$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+              printf 'Boot attempt %s/2, check %s/90: %s\n' "$attempt" "$poll" "${boot:-waiting}"
+              if [[ "$boot" == 1 ]]; then
+                abi=$(timeout 5s adb -s 127.0.0.1:5555 shell getprop ro.product.cpu.abi | tr -d '\r') || return 1
+                printf 'Android runtime ABI: %s\n' "$abi"
+                test "$abi" = arm64-v8a
+                return $?
+              fi
+              sleep 2
+            done
+            diagnose
+            return 1
+          }
+          result=0
+          boot_android 1 || result=$?
+          if [[ "$result" == 129 ]]; then
+            echo 'Redroid exited with status 129 before boot. Retrying once in a fresh container after 10 seconds.'
+            timeout 5s adb disconnect 127.0.0.1:5555 || true
+            docker rm --force romarr-android-arm64
+            sleep 10
+            sudo udevadm settle --timeout=15
+            boot_android 2
+          else
+            exit "$result"
+          fi
       - name: Run the starter-plugin instrumentation on ARM64
         shell: bash
         run: |
