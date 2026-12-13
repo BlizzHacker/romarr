@@ -22,10 +22,28 @@ jobs:
       - name: Install test dependencies and RAR tools
         run: |
           python -m pip install --only-binary :all: --require-hashes -r locks/ci.txt
-          brew install sevenzip unar
-          command -v 7zz
+          brew install unar
           command -v unar
           command -v lsar
+      - name: Install and verify RAR-capable 7-Zip
+        run: |
+          # The Homebrew sevenzip formula omits the RAR decoders.
+          tool_dir="$RUNNER_TEMP/romarr-sevenzip"
+          mkdir "$tool_dir"
+          archive="$tool_dir/7z2605-mac.tar.xz"
+          curl --fail --silent --show-error --location --output "$archive" \
+            https://github.com/ip7z/7zip/releases/download/26.05/7z2605-mac.tar.xz
+          printf '%s  %s\n' 12ef6830317743cfd3f0ab1724bde43fcc270d8b6d8564f8c12c2a2b7f993570 "$archive" \
+            | shasum -a 256 -c -
+          tar -xJf "$archive" -C "$tool_dir" 7zz License.txt
+          PYTHONPATH="$GITHUB_WORKSPACE" python - "$tool_dir/7zz" <<'PYCODE'
+          import sys
+          from romarr.library import _reads_rar
+
+          if not _reads_rar(sys.argv[1]):
+              raise SystemExit("The pinned 7-Zip binary does not provide the required RAR decoders.")
+          PYCODE
+          echo "$tool_dir" >> "$GITHUB_PATH"
       - name: Require the RAR extraction and import cases to pass
         run: |
           report="$RUNNER_TEMP/macos-rar.xml"
@@ -48,8 +66,11 @@ jobs:
           from xml.etree import ElementTree
 
           cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
-          if (len(cases) != 21 or any(case.find(result) is not None
-                                     for case in cases for result in ("failure", "error", "skipped"))):
-              raise SystemExit("Expected all 21 RAR cases to run and pass.")
+          skipped = sum(case.find("skipped") is not None for case in cases)
+          unsuccessful = sum(case.find("failure") is not None or case.find("error") is not None
+                             for case in cases)
+          if len(cases) != 21 or skipped or unsuccessful:
+              raise SystemExit(f"Expected 21 passing RAR cases. Collected: {len(cases)}, "
+                               f"skipped: {skipped}, failed or errored: {unsuccessful}.")
           print("All 21 RAR cases passed.")
           PY
