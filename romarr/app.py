@@ -18181,7 +18181,7 @@ def make_handler(service: ROMarr):
                         self.send_header("Content-Length", "0")
                         self.end_headers()
                         return
-            if route.path in ("/api/auth/login", "/api/auth/callback") and getattr(service, "ggrequestz_url", ""):
+            if route.path.startswith("/api/auth/") and route.path.rsplit("/", 1)[-1] in ("login", "callback") and getattr(service, "ggrequestz_url", ""):
                 gg_origin = str(service.ggrequestz_url).strip().rstrip("/")
                 if gg_origin.startswith(("http://", "https://")) and "\r" not in gg_origin and "\n" not in gg_origin:
                     from urllib.parse import quote as _url_quote, urlencode as _url_encode
