@@ -13816,6 +13816,12 @@ class ROMarr:
             "XMLHttpRequest.prototype.open=function(m,u){"
             "var a=Array.prototype.slice.call(arguments);a[1]=rw(u);"
             "return _o.apply(this,a);};"
+            "document.addEventListener('click',function(ev){"
+            "try{if(window.top===window.self)return;"
+            "var el=ev.target&&ev.target.closest?ev.target.closest('a[href]'):null;"
+            "if(!el)return;var h=el.getAttribute('href')||'';"
+            "if(h.indexOf('/sso/')===0||h.indexOf('/api/auth/login')===0||h.indexOf('/oauth2/authorization/')===0){"
+            "ev.preventDefault();window.top.location.href=location.origin+h;}}catch(e){}},true);"
             "var WS=window.WebSocket;"
             f"var SOCKETS={socket_paths};"
             "if(WS){window.WebSocket=new Proxy(WS,{construct:function(c,a,n){"
@@ -14003,12 +14009,17 @@ class ROMarr:
         if range_header:
             headers["Range"] = range_header
         if with_credentials and creds.get("api_key") and not auth:
+            _kind = str(creds.get("type") or "").lower()
             if is_jellyfin:
                 try:
                     headers.update(jellyfin_auth_headers(creds["api_key"]))
                 except ValueError:
                     return 400, "application/json", b'{"error":"invalid Jellyfin credential"}'
                 auth = preserve_jellyfin_auth
+            elif _kind == "plex":
+                headers["X-Plex-Token"] = creds["api_key"]
+            elif _kind == "komga":
+                headers["X-API-Key"] = creds["api_key"]
             else:
                 headers["X-Api-Key"] = creds["api_key"]
                 headers["X-Emby-Token"] = creds["api_key"]
@@ -14051,7 +14062,7 @@ class ROMarr:
                 raw = response.content[:10 * 1024 * 1024]
                 final_path = urlsplit(str(getattr(response, "url", "") or "")).path
                 is_jf_web = final_path.startswith("/web/") or final_path == "/web"
-                effective_path = final_path if is_jf_web else sub_path
+                effective_path = final_path or sub_path
                 if self._play_time_enabled() and with_credentials:
                     raw = self._inject_portal_shim(raw, origin, effective_path, track_play=True)
                 else:
@@ -15498,7 +15509,8 @@ def is_portal_subpath(path: str) -> bool:
                         "/api/saves", "/api/states", "/api/screenshots",
                         "/api/platforms/", "/api/platform", "/api/activity",
                         "/api/client_tokens", "/api/client-tokens", "/api/auth/device",
-                        "/api/auth/login", "/api/auth/callback", "/login",
+                        "/api/auth/login", "/api/auth/callback", "/login", "/login/basic",
+                        "/api/games", "/api/requests", "/_app/", "/GGR_",
                         "/api/search/cover", "/api/search",
                         "/api/play_sessions",
                         "/api/recommendations", "/api/music", "/api/sync",
@@ -15515,7 +15527,8 @@ def is_portal_subpath(path: str) -> bool:
             "/Movies/", "/Audio/", "/Videos/", "/Images/", "/jellyemu/", "/sso/",
             "/emby/", "/socket", "/Playback/", "/Search/", "/Genres/",
             "/Studios/", "/Persons/", "/Artists/", "/MusicGenres/",
-            "/Playlists/", "/UserImage", "/UserItems/"))
+            "/Playlists/", "/UserImage", "/UserItems/",
+            "/oauth2/", "/login/oauth2/", "/library/", "/hubs/", "/identity", "/:/prefs"))
             or path in ("/collections", "/stats", "/activity", "/web", "/Items")):
         return True
     return False
@@ -16734,7 +16747,7 @@ def make_handler(service: ROMarr):
                             or "portal" in self.headers.get("Referer", "")
                             or "proxy" in self.headers.get("Referer", "")):
                         return self._serve_portal_proxy(
-                            target="", sub_path="/", method="GET")
+                            target="", sub_path=self.path, method="GET")
                     # Already signed in; nothing to log into.
                     self.send_response(303)
                     self.send_header("Location", "/")
@@ -18181,18 +18194,159 @@ def make_handler(service: ROMarr):
                         self.send_header("Content-Length", "0")
                         self.end_headers()
                         return
-            if route.path.startswith("/api/auth/") and route.path.rsplit("/", 1)[-1] in ("login", "callback") and getattr(service, "ggrequestz_url", ""):
-                gg_origin = str(service.ggrequestz_url).strip().rstrip("/")
+            if route.path == "/api/v1/media/books":
+                from . import media_companions
+                return self._json(200, media_companions.list_books_comics_manuals(
+                    service,
+                    q=(query.get("q") or [""])[0],
+                    source=(query.get("source") or [""])[0],
+                    library_id=(query.get("library_id") or [""])[0],
+                    limit=int((query.get("limit") or ["48"])[0] or 48),
+                    offset=int((query.get("offset") or ["0"])[0] or 0),
+                ))
+            if route.path == "/api/v1/media/music":
+                from . import media_companions
+                return self._json(200, media_companions.list_music_soundtracks(
+                    service,
+                    q=(query.get("q") or [""])[0],
+                    source=(query.get("source") or [""])[0],
+                    library_id=(query.get("library_id") or [""])[0],
+                    limit=int((query.get("limit") or ["48"])[0] or 48),
+                    offset=int((query.get("offset") or ["0"])[0] or 0),
+                ))
+            if route.path == "/api/v1/media/cover":
+                from . import media_companions
+                code, ctype, raw = media_companions.proxy_media_cover(
+                    service,
+                    source=(query.get("source") or [""])[0],
+                    item_id=(query.get("id") or [""])[0],
+                    server_id=(query.get("server_id") or [""])[0],
+                )
+                return self._send(code, raw, ctype, [("Cache-Control", "private, max-age=1800")])
+            if route.path == "/api/v1/media/stream":
+                from . import media_companions
+                code, ctype, raw, extra = media_companions.proxy_media_stream(
+                    service,
+                    source=(query.get("source") or [""])[0],
+                    item_id=(query.get("id") or [""])[0],
+                    server_id=(query.get("server_id") or [""])[0],
+                    range_header=self.headers.get("Range", ""),
+                )
+                return self._send(code, raw, ctype, list(extra.items()))
+            if route.path.startswith("/api/auth/") and route.path.rsplit("/", 1)[-1] in ("login", "callback"):
+                gg_origin = str(getattr(service, "ggrequestz_url", "") or "").strip().rstrip("/")
+                if not gg_origin:
+                    for lib in (service.store.list_items("libraries") or []):
+                        if str(lib.get("type") or "").lower() == "ggrequestz" and lib.get("enable", True):
+                            gg_origin = str(lib.get("url") or "").strip().rstrip("/")
+                            break
                 if gg_origin.startswith(("http://", "https://")) and "\r" not in gg_origin and "\n" not in gg_origin:
+                    from urllib.parse import (
+                        quote as _url_quote, urlencode as _url_encode,
+                        urlsplit as _urlsplit, urlunsplit as _urlunsplit, parse_qsl as _parse_qsl,
+                    )
+                    safe_path = _url_quote(route.path.replace("\r", "").replace("\n", ""), safe="/-._~")
+                    safe_qs = _url_encode(query, doseq=True) if query else ""
+                    suffix = f"{safe_path}?{safe_qs}" if safe_qs else safe_path
+                    req_host = (self.headers.get("Host") or "").strip()
+                    req_proto = (self.headers.get("X-Forwarded-Proto") or "https").split(",")[0].strip() or "https"
+                    fwd_headers = {"X-Forwarded-Proto": req_proto}
+                    if req_host and "\r" not in req_host and "\n" not in req_host:
+                        fwd_headers["X-Forwarded-Host"] = req_host
+                    raw_cookie = self.headers.get("Cookie") or ""
+                    if raw_cookie:
+                        safe_cookies = [
+                            part.strip() for part in raw_cookie.split(";")
+                            if part.strip() and not part.strip().lower().startswith(("romarr_session=", "romarr_"))
+                        ]
+                        if safe_cookies:
+                            fwd_headers["Cookie"] = "; ".join(safe_cookies)
+                    try:
+                        _, portal_sess = service._portal_auth_context(gg_origin, create=True)
+                        client = portal_sess if portal_sess is not None else requests
+                        resp = client.get(
+                            f"{gg_origin}{suffix}",
+                            headers=fwd_headers,
+                            allow_redirects=False,
+                            timeout=10,
+                        )
+                        loc = resp.headers.get("Location") or ""
+                        if loc and req_host and route.path.endswith("/login"):
+                            lp = _urlsplit(loc)
+                            q_pairs = _parse_qsl(lp.query, keep_blank_values=True)
+                            rewritten = [
+                                (k, f"{req_proto}://{req_host}/api/auth/callback" if k == "redirect_uri" else v)
+                                for k, v in q_pairs
+                            ]
+                            loc = _urlunsplit((lp.scheme, lp.netloc, lp.path, _url_encode(rewritten), lp.fragment))
+                        elif route.path.endswith("/callback") and resp.status_code in (301, 302, 303, 307, 308):
+                            loc = "/#portal"
+                        body_bytes = resp.content[:5 * 1024 * 1024]
+                        self.send_response(resp.status_code)
+                        if resp.headers.get("Content-Type"):
+                            self.send_header("Content-Type", resp.headers["Content-Type"])
+                        if loc and "\r" not in loc and "\n" not in loc:
+                            self.send_header("Location", loc)
+                        raw_hdrs = getattr(resp.raw, "headers", None)
+                        cookies = raw_hdrs.getlist("Set-Cookie") if raw_hdrs and hasattr(raw_hdrs, "getlist") else []
+                        for ck in cookies:
+                            if "\r" not in ck and "\n" not in ck:
+                                self.send_header("Set-Cookie", ck)
+                        self.send_header("Content-Length", str(len(body_bytes)))
+                        self.end_headers()
+                        if body_bytes:
+                            self.wfile.write(body_bytes)
+                        return
+                    except Exception:
+                        self.send_response(302)
+                        self.send_header("Location", f"{gg_origin}{suffix}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+            if route.path.startswith(("/oauth2/authorization/", "/login/oauth2/code/")):
+                komga_url = ""
+                for lib in (service.store.list_items("libraries") or []):
+                    if str(lib.get("type") or "").lower() == "komga" and lib.get("enable", True):
+                        u = str(lib.get("url") or "").strip().rstrip("/")
+                        if u.startswith(("http://", "https://")) and "\r" not in u and "\n" not in u:
+                            komga_url = u
+                            break
+                if komga_url:
                     from urllib.parse import quote as _url_quote, urlencode as _url_encode
                     safe_path = _url_quote(route.path.replace("\r", "").replace("\n", ""), safe="/-._~")
                     safe_qs = _url_encode(query, doseq=True) if query else ""
                     suffix = f"{safe_path}?{safe_qs}" if safe_qs else safe_path
-                    self.send_response(302)
-                    self.send_header("Location", f"{gg_origin}{suffix}")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
+                    req_host = (self.headers.get("Host") or "").strip()
+                    req_proto = (self.headers.get("X-Forwarded-Proto") or "https").split(",")[0].strip() or "https"
+                    fwd_headers = {"X-Forwarded-Proto": req_proto}
+                    if req_host and "\r" not in req_host and "\n" not in req_host:
+                        fwd_headers["Host"] = req_host
+                        fwd_headers["X-Forwarded-Host"] = req_host
+                    try:
+                        _, portal_sess = service._portal_auth_context(komga_url, create=True)
+                        client = portal_sess if portal_sess is not None else requests
+                        resp = client.get(f"{komga_url}{suffix}", headers=fwd_headers, allow_redirects=False, timeout=10)
+                        loc = resp.headers.get("Location") or ""
+                        if route.path.startswith("/login/oauth2/code/") and resp.status_code in (301, 302, 303):
+                            loc = "/#portal"
+                        body_bytes = resp.content[:5 * 1024 * 1024]
+                        self.send_response(resp.status_code)
+                        if resp.headers.get("Content-Type"):
+                            self.send_header("Content-Type", resp.headers["Content-Type"])
+                        if loc and "\r" not in loc and "\n" not in loc:
+                            self.send_header("Location", loc)
+                        raw_hdrs = getattr(resp.raw, "headers", None)
+                        cookies = raw_hdrs.getlist("Set-Cookie") if raw_hdrs and hasattr(raw_hdrs, "getlist") else []
+                        for ck in cookies:
+                            if "\r" not in ck and "\n" not in ck:
+                                self.send_header("Set-Cookie", ck)
+                        self.send_header("Content-Length", str(len(body_bytes)))
+                        self.end_headers()
+                        if body_bytes:
+                            self.wfile.write(body_bytes)
+                        return
+                    except Exception:
+                        pass
             if is_portal_subpath(route.path):
                 return self._serve_portal_proxy(
                     target="", sub_path=self.path, method="GET")
