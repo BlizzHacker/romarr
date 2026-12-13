@@ -87,6 +87,21 @@
   </keywords>
 
   <releases>
+    <release version="1.30.0" date="2026-12-13">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.30.0</url>
+      <description>
+        <ul>
+          <li>User accounts &amp; scoped roles: Admin, member, and request-only roles across trusted ForwardAuth and verified OIDC sessions, revocable personal API keys, and owner request approval.</li>
+          <li>LAN discovery &amp; QR pairing: Opt-out _romarr._tcp mDNS server advertisement and address-only QR pairing codes in Settings for Android and desktop clients.</li>
+          <li>RetroAchievements hash verification: Compute per-system RetroAchievements hashes (verified against rcheevos reference vectors) to identify achievement-compatible dumps and prefer them in 1G1R collections.</li>
+          <li>Steam, RetroArch &amp; Pegasus exports: Export non-Steam shortcuts (shortcuts.vdf) with SteamGridDB artwork, RetroArch .lpl playlists, and Pegasus metadata.pegasus.txt.</li>
+          <li>Send to devices (built-in target plugins): Hub → Send to devices with safe, idempotent, path-confined sync and ZIP bundles for emulators, frontends, and hardware targets (Attract-Mode, MAME, MiSTer, Analogue Pocket, Handheld Sync).</li>
+          <li>43 new built-in connection plugins: Media server rescans (Plex, Jellyfin, Emby, Kodi, Navidrome/Subsonic, Komga, Kavita), chat apps (Matrix, Teams, Google Chat, Mattermost, Rocket.Chat, Zulip, Webex, Feishu/Lark, DingTalk, WeCom), push/mail, home automation (Home Assistant, MQTT, openHAB, Domoticz, ioBroker, Hubitat), monitoring/logging, and IFTTT.</li>
+          <li>New download clients: Tribler, rqbit, QNAP Download Station, EasyDebrid, High-Way, and Mega-Debrid.</li>
+          <li>More package channels &amp; community translations: AUR, Nix, Scoop, Chocolatey, and Cosmos Cloud packaging definitions with CI verification, plus Hosted Weblate integration and translation coverage reporting.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.24.5" date="2026-12-09">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.24.5</url>
       <description>
