@@ -1,0 +1,69 @@
+name: mDNS provider
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  mdns-provider:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Check whether this revision includes mDNS
+        id: mdns
+        run: |
+          if [[ -f requirements-mdns.txt && -f tests/test_lan_discovery.py ]]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          elif [[ -e requirements-mdns.txt || -e tests/test_lan_discovery.py ]]; then
+            echo "::error::The mDNS dependency pin and test must be added together."
+            exit 1
+          else
+            echo "This revision does not include mDNS."
+          fi
+      - name: Install test dependencies and the optional mDNS provider
+        if: steps.mdns.outputs.present == 'true'
+        run: |
+          python -m pip install --only-binary :all: --require-hashes -r locks/ci.txt
+          python -m pip install --only-binary :all: --require-hashes -r locks/mdns.txt
+          python -I - <<'PYCODE'
+          from importlib.metadata import version
+          from pathlib import Path
+
+          pins = [line.split("#", 1)[0].strip()
+                  for line in Path("requirements-mdns.txt").read_text().splitlines()]
+          if [pin for pin in pins if pin] != [f"zeroconf=={version('zeroconf')}"]:
+              raise SystemExit("The mDNS provider lock does not match requirements-mdns.txt.")
+          PYCODE
+      - name: Require the real-provider serialization test to pass
+        if: steps.mdns.outputs.present == 'true'
+        run: |
+          report="$RUNNER_TEMP/mdns-provider.xml"
+          test_case=tests/test_lan_discovery.py::test_real_optional_provider_serializes_the_record_without_sockets
+          status=0
+          python -m pytest -q --junitxml="$report" "$test_case" \
+            >"$RUNNER_TEMP/mdns-provider.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status for $test_case. See pytest exit codes for the failure category."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != 1
+              or cases[0].get("name") != "test_real_optional_provider_serializes_the_record_without_sockets"
+              or any(cases[0].find(result) is not None for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected one passing mDNS provider case. The result was missing, skipped, or unsuccessful.")
+          print("mDNS provider serialization test passed.")
+          PY

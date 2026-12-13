@@ -1,0 +1,56 @@
+name: macOS Archive.org fixture
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  macos-archive-org:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Install locked test dependencies
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: --no-binary=rom-hub -r locks/ci.txt
+      - name: Check out the pinned Archive.org fixture
+        run: |
+          fixture="$RUNNER_TEMP/archive-org-proof"
+          git clone --depth 1 --branch v0.4.1 https://git.romarr.app/romarr/rom-hub-archive-org "$fixture"
+          test "$(git -C "$fixture" rev-parse HEAD)" = 3b49c1c67ccedfc5f072c19e3dd4990fec0b0d5f
+      - name: Require both offline fixture cases to pass
+        run: |
+          report="$RUNNER_TEMP/archive-org.xml"
+          test_case=tests/test_ia_plugin.py::test_authenticated_set_search_plan_and_download
+          status=0
+          ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE="$RUNNER_TEMP/archive-org-proof" \
+            python -m pytest -q --junitxml="$report" "$test_case" \
+            >"$RUNNER_TEMP/archive-org.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status for $test_case."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          expected = {
+              "test_authenticated_set_search_plan_and_download[False]",
+              "test_authenticated_set_search_plan_and_download[True]",
+          }
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
+              or any(case.find(result) is not None
+                     for case in cases for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected both offline Archive.org fixture cases to run and pass.")
+          print("Both offline Archive.org fixture cases passed with zero skips.")
+          PY

@@ -56,6 +56,37 @@ def test_sanitized_success_contains_no_case_names_or_raw_output(args, monkeypatc
     assert ci.read(args.public / "summary.json")["tested_base"] == BASE
 
 
+def test_failure_diagnostics_only_publish_public_test_definitions(args, monkeypatch):
+    prepared(args, monkeypatch)
+    args.root.mkdir()
+    tests = args.root / "tests"
+    tests.mkdir()
+    (tests / "test_sample.py").write_text("class TestSuite:\n    def test_visible(self): pass\n")
+    subprocess.run(["git", "init", "-q", args.root], check=True)
+    subprocess.run(["git", "-C", args.root, "add", "tests"], check=True)
+    subprocess.run(["git", "-C", args.root, "-c", "user.name=Test",
+                    "-c", "user.email=test@example.invalid", "commit", "-qm", "Public base"], check=True)
+    base = subprocess.check_output(["git", "-C", args.root, "rev-parse", "HEAD"], text=True).strip()
+    target = dict(head=HEAD, base=base)
+    ci.write(args.private / "pin.json", dict(**target, pr="188", ref=args.ref))
+    monkeypatch.setattr(ci, "live", lambda *a: target)
+    junit(args, '<testcase classname="tests.test_sample.TestSuite" name="test_visible[private-value]">'
+                '<failure>private traceback</failure></testcase>'
+                '<testcase classname="tests.test_sample" name="test_private"><error/></testcase>',
+          tests=2, failures=1, errors=1)
+
+    ci.finalize(args)
+
+    summary = ci.read(args.public / "summary.json")
+    assert summary["failed_cases"] == [
+        {"id": 1, "test": "tests/test_sample.py::TestSuite::test_visible"},
+        {"id": 2, "test": None},
+    ]
+    public = "".join(path.read_text() for path in args.public.iterdir())
+    assert not any(value in public for value in ("private-value", "private traceback", "test_private"))
+    assert not ci.gate(args)
+
+
 @pytest.mark.parametrize("changed", ["head", "base"])
 def test_moving_head_or_base_cannot_claim_current_pass(args, monkeypatch, changed):
     prepared(args, monkeypatch)
@@ -241,7 +272,8 @@ def test_tokens_are_absent_from_actual_pytest_process(args, monkeypatch):
     monkeypatch.setattr(ci, "clean", lambda *a: True)
     ci.run(args)
     assert ci.read(args.private / "run.json")["test"] == "PASS"
-    counts, cases = ci.collect(args.private / "junit.xml")
+    counts, cases, failures = ci.collect(args.private / "junit.xml")
+    assert not failures
     assert counts["passed"] == 1 and cases == [{"id": 1, "outcome": "passed"}]
 
 

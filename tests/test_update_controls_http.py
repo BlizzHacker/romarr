@@ -538,7 +538,7 @@ def test_update_summary_reads_preferences_saved_by_general(
 
 
 @pytest.mark.parametrize("key", ["update_check", "auto_update", "auto_update_plugins"])
-def test_update_flags_require_json_booleans_in_config_and_restore(endpoint, key):
+def test_update_flags_require_json_booleans_in_config_and_restore(endpoint, key, unmanaged_update_channel):
     headers = {"X-Api-Key": "test-update-owner"}
     settings = {"update_check": False, "auto_update": False, "auto_update_plugins": False}
     assert requests.put(endpoint + "/api/v1/config", headers=headers, json=settings, timeout=5).ok
