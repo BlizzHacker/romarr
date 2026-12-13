@@ -14,4 +14,5 @@ Each plugin puts games from ROMarr onto one emulator, frontend or device. They a
 
 | Plugin | Sends | Guide |
 |---|---|---|
+| Analogue Pocket (openFPGA) | Games, BIOS, saves | [Guide](ANALOGUE-POCKET.md) |
 | MiSTer FPGA | Games, BIOS, saves | [Guide](MISTER.md) |
