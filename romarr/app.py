@@ -13994,6 +13994,8 @@ class ROMarr:
                 sub_path = f"{sub_path}?{parts.query}"
         if not sub_path.startswith("/"):
             sub_path = "/" + sub_path
+        if str(creds.get("type") or "").lower() == "plex" and sub_path == "/":
+            sub_path = "/web/index.html"
         if has_unsafe_path_segments(sub_path):
             return 400, "application/json", b'{"error":"invalid path"}'
 
