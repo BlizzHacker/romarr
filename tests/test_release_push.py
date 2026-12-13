@@ -242,3 +242,60 @@ def test_known_public_indexer_result_keeps_existing_client_route(privacy_routes)
                      "torrent", indexer="Fixture indexer")
     assert service.grab(public, "Fixture", "snes")["ok"] is True
     assert [row[0] for row in received] == [torbox]
+
+
+def test_signed_s3_url_with_response_content_disposition_routes_direct_and_names_title():
+    url = (
+        "https://bucket.s3.bhs.io.cloud.ovh.net/f4Zr3Rbb2v"
+        "?response-content-disposition=attachment%3B%20filename%3D%22"
+        "Onimusha%20Way%20of%20the%20Sword%20v01.000.001%20PPSA27836%2012.xx.pkg%22"
+        "&X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc123"
+    )
+    assert protocol_for(url) == "direct"
+    assert default_title(url) == "Onimusha Way of the Sword v01.000.001 PPSA27836 12.xx.pkg"
+    push = parse({"download_url": url, "platform": "ps5"})
+    assert push.protocol == "direct"
+    assert push.title == "Onimusha Way of the Sword v01.000.001 PPSA27836 12.xx.pkg"
+
+
+def test_signed_url_with_rfc5987_filename_star_routes_direct():
+    url = (
+        "https://r2.example.org/opaque-id-99"
+        "?response-content-disposition=attachment%3B%20filename*%3DUTF-8''"
+        "Metroid%20Prime%20%28USA%29.rvz&X-Amz-Signature=xyz"
+    )
+    assert protocol_for(url) == "direct"
+    assert default_title(url) == "Metroid Prime (USA).rvz"
+
+
+def test_signed_url_with_non_file_disposition_stays_hoster():
+    url = (
+        "https://bucket.s3.example.org/opaque-id"
+        "?response-content-disposition=attachment%3B%20filename%3D%22readme.html%22"
+    )
+    assert protocol_for(url) == "hoster"
+
+
+def test_signed_url_with_nzb_or_torrent_disposition_routes_accordingly():
+    nzb = "https://cdn.example.org/obj1?response-content-disposition=attachment%3B%20filename%3DGame.nzb"
+    tor = "https://cdn.example.org/obj2?response-content-disposition=attachment%3B%20filename%3DGame.torrent"
+    assert protocol_for(nzb) == "usenet"
+    assert protocol_for(tor) == "torrent"
+
+
+def test_explicit_protocol_override_is_respected_and_validated():
+    opaque = "https://cdn.example.org/f4Zr3Rbb2v?X-Amz-Signature=abc"
+    assert protocol_for(opaque) == "hoster"
+    push = parse({"download_url": opaque, "platform": "ps5", "protocol": "direct",
+                  "title": "Onimusha.pkg"})
+    assert push.protocol == "direct"
+    assert push.release().torrent_privacy_unknown is False
+
+    tor_push = parse({"download_url": opaque, "platform": "snes", "protocol": "TORRENT"})
+    assert tor_push.protocol == "torrent"
+    assert tor_push.release().torrent_privacy_unknown is True
+
+    with pytest.raises(PushError, match="protocol must be one of"):
+        parse({"download_url": opaque, "platform": "ps5", "protocol": "ftp"})
+    with pytest.raises(PushError, match="protocol must be one of"):
+        parse({"download_url": opaque, "platform": "ps5", "protocol": 123})

@@ -1063,6 +1063,9 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
                                                           "Defaults to the title."},
                 "size": {"type": "integer", "minimum": 0, "maximum": 4398046511104,
                          "description": "Size in bytes, when known."},
+                "protocol": {"type": "string", "enum": ["direct", "hoster", "torrent", "usenet"],
+                             "description": "Optional protocol override. When omitted, ROMarr infers "
+                                            "it from the URL path or signed response-content-disposition."},
             },
         }}},
     }
