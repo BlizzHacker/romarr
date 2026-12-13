@@ -38,9 +38,25 @@ declare -A triple=([arm64-v8a]=aarch64-linux-android [x86_64]=x86_64-linux-andro
 work="$(mktemp -d)"
 trap 'rm -rf -- "$work"' EXIT
 
-fetch() {  # url sha256 dest
-  curl --fail --silent --show-error --location --retry 4 --output "$3" "$1"
-  echo "$2  $3" | sha256sum --check --quiet || { echo "Hash mismatch for $1" >&2; exit 1; }
+fetch() {  # url sha256 dest [alternate_url]
+  local url="$1" http_status
+  local -a curl_args=(--proto '=https' --proto-redir '=https' --fail --silent
+    --show-error --location --retry 4 --output "$3")
+  printf 'Downloading %s\n' "$url"
+  if ! http_status=$(curl "${curl_args[@]}" --write-out '%{http_code}' "$url"); then
+    if [[ "$http_status" != 429 || -z "${4:-}" ]]; then
+      printf 'Download failed for %s (HTTP %s).\n' "$url" "$http_status" >&2
+      return 1
+    fi
+    url="$4"
+    printf 'Maven Central returned HTTP 429. Trying %s\n' "$url"
+    if ! http_status=$(curl "${curl_args[@]}" --write-out '%{http_code}' "$url"); then
+      printf 'Download failed for %s (HTTP %s).\n' "$url" "$http_status" >&2
+      return 1
+    fi
+  fi
+  printf '%s  %s\n' "$2" "$3" | sha256sum --check --quiet ||
+    { printf 'Hash mismatch for %s.\n' "$url" >&2; return 1; }
 }
 
 fetch "https://files.pythonhosted.org/packages/source/p/pydantic-core/pydantic_core-$pydantic_core.tar.gz" \
@@ -54,8 +70,10 @@ for abi in arm64-v8a x86_64; do
   if ls "$out"/pydantic_core-"$pydantic_core"-cp313-cp313-android_"$api"_"${abi//-/_}".whl >/dev/null 2>&1; then
     echo "pydantic-core $pydantic_core for $abi is already built"; continue
   fi
-  fetch "https://repo1.maven.org/maven2/com/chaquo/python/target/$chaquopy_target/target-$chaquopy_target-$abi.zip" \
-    "${target_sha256[$abi]}" "$work/target-$abi.zip"
+  target_path="com/chaquo/python/target/$chaquopy_target/target-$chaquopy_target-$abi.zip"
+  fetch "https://repo1.maven.org/maven2/$target_path" \
+    "${target_sha256[$abi]}" "$work/target-$abi.zip" \
+    "https://repo.maven.apache.org/maven2/$target_path"
   mkdir -p "$work/python-$abi"
   unzip -q -j "$work/target-$abi.zip" "jniLibs/$abi/libpython3.13.so" -d "$work/python-$abi"
 
