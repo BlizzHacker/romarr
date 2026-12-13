@@ -3056,16 +3056,26 @@ RENDER.hub=async()=>{
         if(r.status===202&&res.job_id&&res.status==='running'){
           const jobId=res.job_id;
           const startedAt=Date.now();
+          let pollFails=0;
           while(true){
             await new Promise(resolve=>setTimeout(resolve,2000));
             if(activePage!=='hub'||(typeof pageVersion==='number'&&pageVersion!==igirPageVer)) return;
             const elapsed=Math.max(1,Math.round((Date.now()-startedAt)/1000));
             box.textContent=(dryRun?'Running Igir dry-run preview (test + report)… ':'Running Igir 1G1R sort… ')+'('+elapsed+'s)';
-            const pr=await fetch('/api/v1/hub/igir?job_id='+encodeURIComponent(jobId));
-            res=await pr.json();
+            try{
+              const pr=await fetch('/api/v1/hub/igir?job_id='+encodeURIComponent(jobId));
+              res=await pr.json();
+              pollFails=0;
+            }catch(pe){
+              pollFails++;
+              if(pollFails>=5) throw pe;
+              continue;
+            }
+            if(activePage!=='hub'||(typeof pageVersion==='number'&&pageVersion!==igirPageVer)) return;
             if(res.status!=='running') break;
           }
         }
+        if(activePage!=='hub'||(typeof pageVersion==='number'&&pageVersion!==igirPageVer)) return;
         renderIgirResult(res);
       }catch(e){
         box.innerHTML='<div class="panel-note panel-warn">Could not reach /api/v1/hub/igir</div>';

@@ -2150,10 +2150,9 @@ def _is_archive_rom_target(cfg: dict) -> bool:
     explicit = str(cfg.get("platform") or "").strip()
     if explicit:
         p = _platforms.resolve(explicit)
-        if p and p.archive_is_the_rom:
-            return True
-        if explicit.lower() in _IGIR_ARCHIVE_ROM_TOKENS:
-            return True
+        if p is not None:
+            return bool(p.archive_is_the_rom)
+        return explicit.lower() in _IGIR_ARCHIVE_ROM_TOKENS
 
     def _part_matches(text: str) -> bool:
         low = text.strip().lower()
@@ -2177,23 +2176,21 @@ def _is_archive_rom_target(cfg: dict) -> bool:
                 if _part_matches(part):
                     return True
 
+    import re as _re
+    _dat_token_re = _re.compile(r"(?:^|[^a-z0-9])(mame|fbneo|finalburn|neo\s*geo|neogeo|arcade)(?:$|[^a-z0-9])")
     for d in cfg.get("dat_dirs") or []:
         raw = str(d).strip()
         if not raw:
             continue
         dp = Path(raw)
-        name_low = dp.name.lower()
-        if any(tok in name_low for tok in ("mame", "fbneo", "finalburn", "neo geo", "neogeo")):
+        if _dat_token_re.search(dp.name.lower()):
             return True
         if dp.is_dir():
             try:
                 dat_files = [f for f in dp.iterdir() if f.is_file() and f.suffix.lower() in (".dat", ".xml")]
             except OSError:
                 dat_files = []
-            if dat_files and all(
-                any(tok in f.name.lower() for tok in ("mame", "fbneo", "finalburn", "neo geo", "neogeo", "arcade"))
-                for f in dat_files[:20]
-            ):
+            if dat_files and all(_dat_token_re.search(f.name.lower()) for f in dat_files[:20]):
                 return True
     return False
 
@@ -2461,17 +2458,21 @@ def run_igir(cfg: dict | None = None, timeout: int | None = None) -> dict:
                     }
                     pass1_cmd = build_igir_command(pass1_cfg)
                     pass1_cmd.extend(["--report-output", str(reports / f"igir-owned-%x-{pass1_id}.csv")])
-                    subprocess.run(
+                    p1_proc = subprocess.run(
                         [status["binary"], *pass1_cmd[1:], "--cache-path", str(cache), "--temp-dir", scratch],
                         capture_output=True, text=True, timeout=timeout, env=_host_env(),
                     )
                     pass1_csvs = sorted(reports.glob(f"igir-owned-*-{pass1_id}.csv"))
-                    found_games = _parse_igir_found_games(pass1_csvs)
+                    found_games = _parse_igir_found_games(pass1_csvs) if p1_proc.returncode == 0 else []
                     for p1 in pass1_csvs:
                         try:
                             p1.unlink()
                         except OSError:
                             pass
+                    if p1_proc.returncode != 0:
+                        warnings.append(
+                            "Owned-title discovery pass did not complete cleanly; falling back to newest revision."
+                        )
                     if found_games:
                         owned_matched = len(found_games)
                         pattern, regex_truncated = _build_prefer_game_regex(found_games)

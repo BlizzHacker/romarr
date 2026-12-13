@@ -19447,17 +19447,16 @@ def make_handler(service: ROMarr):
                         })
                     job_id = uuid.uuid4().hex[:12]
                     service._igir_active_job_id = job_id
-                    if run_async:
-                        service._igir_jobs[job_id] = {
-                            "ok": True,
-                            "job_id": job_id,
-                            "status": "running",
-                            "started_at": time.time(),
-                        }
-                        if len(service._igir_jobs) > 20:
-                            oldest = [k for k in service._igir_jobs if k != job_id][:-19]
-                            for k in oldest:
-                                service._igir_jobs.pop(k, None)
+                    service._igir_jobs[job_id] = {
+                        "ok": True,
+                        "job_id": job_id,
+                        "status": "running",
+                        "started_at": time.time(),
+                    }
+                    if len(service._igir_jobs) > 20:
+                        oldest = [k for k, v in service._igir_jobs.items() if k != job_id and v.get("status") != "running"][:-19]
+                        for k in oldest:
+                            service._igir_jobs.pop(k, None)
                 if run_async:
                     def _run_igir_bg(jid: str, run_cfg: dict) -> None:
                         try:
@@ -19483,13 +19482,28 @@ def make_handler(service: ROMarr):
                                 if service._igir_active_job_id == jid:
                                     service._igir_active_job_id = None
 
-                    threading.Thread(
-                        target=_run_igir_bg, args=(job_id, cfg),
-                        name=f"romarr-igir-{job_id}", daemon=True,
-                    ).start()
+                    try:
+                        threading.Thread(
+                            target=_run_igir_bg, args=(job_id, cfg),
+                            name=f"romarr-igir-{job_id}", daemon=True,
+                        ).start()
+                    except Exception as exc:
+                        with service._igir_job_lock:
+                            if service._igir_active_job_id == job_id:
+                                service._igir_active_job_id = None
+                            service._igir_jobs[job_id] = {
+                                "ok": False, "job_id": job_id, "status": "error", "error": str(exc),
+                            }
+                        return self._json(500, {"ok": False, "error": str(exc)})
                     return self._json(202, {"ok": True, "job_id": job_id, "status": "running"})
                 try:
                     res = hub.run_igir(cfg)
+                    with service._igir_job_lock:
+                        service._igir_jobs[job_id] = {
+                            **res, "job_id": job_id,
+                            "status": "done" if res.get("ok") else "error",
+                            "finished_at": time.time(),
+                        }
                 finally:
                     with service._igir_job_lock:
                         if service._igir_active_job_id == job_id:
