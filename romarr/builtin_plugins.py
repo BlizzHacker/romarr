@@ -43,6 +43,13 @@ class BuiltinPlugin:
     #: How the plugin relates to the upstream licence, stated plainly.
     licence_note: str = ""
     default_enabled: bool = False
+    #: The connector category (``connectors.CATEGORIES``) for a plugin that
+    #: adds a connection type; empty for any other kind of built-in plugin.
+    category: str = ""
+    #: The connection type a connector plugin adds, e.g. "matrix".
+    connection_type: str = ""
+    #: The plugin's README in the ROMarr repository.
+    doc: str = ""
     #: For a "send to" target: frontend, emulator, handheld, fpga, flashcart
     #: or ode (see romarr.targets.base.KINDS). Empty for other plugins.
     kind: str = ""
@@ -64,6 +71,31 @@ PLUGINS: dict[str, BuiltinPlugin] = {
                       "for ROMarr from RetroBridge's documented behaviour."),
     ),
 }
+
+
+def _connector_plugins() -> dict[str, BuiltinPlugin]:
+    """One built-in plugin per add-on connection type (``connectors``).
+
+    Each is off until switched on; while off, its connection type is hidden
+    from the Connections editor and saved connections of that type are
+    skipped, so turning a plugin off closes it the same way Handheld Sync's
+    routes close.
+    """
+    from . import connectors
+    out = {}
+    for connector in connectors.CONNECTORS.values():
+        out[connector.slug] = BuiltinPlugin(
+            slug=connector.slug, name=connector.label, summary=connector.summary,
+            page="connections", credit=connector.credit,
+            upstream_url=connector.upstream_url,
+            licence_note=("Written for ROMarr against the service's public API; "
+                          "no third-party code is included."),
+            category=connector.category, connection_type=connector.type,
+            doc=connector.doc)
+    return out
+
+
+PLUGINS.update(_connector_plugins())
 
 
 def _add_send_to_targets() -> None:
@@ -126,3 +158,15 @@ def describe(settings: dict, slug: str) -> dict:
 def catalogue(settings: dict) -> list[dict]:
     """Every built-in plugin with its switch, in registry order."""
     return [describe(settings, slug) for slug in PLUGINS]
+
+
+def connector_catalogue(settings: dict) -> list[dict]:
+    """The connector plugins grouped by category, for the Connections page.
+
+    ``[{"category": "Chat apps", "plugins": [describe(...), ...]}, ...]`` in
+    the page order ``connectors.CATEGORIES`` sets.
+    """
+    from . import connectors
+    return [{"category": label,
+             "plugins": [describe(settings, c.slug) for c in members]}
+            for label, members in connectors.by_category()]
