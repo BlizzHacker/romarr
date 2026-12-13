@@ -34,6 +34,7 @@ jobs:
             >"$RUNNER_TEMP/macos-rclone.log" 2>&1 || status=$?
           if (( status != 0 )); then
             echo "::error::pytest exit code $status in the macOS rclone transfer tests."
+            cat "$RUNNER_TEMP/macos-rclone.log" || echo "::warning::Could not read the pytest log."
             exit "$status"
           fi
           python -I - "$report" <<'PY'
