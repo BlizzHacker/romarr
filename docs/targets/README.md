@@ -9,3 +9,16 @@ Each plugin puts games from ROMarr onto one emulator, frontend or device. They a
 | Plugin | Sends | Guide |
 |---|---|---|
 | Attract-Mode / Attract-Mode Plus | Games, romlists, emulator files | [Guide](ATTRACT-MODE.md) |
+
+## FPGA consoles
+
+| Plugin | Sends | Guide |
+|---|---|---|
+| Analogue Pocket (openFPGA) | Games, BIOS, saves | [Guide](ANALOGUE-POCKET.md) |
+| MiSTer FPGA | Games, BIOS, saves | [Guide](MISTER.md) |
+
+## Emulators
+
+| Plugin | Sends | Guide |
+|---|---|---|
+| MAME | Arcade and Neo Geo sets, Neo Geo BIOS, rompath in mame.ini | [Guide](MAME.md) |

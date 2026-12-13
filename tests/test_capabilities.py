@@ -215,9 +215,14 @@ def test_search_needs_every_word(items):
 def test_filters(items):
     assert {i["id"] for i in caps.search(items, kind="community")} == {"plugin:cover-art"}
     plugin_ids = {i["id"] for i in caps.search(items, kind="plugin")}
+    from romarr import builtin_plugins as bp
     expected_connectors = {f"builtin:{connector.slug}" for connector in CONNECTORS.values()}
-    assert plugin_ids == {"plugin:snes-search", "plugin:cover-art", "plugin:local-thing",
-                          "builtin:handheld-sync", "builtin:attract-mode"} | expected_connectors
+    expected_builtins = {f"builtin:{slug}" for slug in bp.PLUGINS}
+    assert expected_connectors <= expected_builtins
+    assert {"builtin:handheld-sync", "builtin:attract-mode", "builtin:mister",
+            "builtin:mame", "builtin:analogue-pocket"} <= expected_builtins
+    assert plugin_ids == ({"plugin:snes-search", "plugin:cover-art", "plugin:local-thing"}
+                          | expected_builtins)
     unofficial = {i["id"] for i in caps.search(items, kind="unofficial")}
     assert unofficial == {"plugin:cover-art", "plugin:local-thing"}
     assert {i["id"] for i in caps.search(items, platform="psx")} == {"plugin:cover-art"}
