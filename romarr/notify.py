@@ -389,6 +389,27 @@ NOTIFIERS: dict[str, dict] = {
 }
 
 
+def extra_types() -> dict[str, dict]:
+    """Connection types added by built-in connector plugins (``connectors``).
+
+    Imported on first use rather than at the top: the connectors import this
+    module for :class:`Message` and the HTTP plumbing.
+    """
+    from . import connectors
+    return connectors.SPECS
+
+
+def spec_for(kind) -> dict | None:
+    """The provider spec for a connection type, core or add-on, or None."""
+    name = str(kind or "").lower()
+    return NOTIFIERS.get(name) or extra_types().get(name)
+
+
+def all_types() -> dict[str, dict]:
+    """Every connection type: the core providers first, then the add-ons."""
+    return {**NOTIFIERS, **{k: v for k, v in extra_types().items() if k not in NOTIFIERS}}
+
+
 @dataclass
 class Notifier:
     """Every configured connection, fanned out to."""
@@ -398,6 +419,9 @@ class Notifier:
     #: set, a message about a page links to it.
     base_url: str = ""
     custom_script: object = None
+    #: ``plugin_enabled(slug) -> bool``. A connection whose type comes from a
+    #: built-in plugin is skipped while that plugin is off. None skips nothing.
+    plugin_enabled: object = None
 
     def link(self, message: Message) -> Message:
         """The message with `url` filled from its page, when that is possible."""
@@ -426,9 +450,13 @@ class Notifier:
                 continue
             if not self.wants(cfg, message.event):
                 continue
-            spec = NOTIFIERS.get(str(cfg.get("type") or "").lower())
+            spec = spec_for(cfg.get("type"))
             if spec is None:
                 log.warning("unknown notification type %r", cfg.get("type"))
+                continue
+            plugin = spec.get("plugin")
+            if plugin and callable(self.plugin_enabled) and not self.plugin_enabled(plugin):
+                log.info("connection %r skipped: plugin %s is off", cfg.get("name"), plugin)
                 continue
             try:
                 ok = bool(spec["send"](cfg, message))
@@ -536,13 +564,27 @@ def send_test(cfg: dict) -> tuple[bool, str]:
     Used by the editor's Test button, which tests the form on screen -- saved
     or not. Returns (delivered, message).
     """
-    spec = NOTIFIERS.get(str(cfg.get("type") or "").lower())
+    spec = spec_for(cfg.get("type"))
     if spec is None:
         return False, "unknown connection type"
-    needs = [f for f in spec["fields"] if f in ("url", "token")]
-    missing = [f for f in needs if not str(cfg.get(f) or "").strip()]
-    if missing and "url" in spec["fields"] and "url" in missing:
-        return False, "Enter the URL first."
+    if spec.get("required"):
+        for name in spec["required"]:
+            if not str(cfg.get(name) or "").strip():
+                label = spec.get("field_labels", {}).get(name) or FIELD_LABELS.get(
+                    name, name.replace("_", " ").title())
+                return False, f"Enter the {label} first."
+    else:
+        needs = [f for f in spec["fields"] if f in ("url", "token")]
+        missing = [f for f in needs if not str(cfg.get(f) or "").strip()]
+        if missing and "url" in spec["fields"] and "url" in missing:
+            return False, "Enter the URL first."
+    if callable(spec.get("test")):
+        _last.reason = ""
+        try:
+            delivered, detail = spec["test"](cfg)
+        except Exception as exc:
+            return False, f"failed: {exc.__class__.__name__}"
+        return bool(delivered), str(detail or ("Connected" if delivered else "Not connected"))
     message = Message("grab", "ROMarr test notification",
                       body="If you can read this, the connection works.",
                       reasons=("+50 this is a test",))

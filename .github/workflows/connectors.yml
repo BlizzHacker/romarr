@@ -1,0 +1,58 @@
+name: Connection plugins on Windows, macOS and Linux
+
+# The add-on connection types in romarr/connectors/ are standard-library
+# Python so they run wherever ROMarr does. This runs their tests, and the
+# Connections tests they plug into, on all three desktop systems.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'romarr/connectors/**'
+      - 'romarr/notify.py'
+      - 'romarr/builtin_plugins.py'
+      - 'tests/test_connectors_*.py'
+      - 'tests/connector_harness.py'
+      - 'docs/connections/**'
+      - '.github/workflows/connectors.yml'
+  pull_request:
+    paths:
+      - 'romarr/connectors/**'
+      - 'romarr/notify.py'
+      - 'romarr/builtin_plugins.py'
+      - 'tests/test_connectors_*.py'
+      - 'tests/connector_harness.py'
+      - 'docs/connections/**'
+      - '.github/workflows/connectors.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: connectors-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ['3.11', '3.13']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: locks/connectors-ci.txt
+      - name: Install ROMarr's requirements
+        run: python -m pip install --only-binary=:all: --require-hashes -r locks/connectors-ci.txt
+      - name: Connection plugin tests
+        run: python -m pytest -q -p no:cacheprovider tests/test_notify.py tests/test_signed_webhooks.py tests/test_connectors_*.py
+        shell: bash

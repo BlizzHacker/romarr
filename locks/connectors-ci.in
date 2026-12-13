@@ -1,0 +1,3 @@
+# Regenerate with uv pip compile --universal --generate-hashes --python-version 3.11 --no-build locks/connectors-ci.in -o locks/connectors-ci.txt
+-r ../requirements.txt
+pytest

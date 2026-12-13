@@ -267,7 +267,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/release/push": ("POST", "Grab a pasted link: a magnet or an http(s) URL becomes a release and is queued, downloaded and imported like any grab. .nzb goes to Usenet, .torrent to the torrent client, anything else to the direct or file-host route."),
     "/api/v1/arcade-punks/grab": ("POST", "Send one Arcade Punks NZB zip, .torrent, Mega or Rapidgator link to the client that can take it. Queued and imported like a grab when a platform is known; otherwise downloaded and recorded only."),
     "/api/v1/hub/fleet": ("GET", "Multi-device and network library sync profiles for ES-DE, RetroPie/ArcadePunks, Batocera, Argosy, Grout, Steam Deck, and RetroArch WebDAV (POST builds a 1G1R + gamelist.xml sync plan)."),
-    "/api/v1/plugins/builtin": ("GET", "Built-in plugins that ship with ROMarr (today: Handheld Sync, the RetroBridge workflow), with whether each is switched on, its credit and licence note."),
+    "/api/v1/plugins/builtin": ("GET", "Built-in plugins that ship with ROMarr (Handheld Sync, the RetroBridge workflow, and one connector plugin per add-on connection type), with whether each is switched on, its category, credit, guide and licence note."),
     "/api/v1/plugins/builtin/toggle": ("POST", "Switch a built-in plugin on or off (`slug`, boolean `enabled`)."),
     "/api/v1/targets": ("GET", "Every send-to target (devices, frontends, emulators, FPGA consoles, flash carts and disc loaders ROMarr can fill), with whether each is switched on, what it accepts, its options and its saved destination, plus the current send."),
     "/api/v1/targets/job": ("GET", "The running or last send: progress, the plan's counts and the result (written, linked, merged, unchanged, kept and failed files)."),

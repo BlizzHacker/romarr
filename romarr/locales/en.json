@@ -884,5 +884,8 @@
   "Device pairing QR code": "Device pairing QR code",
   "Pairing link": "Pairing link",
   "Copy the scanned text and paste it through Paste pairing invitation in the Android app.": "Copy the scanned text and paste it through Paste pairing invitation in the Android app.",
-  "Enter an HTTPS server address.": "Enter an HTTPS server address."
+  "Enter an HTTPS server address.": "Enter an HTTPS server address.",
+  "More connection types": "More connection types",
+  "Turn off": "Turn off",
+  "Guide": "Guide"
 }

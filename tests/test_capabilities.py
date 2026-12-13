@@ -17,6 +17,7 @@ from http.server import ThreadingHTTPServer
 import pytest
 
 from romarr import capabilities as caps
+from romarr.connectors import CONNECTORS
 from romarr import hub
 from romarr.ui import NAV, page
 
@@ -215,7 +216,9 @@ def test_filters(items):
     assert {i["id"] for i in caps.search(items, kind="community")} == {"plugin:cover-art"}
     plugin_ids = {i["id"] for i in caps.search(items, kind="plugin")}
     from romarr import builtin_plugins as bp
+    expected_connectors = {f"builtin:{connector.slug}" for connector in CONNECTORS.values()}
     expected_builtins = {f"builtin:{slug}" for slug in bp.PLUGINS}
+    assert expected_connectors <= expected_builtins
     assert {"builtin:handheld-sync", "builtin:attract-mode", "builtin:mister",
             "builtin:mame", "builtin:analogue-pocket"} <= expected_builtins
     assert plugin_ids == ({"plugin:snes-search", "plugin:cover-art", "plugin:local-thing"}
