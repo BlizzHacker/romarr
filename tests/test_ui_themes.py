@@ -41,7 +41,7 @@ THEME_FILES = sorted(th.THEME_DIR.glob("*.json"))
 
 def test_the_gallery_ships_the_three_modes_and_more():
     ids = [t["id"] for t in th.builtin()]
-    assert ids[:3] == ["dark", "light", "sepia"]
+    assert ids[:4] == ["sauron", "dark", "light", "sepia"]
     assert len(ids) >= 8
     assert len(ids) == len(THEME_FILES)
 
@@ -51,7 +51,7 @@ def test_every_shipped_theme_validates_and_is_canonical(path):
     raw = path.read_bytes()
     theme = th.parse(raw)
     assert theme["id"] == path.stem, "name the file after the theme's id"
-    assert raw.decode("utf-8") == th.dumps(theme), (
+    assert raw.decode("utf-8").replace("\r\n", "\n") == th.dumps(theme), (
         f"{path.name} is not in canonical form; run "
         f"python scripts/validate_theme.py --write {path.as_posix()}")
 
@@ -292,7 +292,7 @@ def run_node(body: str):
     pack = good(id="night", name="Night")
     script = (HARNESS.replace("__PACK__", json.dumps(pack))
               .replace("__BOOT__", json.dumps(ui.THEME_BOOT)) + body)
-    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    out = subprocess.run([NODE, "-"], input=script, encoding="utf-8", capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
 
 
@@ -342,7 +342,8 @@ assert.equal(ROMTHEME.preview(PACK),true);
 assert.equal(props['--bg'],'#000000');
 assert.equal(store['romarr.themePack'],undefined);
 ROMTHEME.endPreview();
-assert.equal(props['--bg'],undefined);
+assert.equal(attrs['data-theme-pack'],'sauron');
+assert.equal(props['--bg'],'#101319');
 const round=JSON.parse(JSON.stringify(PACK)); round.radius='round';
 ROMTHEME.setPack(round);
 assert.equal(props['--r-md'],'16px');
@@ -412,7 +413,7 @@ def run_page(body: str):
     listing = th.listing({th.SETTING_KEY: [good(name='Mine & "x"')]})
     script = (PAGE_HARNESS.replace("__LISTING__", json.dumps(listing))
               .replace("__SLICE__", _themes_slice()) + body)
-    out = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=30)
+    out = subprocess.run([NODE, "-"], input=script, encoding="utf-8", capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
 
 

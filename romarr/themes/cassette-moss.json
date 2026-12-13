@@ -1,0 +1,30 @@
+{
+  "romarr_theme": 1,
+  "id": "cassette-moss",
+  "name": "Cassette Moss",
+  "author": "ROMarr",
+  "description": "Handheld-inspired dot texture, shaded cases and low-luminance screens.",
+  "base": "dark",
+  "radius": "default",
+  "font": "mono",
+  "texture": "dots",
+  "colors": {
+    "bg": "#141c0c",
+    "surface": "#1d2912",
+    "surface-2": "#263518",
+    "surface-3": "#364b22",
+    "rail": "#181e0e",
+    "rail-2": "#203518",
+    "line": "#4d7836",
+    "line-soft": "#435426",
+    "fg": "#f6faf4",
+    "fg-2": "#dfead7",
+    "dim": "#b6cba4",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#1a1d12",
+    "accent": "#ccf084"
+  }
+}

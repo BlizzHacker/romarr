@@ -37,7 +37,7 @@ def summary(stats: dict, journal: dict | None = None, *, name: str = "ROMarr") -
         "games": int(stats.get("library_on_disk") or stats.get("library_games") or 0),
         "completed": int(statuses.get("completed") or 0),
         "playing": int(statuses.get("playing") or 0),
-        "hours": round(int(journal.get("minutes") or 0) / 60, 1),
+        "hours": round(int(journal.get("seconds", int(journal.get("minutes") or 0) * 60) or 0) / 3600, 1),
         "imported": int((stats.get("events") or {}).get("imported") or 0),
         "platforms": len(platforms),
         "top_platforms": [str(k)[:40] for k, _ in sorted(

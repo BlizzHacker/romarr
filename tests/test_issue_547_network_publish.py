@@ -57,6 +57,7 @@ def test_a_failed_rename_releases_the_claimed_name(tmp_path, monkeypatch):
     assert staged.read_bytes() == b"complete"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Linux /proc/self/mountinfo paths")
 def test_mountinfo_detects_nfs_and_fuse_user_shares(tmp_path, monkeypatch):
     info = (
         "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n"

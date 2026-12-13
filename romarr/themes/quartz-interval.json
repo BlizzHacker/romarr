@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "quartz-interval",
+  "name": "Quartz Interval",
+  "author": "ROMarr",
+  "description": "Dimmed instrument bays inspired by bench meters and calibration consoles.",
+  "base": "dark",
+  "radius": "sharp",
+  "font": "mono",
+  "style": "bevel",
+  "texture": "grid",
+  "colors": {
+    "bg": "#181013",
+    "surface": "#23161e",
+    "surface-2": "#2f1e29",
+    "surface-3": "#412a3c",
+    "rail": "#1a1117",
+    "rail-2": "#2f1e22",
+    "line": "#6f4755",
+    "line-soft": "#503345",
+    "fg": "#faf4f6",
+    "fg-2": "#ead7df",
+    "dim": "#cba4b6",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#0f1618",
+    "accent": "#84daf0"
+  }
+}

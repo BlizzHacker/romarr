@@ -75,6 +75,6 @@ const options=[...html.matchAll(/<option value="([^"]+)"/g)].map(m=>m[1]);
 if(JSON.stringify(options)!=='["switch"]') throw new Error('options '+options);
 if(gameOtherPlatformsCard({title:''})!=='') throw new Error('empty title should render nothing');
 """
-    result = subprocess.run([node, "-e", harness + JS[start:end] + checks],
+    result = subprocess.run([node, "-"], input=harness + JS[start:end] + checks, encoding="utf-8",
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr

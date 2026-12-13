@@ -1,0 +1,31 @@
+{
+  "romarr_theme": 1,
+  "id": "plum-scoreboard",
+  "name": "Plum Scoreboard",
+  "author": "ROMarr",
+  "description": "Lit cabinet trim over deep stage-black surfaces.",
+  "base": "dark",
+  "radius": "round",
+  "font": "rounded",
+  "style": "neon",
+  "texture": "glow",
+  "colors": {
+    "bg": "#120814",
+    "surface": "#1d0d22",
+    "surface-2": "#291331",
+    "surface-3": "#381c47",
+    "rail": "#120917",
+    "rail-2": "#31132f",
+    "line": "#813483",
+    "line-soft": "#4e265e",
+    "fg": "#faf4fa",
+    "fg-2": "#e8d7ea",
+    "dim": "#c6a4cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#0a0f10",
+    "accent": "#84def0"
+  }
+}

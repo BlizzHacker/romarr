@@ -1,0 +1,28 @@
+{
+  "romarr_theme": 1,
+  "id": "night-wayfinding",
+  "name": "Night Wayfinding",
+  "author": "ROMarr",
+  "description": "Plain high-contrast geometry with no decoration or moving texture.",
+  "base": "dark",
+  "radius": "sharp",
+  "colors": {
+    "bg": "#080709",
+    "surface": "#0d0c0f",
+    "surface-2": "#121116",
+    "surface-3": "#1a1920",
+    "rail": "#09090b",
+    "rail-2": "#141116",
+    "line": "#564d62",
+    "line-soft": "#393746",
+    "fg": "#f6f4fa",
+    "fg-2": "#ddd7ea",
+    "dim": "#b0a4cb",
+    "ok": "#a0e3bd",
+    "warn": "#f0d998",
+    "bad": "#f4a4af",
+    "info": "#a9d2ef",
+    "art": "#080d0d",
+    "accent": "#84f0ea"
+  }
+}

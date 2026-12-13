@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import http.server
 import io
+import json
 import re
 import shutil
 import subprocess
@@ -257,6 +258,52 @@ def test_bump_moves_every_package_and_verifies_clean(packaging_tree):
     assert "  - Second <change> & more.\nReleaseNotesUrl: " in locale and locale.count("ReleaseNotes:") == 1
 
 
+def test_pipeline_dry_run_rehearses_new_cosmos_channel_in_candidate_tree(
+        packaging_tree, tmp_path, monkeypatch, capsys):
+    from release_cli import main
+
+    # The historical failure ran candidate scripts against the older default
+    # branch. Make the two checkouts distinct, as Actions does.
+    rehearsal = tmp_path / "candidate"
+    baseline = tmp_path / "main"
+    for checkout in (rehearsal, baseline):
+        checkout.mkdir()
+        for path in ("packaging", "homeassistant", "scripts"):
+            shutil.copytree(packaging_tree / path, checkout / path)
+    (baseline / pkg.COSMOS).unlink()
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    release_facts = facts()
+    record = tmp_path / "record"
+    record.mkdir()
+    (record / "release.json").write_text(json.dumps({
+        "published_at": release_facts.date + "T00:00:00Z", "body": RELEASE_BODY,
+    }), encoding="utf-8")
+    (record / "SHA256SUMS.txt").write_text(
+        f"{release_facts.zip_sha256}  ROMarr-99.0.0-win-x64.zip\n", encoding="utf-8")
+    monkeypatch.setattr(rel_sources, "source_hashes", lambda _: release_facts.source)
+    monkeypatch.setattr(rel_sources, "image_digest", lambda _: release_facts.digest)
+    monkeypatch.setattr(rel_sources, "zip_members",
+                        lambda _: ["ROMarr-99.0.0-win-x64/ROMarr.exe"])
+
+    def never_refresh(*_):
+        pytest.fail("A rehearsal must never replace the checked-out candidate with the default branch")
+
+    monkeypatch.setattr("release_cli.advance_to_default_branch", never_refresh)
+    common = ["--tag", "v99.0.0", "--release-dir", str(record)]
+    assert main(["bump", *common, "--root", str(baseline)]) == 1
+    assert f"{pkg.COSMOS} is missing" in capsys.readouterr().err
+    assert main(["prepare", *common, "--root", str(rehearsal), "--render",
+                 "--branch", "main"]) == 1
+    assert "do not pass --branch" in capsys.readouterr().err
+    assert main(["prepare", *common, "--root", str(rehearsal), "--render", "--check-zip"]) == 0
+    assert "packaging_source=rendered" in capsys.readouterr().out
+    assert "romarr:99.0.0" in (rehearsal / pkg.COSMOS).read_text(encoding="utf-8")
+    assert not (baseline / pkg.COSMOS).exists()
+    assert pkg.verify(rehearsal, "99.0.0", release_facts) == []
+    assert main(["prepare", *common, "--root", str(rehearsal), "--render", "--check-zip"]) == 0
+    assert "packaging_source=checkout" in capsys.readouterr().out
+
+
 def test_bump_works_on_a_tree_without_the_helm_chart(packaging_tree):
     # The release rehearsal runs the new script against the default branch,
     # which may not have the chart yet.
@@ -362,3 +409,100 @@ def test_the_next_tag_walks_alpha_beta_rc_stable_like_romm(tags, stage, expected
 def test_the_next_tag_refuses_to_go_backwards(tags, stage, problem):
     with pytest.raises(ReleaseError, match=problem):
         versions.next_tag(tags, "1.5.0", stage)
+
+
+def test_rc_tags_are_atomic_and_cannot_be_used_as_stable_references(packaging_tree):
+    v = "1.30.0-rc.1"
+    assert pkg.swap(f"1.30.0 {v}", "1.30.0", "2.0.0") == f"2.0.0 {v}"
+    pkg.bump(packaging_tree, v, facts())
+    assert pkg.verify(packaging_tree, v, facts()) == []
+    aur = (packaging_tree / pkg.AUR).read_text()
+    assert "pkgver=1.30.0rc1\n" in aur
+    assert "_upstream_version=1.30.0-rc.1\n" in aur
+    assert 'cd "$srcdir/romarr-$_upstream_version"' in aur
+    assert "v1.30.0-rc.1.tar.gz" in (packaging_tree / pkg.AUR_INFO).read_text()
+    assert any(v in p and "still points" in p for p in pkg.verify(packaging_tree, "1.30.0"))
+    pkg.bump(packaging_tree, "1.30.0", facts())
+    assert pkg.verify(packaging_tree, "1.30.0", facts()) == []
+
+
+@pytest.mark.parametrize("channel, old, new", [
+    (pkg.SCOOP, "ROMarr-1.30.0-rc.1-win-x64.zip", "WRONG-1.30.0-rc.1-win-x64.zip"),
+    (pkg.CHOCO_INSTALL, "ROMarr-1.30.0-rc.1-win-x64.zip", "ROMarr-1.30.0-rc.2-win-x64.zip"),
+    (pkg.COSMOS, "sha256:" + "d" * 64, "sha256:" + "c" * 64),
+])
+def test_rc_verification_refuses_wrong_asset_name_or_hash(packaging_tree, channel, old, new):
+    v = "1.30.0-rc.1"
+    pkg.bump(packaging_tree, v, facts())
+    path = packaging_tree / channel
+    original = path.read_text()
+    assert old in original
+    path.write_text(original.replace(old, new), encoding="utf-8")
+    assert any(problem.startswith(channel + ":") for problem in pkg.verify(packaging_tree, v, facts()))
+
+
+def test_prerelease_receipt_verifies_exact_signed_assets_offline(tmp_path, monkeypatch):
+    import hashlib
+    from release_cli import asset_names, verify_prerelease_receipt
+
+    tag = "v1.30.0-rc.1"
+    names = asset_names(tag[1:])
+    zip_file = tmp_path / names["zip"]
+    zip_file.write_bytes(b"synthetic Windows asset; this test never signs")
+    pin = hashlib.sha256(zip_file.read_bytes()).hexdigest()
+    sum_file = tmp_path / names["sums"]
+    sum_file.write_text(f"{pin}  {zip_file.name}\n")
+    record = {"tag": tag, "prerelease": True}
+    sums = {zip_file.name: pin}
+    for file in (sum_file, zip_file):
+        file.with_name(file.name + ".sigstore.json").write_text("{}")
+    calls = []
+
+    def check(command, **kwargs):
+        calls.append(command)
+        assert command[:3] == ["cosign", "verify-blob", "--offline"]
+        assert re.fullmatch(command[6], "https://github.com/BlizzHacker/romarr/.github/workflows/"
+                            "sign-release-assets.yml@refs/tags/" + tag)
+        assert not re.fullmatch(command[6], "https://github.com/BlizzHacker/romarr/.github/workflows/"
+                                "sign-release-assets.yml@refs/tags/v1.30.0")
+        assert kwargs["check"] is True
+
+    monkeypatch.setattr("release_cli.subprocess.run", check)
+    verify_prerelease_receipt(tag, tmp_path, record, sums)
+    assert [cmd[-1] for cmd in calls] == list(map(str, (sum_file, zip_file)))
+    original_sums = sum_file.read_text()
+    sum_file.write_text(original_sums * 2)
+    with pytest.raises(ReleaseError, match="name the exact pre-release ZIP once"):
+        verify_prerelease_receipt(tag, tmp_path, record, sums)
+    sum_file.write_text(original_sums)
+
+    def bad_signature(command, **kwargs):
+        raise subprocess.CalledProcessError(1, command)
+
+    with monkeypatch.context() as mocked:
+        mocked.setattr("release_cli.subprocess.run", bad_signature)
+        with pytest.raises(ReleaseError, match="Offline signature verification"):
+            verify_prerelease_receipt(tag, tmp_path, record, sums)
+    with pytest.raises(ReleaseError, match="exact pre-release"):
+        verify_prerelease_receipt(tag, tmp_path, {**record, "tag":"v1.30.0"}, sums)
+    zip_file.write_bytes(b"changed bytes")
+    with pytest.raises(ReleaseError, match="SHA-256"):
+        verify_prerelease_receipt(tag, tmp_path, record, sums)
+    zip_file.with_name(zip_file.name + ".sigstore.json").unlink()
+    with pytest.raises(ReleaseError, match="Missing regular local signed"):
+        verify_prerelease_receipt(tag, tmp_path, record, sums)
+
+
+def test_pre_rendered_rc_still_requires_authenticated_receipt(packaging_tree, monkeypatch):
+    from argparse import Namespace
+    from release_cli import cmd_bump
+
+    pkg.bump(packaging_tree, "1.30.0-rc.1", facts())
+
+    def missing_receipt(*_):
+        raise ReleaseError("offline RC receipt not verified")
+
+    monkeypatch.setattr("release_cli.build_facts", missing_receipt)
+    args = Namespace(tag="v1.30.0-rc.1", root=str(packaging_tree), release_dir=str(packaging_tree))
+    with pytest.raises(ReleaseError, match="offline RC receipt"):
+        cmd_bump(args)
