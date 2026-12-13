@@ -18188,32 +18188,11 @@ def make_handler(service: ROMarr):
                     safe_path = _url_quote(route.path.replace("\r", "").replace("\n", ""), safe="/-._~")
                     safe_qs = _url_encode(query, doseq=True) if query else ""
                     suffix = f"{safe_path}?{safe_qs}" if safe_qs else safe_path
-                    try:
-                        import requests as _req
-                        resp = _req.get(
-                            f"{gg_origin}{suffix}",
-                            headers={"User-Agent": self.headers.get("User-Agent") or "Mozilla/5.0"},
-                            allow_redirects=False,
-                            timeout=10,
-                        )
-                        body_bytes = resp.content[:2 * 1024 * 1024]
-                        self.send_response(resp.status_code)
-                        if resp.headers.get("Content-Type"):
-                            self.send_header("Content-Type", resp.headers["Content-Type"])
-                        loc = resp.headers.get("Location")
-                        if loc and "\r" not in loc and "\n" not in loc:
-                            self.send_header("Location", loc)
-                        self.send_header("Content-Length", str(len(body_bytes)))
-                        self.end_headers()
-                        if body_bytes:
-                            self.wfile.write(body_bytes)
-                        return
-                    except Exception:
-                        self.send_response(302)
-                        self.send_header("Location", f"{gg_origin}{suffix}")
-                        self.send_header("Content-Length", "0")
-                        self.end_headers()
-                        return
+                    self.send_response(302)
+                    self.send_header("Location", f"{gg_origin}{suffix}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
             if is_portal_subpath(route.path):
                 return self._serve_portal_proxy(
                     target="", sub_path=self.path, method="GET")
