@@ -37,9 +37,12 @@ fetch_support() {
 fetch_support "iOS" "$IOS_URL" "$IOS_SHA256" "$gen/Vendor/iOS"
 fetch_support "macOS" "$MAC_URL" "$MAC_SHA256" "$gen/Vendor/macOS"
 
-# Strip build-time object/archive files (e.g. config-3.13-darwin/python.o) from macOS
-# Python.xcframework; Xcode App Store export rejects unlinked .o files during codesign.
+# Strip build-time object/archive files (e.g. config-3.13-darwin/python.o) and unused
+# standalone helper executables (Resources/Python.app, bin/python3.*) from macOS
+# Python.xcframework; Mac App Store export rejects unlinked .o files and unsandboxed helpers.
 find "$gen/Vendor/macOS/Python.xcframework" -type d -name 'config-*-darwin' -exec rm -rf {} + 2>/dev/null || true
+find "$gen/Vendor/macOS/Python.xcframework" -type d -name 'Python.app' -exec rm -rf {} + 2>/dev/null || true
+find "$gen/Vendor/macOS/Python.xcframework" -type d -name 'bin' -exec rm -rf {} + 2>/dev/null || true
 find "$gen/Vendor/macOS/Python.xcframework" -type f \( -name '*.o' -o -name '*.a' \) -delete 2>/dev/null || true
 
 # Stage pure-Python ROMarr application + dependencies into Generated/python-app
