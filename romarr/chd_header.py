@@ -79,6 +79,29 @@ def chd_media(path: str | Path) -> str:
         return ""
 
 
+def chd_raw_sha1(path: str | Path) -> str:
+    """Return the 40-char lowercase hex rawsha1 from a CHD v5 header, or '' if unavailable.
+
+    In CHD v5 (MAME's chd.h), the 20-byte uncompressed data SHA-1 sits at
+    header offset 64..84. For DVD CHDs (e.g. Redump PS2), this matches the
+    raw ISO SHA-1 in Redump DATs without decompressing the file.
+    """
+    try:
+        with open(path, "rb") as handle:
+            header = handle.read(84)
+    except OSError:
+        return ""
+    if len(header) < 84 or not header.startswith(CHD_MAGIC):
+        return ""
+    version = struct.unpack(">I", header[12:16])[0]
+    if version != 5:
+        return ""
+    raw = header[64:84]
+    if raw == b"\x00" * 20:
+        return ""
+    return raw.hex()
+
+
 def extract_mode_for_chd(path: str | Path) -> str:
     """The chdman mode that decompresses the CHD at `path`."""
     return _EXTRACT_MODE.get(chd_media(path), DEFAULT_EXTRACT_MODE)

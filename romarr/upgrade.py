@@ -146,29 +146,24 @@ _IGNORE_SUFFIXES = (
 )
 
 
-def scan(directory, platforms, dats=None, *, limit: int = 2000, offset: int = 0, dat_platform=None) -> ScanResult:
-    """Find importable files under a directory.
+def scan(directory, platforms, dats=None, *, limit: int = 2000, offset: int = 0,
+         dat_platform=None, name_filter: str = "", hash_cache: dict | None = None,
+         progress_cb=None) -> ScanResult:
+    """Find importable files under a directory or for a single file path."""
+    import fnmatch
 
-    Radarr calls this Manual Import and it exists for the same reason here:
-    an operator arrives with a library already on disk, and telling them to
-    re-download everything ROMarr could have adopted is absurd.
-
-    The platform is guessed from the extension and the *parent directory
-    name*, in that order. Extension alone is not enough -- `.bin` is Mega
-    Drive, Atari 2600 and a PlayStation track, and `.iso` is five systems --
-    so a file sitting in a folder called `psx` is taken at its word.
-    """
     raw_dir = str(directory or "").strip()
     if not raw_dir:
-        return ScanResult(error="Enter a directory path to scan.")
+        return ScanResult(error="Enter a directory or file path to scan.")
     root = Path(raw_dir)
     try:
         is_dir = root.is_dir()
+        is_file = root.is_file()
     except OSError as exc:
         log.warning("manual import cannot access %s: %s", root, exc)
         return ScanResult(error=f"Cannot access {root}: {exc}")
-    if not is_dir:
-        return ScanResult(error=f"{root} is not a directory")
+    if not is_dir and not is_file:
+        return ScanResult(error=f"{root} is not a directory or file")
 
     by_extension: dict[str, list] = {}
     by_slug = {}
@@ -180,6 +175,15 @@ def scan(directory, platforms, dats=None, *, limit: int = 2000, offset: int = 0,
     result = ScanResult()
     max_warnings = 20
     remaining = offset
+    filt = str(name_filter or "").strip()
+    filt_low = filt.lower()
+    use_glob = any(ch in filt for ch in ("*", "?", "["))
+
+    def _matches_filter(name: str) -> bool:
+        if not filt:
+            return True
+        low = name.lower()
+        return fnmatch.fnmatch(low, filt_low) if use_glob else (filt_low in low)
 
     def _on_walk_error(err: OSError) -> None:
         target = getattr(err, "filename", None) or str(root)
@@ -188,79 +192,118 @@ def scan(directory, platforms, dats=None, *, limit: int = 2000, offset: int = 0,
         if len(result.warnings) < max_warnings:
             result.warnings.append(f"Skipped unreadable directory {target}: {detail}")
 
-    for dirpath, dirnames, filenames in os.walk(root, onerror=_on_walk_error):
-        # Browser uploads have an explicit review folder. Scanning a parent
-        # must never walk partial or already-reviewed staging implicitly.
-        dirnames[:] = sorted(name for name in dirnames if name != ".manual-uploads")
-        filenames.sort()
-        for fname in filenames:
-            path = Path(dirpath) / fname
+    collected: list[tuple[Path, os.stat_result]] = []
+    if is_file:
+        if _matches_filter(root.name):
             try:
-                if not path.is_file():
-                    continue
-                size = path.stat().st_size
+                collected.append((root, root.stat()))
             except OSError as exc:
                 result.skipped += 1
-                log.warning("manual import could not read %s: %s", path, exc)
-                if len(result.warnings) < max_warnings:
-                    result.warnings.append(f"Skipped unreadable file {path}: {exc.strerror or exc}")
-                continue
-            suffix = path.suffix.lower()
-            if suffix in _IGNORE_SUFFIXES:
-                result.skipped += 1
-                continue
-
-            # The parent directory wins when it names a platform: it is a
-            # deliberate statement by whoever laid the library out, and an
-            # extension shared by five systems is not.
-            parent = by_slug.get(path.parent.name.lower())
-            options = by_extension.get(suffix) or []
-            if parent is not None and (not options or parent in options):
-                platform, reason = parent, f"in a folder named {path.parent.name!r}"
-            elif len(options) == 1:
-                platform, reason = options[0], f"{suffix} is unique to it"
-            elif options:
-                platform = options[0]
-                reason = (f"{suffix} is used by "
-                          f"{', '.join(p.slug for p in options)} -- confirm before "
-                          "importing")
-            else:
-                result.skipped += 1
-                continue
-
-            if remaining:
-                remaining -= 1
-                continue
-            if len(result.candidates) >= limit:
-                result.next_offset = offset + len(result.candidates)
-                return result
-
-            candidate = Candidate(
-                path=str(path), filename=path.name,
-                size=size,
-                platform=platform.slug, reason=reason,
-            )
-            if dats is not None:
-                from .dat import file_hash_variants, lookup_hash_variants
-
+                result.warnings.append(f"Skipped unreadable file {root}: {exc.strerror or exc}")
+    else:
+        for dirpath, dirnames, filenames in os.walk(root, onerror=_on_walk_error):
+            # Browser uploads have an explicit review folder. Scanning a parent
+            # must never walk partial or already-reviewed staging implicitly.
+            dirnames[:] = sorted(name for name in dirnames if name != ".manual-uploads")
+            filenames.sort()
+            for fname in filenames:
+                if not _matches_filter(fname):
+                    continue
+                path = Path(dirpath) / fname
                 try:
-                    match, _ = lookup_hash_variants(dats, file_hash_variants(path))
-                    candidate.verdict = match.status
-                    candidate.game = match.game
-                    # A DAT match is a stronger statement than either guess above,
-                    # and it names the actual game (and platform) rather than guessing
-                    # from an ambiguous extension.
-                    if match.status == VERIFIED:
-                        if dat_platform is not None and match.dat:
-                            resolved_slug = dat_platform(match.dat)
-                            if resolved_slug:
-                                candidate.platform = resolved_slug
-                        if match.game:
-                            candidate.reason = f"verified in a DAT as {match.game}"
+                    if not path.is_file():
+                        continue
+                    st = path.stat()
                 except OSError as exc:
-                    log.warning("could not hash %s: %s", path, exc)
+                    result.skipped += 1
+                    log.warning("manual import could not read %s: %s", path, exc)
                     if len(result.warnings) < max_warnings:
-                        result.warnings.append(f"Could not hash {path.name}: {exc.strerror or exc}")
-            result.candidates.append(candidate)
+                        result.warnings.append(f"Skipped unreadable file {path}: {exc.strerror or exc}")
+                    continue
+                collected.append((path, st))
+
+    total_collected = len(collected)
+    processed = 0
+
+    for path, st in collected:
+        processed += 1
+        if progress_cb is not None:
+            try:
+                progress_cb(processed, total_collected, path.name)
+            except Exception:
+                pass
+        size = st.st_size
+        suffix = path.suffix.lower()
+        if suffix in _IGNORE_SUFFIXES:
+            result.skipped += 1
+            continue
+
+        # The parent directory wins when it names a platform: it is a
+        # deliberate statement by whoever laid the library out, and an
+        # extension shared by five systems is not.
+        parent = by_slug.get(path.parent.name.lower())
+        options = by_extension.get(suffix) or []
+        if parent is not None and (not options or parent in options):
+            platform, reason = parent, f"in a folder named {path.parent.name!r}"
+        elif len(options) == 1:
+            platform, reason = options[0], f"{suffix} is unique to it"
+        elif options:
+            platform = options[0]
+            reason = (f"{suffix} is used by "
+                      f"{', '.join(p.slug for p in options)} -- confirm before "
+                      "importing")
+        else:
+            result.skipped += 1
+            continue
+
+        if remaining:
+            remaining -= 1
+            continue
+        if len(result.candidates) >= limit:
+            result.next_offset = offset + len(result.candidates)
+            return result
+
+        candidate = Candidate(
+            path=str(path), filename=path.name,
+            size=size,
+            platform=platform.slug, reason=reason,
+        )
+        if dats is not None:
+            from .chd_header import DVD, chd_media, chd_raw_sha1
+            from .dat import Match, UNKNOWN, file_hash_variants, lookup_hash_variants
+
+            try:
+                if suffix == ".chd":
+                    media = chd_media(path)
+                    raw_sha = chd_raw_sha1(path) if media == DVD else ""
+                    if raw_sha:
+                        match = dats.lookup(sha1=raw_sha)
+                    else:
+                        match = Match(UNKNOWN)
+                else:
+                    cache_key = (str(path), st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                    variants = hash_cache.get(cache_key) if hash_cache is not None else None
+                    if variants is None:
+                        variants = file_hash_variants(path)
+                        if hash_cache is not None:
+                            hash_cache[cache_key] = variants
+                    match, _ = lookup_hash_variants(dats, variants)
+                candidate.verdict = match.status
+                candidate.game = match.game
+                # A DAT match is a stronger statement than either guess above,
+                # and it names the actual game (and platform) rather than guessing
+                # from an ambiguous extension.
+                if match.status == VERIFIED:
+                    if dat_platform is not None and match.dat:
+                        resolved_slug = dat_platform(match.dat)
+                        if resolved_slug:
+                            candidate.platform = resolved_slug
+                    if match.game:
+                        candidate.reason = f"verified in a DAT as {match.game}"
+            except OSError as exc:
+                log.warning("could not hash %s: %s", path, exc)
+                if len(result.warnings) < max_warnings:
+                    result.warnings.append(f"Could not hash {path.name}: {exc.strerror or exc}")
+        result.candidates.append(candidate)
 
     return result

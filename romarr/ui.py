@@ -8859,8 +8859,10 @@ RENDER.stats=async()=>{
     }
     const platform=esc(maintenanceTitle(a.platform));
     if(auditRunning){
+      const prog=a.total?`${num(a.scanned??0)} of ${num(a.total)} files`:`${num(a.scanned??0)} scanned`;
+      const cur=a.current?` · ${esc(a.current)}`:'';
       out.innerHTML='<div class="stats-maintenance-head stats-audit-heading"><h4>'+platform+'</h4><span class="stats-maintenance-status" role="status">'
-        +'<span class="update-check-icon" data-state="checking" aria-hidden="true"></span>Auditing… · '+num(a.scanned??0)+' scanned</span></div>';
+        +'<span class="update-check-icon" data-state="checking" aria-hidden="true"></span>Auditing… · '+prog+cur+'</span></div>';
       return;
     }
     const badFiles=a.bad_files||[], allDupes=a.duplicates||[];
@@ -8880,7 +8882,7 @@ RENDER.stats=async()=>{
       <span class="stats-maintenance-status done" role="status">Complete</span></div>
       <dl class="stats-maintenance-metrics">${maintenanceMetric('Scanned',a.scanned)}
       ${maintenanceMetric('Verified',a.verified)}${maintenanceMetric('Bad Dumps',a.bad,Boolean(a.bad))}
-      ${maintenanceMetric('Unknown',a.unknown)}</dl>
+      ${maintenanceMetric('Unknown',a.unknown)}${a.unavailable?maintenanceMetric('Unavailable',a.unavailable,true):''}</dl>
       ${a.duplicate_groups_stale?'<p class="help">Run Audit again to refresh exact duplicates.</p>':''}
       ${a.archive_skipped?'<p class="help warn">Unable to read '
         +(a.archive_skipped===1?'one archive. It’s':(a.archive_skipped===2?'two':num(a.archive_skipped))+' archives. They’re')
@@ -14044,8 +14046,11 @@ RENDER.manualimport=async()=>{
     +'<p class="help">Point ROMarr at a directory you already have. It works out '
     +'which platform each file belongs to and verifies against your DATs, then '
     +'you choose what to adopt.</p>'
-    +'<div class="row"><input id="mipath" placeholder="/downloads/roms" '
-    +'style="flex:1;padding:8px 12px;background:var(--bg);color:var(--fg);'
+    +'<div class="row" style="gap:8px;flex-wrap:wrap"><input id="mipath" placeholder="/downloads/roms or /path/to/game.iso" '
+    +'style="flex:2;min-width:220px;padding:8px 12px;background:var(--bg);color:var(--fg);'
+    +'border:1px solid var(--line);border-radius:6px">'
+    +'<input id="mifilter" placeholder="Filter (optional, e.g. *zelda*)" '
+    +'style="flex:1;min-width:160px;padding:8px 12px;background:var(--bg);color:var(--fg);'
     +'border:1px solid var(--line);border-radius:6px">'
     +'<button class="btn" id="miscan">Scan</button></div>'
     +'<div id="mires" style="margin-top:14px"></div></div>';
@@ -14161,14 +14166,27 @@ RENDER.manualimport=async()=>{
   async function scanPage(path, offset){
     const run=++miScanId;
     const out=$('#mires');
+    const nameFilter=($('#mifilter')?$('#mifilter').value:'').trim();
     out.innerHTML='<div class="empty">Scanning…</div>';
     let d;
     try{
-      const params=new URLSearchParams({path,offset,limit:miPageSize});
+      const params=new URLSearchParams({path,offset,limit:miPageSize,async:'1'});
+      if(nameFilter) params.set('name', nameFilter);
       const r=await fetch('/api/v1/manualimport?'+params);
       const text=await r.text();
       try{ d=JSON.parse(text); }catch(_){ d={error:'Scan failed (HTTP '+r.status+'): '+(text.slice(0,200)||r.statusText||'empty response')}; }
       if(!r.ok && !d.error) d.error='Scan failed (HTTP '+r.status+' '+r.statusText+')';
+      while(!d.error && d.job_id && d.status==='running'){
+        if(run!==miScanId||(miView!==null&&miView!==pageVersion)||!out.isConnected)return;
+        const prog=d.total?`${d.scanned||0} of ${d.total}`:`${d.scanned||0}`;
+        const cur=d.current?` (${esc(d.current)})`:'';
+        out.innerHTML=`<div class="empty">Scanning ${prog}${cur}…</div>`;
+        await new Promise(res=>setTimeout(res,700));
+        const pr=await fetch('/api/v1/manualimport?job_id='+encodeURIComponent(d.job_id));
+        const ptxt=await pr.text();
+        try{ d=JSON.parse(ptxt); }catch(_){ d={error:'Scan poll failed (HTTP '+pr.status+')'}; break; }
+        if(!pr.ok && !d.error){ d.error='Scan poll failed (HTTP '+pr.status+')'; break; }
+      }
     }catch(err){
       d={error:'Scan request failed: '+(err&&err.message?err.message:String(err))};
     }
