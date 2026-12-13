@@ -868,5 +868,14 @@
   "through your ROMarr server": "through your ROMarr server",
   "works": "works",
   "works with limits": "works with limits",
-  "Send to devices": "Send to devices"
+  "Send to devices": "Send to devices",
+  "Account requests": "Account requests",
+  "No account requests.": "No account requests.",
+  "Pending review": "Pending review",
+  "Approved": "Approved",
+  "Declined": "Declined",
+  "Approve request": "Approve request",
+  "Decline request": "Decline request",
+  "Could not save the request decision.": "Could not save the request decision.",
+  "Could not load account requests.": "Could not load account requests."
 }

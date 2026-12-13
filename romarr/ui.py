@@ -10402,6 +10402,10 @@ RENDER.general=async()=>{
     <div class="row" style="gap:8px;align-items:center;margin:8px 0">
       <button class="btn ghost" id="g-key" type="button">${esc(t('Reveal API key'))}</button>
       <code id="g-keyout" style="font-size:12px;color:var(--dim)"></code></div>`
+  +(SETTINGS.account_roles_enabled?`<details class="adv" id="g-requests">
+    <summary>${esc(t('Account requests'))}</summary>
+    <p role="status" id="g-request-message"></p><ul id="g-request-list"></ul>
+  </details>`:'')
   +`<details class="adv"><summary>Advanced: Scheduler intervals (The clock)</summary>
     <h3 style="margin-top:12px">${esc(t('The clock'))}</h3>
     <p class="help">How often the scheduled jobs run. Zero turns a job off;
@@ -10566,6 +10570,50 @@ RENDER.general=async()=>{
   +fld('redis_password','Redis password (optional)',SETTINGS.redis_password||'','password','autocomplete="new-password"')
   +`<p class="help" id="g-storage"></p></details>`,
   ()=>{
+    const requestPanel=$('#g-requests');
+    if(requestPanel){
+      const message=$('#g-request-message'), list=$('#g-request-list');
+      const requestLabels={pending:'Pending review',approved:'Approved',declined:'Declined'};
+      const reviewRequest=async(item, status)=>{
+        const result=await j('/api/v1/account-requests',{
+          method:'PUT',headers:{'Content-Type':'application/json','X-ROMarr-Request':'1'},
+          body:JSON.stringify({id:item.id,status}),
+        });
+        if(result.error) throw new Error(result.error);
+      };
+      async function loadAccountRequests(){
+        const result=await j('/api/v1/account-requests');
+        if(!requestPanel.isConnected) return;
+        if(!Array.isArray(result.items)) throw new Error(result.error);
+        list.replaceChildren();
+        if(!result.items.length) message.textContent=t('No account requests.');
+        else message.textContent='';
+        result.items.forEach(item=>{
+          const row=document.createElement('li');
+          row.textContent=item.title+' · '+item.platform+' · '+t(requestLabels[item.status]);
+          if(item.status==='pending'){
+            [['approved','Approve request'],['declined','Decline request']].forEach(([status,label])=>{
+              const button=document.createElement('button');
+              button.type='button';
+              button.className='mini';
+              button.textContent=t(label);
+              button.onclick=async()=>{
+                row.querySelectorAll('button').forEach(control=>control.disabled=true);
+                try{ await reviewRequest(item,status); await loadAccountRequests(); }
+                catch(_){ message.textContent=t('Could not save the request decision.');
+                  row.querySelectorAll('button').forEach(control=>control.disabled=false); }
+              };
+              row.append(' ',button);
+            });
+          }
+          list.append(row);
+        });
+      }
+      requestPanel.addEventListener('toggle',()=>{
+        if(requestPanel.open) loadAccountRequests()
+          .catch(()=>{ message.textContent=t('Could not load account requests.'); });
+      });
+    }
     wireLancachePrefill();
     j('/api/v1/system/storage').then(st=>{const n=$('#g-storage');if(n)n.textContent=
       'State: '+(st.state||'')+' · Cache: '+((st.cache||{}).backend||'memory')

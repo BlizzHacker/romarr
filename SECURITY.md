@@ -269,6 +269,10 @@ Role assignment requires an HTTPS issuer and verified token signatures.
 When groups overlap, admin has priority, followed by member and then
 request-only. An account needs at least one mapped group to sign in.
 
+Owners review the account inbox in Settings > General. Approving or declining
+a request records who reviewed it and when. Downloads continue through the
+normal library and import workflows.
+
 Members use the account portal to browse, open supported RomM links,
 download permitted library files, and submit and view their own requests.
 Request-only accounts can submit and view their own requests. The local
@@ -276,6 +280,14 @@ password and existing API key retain owner access. After a change to the
 issuer, client ID, role map, or signature verification, role sessions
 require a fresh sign-in. A role session can only authorize access under
 the policy that issued it.
+
+Signed-in accounts can issue up to five personal API keys. Each key expires
+after 24 hours and inherits the account's role. ROMarr displays the value
+once, then stores a hash. Send it in the `X-Api-Key` header. An existing
+key can access that role's routes. Key creation, listing, and revocation
+require an interactive session or owner credentials. The owner can list
+and revoke active personal keys. A fresh OIDC login revokes any keys
+issued under older privileges for that account.
 
 ### `ROMARR_AUTH=disabled`
 

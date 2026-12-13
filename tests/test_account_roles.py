@@ -99,7 +99,16 @@ def test_inbox_is_owned_and_never_dispatches(server, monkeypatch):
     assert call("POST", inbox, user="alice", body=body)[0] == 409
     assert call("GET", inbox, user="alice")[1]["items"] == [item]
     assert call("GET", inbox, user="bob")[1]["items"] == []
-    assert call("GET", inbox, user="owner")[1]["items"] == [{**item, "username": "alice"}]
+    assert call("GET", inbox, user="owner")[1]["items"] == [
+        {**item, "username": "alice", "reviewer": None, "reviewed_at": None},
+    ]
+    decision = {"id": item["id"], "status": "approved"}
+    assert call("PUT", inbox, user="alice", body=decision)[0] == 403
+    assert call("PUT", inbox, user="owner", body=decision) == (200, {"ok": True, "status": "approved"})
+    assert call("PUT", inbox, user="owner", body={**decision, "status": "declined"})[0] == 409
+    assert call("GET", inbox, user="alice")[1]["items"] == [{**item, "status": "approved"}]
+    reviewed = call("GET", inbox, user="owner")[1]["items"][0]
+    assert reviewed["reviewer"] == "owner" and reviewed["reviewed_at"]
     assert call("DELETE", inbox, user="alice", body={"id": item["id"]})[0] == 403
     assert call("DELETE", inbox, user="owner", body={"id": item["id"]})[0] == 200
 
@@ -210,3 +219,41 @@ def test_member_and_request_only_cannot_reach_admin_route_table(server, monkeypa
                 status, _ = call(verb, path, user=user)
                 expected = 401 if path == "/api/v1/widget" else 403
                 assert status == expected, (role, verb, path, status)
+
+
+def test_personal_oidc_keys_inherit_roles_are_hidden_and_can_be_revoked(server, monkeypatch):
+    """Use the HTTP gate for creation, scoping, introspection, and revocation."""
+    from types import SimpleNamespace
+
+    from romarr import account_roles
+
+    svc, call = server
+    svc.sso = None
+    svc.forward_roles = None
+    svc.oidc_roles = {"players": "member", "guests": "request-only"}
+    svc.oidc = SimpleNamespace(verify_signature=True, issuer="https://idp.example", client_id="test")
+    policy = account_roles.oidc_policy(svc.oidc, svc.oidc_roles)
+    alice = svc.auth.issue_session(subject="oidc:alice", role="member", policy=policy)
+    bob = svc.auth.issue_session(subject="oidc:bob", role="request-only", policy=policy)
+    alice_session = {"Cookie": f"{SESSION_COOKIE}={alice}"}
+    bob_session = {"Cookie": f"{SESSION_COOKIE}={bob}"}
+    owner = {"X-Api-Key": "owner-key"}
+    path = account_roles.KEYS
+    status, item = call("POST", path, headers=alice_session, body={})
+    assert status == 201
+    key = item["key"]
+    assert key.encode() not in svc.account_inbox.path.read_bytes()
+    header = {"X-Api-Key": key}
+    assert call("GET", "/api/v1/config", headers=header)[0] == 403
+    assert call("GET", account_roles.LIBRARY, headers=header)[0] == 200
+    assert call("POST", path, headers=header, body={})[0] == 403
+    assert call("GET", path, headers=header)[0] == 403
+    assert call("GET", path, headers=bob_session) == (200, {"items": []})
+    assert call("DELETE", path, headers=bob_session, body={"id": item["id"]})[0] == 404
+    listed = call("GET", path, headers=owner)[1]["items"]
+    assert listed == [{"id": item["id"], "expires_at": item["expires_at"],
+                       "username": "oidc:alice", "role": "member"}]
+    monkeypatch.setattr(account_roles.time, "time", lambda: item["expires_at"] + 1)
+    assert call("GET", account_roles.LIBRARY, headers=header)[0] == 401
+    assert call("DELETE", path, headers=owner, body={"id": item["id"]}) == (200, {"ok": True})
+    assert call("DELETE", path, headers=owner, body={"id": item["id"]})[0] == 404

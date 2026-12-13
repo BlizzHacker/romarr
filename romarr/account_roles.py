@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import secrets
 import sqlite3
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -17,9 +20,13 @@ INBOX = "/api/v1/account-requests"
 ACCOUNT = "/api/v1/account"
 LIBRARY = "/api/v1/account-library"
 DOWNLOAD = "/api/v1/account-download"
+KEYS = "/api/v1/account-keys"
+KEY_PREFIX = "romarr-user-"
+KEY_MAX_AGE = 86400
+KEY_METHODS = frozenset({("GET", KEYS), ("POST", KEYS), ("DELETE", KEYS)})
 SCOPED = {
-    "request-only": frozenset({("GET", ACCOUNT), ("GET", INBOX), ("POST", INBOX)}),
-    "member": frozenset({("GET", ACCOUNT), ("GET", INBOX), ("POST", INBOX),
+    "request-only": KEY_METHODS | frozenset({("GET", ACCOUNT), ("GET", INBOX), ("POST", INBOX)}),
+    "member": KEY_METHODS | frozenset({("GET", ACCOUNT), ("GET", INBOX), ("POST", INBOX),
                          ("GET", "/api/v1/account-platforms"), ("GET", LIBRARY), ("GET", DOWNLOAD)}),
 }
 
@@ -76,6 +83,11 @@ def oidc_policy(client, groups: dict[str, str]) -> str:
     return hashlib.sha256(policy.encode()).hexdigest()
 
 
+def key_policy(policy: str, owner_key: str) -> str:
+    """Invalidate API keys when OIDC policy or the owner credential changes."""
+    return hmac.new(owner_key.encode(), policy.encode(), hashlib.sha256).hexdigest() if policy and owner_key else ""
+
+
 def oidc_principal(issuer: str, subject: str) -> str:
     """An inbox identity survives display-name changes and separates issuers."""
     identity = json.dumps([issuer, subject])
@@ -88,7 +100,7 @@ def library_key(game) -> str:
     return hashlib.sha256(scope.encode()).hexdigest()
 
 
-def render_portal(platforms, role: str) -> str:
+def render_portal(platforms, role: str, *, api_keys: bool = False) -> str:
     """Render the restricted UI without embedding user-controlled HTML."""
     options = "".join(
         f'<option value="{escape(p.slug, quote=True)}">{escape(p.name)}</option>' for p in platforms
@@ -99,6 +111,12 @@ def render_portal(platforms, role: str) -> str:
         '<button id="more" type="button" hidden>Load more</button></section>'
         if role == "member" else ""
     )
+    keys = (
+        '<section><h2>API keys</h2><p>Keys expire after 24 hours.</p>'
+        '<button id="new-key" type="button">Create API key</button>'
+        '<output id="key-value" aria-live="polite"></output><ul id="keys"></ul></section>'
+        if api_keys else ""
+    )
     return (
         '<!doctype html><html lang="en"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -108,7 +126,7 @@ def render_portal(platforms, role: str) -> str:
         '<label>Game title <input id="title" required maxlength="180"></label> '
         '<label>Platform <select id="platform">' + options + '</select></label> '
         '<button type="submit">Submit request</button></form><ul id="requests"></ul></section>'
-        '<p id="status" role="status"></p></main>'
+        + keys + '<p id="status" role="status"></p></main>'
         """<script>
 const find = id => document.getElementById(id);
 const status = message => { find('status').textContent = message; };
@@ -135,7 +153,7 @@ async function read(url, options) {
 async function requests() {
   const result = await read('/api/v1/account-requests');
   find('requests').replaceChildren();
-  for (const entry of result.items) listRow(find('requests'), entry.title, entry.platform);
+  for (const entry of result.items) listRow(find('requests'), entry.title, entry.platform + ' · ' + entry.status);
 }
 find('request').onsubmit = async event => {
   event.preventDefault();
@@ -185,6 +203,46 @@ if (find('library')) {
   find('more').onclick = () => browse(false);
   browse(true);
 }
+if (find('new-key')) {
+  const writeKey = (method, body) => read('/api/v1/account-keys', {
+    method, headers: {'Content-Type': 'application/json', 'X-ROMarr-Request': '1'},
+    body: JSON.stringify(body),
+  });
+  async function keys() {
+    const result = await read('/api/v1/account-keys');
+    find('keys').replaceChildren();
+    for (const key of result.items) {
+      const row = listRow(find('keys'), key.id, new Date(key.expires_at * 1000).toLocaleString());
+      const remove = document.createElement('button');
+      remove.textContent = 'Revoke';
+      remove.onclick = async () => {
+        remove.disabled = true;
+        try {
+          await writeKey('DELETE', {id: key.id});
+          find('key-value').textContent = '';
+          await keys();
+        } catch (error) {
+          status(error.message);
+          remove.disabled = false;
+        }
+      };
+      row.append(' ', remove);
+    }
+  }
+  find('new-key').onclick = async function () {
+    this.disabled = true;
+    try {
+      const result = await writeKey('POST', {});
+      find('key-value').textContent = result.key;
+      await keys();
+    } catch (error) {
+      status(error.message);
+    } finally {
+      this.disabled = false;
+    }
+  };
+  keys().catch(error => status(error.message));
+}
 requests().catch(error => status(error.message));
 </script></html>"""
     )
@@ -199,30 +257,55 @@ class Inbox:
     def _connection(self):
         con = sqlite3.connect(self.path, timeout=5)
         con.row_factory = sqlite3.Row
+        con.execute("PRAGMA foreign_keys=ON")
         try:
             with con:
                 con.execute("""CREATE TABLE IF NOT EXISTS account_requests (
                     id TEXT PRIMARY KEY, username TEXT NOT NULL, title TEXT NOT NULL,
                     platform TEXT NOT NULL, created_at TEXT NOT NULL
                 )""")
+                con.execute("""CREATE TABLE IF NOT EXISTS account_request_reviews (
+                    request_id TEXT PRIMARY KEY REFERENCES account_requests(id) ON DELETE CASCADE,
+                    status TEXT NOT NULL, reviewer TEXT NOT NULL, reviewed_at TEXT NOT NULL
+                )""")
+                con.execute("""CREATE TABLE IF NOT EXISTS account_keys (
+                    id TEXT PRIMARY KEY, digest TEXT NOT NULL UNIQUE, username TEXT NOT NULL,
+                    role TEXT NOT NULL, policy TEXT NOT NULL, expires_at INTEGER NOT NULL
+                )""")
                 yield con
         finally:
             con.close()
 
     def list(self, username):
+        """Return pending and reviewed inbox rows visible to the caller."""
+        listing = ("SELECT requests.id, requests.title, requests.platform, requests.created_at, "
+                   "COALESCE(reviews.status, 'pending') AS status")
+        join = (" FROM account_requests AS requests LEFT JOIN account_request_reviews AS reviews "
+                "ON requests.id=reviews.request_id")
+        order = " ORDER BY requests.created_at DESC, requests.id DESC LIMIT "
         with self._connection() as con:
-            sql = "SELECT id, title, platform, created_at"
             if username is None:
-                rows = con.execute(sql + ", username FROM account_requests "
-                                   "ORDER BY created_at DESC, id DESC LIMIT 1000")
+                rows = con.execute(listing + ", requests.username, reviews.reviewer, reviews.reviewed_at"
+                                   + join + order + "1000")
             else:
-                rows = con.execute(sql + " FROM account_requests WHERE username=? "
-                                   "ORDER BY created_at DESC, id DESC LIMIT 50", (username,))
+                rows = con.execute(listing + join + " WHERE requests.username=?" + order + "50", (username,))
             return [dict(row) for row in rows]
+
+    def review(self, item_id, status, reviewer):
+        """Record the first owner's decision without dispatching a download."""
+        with self._connection() as con:
+            con.execute("BEGIN IMMEDIATE")
+            if not con.execute("SELECT 1 FROM account_requests WHERE id=?", (item_id,)).fetchone():
+                return "missing"
+            changed = con.execute(
+                "INSERT OR IGNORE INTO account_request_reviews VALUES (?, ?, ?, ?)",
+                (item_id, status, reviewer, datetime.now(timezone.utc).isoformat()),
+            ).rowcount
+            return "saved" if changed else "reviewed"
 
     def add(self, username, title, platform):
         item = {"id": uuid.uuid4().hex, "title": title, "platform": platform,
-                "created_at": datetime.now(timezone.utc).isoformat()}
+                "created_at": datetime.now(timezone.utc).isoformat(), "status": "pending"}
         with self._connection() as con:
             con.execute("BEGIN IMMEDIATE")
             duplicate = con.execute(
@@ -241,3 +324,65 @@ class Inbox:
     def remove(self, item_id):
         with self._connection() as con:
             return bool(con.execute("DELETE FROM account_requests WHERE id=?", (item_id,)).rowcount)
+
+    def keys(self, username, policy):
+        """Show unexpired key identifiers for the current account policy."""
+        with self._connection() as con:
+            now = int(time.time())
+            if username is None:
+                rows = con.execute(
+                    "SELECT id, expires_at, username, role FROM account_keys "
+                    "WHERE policy=? AND expires_at>? ORDER BY expires_at DESC, id LIMIT 500",
+                    (policy, now),
+                )
+            else:
+                rows = con.execute(
+                    "SELECT id, expires_at FROM account_keys "
+                    "WHERE username=? AND policy=? AND expires_at>? ORDER BY expires_at DESC, id",
+                    (username, policy, now),
+                )
+            return [dict(row) for row in rows]
+
+    def create_key(self, username, role, policy):
+        """Return the generated value once and retain only its digest."""
+        raw = KEY_PREFIX + secrets.token_urlsafe(32)
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        now = int(time.time())
+        expires = now + KEY_MAX_AGE
+        key_id = uuid.uuid4().hex
+        with self._connection() as con:
+            con.execute("BEGIN IMMEDIATE")
+            con.execute("DELETE FROM account_keys WHERE expires_at<=?", (now,))
+            count = con.execute(
+                "SELECT COUNT(*) FROM account_keys WHERE username=? AND policy=?",
+                (username, policy),
+            ).fetchone()[0]
+            if count >= 5:
+                return None
+            con.execute("INSERT INTO account_keys VALUES (?, ?, ?, ?, ?, ?)",
+                        (key_id, digest, username, role, policy, expires))
+        return {"id": key_id, "key": raw, "expires_at": expires}
+
+    def key_account(self, raw, policy):
+        """Resolve a current credential under the policy that issued it."""
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        with self._connection() as con:
+            row = con.execute(
+                "SELECT role, username FROM account_keys WHERE digest=? AND policy=? AND expires_at>?",
+                (digest, policy, int(time.time())),
+            ).fetchone()
+        return tuple(row) if row else ("", "")
+
+    def revoke_key(self, key_id, username):
+        """Remove an owned key, or let the installation owner revoke any key."""
+        with self._connection() as con:
+            if username is None:
+                return bool(con.execute("DELETE FROM account_keys WHERE id=?", (key_id,)).rowcount)
+            return bool(con.execute("DELETE FROM account_keys WHERE id=? AND username=?",
+                                    (key_id, username)).rowcount)
+
+    def remove_outdated_keys(self, username, role, policy):
+        """Revoke older key grants after a fresh OIDC account check."""
+        with self._connection() as con:
+            con.execute("DELETE FROM account_keys WHERE username=? AND (role!=? OR policy!=?)",
+                        (username, role, policy))

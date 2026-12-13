@@ -2665,6 +2665,7 @@ class ROMarr:
             out["update_channel"] = installed_channel
         out["update_channel_managed"] = bool(installed_channel)
         from .oidc import signature_verification_enabled
+        out["account_roles_enabled"] = self.account_inbox is not None
         out["oidc_signature_verification_requested"] = signature_verification_enabled(
             out, self._env)
         # An MDM client's form shows the plugin's settings once they are the
@@ -15830,9 +15831,13 @@ def make_handler(service: ROMarr):
                     return self._oidc_error("OIDC settings changed during sign-in. Try again.", code=403)
                 roles = {roles_by_group.get(group) for group in identity.groups}
                 role = next((r for r in ("admin", "member", "request-only") if r in roles), "")
-                if not role or not identity.subject:
+                if not identity.subject:
                     return self._oidc_error("No ROMarr role assigned", code=403)
                 subject = account_roles.oidc_principal(oidc.issuer, identity.subject)
+                key_policy = account_roles.key_policy(policy, service.auth.api_key)
+                service.account_inbox.remove_outdated_keys(subject, role, key_policy)
+                if not role:
+                    return self._oidc_error("No ROMarr role assigned", code=403)
                 token = service.auth.issue_session(subject=subject, role=role, policy=policy)
             else:
                 token = service.auth.issue_session(subject=identity.user)
@@ -15946,7 +15951,15 @@ def make_handler(service: ROMarr):
                     result = ("admin", "")
                 elif service.oidc_roles is not None:
                     policy = account_roles.oidc_policy(service.oidc, service.oidc_roles)
-                    result = service.auth.session_account(token, policy)
+                    keys = self.headers.get_all("X-Api-Key", [])
+                    presented = keys[0] if len(keys) == 1 else ""
+                    pattern = account_roles.KEY_PREFIX + r"[A-Za-z0-9_-]{43}"
+                    key_policy = account_roles.key_policy(policy, service.auth.api_key)
+                    if key_policy and re.fullmatch(pattern, presented):
+                        result = service.account_inbox.key_account(presented, key_policy)
+                        self._using_account_key = True
+                    else:
+                        result = service.auth.session_account(token, policy)
             self._role_identity = result
             return result
 
@@ -16041,36 +16054,34 @@ def make_handler(service: ROMarr):
                     {"slug": p.slug, "name": p.name} for p in PLATFORMS]})
 
             inbox = service.account_inbox
+            if path == account_roles.KEYS:
+                return self._account_key_route(role, username, inbox)
             if self.command == "GET":
                 return self._account_payload(200, {"items": inbox.list(
                     None if role == "admin" else username)})
-            if not ((role == "admin" and self.command == "DELETE")
+            if not ((role == "admin" and self.command in {"DELETE", "PUT"})
                     or (role in account_roles.SCOPED and self.command == "POST")):
                 return self._account_payload(405, {"error": "Method not allowed"})
 
-            # Not a browser-simple request. No cross-origin CORS is offered.
-            self.close_connection = True
-            lengths = self.headers.get_all("Content-Length", [])
-            try:
-                length = int(lengths[0]) if len(lengths) == 1 else 0
-            except ValueError:
-                length = 0
-            if not 0 < length <= 2048 or self.headers.get("Transfer-Encoding"):
-                return self._account_payload(400, {"error": "Invalid request body size"})
-            if (self.headers.get("X-ROMarr-Request") != "1"
-                    or self.headers.get_content_type() != "application/json"
-                    or self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}):
-                return self._account_payload(403, {"error": "Request was not same-origin JSON"})
-            try:
-                body = json.loads(self.rfile.read(length))
-            except (UnicodeError, ValueError, RecursionError):
-                body = None
-            if not isinstance(body, dict):
-                return self._account_payload(400, {"error": "Expected a JSON object"})
+            body, error = self._account_request_json()
+            if error:
+                return self._account_payload(error[0], {"error": error[1]})
             if role == "admin":
                 item_id = body.get("id")
-                if set(body) != {"id"} or not isinstance(item_id, str) or not re.fullmatch("[a-f0-9]{32}", item_id):
-                    return self._account_payload(400, {"error": "Invalid request id"})
+                if not isinstance(item_id, str) or not re.fullmatch("[a-f0-9]{32}", item_id):
+                    return self._account_payload(400, {"error": "Invalid request ID"})
+                if self.command == "PUT":
+                    status = body.get("status")
+                    if set(body) != {"id", "status"} or status not in ("approved", "declined"):
+                        return self._account_payload(400, {"error": "Expected approved or declined."})
+                    result = inbox.review(item_id, status, username or "owner")
+                    if result == "missing":
+                        return self._account_payload(404, {"error": "Request not found"})
+                    if result == "reviewed":
+                        return self._account_payload(409, {"error": "Request already reviewed"})
+                    return self._account_payload(200, {"ok": True, "status": status})
+                if set(body) != {"id"}:
+                    return self._account_payload(400, {"error": "Expected a request ID"})
                 if not inbox.remove(item_id):
                     return self._account_payload(404, {"error": "Request not found"})
                 return self._account_payload(200, {"ok": True})
@@ -16084,6 +16095,58 @@ def make_handler(service: ROMarr):
             if item is None:
                 return self._account_payload(409, {"error": "Duplicate request or inbox full"})
             return self._account_payload(201, {"item": item})
+
+        def _account_request_json(self):
+            """Read a small same-origin JSON mutation body."""
+            # Not a browser-simple request. No cross-origin CORS is offered.
+            self.close_connection = True
+            lengths = self.headers.get_all("Content-Length", [])
+            try:
+                length = int(lengths[0]) if len(lengths) == 1 else 0
+            except ValueError:
+                length = 0
+            if not 0 < length <= 2048 or self.headers.get("Transfer-Encoding"):
+                return None, (400, "Invalid request body size")
+            if (self.headers.get("X-ROMarr-Request") != "1"
+                    or self.headers.get_content_type() != "application/json"
+                    or self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}):
+                return None, (403, "Request was not same-origin JSON")
+            try:
+                body = json.loads(self.rfile.read(length))
+            except (UnicodeError, ValueError, RecursionError):
+                body = None
+            if not isinstance(body, dict):
+                return None, (400, "Expected a JSON object")
+            return body, None
+
+        def _account_key_route(self, role, username, inbox):
+            """Operate on personal keys from an interactive OIDC account."""
+            policy = (account_roles.oidc_policy(service.oidc, service.oidc_roles)
+                      if service.oidc_roles is not None else "")
+            policy = account_roles.key_policy(policy, service.auth.api_key)
+            if not policy or getattr(self, "_using_account_key", False):
+                return self._account_payload(403, {"error": "Sign in through OIDC to manage an API key."})
+            if self.command == "GET":
+                return self._account_payload(200, {"items": inbox.keys(
+                    None if role == "admin" else username, policy)})
+            if self.command not in {"POST", "DELETE"}:
+                return self._account_payload(405, {"error": "Method not allowed"})
+            body, error = self._account_request_json()
+            if error:
+                return self._account_payload(error[0], {"error": error[1]})
+            if self.command == "POST":
+                if not username or body:
+                    return self._account_payload(400, {"error": "Sign in to an account and send an empty object."})
+                key = inbox.create_key(username, role, policy)
+                if key is None:
+                    return self._account_payload(409, {"error": "Revoke an existing key first."})
+                return self._account_payload(201, key)
+            key_id = body.get("id")
+            if set(body) != {"id"} or not isinstance(key_id, str) or not re.fullmatch(r"[a-f0-9]{32}", key_id):
+                return self._account_payload(400, {"error": "Invalid key ID"})
+            if not inbox.revoke_key(key_id, None if role == "admin" else username):
+                return self._account_payload(404, {"error": "Key not found"})
+            return self._account_payload(200, {"ok": True})
 
         def _authorised(self) -> bool:
             if service.account_inbox is not None:
@@ -16173,12 +16236,14 @@ def make_handler(service: ROMarr):
                 if service.oidc_roles is not None and self.command == "GET" and path in {"/oidc/login", "/oidc/callback"}:
                     return self._guard(handler)
                 if path in (account_roles.ACCOUNT, account_roles.INBOX, account_roles.LIBRARY,
-                            account_roles.DOWNLOAD, "/api/v1/account-platforms"):
+                            account_roles.DOWNLOAD, account_roles.KEYS, "/api/v1/account-platforms"):
                     if role == "admin" or pair in account_roles.SCOPED.get(role, ()):
                         return self._guard(lambda: self._account_route(path, role, username))
                 elif role == "admin" or pair in account_roles.PUBLIC:
                     if pair[0] == "GET" and path in {"/", "/login"} and role in account_roles.SCOPED:
-                        return self._send(200, account_roles.render_portal(PLATFORMS, role).encode(),
+                        return self._send(200, account_roles.render_portal(PLATFORMS, role,
+                                                           api_keys=(service.oidc_roles is not None
+                                                                     and not getattr(self, "_using_account_key", False))).encode(),
                                           "text/html; charset=utf-8", [("Cache-Control", "no-store")])
                     return self._guard(handler)
                 # Opt-in role deployments do not inherit any public wildcard
