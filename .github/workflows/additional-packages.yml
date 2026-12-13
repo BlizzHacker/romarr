@@ -53,7 +53,7 @@ jobs:
           export ROMARR_DATA="$RUNNER_TEMP/nix-state/romarr.json"
           export ROMARR_LIBRARY="$RUNNER_TEMP/nix-library"
           export ROMARR_PORT=46897
-          "$RUNNER_TEMP/romarr-nix/bin/romarr" > "$RUNNER_TEMP/romarr-nix.log" 2>&1 &
+          (cd "$RUNNER_TEMP" && "$RUNNER_TEMP/romarr-nix/bin/romarr" > "$RUNNER_TEMP/romarr-nix.log" 2>&1) &
           romarr_pid=$!
           trap 'kill "$romarr_pid" 2>/dev/null || true' EXIT
           curl --fail --silent --show-error --retry 20 --retry-delay 1 --retry-connrefused \
@@ -76,8 +76,9 @@ jobs:
         shell: pwsh
         run: |
           $env:SCOOP = Join-Path $env:RUNNER_TEMP 'scoop'
+          New-Item -ItemType Directory -Force -Path (Join-Path $env:SCOOP 'shims') | Out-Null
           $manifest = Resolve-Path -LiteralPath 'packaging/scoop/bucket/romarr.json'
-          & ./scoop-engine/bin/scoop.ps1 install $manifest.Path
+          & ./scoop-engine/bin/scoop.ps1 install --no-update-scoop $manifest.Path
           if ($LASTEXITCODE -ne 0) { throw 'Scoop failed to install the manifest.' }
           if (-not (Test-Path -LiteralPath (Join-Path $env:SCOOP 'apps/romarr/current/ROMarr.exe'))) {
             throw 'Scoop did not install ROMarr.exe.'
