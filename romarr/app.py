@@ -17930,6 +17930,23 @@ def make_handler(service: ROMarr):
                 if not game:
                     return self._json(400, {"error": "game is required"})
                 return self._json(200, service.search(game, (query.get("platform") or [""])[0]))
+            if route.path.startswith("/sso/") and "\r" not in self.path and "\n" not in self.path:
+                jf_origin = ""
+                for lib in (service.store.settings.get("libraries") or []):
+                    if not isinstance(lib, dict):
+                        continue
+                    kind = str(lib.get("type") or lib.get("kind") or "").lower()
+                    if kind in ("jellyemu", "jellyfin") and lib.get("enable", True):
+                        candidate = str(lib.get("public_url") or lib.get("url") or "").strip().rstrip("/")
+                        if candidate.startswith(("http://", "https://")):
+                            jf_origin = candidate
+                            break
+                if jf_origin:
+                    self.send_response(302)
+                    self.send_header("Location", jf_origin + self.path)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
             if is_portal_subpath(route.path):
                 return self._serve_portal_proxy(
                     target="", sub_path=self.path, method="GET")
