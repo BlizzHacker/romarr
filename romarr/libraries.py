@@ -1619,7 +1619,144 @@ LIBRARY_TYPES = {
                                  "its own watcher picks up what ROMarr files"}
                    for f in _COMMON_LIBRARY_FIELDS if f["name"] != "url"],
     },
+    "komga": {
+        "label": "Komga (Books, Comics & Manuals)",
+        "default_port": 25600,
+        "companion": True,
+        "fields": [
+            _FIELD("url", "URL", help="Internal or LAN Komga URL, e.g. http://192.168.0.97:25600"),
+            _FIELD("public_url", "Browser URL", help="Public Komga URL for pop-out links, e.g. https://comics.example.com"),
+            _FIELD("api_key", "Komga API Key", "secret", help="Create in Komga Account Settings -> API Keys (sent as X-API-Key)"),
+            _FIELD("username", "Email (optional)", help="Optional Basic Auth email if not using an API key"),
+            _FIELD("password", "Password (optional)", "secret"),
+        ],
+    },
+    "kavita": {
+        "label": "Kavita (Books, Comics & Guides)",
+        "default_port": 5000,
+        "companion": True,
+        "fields": [
+            _FIELD("url", "URL", help="Internal or LAN Kavita URL, e.g. http://192.168.0.50:5000"),
+            _FIELD("public_url", "Browser URL", help="Public Kavita URL (optional)"),
+            _FIELD("api_key", "API Key", "secret", help="Kavita OPDS / API key"),
+        ],
+    },
+    "plex": {
+        "label": "Plex (Game Soundtracks & Music)",
+        "default_port": 32400,
+        "companion": True,
+        "fields": [
+            _FIELD("url", "URL", help="Internal or LAN Plex URL, e.g. http://192.168.0.95:32400"),
+            _FIELD("public_url", "Browser URL", help="Public Plex URL (optional)"),
+            _FIELD("api_key", "Plex Token", "secret", help="X-Plex-Token for music & soundtrack library access"),
+            _FIELD("library_id", "Music Library Section Key (optional)", help="Optional Plex section key to scope Music browsing"),
+        ],
+    },
+    "navidrome": {
+        "label": "Navidrome / Subsonic (Music)",
+        "default_port": 4533,
+        "companion": True,
+        "fields": [
+            _FIELD("url", "URL", help="Navidrome or Subsonic server URL"),
+            _FIELD("public_url", "Browser URL", help="Public URL (optional)"),
+            _FIELD("username", "Username"),
+            _FIELD("password", "Password", "secret"),
+            _FIELD("api_key", "API Token (optional)", "secret"),
+        ],
+    },
+    "ggrequestz": {
+        "label": "GG Requestz (Game Requests)",
+        "default_port": 3000,
+        "companion": True,
+        "fields": [
+            _FIELD("url", "URL", help="Internal or LAN GG Requestz URL, e.g. http://192.168.0.181:3000"),
+            _FIELD("public_url", "Browser URL", help="Public GG Requestz URL, e.g. https://gamereq.example.com"),
+            _FIELD("api_key", "API Key (optional)", "secret"),
+        ],
+    },
+    "webapp": {
+        "label": "Custom Web Shell",
+        "default_port": 80,
+        "companion": True,
+        "fields": [
+            _FIELD("url", "URL", help="Any self-hosted web frontend (Audiobookshelf, Calibre-Web, Stump, etc.)"),
+            _FIELD("public_url", "Browser URL", help="Public URL (optional)"),
+            _FIELD("api_key", "API Key / Token (optional)", "secret"),
+            _FIELD("username", "Username (optional)"),
+            _FIELD("password", "Password (optional)", "secret"),
+        ],
+    },
 }
+
+COMPANION_LIBRARY_TYPES = frozenset({
+    k for k, spec in LIBRARY_TYPES.items() if spec.get("companion")
+})
+
+
+@dataclass(frozen=True)
+class CompanionShellConfig:
+    kind: str
+    base_url: str
+    api_key: str = ""
+    username: str = ""
+    password: str = ""
+    public_url: str = ""
+    library_id: str = ""
+
+
+class CompanionShellLibrary:
+    """Companion media or web-shell server (Komga, Plex, Kavita, GG Requestz, etc.).
+
+    Implements the Library protocol so Settings -> Libraries can test and manage
+    it alongside game libraries, while keeping ROM counts and ROM routing untouched.
+    """
+
+    def __init__(self, config: CompanionShellConfig,
+                 session: requests.Session | None = None):
+        self._config = config
+        self._session = session or requests.Session()
+
+    def configured(self) -> bool:
+        return bool(self._config.base_url.strip())
+
+    def reachable(self) -> bool:
+        if not self.configured():
+            return False
+        base = self._config.base_url.rstrip("/")
+        kind = self._config.kind.lower()
+        headers: dict[str, str] = {"Accept": "application/json, text/html"}
+        auth = None
+        if self._config.api_key:
+            if kind == "plex":
+                headers["X-Plex-Token"] = self._config.api_key
+            elif kind == "komga":
+                headers["X-API-Key"] = self._config.api_key
+            else:
+                headers["X-Api-Key"] = self._config.api_key
+                headers["Authorization"] = f"Bearer {self._config.api_key}"
+        elif self._config.username and self._config.password:
+            auth = (self._config.username, self._config.password)
+        probe = base
+        if kind == "komga" and (self._config.api_key or auth):
+            probe = f"{base}/api/v1/libraries"
+        elif kind == "plex" and self._config.api_key:
+            probe = f"{base}/library/sections"
+        try:
+            r = self._session.get(probe, headers=headers, auth=auth, timeout=6, allow_redirects=True)
+            return r.status_code < 500
+        except requests.RequestException:
+            return False
+
+    def count(self) -> int:
+        return 0
+
+    def games(self, limit: int = 60, offset: int = 0,
+              platform_slug: str | None = None,
+              timeout: int | None = None) -> list[Game]:
+        return []
+
+    def rescan(self, platform_slug: str | None = None) -> bool:
+        return False
 
 
 # --------------------------------------------------- out-of-tree backends --
@@ -1815,6 +1952,16 @@ def build_library_from_config(cfg: dict, *, platform_folders: dict[str, str] | N
     if kind == "romm":
         return Romm(RommConfig(base_url=url, username=user, password=pw,
                                api_token=key))
+    if kind in COMPANION_LIBRARY_TYPES:
+        return CompanionShellLibrary(CompanionShellConfig(
+            kind=kind,
+            base_url=url,
+            api_key=key,
+            username=user,
+            password=pw,
+            public_url=str(cfg.get("public_url") or ""),
+            library_id=str(cfg.get("library_id") or ""),
+        ))
     # A registered driver is consulted after the built-ins, never before, so
     # no out-of-tree file can take over a shipped backend.
     builder = _REGISTERED.get(kind)
@@ -1838,7 +1985,11 @@ def route_library(configs: list[dict], platform_slug: str) -> dict | None:
     than none: an install with exactly one library must not have to know that
     "default" was a box it needed to tick.
     """
-    enabled = [c for c in configs if c.get("enable", True)]
+    enabled = [
+        c for c in configs
+        if c.get("enable", True)
+        and str(c.get("type") or "").strip().lower() not in COMPANION_LIBRARY_TYPES
+    ]
     if not enabled:
         return None
     if platform_slug:

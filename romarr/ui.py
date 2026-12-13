@@ -1639,13 +1639,25 @@ def _theme_control_html() -> str:
         '<span aria-hidden="true">★</span><span>Star us on GitHub</span></a>'
         '<p id="github-star-goal" class="rail-community-note">1,000+ stars helps ROMarr qualify for '
         '<a href="https://community-scripts.org/" target="_blank" rel="noopener noreferrer">Proxmox Community Scripts</a>.</p>'
+        '<div id="beta-apps-box" style="margin:8px 10px 4px;padding:7px 8px;border:1px solid var(--border,#333);border-radius:6px;background:var(--accent-soft,rgba(62,166,255,0.08));">'
+        '<div style="font-size:11px;font-weight:700;margin-bottom:5px;color:var(--accent-text,#3ea6ff);">📲 Get Apps &amp; Join Beta</div>'
+        '<div style="display:flex;flex-direction:column;gap:4px;">'
+        '<a id="ios-beta-link" href="https://discord.gg/ywNFceuAd" '
+        'target="_blank" rel="noopener noreferrer" class="nav" '
+        'title="Join iOS &amp; macOS TestFlight Beta" '
+        'style="margin:0;padding:4px 7px;font-size:11.5px;font-weight:600;border:1px solid var(--border,#333);border-radius:5px;display:flex;align-items:center;gap:6px;">'
+        '<span>iOS &amp; macOS Beta</span><span style="margin-left:auto;font-size:10px;opacity:.75">TestFlight ↗</span></a>'
         '<a id="android-beta-link" href="https://groups.google.com/g/romarr-testers" '
         'target="_blank" rel="noopener noreferrer" class="nav" '
-        'style="margin:8px 10px 4px;padding:7px 10px;font-size:12px;font-weight:600;'
-        'color:var(--accent-text,#3ea6ff);background:var(--accent-soft,rgba(62,166,255,0.1));'
-        'border:1px solid var(--border,#333);border-radius:6px;display:flex;align-items:center;gap:7px;">'
-        '<span aria-hidden="true">📲</span><span>Android Beta</span>'
-        '<span style="margin-left:auto;font-size:10px;opacity:.7">Play ↗</span></a>'
+        'title="Join Android Google Play Beta" '
+        'style="margin:0;padding:4px 7px;font-size:11.5px;font-weight:600;border:1px solid var(--border,#333);border-radius:5px;display:flex;align-items:center;gap:6px;">'
+        '<span>Android Beta</span><span style="margin-left:auto;font-size:10px;opacity:.75">Play ↗</span></a>'
+        '<a id="windows-store-link" href="https://apps.microsoft.com/search?query=ROMarr" '
+        'target="_blank" rel="noopener noreferrer" class="nav" '
+        'title="Get ROMarr on Microsoft Store" '
+        'style="margin:0;padding:4px 7px;font-size:11.5px;font-weight:600;border:1px solid var(--border,#333);border-radius:5px;display:flex;align-items:center;gap:6px;">'
+        '<span>Windows App</span><span style="margin-left:auto;font-size:10px;opacity:.75">MS Store ↗</span></a>'
+        '</div></div>'
         '<a id="report-issue-link" class="nav rail-community" data-page="reports" href="#reports">Report an issue or idea</a>'
         '<div id="community-links" style="display:flex;gap:6px;margin:4px 10px 6px;">'
         '<a id="discord-link" href="https://discord.gg/ywNFceuAd" '
@@ -6987,6 +6999,47 @@ RENDER.portal=async()=>{
   let currentName=window._portalTargetName||(servers[0]&&servers[0].name)||'Library Server';
   let useProxy=window._portalUseProxy!==undefined?window._portalUseProxy:true;
   let showShieldHelp=false;
+  let showAddShell=false;
+  let showEditShell=false;
+  let booksQuery='', booksLib='', booksSource='', booksData=null, booksLoading=false;
+  let musicQuery='', musicLib='', musicSource='', musicData=null, musicLoading=false;
+  let nowPlaying=null;
+
+  const SHELL_PRESETS=[
+    {type:'romm', name:'RomM', port:8080, keyLabel:'API Token (optional)'},
+    {type:'jellyemu', name:'Jellyfin / JellyEmu', port:8096, keyLabel:'Jellyfin API Key'},
+    {type:'ggrequestz', name:'GG Requestz', port:3000, keyLabel:'API Key (optional)'},
+    {type:'gaseous', name:'Gaseous', port:80, keyLabel:'API Key (optional)'},
+    {type:'retrom', name:'Retrom', port:5101, keyLabel:'API Key (optional)'},
+    {type:'gameyfin', name:'Gameyfin', port:8080, keyLabel:'API Key (optional)'},
+    {type:'komga', name:'Komga (Comics & Books)', port:25600, keyLabel:'Komga API Key (X-API-Key)'},
+    {type:'kavita', name:'Kavita (Books & Guides)', port:5000, keyLabel:'Kavita API Key'},
+    {type:'plex', name:'Plex (Music & Media)', port:32400, keyLabel:'Plex Token (X-Plex-Token)'},
+    {type:'navidrome', name:'Navidrome (Music)', port:4533, keyLabel:'API Token (optional)'},
+    {type:'webapp', name:'Custom Web App', port:80, keyLabel:'API Key / Token (optional)'},
+  ];
+  let addPreset=SHELL_PRESETS[0];
+
+  const loadBooks=async()=>{
+    booksLoading=true; draw();
+    const qs=new URLSearchParams();
+    if(booksQuery) qs.set('q',booksQuery);
+    if(booksSource) qs.set('source',booksSource);
+    if(booksLib) qs.set('library_id',booksLib);
+    booksData=await j('/api/v1/media/books?'+qs.toString()).catch(()=>({sources:[],libraries:[],items:[],manuals:[],total:0}));
+    booksLoading=false;
+    if(current()&&tab==='books') draw();
+  };
+  const loadMusic=async()=>{
+    musicLoading=true; draw();
+    const qs=new URLSearchParams();
+    if(musicQuery) qs.set('q',musicQuery);
+    if(musicSource) qs.set('source',musicSource);
+    if(musicLib) qs.set('library_id',musicLib);
+    musicData=await j('/api/v1/media/music?'+qs.toString()).catch(()=>({sources:[],libraries:[],albums:[],tracks:[],total:0}));
+    musicLoading=false;
+    if(current()&&tab==='music') draw();
+  };
 
   const isConfiguredOrigin=(u)=>{
     if(!u) return false;
@@ -7001,6 +7054,8 @@ RENDER.portal=async()=>{
     viewGen++;
     const tabBar=`<div class="cat-bar" style="margin-bottom:14px">
       <span class="chip${tab==='shell'?' on':''}" data-ptab="shell">Library app</span>
+      <span class="chip${tab==='books'?' on':''}" data-ptab="books">Books, Comics &amp; Manuals</span>
+      <span class="chip${tab==='music'?' on':''}" data-ptab="music">Music &amp; Soundtracks</span>
       <span class="chip${tab==='fleet'?' on':''}" data-ptab="fleet">Devices</span>
     </div>`;
 
@@ -7018,17 +7073,61 @@ RENDER.portal=async()=>{
         : '';
       const popOutHref=effectiveProxy?frameSrc:(activeSrv?(activeSrv.public_url||activeSrv.url):currentUrl);
 
+      const addShellPanel=showAddShell?`<div class="panel-note" style="margin-bottom:12px;border-left-color:var(--acc)">
+        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+          <b>Add a Library or Companion Shell</b>
+          <button class="btn ghost sm" id="portal-add-close">Close</button>
+        </div>
+        <div class="cat-bar" style="margin-bottom:10px;flex-wrap:wrap">
+          ${SHELL_PRESETS.map(p=>`<button type="button" class="chip${addPreset.type===p.type?' on':''}" data-addpreset="${esc(p.type)}">${esc(p.name)}</button>`).join('')}
+        </div>
+        <div class="panels" style="margin-bottom:8px">
+          <div class="field"><label>Display Name</label><input id="add-sh-name" value="${esc(addPreset.name)}"></div>
+          <div class="field"><label>Server URL (LAN or HTTPS)</label><input id="add-sh-url" placeholder="http://192.168.0.50:${addPreset.port}"></div>
+          <div class="field"><label>Public Browser URL (optional)</label><input id="add-sh-pub" placeholder="https://app.example.com"></div>
+          <div class="field"><label>${esc(addPreset.keyLabel)}</label><input id="add-sh-key" type="password" placeholder="Optional API key / token"></div>
+        </div>
+        <div class="row">
+          <button class="btn" id="portal-add-save">Save &amp; Open Shell</button>
+          <span class="help" id="portal-add-msg"></span>
+        </div>
+      </div>`:'';
+
+      const editShellPanel=(showEditShell&&activeSrv)?`<div class="panel-note" style="margin-bottom:12px;border-left-color:var(--acc)">
+        <div class="row" style="justify-content:space-between;align-items:center;margin-bottom:8px">
+          <b>Edit Shell: ${esc(activeSrv.name)} <span class="n">(${esc(activeSrv.type||'library')})</span></b>
+          <button class="btn ghost sm" id="portal-edit-close">Close</button>
+        </div>
+        <div class="panels" style="margin-bottom:8px">
+          <div class="field"><label>Label / Display Name</label><input id="edit-sh-name" value="${esc(activeSrv.name||'')}"></div>
+          <div class="field"><label>Server URL (LAN or HTTPS)</label><input id="edit-sh-url" value="${esc(activeSrv.url||'')}"></div>
+          <div class="field"><label>Public Browser URL (optional)</label><input id="edit-sh-pub" value="${esc(activeSrv.public_url||'')}"></div>
+          <div class="field"><label>API Key / Token (leave blank to keep existing)</label><input id="edit-sh-key" type="password" placeholder="Keep existing"></div>
+        </div>
+        <div class="row" style="justify-content:space-between;flex-wrap:wrap">
+          <div class="row">
+            <button class="btn" id="portal-edit-save">Save Changes</button>
+            <span class="help" id="portal-edit-msg"></span>
+          </div>
+          ${activeSrv.id?`<button class="btn ghost sm" id="portal-edit-del" style="color:var(--bad,#ef4444)">Remove Shell</button>`:''}
+        </div>
+      </div>`:'';
+
       $('#page').innerHTML=`<div class="card">
         <h3>Your library app</h3>
-        <p class="help">Open your configured library frontend (<b>RomM</b>, <b>Jellyfin / JellyEmu</b>, <b>Retrom</b>, <b>Gaseous</b>, <b>Gameyfin</b>, or <b>GG Requestz</b>) right inside ROMarr, or pop it out in a new tab. Add or edit library servers in <a href="#libraries">Settings → Libraries</a>.</p>
+        <p class="help">Open any configured library or companion app (<b>RomM</b>, <b>Jellyfin / JellyEmu</b>, <b>GG Requestz</b>, <b>Gaseous</b>, <b>Retrom</b>, <b>Gameyfin</b>, <b>Komga</b>, <b>Kavita</b>, <b>Plex</b>, <b>Navidrome</b>, or any custom web app) right inside ROMarr.</p>
         ${tabBar}
-        <div class="row" style="margin-bottom:10px">
-          ${srvBtns||'<span class="help">No library server configured yet — add one in <a href="#libraries">Settings → Libraries</a> or enter a URL below.</span>'}
+        <div class="row" style="margin-bottom:10px;flex-wrap:wrap">
+          ${srvBtns||'<span class="help">No library server configured yet — click <b>+ Add Shell</b> or enter a URL below.</span>'}
+          <button class="btn ghost" id="portal-add-btn">+ Add Shell</button>
+          ${activeSrv?`<button class="btn ghost" id="portal-edit-btn" title="Rename label or edit URL / credentials">✎ Edit Shell</button>`:''}
           <input id="portal-url" placeholder="http://192.168.1.50:8080" value="${esc(currentUrl)}" style="flex:1;min-width:220px;padding:7px 11px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:var(--r-sm)">
           <button class="btn" id="portal-load">Open</button>
           <button class="btn ghost" id="portal-rescan">Refresh Library</button>
           ${currentUrl?`<a class="btn ghost" id="portal-popout" href="${esc(popOutHref)}" target="_blank" rel="noopener noreferrer">Open in New Tab ↗</a>`:''}
         </div>
+        ${addShellPanel}
+        ${editShellPanel}
         <details class="adv" style="margin-bottom:10px"><summary>Advanced library actions (1G1R preview, Netplay hash seed, Same-Origin proxy toggle)</summary>
           <div class="row" style="margin-top:8px;flex-wrap:wrap">
             <button class="btn ghost" id="portal-1g1r">Preview 1G1R (Igir)</button>
@@ -7049,9 +7148,85 @@ RENDER.portal=async()=>{
                <iframe id="portal-frame" src="${esc(frameSrc)}" style="width:100%;height:100%;border:0"
                  allow="fullscreen; gamepad; autoplay; clipboard-read; clipboard-write"></iframe>
              </div>`
-          : `<div class="empty-cat"><b>No library server selected</b>Choose a configured library above, add one in <a href="#libraries">Settings → Libraries</a>, or paste a URL to open it here.</div>`}
+          : `<div class="empty-cat"><b>No library server selected</b>Choose a configured library above, click <b>+ Add Shell</b>, or paste a URL to open it here.</div>`}
       </div>`;
 
+      $('#portal-add-btn').onclick=()=>{ showAddShell=!showAddShell; if(showAddShell) showEditShell=false; draw(); };
+      const editBtn=$('#portal-edit-btn');
+      if(editBtn) editBtn.onclick=()=>{ showEditShell=!showEditShell; if(showEditShell) showAddShell=false; draw(); };
+      if(showEditShell&&activeSrv){
+        $('#portal-edit-close').onclick=()=>{ showEditShell=false; draw(); };
+        $('#portal-edit-save').onclick=async()=>{
+          const name=$('#edit-sh-name').value.trim()||activeSrv.name;
+          const url=$('#edit-sh-url').value.trim();
+          const public_url=$('#edit-sh-pub').value.trim();
+          const api_key=$('#edit-sh-key').value.trim();
+          if(!url||!/^https?:\/\//i.test(url)){
+            $('#portal-edit-msg').textContent='Enter a valid http:// or https:// URL.';
+            return;
+          }
+          $('#portal-edit-msg').textContent='Saving…';
+          const payload={...activeSrv,name,url,public_url};
+          if(api_key) payload.api_key=api_key;
+          const r=await j('/api/v1/library',{
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify(payload),
+          }).catch(e=>({error:String(e)}));
+          if(r&&r.error){ $('#portal-edit-msg').textContent=r.error; return; }
+          activeSrv.name=name; activeSrv.url=url; activeSrv.public_url=public_url;
+          if(r&&r.id) activeSrv.id=r.id;
+          currentUrl=url; currentName=name;
+          window._portalTargetUrl=currentUrl; window._portalTargetName=currentName;
+          showEditShell=false;
+          toast('Updated shell: '+name);
+          draw();
+        };
+        const delBtn=$('#portal-edit-del');
+        if(delBtn) delBtn.onclick=async()=>{
+          if(!activeSrv.id) return;
+          await fetch('/api/v1/library/'+encodeURIComponent(activeSrv.id),{method:'DELETE'}).catch(()=>null);
+          const idx=servers.indexOf(activeSrv);
+          if(idx>=0) servers.splice(idx,1);
+          currentUrl=(servers[0]&&servers[0].url)||'';
+          currentName=(servers[0]&&servers[0].name)||'Library Server';
+          window._portalTargetUrl=currentUrl; window._portalTargetName=currentName;
+          showEditShell=false;
+          toast('Removed shell: '+activeSrv.name);
+          draw();
+        };
+      }
+      if(showAddShell){
+        $('#portal-add-close').onclick=()=>{ showAddShell=false; draw(); };
+        document.querySelectorAll('[data-addpreset]').forEach(b=>b.onclick=()=>{
+          addPreset=SHELL_PRESETS.find(p=>p.type===b.dataset.addpreset)||SHELL_PRESETS[0];
+          draw();
+        });
+        $('#portal-add-save').onclick=async()=>{
+          const name=$('#add-sh-name').value.trim()||addPreset.name;
+          const url=$('#add-sh-url').value.trim();
+          const public_url=$('#add-sh-pub').value.trim();
+          const api_key=$('#add-sh-key').value.trim();
+          if(!url||!/^https?:\/\//i.test(url)){
+            $('#portal-add-msg').textContent='Enter a valid http:// or https:// URL.';
+            return;
+          }
+          $('#portal-add-msg').textContent='Saving shell…';
+          const r=await j('/api/v1/library',{
+            method:'POST',
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({name,type:addPreset.type,url,public_url,api_key,enable:true}),
+          }).catch(e=>({error:String(e)}));
+          if(r&&r.error){ $('#portal-add-msg').textContent=r.error; return; }
+          const saved={id:r.id||'',name,type:addPreset.type,url,public_url};
+          servers.push(saved);
+          currentUrl=url; currentName=name;
+          window._portalTargetUrl=currentUrl; window._portalTargetName=currentName;
+          showAddShell=false;
+          toast('Added shell: '+name);
+          draw();
+        };
+      }
       if(effectiveProxy) $('#portal-popout').addEventListener('click',e=>{
         try{
           const opened=new URL($('#portal-frame').contentWindow.location.href);
@@ -7092,6 +7267,103 @@ RENDER.portal=async()=>{
         const r=await fetch('/api/v1/hub/igir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input_dirs:[libPath],output_dir:libPath+'/{romm}',dry_run:true,preview_only:true})}).then(x=>x.json()).catch(()=>({}));
         $('#portal-status').innerHTML='<div class="panel-note" style="border-left-color:var(--ok)"><b>Igir 1G1R Preview Command (changes nothing):</b><br><code>'+esc(r.command||'')+'</code></div>';
       };
+    } else if(tab==='books'){
+      if(!booksData&&!booksLoading) loadBooks();
+      const d=booksData||{sources:[],libraries:[],items:[],manuals:[],total:0};
+      const srcPills=(d.sources||[]).map(s=>`<span class="pill" style="${s.connected?'border-color:var(--ok);color:var(--ok)':'border-color:var(--warn,#f59e0b)'}">${esc(s.name)}${s.connected?' ✓':(s.error?' · '+esc(s.error):'')}</span>`).join(' ');
+      const libChips=`<button class="chip${!booksLib&&!booksSource?' on':''}" data-blib="" data-bsrc="">All</button>`
+        + (d.libraries||[]).map(l=>`<button class="chip${booksLib===l.id?' on':''}" data-blib="${esc(l.id)}" data-bsrc="${esc(l.source)}">${esc(l.name)} <span class="n">(${esc(l.source)})</span></button>`).join('')
+        + `<button class="chip${booksSource==='manual'?' on':''}" data-blib="" data-bsrc="manual">Game Manuals <span class="n">(${(d.manuals||[]).length})</span></button>`;
+      const cards=(d.items||[]).map(it=>`<div class="pcard" style="display:flex;flex-direction:column;gap:6px">
+        ${it.cover_url?`<img src="${esc(it.cover_url)}" alt="" loading="lazy" style="width:100%;height:180px;object-fit:cover;border-radius:6px;background:var(--bg)">`:''}
+        <h4 style="margin:0;font-size:13.5px">${esc(it.title)}</h4>
+        <div class="meta"><span class="pill">${esc(it.library)}</span><span class="pill">${esc(it.source_label)}</span></div>
+        ${it.subtitle?`<div class="help" style="margin:0">${esc(it.subtitle)}</div>`:''}
+        <div class="row" style="margin-top:auto">
+          ${it.shell_url?`<button class="btn sm ghost" data-openshell="${esc(it.shell_url)}" data-openname="${esc(it.source_label)}">Open Shell</button>`:''}
+          ${it.open_url?`<a class="btn sm" href="${esc(it.open_url)}" target="_blank" rel="noopener noreferrer">Read ↗</a>`:''}
+        </div>
+      </div>`).join('');
+      const manualCards=(d.manuals||[]).map(m=>`<div class="pcard" style="display:flex;flex-direction:column;gap:6px">
+        <h4 style="margin:0;font-size:13.5px">📘 ${esc(m.title)}</h4>
+        <div class="meta"><span class="pill">${esc(m.library)}</span><span class="pill">${esc(m.source_label)}</span></div>
+        <div class="help" style="margin:0">${esc(m.subtitle||'')}</div>
+        ${m.url?`<div class="row" style="margin-top:auto"><a class="btn sm" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">Open Manual ↗</a></div>`:''}
+      </div>`).join('');
+      $('#page').innerHTML=`<div class="card">
+        <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap">
+          <h3 style="margin:0">Books, Comics &amp; Game Manuals</h3>
+          <div class="row">${srcPills} <button class="btn ghost sm" id="books-add-komga">+ Add Komga / Kavita</button></div>
+        </div>
+        <p class="help" style="margin-top:6px">Browse your <b>Komga</b> comics, ebooks, tabletop RPGs (D&amp;D, Pathfinder, Warhammer), <b>Jellyfin</b> books, and <b>Game Manuals</b> side-by-side inside ROMarr.</p>
+        ${tabBar}
+        <div class="row" style="margin-bottom:10px">
+          <input id="books-q" value="${esc(booksQuery)}" placeholder="Search comics, books, tabletop RPGs, or game manuals…" style="flex:1;min-width:220px;padding:7px 11px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:var(--r-sm)">
+          <button class="btn" id="books-search">Search</button>
+          <button class="btn ghost" id="books-refresh">Refresh</button>
+        </div>
+        <div class="cat-bar" style="margin-bottom:12px;flex-wrap:wrap">${libChips}</div>
+        ${booksLoading?'<p class="help" role="status">Loading Komga, Jellyfin books &amp; game manuals…</p>':''}
+        ${cards?`<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px;margin-bottom:16px">${cards}</div>`:(!booksLoading&&!manualCards?'<div class="empty-cat"><b>No books, comics, or manuals matched</b>Connect Komga or Jellyfin Books via <b>+ Add Shell</b>, or add game manuals to your library.</div>':'')}
+        ${manualCards?`<h4 style="margin:12px 0 8px">Game Manuals (${(d.manuals||[]).length})</h4><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px">${manualCards}</div>`:''}
+      </div>`;
+      $('#books-search').onclick=()=>{ booksQuery=$('#books-q').value.trim(); loadBooks(); };
+      $('#books-q').onkeydown=(e)=>{ if(e.key==='Enter'){ booksQuery=$('#books-q').value.trim(); loadBooks(); } };
+      $('#books-refresh').onclick=()=>loadBooks();
+      $('#books-add-komga').onclick=()=>{ addPreset=SHELL_PRESETS.find(p=>p.type==='komga')||SHELL_PRESETS[0]; showAddShell=true; tab='shell'; window._portalTab='shell'; draw(); };
+      document.querySelectorAll('[data-blib]').forEach(b=>b.onclick=()=>{ booksLib=b.dataset.blib; booksSource=b.dataset.bsrc; loadBooks(); });
+      document.querySelectorAll('[data-openshell]').forEach(b=>b.onclick=()=>{ currentUrl=b.dataset.openshell; currentName=b.dataset.openname; window._portalTargetUrl=currentUrl; window._portalTargetName=currentName; tab='shell'; window._portalTab='shell'; draw(); });
+    } else if(tab==='music'){
+      if(!musicData&&!musicLoading) loadMusic();
+      const d=musicData||{sources:[],libraries:[],albums:[],tracks:[],total:0};
+      const srcPills=(d.sources||[]).map(s=>`<span class="pill" style="${s.connected?'border-color:var(--ok);color:var(--ok)':'border-color:var(--warn,#f59e0b)'}">${esc(s.name)}${s.connected?' ✓':(s.error?' · '+esc(s.error):'')}</span>`).join(' ');
+      const libChips=`<button class="chip${!musicLib&&!musicSource?' on':''}" data-mlib="" data-msrc="">All</button>`
+        + (d.libraries||[]).map(l=>`<button class="chip${musicLib===l.id?' on':''}" data-mlib="${esc(l.id)}" data-msrc="${esc(l.source)}">${esc(l.name)} <span class="n">(${esc(l.source)})</span></button>`).join('');
+      const playerBar=nowPlaying?`<div class="panel-note" style="margin-bottom:12px;border-left-color:var(--ok);display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+        <div><b>Now Playing:</b> ${esc(nowPlaying.title)}${nowPlaying.artist?' — '+esc(nowPlaying.artist):''} <span class="pill">${esc(nowPlaying.source_label)}</span></div>
+        <audio id="romarr-music-audio" controls autoplay src="${esc(nowPlaying.stream_url)}" style="flex:1;min-width:260px;height:34px"></audio>
+      </div>`:'';
+      const albumCards=(d.albums||[]).map(a=>`<div class="pcard" style="display:flex;flex-direction:column;gap:6px">
+        ${a.cover_url?`<img src="${esc(a.cover_url)}" alt="" loading="lazy" style="width:100%;height:160px;object-fit:cover;border-radius:6px;background:var(--bg)">`:''}
+        <h4 style="margin:0;font-size:13.5px">${esc(a.title)}</h4>
+        <div class="help" style="margin:0">${esc(a.artist||a.library)}${a.year?' · '+esc(a.year):''}</div>
+        <div class="meta"><span class="pill">${esc(a.source_label)}</span></div>
+      </div>`).join('');
+      const trackRows=(d.tracks||[]).map((t,idx)=>`<div class="row" style="padding:7px 10px;border-bottom:1px solid var(--line);align-items:center;justify-content:space-between;gap:10px">
+        <div style="min-width:0;flex:1">
+          <b>${esc(t.title)}</b>
+          <span class="help" style="margin-left:8px">${esc(t.artist||'')}${t.album?' · '+esc(t.album):''}</span>
+        </div>
+        <span class="pill">${esc(t.source_label)}</span>
+        <button class="btn sm" data-playidx="${idx}">▶ Play</button>
+      </div>`).join('');
+      $('#page').innerHTML=`<div class="card">
+        <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap">
+          <h3 style="margin:0">Music &amp; Game Soundtracks</h3>
+          <div class="row">${srcPills} <button class="btn ghost sm" id="music-add-plex">+ Add Plex / Navidrome</button></div>
+        </div>
+        <p class="help" style="margin-top:6px">Stream your <b>Plex</b> and <b>Jellyfin</b> music &amp; game soundtrack libraries directly inside ROMarr.</p>
+        ${tabBar}
+        ${playerBar}
+        <div class="row" style="margin-bottom:10px">
+          <input id="music-q" value="${esc(musicQuery)}" placeholder="Search albums, artists, or game soundtracks…" style="flex:1;min-width:220px;padding:7px 11px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:var(--r-sm)">
+          <button class="btn" id="music-search">Search</button>
+          <button class="btn ghost" id="music-refresh">Refresh</button>
+        </div>
+        <div class="cat-bar" style="margin-bottom:12px;flex-wrap:wrap">${libChips}</div>
+        ${musicLoading?'<p class="help" role="status">Loading Plex &amp; Jellyfin music libraries…</p>':''}
+        ${trackRows?`<h4 style="margin:10px 0 6px">Playable Tracks (${(d.tracks||[]).length})</h4><div style="border:1px solid var(--line);border-radius:var(--r-md);margin-bottom:16px">${trackRows}</div>`:''}
+        ${albumCards?`<h4 style="margin:10px 0 6px">Albums (${(d.albums||[]).length})</h4><div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:12px">${albumCards}</div>`:(!musicLoading&&!trackRows?'<div class="empty-cat"><b>No music libraries matched</b>Connect Plex or Jellyfin Music via <b>+ Add Shell</b> to browse and stream soundtracks here.</div>':'')}
+      </div>`;
+      $('#music-search').onclick=()=>{ musicQuery=$('#music-q').value.trim(); loadMusic(); };
+      $('#music-q').onkeydown=(e)=>{ if(e.key==='Enter'){ musicQuery=$('#music-q').value.trim(); loadMusic(); } };
+      $('#music-refresh').onclick=()=>loadMusic();
+      $('#music-add-plex').onclick=()=>{ addPreset=SHELL_PRESETS.find(p=>p.type==='plex')||SHELL_PRESETS[0]; showAddShell=true; tab='shell'; window._portalTab='shell'; draw(); };
+      document.querySelectorAll('[data-mlib]').forEach(b=>b.onclick=()=>{ musicLib=b.dataset.mlib; musicSource=b.dataset.msrc; loadMusic(); });
+      document.querySelectorAll('[data-playidx]').forEach(b=>b.onclick=()=>{
+        const tr=(d.tracks||[])[Number(b.dataset.playidx)];
+        if(tr){ nowPlaying=tr; draw(); }
+      });
     } else if(!fleet){
       $('#page').innerHTML=`<div class="card">${tabBar}<p class="help" role="status">Loading devices…</p></div>`;
     } else if(tab==='fleet'){
