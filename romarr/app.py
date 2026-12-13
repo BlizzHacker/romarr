@@ -17930,7 +17930,7 @@ def make_handler(service: ROMarr):
                 if not game:
                     return self._json(400, {"error": "game is required"})
                 return self._json(200, service.search(game, (query.get("platform") or [""])[0]))
-            if route.path.startswith("/sso/") and "\r" not in self.path and "\n" not in self.path:
+            if route.path.startswith("/sso/"):
                 jf_origin = ""
                 for lib in (service.store.settings.get("libraries") or []):
                     if not isinstance(lib, dict):
@@ -17938,12 +17938,16 @@ def make_handler(service: ROMarr):
                     kind = str(lib.get("type") or lib.get("kind") or "").lower()
                     if kind in ("jellyemu", "jellyfin") and lib.get("enable", True):
                         candidate = str(lib.get("public_url") or lib.get("url") or "").strip().rstrip("/")
-                        if candidate.startswith(("http://", "https://")):
+                        if candidate.startswith(("http://", "https://")) and "\r" not in candidate and "\n" not in candidate:
                             jf_origin = candidate
                             break
                 if jf_origin:
+                    from urllib.parse import quote as _url_quote, urlencode as _url_encode
+                    safe_path = _url_quote(route.path.replace("\r", "").replace("\n", ""), safe="/-._~")
+                    safe_qs = _url_encode(query, doseq=True) if query else ""
+                    target_loc = f"{jf_origin}{safe_path}" + (f"?{safe_qs}" if safe_qs else "")
                     self.send_response(302)
-                    self.send_header("Location", jf_origin + self.path)
+                    self.send_header("Location", target_loc)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
