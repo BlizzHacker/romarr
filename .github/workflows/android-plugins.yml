@@ -249,42 +249,44 @@ jobs:
               redroid/redroid@sha256:0d774872e66ba99306c3e21172b251485bbb794cfb8f8e754add99d3e75f050e \
               androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
           }
-          start_redroid
           diagnose() {
             docker inspect --format '{{json .State}}' romarr-android-arm64
             docker exec romarr-android-arm64 /system/bin/getprop sys.boot_completed || true
             docker exec romarr-android-arm64 /system/bin/getprop init.svc.adbd || true
+            docker exec romarr-android-arm64 /system/bin/logcat -b crash -d -t 80 || true
             docker exec romarr-android-arm64 /system/bin/logcat -d -t 80 || true
             sudo dmesg | grep -Ei 'binder|android|redroid|cgroup|audit.*denied|oom' | tail -45 || true
           }
-          retried=0
-          for attempt in {1..150}; do
-            if [[ "$(docker inspect --format '{{.State.Running}}' romarr-android-arm64)" != true ]]; then
-              code=$(docker inspect --format '{{.State.ExitCode}}' romarr-android-arm64 || true)
-              if [[ "$code" == 129 && "$retried" == 0 ]]; then
-                echo "Redroid exited early with status 129; retrying once."
-                retried=1
-                start_redroid
-                sleep 2
-                continue
+          for boot_attempt in 1 2; do
+            adb disconnect 127.0.0.1:5555 || true
+            start_redroid
+            deadline=$((SECONDS + 330))
+            while (( SECONDS < deadline )); do
+              if [[ "$(docker inspect --format '{{.State.Running}}' romarr-android-arm64)" != true ]]; then
+                code=$(docker inspect --format '{{.State.ExitCode}}' romarr-android-arm64)
+                if [[ "$code" != 129 ]]; then
+                  diagnose
+                  exit 1
+                fi
+                echo "Redroid exited early with status 129 on boot attempt $boot_attempt/2."
+                break
               fi
-              diagnose
-              exit 1
-            fi
-            timeout 5s adb connect 127.0.0.1:5555 || true
-            boot=$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
-            printf 'Boot check %s/150: %s\n' "$attempt" "${boot:-waiting}"
-            if [[ "$boot" == 1 ]]; then
-              abi=$(adb -s 127.0.0.1:5555 shell getprop ro.product.cpu.abi | tr -d '\r')
-              sdk=$(timeout 5s adb -s 127.0.0.1:5555 shell getprop ro.build.version.sdk | tr -d '\r')
-              printf 'Android runtime ABI: %s, API level: %s\n' "$abi" "$sdk"
-              test "$abi" = arm64-v8a
-              test "$sdk" = 36
-              exit 0
-            fi
-            sleep 2
+              timeout 5s adb connect 127.0.0.1:5555 || true
+              boot=$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
+              printf 'Boot attempt %s/2: %s\n' "$boot_attempt" "${boot:-waiting}"
+              if [[ "$boot" == 1 ]]; then
+                abi=$(timeout 5s adb -s 127.0.0.1:5555 shell getprop ro.product.cpu.abi | tr -d '\r')
+                sdk=$(timeout 5s adb -s 127.0.0.1:5555 shell getprop ro.build.version.sdk | tr -d '\r')
+                printf 'Android runtime ABI: %s, API level: %s\n' "$abi" "$sdk"
+                test "$abi" = arm64-v8a
+                test "$sdk" = 36
+                exit 0
+              fi
+              sleep 2
+            done
+            echo "Android did not finish booting on attempt $boot_attempt/2."
+            diagnose
           done
-          diagnose
           exit 1
       - name: Run the starter-plugin instrumentation on ARM64
         shell: bash
