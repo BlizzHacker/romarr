@@ -975,6 +975,7 @@ class ROMarr:
         self._candidates: dict[str, dict] = {}
         self._lock = threading.Lock()
         self._audit_quarantine_lock = threading.Lock()
+        self._quarantine_revision = 0
         self._audit_state: dict = {}
         self._audit_thread = None
         self._audit_platform_lock = threading.Lock()
@@ -1637,7 +1638,7 @@ class ROMarr:
                                     on_disk += len(batch)
                                 self._library_scan["read"] = len(shelf)
                                 self._count_split = {"total": total, "on_disk": on_disk,
-                                                     "catalogued": catalogued}
+                                                     "catalogued": catalogued, "partial": True}
                                 self._publish_if_current(generation, shelf, "", partial=True)
                             if read_error is not None:
                                 raise read_error
@@ -1675,7 +1676,7 @@ class ROMarr:
                     # three still come from the same place, which is the
                     # property that stops them disagreeing.
                     self._count_split = {"total": total, "on_disk": on_disk,
-                                         "catalogued": catalogued}
+                                         "catalogued": catalogued, "partial": True}
                 except Exception as err:
                     # The count is a summary, not the read. A slow server-side
                     # count (issue #216: RomM's filtered total took 6-10 s on
@@ -1735,7 +1736,7 @@ class ROMarr:
                     total = None
                 self._count_cache = (total, time.monotonic())
                 self._count_split = {"total": total, "on_disk": on_disk,
-                                     "catalogued": catalogued}
+                                     "catalogued": catalogued, "partial": not ok}
                 self._publish_if_current(generation, shelf, "; ".join(failures),
                                          partial=not ok or self._library_scan["limit_reached"])
                 complete = ok and not self._library_scan["limit_reached"]
@@ -9185,7 +9186,7 @@ class ROMarr:
         if total is None:
             total = self._count_cache[0]
         on_disk, catalogued = split.get("on_disk"), split.get("catalogued")
-        counted_from = "library server"
+        counted_from = "partial refresh" if split.get("partial") else "library server"
         if on_disk is None or catalogued is None:
             games, _, _ = self._library_cache
             if games:
@@ -10193,9 +10194,12 @@ class ROMarr:
                              "file hashes, so netplay cannot be seeded from "
                              "it -- run an audit instead"}
         from .dat import VERIFIED
+        from .quarantine import manifests
 
         added = offset = seen = confirmed = 0
         truncated = ""
+        quarantine_snapshot = None
+        quarantined = set()
         while offset < 500_000:
             try:
                 page, raw = client.hashes(limit=500, offset=offset)
@@ -10215,17 +10219,19 @@ class ROMarr:
             if not raw:
                 break
             seen += raw
-            from .quarantine import manifests
             with self._audit_quarantine_lock:
                 library_root = self.library.resolve()
-                quarantined = {
-                    library_root / journal["platform"] / entry["original"]
-                    for journal in manifests(library_root)
-                    for entry in journal.get("entries", [])
-                    if entry.get("status") in ("pending", "quarantined", "recovery_needed", "restoring")
-                    and isinstance(journal.get("platform"), str)
-                    and isinstance(entry.get("original"), str)
-                }
+                snapshot = library_root, getattr(self, "_quarantine_revision", 0)
+                if snapshot != quarantine_snapshot:
+                    quarantined = {
+                        library_root / journal["platform"] / entry["original"]
+                        for journal in manifests(library_root)
+                        for entry in journal.get("entries", [])
+                        if entry.get("status") in ("pending", "quarantined", "recovery_needed", "restoring")
+                        and isinstance(journal.get("platform"), str)
+                        and isinstance(entry.get("original"), str)
+                    }
+                    quarantine_snapshot = snapshot
                 for row in page:
                     path = row.get("path") or ""
                     if path and (library_root / path).resolve() in quarantined:
@@ -12289,6 +12295,7 @@ class ROMarr:
                             "sha1": entry.sha1, "name": entry.name,
                             "platform": entry.platform, "physical_sha1": row["sha1"]}
             try:
+                self._quarantine_revision = getattr(self, "_quarantine_revision", 0) + 1
                 result = quarantine(library_root, root, candidates, allowed,
                                     require_keeper=kind == "duplicate",
                                     indexed_dumps=indexed_dumps)
@@ -12299,6 +12306,11 @@ class ROMarr:
             moved = {f"{root.name}/{Path(entry['original']).as_posix()}"
                      for entry in result["entries"]}
             if moved:
+                self.hashes.move_paths({
+                    f"{root.name}/{entry['original']}": f"{root.name}/{entry['keeper']}"
+                    for entry in result["entries"]
+                    if entry.get("keeper") and entry.get("status") == "quarantined"
+                }, root=library_root)
                 self.hashes.remove_paths(moved, root=library_root)
             if kind == "bad-dump" and moved:
                 if any(row["same_as"] in moved and row["file"] not in moved
@@ -12317,6 +12329,7 @@ class ROMarr:
             if self._audit_state.get("status") == "running":
                 return {"error": "wait for the current library audit to finish"}
             try:
+                self._quarantine_revision = getattr(self, "_quarantine_revision", 0) + 1
                 result = restore(self.library, manifest_id, entry_id, include_path=True)
                 restored_path = result.pop("restored_path", None)
                 scope = getattr(self, "_audit_scope", None)
@@ -12331,7 +12344,10 @@ class ROMarr:
                         self.hashes.add(indexed["sha1"], indexed["name"], indexed["platform"],
                                         verified=False, path=indexed["path"],
                                         physical_sha1=indexed["physical_sha1"])
-                    self.hashes.save()
+                    try:
+                        self.hashes.save(strict=True)
+                    except OSError as err:
+                        result["index_warning"] = f"File restored, but the hash index was not saved: {err}"
                 return result
             except (OSError, ValueError) as err:
                 return {"error": str(err)}
@@ -12547,14 +12563,13 @@ class ROMarr:
             try:
                 result = rollback(library_root, manifest_id)
                 restored = [entry for entry in result.get("entries", [])
-                            if entry.get("status") == "rolled_back"
-                            and entry["target"] not in previously_restored]
+                            if entry.get("status") == "rolled_back"]
                 self.hashes.move_paths({
                     entry["target"]: entry["original"] for entry in restored},
                     root=library_root)
                 self._library_rename_state = {
                     "status": "rolled_back", "entries": result.get("entries", [])}
-                if restored:
+                if any(entry["target"] not in previously_restored for entry in restored):
                     self._invalidate_library_audit(platform_slug, library_root)
                 return result
             except (OSError, ValueError) as err:

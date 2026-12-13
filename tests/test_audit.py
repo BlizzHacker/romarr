@@ -178,9 +178,11 @@ def test_quarantine_and_restore_are_available_from_the_audit_result(tmp_path):
     svc.audit_library("snes")
     state = _wait_done(svc)
     assert len(state["duplicates"]) == 1
-    moved = svc.quarantine_duplicates("snes", [
-        {"file": state["duplicates"][0]["file"]}])
+    duplicate, = state["duplicates"]
+    svc.hashes.add(duplicate["sha1"], "Game", "snes", True, duplicate["file"])
+    moved = svc.quarantine_duplicates("snes", [{"file": duplicate["file"]}])
     assert moved["ok"]
+    assert svc.hashes.by_sha1(duplicate["sha1"]).path == duplicate["same_as"]
     assert len(svc.duplicate_quarantine_state()["manifests"]) == 1
     moved_path = shelf / moved["entries"][0]["original"]
     assert not moved_path.exists()

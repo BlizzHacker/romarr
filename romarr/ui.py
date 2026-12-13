@@ -8417,8 +8417,8 @@ RENDER.stats=async()=>{
       <div><b>${num(s.library_on_disk)}</b><span>On disk here</span></div>
       <div><b>${num(s.library_catalogued)}</b><span>Catalogue entries</span></div>
       <div><b>${num(s.library_games)}</b><span>Total known</span></div>
-      ${s.library_counted_from==='cached rows'&&s.library_split_total!==s.library_games
-        ?'<div><b>'+num(s.library_split_total)+'</b><span>Cached rows</span></div>':''}
+      ${s.library_counted_from==='partial refresh'||(s.library_counted_from==='cached rows'&&s.library_split_total!==s.library_games)
+        ?'<div><b>'+num(s.library_split_total)+'</b><span>'+(s.library_counted_from==='partial refresh'?'Partial refresh':'Cached rows')+'</span></div>':''}
       <div><b>${s.wanted}</b><span>Wanted</span></div>
       <div><b>${hours}h</b><span>Uptime</span></div>
       <div><b>${esc(playDuration(s.play_time?.seconds||0))}</b><span>Play time logged</span></div>
@@ -8530,8 +8530,9 @@ RENDER.stats=async()=>{
     syncAuditButton();
   });
   enhancePlatformSelect(auditPlatform,'Loading platforms…');
+  let auditPlatformRetry;
   const loadAuditPlatforms=async(attempt=0)=>{
-    if(!current()||loadingAuditPlatforms)return;
+    if(!current()||loadingAuditPlatforms||auditPlatformRetry!==undefined)return;
     loadingAuditPlatforms=true;
     const snapshot=await maintenanceRequest('/api/v1/audit/platforms?background=1',{},15000,true);
     if(!current())return;
@@ -8541,7 +8542,10 @@ RENDER.stats=async()=>{
       syncAuditButton();
       platformNote.hidden=false;
       platformNote.textContent='Loading platforms…';
-      setTimeout(()=>{if(current()&&!$('#stats-advanced-card').hidden)loadAuditPlatforms(attempt+1);},1000);
+      auditPlatformRetry=setTimeout(()=>{
+        auditPlatformRetry=undefined;
+        if(current()&&!$('#stats-advanced-card').hidden)loadAuditPlatforms(attempt+1);
+      },1000);
       return;
     }
     const selected=statsInputs.get('au-plat');
@@ -8651,6 +8655,10 @@ RENDER.stats=async()=>{
   // Resume an in-flight task when Stats opens, without overlapping polls.
   const watchMaintenance=(url,output,paint,isRunning)=>{
     let generation=0,timer;
+    const notice=document.createElement('div');
+    notice.className='row stats-controls';
+    notice.hidden=true;
+    output?.after(notice);
     const stop=()=>{clearTimeout(timer);return ++generation;};
     const refresh=async(token=stop(),failures=0)=>{
       if(!current()||token!==generation)return;
@@ -8661,13 +8669,15 @@ RENDER.stats=async()=>{
       clearTimeout(deadline);
       if(!current()||token!==generation)return;
       if(data&&(!data.error||['failed','stale'].includes(data.status))){
+        notice.hidden=true;
         paint(data);
         if(isRunning(data))timer=setTimeout(()=>refresh(token),2000);
       }else if(failures<3&&(controller.signal.aborted||!response||[500,502,503,504].includes(response.status))){
         timer=setTimeout(()=>refresh(token,failures+1),2000);
       }else if(output){
-        output.innerHTML='<div class="row stats-controls"><span class="help" role="status">Task status unavailable</span> <button type="button" class="btn ghost">Try Again</button></div>';
-        const retry=output.querySelector('button');
+        notice.hidden=false;
+        notice.innerHTML='<span class="help" role="status">Task status unavailable</span> <button type="button" class="btn ghost">Try Again</button>';
+        const retry=notice.querySelector('button');
         retry.onclick=()=>{
           retry.disabled=true;
           refresh();
@@ -8753,6 +8763,7 @@ RENDER.stats=async()=>{
           clearTimeout(deadline);
           if(result?.ok){
             restored++;
+            if(result.index_warning)errors.push(name+': '+result.index_warning);
             if(!current())continue;
             check.closest('li')?.remove();
             check.checked=false;
@@ -8765,6 +8776,7 @@ RENDER.stats=async()=>{
       await statsRestoreBatch;
       if(!current())return;
       if(restored)toast('Restored '+num(restored)+(restored===1?' file.':' files.'));
+      auditWatch.refresh();
       const refreshed=await refreshQuarantine();
       if(!current())return;
       if(errors.length){
@@ -8895,8 +8907,15 @@ RENDER.stats=async()=>{
           const count=result.entries.length;
           toast('Quarantined '+num(count)+(count===1?' file.':' files.'));
         }
-        if(!result||result.error)toast(result?.error||'Unable to quarantine selected files.');
+        if(result?.error)toast(result.error);
         await refreshQuarantine();
+        if(!result&&current()){
+          const notice=document.createElement('div');
+          notice.className='row stats-controls';
+          notice.innerHTML='<span class="help" role="status">Quarantine outcome unknown. Check the quarantine list before retrying.</span> <button type="button" class="btn ghost">Refresh Quarantine</button>';
+          notice.querySelector('button').onclick=()=>refreshQuarantine();
+          $('#au-quarantine')?.append(notice);
+        }
         if(!current())return;
         quarantineBusy=false;
         syncAuditButton();
@@ -8977,7 +8996,7 @@ RENDER.stats=async()=>{
       renameError.textContent='';
       statsResults.rename=true;
     }
-    if(preview?.status==='running')statsResults.rename=true;
+    if(['running','done'].includes(preview?.status))statsResults.rename=true;
     const a=statsResults.rename?preview||{}:{status:'never run'};
     if(a.status==='running'){
       rnOut.innerHTML='<p class="help">Checking files against the loaded DATs. This can take a while on a large platform.</p>';
@@ -9013,7 +9032,7 @@ RENDER.stats=async()=>{
             +'</small></li>').join('')+'</ul></details>':'');
       const prevPage=$('#rn-prev-page'), nextPage=$('#rn-next-page');
       const applyButton=$('#rn-apply'), rnList=$('#rn-list');
-      const matchesPreview=()=>renamePlatform.value===a.platform&&renameScope.value.trim()===(a.scope||'');
+      const matchesPreview=()=>Boolean(a.preview_id)&&renamePlatform.value===a.platform&&renameScope.value.trim()===(a.scope||'');
       let applying=false;
       const updateSelection=()=>{
         const n=rnList?.querySelectorAll('.rn-file:checked').length||0;
@@ -9050,6 +9069,7 @@ RENDER.stats=async()=>{
           body:JSON.stringify({platform:a.platform,files,preview_id:a.preview_id})},60000);
         if(!current())return;
         renamePreview.disabled=false;
+        auditWatch.refresh();
         if(!result||result.error){
           toast(result?.error||'Unable to rename files.');
           renameWatch.refresh();
@@ -9080,6 +9100,7 @@ RENDER.stats=async()=>{
         body:JSON.stringify({manifest_id:button.dataset.id})},60000);
       if(!current())return;
       renamePreview.disabled=false;
+      auditWatch.refresh();
       if(!result||result.error){
         toast(result?.error||'Unable to restore original names.');
         renameWatch.refresh();
