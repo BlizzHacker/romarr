@@ -410,7 +410,10 @@ def list_music_soundtracks(service, *, q: str = "", source: str = "",
             if r_sec.status_code == 200:
                 src_entry["connected"] = True
                 dirs = (r_sec.json().get("MediaContainer") or {}).get("Directory") or []
-                music_secs = [d for d in dirs if str(d.get("type") or "").lower() == "artist"]
+                music_secs = sorted(
+                    [d for d in dirs if str(d.get("type") or "").lower() == "artist"],
+                    key=lambda d: (0 if "music" in str(d.get("title") or "").lower() else 1, str(d.get("title") or "")),
+                )
                 for sec in music_secs:
                     skey = str(sec.get("key") or "")
                     stitle = str(sec.get("title") or "Music")
