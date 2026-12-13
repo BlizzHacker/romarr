@@ -54,3 +54,18 @@ public final class PairingProof {
     subprocess.run([java, "-cp", str(tmp_path), "org.romarr.android.PairingProof",
                     cli("https://romarr.example.org:8443/"), "https://romarr.example.org:8443"],
                    check=True, timeout=5)
+
+
+def test_qr_invitation_contains_the_canonical_link_and_quiet_zone():
+    from romarr.device_pairing import qr_invitation
+
+    address = "https://romarr.example.org:8443"
+    qr = qr_invitation(address)
+    assert qr["link"] == cli(address)
+    rows = qr["rows"]
+    assert len(rows) > 29
+    assert all(len(row) == len(rows) and set(row) <= {"0", "1"} for row in rows)
+    assert all("1" not in row for row in rows[:4] + rows[-4:])
+    assert all(row.startswith("0000") and row.endswith("0000") for row in rows)
+    with pytest.raises(ValueError):
+        qr_invitation("https://romarr.example.org/?apikey=never-include")

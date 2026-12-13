@@ -1,0 +1,2 @@
+-r ../requirements.txt
+rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz#sha256=3e783a5d43b946113b1e87a5494622cf44dd5c463df1f420b1635ef41b27a8fd
