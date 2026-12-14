@@ -1,0 +1,12 @@
+requests
+urllib3
+certifi
+charset-normalizer
+idna
+httpx
+httpcore
+h11
+anyio
+sniffio
+beautifulsoup4
+soupsieve

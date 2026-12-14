@@ -15723,11 +15723,12 @@ def make_handler(service: ROMarr):
                     header_list.append(("Vary", "Accept-Encoding"))
 
             self.send_response(code)
-            self.send_header("Content-Type", content_type)
+            safe_ct = str(content_type).replace("\r", "").replace("\n", "")
+            self.send_header("Content-Type", safe_ct)
             for name, value in header_list:
                 if "\r" in value or "\n" in value:
                     raise ValueError(f"line break in the {name} header")
-                self.send_header(name, value)
+                self.send_header(name, value.replace("\r", "").replace("\n", ""))
             self.send_header("Content-Length", str(len(body)))
             try:
                 self.end_headers()
@@ -18221,23 +18222,27 @@ def make_handler(service: ROMarr):
                         )
                         body_bytes = resp.content[:5 * 1024 * 1024]
                         self.send_response(resp.status_code)
-                        if resp.headers.get("Content-Type"):
-                            self.send_header("Content-Type", resp.headers["Content-Type"])
+                        resp_ct = resp.headers.get("Content-Type")
+                        if resp_ct:
+                            safe_resp_ct = str(resp_ct).replace("\r", "").replace("\n", "")
+                            self.send_header("Content-Type", safe_resp_ct)
                         loc = resp.headers.get("Location")
                         if loc and "\r" not in loc and "\n" not in loc:
-                            self.send_header("Location", loc)
+                            safe_loc = str(loc).replace("\r", "").replace("\n", "")
+                            self.send_header("Location", safe_loc)
                         raw_hdrs = getattr(resp.raw, "headers", None)
                         cookies = raw_hdrs.getlist("Set-Cookie") if raw_hdrs and hasattr(raw_hdrs, "getlist") else []
                         for ck in cookies:
                             if "\r" not in ck and "\n" not in ck:
-                                self.send_header("Set-Cookie", ck)
+                                safe_ck = str(ck).replace("\r", "").replace("\n", "")
+                                self.send_header("Set-Cookie", safe_ck)
                         self.send_header("Content-Length", str(len(body_bytes)))
                         self.end_headers()
                         if body_bytes:
                             self.wfile.write(body_bytes)
                         return
                     except Exception:
-                        target_loc = f"{jf_public}{suffix}"
+                        target_loc = f"{jf_public}{suffix}".replace("\r", "").replace("\n", "")
                         self.send_response(302)
                         self.send_header("Location", target_loc)
                         self.send_header("Content-Length", "0")
