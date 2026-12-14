@@ -27,11 +27,10 @@
     '.sfc': 'snes', '.smc': 'snes', '.n64': 'n64', '.z64': 'n64', '.v64': 'n64',
     '.nds': 'nds', '.3ds': '3ds', '.cia': '3ds',
     '.nsp': 'switch', '.nsz': 'switch', '.xci': 'switch', '.xcz': 'switch',
-    '.rvz': 'gc', '.wbfs': 'wii', '.wua': 'wiiu', '.wux': 'wiiu',
+    '.rvz': 'ngc', '.wbfs': 'wii', '.wua': 'wiiu', '.wux': 'wiiu',
     '.md': 'genesis', '.gen': 'genesis', '.sms': 'sms', '.gg': 'gamegear',
-    '.pce': 'tg16', '.a26': 'atari2600', '.lnx': 'lynx',
-    '.pbp': 'psp', '.cso': 'psp', '.gdi': 'dc', '.cdi': 'dc',
-    '.pkg': 'ps4'
+    '.pce': 'turbografx16--1', '.a26': 'atari2600', '.lnx': 'lynx',
+    '.pbp': 'psp', '.cso': 'psp', '.gdi': 'dc', '.cdi': 'dc'
   };
 
   const PATH_PLATFORM_HINTS = [
@@ -40,7 +39,7 @@
     [/\b(game\s*boy)\b/i, 'gb'],
     [/\b(super\s*nintendo|snes|sfc)\b/i, 'snes'],
     [/\b(nintendo\s*64|n64)\b/i, 'n64'],
-    [/\b(gamecube|ngc)\b/i, 'gc'],
+    [/\b(gamecube|ngc)\b/i, 'ngc'],
     [/\b(wii\s*u|wiiu)\b/i, 'wiiu'],
     [/\b(wii)\b/i, 'wii'],
     [/\b(nintendo\s*switch|switch)\b/i, 'switch'],
@@ -62,6 +61,16 @@
     [/\b(arcade|mame|fbneo)\b/i, 'arcade'],
     [/\b(dos|ms-?dos)\b/i, 'dos']
   ];
+
+  function decodeHtmlEntities(str) {
+    if (typeof str !== 'string' || !str.includes('&')) return str || '';
+    return str
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#0*39;|&apos;/gi, "'")
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>');
+  }
 
   function isSafeHttpOrMagnet(raw) {
     if (typeof raw !== 'string') return false;
@@ -214,9 +223,13 @@
   function guessPlatform(title, url, pageContext) {
     const ext = extOf(title) || extOf(url);
     if (EXT_TO_PLATFORM[ext]) return EXT_TO_PLATFORM[ext];
-    const hay = `${title || ''} ${url || ''} ${pageContext || ''}`;
+    const own = `${title || ''} ${url || ''}`;
     for (const [re, slug] of PATH_PLATFORM_HINTS) {
-      if (re.test(hay)) return slug;
+      if (re.test(own)) return slug;
+    }
+    const ctx = pageContext || '';
+    for (const [re, slug] of PATH_PLATFORM_HINTS) {
+      if (re.test(ctx)) return slug;
     }
     return '';
   }
@@ -235,16 +248,23 @@
 
     const addRaw = (rawHref, text) => {
       if (!rawHref) return;
-      const trimmed = rawHref.trim();
-      if (!trimmed || trimmed.startsWith('#') || trimmed.toLowerCase().startsWith('javascript:')) return;
+      const trimmed = decodeHtmlEntities(rawHref).trim();
+      const lowTrimmed = trimmed.toLowerCase();
+      if (!trimmed || trimmed.startsWith('#') ||
+          lowTrimmed.startsWith('javascript:') ||
+          lowTrimmed.startsWith('data:') ||
+          lowTrimmed.startsWith('vbscript:')) {
+        return;
+      }
       let resolved = trimmed;
-      if (!trimmed.toLowerCase().startsWith('magnet:?')) {
+      if (!lowTrimmed.startsWith('magnet:?')) {
         try {
           resolved = new URL(trimmed, baseUrl).href;
         } catch (_) {
           return;
         }
       }
+      if (!isSafeHttpOrMagnet(resolved)) return;
       const item = classifyLink(resolved, text, `${pageTitle || ''} ${baseUrl}`);
       if (item) {
         if (!seen.has(item.url)) {

@@ -49,10 +49,12 @@ def test_scanner_js_extracts_archives_signed_s3_magnets_forms_and_crawl_links():
     const html = `
       <html><head><title>GBA Vault</title></head><body>
         <a href="/files/Metroid%20Fusion%20(USA).gba">Metroid Fusion</a>
-        <a href="https://bucket.s3.example.org/obj123?response-content-disposition=attachment%3B%20filename%3D%22Onimusha%20PPSA27836.pkg%22&X-Amz-Signature=abc">Download</a>
+        <a href="https://bucket.s3.example.org/obj123?response-content-disposition=attachment%3B%20filename%3D%22Onimusha%20PPSA27836.pkg%22&amp;X-Amz-Signature=abc">Download</a>
         <a href="magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=Chrono%20Trigger%20(USA)">Magnet</a>
         <a href="/vault/page2">Next Page</a>
         <a href="javascript:alert(1)">Bad</a>
+        <a href="data:text/html,bad">BadData</a>
+        <a href="vbscript:msgbox(1)">BadVB</a>
         <form action="https://dl3.example.org/download"><input type="hidden" name="mediaId" value="4242"></form>
         <video src="https://cdn.example.org/trailer.mp4"></video>
       </body></html>
@@ -69,8 +71,9 @@ def test_scanner_js_extracts_archives_signed_s3_magnets_forms_and_crawl_links():
     assert s3_url in urls
     assert urls[s3_url]["title"] == "Onimusha PPSA27836.pkg"
     assert urls[s3_url]["protocol"] == "direct"
+    assert urls[s3_url]["platform"] == "ps5"
     assert any(x["protocol"] == "torrent" and x["title"] == "Chrono Trigger (USA)" for x in res["links"])
     assert any("mediaId=4242" in x["url"] for x in res["links"])
     assert any(x["category"] == "media" and x["url"].endswith("trailer.mp4") for x in res["links"])
-    assert not any("javascript:" in x["url"] for x in res["links"])
+    assert not any(x["url"].startswith(("javascript:", "data:", "vbscript:")) for x in res["links"])
     assert "https://archive.example.org/vault/page2" in res["crawlCandidates"]

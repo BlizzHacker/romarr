@@ -186,7 +186,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const item = ROMarrScanner.classifyLink(info.linkUrl, info.selectionText || '', tab ? tab.title : '') || {
     url: info.linkUrl,
     title: ROMarrScanner.filenameForUrl(info.linkUrl, info.selectionText || ''),
-    protocol: 'direct',
+    protocol: undefined,
     platform: ROMarrScanner.guessPlatform(info.selectionText || '', info.linkUrl, tab ? tab.title : '')
   };
   if (info.menuItemId === 'romarr-send-link') {
