@@ -24,7 +24,8 @@ def _extract_operation_url(product_id: str, location: str, kind: str) -> str:
         return loc
     if loc.startswith("/"):
         return f"https://api.addons.microsoftedge.microsoft.com{loc}"
-    return f"{EDGE_API_BASE}/{urllib.parse.quote(product_id, safe='')}/submissions/operations/{urllib.parse.quote(loc, safe='')}"
+    suffix = "submissions/draft/package/operations" if kind == "upload" else "submissions/operations"
+    return f"{EDGE_API_BASE}/{urllib.parse.quote(product_id, safe='')}/{suffix}/{urllib.parse.quote(loc, safe='')}"
 
 
 def poll_operation(operation_url: str, client_id: str, api_key: str,

@@ -110,6 +110,18 @@ def test_edge_addons_upload_poll_and_submit(tmp_path: Path):
     res2 = edge.poll_operation(op2, "cid-1", "key-1", poll_interval=0.0, urlopen=fake_urlopen, sleep=lambda _: None)
     assert res2["status"] == "Succeeded"
 
+    # Relative operation IDs must map to upload vs publish status endpoints
+    op_upload_id = edge.upload_draft(
+        "prod-1", "cid-1", "key-1", zip_path,
+        urlopen=lambda req, timeout=30: _FakeResp(b"{}", headers={"Location": "op-up-99"}),
+    )
+    assert op_upload_id.endswith("/v1/products/prod-1/submissions/draft/package/operations/op-up-99")
+    op_pub_id = edge.publish_submission(
+        "prod-1", "cid-1", "key-1",
+        urlopen=lambda req, timeout=30: _FakeResp(b"{}", headers={"Location": "op-pub-77"}),
+    )
+    assert op_pub_id.endswith("/v1/products/prod-1/submissions/operations/op-pub-77")
+
 
 def test_edge_addons_poll_raises_on_failed_operation():
     def fake_urlopen(req, timeout=30):
