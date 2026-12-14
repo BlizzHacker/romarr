@@ -685,6 +685,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/media/books": ("GET", "Aggregate books, comics, tabletop RPGs, and game manuals across Komga, Jellyfin, and ROMarr."),
     "/api/v1/media/music": ("GET", "Aggregate music albums and playable soundtrack tracks across Plex and Jellyfin."),
     "/api/v1/media/cover": ("GET", "Proxy a cover thumbnail from a configured Komga, Plex, or Jellyfin server."),
+    "/api/v1/media/manual": ("GET", "Serve a discovered local game manual PDF from a configured library root."),
     "/api/v1/media/stream": ("GET", "Proxy a playable audio stream (with Range support) from a configured Plex or Jellyfin server."),
     "/api/v1/library/test": ("POST", "Test one library server."),
     "/api/v1/library/scrape": ("POST", "Box art and metadata for a Folder or RetroBat library (`library` = its id). Without `apply` it previews from disk and spends no provider quota; with `apply` it starts a background run (`limit` games, default 200) that never overwrites existing media or gamelist fields."),

@@ -96,6 +96,60 @@ def _jf_headers(cfg: dict) -> dict[str, str]:
     return headers
 
 
+def _manual_roots(service) -> list[Path]:
+    """Deduplicated existing library root directories that may hold local game manual PDFs."""
+    roots: list[Path] = []
+    seen: set[str] = set()
+    candidates: list[str] = []
+    lib_path = str(service.store.settings.get("library_path") or "").strip()
+    if lib_path:
+        candidates.append(lib_path)
+    for cfg in (service.store.list_items("libraries") or []):
+        if isinstance(cfg, dict):
+            p = str(cfg.get("path") or "").strip()
+            if p:
+                candidates.append(p)
+    for raw in candidates:
+        try:
+            resolved = Path(raw).resolve()
+        except OSError:
+            continue
+        key = str(resolved)
+        if key not in seen and resolved.is_dir():
+            seen.add(key)
+            roots.append(resolved)
+    return roots
+
+
+def serve_local_manual(service, root_idx: str, rel_path: str) -> tuple[int, str, bytes, str]:
+    """Serve one discovered local PDF manual strictly inside a configured library root."""
+    try:
+        idx = int(str(root_idx or "0"))
+    except ValueError:
+        return 400, "text/plain", b"Invalid manual root", ""
+    roots = _manual_roots(service)
+    if idx < 0 or idx >= len(roots):
+        return 404, "text/plain", b"Manual root not found", ""
+    clean_rel = str(rel_path or "").replace("\\", "/").lstrip("/")
+    if not clean_rel or ".." in clean_rel.split("/") or "\x00" in clean_rel:
+        return 400, "text/plain", b"Invalid manual path", ""
+    root = roots[idx]
+    try:
+        target = (root / clean_rel).resolve()
+        target.relative_to(root)
+    except (OSError, ValueError):
+        return 403, "text/plain", b"Forbidden", ""
+    if not target.is_file() or target.suffix.lower() != ".pdf":
+        return 404, "text/plain", b"Manual not found", ""
+    try:
+        size = target.stat().st_size
+        if size > _MAX_STREAM_BYTES:
+            return 413, "text/plain", b"Manual too large", ""
+        return 200, "application/pdf", target.read_bytes(), target.name
+    except OSError:
+        return 500, "text/plain", b"Unable to read manual", ""
+
+
 def _collect_game_manuals(service, q: str = "", limit: int = 60) -> list[dict]:
     """Gather saved ROMarr game manual links and local sibling PDF manuals."""
     manuals: list[dict] = []
@@ -130,52 +184,78 @@ def _collect_game_manuals(service, q: str = "", limit: int = 60) -> list[dict]:
     except Exception:
         pass
 
-    # 2. Local PDF manuals discovered under configured library paths (bounded scan)
-    roots: list[Path] = []
-    lib_path = str(service.store.settings.get("library_path") or "").strip()
-    if lib_path:
-        roots.append(Path(lib_path))
-    for cfg in (service.store.list_items("libraries") or []):
-        p = str(cfg.get("path") or "").strip()
-        if p:
-            roots.append(Path(p))
-    checked = 0
-    for root in roots:
-        if not root.is_dir() or len(manuals) >= limit:
-            continue
+    # 2. Local PDF manuals discovered under configured library paths (fair per-platform scan)
+    roots = _manual_roots(service)
+    for root_idx, root in enumerate(roots):
+        if len(manuals) >= limit:
+            break
         try:
-            for dirpath, dirnames, filenames in os.walk(root):
-                depth = len(Path(dirpath).relative_to(root).parts)
-                if depth > 3:
-                    dirnames[:] = []
+            top_entries = sorted(os.scandir(root), key=lambda e: e.name.lower())
+        except OSError:
+            continue
+        # Scan each top-level platform folder with its own entry budget so large ROM folders
+        # (like a*/c* arcade sets) cannot starve dos/, win/, or manuals/ folders.
+        for top in top_entries:
+            if len(manuals) >= limit:
+                break
+            if top.is_file() and top.name.lower().endswith(".pdf"):
+                stem = Path(top.name).stem
+                if q_low and q_low not in stem.lower():
                     continue
-                for fn in filenames:
-                    checked += 1
-                    if checked > 4000 or len(manuals) >= limit:
-                        break
-                    if not fn.lower().endswith(".pdf"):
-                        continue
-                    stem = Path(fn).stem
-                    if q_low and q_low not in stem.lower() and q_low not in dirpath.lower():
-                        continue
-                    rel = str(Path(dirpath).relative_to(root))
-                    uid = f"pdf:{dirpath}/{fn}"
-                    if uid in seen:
-                        continue
+                uid = f"pdf:{root_idx}:{top.name}"
+                if uid not in seen:
                     seen.add(uid)
                     manuals.append({
                         "id": uid,
                         "title": stem,
                         "source": "manual",
-                        "source_label": "Local PDF Manual",
-                        "library": rel.split(os.sep)[0] if rel and rel != "." else "Manuals",
+                        "source_label": "Game Manual PDF",
+                        "library": "Manuals",
                         "kind": "pdf",
-                        "subtitle": fn,
+                        "url": f"/api/v1/media/manual?root={root_idx}&path={quote(top.name)}",
+                        "subtitle": top.name,
                     })
-                if checked > 4000 or len(manuals) >= limit:
-                    break
-        except OSError:
-            continue
+                continue
+            if not top.is_dir():
+                continue
+            per_plat_checked = 0
+            try:
+                for dirpath, dirnames, filenames in os.walk(top.path):
+                    depth = len(Path(dirpath).relative_to(root).parts)
+                    if depth > 3:
+                        dirnames[:] = []
+                        continue
+                    for fn in filenames:
+                        per_plat_checked += 1
+                        if per_plat_checked > 2500 or len(manuals) >= limit:
+                            break
+                        if not fn.lower().endswith(".pdf"):
+                            continue
+                        rel_dir = Path(dirpath).relative_to(root)
+                        rel_posix = (rel_dir / fn).as_posix()
+                        game_folder = rel_dir.parts[1] if len(rel_dir.parts) >= 2 else ""
+                        stem = Path(fn).stem
+                        title = f"{game_folder} — {stem}" if game_folder and stem.lower() in ("manual", "refcard", "readme", "quick reference card") else stem
+                        if q_low and q_low not in title.lower() and q_low not in rel_posix.lower():
+                            continue
+                        uid = f"pdf:{root_idx}:{rel_posix}"
+                        if uid in seen:
+                            continue
+                        seen.add(uid)
+                        manuals.append({
+                            "id": uid,
+                            "title": title,
+                            "source": "manual",
+                            "source_label": "Game Manual PDF",
+                            "library": rel_dir.parts[0] if rel_dir.parts else "Manuals",
+                            "kind": "pdf",
+                            "url": f"/api/v1/media/manual?root={root_idx}&path={quote(rel_posix)}",
+                            "subtitle": fn,
+                        })
+                    if per_plat_checked > 2500 or len(manuals) >= limit:
+                        break
+            except OSError:
+                continue
     return manuals[:limit]
 
 

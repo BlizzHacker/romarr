@@ -13882,7 +13882,7 @@ class ROMarr:
                 "/System/", "/Users/", "/Branding/",
                 "/Items/", "/Library/", "/DisplayPreferences/", "/Sessions/",
                 "/Devices/", "/Plugins/", "/Playback/", "/Videos/",
-                "/Audio/", "/Images/", "/jellyemu/", "/sso/",
+                "/Audio/", "/Images/", "/jellyemu/", "/JellyEmu/", "/Moonfin/", "/sso/",
             )
             if sub_path.startswith(_jf_only_prefixes):
                 for _orig, _meta in targets.items():
@@ -15529,7 +15529,7 @@ def has_unsafe_path_segments(path: str) -> bool:
 def is_portal_asset(path: str) -> bool:
     """Whether `path` is a static asset or manifest requested by the embedded portal shell."""
     if path.startswith(("/assets/", "/_next/", "/_app/", "/static/", "/emulatorjs/", "/web/",
-                        "/js/", "/css/", "/fonts/", "/img/")):
+                        "/js/", "/css/", "/fonts/", "/img/", "/jellyemu/", "/JellyEmu/", "/Moonfin/")):
         return True
     if path in ("/site.webmanifest", "/manifest.webmanifest", "/manifest.json",
                 "/apple-touch-icon.png", "/safari-pinned-tab.svg",
@@ -18268,6 +18268,18 @@ def make_handler(service: ROMarr):
                     limit=int((query.get("limit") or ["48"])[0] or 48),
                     offset=int((query.get("offset") or ["0"])[0] or 0),
                 ))
+            if route.path == "/api/v1/media/manual":
+                from . import media_companions
+                code, ctype, raw, filename = media_companions.serve_local_manual(
+                    service,
+                    root_idx=(query.get("root") or ["0"])[0],
+                    rel_path=(query.get("path") or [""])[0],
+                )
+                safe_fn = filename.replace('"', "").replace("\r", "").replace("\n", "")
+                hdrs = [("Cache-Control", "private, max-age=1800")]
+                if code == 200 and safe_fn:
+                    hdrs.append(("Content-Disposition", f'inline; filename="{safe_fn}"'))
+                return self._send(code, raw, ctype, hdrs)
             if route.path == "/api/v1/media/cover":
                 from . import media_companions
                 code, ctype, raw = media_companions.proxy_media_cover(
