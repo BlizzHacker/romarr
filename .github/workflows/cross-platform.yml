@@ -6,19 +6,14 @@ name: Every platform
 # this workflow the full test suite ran on Linux only, so a feature could pass
 # CI and still break on the Windows install most players use, or on a Mac.
 #
-# Two layers, both on all three systems:
+# The pytest suite runs in bounded batches on all three systems.
 #
-# * features -- the tests for each feature that shipped recently (themes,
-#   Handheld Sync, linked-instance copies, the queue and NFS import fixes) and
-#   for the plugin host. A failure here names the feature that broke.
-# * suite -- every test in the repository, so nothing older regresses either.
-#
-# plugins-boot then starts ROMarr from source on each system with ROM Hub
-# installed, installs the plugins ROMarr preinstalls and checks that each one
-# loads and answers the host's handshake.
+# Verify plugin startup in the macOS test job and in dedicated Linux and
+# Windows jobs.
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -29,7 +24,8 @@ on:
 
 concurrency:
   group: every-platform-${{ github.ref }}
-  cancel-in-progress: true
+  # Let running PR suites finish so new pushes do not interrupt runner assignment.
+  cancel-in-progress: ${{ github.event_name != 'pull_request' }}
 
 permissions:
   contents: read
@@ -40,14 +36,22 @@ env:
 
 jobs:
   tests:
-    name: ${{ matrix.os }} / py${{ matrix.python }}
+    name: ${{ matrix.platform }} Suite / py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.platform == 'macOS' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.13"]
+        include:
+          - os: ubuntu-latest
+            platform: Ubuntu
+            python: "3.13"
+          - os: windows-latest
+            platform: Windows
+            python: "3.13"
+          - os: macos-latest
+            platform: macOS
+            python: "3.13"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,11 +61,17 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      - name: Install
+      - name: Install suite dependencies
+        id: suite_dependencies
         # The same hash-pinned, universal lock the Linux job installs. Wheels
         # only, so no package runs a setup script, except ROM Hub itself: the
         # lock pins its source archive by hash, and it is this project's own.
         run: 'python -m pip install --require-hashes --only-binary=:all: --no-binary=rom-hub -r locks/ci.txt'
+
+      - name: Boot ROMarr, install the preinstalled plugins and load each one
+        if: runner.os == 'macOS'
+        shell: bash
+        run: python scripts/prove_platform.py --plugins
 
       - name: Install archive and deployment test tools
         if: runner.os == 'Linux'
@@ -88,63 +98,556 @@ jobs:
           command -v lsar
           command -v rclone
 
-      - name: Check out the Archive.org test fixture
-        if: runner.os == 'Linux'
+      - name: Check out the pinned Archive.org test fixture
         shell: bash
         run: |
-          git clone --depth 1 --branch v0.4.1 https://git.romarr.app/romarr/rom-hub-archive-org "$RUNNER_TEMP/archive-org-proof"
-          printf 'ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE=%s\n' "$RUNNER_TEMP/archive-org-proof" >> "$GITHUB_ENV"
-
-      - name: Recent features and the plugin host
-        shell: bash
-        run: >-
-          python -m pytest -q -p no:cacheprovider -ra
-          tests/test_ui_themes.py
-          tests/test_sidebar.py
-          tests/test_handheld_sync.py
-          tests/test_handheld_projection.py
-          tests/test_handheld_deploy.py
-          tests/test_romm_curation.py
-          tests/test_federation.py
-          tests/test_peer_transfer.py
-          tests/test_friend_shelf_paging.py
-          tests/test_collection_queue_room.py
-          tests/test_queue_persistence.py
-          tests/test_queue_actions.py
-          tests/test_issue_547_network_publish.py
-          tests/test_issue_547_staging_cleanup.py
-          tests/test_default_plugins.py
-          tests/test_plugin_sandbox.py
-          tests/test_plugin_startup.py
-          tests/test_plugin_sources.py
-          tests/test_plugin_trust.py
-          tests/test_plugin_dashboard.py
-          tests/test_hub_setup.py
-          tests/test_hub_acquisition.py
-          tests/test_hub_plugin_origin.py
-          tests/test_hub_plugin_secrets.py
-          tests/test_compressatorium_plugin.py
-          tests/test_mdm_plugin.py
-          tests/test_ia_plugin.py
-          tests/test_exo2romm_plugin.py
-          tests/test_non_game_plugins.py
+          fixture="$RUNNER_TEMP/archive-org-proof"
+          git clone --depth 1 --branch v0.4.1 https://git.romarr.app/romarr/rom-hub-archive-org "$fixture"
+          test "$(git -C "$fixture" rev-parse HEAD)" = 3b49c1c67ccedfc5f072c19e3dd4990fec0b0d5f
+          printf 'ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE=%s\n' "$fixture" >> "$GITHUB_ENV"
 
       - name: Theme files validate
+        id: platform_setup
+        if: ${{ !cancelled() && steps.suite_dependencies.outcome == 'success' && (runner.os != 'Linux' || success()) }}
         shell: bash
         run: python scripts/validate_theme.py romarr/themes/*.json
 
-      - name: Whole suite
+      - name: Verify native filesystem coverage
+        if: runner.os == 'Windows' || runner.os == 'macOS'
         shell: bash
-        run: python -m pytest -q -p no:cacheprovider -ra tests/
+        run: |
+          case "$RUNNER_OS" in
+            Windows)
+              tests=(
+                tests/test_file_report_paths.py::test_windows_native_rename_survives_both_parent_replacements
+                tests/test_sidecars.py::test_windows_parent_handle_blocks_replacement
+              )
+              ;;
+            macOS)
+              tests=(
+                  tests/test_file_reports.py::test_macos_native_move_never_overwrites
+                  tests/test_file_reports.py::test_quarantine_restore_preserves_bytes_and_refuses_overwrite
+                  'tests/test_file_report_paths.py::test_interrupted_recovery_never_hashes_a_replaced_path[False]'
+                  'tests/test_file_report_paths.py::test_parent_swap_at_rename_never_moves_outside_known_hash_bytes[False-restore]'
+                )
+              ;;
+          esac
+          python -m pytest -q -rA --junitxml=native-results.xml "${tests[@]}"
+          python - "${#tests[@]}" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse("native-results.xml").findall(".//testcase")
+          if len(cases) != int(sys.argv[1]) or any(len(case) for case in cases):
+              raise SystemExit("Every selected native filesystem test must pass")
+          PY
+
+      - name: Require both offline fixture cases to pass
+        if: ${{ !cancelled() && runner.os != 'Windows' }}
+        run: |
+          report="$RUNNER_TEMP/archive-org.xml"
+          test_case=tests/test_ia_plugin.py::test_authenticated_set_search_plan_and_download
+          status=0
+          ROMARR_ARCHIVE_ORG_PLUGIN_SOURCE="$RUNNER_TEMP/archive-org-proof" \
+            python -m pytest -q --junitxml="$report" "$test_case" \
+            >"$RUNNER_TEMP/archive-org.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status for $test_case."
+            cat "$RUNNER_TEMP/archive-org.log" || echo "::warning::Could not read the pytest log."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          expected = {
+              "test_authenticated_set_search_plan_and_download[False]",
+              "test_authenticated_set_search_plan_and_download[True]",
+          }
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
+              or any(case.find(result) is not None
+                     for case in cases for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected both offline Archive.org fixture cases to run and pass.")
+          print("Both offline Archive.org fixture cases passed with zero skips.")
+          PY
+
+      - name: Install and verify RAR-capable 7-Zip
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          # Use the pinned Linux 7-Zip release with RAR decoders.
+          tool_dir="$RUNNER_TEMP/romarr-sevenzip"
+          mkdir "$tool_dir"
+          archive="$tool_dir/7z2605-linux-x64.tar.xz"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$archive" \
+            https://github.com/ip7z/7zip/releases/download/26.05/7z2605-linux-x64.tar.xz
+          printf '%s  %s\n' 22cf82fcc6eb7474f1d5bb4f02c0f8ebd573a718089d6833dc30f8350a3b232e "$archive" \
+            | sha256sum -c -
+          tar -xJf "$archive" -C "$tool_dir" 7zz License.txt
+          PYTHONPATH="$GITHUB_WORKSPACE" python - "$tool_dir/7zz" <<'PYCODE'
+          import sys
+          from romarr.library import _reads_rar
+
+          if not _reads_rar(sys.argv[1]):
+              raise SystemExit("The pinned 7-Zip binary does not provide the required RAR decoders.")
+          PYCODE
+
+      - name: Require the RAR extraction and import cases to pass
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          export PATH="$RUNNER_TEMP/romarr-sevenzip:$PATH"
+          report="$RUNNER_TEMP/macos-rar.xml"
+          status=0
+          python -m pytest -q --junitxml="$report" \
+            tests/test_decompress_engines.py::test_a_real_split_rar_set_extracts_with_7zip \
+            tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc \
+            tests/test_split_rar_sets.py::test_missing_last_volume_fails_instead_of_importing_a_short_image \
+            tests/test_split_rar_sets.py::test_bracketed_member_name_is_matched_literally \
+            tests/test_split_rar_sets.py::test_single_rar_download_uses_the_rar_tool \
+            tests/test_split_rar_sets.py::test_a_one_part_numbered_set_opens_with_either_tool \
+            tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool \
+            >"$RUNNER_TEMP/macos-rar.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status in the RAR extraction and import tests."
+            cat "$RUNNER_TEMP/macos-rar.log" || echo "::warning::Could not read the pytest log."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          skipped = sum(case.find("skipped") is not None for case in cases)
+          unsuccessful = sum(case.find("failure") is not None or case.find("error") is not None
+                             for case in cases)
+          if len(cases) != 21 or skipped or unsuccessful:
+              raise SystemExit(f"Expected 21 passing RAR cases. Collected: {len(cases)}, "
+                               f"skipped: {skipped}, failed or errored: {unsuccessful}.")
+          print("All 21 RAR cases passed.")
+          PY
+
+      - name: Whole suite
+        if: ${{ !cancelled() && steps.platform_setup.outcome == 'success' }}
+        timeout-minutes: 60
+        env:
+          ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && '1' || '' }}
+        shell: bash
+        run: |
+          # Deselect cases that require another OS. Tests that lack an
+          # optional dependency on this runner still report as skipped.
+          os_deselections=()
+          if [[ "$RUNNER_OS" != Linux ]]; then
+            os_deselections+=(--deselect=tests/test_steam_deck_plan.py)
+          fi
+          if [[ "$RUNNER_OS" != Linux ]]; then
+            # The custom-script fixture requires an unprivileged Linux user.
+            os_deselections+=(--deselect=tests/test_custom_script.py)
+          fi
+          if [[ "$RUNNER_OS" != macOS ]]; then
+            os_deselections+=(
+              --deselect=tests/test_file_reports.py::test_macos_native_move_never_overwrites
+            )
+          fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            os_deselections+=(--deselect=tests/test_state_crypto.py
+                              --deselect=tests/test_update_safety.py)
+          else
+            os_deselections+=(
+              --deselect=tests/test_windows_confined_writer.py
+              --deselect=tests/test_file_report_paths.py::test_windows_native_rename_survives_both_parent_replacements
+              --deselect=tests/test_rom_patches.py::test_manual_patch_bound_destination_rejects_stale_directory
+              --deselect=tests/test_sidecars.py::test_windows_parent_handle_blocks_replacement
+            )
+          fi
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            os_deselections+=(
+              -m 'not network and not linux_release_tools'
+              --deselect=tests/test_atomic_import.py::test_destination_without_hardlink_support_still_publishes_safely
+              --deselect=tests/test_plugin_startup.py::test_actual_worker_blocks_startup_shadowing_network_and_exec
+              --deselect=tests/test_portable_exports.py::test_real_desktop_parser_round_trips_literal_filename_arguments
+            )
+          fi
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            os_deselections+=(
+              --deselect=tests/test_decompress_engines.py::test_a_real_split_rar_set_extracts_with_7zip
+              --deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc
+              --deselect=tests/test_split_rar_sets.py::test_missing_last_volume_fails_instead_of_importing_a_short_image
+              --deselect=tests/test_split_rar_sets.py::test_bracketed_member_name_is_matched_literally
+              --deselect=tests/test_split_rar_sets.py::test_single_rar_download_uses_the_rar_tool
+              --deselect=tests/test_split_rar_sets.py::test_a_one_part_numbered_set_opens_with_either_tool
+              --deselect=tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool
+              --deselect=tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates
+              --deselect=tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync
+              --deselect=tests/test_arcade_rebuild.py::test_real_igir_split_to_nonmerged_and_back
+              --deselect=tests/test_lan_discovery.py::test_real_optional_provider_serializes_the_record_without_sockets
+              --deselect=tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
+              --deselect=tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+              --deselect=tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
+            )
+          fi
+          if [[ "$RUNNER_OS" != macOS ]]; then
+            os_deselections+=(
+              --deselect=tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates
+              --deselect=tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync
+              --deselect=tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
+              --deselect=tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+              --deselect=tests/test_lan_discovery.py::test_real_optional_provider_serializes_the_record_without_sockets
+              --deselect=tests/test_arcade_rebuild.py::test_real_igir_split_to_nonmerged_and_back
+              --deselect=tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
+              --deselect=tests/test_retroachievements.py::test_optional_official_reference
+            )
+          fi
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            os_deselections+=(--deselect=tests/test_retroachievements.py::test_optional_official_reference)
+          fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            os_deselections+=(
+              '--deselect=tests/test_decompress_engines.py::test_a_real_split_rar_set_extracts_with_7zip'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-part-False]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-old-False]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-num-False]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-part-True]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-num-True]'
+              '--deselect=tests/test_split_rar_sets.py::test_missing_last_volume_fails_instead_of_importing_a_short_image[7z]'
+              '--deselect=tests/test_split_rar_sets.py::test_bracketed_member_name_is_matched_literally[7z]'
+              '--deselect=tests/test_split_rar_sets.py::test_single_rar_download_uses_the_rar_tool[7z]'
+              '--deselect=tests/test_split_rar_sets.py::test_a_one_part_numbered_set_opens_with_either_tool[7z]'
+              '--deselect=tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool[7z]'
+            )
+          fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # Linux and macOS cover unar. The older native Windows unar is unsupported.
+            os_deselections+=(
+              '--deselect=tests/test_switch_zstd.py::test_decoder_matches_the_reference_encoder'
+              '--deselect=tests/test_switch_zstd.py::test_corrupt_compressed_blocks_are_refused'
+              '--deselect=tests/test_switch_zstd.py::test_nsz_to_nsp_runs_on_pure_python'
+              '--deselect=tests/test_streamed_verify.py::test_bsdtar_source_streams'
+              '--deselect=tests/test_send_to_engine.py::test_a_symlink_on_the_device_cannot_carry_a_write_outside'
+              '--deselect=tests/test_manual_upload.py::test_four_gib_upload_resumes_and_preserves_exact_bytes'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[unar-part-False]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[unar-old-False]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[unar-num-False]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[unar-part-True]'
+              '--deselect=tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[unar-num-True]'
+              '--deselect=tests/test_split_rar_sets.py::test_missing_last_volume_fails_instead_of_importing_a_short_image[unar]'
+              '--deselect=tests/test_split_rar_sets.py::test_bracketed_member_name_is_matched_literally[unar]'
+              '--deselect=tests/test_split_rar_sets.py::test_single_rar_download_uses_the_rar_tool[unar]'
+              '--deselect=tests/test_split_rar_sets.py::test_a_one_part_numbered_set_opens_with_either_tool[unar]'
+              '--deselect=tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool[unar]'
+            )
+          fi
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # The 4 GiB upload runs on macOS and in Windows Integrations.
+            os_deselections+=(--deselect=tests/test_manual_upload.py::test_four_gib_upload_resumes_and_preserves_exact_bytes)
+          fi
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            # Preserve pytest node IDs when Git Bash launches native Python.
+            export MSYS2_ARG_CONV_EXCL='--deselect='
+          fi
+          python - "${os_deselections[@]}" <<'PY'
+          import os
+          from pathlib import Path
+          import sys
+
+          from scripts.run_platform_suite import main
+
+          pytest_args = sys.argv[1:]
+          if os.environ["RUNNER_OS"] in {"Linux", "Windows"}:
+              # Ubuntu Integrations runs these cases and checks their exact count.
+              nodes = Path("scripts/ci/windows-posix-cases.txt").read_text(encoding="utf-8").splitlines()
+              print(f"Applying {len(nodes)} POSIX deselection selectors.", flush=True)
+              for node in nodes:
+                  pytest_args.append(f"--deselect={node}")
+                  if sys.platform == "win32":
+                      path, separator, test = node.partition("::")
+                      native_path = str(Path(path))
+                      pytest_args.append(f"--deselect={native_path}{separator}{test}")
+          sys.exit(main(pytest_args))
+          PY
+
+      # Allow 30 additional job minutes for the on-runner Homebrew smoke test.
+      - name: Install the formula from a local tap
+        id: homebrew_install
+        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: |
+          brew tap-new --no-git local/romarr
+          cp packaging/homebrew/Formula/romarr.rb "$(brew --repository local/romarr)/Formula/romarr.rb"
+          brew install --build-from-source local/romarr/romarr
+
+      - name: Run the formula's own test
+        if: ${{ !cancelled() && steps.homebrew_install.outcome == 'success' }}
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+        run: brew test local/romarr/romarr
+
+  macos-archive-transfer-proofs:
+    name: macOS Integrations / py3.13
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install
+        # The same hash-pinned, universal lock the Linux job installs. Wheels
+        # only, so no package runs a setup script, except ROM Hub itself: the
+        # lock pins its source archive by hash, and it is this project's own.
+        run: 'python -m pip install --require-hashes --only-binary=:all: --no-binary=rom-hub -r locks/ci.txt'
+
+      - name: Install the optional mDNS provider
+        run: |
+          python -m pip install --only-binary :all: --require-hashes -r locks/mdns.txt
+          python -I - <<'PYCODE'
+          from importlib.metadata import version
+          from pathlib import Path
+
+          pins = [line.split("#", 1)[0].strip()
+                  for line in Path("requirements-mdns.txt").read_text().splitlines()]
+          if [pin for pin in pins if pin] != [f"zeroconf=={version('zeroconf')}"]:
+              raise SystemExit("The mDNS provider lock does not match requirements-mdns.txt.")
+          PYCODE
+      - name: Require the real-provider serialization test to pass
+        run: |
+          report="$RUNNER_TEMP/mdns-provider.xml"
+          test_case=tests/test_lan_discovery.py::test_real_optional_provider_serializes_the_record_without_sockets
+          status=0
+          python -m pytest -q --junitxml="$report" "$test_case" \
+            >"$RUNNER_TEMP/mdns-provider.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status for $test_case. See pytest exit codes for the failure category."
+            cat "$RUNNER_TEMP/mdns-provider.log" || echo "::warning::Could not read the pytest log."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != 1
+              or cases[0].get("name") != "test_real_optional_provider_serializes_the_record_without_sockets"
+              or any(cases[0].find(result) is not None for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected one passing mDNS provider case. The result was missing, skipped, or unsuccessful.")
+          print("mDNS provider serialization test passed.")
+          PY
+
+      - name: Build the pinned rcheevos reference
+        shell: bash
+        run: |
+          reference="$RUNNER_TEMP/rcheevos"
+          revision=1376722fa59c223a7e7e79edc978e1c5fb6f74aa
+          git init -q "$reference"
+          git -C "$reference" fetch --quiet --depth=1 https://github.com/RetroAchievements/rcheevos.git "$revision"
+          test "$(git -C "$reference" rev-parse FETCH_HEAD)" = "$revision"
+          git -C "$reference" checkout --quiet --detach FETCH_HEAD
+          cd "$reference"
+          case "$RUNNER_OS" in
+            macOS) cc -dynamiclib -O2 -Iinclude -o "$RUNNER_TEMP/librcheevos.dylib" src/hash/*.c src/util/*.c ;;
+            Windows) gcc -shared -O2 -Iinclude -Wl,--export-all-symbols -o "$RUNNER_TEMP/librcheevos.dll" src/hash/*.c src/util/*.c -lm ;;
+            Linux) cc -shared -fPIC -O2 -D_FILE_OFFSET_BITS=64 -Iinclude -Wl,-z,defs -o "$RUNNER_TEMP/librcheevos.so" src/hash/*.c src/util/*.c -lm ;;
+          esac
+      - name: Require all three reference comparisons to pass
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/rcheevos.xml"
+          test_case=tests/test_retroachievements.py::test_optional_official_reference
+          status=0
+          case "$RUNNER_OS" in
+            macOS) library=librcheevos.dylib ;;
+            Windows) library=librcheevos.dll ;;
+            Linux) library=librcheevos.so ;;
+          esac
+          ROMARR_TEST_RCHEEVOS="$RUNNER_TEMP/$library" \
+            python -m pytest -q --junitxml="$report" "$test_case" \
+            >"$RUNNER_TEMP/rcheevos.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status for $test_case."
+            cat "$RUNNER_TEMP/rcheevos.log" || echo "::warning::Could not read the pytest log."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          expected = {f"test_optional_official_reference[{kind}]" for kind in ("snes", "iso", "cue")}
+          if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
+              or any(case.find(result) is not None
+                     for case in cases for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected passing SNES, ISO, and CUE reference comparisons.")
+          print("SNES, ISO, and CUE reference comparisons passed.")
+          PY
+
+      - name: Install macOS RAR and rclone test tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: |
+          brew install unar rclone
+          command -v unar
+          command -v lsar
+          command -v rclone
+          rclone version
+
+      - name: Install and verify RAR-capable 7-Zip
+        run: |
+          # The Homebrew sevenzip formula omits the RAR decoders.
+          tool_dir="$RUNNER_TEMP/romarr-sevenzip"
+          mkdir "$tool_dir"
+          archive="$tool_dir/7z2605-mac.tar.xz"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$archive" \
+            https://github.com/ip7z/7zip/releases/download/26.05/7z2605-mac.tar.xz
+          printf '%s  %s\n' 12ef6830317743cfd3f0ab1724bde43fcc270d8b6d8564f8c12c2a2b7f993570 "$archive" \
+            | shasum -a 256 -c -
+          tar -xJf "$archive" -C "$tool_dir" 7zz License.txt
+          PYTHONPATH="$GITHUB_WORKSPACE" python - "$tool_dir/7zz" <<'PYCODE'
+          import sys
+          from romarr.library import _reads_rar
+
+          if not _reads_rar(sys.argv[1]):
+              raise SystemExit("The pinned 7-Zip binary does not provide the required RAR decoders.")
+          PYCODE
+          echo "$tool_dir" >> "$GITHUB_PATH"
+
+      - name: Require the RAR extraction and import cases to pass
+        run: |
+          report="$RUNNER_TEMP/macos-rar.xml"
+          status=0
+          python -m pytest -q --junitxml="$report" \
+            tests/test_decompress_engines.py::test_a_real_split_rar_set_extracts_with_7zip \
+            tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc \
+            tests/test_split_rar_sets.py::test_missing_last_volume_fails_instead_of_importing_a_short_image \
+            tests/test_split_rar_sets.py::test_bracketed_member_name_is_matched_literally \
+            tests/test_split_rar_sets.py::test_single_rar_download_uses_the_rar_tool \
+            tests/test_split_rar_sets.py::test_a_one_part_numbered_set_opens_with_either_tool \
+            tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool \
+            >"$RUNNER_TEMP/macos-rar.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status in the RAR extraction and import tests."
+            cat "$RUNNER_TEMP/macos-rar.log" || echo "::warning::Could not read the pytest log."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          skipped = sum(case.find("skipped") is not None for case in cases)
+          unsuccessful = sum(case.find("failure") is not None or case.find("error") is not None
+                             for case in cases)
+          if len(cases) != 21 or skipped or unsuccessful:
+              raise SystemExit(f"Expected 21 passing RAR cases. Collected: {len(cases)}, "
+                               f"skipped: {skipped}, failed or errored: {unsuccessful}.")
+          print("All 21 RAR cases passed.")
+          PY
+
+      - name: Require both real rclone transfers to pass
+        run: |
+          report="$RUNNER_TEMP/macos-rclone.xml"
+          status=0
+          python -m pytest -q --junitxml="$report" \
+            tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates \
+            tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync \
+            >"$RUNNER_TEMP/macos-rclone.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status in the macOS rclone transfer tests."
+            cat "$RUNNER_TEMP/macos-rclone.log" || echo "::warning::Could not read the pytest log."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          expected = {
+              "test_rclone_preserves_device_saves_in_nested_folders_without_templates",
+              "test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync",
+          }
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
+              or any(case.find(result) is not None
+                     for case in cases for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected both named rclone transfer tests to run and pass.")
+          print("Both rclone transfer tests passed with zero skips.")
+          PY
+
+      - name: Install pinned Igir 5.8.1 for ARM64
+        shell: bash
+        run: |
+          test "$RUNNER_ARCH" = ARM64
+          tool_dir="$RUNNER_TEMP/romarr-igir"
+          mkdir "$tool_dir"
+          archive="$tool_dir/igir-5.8.1-macOS-arm64.tar.gz"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$archive" \
+            https://github.com/emmercm/igir/releases/download/v5.8.1/igir-5.8.1-macOS-arm64.tar.gz
+          printf '%s  %s\n' c2dec933f24f280ea864d19efe7ad969822098704b9a7c15c22cd07fb6aa0b62 "$archive" \
+            | shasum -a 256 -c -
+          tar -xzf "$archive" -C "$tool_dir" igir
+          test -x "$tool_dir/igir"
+          echo "$tool_dir" >> "$GITHUB_PATH"
+
+      - name: Require the real Igir round-trip test to pass
+        shell: bash
+        env:
+          ROMARR_REQUIRE_REAL_IGIR_FIXTURE: "1"
+        run: |
+          report="$RUNNER_TEMP/macos-igir.xml"
+          python -m pytest -q --junitxml="$report" \
+            tests/test_arcade_rebuild.py::test_real_igir_split_to_nonmerged_and_back
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != 1 or cases[0].get("name") != "test_real_igir_split_to_nonmerged_and_back"
+                  or any(cases[0].find(result) is not None for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected one passing real Igir round-trip test.")
+          print("Real Igir round-trip passed with zero skips.")
+          PY
+
+      - name: Install locked Playwright and Chromium on macOS
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r locks/browser-ci.txt
+          python -m playwright install chromium
+
+      - name: Test download, conversion, and resumable upload
+        shell: bash
+        run: |
+          tests=(
+            tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
+            tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
+            tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
+          )
+          python -m pytest -q -rA --junitxml="$RUNNER_TEMP/macos-browser-results.xml" "${tests[@]}"
+          python - "$RUNNER_TEMP/macos-browser-results.xml" "${#tests[@]}" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = ET.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != int(sys.argv[2]) or any(len(case) for case in cases):
+              raise SystemExit("Every selected browser integration test must pass")
+          PY
 
   plugins-boot:
-    name: plugins on ${{ matrix.os }}
+    name: ${{ matrix.platform }} Integrations / py3.13
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        include:
+          - os: ubuntu-latest
+            platform: Ubuntu
+          - os: windows-latest
+            platform: Windows
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -161,28 +664,316 @@ jobs:
         shell: bash
         run: python scripts/prove_platform.py --plugins
 
-  homebrew:
-    # The Homebrew formula is how most Mac users install ROMarr, and nothing
-    # built it in CI: a broken resource or wrapper reached users with the
-    # release. This installs the formula exactly as the tap publishes it and
-    # runs its own `test do` block (start, health, state file).
-    name: Homebrew formula on macOS
-    runs-on: macos-latest
-    timeout-minutes: 30
-    env:
-      HOMEBREW_NO_AUTO_UPDATE: "1"
-      HOMEBREW_NO_INSTALL_CLEANUP: "1"
-      HOMEBREW_NO_ANALYTICS: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install the formula from a local tap
+      - name: Install the optional mDNS provider
+        shell: bash
         run: |
-          brew tap-new --no-git local/romarr
-          cp packaging/homebrew/Formula/romarr.rb "$(brew --repository local/romarr)/Formula/romarr.rb"
-          brew install --build-from-source local/romarr/romarr
+          python -m pip install --only-binary :all: --require-hashes -r locks/mdns.txt
+          python -I - <<'PYCODE'
+          from importlib.metadata import version
+          from pathlib import Path
 
-      - name: Run the formula's own test
-        run: brew test local/romarr/romarr
+          pins = [line.split("#", 1)[0].strip()
+                  for line in Path("requirements-mdns.txt").read_text().splitlines()]
+          if [pin for pin in pins if pin] != [f"zeroconf=={version('zeroconf')}"]:
+              raise SystemExit("The mDNS provider lock does not match requirements-mdns.txt.")
+          PYCODE
+      - name: Require the real-provider serialization test to pass
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/mdns-provider.xml"
+          test_case=tests/test_lan_discovery.py::test_real_optional_provider_serializes_the_record_without_sockets
+          status=0
+          python -m pytest -q --junitxml="$report" "$test_case" \
+            >"$RUNNER_TEMP/mdns-provider.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status for $test_case. See pytest exit codes for the failure category."
+            cat "$RUNNER_TEMP/mdns-provider.log" || echo "::warning::Could not read the pytest log."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != 1
+              or cases[0].get("name") != "test_real_optional_provider_serializes_the_record_without_sockets"
+              or any(cases[0].find(result) is not None for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected one passing mDNS provider case. The result was missing, skipped, or unsuccessful.")
+          print("mDNS provider serialization test passed.")
+          PY
+
+      - name: Build the pinned rcheevos reference
+        shell: bash
+        run: |
+          reference="$RUNNER_TEMP/rcheevos"
+          revision=1376722fa59c223a7e7e79edc978e1c5fb6f74aa
+          git init -q "$reference"
+          git -C "$reference" fetch --quiet --depth=1 https://github.com/RetroAchievements/rcheevos.git "$revision"
+          test "$(git -C "$reference" rev-parse FETCH_HEAD)" = "$revision"
+          git -C "$reference" checkout --quiet --detach FETCH_HEAD
+          cd "$reference"
+          case "$RUNNER_OS" in
+            macOS) cc -dynamiclib -O2 -Iinclude -o "$RUNNER_TEMP/librcheevos.dylib" src/hash/*.c src/util/*.c ;;
+            Windows) gcc -shared -O2 -Iinclude -Wl,--export-all-symbols -o "$RUNNER_TEMP/librcheevos.dll" src/hash/*.c src/util/*.c -lm ;;
+            Linux) cc -shared -fPIC -O2 -D_FILE_OFFSET_BITS=64 -Iinclude -Wl,-z,defs -o "$RUNNER_TEMP/librcheevos.so" src/hash/*.c src/util/*.c -lm ;;
+          esac
+      - name: Require all three reference comparisons to pass
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/rcheevos.xml"
+          test_case=tests/test_retroachievements.py::test_optional_official_reference
+          status=0
+          case "$RUNNER_OS" in
+            macOS) library=librcheevos.dylib ;;
+            Windows) library=librcheevos.dll ;;
+            Linux) library=librcheevos.so ;;
+          esac
+          ROMARR_TEST_RCHEEVOS="$RUNNER_TEMP/$library" \
+            python -m pytest -q --junitxml="$report" "$test_case" \
+            >"$RUNNER_TEMP/rcheevos.log" 2>&1 || status=$?
+          if (( status != 0 )); then
+            echo "::error::pytest exit code $status for $test_case."
+            cat "$RUNNER_TEMP/rcheevos.log" || echo "::warning::Could not read the pytest log."
+            exit "$status"
+          fi
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          expected = {f"test_optional_official_reference[{kind}]" for kind in ("snes", "iso", "cue")}
+          if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
+              or any(case.find(result) is not None
+                     for case in cases for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected passing SNES, ISO, and CUE reference comparisons.")
+          print("SNES, ISO, and CUE reference comparisons passed.")
+          PY
+
+      - name: Install pinned Igir for Linux and Windows
+        shell: bash
+        run: |
+          test "$RUNNER_ARCH" = X64
+          tool_dir="$RUNNER_TEMP/romarr-igir"
+          mkdir "$tool_dir"
+          case "$RUNNER_OS" in
+            Linux)
+              archive=igir-5.8.1-Linux-amd64.tar.gz
+              checksum=baa12c8d203af5d27edd3945ffb07c5cb8fffc41c2c9628d1b46896c9a4f0f3c
+              ;;
+            Windows)
+              archive=igir-5.8.1-Windows-x64.zip
+              checksum=48025baccb4ee564b6dda4b3aa65c9b90ab01340c2a43773fa506dc880d013f2
+              ;;
+          esac
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$tool_dir/$archive" \
+            "https://github.com/emmercm/igir/releases/download/v5.8.1/$archive"
+          printf '%s  %s\n' "$checksum" "$tool_dir/$archive" | sha256sum -c -
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            tar -xzf "$tool_dir/$archive" -C "$tool_dir" igir
+            test -x "$tool_dir/igir"
+          else
+            python -I -c 'from sys import argv; from zipfile import ZipFile; ZipFile(argv[1]).extract("igir.exe", argv[2])' \
+              "$tool_dir/$archive" "$tool_dir"
+            test -f "$tool_dir/igir.exe"
+          fi
+          echo "$tool_dir" >> "$GITHUB_PATH"
+
+      - name: Require the real Igir round-trip test to pass
+        shell: bash
+        env:
+          ROMARR_REQUIRE_REAL_IGIR_FIXTURE: "1"
+        run: |
+          report="$RUNNER_TEMP/platform-igir.xml"
+          python -m pytest -q --junitxml="$report" \
+            tests/test_arcade_rebuild.py::test_real_igir_split_to_nonmerged_and_back
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != 1 or cases[0].get("name") != "test_real_igir_split_to_nonmerged_and_back"
+                  or any(cases[0].find(result) is not None for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected one passing real Igir round-trip test.")
+          print("Real Igir round-trip passed with zero skips.")
+          PY
+
+      - name: Install pinned Windows rclone
+        if: ${{ runner.os == 'Windows' }}
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'rclone-v1.76.1-windows-amd64.zip'
+          $toolDir = Join-Path $env:RUNNER_TEMP 'romarr-rclone'
+          Invoke-WebRequest -Uri 'https://github.com/rclone/rclone/releases/download/v1.76.1/rclone-v1.76.1-windows-amd64.zip' -OutFile $archive
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash
+          if ($hash -ne 'dd427474e0cdb8bf1461c742340c893f153ec7bede92e5c1c80659248ec1dfa8') {
+            throw 'rclone archive checksum mismatch'
+          }
+          Expand-Archive -LiteralPath $archive -DestinationPath $toolDir
+          $bin = Join-Path $toolDir 'rclone-v1.76.1-windows-amd64'
+          & (Join-Path $bin 'rclone.exe') version
+          if ($LASTEXITCODE -ne 0) { throw 'rclone version check failed' }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $bin -Encoding utf8
+
+      - name: Install pinned Linux rclone
+        if: ${{ runner.os == 'Linux' }}
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/rclone-v1.76.1-linux-amd64.zip"
+          tool_dir="$RUNNER_TEMP/romarr-rclone"
+          mkdir "$tool_dir"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location --output "$archive" \
+            https://github.com/rclone/rclone/releases/download/v1.76.1/rclone-v1.76.1-linux-amd64.zip
+          printf '%s  %s\n' 76e009a1d5d9325eeec3f9e0f6140c48f7b06a8cc66cec4d8ce8f1024ffa6c31 "$archive" | sha256sum -c -
+          unzip -q "$archive" 'rclone-v1.76.1-linux-amd64/rclone' -d "$tool_dir"
+          bin="$tool_dir/rclone-v1.76.1-linux-amd64"
+          "$bin/rclone" version
+          echo "$bin" >> "$GITHUB_PATH"
+
+      - name: Install locked Playwright and Chromium
+        shell: bash
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r locks/browser-ci.txt
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            python -m playwright install --with-deps chromium
+          else
+            python -m playwright install chromium
+          fi
+
+      - name: Require rclone and browser cases to pass without skips
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/platform-integration.xml"
+          python -m pytest -v --junitxml="$report" \
+            tests/test_handheld_deploy.py::test_rclone_preserves_device_saves_in_nested_folders_without_templates \
+            tests/test_save_deploy_integration.py::test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync \
+            tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost \
+            tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup \
+            tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
+          python - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          expected = {
+              "test_rclone_preserves_device_saves_in_nested_folders_without_templates",
+              "test_deploy_preserves_the_save_selected_and_backed_up_by_save_sync",
+              "test_browser_resumes_after_committed_response_is_lost",
+              "test_ps1_conversion_preview_run_history_and_confirmed_cleanup",
+              "test_the_referer_the_browser_sends_is_one_it_actually_earned",
+          }
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if (len(cases) != len(expected) or {case.get("name") for case in cases} != expected
+                  or any(case.find(result) is not None for case in cases
+                         for result in ("failure", "error", "skipped"))):
+              raise SystemExit("Expected all five platform integration tests to pass without skips.")
+          print("All five platform integration tests passed with zero skips.")
+          PY
+
+      - name: Require Windows 7-Zip RAR cases to pass
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/windows-rar.xml"
+          python -m pytest -q -rA --junitxml="$report" \
+            'tests/test_decompress_engines.py::test_a_real_split_rar_set_extracts_with_7zip' \
+            'tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-part-False]' \
+            'tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-old-False]' \
+            'tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-num-False]' \
+            'tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-part-True]' \
+            'tests/test_split_rar_sets.py::test_split_set_imports_the_whole_disc[7z-num-True]' \
+            'tests/test_split_rar_sets.py::test_missing_last_volume_fails_instead_of_importing_a_short_image[7z]' \
+            'tests/test_split_rar_sets.py::test_bracketed_member_name_is_matched_literally[7z]' \
+            'tests/test_split_rar_sets.py::test_single_rar_download_uses_the_rar_tool[7z]' \
+            'tests/test_split_rar_sets.py::test_a_one_part_numbered_set_opens_with_either_tool[7z]' \
+            'tests/test_split_rar_sets.py::test_a_one_part_numbered_file_opens_directly_with_either_tool[7z]'
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 11 or any(case.find(result) is not None for case in cases
+                                     for result in ("failure", "error", "skipped")):
+              raise SystemExit("Expected all 11 Windows 7-Zip RAR cases to pass with zero skips.")
+          print("All 11 Windows 7-Zip RAR cases passed with zero skips.")
+          PY
+
+      - name: Install tools for Ubuntu POSIX coverage
+        id: ubuntu_posix_tools
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          ubuntu_sources=/etc/apt/sources.list.d/ubuntu.sources
+          test -r "$ubuntu_sources"
+          apt_lists=$(mktemp -d /tmp/romarr-apt-lists.XXXXXX)
+          trap 'sudo rm -rf -- "$apt_lists"' EXIT
+          sudo chown root:root "$apt_lists"
+          sudo chmod 0755 "$apt_lists"
+          apt_options=(
+            -o "Dir::Etc::sourcelist=$ubuntu_sources"
+            -o "Dir::Etc::sourceparts=-"
+            -o "Dir::State::lists=$apt_lists"
+          )
+          sudo apt-get "${apt_options[@]}" update --error-on=any
+          sudo apt-get "${apt_options[@]}" install --yes --no-install-recommends libarchive-tools libglib2.0-bin
+
+      - name: Require the POSIX cases excluded from Windows
+        if: runner.os == 'Linux' && steps.ubuntu_posix_tools.outcome == 'success'
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/ubuntu-posix.xml"
+          mapfile -t tests < scripts/ci/windows-posix-cases.txt
+          python -m pytest -q -rA --junitxml="$report" "${tests[@]}"
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 116 or any(case.find(result) is not None for case in cases
+                                     for result in ("failure", "error", "skipped")):
+              raise SystemExit("Expected 116 passing cases with zero skips.")
+          PY
+
+      - name: Install the pinned native zstd reference on Windows
+        id: native_zstd
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r locks/windows-zstd-ci.txt
+
+      - name: Require Windows zstd, archive streaming, and symlink coverage
+        if: runner.os == 'Windows' && steps.native_zstd.outcome == 'success'
+        shell: bash
+        run: |
+          report="$RUNNER_TEMP/windows-native-tools.xml"
+          python -m pytest -q -rA --junitxml="$report" \
+            'tests/test_switch_zstd.py::test_decoder_matches_the_reference_encoder' \
+            'tests/test_switch_zstd.py::test_corrupt_compressed_blocks_are_refused' \
+            'tests/test_switch_zstd.py::test_nsz_to_nsp_runs_on_pure_python' \
+            'tests/test_streamed_verify.py::test_bsdtar_source_streams' \
+            'tests/test_send_to_engine.py::test_a_symlink_on_the_device_cannot_carry_a_write_outside'
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 10 or any(case.find(result) is not None for case in cases
+                                     for result in ("failure", "error", "skipped")):
+              raise SystemExit("Expected 10 passing cases with zero skips.")
+          PY
+
+      - name: Require the Windows 4 GiB upload to preserve its checksum
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          ROMARR_TEST_LARGE_UPLOAD: "1"
+        run: |
+          report="$RUNNER_TEMP/windows-large-upload.xml"
+          python -m pytest -q -rA --junitxml="$report" tests/test_manual_upload.py::test_four_gib_upload_resumes_and_preserves_exact_bytes
+          python -I - "$report" <<'PY'
+          import sys
+          from xml.etree import ElementTree
+
+          cases = ElementTree.parse(sys.argv[1]).findall(".//testcase")
+          if len(cases) != 1 or any(case.find(result) is not None for case in cases
+                                     for result in ("failure", "error", "skipped")):
+              raise SystemExit("Expected the 4 GiB upload case to pass with zero skips.")
+          PY

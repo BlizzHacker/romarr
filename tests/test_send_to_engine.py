@@ -226,14 +226,18 @@ def test_unreadable_settings_are_left_alone(tmp_path):
     assert result.errors and (dest / "cfg.json").read_text() == "garbage"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="symlinks need a privilege on Windows")
 def test_a_symlink_on_the_device_cannot_carry_a_write_outside(library, tmp_path):
     rows, _ = library
     dest = tmp_path / "card"
     dest.mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
-    (dest / "NES").symlink_to(outside, target_is_directory=True)
+    try:
+        (dest / "NES").symlink_to(outside, target_is_directory=True)
+    except OSError as error:
+        if getattr(error, "winerror", None) != 1314:
+            raise
+        pytest.skip("The Windows test account cannot create symbolic links")
     plan = engine.plan(Demo(), rows, Context({}), include=("games",))
     result = engine.apply(plan, dest)
     assert any(e["path"].startswith("NES/") for e in result.errors)

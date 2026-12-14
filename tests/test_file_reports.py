@@ -1,5 +1,6 @@
 """Report evidence, scope, publication consent and reversible file actions."""
 import hashlib
+import sys
 import threading
 import time
 from pathlib import Path
@@ -263,3 +264,19 @@ def test_feedback_uses_server_token_and_only_reviewed_fields(tmp_path, monkeypat
     with pytest.raises(ValueError, match="category"):
         service.github("Improve filters", "Save presets", kind="unknown")
     assert not captured["allow_redirects"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Native macOS rename proof")
+def test_macos_native_move_never_overwrites(tmp_path):
+    source = tmp_path / "source"
+    target = tmp_path / "target"
+    source.write_bytes(b"source")
+    target.write_bytes(b"target")
+    with pytest.raises(FileExistsError):
+        reports._move_no_replace(source, target)
+    assert source.read_bytes() == b"source"
+    assert target.read_bytes() == b"target"
+    target.unlink()
+    reports._move_no_replace(source, target)
+    assert not source.exists()
+    assert target.read_bytes() == b"source"
