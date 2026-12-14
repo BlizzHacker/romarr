@@ -62,14 +62,21 @@
     [/\b(dos|ms-?dos)\b/i, 'dos']
   ];
 
+  const HTML_ENTITIES = {
+    '&amp;': '&',
+    '&quot;': '"',
+    '&apos;': "'",
+    '&lt;': '<',
+    '&gt;': '>'
+  };
+
   function decodeHtmlEntities(str) {
     if (typeof str !== 'string' || !str.includes('&')) return str || '';
-    return str
-      .replace(/&amp;/gi, '&')
-      .replace(/&quot;/gi, '"')
-      .replace(/&#0*39;|&apos;/gi, "'")
-      .replace(/&lt;/gi, '<')
-      .replace(/&gt;/gi, '>');
+    return str.replace(/&(?:amp|quot|apos|lt|gt|#0*39);/gi, (match) => {
+      const low = match.toLowerCase();
+      if (low.startsWith('&#')) return "'";
+      return HTML_ENTITIES[low] || match;
+    });
   }
 
   function isSafeHttpOrMagnet(raw) {
