@@ -25,7 +25,6 @@ permissions:
 
 jobs:
   test:
-    name: Docker test suite
     runs-on: ubuntu-latest
     permissions:
       contents: read
