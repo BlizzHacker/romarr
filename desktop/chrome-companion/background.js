@@ -220,6 +220,54 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       await chrome.tabs.create({ url: target });
       return sendResponse({ ok: true });
     }
+    if (msg.type === 'openFullApp') {
+      const appUrl = chrome.runtime.getURL('app.html');
+      const existing = await chrome.tabs.query({ url: appUrl });
+      if (existing && existing.length) {
+        await chrome.tabs.update(existing[0].id, { active: true });
+        if (existing[0].windowId) await chrome.windows.update(existing[0].windowId, { focused: true });
+      } else {
+        await chrome.windows.create({ url: appUrl, type: 'popup', width: 1280, height: 820 });
+      }
+      return sendResponse({ ok: true });
+    }
+    if (msg.type === 'listTabs') {
+      const tabs = await chrome.tabs.query({});
+      const httpTabs = tabs
+        .filter((t) => t.id && t.url && /^https?:\/\//i.test(t.url))
+        .map((t) => ({ id: t.id, title: t.title || '', url: t.url }));
+      return sendResponse({ ok: true, tabs: httpTabs });
+    }
+    if (msg.type === 'scanTab') {
+      try {
+        const results = await chrome.scripting.executeScript({
+          target: { tabId: Number(msg.tabId) },
+          func: () => ({
+            html: document.documentElement ? document.documentElement.outerHTML : '',
+            title: document.title || '',
+            url: window.location.href
+          })
+        });
+        const snap = results && results[0] && results[0].result;
+        if (!snap) return sendResponse({ ok: false, error: 'Could not read tab DOM.' });
+        const parsed = ROMarrScanner.extractFromHtml(snap.html, snap.url, snap.title);
+        return sendResponse({ ok: true, ...parsed });
+      } catch (err) {
+        return sendResponse({ ok: false, error: err && err.message ? err.message : String(err) });
+      }
+    }
+    if (msg.type === 'listDownloads') {
+      const items = await chrome.downloads.search({ limit: 40, orderBy: ['-startTime'] });
+      return sendResponse({ ok: true, items });
+    }
+    if (msg.type === 'controlDownload') {
+      const id = Number(msg.id);
+      if (msg.action === 'pause') await chrome.downloads.pause(id);
+      else if (msg.action === 'resume') await chrome.downloads.resume(id);
+      else if (msg.action === 'cancel') await chrome.downloads.cancel(id);
+      else if (msg.action === 'show') chrome.downloads.show(id);
+      return sendResponse({ ok: true });
+    }
     return sendResponse({ ok: false, error: `Unknown type: ${msg.type}` });
   })();
   return true;
