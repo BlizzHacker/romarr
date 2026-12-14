@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import sys
+import urllib.parse
 import zipfile
 from pathlib import Path
 
@@ -50,9 +51,10 @@ def test_cws_oauth_upload_and_publish_flow(tmp_path: Path):
 
     def fake_urlopen(req, timeout=30):
         seen.append((req.method, req.full_url, dict(req.header_items())))
-        if "oauth2.googleapis.com" in req.full_url:
+        parsed = urllib.parse.urlparse(req.full_url)
+        if parsed.hostname == "oauth2.googleapis.com":
             return _FakeResp(json.dumps({"access_token": "tok-123"}).encode())
-        if "/upload/chromewebstore/" in req.full_url:
+        if parsed.path.startswith("/upload/chromewebstore/"):
             return _FakeResp(json.dumps({"uploadState": "SUCCESS"}).encode())
         return _FakeResp(json.dumps({"status": ["OK"]}).encode())
 
