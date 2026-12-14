@@ -1,0 +1,240 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ROMarr — Standalone ChromeOS &amp; Chrome App</title>
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <img src="icons/icon-48.png" alt="" width="32" height="32">
+        <div>
+          <h1>ROMarr</h1>
+          <div id="app-mode" class="badge">Standalone ChromeOS</div>
+        </div>
+      </div>
+
+      <nav class="nav" role="navigation" aria-label="Main">
+        <button class="nav-btn active" data-view="library" type="button">Library (Local Folder)</button>
+        <button class="nav-btn" data-view="crawler" type="button">Scanner &amp; Crawler</button>
+        <button class="nav-btn" data-view="downloads" type="button">Downloads &amp; Queue</button>
+        <button class="nav-btn" data-view="remote" type="button">ROMarr Remote</button>
+        <button class="nav-btn" data-view="history" type="button">History &amp; Backup</button>
+      </nav>
+
+      <div class="side-foot">
+        <div id="side-status" class="help">Zero-server standalone mode</div>
+      </div>
+    </aside>
+
+    <section class="content">
+      <!-- 1. Standalone Local Library -->
+      <div id="view-library" class="view">
+        <header class="view-head">
+          <div>
+            <h2>Local ROM Library</h2>
+            <p class="help">Scan any Chromebook, SD card, USB drive, or desktop ROM folder directly in Chrome — verify SHA-1 / SHA-256 hashes with zero server required.</p>
+          </div>
+          <div class="row">
+            <button id="btn-pick-dir" class="btn" type="button">Open ROM Folder…</button>
+            <button id="btn-export-csv" class="btn ghost" type="button" disabled>Export CSV</button>
+            <button id="btn-export-json" class="btn ghost" type="button" disabled>Export JSON</button>
+          </div>
+        </header>
+
+        <div class="metrics" id="lib-metrics">
+          <div class="metric"><b id="m-files">0</b><span>ROMs &amp; Archives</span></div>
+          <div class="metric"><b id="m-plats">0</b><span>Platforms</span></div>
+          <div class="metric"><b id="m-size">0 B</b><span>Total Size</span></div>
+          <div class="metric"><b id="m-hashed">0</b><span>Verified Hashes</span></div>
+        </div>
+
+        <div class="toolbar">
+          <input id="lib-q" type="search" placeholder="Filter local library by title, platform, or filename…">
+          <select id="lib-plat-filter"><option value="">All platforms</option></select>
+          <button id="btn-hash-visible" class="btn ghost sm" type="button" disabled>Hash Visible (SHA-1)</button>
+        </div>
+
+        <div id="lib-status" class="status" role="status"></div>
+        <div class="table-wrap">
+          <table class="tbl">
+            <thead>
+              <tr>
+                <th>File</th>
+                <th>Platform</th>
+                <th>Size</th>
+                <th>SHA-1 / SHA-256</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="lib-tbody">
+              <tr><td colspan="5" class="empty">Click <b>Open ROM Folder…</b> to load your local ChromeOS or desktop ROM folder.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 2. Page Scanner & Same-Origin Crawler -->
+      <div id="view-crawler" class="view hidden">
+        <header class="view-head">
+          <div>
+            <h2>Page Link Scanner &amp; Same-Origin Crawler</h2>
+            <p class="help">Pick any open browser tab to detect game archives, signed cloud downloads, magnets, torrents, NZBs, and media — or crawl linked pages on the same origin.</p>
+          </div>
+          <div class="row">
+            <button id="btn-refresh-tabs" class="btn ghost" type="button">Refresh Tabs</button>
+          </div>
+        </header>
+
+        <div class="toolbar">
+          <select id="tab-select" style="flex:1"></select>
+          <button id="btn-scan-tab" class="btn" type="button">Scan Selected Tab</button>
+          <select id="app-crawl-max">
+            <option value="5">Crawl 5 pages</option>
+            <option value="10" selected>Crawl 10 pages</option>
+            <option value="25">Crawl 25 pages</option>
+          </select>
+          <button id="btn-app-crawl" class="btn ghost" type="button">Crawl Same-Origin</button>
+        </div>
+
+        <div class="toolbar">
+          <input id="crawl-q" type="search" placeholder="Filter detected links…">
+          <select id="crawl-cat">
+            <option value="all">All categories</option>
+            <option value="archive">Archives &amp; ROMs</option>
+            <option value="torrent">Torrents &amp; Magnets</option>
+            <option value="nzb">NZB</option>
+            <option value="media">Media</option>
+          </select>
+          <input id="crawl-plat" type="text" placeholder="Platform override (e.g. gba, ps5)" style="width:200px">
+          <button id="btn-app-dl-all" class="btn ghost sm" type="button">Download All</button>
+          <button id="btn-app-copy-all" class="btn ghost sm" type="button">Copy All URLs</button>
+        </div>
+
+        <div id="crawl-status" class="status" role="status"></div>
+        <div class="table-wrap">
+          <table class="tbl">
+            <thead>
+              <tr>
+                <th>Title / File</th>
+                <th>Platform</th>
+                <th>Protocol</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="crawl-tbody">
+              <tr><td colspan="4" class="empty">Select an open tab above and click <b>Scan Selected Tab</b>.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 3. Chrome Downloads & Local Queue -->
+      <div id="view-downloads" class="view hidden">
+        <header class="view-head">
+          <div>
+            <h2>Downloads &amp; Queue</h2>
+            <p class="help">Manage active and completed Chrome / ChromeOS downloads directly inside ROMarr.</p>
+          </div>
+          <div class="row">
+            <button id="btn-refresh-dl" class="btn ghost" type="button">Refresh</button>
+          </div>
+        </header>
+        <div class="table-wrap">
+          <table class="tbl">
+            <thead>
+              <tr>
+                <th>File</th>
+                <th>State</th>
+                <th>Progress</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody id="dl-tbody">
+              <tr><td colspan="4" class="empty">Loading downloads…</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- 4. ROMarr Server Remote -->
+      <div id="view-remote" class="view hidden">
+        <header class="view-head">
+          <div>
+            <h2>ROMarr Server Remote (Optional)</h2>
+            <p class="help">Pair with a self-hosted ROMarr server to push links straight to your server queue, view DAT stats, and jump into your full library.</p>
+          </div>
+        </header>
+
+        <div class="card">
+          <div class="form-grid">
+            <label class="field">
+              <span>ROMarr Server URL</span>
+              <input id="r-url" type="url" placeholder="https://romarr.example.com or http://192.168.0.5:7878">
+            </label>
+            <label class="field">
+              <span>API Key (optional)</span>
+              <input id="r-key" type="password" placeholder="Settings → General">
+            </label>
+            <label class="field">
+              <span>Default Platform (optional)</span>
+              <input id="r-plat" type="text" placeholder="gba, snes, ps2, switch…">
+            </label>
+          </div>
+          <div class="row" style="margin-top:12px">
+            <button id="btn-r-save" class="btn" type="button">Save &amp; Connect</button>
+            <span id="r-status" class="status" role="status"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Quick Launch</h3>
+          <div class="row wrap">
+            <button class="btn ghost" data-route="#games" type="button">Library</button>
+            <button class="btn ghost" data-route="#queue" type="button">Queue</button>
+            <button class="btn ghost" data-route="#hub" type="button">ROM Hub &amp; Plugins</button>
+            <button class="btn ghost" data-route="#emulators" type="button">Emulators</button>
+            <button class="btn ghost" data-route="#portal" type="button">Library &amp; Devices</button>
+            <button class="btn ghost" data-route="#settings" type="button">Settings</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 5. History & Backup -->
+      <div id="view-history" class="view hidden">
+        <header class="view-head">
+          <div>
+            <h2>History &amp; Settings Backup</h2>
+            <p class="help">All settings and history stay locally in your Chrome / ChromeOS profile.</p>
+          </div>
+          <div class="row">
+            <button id="btn-backup" class="btn ghost" type="button">Export Backup JSON</button>
+            <button id="btn-h-clear" class="btn ghost" type="button">Clear History</button>
+          </div>
+        </header>
+        <div class="table-wrap">
+          <table class="tbl">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Mode</th>
+                <th>Title</th>
+                <th>Result</th>
+              </tr>
+            </thead>
+            <tbody id="hist-tbody">
+              <tr><td colspan="4" class="empty">No activity recorded yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="scanner.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

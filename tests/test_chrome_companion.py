@@ -16,7 +16,7 @@ EXT_DIR = Path(__file__).resolve().parents[1] / "desktop" / "chrome-companion"
 def test_companion_manifest_is_valid_mv3_with_least_privilege():
     manifest = json.loads((EXT_DIR / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["manifest_version"] == 3
-    assert manifest["name"] == "ROMarr Companion"
+    assert manifest["name"] == "ROMarr"
     assert len(manifest["description"]) <= 132
     assert "host_permissions" not in manifest
     assert set(manifest["optional_host_permissions"]) == {"http://*/*", "https://*/*"}
@@ -38,6 +38,8 @@ def test_companion_packages_reproducibly(tmp_path: Path):
         assert "manifest.json" in names
         assert "scanner.js" in names
         assert "background.js" in names
+        assert "app.html" in names
+        assert "app.js" in names
         assert "popup.html" in names
         assert "package.py" not in names
 

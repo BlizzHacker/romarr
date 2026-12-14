@@ -283,6 +283,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   $('#filter-q').oninput = renderLinks;
   $('#platform-override').onchange = renderLinks;
+  $('#btn-full-app').onclick = () => sendMsg({ type: 'openFullApp' });
   $('#btn-rescan').onclick = scanActiveTab;
   $('#btn-crawl').onclick = runCrawl;
   $('#btn-copy-all').onclick = async () => {
