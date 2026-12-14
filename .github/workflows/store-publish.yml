@@ -25,10 +25,40 @@ permissions:
   contents: read
 
 jobs:
+  build-extension-zip:
+    name: Build & Validate Chrome/Edge MV3 Package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6.2.0
+        with:
+          python-version: '3.13'
+      - name: Build deterministic MV3 package (dry run)
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          ver="${INPUT_VERSION:-${RELEASE_TAG#v}}"
+          args=(--output "$RUNNER_TEMP/romarr-chromeos-app.zip" --dry-run)
+          if [ -n "$ver" ]; then
+            args+=(--version "$ver")
+          fi
+          python3 scripts/stores/publish_chrome_store.py "${args[@]}"
+      - name: Upload Chrome/ChromeOS package artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
+        with:
+          name: romarr-chromeos-app-zip
+          path: ${{ runner.temp }}/romarr-chromeos-app.zip
+          retention-days: 30
+
   chrome-and-edge:
     name: Chrome Web Store & Edge Add-ons
+    needs: build-extension-zip
     runs-on: ubuntu-latest
-    if: github.event_name != 'release' || !github.event.release.prerelease
+    if: github.event_name != 'push' && inputs.dry_run != true && (github.event_name != 'release' || !github.event.release.prerelease)
     timeout-minutes: 20
     environment: release
     steps:
@@ -47,25 +77,14 @@ jobs:
           CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
           INPUT_VERSION: ${{ inputs.version }}
-          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           ver="${INPUT_VERSION:-${RELEASE_TAG#v}}"
           args=(--output "$RUNNER_TEMP/romarr-chromeos-app.zip")
           if [ -n "$ver" ]; then
             args+=(--version "$ver")
           fi
-          if [ "$DRY_RUN" = "true" ] || [ "${{ github.event_name }}" = "push" ]; then
-            args+=(--dry-run)
-          fi
           python3 scripts/stores/publish_chrome_store.py "${args[@]}"
-      - name: Upload Chrome/ChromeOS package artifact
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
-        with:
-          name: romarr-chromeos-app-zip
-          path: ${{ runner.temp }}/romarr-chromeos-app.zip
-          retention-days: 30
       - name: Publish to Microsoft Edge Add-ons (when configured)
-        if: github.event_name != 'push' && inputs.dry_run != true
         env:
           EDGE_PRODUCT_ID: ${{ secrets.EDGE_PRODUCT_ID }}
           EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
