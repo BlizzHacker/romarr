@@ -12,6 +12,30 @@ The manifest has a stable identity, standalone display and 192/512 pixel icons. 
 
 See [Chrome installation guidance](https://developer.chrome.com/docs/modern-web-guidance/guides/pwa/install-web-app).
 
+## ROMarr Companion extension
+
+`desktop/chrome-companion` is a **standalone + remote** Manifest V3 extension for Chrome, Brave, Edge, and ChromeOS:
+
+- **Standalone mode (no server required):** Automatically scans the active page for downloadable game archives, signed cloud-storage links (`response-content-disposition`), magnets, `.torrent` and `.nzb` files, download forms, and direct media. Includes a user-triggered **same-origin page crawler** (5–25 pages), category filters, Chrome download manager integration, batch copy/download, and local history.
+- **ROMarr Remote mode (optional):** Save your ROMarr server URL and optional API key to push any detected or right-clicked link straight into ROMarr via `POST /api/v1/release/push` with automatic platform and protocol detection, view live server status, and quick-launch Library, Queue, ROM Hub, Emulators, and Settings.
+
+Load unpacked from `desktop/chrome-companion` in `chrome://extensions`, or build a reproducible Chrome Web Store ZIP:
+
+```sh
+python3 desktop/chrome-companion/package.py romarr-chrome-companion-1.0.0.zip
+```
+
+### Chrome Web Store listing copy (policy-safe, no keyword stuffing)
+
+- **Name:** `ROMarr Companion`
+- **Summary:** `Find downloadable game archives, media and links on any page, crawl same-origin listings, and send them to Chrome or your ROMarr server.`
+- **Description:**
+  > ROMarr Companion helps you discover downloadable files on the page you are viewing and manage them directly in Chrome or send them to your self-hosted ROMarr server.
+  >
+  > Open the popup on any webpage to view detected archive files, signed cloud downloads, torrents, magnets, and direct media with automatic platform detection. Use the optional same-origin crawler to gather links across multi-page directory listings, download files directly through Chrome's download manager, or connect to your ROMarr server to push links straight into your queue with one click or from the right-click menu.
+  >
+  > ROMarr Companion works completely standalone without a server and stores all settings and history locally in your browser. Host permissions are requested only when you choose to crawl a site or connect to your server.
+
 ## Server launcher extension
 
 `desktop/chrome` is an independent extension for desktop Chrome and ChromeOS (Chrome 102 or newer). Open its toolbar popup to save up to 20 server profiles, remove profiles and open Library, Queue, Emulators or Settings. Choose **Open / Connect** and grant access to that server when Chrome asks. Sign in on the server once. Library, Queue, Emulators and Settings then reuse its tab. If it is on a sign-in provider, the extension focuses that tab so you can finish signing in instead of interrupting it. Closing the popup does not cancel the connection. Names and URLs remain in `chrome.storage.local` on that Chrome profile; they are not synchronized. HTTP/HTTPS URLs may include a deployment path, but ROMarr itself currently serves at the root. Do not put keys or other secrets in paths. Credentials, query parameters and fragments are rejected.
