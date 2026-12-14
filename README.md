@@ -31,6 +31,7 @@ Find games, verify ROMs, and import them into your library.
 [![iOS & macOS TestFlight Beta](https://img.shields.io/badge/iOS_%26_macOS-Join_TestFlight_Beta-0D96F6?style=for-the-badge&logo=apple&logoColor=white)](https://testflight.apple.com/join/a4KFaVjZ)
 [![Android Google Play Beta](https://img.shields.io/badge/Android-Join_Google_Play_Beta-3DDC84?style=for-the-badge&logo=googleplay&logoColor=white)](https://groups.google.com/g/romarr-testers)
 [![Windows Microsoft Store](https://img.shields.io/badge/Windows-Microsoft_Store-0078D6?style=for-the-badge&logo=windows&logoColor=white)](https://apps.microsoft.com/detail/9PN1VX549NSW)
+[![Chrome Web Store](https://img.shields.io/badge/Chrome-Web_Store_Extension-4285F4?style=for-the-badge&logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/njocldebnlelmbaolckbcagpjmlmeemg)
 [![Android APK](https://img.shields.io/badge/Android-Download_APK-2EA043?style=for-the-badge&logo=android&logoColor=white)](https://github.com/BlizzHacker/romarr/releases/latest)
 
 **If ROMarr saves you time, [give it a ⭐ on GitHub](https://github.com/BlizzHacker/romarr/stargazers).** Stars are how other self-hosters find it.
@@ -209,7 +210,7 @@ The separated vector icon ([`romarr-icon.svg`](docs/img/brand/romarr-icon.svg)) 
 | **macOS, Linux & SteamOS** | Desktop PCs, MacBooks, Steam Deck & Handhelds (Non-Server) | [Standalone Desktop Launcher](docs/INSTALL.md#macos-linux--steamos-standalone-launcher-non-server-users): run `./scripts/start-desktop.sh` |
 | **Android & Handhelds** | Android 7+ on ARM64/x86_64 (Odin, Retroid, phones, tablets) | [Join the beta testers group](https://groups.google.com/g/romarr-testers) (then [opt in](https://play.google.com/apps/testing/org.romarr.android)) or download APK from [Releases](https://github.com/BlizzHacker/romarr/releases). Embedded Chaquopy core, emulator handoff, and [Argosy Launcher](docs/ANDROID.md#argosy-launcher-and-frontend-integration) compatibility. Read [Android setup](docs/ANDROID.md). |
 | **Proxmox LXC** | A Proxmox host | [LXC installer](docs/INSTALL.md#proxmox-lxc) |
-| **Chrome / ChromeOS** | Standalone or with a ROMarr server | [ROMarr Companion Chrome Extension (`desktop/chrome-companion`)](docs/CHROME.md#romarr-companion-extension) — scan any page for downloadable archives, media & magnets, crawl same-origin listings, download locally, or send to ROMarr (`POST /api/v1/release/push`). |
+| **Chrome / ChromeOS** | Standalone or with a ROMarr server | [Install from Chrome Web Store](https://chromewebstore.google.com/detail/njocldebnlelmbaolckbcagpjmlmeemg) or load unpacked from [`desktop/chrome-companion`](docs/CHROME.md#romarr-companion-extension) — scan any page for downloadable archives, media & magnets, crawl same-origin listings, download locally, or send to ROMarr (`POST /api/v1/release/push`). |
 | **Linux/macOS source checkout** | Development or an existing Python host | [Source instructions](docs/INSTALL.md#from-source) |
 | **Home Assistant add-on** | A Home Assistant installation | [Add-on instructions](docs/INSTALL.md#home-assistant); this packaging needs more field testing. |
 | **Package Submissions** | Community Catalogs (TrueNAS, CasaOS, Flathub) | [Submission Directory & Registry Guides](docs/SUBMISSIONS.md) |
