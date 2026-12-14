@@ -2262,6 +2262,15 @@ function gameHref(platform,id,title,source="",libraryId=""){
   const route="#game/"+encodeURIComponent(platform||"")+"/"+encodeURIComponent(id?String(id):"~"+title)+"/"+encodeURIComponent(source);
   return libraryId?route+"/"+encodeURIComponent(libraryId)+"/"+encodeURIComponent(id?title||"":""):route;
 }
+async function refreshDownloadPolicy(){
+  const policy=$('#page')?.dataset;
+  if(policy?.downloadPluginRequired!=='1') return;
+  const status=await j('/api/v1/system/status').catch(()=>null);
+  if(typeof status?.downloads_enabled==='boolean'&&status.downloads_enabled!==(policy.downloadsEnabled!=='0')){
+    location.reload();
+  }
+}
+
 function go(pageSpec){
   const parts=String(pageSpec).split("/");
   let page=parts[0];
@@ -2297,9 +2306,7 @@ function go(pageSpec){
   $('#top h1').textContent=t(titles[page]||'ROMarr');
   $('#search').classList.toggle('hide', page !== 'library');
   const _dlBlockedPages=new Set(['search','missing','lists','calendar','collections','queue','blocklist','indexers','clients','cloud']);
-  if($('#page')?.dataset.downloadsEnabled==='0'){
-    fetch('/api/v1/system/status',{credentials:'same-origin'}).then(r=>r.ok?r.json():null).then(st=>{if(st&&st.downloads_enabled===true) location.reload();}).catch(()=>{});
-  }
+  if(page==='hub') refreshDownloadPolicy();
   if($('#page')?.dataset.downloadsEnabled==='0'&&_dlBlockedPages.has(page)){
     $('#page').innerHTML='<div class="card"><h3>Download Plugin Required</h3>'
       +'<p class="help">Built-in downloading is disabled in this App Store build. '
@@ -2478,6 +2485,7 @@ const pluginDashboard=async(slug,onBack)=>{
     const r=await fetch('/api/v1/hub/plugin',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({slug,action:d.enabled?'disable':'enable'})}).then(r=>r.json()).catch(()=>({}));
     toast(r.ok?(d.enabled?'Disabled ':'Enabled ')+d.name:(r.err||r.error||'Could not change it'));
+    if(r.ok) refreshDownloadPolicy();
     reopen();
   };
   const sync=$('#pd-sync');
@@ -3429,6 +3437,7 @@ RENDER.hub=async()=>{
           +(e&&e.message?e.message:'ROMarr did not answer.');
       }
       hs=await j('/api/v1/hub/status').catch(()=>hs);
+      if(!actionError) refreshDownloadPolicy();
       if(action==='repair'&&!actionError) toast('Plugin repaired.');
       if(action==='install'&&!actionError){
         toast('Installed. Here is what it does and how to set it up.');
@@ -3446,7 +3455,10 @@ RENDER.hub=async()=>{
           headers:{'Content-Type':'application/json'},body:JSON.stringify({url})});
         const d=await r.json();
         if(!r.ok||!d.ok)actionError=d.error||d.reason||d.err||d.out||'The plugin could not be installed.';
-        else toast('Plugin installed. Check its instructions for any account setup.');
+        else{
+          toast('Plugin installed. Check its instructions for any account setup.');
+          refreshDownloadPolicy();
+        }
       }catch(e){actionError='Could not reach ROMarr. Please try again.';}
       hs=await j('/api/v1/hub/status').catch(()=>hs);
       render(await load());
@@ -18482,7 +18494,8 @@ from .targets.ui_page import JS as _SEND_TO_JS  # noqa: E402
 JS += _SEND_TO_JS
 
 
-def page(*, downloads_enabled: bool = True, app_store_mode: bool = False) -> str:
+def page(*, downloads_enabled: bool = True, app_store_mode: bool = False,
+         download_plugin_required: bool = False) -> str:
     """Render the shared web, desktop and mobile interface."""
     # Installers mark their own backend so packaged guidance is explicit.
     update_method = ""
@@ -18497,6 +18510,8 @@ def page(*, downloads_enabled: bool = True, app_store_mode: bool = False) -> str
         policy_attrs += ' data-downloads-enabled="0"'
     if app_store_mode:
         policy_attrs += ' data-app-store-mode="1"'
+    if download_plugin_required:
+        policy_attrs += ' data-download-plugin-required="1"'
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>ROMarr</title><meta name="viewport" content="width=device-width,initial-scale=1">
 {FAVICON_LINK}{APP_HEAD}<style>{CSS}</style><script>{THEME_BOOT}</script></head><body>

@@ -14,7 +14,8 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
-from romarr.app import ROMarr, make_handler
+from romarr import hub
+from romarr.app import DOWNLOAD_PLUGIN_REQUIRED, ROMarr, make_handler
 from romarr.ui import page as ui_page
 
 
@@ -62,18 +63,27 @@ def test_default_desktop_mode_keeps_downloads_enabled(tmp_path: Path):
         assert status["downloads_enabled"] is True
         assert status["download_plugin_required"] is False
     finally:
+        service.scheduler.stop()
         srv.shutdown()
         srv.server_close()
 
 
 def test_apple_standalone_blocks_all_builtin_download_endpoints(tmp_path: Path, monkeypatch):
-    from romarr import hub as hub_mod
-
-    monkeypatch.setattr(hub_mod, "plugins", lambda local_only=False: {"items": []})
+    monkeypatch.setattr(hub, "HOME", tmp_path / "hub")
     service, srv, base = _start_server(tmp_path, {"ROMARR_APPLE_STANDALONE": "1"})
     try:
         assert service.app_store_mode is True
         assert service.downloads_allowed() is False
+
+        assert service.request("Super Metroid", "snes") == {
+            "ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED,
+        }
+        assert service.grab(None, "Super Metroid", "snes") == {
+            "ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED,
+        }
+        jobs = {job.name: job for job in service.scheduler._jobs}
+        assert jobs["RssSync"].run() == DOWNLOAD_PLUGIN_REQUIRED
+        assert jobs["CollectionSets"].run() == DOWNLOAD_PLUGIN_REQUIRED
 
         code, raw = _req(f"{base}/api/v1/system/status")
         assert code == 200
@@ -95,6 +105,9 @@ def test_apple_standalone_blocks_all_builtin_download_endpoints(tmp_path: Path, 
             ("/api/request", {"game": "Super Metroid", "platform": "snes"}),
             ("/api/v1/arcade-punks/grab", {"id": "x"}),
             ("/api/v1/soundtracks/download", {"id": "x"}),
+            ("/api/v1/collection/source/start", {}),
+            ("/api/v1/lancache/prefill", {}),
+            ("/api/v1/command", {"name": "FailedDownloads"}),
         ]
         for path, payload in blocked_posts:
             st, body = _req(f"{base}{path}", method="POST", body=payload)
@@ -102,6 +115,12 @@ def test_apple_standalone_blocks_all_builtin_download_endpoints(tmp_path: Path, 
             parsed = json.loads(body)
             assert parsed["code"] == "download_plugin_required"
             assert parsed["downloadPluginRequired"] is True
+
+        for path in ("/api/v1/release?game=Test", "/api/v1/indexer",
+                     "/api/v1/downloadclient", "/api/v1/queue"):
+            st, raw = _req(f"{base}{path}")
+            assert st == 200
+            assert json.loads(raw)["items"] == []
 
         # Read-only library and health endpoints keep working normally
         st_games, _ = _req(f"{base}/api/v1/game")
@@ -119,35 +138,42 @@ def test_apple_standalone_blocks_all_builtin_download_endpoints(tmp_path: Path, 
         assert "Indexers" not in nav_html
         assert 'data-group="wanted"' not in nav_html
     finally:
+        service.scheduler.stop()
         srv.shutdown()
         srv.server_close()
 
 
 def test_download_plugin_unlocks_downloads_in_app_store_mode(tmp_path: Path, monkeypatch):
-    from romarr import hub as hub_mod
+    from rom_hub.registry import Registry
 
-    monkeypatch.setattr(hub_mod, "plugins", lambda local_only=False: {"items": []})
+    monkeypatch.setattr(hub, "HOME", tmp_path / "hub")
+    registry = Registry(hub.HOME)
+
+    def register(slug, capability):
+        path = registry.plugins_dir / slug
+        path.mkdir()
+        (path / "manifest.toml").write_text(
+            f'[plugin]\nslug = "{slug}"\nname = "Test plugin"\nversion = "1"\nrpp_version = "1"\n'
+            f'[capabilities]\n{capability} = "plugin:Provider"\n',
+            encoding="utf-8",
+        )
+        state = json.loads(registry.state_path.read_text()) if registry.state_path.exists() else {}
+        state[slug] = {"enabled": True}
+        registry.state_path.write_text(json.dumps(state), encoding="utf-8")
+
     service, srv, base = _start_server(tmp_path, {"ROMARR_APP_STORE_MODE": "1"})
     try:
         assert service.downloads_allowed() is False
 
-        # Once the user installs an enabled download/search plugin via ROM Hub,
-        # downloads and full navigation unlock automatically.
-        monkeypatch.setattr(
-            hub_mod,
-            "plugins",
-            lambda local_only=False: {
-                "items": [
-                    {
-                        "slug": "rom-hub-downloader",
-                        "capabilities": ["download", "search"],
-                        "installed": True,
-                        "enabled": True,
-                    }
-                ]
-            },
-        )
-        assert service.has_download_plugin() is True
+        # The slug and any catalog entry for it cannot override the installed manifest.
+        monkeypatch.setattr(hub, "plugins", lambda **_: {
+            "items": [{"slug": "download-metadata", "capabilities": ["search"],
+                       "installed": True, "enabled": True}],
+        })
+        register("download-metadata", "metadata")
+        assert service.downloads_allowed() is False
+
+        register("fixture-shop", "importer")
         assert service.downloads_allowed() is True
         st_status, raw = _req(f"{base}/api/v1/system/status")
         assert st_status == 200
@@ -155,8 +181,14 @@ def test_download_plugin_unlocks_downloads_in_app_store_mode(tmp_path: Path, mon
         st_html, html = _req(f"{base}/")
         assert st_html == 200
         assert 'data-downloads-enabled="0"' not in html
+        assert 'data-download-plugin-required="1"' in html
         assert "Download Clients" in html
+
+        registry.set_enabled("fixture-shop", False)
+        assert service.downloads_allowed() is False
+        assert _req(f"{base}/api/v1/release/grab", method="POST", body={})[0] == 403
     finally:
+        service.scheduler.stop()
         srv.shutdown()
         srv.server_close()
 
