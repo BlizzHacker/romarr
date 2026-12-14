@@ -1,9 +1,8 @@
 name: macOS archive tools
 
+# Every platform runs this coverage automatically. Keep this standalone check for diagnostics.
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -59,6 +58,7 @@ jobs:
             >"$RUNNER_TEMP/macos-rar.log" 2>&1 || status=$?
           if (( status != 0 )); then
             echo "::error::pytest exit code $status in the RAR extraction and import tests."
+            cat "$RUNNER_TEMP/macos-rar.log" || echo "::warning::Could not read the pytest log."
             exit "$status"
           fi
           python -I - "$report" <<'PY'

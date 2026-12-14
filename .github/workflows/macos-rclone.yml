@@ -1,9 +1,8 @@
 name: macOS rclone transfers
 
+# Every platform runs this coverage automatically. Keep this standalone check for diagnostics.
 on:
-  pull_request:
-  push:
-    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read

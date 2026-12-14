@@ -18,8 +18,15 @@ SCRIPTS = ROOT / "scripts/release"
 BASH = shutil.which("bash")
 # The scripts run on Linux runners (and msstore on Git Bash); these tests stand
 # in GNU tools on PATH, which neither macOS's BSD userland nor Git Bash match.
-needs_bash = pytest.mark.skipif(BASH is None or not sys.platform.startswith("linux"),
-                                reason="exercises the release scripts with Linux stand-in tools")
+def needs_bash(test):
+    """Mark release-script proofs that depend on Linux command-line tools."""
+    requires_tools = pytest.mark.skipif(
+        BASH is None or not sys.platform.startswith("linux"),
+        reason="exercises the release scripts with Linux stand-in tools",
+    )
+    return pytest.mark.linux_release_tools(requires_tools(test))
+
+
 PUBLISHING = ("play", "msstore", "winget", "homebrew")
 # Anything a person can type into a run, or a release can carry, must reach a script by environment only.
 UNTRUSTED = ("inputs.", "github.event.release", "steps.which.outputs", "needs.validate.outputs.tag", "github.head_ref")

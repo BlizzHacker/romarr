@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import io
 import os
-import shutil
 import subprocess
 import time
 import zipfile
@@ -55,14 +54,16 @@ def test_sources_hash_like_hash_bytes(tmp_path: Path, suffix, data):
     assert _ZipSource(zpath).hash(name, suffix) == expected
 
 
-@pytest.mark.skipif(not shutil.which("bsdtar"), reason="bsdtar not installed")
 def test_bsdtar_source_streams(tmp_path: Path):
+    tool = library._bsdtar()
+    if tool is None:
+        pytest.skip("libarchive tar is not installed")
     data = b"\x00" * 512 + b"\x77" * 65536
     (tmp_path / "game.smc").write_bytes(data)
     archive = tmp_path / "game.tar"
-    subprocess.run(["bsdtar", "-cf", str(archive), "-C", str(tmp_path), "game.smc"],
+    subprocess.run([tool, "-cf", str(archive), "-C", str(tmp_path), "game.smc"],
                    check=True)
-    src = library._BsdtarSource(archive, shutil.which("bsdtar"))
+    src = library._BsdtarSource(archive, tool)
     assert src.hash("game.smc", ".smc") == hash_bytes(data, suffix=".smc")
 
 
