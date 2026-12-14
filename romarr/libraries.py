@@ -1713,10 +1713,16 @@ class CompanionShellLibrary:
     it alongside game libraries, while keeping ROM counts and ROM routing untouched.
     """
 
+    BACKGROUND_TIMEOUT: int = 15
+
     def __init__(self, config: CompanionShellConfig,
                  session: requests.Session | None = None):
         self._config = config
         self._session = session or requests.Session()
+
+    @property
+    def name(self) -> str:
+        return self._config.kind or "companion"
 
     def configured(self) -> bool:
         return bool(self._config.base_url.strip())

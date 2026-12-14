@@ -205,3 +205,48 @@ def test_site_downloader_uses_archive_org_login_only_for_archive_hosts(tmp_path)
         except RuntimeError as err:
             assert "Archive.org login" in str(err)
 
+
+def test_companion_shell_library_has_background_timeout_and_name():
+    from romarr.libraries import CompanionShellConfig, CompanionShellLibrary
+
+    lib = CompanionShellLibrary(CompanionShellConfig(kind="komga", base_url="http://127.0.0.1:25600"))
+    assert lib.BACKGROUND_TIMEOUT > 0
+    assert lib.name == "komga"
+    assert lib.games(limit=10, offset=0, timeout=lib.BACKGROUND_TIMEOUT) == []
+
+
+def test_jellyemu_and_moonfin_assets_are_portal_assets():
+    from romarr.app import is_portal_asset
+
+    assert is_portal_asset("/jellyemu/assets/injection/bundle.js") is True
+    assert is_portal_asset("/jellyemu/assets/injection/bundle.css") is True
+    assert is_portal_asset("/Moonfin/Web/loader.js") is True
+
+
+def test_local_game_manuals_discovered_and_served_safely(tmp_path):
+    from romarr import media_companions
+
+    roms = tmp_path / "roms"
+    dos_game = roms / "dos" / "Fallout.dos"
+    dos_game.mkdir(parents=True)
+    pdf_bytes = b"%PDF-1.4\n%fake manual\n"
+    (dos_game / "Manual.pdf").write_bytes(pdf_bytes)
+
+    svc = SimpleNamespace(
+        store=SimpleNamespace(
+            settings={"library_path": str(roms)},
+            list_items=lambda _k: [{"type": "folder", "path": str(roms)}],
+        )
+    )
+    manuals = media_companions._collect_game_manuals(svc, limit=10)
+    assert len(manuals) == 1
+    assert "Fallout.dos" in manuals[0]["title"]
+    assert manuals[0]["url"].startswith("/api/v1/media/manual?root=0&path=")
+
+    code, ctype, raw, fname = media_companions.serve_local_manual(svc, "0", "dos/Fallout.dos/Manual.pdf")
+    assert (code, ctype, raw, fname) == (200, "application/pdf", pdf_bytes, "Manual.pdf")
+
+    bad_code, *_ = media_companions.serve_local_manual(svc, "0", "../../etc/passwd")
+    assert bad_code == 400
+
+

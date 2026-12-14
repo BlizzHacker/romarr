@@ -11728,8 +11728,13 @@ RENDER.status=async()=>{
       c.configured===false?'Not configured':undefined,
       c.protocol?' <span class="pill">'+esc(c.protocol)+'</span>':'')),
     ...((h.libraries||[]).length
-      ? h.libraries.map(l=>row(l.name,l.ok&&l.path_exists&&l.readable!==false,l.path||l.url,undefined,
-        (l.type?' <span class="pill">'+esc(l.type)+'</span>':'')+(l.is_default?' <span class="pill">default</span>':'')))
+      ? h.libraries.map(l=>{
+          const isComp=['komga','kavita','plex','navidrome','ggrequestz','webapp'].includes((l.type||'').toLowerCase());
+          const ok=isComp ? (l.ok&&l.readable!==false) : (l.ok&&l.path_exists&&l.readable!==false);
+          const target=isComp ? (l.url||l.path) : (l.path||l.url);
+          return row(l.name,ok,target,undefined,
+            (l.type?' <span class="pill">'+esc(l.type)+'</span>':'')+(l.is_default?' <span class="pill">default</span>':''));
+        })
       : [row('RomM',h.romm,h.romm_url,h.romm_url?undefined:'Not configured'),
          row('ROM library',h.library,h.library_path)]),
     row('GG Requestz page',g.ok,g.url,g.configured?undefined:'Not configured'),
