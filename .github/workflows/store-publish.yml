@@ -1,0 +1,230 @@
+name: Publish Browser & Package Stores
+
+on:
+  release:
+    types: [published]
+  push:
+    branches: [main]
+    paths:
+      - 'desktop/chrome-companion/**'
+      - 'scripts/stores/**'
+      - '.github/workflows/store-publish.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version to publish (e.g. 1.30.0). Leave empty for manifest default.'
+        required: false
+        type: string
+      dry_run:
+        description: 'Build and validate packages without uploading to stores'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  chrome-and-edge:
+    name: Chrome Web Store & Edge Add-ons
+    runs-on: ubuntu-latest
+    if: github.event_name != 'release' || !github.event.release.prerelease
+    timeout-minutes: 20
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6.2.0
+        with:
+          python-version: '3.13'
+      - name: Build deterministic MV3 package and publish to Chrome Web Store
+        env:
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID || '34d04b9d-d834-47c6-8143-ffbb734563d6' }}
+          CWS_ITEM_ID: ${{ secrets.CWS_ITEM_ID || 'njocldebnlelmbaolckbcagpjmlmeemg' }}
+          CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
+          CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}
+          CWS_REFRESH_TOKEN: ${{ secrets.CWS_REFRESH_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          ver="${INPUT_VERSION:-${RELEASE_TAG#v}}"
+          args=(--output "$RUNNER_TEMP/romarr-chromeos-app.zip")
+          if [ -n "$ver" ]; then
+            args+=(--version "$ver")
+          fi
+          if [ "$DRY_RUN" = "true" ] || [ "${{ github.event_name }}" = "push" ]; then
+            args+=(--dry-run)
+          fi
+          python3 scripts/stores/publish_chrome_store.py "${args[@]}"
+      - name: Upload Chrome/ChromeOS package artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
+        with:
+          name: romarr-chromeos-app-zip
+          path: ${{ runner.temp }}/romarr-chromeos-app.zip
+          retention-days: 30
+      - name: Publish to Microsoft Edge Add-ons (when configured)
+        if: github.event_name != 'push' && inputs.dry_run != true
+        env:
+          EDGE_PRODUCT_ID: ${{ secrets.EDGE_PRODUCT_ID }}
+          EDGE_CLIENT_ID: ${{ secrets.EDGE_CLIENT_ID }}
+          EDGE_API_KEY: ${{ secrets.EDGE_API_KEY }}
+        run: |
+          python3 scripts/stores/publish_edge_addons.py --zip "$RUNNER_TEMP/romarr-chromeos-app.zip"
+
+  chocolatey:
+    name: Chocolatey Community Repository
+    runs-on: windows-latest
+    if: github.event_name != 'push' && (github.event_name != 'release' || !github.event.release.prerelease)
+    timeout-minutes: 120
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6.2.0
+        with:
+          python-version: '3.13'
+      - name: Render verified Chocolatey package for selected release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if ($env:DRY_RUN -ne 'true' -and [string]::IsNullOrWhiteSpace($env:CHOCOLATEY_API_KEY)) {
+            Write-Host '::notice::CHOCOLATEY_API_KEY not set; skipping release asset wait.'
+            exit 0
+          }
+          $ver = if ($env:INPUT_VERSION) { $env:INPUT_VERSION.TrimStart('v') } elseif ($env:RELEASE_TAG) { $env:RELEASE_TAG.TrimStart('v') } else { '' }
+          if (-not [string]::IsNullOrWhiteSpace($ver)) {
+            $tag = "v$ver"
+            python scripts/release/release_cli.py release-info --tag $tag --out "$env:RUNNER_TEMP\record" --wait-minutes 40
+            if ($LASTEXITCODE -ne 0) { throw "release-info failed for $tag" }
+            if ($env:DRY_RUN -eq 'true') {
+              python scripts/release/release_cli.py prepare --tag $tag --root . --release-dir "$env:RUNNER_TEMP\record" --render --check-zip
+            } else {
+              python scripts/release/release_cli.py prepare --tag $tag --root . --release-dir "$env:RUNNER_TEMP\record" --branch $env:DEFAULT_BRANCH --wait-minutes 60 --check-zip
+            }
+            if ($LASTEXITCODE -ne 0) { throw "prepare failed for $tag" }
+          }
+      - name: Pack and publish Chocolatey package
+        shell: pwsh
+        env:
+          CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          choco pack packaging/chocolatey/romarr.nuspec --outputdirectory "$env:RUNNER_TEMP\choco"
+          if ($LASTEXITCODE -ne 0) { throw 'choco pack failed' }
+          if ($env:DRY_RUN -eq 'true' -or [string]::IsNullOrWhiteSpace($env:CHOCOLATEY_API_KEY)) {
+            Write-Host '::notice::CHOCOLATEY_API_KEY not set (or dry-run); skipping choco push.'
+            exit 0
+          }
+          $pkg = Get-ChildItem "$env:RUNNER_TEMP\choco\*.nupkg" | Select-Object -First 1
+          choco push $pkg.FullName --source https://push.chocolatey.org/ --api-key $env:CHOCOLATEY_API_KEY
+
+  winget:
+    name: Windows Package Manager (Winget)
+    runs-on: windows-latest
+    if: github.event_name != 'push' && (github.event_name != 'release' || !github.event.release.prerelease)
+    timeout-minutes: 55
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6.2.0
+        with:
+          python-version: '3.13'
+      - name: Wait for Windows release ZIP and submit Winget PR
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINGET_GITHUB_TOKEN: ${{ secrets.WINGET_GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          $ver = if ($env:INPUT_VERSION) { $env:INPUT_VERSION.TrimStart('v') } elseif ($env:RELEASE_TAG) { $env:RELEASE_TAG.TrimStart('v') } else { '' }
+          if ($env:DRY_RUN -eq 'true' -or [string]::IsNullOrWhiteSpace($env:WINGET_GITHUB_TOKEN) -or [string]::IsNullOrWhiteSpace($ver)) {
+            Write-Host '::notice::WINGET_GITHUB_TOKEN or version not set (or dry-run); skipping Winget PR submission.'
+            exit 0
+          }
+          $tag = "v$ver"
+          python scripts/release/release_cli.py release-info --tag $tag --out "$env:RUNNER_TEMP\record" --wait-minutes 40
+          if ($LASTEXITCODE -ne 0) { throw "Windows release ZIP not ready for $tag" }
+          $url = "https://github.com/BlizzHacker/romarr/releases/download/$tag/ROMarr-$ver-win-x64.zip"
+          winget install --id Microsoft.WingetCreate --accept-package-agreements --accept-source-agreements --silent
+          wingetcreate update MoveWeight.ROMarr --version $ver --urls $url --token $env:WINGET_GITHUB_TOKEN --submit
+
+  aur:
+    name: Arch User Repository (AUR)
+    runs-on: ubuntu-latest
+    if: github.event_name != 'push' && (github.event_name != 'release' || !github.event.release.prerelease)
+    timeout-minutes: 120
+    environment: release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v6.2.0
+        with:
+          python-version: '3.13'
+      - name: Render verified AUR recipe for selected release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ "$DRY_RUN" != "true" ] && [ -z "$AUR_SSH_PRIVATE_KEY" ]; then
+            echo "::notice::AUR_SSH_PRIVATE_KEY not set; skipping release asset wait."
+            exit 0
+          fi
+          ver="${INPUT_VERSION:-${RELEASE_TAG#v}}"
+          ver="${ver#v}"
+          if [ -n "$ver" ]; then
+            tag="v$ver"
+            python3 scripts/release/release_cli.py release-info --tag "$tag" --out "$RUNNER_TEMP/record" --wait-minutes 40
+            if [ "$DRY_RUN" = "true" ]; then
+              python3 scripts/release/release_cli.py prepare --tag "$tag" --root . --release-dir "$RUNNER_TEMP/record" --render --check-zip
+            else
+              python3 scripts/release/release_cli.py prepare --tag "$tag" --root . --release-dir "$RUNNER_TEMP/record" --branch "$DEFAULT_BRANCH" --wait-minutes 60 --check-zip
+            fi
+          fi
+      - name: Push AUR package recipe (when configured)
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$DRY_RUN" = "true" ] || [ -z "$AUR_SSH_PRIVATE_KEY" ]; then
+            echo "::notice::AUR_SSH_PRIVATE_KEY not set (or dry-run); skipping AUR push."
+            exit 0
+          fi
+          ver="${INPUT_VERSION:-${RELEASE_TAG#v}}"
+          ver="${ver#v}"
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur_ed25519
+          chmod 600 ~/.ssh/aur_ed25519
+          ssh-keyscan -t ed25519,rsa aur.archlinux.org >> ~/.ssh/known_hosts 2>/dev/null
+          GIT_SSH_COMMAND="ssh -i ~/.ssh/aur_ed25519 -o StrictHostKeyChecking=yes" \
+            git clone ssh://aur@aur.archlinux.org/romarr.git "$RUNNER_TEMP/aur-repo"
+          cp packaging/aur/PKGBUILD packaging/aur/.SRCINFO packaging/aur/romarr "$RUNNER_TEMP/aur-repo/"
+          cd "$RUNNER_TEMP/aur-repo"
+          git config user.name "ROMarr Release Bot"
+          git config user.email "release-bot@romarr.app"
+          git add PKGBUILD .SRCINFO romarr
+          if ! git diff --cached --quiet; then
+            git commit -m "Update romarr to ${ver:-latest}"
+            GIT_SSH_COMMAND="ssh -i ~/.ssh/aur_ed25519 -o StrictHostKeyChecking=yes" git push origin master
+          else
+            echo "AUR package already up to date."
+          fi
