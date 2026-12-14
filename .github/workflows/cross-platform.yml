@@ -38,6 +38,11 @@ jobs:
   tests:
     name: ${{ matrix.platform }} Suite / py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
+    # Temporarily allow macOS runner acquisition failures without failing the
+    # workflow until GitHub expands public macOS ARM64 runner capacity (Jan-Feb
+    # 2027, https://github.com/orgs/community/discussions/211885). Linux and
+    # Windows remain strictly required.
+    continue-on-error: ${{ matrix.platform == 'macOS' }}
     timeout-minutes: ${{ matrix.platform == 'macOS' && 90 || 60 }}
     strategy:
       fail-fast: false
@@ -389,6 +394,9 @@ jobs:
   macos-archive-transfer-proofs:
     name: macOS Integrations / py3.13
     runs-on: macos-latest
+    # Temporarily optional until GitHub expands public macOS ARM64 runner
+    # capacity (Jan-Feb 2027, https://github.com/orgs/community/discussions/211885).
+    continue-on-error: true
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
