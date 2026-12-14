@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ROMarr Companion</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <img src="icons/icon-48.png" alt="" width="24" height="24">
+      <div>
+        <h1>ROMarr Companion</h1>
+        <div id="mode-badge" class="sub">Standalone Mode</div>
+      </div>
+    </div>
+    <button id="btn-rescan" class="btn ghost sm" type="button">Rescan</button>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="links" role="tab">Page Links</button>
+    <button class="tab" data-tab="remote" role="tab">ROMarr Remote</button>
+    <button class="tab" data-tab="history" role="tab">History</button>
+  </nav>
+
+  <main id="tab-links" class="panel">
+    <div class="row">
+      <input id="filter-q" type="search" placeholder="Filter links by filename or platform…">
+      <select id="platform-override" title="Platform for Send to ROMarr">
+        <option value="">Auto platform</option>
+        <option value="nes">NES</option>
+        <option value="snes">SNES</option>
+        <option value="n64">N64</option>
+        <option value="ngc">GameCube</option>
+        <option value="wii">Wii</option>
+        <option value="wiiu">Wii U</option>
+        <option value="switch">Switch</option>
+        <option value="gb">Game Boy</option>
+        <option value="gbc">Game Boy Color</option>
+        <option value="gba">GBA</option>
+        <option value="nds">NDS</option>
+        <option value="3ds">3DS</option>
+        <option value="psx">PS1</option>
+        <option value="ps2">PS2</option>
+        <option value="ps3">PS3</option>
+        <option value="ps4">PS4</option>
+        <option value="ps5">PS5</option>
+        <option value="psp">PSP</option>
+        <option value="psvita">PS Vita</option>
+        <option value="genesis">Genesis</option>
+        <option value="saturn">Saturn</option>
+        <option value="dc">Dreamcast</option>
+        <option value="xbox">Xbox</option>
+        <option value="xbox360">Xbox 360</option>
+        <option value="arcade">Arcade</option>
+        <option value="dos">DOS</option>
+        <option value="win">Windows</option>
+      </select>
+    </div>
+
+    <div class="chips" id="cat-chips">
+      <button class="chip active" data-cat="all" type="button">All <span id="cnt-all">0</span></button>
+      <button class="chip" data-cat="archive" type="button">Archives <span id="cnt-archive">0</span></button>
+      <button class="chip" data-cat="torrent" type="button">Torrents <span id="cnt-torrent">0</span></button>
+      <button class="chip" data-cat="nzb" type="button">NZB <span id="cnt-nzb">0</span></button>
+      <button class="chip" data-cat="media" type="button">Media <span id="cnt-media">0</span></button>
+    </div>
+
+    <div class="crawl-bar">
+      <button id="btn-crawl" class="btn sm" type="button">Crawl Same-Origin Links</button>
+      <select id="crawl-max" title="Max subpages to crawl">
+        <option value="5">5 pages</option>
+        <option value="10" selected>10 pages</option>
+        <option value="25">25 pages</option>
+      </select>
+      <button id="btn-dl-all" class="btn ghost sm" type="button">Download All</button>
+      <button id="btn-copy-all" class="btn ghost sm" type="button">Copy All</button>
+    </div>
+
+    <div id="status-line" class="status" role="status"></div>
+    <ul id="link-list" class="list"></ul>
+  </main>
+
+  <main id="tab-remote" class="panel hidden">
+    <p class="help">Connect optionally to your ROMarr server to push any detected or right-clicked link directly into your ROMarr queue.</p>
+    <label class="field">
+      <span>ROMarr Server URL</span>
+      <input id="srv-url" type="url" placeholder="https://romarr.example.com or http://192.168.0.5:7878">
+    </label>
+    <label class="field">
+      <span>API Key (optional)</span>
+      <input id="srv-key" type="password" placeholder="Found in ROMarr Settings → General">
+    </label>
+    <label class="field">
+      <span>Default Platform (optional)</span>
+      <input id="srv-plat" type="text" placeholder="e.g. gba, snes, ps2, switch">
+    </label>
+    <div class="row">
+      <button id="btn-save-srv" class="btn" type="button">Save &amp; Test Connection</button>
+    </div>
+    <div id="srv-status" class="status" role="status"></div>
+
+    <div class="quick-links">
+      <h2>Open ROMarr</h2>
+      <div class="grid">
+        <button class="btn ghost sm" data-route="#games" type="button">Library</button>
+        <button class="btn ghost sm" data-route="#queue" type="button">Queue</button>
+        <button class="btn ghost sm" data-route="#hub" type="button">ROM Hub</button>
+        <button class="btn ghost sm" data-route="#emulators" type="button">Emulators</button>
+        <button class="btn ghost sm" data-route="#settings" type="button">Settings</button>
+      </div>
+    </div>
+  </main>
+
+  <main id="tab-history" class="panel hidden">
+    <div class="row between">
+      <span class="help">Recent standalone downloads and ROMarr pushes</span>
+      <button id="btn-clear-hist" class="btn ghost sm" type="button">Clear</button>
+    </div>
+    <ul id="hist-list" class="list"></ul>
+  </main>
+
+  <script src="scanner.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>
