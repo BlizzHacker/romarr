@@ -4917,25 +4917,35 @@ class ROMarr:
 
     def has_download_plugin(self) -> bool:
         """Return True when the user has explicitly installed an enabled download plugin."""
+        unlock_caps = {"download", "downloader", "transfer", "torrent", "search"}
+        items = []
         registry = getattr(self, "hub", None)
-        if registry is None:
-            return False
-        try:
-            list_fn = getattr(registry, "installed_plugins", None) or getattr(registry, "installed", None)
-            items = list_fn() if callable(list_fn) else []
-            for item in items or []:
-                if isinstance(item, dict):
-                    caps = {str(c).lower() for c in (item.get("capabilities") or [])}
-                    slug = str(item.get("slug") or item.get("id") or "").lower()
-                    enabled = item.get("enabled", True)
-                else:
-                    caps = {str(c).lower() for c in (getattr(item, "capabilities", None) or [])}
-                    slug = str(getattr(item, "slug", "") or getattr(item, "id", "")).lower()
-                    enabled = getattr(item, "enabled", True)
-                if enabled and (caps & {"download", "downloader", "transfer"} or "download" in slug):
-                    return True
-        except Exception:
-            return False
+        if registry is not None:
+            try:
+                list_fn = getattr(registry, "installed_plugins", None) or getattr(registry, "installed", None)
+                items = list_fn() if callable(list_fn) else []
+            except Exception:
+                items = []
+        else:
+            try:
+                data = hub.plugins(local_only=True)
+                items = [
+                    it for it in (data.get("items") or [])
+                    if isinstance(it, dict) and it.get("installed")
+                ]
+            except Exception:
+                items = []
+        for item in items or []:
+            if isinstance(item, dict):
+                caps = {str(c).lower() for c in (item.get("capabilities") or [])}
+                slug = str(item.get("slug") or item.get("id") or "").lower()
+                enabled = item.get("enabled", True)
+            else:
+                caps = {str(c).lower() for c in (getattr(item, "capabilities", None) or [])}
+                slug = str(getattr(item, "slug", "") or getattr(item, "id", "")).lower()
+                enabled = getattr(item, "enabled", True)
+            if enabled and (caps & unlock_caps or "download" in slug):
+                return True
         return False
 
     def downloads_allowed(self) -> bool:

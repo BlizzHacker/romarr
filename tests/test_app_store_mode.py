@@ -66,7 +66,10 @@ def test_default_desktop_mode_keeps_downloads_enabled(tmp_path: Path):
         srv.server_close()
 
 
-def test_apple_standalone_blocks_all_builtin_download_endpoints(tmp_path: Path):
+def test_apple_standalone_blocks_all_builtin_download_endpoints(tmp_path: Path, monkeypatch):
+    from romarr import hub as hub_mod
+
+    monkeypatch.setattr(hub_mod, "plugins", lambda local_only=False: {"items": []})
     service, srv, base = _start_server(tmp_path, {"ROMARR_APPLE_STANDALONE": "1"})
     try:
         assert service.app_store_mode is True
@@ -117,18 +120,39 @@ def test_apple_standalone_blocks_all_builtin_download_endpoints(tmp_path: Path):
         srv.server_close()
 
 
-def test_download_plugin_unlocks_downloads_in_app_store_mode(tmp_path: Path):
-    service, srv, _ = _start_server(tmp_path, {"ROMARR_APP_STORE_MODE": "1"})
+def test_download_plugin_unlocks_downloads_in_app_store_mode(tmp_path: Path, monkeypatch):
+    from romarr import hub as hub_mod
+
+    monkeypatch.setattr(hub_mod, "plugins", lambda local_only=False: {"items": []})
+    service, srv, base = _start_server(tmp_path, {"ROMARR_APP_STORE_MODE": "1"})
     try:
         assert service.downloads_allowed() is False
 
-        class _FakeHub:
-            def installed_plugins(self):
-                return [{"slug": "rom-hub-downloader", "capabilities": ["download"], "enabled": True}]
-
-        service.hub = _FakeHub()
+        # Once the user installs an enabled download/search plugin via ROM Hub,
+        # downloads and full navigation unlock automatically.
+        monkeypatch.setattr(
+            hub_mod,
+            "plugins",
+            lambda local_only=False: {
+                "items": [
+                    {
+                        "slug": "rom-hub-downloader",
+                        "capabilities": ["download", "search"],
+                        "installed": True,
+                        "enabled": True,
+                    }
+                ]
+            },
+        )
         assert service.has_download_plugin() is True
         assert service.downloads_allowed() is True
+        st_status, raw = _req(f"{base}/api/v1/system/status")
+        assert st_status == 200
+        assert json.loads(raw)["downloads_enabled"] is True
+        st_html, html = _req(f"{base}/")
+        assert st_html == 200
+        assert 'data-downloads-enabled="0"' not in html
+        assert "Download Clients" in html
     finally:
         srv.shutdown()
         srv.server_close()
