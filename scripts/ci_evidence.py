@@ -327,6 +327,11 @@ def finalize(args):
                 f"Test outcome: {summary['test']}. GitHub rate-limited source verification.",
                 file=sys.stderr,
             )
+    except subprocess.SubprocessError:
+        print(
+            f"Test outcome: {summary['test']}. Git source verification failed.",
+            file=sys.stderr,
+        )
     except (OSError, ValueError, KeyError):
         pass
     write(args.public / "summary.json", summary)
