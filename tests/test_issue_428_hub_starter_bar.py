@@ -23,7 +23,7 @@ def test_starter_bar_excludes_removed_or_unofficial_slugs():
 def test_starter_bar_filters_against_loaded_catalogue():
     assert "visibleStarters=starters.filter(" in ui.JS
     assert "items.some(x=>x.slug===slug)" in ui.JS
-    assert "const starterBar=visibleStarters.length?" in ui.JS
+    assert "const starterBar=(dlOn&&visibleStarters.length)?" in ui.JS
 
 
 def test_starter_bar_slugs_are_valid_official_starters():

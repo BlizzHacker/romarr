@@ -50,11 +50,16 @@ struct WebView {
         }
 
         /// Only ROMarr's own settings backups, exports, and support bundles may download via WKWebView.
-        private static func isAllowedConfigExport(_ url: URL?) -> Bool {
-            guard let path = url?.path.lowercased() else { return false }
+        private func isAllowedConfigExport(_ url: URL?) -> Bool {
+            guard let url, let server = model.server as URL?,
+                  url.scheme?.lowercased() == server.scheme?.lowercased(),
+                  url.host?.lowercased() == server.host?.lowercased(),
+                  url.port == server.port else { return false }
+            let path = url.path.lowercased()
             return path.hasPrefix("/api/v1/backup")
                 || path.hasPrefix("/api/v1/health/support-bundle")
                 || path.hasPrefix("/api/v1/export")
+                || path.hasPrefix("/api/v1/frontend/export")
         }
 
         // The async form avoids a near-miss on the completion handler's concurrency attributes,
@@ -67,7 +72,7 @@ struct WebView {
             case .allow:
                 // Only ROMarr backup/support-bundle exports may become downloads.
                 if navigationAction.shouldPerformDownload {
-                    return Self.isAllowedConfigExport(url) ? .download : .cancel
+                    return isAllowedConfigExport(url) ? .download : .cancel
                 }
                 return .allow
             case .askSignIn:
@@ -84,12 +89,12 @@ struct WebView {
         /// Only ROMarr config backups and support bundles are saved as files; media downloads are blocked.
         func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
             if !navigationResponse.canShowMIMEType {
-                return Self.isAllowedConfigExport(navigationResponse.response.url) ? .download : .cancel
+                return isAllowedConfigExport(navigationResponse.response.url) ? .download : .cancel
             }
             if let http = navigationResponse.response as? HTTPURLResponse,
                let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),
                disposition.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("attachment") {
-                return Self.isAllowedConfigExport(navigationResponse.response.url) ? .download : .cancel
+                return isAllowedConfigExport(navigationResponse.response.url) ? .download : .cancel
             }
             return .allow
         }

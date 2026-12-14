@@ -92,6 +92,9 @@ def test_apple_standalone_blocks_all_builtin_download_endpoints(tmp_path: Path, 
             ("/api/v1/wanted/add", {"title": "Test", "platform": "snes"}),
             ("/api/v1/command", {"name": "GameSearch"}),
             ("/api/v1/command", {"name": "MissingGameSearch"}),
+            ("/api/request", {"game": "Super Metroid", "platform": "snes"}),
+            ("/api/v1/arcade-punks/grab", {"id": "x"}),
+            ("/api/v1/soundtracks/download", {"id": "x"}),
         ]
         for path, payload in blocked_posts:
             st, body = _req(f"{base}{path}", method="POST", body=payload)

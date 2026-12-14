@@ -2297,6 +2297,9 @@ function go(pageSpec){
   $('#top h1').textContent=t(titles[page]||'ROMarr');
   $('#search').classList.toggle('hide', page !== 'library');
   const _dlBlockedPages=new Set(['search','missing','lists','calendar','collections','queue','blocklist','indexers','clients','cloud']);
+  if($('#page')?.dataset.downloadsEnabled==='0'){
+    fetch('/api/v1/system/status',{credentials:'same-origin'}).then(r=>r.ok?r.json():null).then(st=>{if(st&&st.downloads_enabled===true) location.reload();}).catch(()=>{});
+  }
   if($('#page')?.dataset.downloadsEnabled==='0'&&_dlBlockedPages.has(page)){
     $('#page').innerHTML='<div class="card"><h3>Download Plugin Required</h3>'
       +'<p class="help">Built-in downloading is disabled in this App Store build. '
@@ -2976,8 +2979,8 @@ RENDER.hub=async()=>{
       +'entry and hands you a link to review and submit yourself.</div></div>'
       +'</div></details>';
 
-    $('#hub-connect').onclick=()=>editItem('downloadclient',{type:'hub'},()=>RENDER.hub());
-    $('#hub-search').onclick=()=>go('search');
+    {const hc=$('#hub-connect'); if(hc) hc.onclick=()=>editItem('downloadclient',{type:'hub'},()=>RENDER.hub());}
+    {const hsb=$('#hub-search'); if(hsb) hsb.onclick=()=>go('search');}
     const unofficial=$('#hub-add-unofficial');
     if(unofficial)unofficial.onclick=async()=>{
       unofficial.disabled=true;

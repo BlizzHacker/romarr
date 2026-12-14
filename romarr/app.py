@@ -16883,9 +16883,9 @@ def make_handler(service: ROMarr):
                 if route.path == "/api/v1/downloadclient" or route.path == "/api/v1/indexer" or route.path == "/api/v1/release" or route.path == "/api/v1/release/linked":
                     return self._json(200, [])
                 if route.path == "/api/v1/queue":
-                    return self._json(200, {"records": [], "totalRecords": 0})
+                    return self._json(200, {"items": [], "records": [], "totalRecords": 0})
                 if route.path == "/api/v1/wanted/missing":
-                    return self._json(200, {"records": [], "totalRecords": 0})
+                    return self._json(200, {"items": [], "records": [], "totalRecords": 0})
             if route.path == "/api/v1/wanted/missing":
                 return self._json(200, {"items": service.store.missing()})
             if route.path == "/api/v1/queue/import-plan":
@@ -18624,6 +18624,11 @@ def make_handler(service: ROMarr):
                 "/api/v1/release/linked",
                 "/api/v1/queue/action",
                 "/api/v1/queue/clear",
+                "/api/request",
+                "/api/v1/integration/requests",
+                "/api/v1/arcade-punks/grab",
+                "/api/v1/soundtracks/torrents/grab",
+                "/api/v1/soundtracks/download",
             }
             if path in exact:
                 return True
@@ -18641,7 +18646,7 @@ def make_handler(service: ROMarr):
             route = urlparse(self.path)
             query = parse_qs(route.query)
             if not service.downloads_allowed() and self._is_download_write_path(route.path):
-                self._drain()
+                self._refuse_body(int(self.headers.get("Content-Length") or 0))
                 return self._downloads_blocked_error()
             if route.path in ("/api/v1/manualimport/upload/start",
                               "/api/v1/manualimport/upload/finish",
@@ -20675,7 +20680,7 @@ def make_handler(service: ROMarr):
             route = urlparse(self.path)
             query_del = parse_qs(route.query)
             if not service.downloads_allowed() and self._is_download_write_path(route.path):
-                self._drain()
+                self._refuse_body(int(self.headers.get("Content-Length") or 0))
                 return self._downloads_blocked_error()
             if route.path == "/api/v1/chat/history":
                 from . import chat_agent
@@ -20703,9 +20708,9 @@ def make_handler(service: ROMarr):
                 if route.path == "/api/v1/downloadclient" or route.path == "/api/v1/indexer" or route.path == "/api/v1/release" or route.path == "/api/v1/release/linked":
                     return self._json(200, [])
                 if route.path == "/api/v1/queue":
-                    return self._json(200, {"records": [], "totalRecords": 0})
+                    return self._json(200, {"items": [], "records": [], "totalRecords": 0})
                 if route.path == "/api/v1/wanted/missing":
-                    return self._json(200, {"records": [], "totalRecords": 0})
+                    return self._json(200, {"items": [], "records": [], "totalRecords": 0})
             if route.path == "/api/v1/wanted/missing":
                 # Dropping a request, which Wanted could not do: the list was
                 # only ever emptied by an import, so a typo went on costing an
@@ -20824,7 +20829,7 @@ def make_handler(service: ROMarr):
             route = urlparse(self.path)
             query_put = parse_qs(route.query)
             if not service.downloads_allowed() and self._is_download_write_path(route.path):
-                self._drain()
+                self._refuse_body(int(self.headers.get("Content-Length") or 0))
                 return self._downloads_blocked_error()
             if route.path == "/api/v1/manualimport/upload/chunk":
                 return self._upload("chunk", query_put)
