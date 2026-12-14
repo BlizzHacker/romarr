@@ -19,7 +19,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EXT_DIR = ROOT / "desktop" / "chrome-companion"
-DEFAULT_PUBLISHER_ID = "34d04b9d-d834-47c6-8143-ffbb734563d6"
 DEFAULT_ITEM_ID = "njocldebnlelmbaolckbcagpjmlmeemg"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 UPLOAD_BASE = "https://chromewebstore.googleapis.com/upload/v2"
@@ -159,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Publish ROMarr to the Chrome Web Store (API v2).")
     parser.add_argument("--version", default="", help="Override manifest version (e.g. 1.30.0)")
     parser.add_argument("--output", default=str(EXT_DIR / "romarr-chromeos-app.zip"))
-    parser.add_argument("--publisher-id", default=os.environ.get("CWS_PUBLISHER_ID", DEFAULT_PUBLISHER_ID))
+    parser.add_argument("--publisher-id", default=os.environ.get("CWS_PUBLISHER_ID", ""))
     parser.add_argument("--item-id", default=os.environ.get("CWS_ITEM_ID", DEFAULT_ITEM_ID))
     parser.add_argument("--publish-type", default="DEFAULT_PUBLISH", choices=("DEFAULT_PUBLISH", "STAGED_PUBLISH"))
     parser.add_argument("--dry-run", action="store_true", help="Build ZIP only without uploading")
@@ -170,17 +169,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         return 0
 
+    publisher_id = (args.publisher_id or "").strip()
     client_id = os.environ.get("CWS_CLIENT_ID", "").strip()
     client_secret = os.environ.get("CWS_CLIENT_SECRET", "").strip()
     refresh_token = os.environ.get("CWS_REFRESH_TOKEN", "").strip()
-    if not (client_id and client_secret and refresh_token):
-        print("::notice::Chrome Web Store API secrets (CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN) not set; skipping upload.")
+    if not (publisher_id and client_id and client_secret and refresh_token):
+        print("::notice::Chrome Web Store API secrets (CWS_PUBLISHER_ID, CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN) not set; skipping upload.")
         return 0
 
     token = fetch_access_token(client_id, client_secret, refresh_token)
-    up = upload_package(args.publisher_id, args.item_id, zip_path, token)
+    up = upload_package(publisher_id, args.item_id, zip_path, token)
     print(f"Uploaded item {args.item_id}: uploadState={up.get('uploadState')}")
-    pub = publish_item(args.publisher_id, args.item_id, token, publish_type=args.publish_type)
+    pub = publish_item(publisher_id, args.item_id, token, publish_type=args.publish_type)
     print(f"Published item {args.item_id}: state={pub.get('state')}")
     return 0
 

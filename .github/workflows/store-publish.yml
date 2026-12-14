@@ -70,7 +70,7 @@ jobs:
           python-version: '3.13'
       - name: Build deterministic MV3 package and publish to Chrome Web Store
         env:
-          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID || '34d04b9d-d834-47c6-8143-ffbb734563d6' }}
+          CWS_PUBLISHER_ID: ${{ secrets.CWS_PUBLISHER_ID }}
           CWS_ITEM_ID: ${{ secrets.CWS_ITEM_ID || 'njocldebnlelmbaolckbcagpjmlmeemg' }}
           CWS_CLIENT_ID: ${{ secrets.CWS_CLIENT_ID }}
           CWS_CLIENT_SECRET: ${{ secrets.CWS_CLIENT_SECRET }}

@@ -68,7 +68,7 @@ def test_cws_v2_oauth_async_upload_poll_and_publish(tmp_path: Path):
     tok = cws.fetch_access_token("cid", "csec", "rtok", urlopen=fake_urlopen)
     assert tok == "tok-123"
     up = cws.upload_package(
-        cws.DEFAULT_PUBLISHER_ID,
+        "pub-test-1",
         cws.DEFAULT_ITEM_ID,
         zip_path,
         tok,
@@ -78,7 +78,7 @@ def test_cws_v2_oauth_async_upload_poll_and_publish(tmp_path: Path):
     )
     assert up["uploadState"] == "SUCCEEDED"
     assert poll_count["n"] == 2
-    pub = cws.publish_item(cws.DEFAULT_PUBLISHER_ID, cws.DEFAULT_ITEM_ID, tok, urlopen=fake_urlopen)
+    pub = cws.publish_item("pub-test-1", cws.DEFAULT_ITEM_ID, tok, urlopen=fake_urlopen)
     assert pub["state"] == "PENDING_REVIEW"
     assert any(m == "POST" and u.endswith(":upload") for m, u in seen)
 
@@ -88,7 +88,7 @@ def test_cws_v2_publish_rejects_failed_state():
         return _FakeResp(json.dumps({"state": "REJECTED", "statusDetail": ["NOT_AUTHORIZED"]}).encode())
 
     with pytest.raises(RuntimeError, match="NOT_AUTHORIZED"):
-        cws.publish_item(cws.DEFAULT_PUBLISHER_ID, cws.DEFAULT_ITEM_ID, "tok", urlopen=fake_urlopen)
+        cws.publish_item("pub-test-1", cws.DEFAULT_ITEM_ID, "tok", urlopen=fake_urlopen)
 
 
 def test_edge_addons_upload_poll_and_submit(tmp_path: Path):
