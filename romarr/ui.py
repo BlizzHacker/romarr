@@ -2810,7 +2810,7 @@ RENDER.hub=async()=>{
       items.some(x=>x.slug===slug)||(hs.searchable_plugins||[]).includes(slug)
     );
     const dlOn=($('#page')?.dataset.downloadsEnabled!=='0');
-    const starterBar=(!dlOn||!visibleStarters.length)?'':'<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft)">'
+    const starterBar=(dlOn&&visibleStarters.length)?'<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft)">'
       +'<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">'
       +'<span style="font-size:11.5px;font-weight:600;color:var(--fg-2)">Recommended Zero-Key Starter Sources</span>'
       +'<span class="dim" style="font-size:11px">One-click install, no API key needed</span></div>'
