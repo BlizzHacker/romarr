@@ -38,7 +38,7 @@ jobs:
   tests:
     name: ${{ matrix.platform }} Suite / py${{ matrix.python }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.platform == 'macOS' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -61,7 +61,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      - name: Install
+      - name: Install suite dependencies
+        id: suite_dependencies
         # The same hash-pinned, universal lock the Linux job installs. Wheels
         # only, so no package runs a setup script, except ROM Hub itself: the
         # lock pins its source archive by hash, and it is this project's own.
@@ -107,6 +108,7 @@ jobs:
 
       - name: Theme files validate
         id: platform_setup
+        if: ${{ !cancelled() && steps.suite_dependencies.outcome == 'success' && (runner.os != 'Linux' || success()) }}
         shell: bash
         run: python scripts/validate_theme.py romarr/themes/*.json
 
@@ -225,7 +227,8 @@ jobs:
           PY
 
       - name: Whole suite
-        if: ${{ success() || (!cancelled() && runner.os == 'Linux' && steps.platform_setup.outcome == 'success') }}
+        if: ${{ !cancelled() && steps.platform_setup.outcome == 'success' }}
+        timeout-minutes: 60
         env:
           ROMARR_TEST_LARGE_UPLOAD: ${{ runner.os == 'macOS' && '1' || '' }}
         shell: bash
@@ -362,8 +365,9 @@ jobs:
           sys.exit(main(pytest_args))
           PY
 
-      # Use the macOS suite runner for the formula smoke test as well.
+      # Allow 30 additional job minutes for the on-runner Homebrew smoke test.
       - name: Install the formula from a local tap
+        id: homebrew_install
         if: ${{ !cancelled() && runner.os == 'macOS' }}
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
@@ -375,7 +379,7 @@ jobs:
           brew install --build-from-source local/romarr/romarr
 
       - name: Run the formula's own test
-        if: ${{ !cancelled() && runner.os == 'macOS' }}
+        if: ${{ !cancelled() && steps.homebrew_install.outcome == 'success' }}
         env:
           HOMEBREW_NO_AUTO_UPDATE: "1"
           HOMEBREW_NO_INSTALL_CLEANUP: "1"

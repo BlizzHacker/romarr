@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Lock
 
 from pytest import ExitCode
 
@@ -13,26 +14,37 @@ BATCH_SIZE = 32
 MAX_CONCURRENT_BATCHES = 2
 # This module includes a 4 GiB loopback upload and needs the runner to itself.
 SERIAL_MODULES = {"tests/test_manual_upload.py"}
+OUTPUT_LOCK = Lock()
+
+
+def log_batch(label: str, message: str) -> None:
+    """Keep concurrent batch output attributable and flush it immediately."""
+    with OUTPUT_LOCK:
+        print(f"[{label}] {message.rstrip()}", flush=True)
 
 
 def run_batch(batch: list[str], pytest_args: list[str]) -> int:
-    """Run one batch and keep its output together in the CI log."""
-    print(f"Test batch starting with {batch[0]} ({len(batch)} modules)", flush=True)
+    """Stream a batch's output as it runs and return pytest's exit status."""
+    label = Path(batch[0]).name
+    log_batch(label, f"Starting batch ({len(batch)} modules)")
     with TemporaryDirectory(prefix="romarr-pytest-") as directory:
-        log = Path(directory) / "pytest.log"
-        with log.open("w", encoding="utf-8") as output:
-            result = subprocess.run(
-                [
-                    sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-rfsE",
-                    *pytest_args, "--basetemp", str(Path(directory) / "fixtures"), *batch,
-                ],
-                stdout=output,
-                stderr=subprocess.STDOUT,
-                check=False,
-            )
-        print(f"Finished batch starting with {batch[0]} (exit {result.returncode})", flush=True)
-        print(log.read_text(encoding="utf-8", errors="replace"), end="", flush=True)
-    return result.returncode
+        with subprocess.Popen(
+            [
+                sys.executable, "-u", "-X", "utf8", "-m", "pytest", "-q",
+                "-p", "no:cacheprovider", "-rfsE", *pytest_args,
+                "--basetemp", str(Path(directory) / "fixtures"), *batch,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        ) as process:
+            for line in process.stdout:
+                log_batch(label, line)
+            status = process.wait()
+    log_batch(label, f"Finished batch (exit {status})")
+    return status
 
 
 def main(pytest_args: list[str]) -> int:
@@ -52,7 +64,7 @@ def main(pytest_args: list[str]) -> int:
     ]
     if sys.platform == "darwin":
         # Start the longest measured macOS batch while the second worker handles the others.
-        batches.sort(key=lambda batch: batch[0] != "tests/test_switch_pack.py")
+        batches.sort(key=lambda batch: "tests/test_switch_pack.py" not in batch)
     with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_BATCHES) as pool:
         results = [pool.submit(run_batch, batch, pytest_args) for batch in batches]
         statuses = [result.result() for result in results]
