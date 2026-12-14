@@ -943,6 +943,14 @@ class ROMarr:
         # collision that forced library_view() to be renamed.
         self.lite_profile = lite_install(e)
         self.initial_library_kind = initial_library_kind(e)
+        self.app_store_mode = (
+            str(e.get("ROMARR_APP_STORE_MODE", "")).strip().lower() in ("1", "true", "yes")
+            or str(e.get("ROMARR_APPLE_STANDALONE", "")).strip().lower() in ("1", "true", "yes")
+        )
+        self.downloads_disabled_by_policy = (
+            self.app_store_mode
+            or str(e.get("ROMARR_DISABLE_DOWNLOADS", "")).strip().lower() in ("1", "true", "yes")
+        )
         self.game_library = build_library(self.initial_library_kind, e)
         # Kept under the old name so the rest of the service, and anything that
         # already reads it, does not have to care which backend is attached.
@@ -4907,6 +4915,35 @@ class ROMarr:
             ok = False
         return {"configured": True, "ok": ok, "url": url}
 
+    def has_download_plugin(self) -> bool:
+        """Return True when the user has explicitly installed an enabled download plugin."""
+        registry = getattr(self, "hub", None)
+        if registry is None:
+            return False
+        try:
+            list_fn = getattr(registry, "installed_plugins", None) or getattr(registry, "installed", None)
+            items = list_fn() if callable(list_fn) else []
+            for item in items or []:
+                if isinstance(item, dict):
+                    caps = {str(c).lower() for c in (item.get("capabilities") or [])}
+                    slug = str(item.get("slug") or item.get("id") or "").lower()
+                    enabled = item.get("enabled", True)
+                else:
+                    caps = {str(c).lower() for c in (getattr(item, "capabilities", None) or [])}
+                    slug = str(getattr(item, "slug", "") or getattr(item, "id", "")).lower()
+                    enabled = getattr(item, "enabled", True)
+                if enabled and (caps & {"download", "downloader", "transfer"} or "download" in slug):
+                    return True
+        except Exception:
+            return False
+        return False
+
+    def downloads_allowed(self) -> bool:
+        """Built-in downloads are disabled on App Store builds unless a download plugin is installed."""
+        if not self.downloads_disabled_by_policy:
+            return True
+        return self.has_download_plugin()
+
     def status(self) -> dict:
         """Everything the System status page reports on."""
         up = int(time.monotonic() - self._started)
@@ -4916,7 +4953,10 @@ class ROMarr:
                 and self.store.settings.get("_update_last_success_installed_build_date")):
             check = self._update_check_view()
         return {
-            "clients": self.download_clients(),
+            "app_store_mode": self.app_store_mode,
+            "downloads_enabled": self.downloads_allowed(),
+            "download_plugin_required": self.downloads_disabled_by_policy,
+            "clients": self.download_clients() if self.downloads_allowed() else [],
             "ggrequestz": self.ggrequestz(),
             "version": VERSION,
             "build": get_build_info(VERSION),
@@ -16804,8 +16844,14 @@ def make_handler(service: ROMarr):
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return None
-                return self._send(200, ui_page().encode("utf-8"),
-                                  "text/html; charset=utf-8")
+                return self._send(
+                    200,
+                    ui_page(
+                        downloads_enabled=service.downloads_allowed(),
+                        app_store_mode=service.app_store_mode,
+                    ).encode("utf-8"),
+                    "text/html; charset=utf-8",
+                )
 
             # --- *arr-shaped API ---------------------------------------
             if route.path == "/api/v1/game":
@@ -16823,6 +16869,13 @@ def make_handler(service: ROMarr):
                     source=(query.get("source") or [""])[0],
                     sort=(query.get("sort") or [""])[0],
                     tag=(query.get("tag") or [""])[0]))
+            if not service.downloads_allowed():
+                if route.path == "/api/v1/downloadclient" or route.path == "/api/v1/indexer" or route.path == "/api/v1/release" or route.path == "/api/v1/release/linked":
+                    return self._json(200, [])
+                if route.path == "/api/v1/queue":
+                    return self._json(200, {"records": [], "totalRecords": 0})
+                if route.path == "/api/v1/wanted/missing":
+                    return self._json(200, {"records": [], "totalRecords": 0})
             if route.path == "/api/v1/wanted/missing":
                 return self._json(200, {"items": service.store.missing()})
             if route.path == "/api/v1/queue/import-plan":
@@ -18542,10 +18595,44 @@ def make_handler(service: ROMarr):
             finally:
                 portal_socket.CONNECTIONS.release()
 
+        def _downloads_blocked_error(self):
+            return self._json(403, {
+                "error": (
+                    "Built-in downloading is disabled in this build. "
+                    "Install a download plugin or connect to a self-hosted ROMarr server."
+                ),
+                "code": "download_plugin_required",
+                "downloadPluginRequired": True,
+            })
+
+        @staticmethod
+        def _is_download_write_path(path: str) -> bool:
+            exact = {
+                "/api/v1/release",
+                "/api/v1/release/grab",
+                "/api/v1/release/push",
+                "/api/v1/release/linked",
+                "/api/v1/queue/action",
+                "/api/v1/queue/clear",
+            }
+            if path in exact:
+                return True
+            prefixes = (
+                "/api/v1/downloadclient",
+                "/api/v1/indexer",
+                "/api/v1/wanted",
+                "/api/v1/extension/downloads",
+                "/api/v1/cloud",
+            )
+            return any(path == p or path.startswith(p + "/") for p in prefixes)
+
         def _post(self):
             """Dispatch POST requests, coordinating configuration writes and reloads."""
             route = urlparse(self.path)
             query = parse_qs(route.query)
+            if not service.downloads_allowed() and self._is_download_write_path(route.path):
+                self._drain()
+                return self._downloads_blocked_error()
             if route.path in ("/api/v1/manualimport/upload/start",
                               "/api/v1/manualimport/upload/finish",
                               "/api/v1/manualimport/upload/discard"):
@@ -20527,6 +20614,12 @@ def make_handler(service: ROMarr):
                 name = (body.get("name") or "").strip()
                 if not name:
                     return self._json(400, {"error": "name is required"})
+                if not service.downloads_allowed() and name in {
+                    "GameSearch", "MissingGameSearch", "RssSync",
+                    "GrabRelease", "Download", "DownloadUpdate",
+                    "CheckForFinishedDownload",
+                }:
+                    return self._downloads_blocked_error()
                 # The Decompress command takes options in the body: which
                 # directory, whether to delete originals after verification,
                 # and whether this is a dry run. ApplyUpdate can pin the
@@ -20571,6 +20664,9 @@ def make_handler(service: ROMarr):
             """Dispatch DELETE requests and serialize backend removal with restore."""
             route = urlparse(self.path)
             query_del = parse_qs(route.query)
+            if not service.downloads_allowed() and self._is_download_write_path(route.path):
+                self._drain()
+                return self._downloads_blocked_error()
             if route.path == "/api/v1/chat/history":
                 from . import chat_agent
                 chat_agent.clear_history(service, chat_agent.user_key(self._chat_identity()))
@@ -20593,6 +20689,13 @@ def make_handler(service: ROMarr):
                 raw_body = self.rfile.read(min(length, 25 * 1024 * 1024)) if length > 0 else b""
                 return self._serve_portal_proxy(
                     target="", sub_path=self.path, method="DELETE", body=raw_body)
+            if not service.downloads_allowed():
+                if route.path == "/api/v1/downloadclient" or route.path == "/api/v1/indexer" or route.path == "/api/v1/release" or route.path == "/api/v1/release/linked":
+                    return self._json(200, [])
+                if route.path == "/api/v1/queue":
+                    return self._json(200, {"records": [], "totalRecords": 0})
+                if route.path == "/api/v1/wanted/missing":
+                    return self._json(200, {"records": [], "totalRecords": 0})
             if route.path == "/api/v1/wanted/missing":
                 # Dropping a request, which Wanted could not do: the list was
                 # only ever emptied by an import, so a typo went on costing an
@@ -20710,6 +20813,9 @@ def make_handler(service: ROMarr):
         def _put(self):
             route = urlparse(self.path)
             query_put = parse_qs(route.query)
+            if not service.downloads_allowed() and self._is_download_write_path(route.path):
+                self._drain()
+                return self._downloads_blocked_error()
             if route.path == "/api/v1/manualimport/upload/chunk":
                 return self._upload("chunk", query_put)
             length = int(self.headers.get("Content-Length") or 0)

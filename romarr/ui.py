@@ -1764,10 +1764,23 @@ SETTINGS_ICON = (
     '</svg>'
 )
 
-def _nav_html() -> str:
+_DOWNLOAD_ONLY_NAV_GROUPS = frozenset({"Wanted"})
+_DOWNLOAD_ONLY_NAV_PAGES = frozenset({"queue", "blocklist", "indexers", "clients", "cloud"})
+
+
+def _nav_html(*, downloads_enabled: bool = True) -> str:
     """Render native category disclosures, subgroups, and canonical route links."""
     out = []
-    for group, items in NAV:
+    for group, raw_items in NAV:
+        if not downloads_enabled and group in _DOWNLOAD_ONLY_NAV_GROUPS:
+            continue
+        items = (
+            raw_items
+            if downloads_enabled
+            else [row for row in raw_items if row[0] not in _DOWNLOAD_ONLY_NAV_PAGES]
+        )
+        if not items:
+            continue
         ident = group.lower()
         first_page = items[0][0]
         open_attr = ' open' if group == 'Library' else ''
@@ -2283,6 +2296,15 @@ function go(pageSpec){
     hub:'ROM Hub — Plugins',emulators:'Emulator Hub',portal:'Library & Devices',assistant:'Chat Agent',cloud:'Cloud & File Hosts',agents:'AI Agents (MCP)'};
   $('#top h1').textContent=t(titles[page]||'ROMarr');
   $('#search').classList.toggle('hide', page !== 'library');
+  const _dlBlockedPages=new Set(['search','missing','lists','calendar','collections','queue','blocklist','indexers','clients','cloud']);
+  if($('#page')?.dataset.downloadsEnabled==='0'&&_dlBlockedPages.has(page)){
+    $('#page').innerHTML='<div class="card"><h3>Download Plugin Required</h3>'
+      +'<p class="help">Built-in downloading is disabled in this App Store build. '
+      +'ROMarr operates as a local library organizer, DAT checksum verifier, metadata manager, and remote server controller.</p>'
+      +'<p class="help">Install an external download plugin under <a href="#hub">Plugins</a> or connect to your self-hosted ROMarr server to manage remote transfers.</p>'
+      +'</div>';
+    return;
+  }
   (RENDER[page]||RENDER.library)();
 }
 addEventListener('hashchange',()=>{
@@ -2787,7 +2809,8 @@ RENDER.hub=async()=>{
     const visibleStarters=starters.filter(([slug])=>
       items.some(x=>x.slug===slug)||(hs.searchable_plugins||[]).includes(slug)
     );
-    const starterBar=visibleStarters.length?'<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft)">'
+    const dlOn=($('#page')?.dataset.downloadsEnabled!=='0');
+    const starterBar=(!dlOn||!visibleStarters.length)?'':'<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft)">'
       +'<div class="row" style="justify-content:space-between;align-items:center;margin-bottom:6px">'
       +'<span style="font-size:11.5px;font-weight:600;color:var(--fg-2)">Recommended Zero-Key Starter Sources</span>'
       +'<span class="dim" style="font-size:11px">One-click install, no API key needed</span></div>'
@@ -2818,17 +2841,18 @@ RENDER.hub=async()=>{
       +'<div><h3 style="margin:0">ROM Hub &mdash; Plugins &amp; Sources</h3>'
       +'<p class="help" style="margin:4px 0 0">Install game, mod, guide, and community plugins. ROMarr verifies and imports into your library.</p></div>'
       +'<div class="row" style="gap:8px;flex-wrap:wrap">'
-      +'<button class="btn" id="hub-connect">Set up downloads</button>'
-      +'<button class="btn ghost" id="hub-search">Interactive Search</button>'
+      +(dlOn?'<button class="btn" id="hub-connect">Set up downloads</button>'
+        +'<button class="btn ghost" id="hub-search">Interactive Search</button>':'')
       +'<a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub" target="_blank" rel="noopener">Docs</a>'
       +'</div></div>'
+      +(dlOn?'':'<div class="panel-note" role="status" style="margin-top:8px"><b>Local Library Mode:</b> Built-in downloading is not included in this build. Install an external download plugin or connect to your self-hosted ROMarr server to enable remote transfers.</div>')
       +starterBar+'</div>'
       +acqNote+browserNote
       +'<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">'
       +'<h3 style="margin:0">Plugin Catalog <span class="pill" style="margin-left:6px">'+items.length+' of '+(d.total||0)+'</span></h3>'
       +'</div>'
       +pluginSources(d)
-      +(d.runtime===false?'':'<div class="panel" style="margin:8px 0"><b>Unofficial community plugins</b>'
+      +((d.runtime===false||!dlOn)?'':'<div class="panel" style="margin:8px 0"><b>Unofficial community plugins</b>'
         +'<p class="help">Add the maintained unofficial catalog to browse more plugins. Adding the catalog does not install or run plugins. Review each plugin before installing it.</p>'
         +'<button class="mini" type="button" id="hub-add-unofficial">Add unofficial catalog</button>'
         +(unofficialOnly?'<button class="mini" type="button" id="hub-all-catalogues">Show all catalogs</button>':'')
@@ -18455,7 +18479,7 @@ from .targets.ui_page import JS as _SEND_TO_JS  # noqa: E402
 JS += _SEND_TO_JS
 
 
-def page() -> str:
+def page(*, downloads_enabled: bool = True, app_store_mode: bool = False) -> str:
     """Render the shared web, desktop and mobile interface."""
     # Installers mark their own backend so packaged guidance is explicit.
     update_method = ""
@@ -18465,6 +18489,11 @@ def page() -> str:
         method = os.environ.get("ROMARR_INSTALL_METHOD")
         if method in ("lxc", "homeassistant", "truenas", "synology-spk", "qnap-qpkg", "asustor-apk"):
             update_method = f' data-romarr-update-method="{method}"'
+    policy_attrs = ""
+    if not downloads_enabled:
+        policy_attrs += ' data-downloads-enabled="0"'
+    if app_store_mode:
+        policy_attrs += ' data-app-store-mode="1"'
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>ROMarr</title><meta name="viewport" content="width=device-width,initial-scale=1">
 {FAVICON_LINK}{APP_HEAD}<style>{CSS}</style><script>{THEME_BOOT}</script></head><body>
@@ -18472,7 +18501,7 @@ def page() -> str:
 <input id="sidebar-native-toggle" type="checkbox" aria-label="Toggle navigation" aria-controls="rail">
 <nav id="rail" aria-label="Main navigation"><div id="brand">{BRAND_ICON_SVG}ROM<span>arr</span></div>
 <button id="sidebar-close" type="button" aria-label="Close navigation">×</button>
-<div id="navwrap">{_nav_html()}</div>
+<div id="navwrap">{_nav_html(downloads_enabled=downloads_enabled)}</div>
 {_theme_control_html()}</nav>
 <div id="sidebar-scrim" hidden></div>
 <label id="sidebar-native-scrim" for="sidebar-native-toggle" aria-hidden="true"></label>
@@ -18480,7 +18509,7 @@ def page() -> str:
   <div id="top"><label id="sidebar-menu-native" for="sidebar-native-toggle">☰</label>
   <button id="sidebar-menu" type="button" aria-label="Open navigation"
     aria-controls="rail" aria-expanded="false">☰</button><h1>Games</h1><button id="cmd-trigger" class="btn ghost" type="button" title="Quick jump or search any game">Quick Launch <kbd>⌘K</kbd></button><button id="ui-mode-toggle" class="btn ghost" type="button" aria-pressed="false" title="Toggle Simple / Advanced view">Simple view</button><button id="install-app" class="btn ghost" type="button" hidden>Install app</button><input id="search" aria-label="Filter current page" placeholder="Filter…" data-i18n-placeholder="Filter…" autocomplete="off"></div>
-  <div class="page" id="page"{update_method}></div>
+  <div class="page" id="page"{update_method}{policy_attrs}></div>
 </div>
 <div id="chat-dock-fab-wrap"><button id="chat-dock-fab" type="button" aria-label="Open AI Assistant" title="Open ROMarr AI Assistant (drag to move)">✦ AI Chat</button><button id="chat-dock-fab-hide" type="button" aria-label="Hide AI Chat button" title="Hide AI Chat button (restore in Appearance or Quick Launch)">×</button></div>
 <aside id="chat-dock" aria-label="AI Assistant" hidden>
