@@ -12829,7 +12829,7 @@ let CAL={view:'releases',month:'',day:''};
 RENDER.calendar=async()=>{
   const version=pageVersion;
   const current=()=>activePage==='calendar'&&pageVersion===version;
-  const downloadsEnabled=$('#page')?.dataset.downloadsEnabled!=='0';
+  const downloadsEnabled=$('#page')?.dataset?.downloadsEnabled!=='0';
   const requestedView=ROUTE_ARGS[0]==='giveaways'?'giveaways':CAL.view;
   const view=!downloadsEnabled&&requestedView==='giveaways'?'releases':requestedView;
   const views=[['releases','Anniversaries'],['added','Added'],['updated','Updated'],
@@ -13541,7 +13541,7 @@ RENDER.collections=async()=>{
   const current=()=>activePage==='collections'&&pageVersion===version;
   const st=await j('/api/v1/collection').catch(()=>({dats:[],batches:[]}));
   if(!current())return;
-  const downloadsEnabled=$('#page')?.dataset.downloadsEnabled!=='0';
+  const downloadsEnabled=$('#page')?.dataset?.downloadsEnabled!=='0';
   const sourceState=downloadsEnabled
     ? await j('/api/v1/collection/source?all=1').catch(()=>({torrents:[],jobs:[]})) : {};
   if(!current())return;
