@@ -131,15 +131,31 @@ def test_read_image_rejects_bytes_that_are_not_an_image(lib):
     assert folder_covers.read_image(real, (lib.resolve(),)) == (PNG, "image/png")
 
 
-def test_new_art_is_seen_after_the_directory_changes(lib):
-    index = folder_covers.CoverIndex()
+def test_new_art_is_seen_once_the_cached_listing_is_stale(lib):
+    now = [0.0]
+    index = folder_covers.CoverIndex(fresh_for=10.0, clock=lambda: now[0])
     rom = write(lib / "snes" / "Game.sfc")
     (lib / "snes" / "images").mkdir()
     assert index.find(rom, lib, lib / "downloaded_media") is None
     art = write(lib / "snes" / "images" / "Game-thumb.png", PNG)
     stamp = (lib / "snes" / "images").stat().st_mtime_ns + 10_000_000
     os.utime(lib / "snes" / "images", ns=(stamp, stamp))
+    now[0] = 5.0           # still trusted: the warm page does not touch the disk
+    assert index.find(rom, lib, lib / "downloaded_media") is None
+    now[0] = 11.0          # stale: checked again, and the new mtime re-lists it
     assert index.find(rom, lib, lib / "downloaded_media") == art.resolve()
+
+
+def test_a_cached_listing_never_serves_a_file_that_left_the_root(tmp_path, lib):
+    # The cache says where art *was*; a served file is always re-checked.
+    rom = write(lib / "snes" / "Game.sfc")
+    art = write(lib / "snes" / "images" / "Game-thumb.png", PNG)
+    index = folder_covers.CoverIndex(fresh_for=3600)
+    assert index.find(rom, lib) == art.resolve()
+    art.unlink()
+    write(tmp_path / "elsewhere.png", PNG)
+    assert index.find(rom, lib) is None
+    assert folder_covers.read_image(art, (lib.resolve(),)) is None
 
 
 # -- service and HTTP --------------------------------------------------------

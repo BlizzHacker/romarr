@@ -51,7 +51,9 @@ to do so:
    folder** when that is set).
 
 A game folder (`psx/Some Game/Some Game.cue`) is matched by its folder name
-as well as its launch file. When nothing is on disk, the cover a provider
+as well as its launch file. Folder listings are cached briefly, so art that a
+scrape or another tool saves shows on the Library page within about ten
+seconds. When nothing is on disk, the cover a provider
 gave when the game was identified (at import, by **Scrape media**, or by an
 earlier lookup) is used instead.
 

@@ -26,9 +26,13 @@ larger than `MAX_IMAGE_BYTES`, and its first bytes are an image. A
 is dropped, not followed. Callers look games up by an opaque key, never by a
 path the client supplies.
 
-Disk reads are cached per directory and revalidated by its modification
-time, so a page of 120 cards costs a handful of `stat` calls rather than
-hundreds, which matters on a network share.
+Disk reads are cached per directory. A cached folder (its resolved place
+inside the roots and its listing), gamelist and root resolution is trusted
+for `fresh_for` seconds, then checked again in full and re-read when its
+modification time changed. A warm page of 120 cards therefore costs almost
+no filesystem calls, which matters on a network share. Only the cache of
+what is *where* is trusted: an image is served only after its own path is
+resolved, checked against the roots and read through a pinned handle.
 """
 
 from __future__ import annotations
@@ -127,33 +131,66 @@ class _Bounded(OrderedDict):
 class CoverIndex:
     """Finds the cover image on disk for a folder-library game.
 
-    Thread-safe; one instance serves every folder library.
+    Thread-safe; one instance serves every folder library. `fresh_for` is
+    how long a cached folder, gamelist or root is trusted before it is
+    checked again (art saved by a scrape shows within that long).
     """
 
-    def __init__(self, max_dirs: int = 2048, max_gamelists: int = 256):
+    def __init__(self, max_dirs: int = 2048, max_gamelists: int = 256,
+                 fresh_for: float = 10.0, clock=time.monotonic):
         self._lock = threading.Lock()
-        self._dirs = _Bounded(max_dirs)          # dir -> (mtime_ns, {casefold name: name})
-        self._lists = _Bounded(max_gamelists)    # gamelist -> (mtime_ns, size, {key: [rel]})
+        self._fresh_for = fresh_for
+        self._clock = clock
+        # dir -> (checked at, mtime_ns, {casefold name: name})
+        self._dirs = _Bounded(max_dirs)
+        # gamelist dir -> (checked at, mtime_ns, size, {key: [rel]})
+        self._lists = _Bounded(max_gamelists)
+        # root -> (checked at, resolved root or None)
+        self._roots = _Bounded(64)
+
+    def _fresh(self, checked_at: float) -> bool:
+        return self._clock() - checked_at < self._fresh_for
+
+    def _resolved_root(self, root: Path) -> Path | None:
+        """`root` resolved (it must exist), trusted for `fresh_for` seconds."""
+        key = str(root)
+        with self._lock:
+            cached = self._roots.hit(key)
+        if cached is not None and self._fresh(cached[0]):
+            return cached[1]
+        try:
+            resolved = Path(root).resolve(strict=True)
+        except (OSError, RuntimeError, ValueError):
+            resolved = None
+        with self._lock:
+            self._roots.put(key, (self._clock(), resolved))
+        return resolved
 
     # -- cached disk reads --------------------------------------------------
 
     def _names(self, directory: Path, roots: tuple[Path, ...]) -> dict[str, str]:
         """A directory's entries by case-folded name; empty when it is absent."""
+        key = (str(directory), roots)
+        with self._lock:
+            cached = self._dirs.hit(key)
+        if cached is not None and self._fresh(cached[0]):
+            return cached[2]
         located = _location(directory, roots)
         if located is None:
+            with self._lock:
+                self._dirs.put(key, (self._clock(), None, {}))
             return {}
         directory = located[1]
-        key = str(directory)
         try:
             mtime = directory.stat().st_mtime_ns
         except OSError:
             with self._lock:
-                self._dirs.pop(key, None)
+                self._dirs.put(key, (self._clock(), None, {}))
             return {}
-        with self._lock:
-            cached = self._dirs.hit(key)
-        if cached is not None and cached[0] == mtime:
-            return cached[1]
+        if cached is not None and cached[1] == mtime:
+            with self._lock:
+                self._dirs.put(key, (self._clock(), mtime, cached[2]))
+            return cached[2]
         names: dict[str, str] = {}
         try:
             with os.scandir(directory) as entries:
@@ -162,7 +199,7 @@ class CoverIndex:
         except OSError:
             return {}
         with self._lock:
-            self._dirs.put(key, (mtime, names))
+            self._dirs.put(key, (self._clock(), mtime, names))
         return names
 
     def _gamelist(self, directory: Path, roots: tuple[Path, ...]) -> dict[str, list[str]]:
@@ -175,6 +212,11 @@ class CoverIndex:
         actual = names.get("gamelist.xml")
         if not actual:
             return {}
+        key = (str(directory), roots)
+        with self._lock:
+            cached = self._lists.hit(key)
+        if cached is not None and self._fresh(cached[0]):
+            return cached[3]
         located = _location(directory / actual, roots)
         if located is None:
             return {}
@@ -183,10 +225,10 @@ class CoverIndex:
             st = path.stat()
         except OSError:
             return {}
-        with self._lock:
-            cached = self._lists.hit(str(path))
-        if cached is not None and cached[:2] == (st.st_mtime_ns, st.st_size):
-            return cached[2]
+        if cached is not None and cached[1:3] == (st.st_mtime_ns, st.st_size):
+            with self._lock:
+                self._lists.put(key, (self._clock(), *cached[1:]))
+            return cached[3]
         art: dict[str, list[str]] = {}
         raw = _read(located, MAX_GAMELIST_BYTES) if st.st_size <= MAX_GAMELIST_BYTES else None
         if raw is not None:
@@ -203,7 +245,7 @@ class CoverIndex:
                 if found:
                     art.setdefault(os.path.normpath(rom).casefold(), found)
         with self._lock:
-            self._lists.put(str(path), (st.st_mtime_ns, st.st_size, art))
+            self._lists.put(key, (self._clock(), st.st_mtime_ns, st.st_size, art))
         return art
 
     # -- lookup -------------------------------------------------------------
@@ -269,17 +311,17 @@ class CoverIndex:
             relative = launch.relative_to(original_root)
             if not relative.parts or ".." in relative.parts:
                 return None
-            library_root = original_root.resolve(strict=True)
-            launch = library_root / relative
         except (OSError, RuntimeError, ValueError):
             return None
+        library_root = self._resolved_root(original_root)
+        if library_root is None:
+            return None
+        launch = library_root / relative
         roots = [library_root]
         if media_root is not None:
-            try:
-                media_root = Path(media_root).resolve(strict=True)
+            media_root = self._resolved_root(Path(media_root))
+            if media_root is not None:
                 roots.append(media_root)
-            except (OSError, RuntimeError, ValueError):
-                media_root = None
         scope = tuple(roots)
         for candidate in self.candidates(launch, library_root, media_root, scope):
             located = _image_location(candidate, scope)
