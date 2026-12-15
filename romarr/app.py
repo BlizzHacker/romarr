@@ -545,9 +545,6 @@ def _identity_row(info) -> dict:
 #: A catalogue pick's text fields kept as a request's identity, with caps.
 _CATALOG_TEXT = {"title": 200, "summary": 4000, "released": 10,
                  "developer": 200, "source": 40}
-#: A cover URL goes into a page's CSS `url(...)`: https and nothing that can
-#: close the string or the call.
-_SAFE_COVER_URL = re.compile(r"https://[^\s'\"()\\<>]{1,1000}")
 
 
 def _catalog_identity(raw) -> dict:
@@ -555,8 +552,8 @@ def _catalog_identity(raw) -> dict:
 
     The catalogue already named the game; keeping its answer means the
     import never has to guess the game from a release or folder name.
-    Unknown keys are dropped, text is capped and a cover must be a plain
-    https URL. No title means no identity.
+    Text is capped and unknown keys are dropped. Artwork URLs are
+    populated by the server metadata lookup. No title means no identity.
     """
     if not isinstance(raw, dict):
         return {}
@@ -569,9 +566,6 @@ def _catalog_identity(raw) -> dict:
         return {}
     if not re.fullmatch(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", out.get("released", "")):
         out.pop("released", None)
-    cover = raw.get("cover_url")
-    if isinstance(cover, str) and _SAFE_COVER_URL.fullmatch(cover):
-        out["cover_url"] = cover
     genres = raw.get("genres")
     if isinstance(genres, list):
         out["genres"] = [g.strip()[:60] for g in genres

@@ -153,6 +153,7 @@ def test_a_catalogue_pick_costs_no_lookup_at_import(tmp_path):
     listed = s.store.game_meta("xbox360", "Castlevania HD")["identity"]
     assert listed["title"] == "Castlevania: Harmony of Despair"
     assert listed["genres"] == ["Platform"] and listed["matched_by"] == "catalog"
+    assert "cover_url" not in listed
 
 
 def test_a_manual_unverified_import_is_still_left_alone(tmp_path):
