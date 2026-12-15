@@ -1155,6 +1155,26 @@ class Store:
         self.save()
         return item
 
+    def enqueue_search_failure(self, item: QueueItem) -> QueueItem:
+        """Record a search that found nothing usable, replacing the last one.
+
+        Every attempt is already an Event in History. The queue says where a
+        game stands now, so a second "no usable release" row for the same
+        request is a duplicate, not news: it replaces the old one.
+        """
+        def same(row: QueueItem) -> bool:
+            return (row.state == "failed" and not row.release
+                    and row.platform == item.platform
+                    and row.game.casefold() == item.game.casefold()
+                    and row.external_request_id == item.external_request_id)
+
+        with self._lock:
+            self.queue = [row for row in self.queue if not same(row)]
+            self.queue.append(item)
+            self._trim_queue_locked()
+        self.save()
+        return item
+
     def set_queue(self, items) -> None:
         """Replace the whole queue -- what remove, retry and clear do."""
         with self._lock:
@@ -1251,6 +1271,16 @@ class Store:
         with self._lock:
             return dict((self.settings.get("game_meta") or {})
                         .get(self._meta_key(platform, game)) or {})
+
+    def game_identities(self) -> dict[str, dict]:
+        """Every stored provider identity, by `_meta_key`, read once.
+
+        For a whole-library pass: one lock and one copy, not one per game.
+        """
+        with self._lock:
+            return {key: dict(row["identity"])
+                    for key, row in (self.settings.get("game_meta") or {}).items()
+                    if isinstance(row, dict) and isinstance(row.get("identity"), dict)}
 
     def roulette(self, statuses=("shelved",), platform: str = "",
                  rng=None) -> dict | None:

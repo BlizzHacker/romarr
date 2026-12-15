@@ -289,6 +289,9 @@ def merge_gamelist(path: Path, entries: list[dict]) -> int:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(body)
+        # mkstemp makes the file owner-only (0600), and the rename would carry
+        # that over, locking out a frontend running as another user.
+        os.chmod(tmp, _gamelist_mode(path))
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -297,6 +300,31 @@ def merge_gamelist(path: Path, entries: list[dict]) -> int:
             pass
         raise
     return added
+
+
+def _process_umask() -> int:
+    """This process's umask, read without changing it.
+
+    `os.umask` can only be read by setting it, which is a race against every
+    other thread creating a file. Linux publishes it in /proc instead.
+    """
+    try:
+        with open("/proc/self/status", encoding="ascii") as status:
+            for line in status:
+                if line.startswith("Umask:"):
+                    return int(line.split()[1], 8)
+    except (OSError, ValueError, IndexError):
+        pass
+    return 0o022
+
+
+def _gamelist_mode(path: Path) -> int:
+    """The mode a rewritten gamelist.xml should have: the old file's, or
+    what a plain new file would get under this process's umask."""
+    try:
+        return path.stat().st_mode & 0o777
+    except OSError:
+        return 0o666 & ~_process_umask()
 
 
 # --- planning and running -----------------------------------------------------

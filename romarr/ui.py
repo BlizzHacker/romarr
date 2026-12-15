@@ -5680,7 +5680,11 @@ async function discoverPlatform(){
       saving.add(g.title); draw();
       const r=await j('/api/v1/wanted/add',{method:'POST',
         headers:{'content-type':'application/json'},
-        body:JSON.stringify({game:g.title,platform:DISC.platform,monitored:search,search})})
+        // The catalogue already named this game: send what it knows, so the
+        // import is filed under it rather than guessed from a release name.
+        body:JSON.stringify({game:g.title,platform:DISC.platform,monitored:search,search,
+          identity:{title:g.title,summary:g.summary||'',released:g.released||'',rating:g.rating||0,
+            cover_url:g.cover_url||'',genres:g.genres||[],source:g.source||''}})})
         .catch(()=>({ok:false,error:'Could not save'}));
       saving.delete(g.title);
       refreshCounts();

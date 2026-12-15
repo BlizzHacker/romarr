@@ -24,6 +24,36 @@ put the art and the metadata where that frontend looks.
 From then on every verified import into that library gets its cover as soon
 as the provider has identified it.
 
+## How a game is identified
+
+ROMarr names a game from the strongest key it has, and never from a
+release or folder name when it knows better:
+
+1. **A verified dump** is looked up by its hashes.
+2. **A game you requested** is named from the request. Added from
+   **Discover**, it keeps what the catalogue already said (title, cover,
+   year, genres), so its import costs no lookup at all. Typed in by hand,
+   the title you typed is looked up once at import. Games no DAT covers,
+   such as Xbox 360 Games on Demand and XBLA folders, are identified this way.
+3. **Anything else** (a manual import, a game already on disk) is looked up
+   by its file or folder name. When that misses, up to two second guesses
+   follow: without a trailing edition tag (`Resident Evil Zero HD
+   Remaster` → `Resident Evil Zero`), then the scene name read as words
+   (`Rabbids.Invasion.XBOX360-COMPLEX` → `Rabbids Invasion`,
+   `complex-rabbids.invasion.iso` → `rabbids invasion`).
+
+What a game was identified as also fills its year and genres on the
+Library page, so the decade and genre filters include folder-library games.
+
+## Games that are folders
+
+A multi-disc set, an Xbox 360 Games on Demand or XBLA package and an
+extracted `default.xex` game are each a folder. Their media and gamelist
+entry are named after that folder, in the system's own `images` folder and
+`gamelist.xml` (`./images/Halo 3-thumb.png`, `<path>./Halo 3/default.xex</path>`),
+never after the launch file inside, which would give every XEX game the same
+`default` picture.
+
 ## Games already in the library
 
 On **Settings → Libraries**, press **Scrape media** on the library's row.
@@ -44,6 +74,9 @@ games with no cover (or no screenshot or marquee, when those are on).
 - A gamelist field that already has a value is kept. A merge only adds games
   and fills empty fields; nothing is removed. The file is replaced atomically.
 - A `gamelist.xml` that declares a DOCTYPE or ENTITY is refused, not parsed.
+- A rewritten `gamelist.xml` keeps its old permissions; a new one gets the
+  usual permissions for a new file, so a frontend running as another user
+  can read it.
 
 ## Export
 

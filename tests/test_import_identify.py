@@ -90,3 +90,166 @@ def test_can_identify_ignores_artwork_only_providers():
     assert m.can_identify() is False
     m._enabled = lambda: [({}, {"artwork": True}), ({}, {})]
     assert m.can_identify() is True
+
+
+# --- a requested import is named from the request, not the release ----------
+
+class TitleMetadata:
+    """A provider that knows some titles and answers nothing else."""
+
+    def __init__(self, known):
+        self.known, self.asked = known, []
+
+    def can_identify(self):
+        return True
+
+    def identify(self, *, verification=None, filename="", platform=""):
+        self.asked.append(filename)
+        title = self.known.get(filename)
+        return GameInfo(title=title, cover_url=f"https://img.test/{title}.jpg") if title else GameInfo()
+
+
+def test_an_unverified_request_is_looked_up_by_its_requested_title(tmp_path, monkeypatch):
+    """Xbox 360 GoD folders never verify: name them from what was asked for,
+    which `Metadata.identify` retries without the edition tag a catalogue
+    leaves off. The folder's own name is never searched."""
+    from romarr.metadata import PROVIDERS
+
+    asked = []
+
+    def lookup(cfg, term):
+        asked.append(term)
+        return GameInfo(title=term, source="Fake") if term == "Resident Evil 0" else GameInfo()
+
+    monkeypatch.setitem(PROVIDERS, "fake", {"label": "Fake", "lookup": lookup,
+                                            "fields": (), "help": ""})
+    s = svc(tmp_path)
+    s.metadata = Metadata([{"type": "fake"}])
+    folder = tmp_path / "xbox360" / "Resident Evil Zero HD Remaster"
+    folder.mkdir(parents=True)
+
+    s._identify_after_import(verified("unknown"), "xbox360", "Resident Evil 0 HD Remaster",
+                             folder, requested="Resident Evil 0 HD Remaster")
+
+    assert asked == ["Resident Evil 0 HD Remaster", "Resident Evil 0"]
+    for name in ("Resident Evil 0 HD Remaster", "Resident Evil Zero HD Remaster"):
+        assert s.store.game_meta("xbox360", name)["identity"]["title"] == "Resident Evil 0"
+
+
+def test_a_catalogue_pick_costs_no_lookup_at_import(tmp_path):
+    s = svc(tmp_path)
+    s.metadata = TitleMetadata({})
+    s.add_wanted("Castlevania: Harmony of Despair", "xbox360", monitored=False,
+                 identity={"title": "Castlevania: Harmony of Despair", "source": "IGDB",
+                           "cover_url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co1.jpg",
+                           "released": "2010-08-04", "genres": ["Platform"], "rating": 3.9})
+    folder = tmp_path / "xbox360" / "Castlevania HD"
+    folder.mkdir(parents=True)
+
+    s._identify_after_import(verified("unknown"), "xbox360", "Castlevania: Harmony of Despair",
+                             folder, requested="Castlevania: Harmony of Despair")
+
+    assert s.metadata.asked == []
+    listed = s.store.game_meta("xbox360", "Castlevania HD")["identity"]
+    assert listed["title"] == "Castlevania: Harmony of Despair"
+    assert listed["genres"] == ["Platform"] and listed["matched_by"] == "catalog"
+
+
+def test_a_manual_unverified_import_is_still_left_alone(tmp_path):
+    s = svc(tmp_path)
+    s.metadata = TitleMetadata({"Game": "Game"})
+    s._identify_after_import(verified("unknown"), "snes", "Game")
+    assert s.metadata.asked == []
+
+
+def test_a_catalogue_identity_is_cleaned_before_it_is_kept(tmp_path):
+    s = svc(tmp_path)
+    s.add_wanted("Halo 3", "xbox360", monitored=False, identity={
+        "title": "Halo 3", "cover_url": "https://x.test/a.jpg') ; background:url('https://evil",
+        "released": "soon", "genres": ["Shooter", 5, "x" * 500], "rating": True,
+        "summary": "s" * 9000, "password": "hunter2"})
+    kept = s.store.game_meta("xbox360", "Halo 3")["identity"]
+    assert "cover_url" not in kept and "released" not in kept and "rating" not in kept
+    assert "password" not in kept
+    assert kept["genres"] == ["Shooter", "x" * 60] and len(kept["summary"]) == 4000
+    s.add_wanted("Halo 4", "xbox360", monitored=False, identity={"summary": "no title"})
+    assert s.store.game_meta("xbox360", "Halo 4") == {}
+
+
+def test_only_a_trailing_edition_tag_is_dropped():
+    from romarr.metadata import without_edition
+
+    assert without_edition("Resident Evil 0 HD Remaster") == "Resident Evil 0"
+    assert without_edition("Fallout 3 - Game of the Year Edition") == "Fallout 3"
+    assert without_edition("Batman: Arkham City GOTY") == "Batman: Arkham City"
+    # Part of the name, not an edition; and nothing to drop.
+    assert without_edition("Castlevania HD") == ""
+    assert without_edition("Remastered") == ""
+    assert without_edition("Halo 3") == ""
+
+
+# --- the library shelf gets year and genres from stored identities ---------
+
+class _EndRefresh(Exception):
+    pass
+
+
+def _refresh(service):
+    """Run one real background refresh cycle and return the published shelf."""
+    published = []
+
+    def publish(shelf, error, *, partial):
+        published.append(list(shelf))
+        service._library_cache = (list(shelf), 1, error)
+
+    def wait(seconds):
+        raise _EndRefresh()
+
+    service._publish_library = publish
+    service._wait = wait
+    try:
+        service._refresh_counts()
+    except _EndRefresh:
+        pass
+    return published[-1]
+
+
+def test_folder_games_get_year_and_genres_from_their_identity(tmp_path):
+    library = tmp_path / "roms"
+    (library / "xbox360" / "Castlevania HD").mkdir(parents=True)
+    (library / "xbox360" / "Castlevania HD" / ("6" * 40)).write_bytes(b"LIVE")
+    (library / "snes").mkdir()
+    (library / "snes" / "Chrono Trigger (USA).sfc").write_bytes(b"rom")
+    from romarr.libraries import FolderConfig, FolderLibrary
+
+    s = svc(tmp_path)
+    s.game_libraries = [({"name": "Shelf"}, FolderLibrary(FolderConfig(root=str(library))))]
+    s._library_cache = (None, 0, "")
+    s._library_scan = {}
+    s.store.set_game_identity("xbox360", "Castlevania HD", {
+        "title": "Castlevania: Harmony of Despair", "released": "2010-08-04",
+        "genres": ["Platform", "Adventure"]})
+
+    shelf = {g.name: g for g in _refresh(s)}
+
+    cv = shelf["Castlevania HD"]
+    assert (cv.year, cv.released, cv.genres) == (2010, "2010-08-04", ("Platform", "Adventure"))
+    ct = shelf["Chrono Trigger (USA)"]
+    assert (ct.year, ct.genres) == (0, ())
+
+
+def test_a_library_servers_own_metadata_is_never_replaced(tmp_path):
+    from romarr.libraries import Game
+
+    s = svc(tmp_path)
+    s.store.set_game_identity("snes", "Chrono Trigger", {
+        "title": "Chrono Trigger", "released": "1999-01-01", "genres": ["Wrong"]})
+    own = Game("1", "Chrono Trigger", platform_slug="snes", year=1995, genres=("RPG",))
+    half = Game("2", "Chrono Trigger", platform_slug="snes", year=1995)
+    cloud = Game("3", "Chrono Trigger", platform_slug="snes", origin="cloud",
+                 provenance="archive")
+
+    got = s._with_identities([own, half, cloud])
+
+    assert got[0] == own and got[2] == cloud
+    assert (got[1].year, got[1].genres) == (1995, ("Wrong",))

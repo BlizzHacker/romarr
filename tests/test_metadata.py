@@ -278,3 +278,61 @@ def test_a_calendar_provider_that_raises_does_not_break_the_page(monkeypatch):
     monkeypatch.setitem(module.CALENDAR_PROVIDERS, "rawg", boom)
     got = module.calendar([{"type": "rawg", "api_key": "k"}])
     assert got["items"] == [] and got["error"]
+
+
+# --- a filename miss gets up to two second guesses --------------------------
+
+def _knows(monkeypatch, *titles):
+    calls = []
+
+    def lookup(cfg, term):
+        calls.append(term)
+        return GameInfo(title=term, source="Fake") if term in titles else GameInfo()
+
+    monkeypatch.setitem(PROVIDERS, "fake", {"label": "Fake", "lookup": lookup,
+                                            "fields": (), "help": ""})
+    return calls
+
+
+def test_a_scene_file_name_is_retried_as_its_title(monkeypatch):
+    """Real file and release names from a live library."""
+    calls = _knows(monkeypatch, "rabbids invasion", "Rabbids Invasion", "sonic the hedgehog")
+    metadata = Metadata([{"type": "fake"}])
+
+    assert metadata.identify(filename="complex-rabbids.invasion.iso").title == "rabbids invasion"
+    assert calls == ["complex-rabbids invasion", "complex rabbids invasion", "rabbids invasion"]
+
+    calls.clear()
+    assert metadata.identify(filename="Rabbids.Invasion.XBOX360-COMPLEX").found
+    assert calls == ["Rabbids Invasion XBOX360-COMPLEX", "Rabbids Invasion"]
+
+    calls.clear()
+    assert metadata.identify(filename="sonic-the-hedgehog-2006-xbox-360").found
+    assert calls == ["sonic-the-hedgehog-2006-xbox-360", "sonic the hedgehog"]
+
+
+def test_an_edition_tag_is_dropped_on_a_miss(monkeypatch):
+    calls = _knows(monkeypatch, "Resident Evil Zero")
+    got = Metadata([{"type": "fake"}]).identify(filename="Resident Evil Zero HD Remaster")
+    assert got.title == "Resident Evil Zero"
+    assert calls == ["Resident Evil Zero HD Remaster", "Resident Evil Zero"]
+
+
+def test_a_hit_or_a_dat_name_costs_no_second_guess(monkeypatch):
+    calls = _knows(monkeypatch, "spider-man web of shadows", "Chrono Trigger")
+    metadata = Metadata([{"type": "fake"}])
+    # A hyphenated title is found as itself, so its first word is never
+    # mistaken for a scene group.
+    assert metadata.identify(filename="spider-man.web.of.shadows.iso").found
+    assert calls == ["spider-man web of shadows"]
+
+    calls.clear()
+    metadata.identify(verification=Match("verified", game="Super Metroid (USA)"),
+                      filename="complex-super.metroid.sfc")
+    assert calls == ["Super Metroid"]
+
+
+def test_never_more_than_two_second_guesses(monkeypatch):
+    calls = _knows(monkeypatch)
+    Metadata([{"type": "fake"}]).identify(filename="complex-spider-man.web.of.shadows.iso")
+    assert len(calls) == 3

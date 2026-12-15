@@ -542,6 +542,55 @@ def _identity_row(info) -> dict:
     }
 
 
+#: A catalogue pick's text fields kept as a request's identity, with caps.
+_CATALOG_TEXT = {"title": 200, "summary": 4000, "released": 10,
+                 "developer": 200, "source": 40}
+#: A cover URL goes into a page's CSS `url(...)`: https and nothing that can
+#: close the string or the call.
+_SAFE_COVER_URL = re.compile(r"https://[^\s'\"()\\<>]{1,1000}")
+
+
+def _catalog_identity(raw) -> dict:
+    """The identity a Discover pick carries, cleaned for storage.
+
+    The catalogue already named the game; keeping its answer means the
+    import never has to guess the game from a release or folder name.
+    Unknown keys are dropped, text is capped and a cover must be a plain
+    https URL. No title means no identity.
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict = {}
+    for key, cap in _CATALOG_TEXT.items():
+        value = raw.get(key)
+        if isinstance(value, str) and value.strip():
+            out[key] = value.strip()[:cap]
+    if not out.get("title"):
+        return {}
+    if not re.fullmatch(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", out.get("released", "")):
+        out.pop("released", None)
+    cover = raw.get("cover_url")
+    if isinstance(cover, str) and _SAFE_COVER_URL.fullmatch(cover):
+        out["cover_url"] = cover
+    genres = raw.get("genres")
+    if isinstance(genres, list):
+        out["genres"] = [g.strip()[:60] for g in genres
+                         if isinstance(g, str) and g.strip()][:20]
+    rating = raw.get("rating")
+    if isinstance(rating, (int, float)) and not isinstance(rating, bool) and 0 <= rating <= 100:
+        out["rating"] = float(rating)
+    out["matched_by"] = "catalog"
+    out["identified_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return out
+
+
+def _library_key(destination) -> str:
+    """The name a folder library lists an imported game under: a game
+    folder's name, or a single file's stem."""
+    path = Path(destination)
+    return path.name if path.is_dir() else path.stem
+
+
 def _verification_note(verdict) -> str:
     """" — unverified: ..." for an import the DAT did not confirm, else "".
 
@@ -1765,6 +1814,9 @@ class ROMarr:
                                      "catalogued": catalogued}
                 if not ok:
                     self._count_split["partial"] = True
+                # Once, when the walk ends: the walk publishes a partial shelf
+                # per page, and a pass per page would be quadratic.
+                shelf = self._with_identities(shelf)
                 self._publish_if_current(generation, shelf, "; ".join(failures),
                                          partial=not ok or self._library_scan["limit_reached"])
                 complete = ok and not self._library_scan["limit_reached"]
@@ -3734,7 +3786,7 @@ class ROMarr:
             item = QueueItem(game, platform.slug, "", 0, "failed",
                              f"no usable release among {len(releases)} result(s)",
                              external_request_id=external_request_id)
-            self.store.enqueue(item)
+            self.store.enqueue_search_failure(item)
             self.store.want(game, platform.slug, parts=keep)
             self.store.note_failure(game, platform.slug, item.detail)
             self.store.record(Event(kind="failed", game=game, platform=platform.slug,
@@ -5825,11 +5877,14 @@ class ROMarr:
         return {"configured": True, "items": items}
 
     def add_wanted(self, game: str, platform_name: str, *, monitored: bool = True,
-                   search: bool = False, parts=None) -> dict:
+                   search: bool = False, parts=None, identity=None) -> dict:
         """Add a game the way Radarr's Add dialog does: monitor it, maybe search now.
 
         `parts` asks a request for the update and DLC as well as (or
         instead of) the game; a request for extras alone may own the game.
+        `identity` is what a catalogue pick (Discover) already knows about
+        the game; it is kept so the import is named from it (see
+        `_identify_after_import`).
         """
         platform = resolve(platform_name)
         if platform is None:
@@ -5844,6 +5899,9 @@ class ROMarr:
         self.store.want(game, platform.slug, monitored=monitored,
                         parts=asked if parts is not None else None)
         self.store.set_monitored(game, platform.slug, monitored)
+        known = _catalog_identity(identity)
+        if known:
+            self.store.set_game_identity(platform.slug, game, known)
         self.store.record(Event(kind="wanted", game=game, platform=platform.slug,
                                 detail="added to Wanted" + ("" if monitored else " (unmonitored)")))
         result = {"ok": True, "state": "monitored" if monitored else "unmonitored"}
@@ -8768,7 +8826,9 @@ class ROMarr:
         """Save media for one imported ROM from an identity already fetched."""
         style = scrape_media.style_for(cfg)
         root = scrape_media.media_root(cfg, self.library_root(cfg))
-        item = {"path": str(rom), "title": identity.get("title") or rom.stem}
+        # A multi-file import lands as a folder: key its media on the folder.
+        item = {"path": str(rom), "folder": str(rom) if rom.is_dir() else "",
+                "title": identity.get("title") or rom.stem}
         try:
             scrape_media.run([item], lambda _item: identity, style=style,
                              kinds=scrape_media.kinds_for(cfg), root=root, pause=0)
@@ -9201,6 +9261,44 @@ class ROMarr:
                 self._library_cache = (cached, at, error)
             return
         self._publish_library(shelf, error, partial=partial)
+
+    def _with_identities(self, shelf: list) -> list:
+        """Fill year, release date and genres from stored identities.
+
+        A folder library knows nothing but file names, so its rows carry no
+        year or genre and the shelf's decade and genre filters skip them.
+        What a provider or catalogue already said about a game (at import,
+        by scrape or from a Discover pick) fills only what the row lacks;
+        a library server's own metadata is never replaced.
+        """
+        # The refresh loop has never needed the store; a service built
+        # without one (as the refresh tests build it) simply gets no fill.
+        store = getattr(self, "store", None)
+        identities = store.game_identities() if store is not None else {}
+        if not identities:
+            return shelf
+        out = []
+        for game in shelf:
+            if game.origin == "cloud" or (game.year and game.genres):
+                out.append(game)
+                continue
+            slug = self._slug_of(game)
+            names = [game.name, Path(game.file_name).stem if game.file_name else ""]
+            identity = next((identities[key] for key in
+                             (store._meta_key(slug, n) for n in names if n)
+                             if key in identities), None)
+            if not identity:
+                out.append(game)
+                continue
+            released = str(identity.get("released") or "")
+            year = int(released[:4]) if released[:4].isdigit() else 0
+            genres = tuple(str(g) for g in identity.get("genres") or () if g)
+            out.append(replace(
+                game,
+                year=game.year or year,
+                released=game.released or (released if len(released) == 10 else ""),
+                genres=game.genres or genres))
+        return out
 
     def _publish_library(self, shelf: list, error: str, *,
                          partial: bool) -> None:
@@ -10073,33 +10171,62 @@ class ROMarr:
         return {"hash_index": index, "duplicate_roots": tuple(dict.fromkeys(roots))}
 
     def _identify_after_import(self, verdict, platform: str, game: str,
-                               destination=None, library_cfg: dict | None = None) -> None:
-        """Name a verified import from its hashes, in the background (#247).
+                               destination=None, library_cfg: dict | None = None,
+                               *, requested: str = "") -> None:
+        """Name an import in the background (#247), from the strongest key.
 
-        The import has already verified the file against a DAT, so it holds
-        the dump's CRC, MD5 and SHA-1; hash-aware providers (ScreenScraper)
-        identify by those far more reliably than by a file name. Queued on one
-        worker and never awaited: metadata must not slow, block or fail an
-        import, and a provider that is down costs nothing but the metadata.
+        1. A DAT-verified dump: by its hashes, which hash-aware providers
+           (ScreenScraper) match far more reliably than any name.
+        2. An import a request asked for (`requested`, the game as wanted):
+           by the request, never the release or folder name. A catalogue pick
+           already carries its identity (`add_wanted`), so that costs no
+           lookup; a typed title is looked up by name (`Metadata.identify`
+           retries a miss without a trailing edition tag, "HD Remaster").
+        3. Anything else (a manual import of an unverified file) is left alone.
+
+        The answer is stored under the request and under the name the library
+        lists the game by, so the library, scrapes and exports all find it.
+        Queued on one worker and never awaited: metadata must not slow, block
+        or fail an import, and a provider that is down costs nothing but the
+        metadata.
         """
         from .dat import VERIFIED
-        if getattr(verdict, "status", "") != VERIFIED or not game:
+        verified = getattr(verdict, "status", "") == VERIFIED
+        if not game or not (verified or requested):
             return
         with self._metadata_lock:
             metadata = self.metadata
         try:
-            if metadata is None or not metadata.can_identify():
-                return
+            can_identify = metadata is not None and metadata.can_identify()
         except Exception:                          # noqa: BLE001 - enhancement only
+            can_identify = False
+        if not can_identify and (verified or not self._stored_identity(platform, requested)):
             return
+
+        def by_request() -> dict:
+            known = self._stored_identity(platform, requested)
+            if known or not can_identify:
+                return known
+            # `identify` retries a miss without a trailing edition tag.
+            info = metadata.identify(filename=requested, platform=platform)
+            return _identity_row(info) if info.found else {}
 
         def job():
             try:
-                info = metadata.identify(verification=verdict, platform=platform)
-                if not info.found:
+                if verified:
+                    info = metadata.identify(verification=verdict, platform=platform)
+                    identity = _identity_row(info) if info.found else {}
+                else:
+                    identity = by_request()
+                if not identity:
                     return
-                identity = _identity_row(info)
                 self.store.set_game_identity(platform, game, identity)
+                if requested and requested != game:
+                    self.store.set_game_identity(platform, requested, identity)
+                if destination:
+                    listed = _library_key(destination)
+                    if listed not in (game, requested):
+                        self.store.set_game_identity(platform, listed, identity)
                 # A folder library that scrapes media gets this game's art
                 # now, from the answer just paid for (#542).
                 if destination and scrape_media.style_for(library_cfg or {}):
@@ -15514,8 +15641,12 @@ class ROMarr:
                     if outcome.sha1:
                         self._index_hash(outcome.verification, platform.slug, game_title,
                                          outcome.destination, sha1=outcome.sha1)
-                        self._identify_after_import(outcome.verification, platform.slug, game_title,
-                                                    outcome.destination, target_cfg)
+                    # A requested game is named from the request even when no
+                    # DAT knows it (Xbox 360 GoD/XBLA folders never verify).
+                    self._identify_after_import(
+                        outcome.verification, platform.slug, game_title,
+                        outcome.destination, target_cfg,
+                        requested=getattr(queue_item, "game", "") if queue_item else "")
                     if (platform.slug == "switch" and self.store.settings.get("compress_switch_imports")
                             and (queue_item is None or all_ok)):
                         compression_candidates.append((outcome.destination, platform.slug, game_title, target_cfg))
@@ -20295,9 +20426,12 @@ def make_handler(service: ROMarr):
                     return self._json(400, {"error": "game must be at most 200 characters"})
                 if "parts" in body and not isinstance(body["parts"], list):
                     return self._json(400, {"error": "parts must be a list"})
+                if "identity" in body and not isinstance(body["identity"], dict):
+                    return self._json(400, {"error": "identity must be an object"})
                 return self._json(200, service.add_wanted(
                     game, platform, monitored=bool(body.get("monitored", True)),
-                    search=bool(body.get("search")), parts=body.get("parts")))
+                    search=bool(body.get("search")), parts=body.get("parts"),
+                    identity=body.get("identity")))
             if route.path == "/api/v1/wanted/preferred-group":
                 game = str(body.get("game") or "").strip()
                 platform = resolve(str(body.get("platform") or ""))

@@ -107,6 +107,80 @@ def clean_title(name: str) -> str:
     return text
 
 
+#: Edition words a catalogue often leaves off its entry name: IGDB lists
+#: "Resident Evil 0", not "Resident Evil 0 HD Remaster". Trailing only, and
+#: never a bare "HD", which is part of real names ("Castlevania HD").
+_EDITION_SUFFIX = re.compile(
+    r"(?:\s*[:\-–—]\s*|\s+)(?:"
+    r"hd\s+remaster(?:ed)?|remaster(?:ed)?|(?:hd\s+)?remake|"
+    r"game\s+of\s+the\s+year(?:\s+edition)?|goty(?:\s+edition)?|"
+    r"(?:definitive|complete|ultimate|deluxe|special|anniversary|enhanced|"
+    r"collector'?s|gold|legendary)\s+edition|director'?s\s+cut"
+    r")\s*$",
+    re.IGNORECASE)
+
+
+def without_edition(title: str) -> str:
+    """`title` with one trailing edition tag removed, or "" if it has none."""
+    text = str(title or "").strip()
+    bare = _EDITION_SUFFIX.sub("", text).strip(" -–—:")
+    return bare if bare and bare != text else ""
+
+
+def _drop_trailing_platform(words: list[str]) -> list[str]:
+    """Words with any trailing platform name and release year removed."""
+    from .platforms import resolve
+    words = list(words)
+    changed = True
+    while changed and len(words) > 1:
+        changed = False
+        if re.fullmatch(r"(?:19|20)\d\d", words[-1]):
+            words.pop()
+            changed = True
+            continue
+        for k in range(min(3, len(words) - 1), 0, -1):
+            if resolve(" ".join(words[-k:])) is not None:
+                del words[-k:]
+                changed = True
+                break
+    return words
+
+
+def retry_terms(filename: str, term: str) -> list[str]:
+    """Second guesses at a title, for when `term` found nothing. At most two.
+
+    Least invasive first, because each is tried only after the last missed:
+
+    1. The name with one trailing edition tag dropped ("... HD Remaster").
+    2. A scene-style name read as words: separators to spaces, a trailing
+       `PLATFORM-GROUP` or platform and year dropped
+       (`Rabbids.Invasion.XBOX360-COMPLEX`, `sonic-the-hedgehog-2006-xbox-360`).
+    3. A lowercase scene file name with its leading `group-` dropped
+       (`complex-rabbids.invasion`). Tried last because the form is also a
+       hyphenated title's (`spider-man.web.of.shadows`).
+    """
+    out: list[str] = []
+
+    def add(candidate: str) -> None:
+        candidate = _SPACES.sub(" ", candidate).strip(" -–—:")
+        if candidate and candidate.casefold() != term.casefold() and candidate not in out:
+            out.append(candidate)
+
+    add(without_edition(term))
+    raw = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", str(filename or "").strip())
+    if raw and " " not in raw:
+        tokens = [t for t in re.split(r"[._]+", raw) if t]
+        if tokens and "-" in tokens[-1] and len(tokens) > 1:
+            tokens[-1] = tokens[-1].rsplit("-", 1)[0]       # PLATFORM-GROUP
+        words = [w for t in tokens for w in t.split("-") if w]
+        add(" ".join(_drop_trailing_platform(words)))
+        if raw.islower() and len(tokens) > 1 and "-" in tokens[0]:
+            first = tokens[0].split("-", 1)[1]
+            words = [w for t in [first, *tokens[1:]] for w in t.split("-") if w]
+            add(" ".join(_drop_trailing_platform(words)))
+    return out[:2]
+
+
 #: A No-Intro / Redump name is `Game Name (Region) (Extras)`. The part before
 #: the first parenthesis is the title, exactly, with no guessing at all.
 _DAT_TITLE = re.compile(r"^([^(\[]+)")
@@ -610,16 +684,19 @@ class Metadata:
         if self.launchbox_catalog is not None:
             context["launchbox_catalog"] = self.launchbox_catalog
 
-        for cfg, spec in self._enabled():
-            if spec.get("artwork"):
-                continue
-            info = self._ask(spec, cfg, term, context)
-            if info.found:
-                if not info.cover_url:
-                    cover = self.artwork(info.title or term)
-                    if cover:
-                        info = GameInfo(**{**info.__dict__, "cover_url": cover})
-                return GameInfo(**{**info.__dict__, "matched_by": how})
+        # A DAT name is known, not guessed: it gets no second guesses.
+        terms = [term, *(retry_terms(filename, term) if how == "filename" else [])]
+        for attempt in terms:
+            for cfg, spec in self._enabled():
+                if spec.get("artwork"):
+                    continue
+                info = self._ask(spec, cfg, attempt, context)
+                if info.found:
+                    if not info.cover_url:
+                        cover = self.artwork(info.title or attempt)
+                        if cover:
+                            info = GameInfo(**{**info.__dict__, "cover_url": cover})
+                    return GameInfo(**{**info.__dict__, "matched_by": how})
         return GameInfo(matched_by=how)
 
     def can_identify(self) -> bool:

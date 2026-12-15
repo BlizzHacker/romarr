@@ -448,3 +448,22 @@ def test_first_stalled_row_decided_before_polling_second(
     assert first.blocklisted
     assert not second.blocklisted
     assert second.state == "grabbed"
+
+
+def test_searching_again_replaces_the_last_failed_search(tmp_path, monkeypatch):
+    """Two searches for Forza that both found nothing left two identical
+    "no usable release" rows in the queue; History keeps every attempt."""
+    from romarr.app import ROMarr
+
+    service = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json")})
+    monkeypatch.setattr(service, "_search_releases", lambda game, platform: [])
+
+    for _ in range(3):
+        assert not service.request("Forza Horizon 2 Presents Fast & Furious", "xbox360")["ok"]
+    service.request("FIFA 16", "xbox360")
+
+    failed = [(q.game, q.state) for q in service.store.queue]
+    assert failed == [("Forza Horizon 2 Presents Fast & Furious", "failed"),
+                      ("FIFA 16", "failed")]
+    attempts = [e for e in service.store.events if e.kind == "failed"]
+    assert len(attempts) == 4

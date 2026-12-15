@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -245,3 +246,22 @@ def test_service_refuses_a_library_server(tmp_path):
     service, _ = _service(tmp_path)
     with pytest.raises(ValueError):
         service.scrape_library_preview("no-such-library")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_a_written_gamelist_is_readable_by_a_frontend_user(tmp_path):
+    """mkstemp makes 0600 files; a frontend running as another user (an
+    Unraid share, a handheld over SMB) must still be able to read it."""
+    path = tmp_path / "gamelist.xml"
+    scrape_media.merge_gamelist(path, [{"path": "./a.sfc", "name": "A"}])
+    assert path.stat().st_mode & 0o777 == 0o666 & ~scrape_media._process_umask()
+
+    path.chmod(0o664)
+    scrape_media.merge_gamelist(path, [{"path": "./b.sfc", "name": "B"}])
+    assert path.stat().st_mode & 0o777 == 0o664
+
+
+def test_the_umask_is_read_without_changing_it():
+    before = scrape_media._process_umask()
+    assert 0 <= before <= 0o777
+    assert scrape_media._process_umask() == before
