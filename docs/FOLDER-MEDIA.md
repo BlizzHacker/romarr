@@ -42,8 +42,12 @@ release or folder name when it knows better:
    (`Rabbids.Invasion.XBOX360-COMPLEX` → `Rabbids Invasion`,
    `complex-rabbids.invasion.iso` → `rabbids invasion`).
 
-What a game was identified as also fills its year and genres on the
-Library page, so the decade and genre filters include folder-library games.
+What a game was identified as also names it on the Library page, whatever
+its file is called: `complex-rabbids.invasion.iso` is listed as **Rabbids
+Invasion**. The file itself is not renamed (use the library rename tool for
+that), and a library server such as RomM keeps its own names. It also fills
+the year and genres, so the decade and genre filters include folder-library
+games. Both appear after the next library refresh.
 
 ## Games that are folders
 

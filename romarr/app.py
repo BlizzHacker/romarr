@@ -9262,14 +9262,28 @@ class ROMarr:
             return
         self._publish_library(shelf, error, partial=partial)
 
-    def _with_identities(self, shelf: list) -> list:
-        """Fill year, release date and genres from stored identities.
+    @staticmethod
+    def _named_by_file(game) -> bool:
+        """Whether a row's name is only its file or folder name.
 
-        A folder library knows nothing but file names, so its rows carry no
-        year or genre and the shelf's decade and genre filters skip them.
-        What a provider or catalogue already said about a game (at import,
-        by scrape or from a Discover pick) fills only what the row lacks;
-        a library server's own metadata is never replaced.
+        A folder library has nothing else to call a game; a library server
+        (RomM) names what it has identified. Only the first is a placeholder.
+        """
+        if game.folder:
+            return True
+        stem = Path(game.file_name).stem if game.file_name else ""
+        return bool(stem) and game.name == stem
+
+    def _with_identities(self, shelf: list) -> list:
+        """Fill the name, year, release date and genres from stored identities.
+
+        A folder library knows nothing but file names: `complex-rabbids.invasion`
+        is listed as exactly that, with no year or genre for the shelf's
+        decade and genre filters. What a provider or catalogue already said
+        about the game (at import, by scrape or from a Discover pick) names it
+        instead, whatever the file is called, and fills only what the row
+        lacks. The file is not renamed, and a library server's own names and
+        metadata are never replaced.
         """
         # The refresh loop has never needed the store; a service built
         # without one (as the refresh tests build it) simply gets no fill.
@@ -9279,7 +9293,8 @@ class ROMarr:
             return shelf
         out = []
         for game in shelf:
-            if game.origin == "cloud" or (game.year and game.genres):
+            by_file = self._named_by_file(game)
+            if game.origin == "cloud" or (game.year and game.genres and not by_file):
                 out.append(game)
                 continue
             slug = self._slug_of(game)
@@ -9293,8 +9308,10 @@ class ROMarr:
             released = str(identity.get("released") or "")
             year = int(released[:4]) if released[:4].isdigit() else 0
             genres = tuple(str(g) for g in identity.get("genres") or () if g)
+            title = str(identity.get("title") or "").strip()
             out.append(replace(
                 game,
+                name=title if by_file and title else game.name,
                 year=game.year or year,
                 released=game.released or (released if len(released) == 10 else ""),
                 genres=game.genres or genres))

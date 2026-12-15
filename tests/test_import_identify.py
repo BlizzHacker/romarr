@@ -232,10 +232,39 @@ def test_folder_games_get_year_and_genres_from_their_identity(tmp_path):
 
     shelf = {g.name: g for g in _refresh(s)}
 
-    cv = shelf["Castlevania HD"]
+    cv = shelf["Castlevania: Harmony of Despair"]
     assert (cv.year, cv.released, cv.genres) == (2010, "2010-08-04", ("Platform", "Adventure"))
+    assert cv.folder.endswith("Castlevania HD")          # the folder is not renamed
     ct = shelf["Chrono Trigger (USA)"]
     assert (ct.year, ct.genres) == (0, ())
+
+
+def test_a_file_named_game_is_listed_by_its_identified_title(tmp_path):
+    """A scene file name is all a folder library knows: `complex-rabbids.invasion`
+    is shown as Rabbids Invasion once identified, whatever the file is called."""
+    from romarr.libraries import Game
+
+    s = svc(tmp_path)
+    s.store.set_game_identity("xbox360", "complex-rabbids.invasion", {
+        "title": "Rabbids Invasion", "released": "2014-11-04", "genres": ["Simulator"]})
+    raw = Game("1", "complex-rabbids.invasion", platform_slug="xbox360",
+               file_name="complex-rabbids.invasion.iso", local_path="/x/complex-rabbids.invasion.iso")
+
+    [got] = s._with_identities([raw])
+
+    assert (got.name, got.year, got.genres) == ("Rabbids Invasion", 2014, ("Simulator",))
+    assert got.file_name == "complex-rabbids.invasion.iso"
+    # Idempotent: the next refresh starts from the file name again.
+    assert s._with_identities([raw]) == [got]
+
+
+def test_a_library_servers_own_name_is_kept(tmp_path):
+    from romarr.libraries import Game
+
+    s = svc(tmp_path)
+    s.store.set_game_identity("snes", "Chrono Trigger", {"title": "Chrono Trigger (Wrong)"})
+    romm = Game("1", "Chrono Trigger", platform_slug="snes", file_name="ct_usa.sfc")
+    assert s._with_identities([romm])[0].name == "Chrono Trigger"
 
 
 def test_a_library_servers_own_metadata_is_never_replaced(tmp_path):
