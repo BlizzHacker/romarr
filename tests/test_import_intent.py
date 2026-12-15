@@ -133,6 +133,11 @@ def test_http_preview_is_read_only_and_confirm_survives_restart(tmp_path, monkey
     import threading
     import requests
     path = archive(tmp_path, {"A.gb": b"a" * 32768, "B.gb": b"b" * 32768})
+    from romarr.scheduler import Scheduler
+
+    # Isolate HTTP writes from the periodic import task, which independently
+    # moves completed bundles to import-review and persists the queue.
+    monkeypatch.setattr(Scheduler, "start", lambda self: None)
     service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"), "ROMARR_API_KEY": "testkey"})
     service.queue.append(QueueItem("A", "gb", "bundle", 1, "grabbed"))
     service.clients = [SimpleNamespace(configured=True, completed=lambda: [{"name": "bundle", "content_path": str(path)}])]
