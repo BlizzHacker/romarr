@@ -160,7 +160,11 @@ ROMarr shares one unified interface across browser deployments, Windows standalo
 Docker images include the verifier for asymmetric tokens. The Alpine arm/v7
 image has no compatible PyPI wheels for that verifier; use an amd64/arm64
 image or a supported source installation with cryptography for RS/ES tokens.
-HS256 verification remains available with a configured client secret.
+HS256 verification remains available with a configured client secret. If
+verification was disabled, set ROMARR_OIDC_VERIFY_SIGNATURE=true in the
+server environment (it takes precedence over saved settings). Recreate or
+redeploy a container with that environment change, or restart a source
+installation with it set, then try sign-in again.
 
 ### Vector SVG Branding & Live Color Changer
 

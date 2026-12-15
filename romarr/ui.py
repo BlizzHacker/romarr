@@ -11499,7 +11499,7 @@ RENDER.general=async()=>{
     OIDC signature verification setting: <b>${SETTINGS.oidc_signature_verification_requested===false
       ?'Disabled':'Enabled'}</b> (read-only).
     ${SETTINGS.oidc_signature_verification_requested===false
-      ?' Warning: OIDC sign-in is blocked until signature verification is enabled in your server configuration.'
+      ?' Warning: OIDC sign-in is blocked. Set ROMARR_OIDC_VERIFY_SIGNATURE=true in the server environment (it overrides saved settings), then restart or redeploy ROMarr.'
       :' Asymmetric signatures require the cryptography package. ROMarr rejects tokens it cannot verify.'}</div>`
   +chk('oidc_enabled','Enable OIDC sign-in',SETTINGS.oidc_enabled)
   +fld('oidc_display_name','Button label',SETTINGS.oidc_display_name||'SSO',
