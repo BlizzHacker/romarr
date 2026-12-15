@@ -173,6 +173,9 @@ def test_download_plugin_unlocks_downloads_in_app_store_mode(tmp_path: Path, mon
         register("download-metadata", "metadata")
         assert service.downloads_allowed() is False
 
+        register("fixture-search", "search")
+        assert service.downloads_allowed() is False
+
         register("fixture-shop", "importer")
         assert service.downloads_allowed() is True
         st_status, raw = _req(f"{base}/api/v1/system/status")

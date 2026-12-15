@@ -1514,7 +1514,7 @@ def has_download_plugin() -> bool:
         _, registry = _import()
         healthy, _ = _inspect_registry(registry)
         return any(plugin.enabled is True
-                   and ({"search", "importer", "torrent"} & plugin.manifest.capabilities.keys())
+                   and ({"importer", "torrent"} & plugin.manifest.capabilities.keys())
                    for plugin in healthy.values())
     except Exception:
         return False
