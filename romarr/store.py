@@ -1348,16 +1348,20 @@ class Store:
             row = (self.settings.get("cover_lookups") or {}).get(self._meta_key(platform, game))
         return dict(row) if isinstance(row, dict) else {}
 
-    def note_cover_miss(self, platform: str, game: str, when: float, term: str) -> None:
+    def note_cover_miss(self, platform: str, game: str, when: float, term: str,
+                        revision: int = 0) -> None:
         """Remember a provider's "no cover" in memory; `save` writes it.
 
-        Not saved here: a lookup worker can record a miss a second, and each
-        save writes the whole state file. The worker saves once per batch.
+        `revision` is the identification logic that missed, so a build that
+        identifies better asks again. Not saved here: a lookup worker can
+        record a miss a second, and each save writes the whole state file.
+        The worker saves once per batch.
         """
         with self._lock:
             table = self.settings.setdefault("cover_lookups", {})
             table[self._meta_key(platform, game)] = {"checked": round(float(when), 1),
-                                                     "term": str(term or "")}
+                                                     "term": str(term or ""),
+                                                     "revision": int(revision)}
 
     def prune_cover_misses(self, older_than: float) -> int:
         """Forget misses checked before `older_than`; they would be re-asked anyway."""

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from http.server import ThreadingHTTPServer
 
 import pytest
@@ -820,3 +821,19 @@ def test_a_looked_up_game_gets_its_year_and_genres_without_a_refresh(tmp_path, l
     [row] = service._library_cache[0]
     assert (row.year, row.genres) == (2008, ("Racing",))
     assert service._library_cache[1] == before[1]     # the snapshot keeps its age
+
+
+def test_a_miss_from_older_identification_is_asked_again(tmp_path, lib):
+    """`fifa14` missed before glued numbers were split; with the same search
+    term the miss would have stood for 14 days after the fix shipped."""
+    game = xbox_game(lib, "fifa14", "fifa14.iso")
+    service = make_service(tmp_path, lib, [game])
+    service.metadata = FakeMetadata({})
+    service.store.note_cover_miss("xbox360", "fifa14", time.time(), "fifa14", revision=0)
+    service.library_view(limit=10)
+    assert service._cover_lookups.wait(5)
+    assert [t for t, _ in service.metadata.asked] == ["fifa14"]   # older revision: asked again
+    assert service.store.cover_lookup("xbox360", "fifa14")["revision"] == service.COVER_LOOKUP_REVISION
+    service.library_view(limit=10)
+    assert service._cover_lookups.wait(5)
+    assert len(service.metadata.asked) == 1                       # this revision's miss stands

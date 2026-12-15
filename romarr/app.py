@@ -2165,6 +2165,10 @@ class ROMarr:
     #: How long a provider's "no cover" stands before the game is asked
     #: about again (a provider's catalogue grows; a renamed file is a new key).
     COVER_LOOKUP_RETRY = 14 * 86400
+    #: Bump when identification improves (new second guesses, better
+    #: matching): every remembered miss from an earlier revision is asked
+    #: again once, instead of standing for `COVER_LOOKUP_RETRY`.
+    COVER_LOOKUP_REVISION = 1
 
     def _request_cover_lookup(self, game, slug: str) -> None:
         """Queue a background provider lookup for a folder game with no cover.
@@ -2186,10 +2190,11 @@ class ROMarr:
         term = metadata_lookup_key(None, filename)[0] if filename else ""
         if not term:
             return
-        # A miss stands only while the search term is the same: when title
-        # cleaning improves, the game is asked again at once.
+        # A miss stands only while the search term and the identification
+        # logic are the same: when either improves, the game is asked again.
         last = self.store.cover_lookup(slug, game.name)
         if (last.get("term") == term
+                and int(last.get("revision") or 0) == self.COVER_LOOKUP_REVISION
                 and float(last.get("checked") or 0) > time.time() - self.COVER_LOOKUP_RETRY):
             return
         worker.request(f"{slug}/{game.name.casefold()}",
@@ -2249,7 +2254,8 @@ class ROMarr:
             return folder_covers.LOOKED_UP
         if failures:
             return folder_covers.QUOTA if "quota" in failures else folder_covers.FAILED
-        self.store.note_cover_miss(platform, name, time.time(), job.get("term", ""))
+        self.store.note_cover_miss(platform, name, time.time(), job.get("term", ""),
+                                   self.COVER_LOOKUP_REVISION)
         return folder_covers.LOOKED_UP
 
     def _flush_cover_lookups(self) -> None:
