@@ -2081,26 +2081,32 @@ class ROMarr:
         identified at import, by Scrape media or by an earlier background
         lookup. Failing that too, a background lookup is queued and "" is
         returned: the page never waits on a provider.
+
+        A game with art on disk but no identity at all (art from another
+        scraper, or an identity lost) is still looked up once in the
+        background: the art stays, and the lookup names the game and gives
+        it a year and genres.
         """
         roots = self._folder_cover_roots(game)
         if roots is None:
             return ""
+        slug = self._slug_of(game).casefold()
+        identities = [(self.store.game_meta(slug, key) or {}).get("identity") or {}
+                      for key in self._cover_identity_keys(game)]
+        if alias := self._cover_import_alias(game.local_path, slug):
+            identities.append((self.store.game_meta(slug, alias) or {}).get("identity") or {})
         path = self._folder_cover_index().find(Path(game.local_path), *roots,
                                                title=game.name)
         if path is not None:
+            if not any(i.get("title") or i.get("cover_url") for i in identities):
+                self._request_cover_lookup(game, slug)
             try:
                 version = path.stat().st_mtime_ns
             except OSError:
                 version = 0
             return (f"/api/v1/library/cover?key={self._game_cover_key(game)}"
                     f"&v={version}")
-        slug = self._slug_of(game).casefold()
-        for key in self._cover_identity_keys(game):
-            identity = (self.store.game_meta(slug, key) or {}).get("identity") or {}
-            if url := self._safe_cover_url(identity.get("cover_url")):
-                return url
-        if alias := self._cover_import_alias(game.local_path, slug):
-            identity = (self.store.game_meta(slug, alias) or {}).get("identity") or {}
+        for identity in identities:
             if url := self._safe_cover_url(identity.get("cover_url")):
                 return url
         self._request_cover_lookup(game, slug)

@@ -382,14 +382,34 @@ def test_a_looked_up_cover_goes_through_the_url_check(tmp_path, lib):
     assert row["cover"] == ""
 
 
-def test_art_on_disk_wins_and_skips_the_provider(tmp_path, lib):
+def test_art_on_disk_wins_and_skips_the_provider_once_identified(tmp_path, lib):
+    rom = write(lib / "snes" / "Art.sfc")
+    write(lib / "snes" / "images" / "Art-thumb.png", PNG)
+    service = make_service(tmp_path, lib, [folder_game(rom)])
+    service.store.set_game_identity("snes", "Art", {"title": "Art", "genres": ["Puzzle"]})
+    service.metadata = FakeMetadata({"Art": "https://img/art.jpg"})
+    [row] = service.library_view(limit=10)["items"]
+    assert row["cover"].startswith("/api/v1/library/cover?key=")
+    assert service.metadata.asked == []
+
+
+def test_art_on_disk_does_not_stop_an_unidentified_game_being_named(tmp_path, lib):
+    """Art from another scraper (or an identity lost) left the game listed by
+    its file name forever: the lookup that names it was skipped. The art
+    still wins, and the game is looked up once."""
     rom = write(lib / "snes" / "Art.sfc")
     write(lib / "snes" / "images" / "Art-thumb.png", PNG)
     service = make_service(tmp_path, lib, [folder_game(rom)])
     service.metadata = FakeMetadata({"Art": "https://img/art.jpg"})
     [row] = service.library_view(limit=10)["items"]
     assert row["cover"].startswith("/api/v1/library/cover?key=")
-    assert service.metadata.asked == []
+    assert service._cover_lookups.wait(5)
+    assert service.metadata.asked == [("Art", "snes")]
+    assert service._stored_identity("snes", "Art")["title"] == "Art"
+    [again] = service.library_view(limit=10)["items"]
+    assert again["cover"] == row["cover"]                # the art on disk still wins
+    assert service._cover_lookups.wait(5)
+    assert len(service.metadata.asked) == 1              # and nobody asks twice
 
 
 def test_a_miss_is_asked_again_when_the_search_term_changes(tmp_path, lib, monkeypatch):
