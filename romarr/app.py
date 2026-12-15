@@ -2275,9 +2275,9 @@ class ROMarr:
         updated = self._with_identities(list(cached))
         if updated == list(cached):
             return
-        with self._lock:
+        with self._LIBRARY_PUBLISH_LOCK:
             if self._library_cache[0] is not cached:
-                return
+                return                      # a refresh published meanwhile
             self._publish_library(updated, error,
                                   partial=getattr(self, "_library_partial", False))
             self._library_cache = (self._library_cache[0], at, error)
@@ -2448,10 +2448,13 @@ class ROMarr:
             # Refresh passes already reading the old server check this before publishing.
             self._library_generation = getattr(self, "_library_generation", 0) + 1
         if cached is not None:
-            if getattr(self, "_library_identity", identity) != identity:
-                self._library_cache = (None, 0.0, "")
-            else:
-                self._library_cache = (cached[0], cached[1], "")
+            # Under the publish lock, so a background re-apply of identities
+            # can never put back a snapshot of a library no longer configured.
+            with self._LIBRARY_PUBLISH_LOCK:
+                if getattr(self, "_library_identity", identity) != identity:
+                    self._library_cache = (None, 0.0, "")
+                else:
+                    self._library_cache = (cached[0], cached[1], "")
         self._library_identity = identity
         if getattr(self, "_refresh_now", None) is not None:
             self._refresh_now.set()
@@ -9635,8 +9638,18 @@ class ROMarr:
             store.alias_game_identities(aliases)
         return out
 
+    #: Held while a Library snapshot is swapped in, so a refresh and a
+    #: background re-apply of identities never interleave (re-entrant: the
+    #: re-apply checks and publishes under it).
+    _LIBRARY_PUBLISH_LOCK = threading.RLock()
+
     def _publish_library(self, shelf: list, error: str, *,
                          partial: bool) -> None:
+        with self._LIBRARY_PUBLISH_LOCK:
+            self._publish_library_locked(shelf, error, partial=partial)
+
+    def _publish_library_locked(self, shelf: list, error: str, *,
+                                partial: bool) -> None:
         """Swap the served library snapshot, sorted the way a shelf reads.
 
         Platform first, then title, the way RomM and every folder frontend

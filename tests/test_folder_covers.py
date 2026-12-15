@@ -803,8 +803,6 @@ def test_cover_shutdown_cancels_queued_and_flushes():
 def test_a_looked_up_game_gets_its_year_and_genres_without_a_refresh(tmp_path, lib):
     """A background lookup can identify a game long after the refresh that
     listed it; what it found shows at once, not at the next refresh."""
-    import time as _time
-
     from romarr.metadata import GameInfo
 
     class Provider(FakeMetadata):
@@ -818,10 +816,7 @@ def test_a_looked_up_game_gets_its_year_and_genres_without_a_refresh(tmp_path, l
     service.metadata = Provider({})
     before = service._library_cache
     service.library_view(limit=10)
-    assert service._cover_lookups.wait(5)
-    deadline = _time.monotonic() + 5
-    while _time.monotonic() < deadline and not service._library_cache[0][0].year:
-        _time.sleep(0.02)
+    assert service._cover_lookups.wait(5)      # returns after the worker's final flush
     [row] = service._library_cache[0]
     assert (row.year, row.genres) == (2008, ("Racing",))
     assert service._library_cache[1] == before[1]     # the snapshot keeps its age
