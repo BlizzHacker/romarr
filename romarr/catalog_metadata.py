@@ -26,7 +26,7 @@ import zipfile
 import requests
 
 from .frontends import LAUNCHBOX_PLATFORMS
-from .metadata import GameInfo, PROVIDERS
+from .metadata import FAILED_AUTH, FAILED_NETWORK, FAILED_QUOTA, GameInfo, PROVIDERS, note_provider_failure
 from .platforms import resolve
 
 log = logging.getLogger(__name__)
@@ -316,7 +316,10 @@ class LaunchBoxCatalog:
             os.replace(index, self.path)
 
     def lookup(self, title: str, platform: str) -> GameInfo:
-        if not platform or not title or not self.path.is_file():
+        if not platform or not title:
+            return GameInfo()
+        if not self.path.is_file():
+            note_provider_failure()
             return GameInfo()
         try:
             with contextlib.closing(self._connect()) as db:
@@ -331,6 +334,7 @@ class LaunchBoxCatalog:
                 if exact:
                     rows = exact
         except sqlite3.Error:
+            note_provider_failure()
             return GameInfo()
         if len(rows) != 1:
             return GameInfo()   # two same-named entries are not an exact match
@@ -478,6 +482,7 @@ def _moby(cfg: dict, title: str, context: dict) -> GameInfo:
         now = time.monotonic()
         scope = _moby_scope(key, now, context.get("moby_configured") is True)
         if scope is None:
+            note_provider_failure()
             return GameInfo()
         cache_key = (scope.identity, slug, wanted)
         cached = _moby_cache.get(cache_key)
@@ -486,6 +491,7 @@ def _moby(cfg: dict, title: str, context: dict) -> GameInfo:
             _moby_cache.move_to_end(cache_key)
             return cached[1]
         if scope.next_at > now:
+            note_provider_failure()
             return GameInfo()  # no busy-wait inside imports and page requests
         scope.last_used = now
         scope.next_at = now + MOBY_SPACING
@@ -499,17 +505,21 @@ def _moby(cfg: dict, title: str, context: dict) -> GameInfo:
                 with _moby_lock:
                     scope.next_at = max(scope.next_at,
                         time.monotonic() + _moby_retry(response.headers.get("Retry-After", "")))
+                note_provider_failure(FAILED_QUOTA)
                 return GameInfo()
             if response.status_code != 200:
+                note_provider_failure(FAILED_AUTH if response.status_code in (401, 403) else FAILED_NETWORK)
                 return GameInfo()
             _bounded(response, output, MOBY_BYTES, time.monotonic() + 8)
         decoded = json.loads(output.getvalue())
         if not isinstance(decoded, dict) or not isinstance(decoded.get("games"), list):
+            note_provider_failure()
             return GameInfo()
         info = _moby_pick(decoded["games"], wanted, names)
     except (requests.RequestException, ValueError, UnicodeError, OSError):
         # Network errors can contain the query URL including the API key.
         log.warning("MobyGames metadata lookup could not be completed")
+        note_provider_failure()
         return GameInfo()
     with _moby_lock:
         scope.last_used = time.monotonic()
