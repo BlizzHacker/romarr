@@ -156,6 +156,16 @@ ROMarr shares one unified interface across browser deployments, Windows standalo
 | **ROMarr.app Website** | Project landing page synced with real scored search results and live accent swatches | ![ROMarr.app landing page showcase](docs/img/editions/romarr-website-edition.png) |
 | **Sign-In & OIDC SSO** | Built-in password/API-key authentication alongside external SSO providers such as Authentik | ![ROMarr sign-in and OIDC SSO screen](docs/img/editions/romarr-signin-sso.png) |
 
+**OIDC signing:** Sign-in requires a verified ID token. Official amd64/arm64
+Docker images include the verifier for asymmetric tokens. The Alpine arm/v7
+image has no compatible PyPI wheels for that verifier; use an amd64/arm64
+image or a supported source installation with cryptography for RS/ES tokens.
+HS256 verification remains available with a configured client secret. If
+verification was disabled, set ROMARR_OIDC_VERIFY_SIGNATURE=true in the
+server environment (it takes precedence over saved settings). Recreate or
+redeploy a container with that environment change, or restart a source
+installation with it set, then try sign-in again.
+
 ### Vector SVG Branding & Live Color Changer
 
 The separated vector icon ([`romarr-icon.svg`](docs/img/brand/romarr-icon.svg)) and stacked lockup dynamically bind to `var(--accent)` so the logo, wordmark, active navigation, and charts shift cleanly together in real time:
