@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from . import nup
 from . import game_packages
-from .library import _source_for, platform_dir, _digital_set_name, _set_name, package_routes, package_title
+from .library import _source_for, platform_dir, multi_file_set_name, package_routes, package_title
 from .switch_attach import ATTACH_PLATFORMS, attach_dir as switch_attach_dir
 
 
@@ -100,7 +100,7 @@ def _preview_import_from_source(source, download, platform, library_root, *,
                       "confidence": confidence,
                       "bytes": sum(sizes[m] for m in members) if all(m in sizes for m in members) else None,
                       "destination": str(_preview_destination(download, platform, target, group, switch_extras,
-                                                              folder_routes)),
+                                                              folder_routes, routed)),
                       "selected": (len(sets) == 1 or folder_routes is not None) and not unknown})
     _review_mixed_title_ids(items, platform)
     # Several packages need a person to say how they relate, unless every one
@@ -250,11 +250,11 @@ def package_destinations(preview, intent):
     return {i["primary"]: i["destination"] for i in preview["items"] if i["primary"] in chosen}
 
 
-def _preview_destination(download, platform, target, group, switch_extras, folder_routes=None):
+def _preview_destination(download, platform, target, group, switch_extras, folder_routes=None,
+                         siblings=()):
     """The folder the importer will use, including update/DLC filing."""
     if group.is_multi_file:
-        return target / (_digital_set_name(download) if platform.media == "digital"
-                         else _set_name(group.primary))
+        return target / multi_file_set_name(group, download, platform, siblings)
     name = Path(group.primary.replace("\\", "/")).name
     if folder_routes is not None and group.primary in folder_routes:
         return target / folder_routes[group.primary] / name

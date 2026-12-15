@@ -291,6 +291,7 @@ The image includes archive tools. **ROM Hub and its plugins are included on amd6
 - NSZ to NSP conversion built in (no keys needed, every NCA verified), on demand from the Switch page or on import, plus NSP/XCI compression with your own keys through nsz. [NSZ tools](docs/SWITCH-NSZ.md).
 - Switch package tools that replace Switch Army Knife: XCI/XCZ/NSP/NSZ conversions (NSP to XCI with your own keys), merging a game with its updates and DLC, splitting and joining for FAT32, firmware extraction and verification. [Switch package tools](docs/SWITCH-TOOLS.md).
 - Base game, update and DLC handling for PlayStation 3/4/5, PSP, Vita, 3DS, Wii U, Switch, Xbox 360 and PC: search tells packs, updates and DLC apart, requests can ask for the update and DLC too, and imports file `<Title>/`, `update/` and `dlc/` the way RomM reads them. [Updates and DLC guide](docs/UPDATES-AND-DLC.md).
+- Xbox 360 games as ISO or in the formats RGH/JTAG consoles and Xenia load from a drive: Games on Demand, Xbox Live Arcade and NXE-install packages (`<TitleID>/00007000/…` with their `.data` parts) and extracted `default.xex` folders. These import as a folder with their layout kept intact; when a download holds an ISO as well, the ISO is imported.
 - ZIP, 7z, RAR and compressed TAR downloads, read without extracting unsafe paths.
 - PS4, PS5 and PS Vita search/import formats, with [explicit playback and installation limits](docs/MODERN-CONSOLES.md).
 

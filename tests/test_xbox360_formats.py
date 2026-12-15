@@ -1,0 +1,423 @@
+"""Xbox 360 games arrive as folder layouts, not only as disc images.
+
+A modded (RGH/JTAG) console boots Games on Demand packages, Xbox Live Arcade
+packages and extracted `default.xex` folders from its hard drive, and Xenia
+opens the same three. None of them has an extension to recognise, and none
+works once flattened: a GoD header finds its `Data0000` parts only at
+`<TitleID>/00007000/<id>.data/`. These tests pin both halves -- that the
+layouts are recognised as games, and that they land with their layout intact.
+"""
+
+from __future__ import annotations
+
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from romarr.library import import_rom
+from romarr.platforms import by_slug
+from romarr.selection import pick_all_rom_sets, pick_rom_set
+
+X360 = by_slug("xbox360")
+PSX = by_slug("psx")
+
+GOD_HEADER = "4D5307E6/00007000/0E2B9F1D3C9A4B6E8F00112233445566778899AA"
+GOD_DATA = [f"{GOD_HEADER}.data/Data{n:04d}" for n in range(3)]
+XBLA_PACKAGE = "584108A9/000D0000/8B2D1E4F6A0C3E5B7D9F1A2C4E6B8D0F1A3C5E7B9D"
+
+
+def make_zip(path: Path, members: dict[str, bytes]) -> Path:
+    """Write an in-test archive with the given member names and bytes."""
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in members.items():
+            archive.writestr(name, data)
+    return path
+
+
+# --- recognising the layouts ------------------------------------------------
+
+def test_a_god_package_is_one_set_with_its_data_parts():
+    names = [f"Halo 3 (USA)/{GOD_HEADER}",
+             *(f"Halo 3 (USA)/{part}" for part in GOD_DATA),
+             "Halo 3 (USA)/readme.nfo"]
+
+    got = pick_rom_set(names, X360)
+
+    assert got.primary == f"Halo 3 (USA)/{GOD_HEADER}"
+    assert set(got.members) == {f"Halo 3 (USA)/{GOD_HEADER}",
+                                *(f"Halo 3 (USA)/{part}" for part in GOD_DATA)}
+    assert got.layout_root == "Halo 3 (USA)"
+    assert got.is_multi_file
+
+
+def test_a_god_package_at_the_top_of_the_download_has_an_empty_root():
+    got = pick_rom_set([GOD_HEADER, *GOD_DATA], X360)
+
+    assert got.primary == GOD_HEADER
+    assert got.layout_root == ""
+
+
+def test_an_xbla_package_is_a_folder_even_though_it_is_one_file():
+    got = pick_rom_set([XBLA_PACKAGE], X360)
+
+    assert got.primary == XBLA_PACKAGE
+    assert got.members == (XBLA_PACKAGE,)
+    assert got.is_multi_file
+
+
+def test_a_multi_disc_god_game_stays_one_game_with_its_update():
+    disc2 = "4D5307E6/00007000/1F00000000000000000000000000000000000002"
+    update = "4D5307E6/000B0000/TU_16L61V6_0000008000000.00000000000O1"
+    names = [GOD_HEADER, *GOD_DATA, disc2, f"{disc2}.data/Data0000", update]
+
+    sets = pick_all_rom_sets(names, X360)
+
+    assert len(sets) == 1
+    assert set(sets[0].members) == set(names)
+
+
+def test_two_titles_in_one_download_are_two_games():
+    other = "41560817/00007000/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    names = [GOD_HEADER, *GOD_DATA, other, f"{other}.data/Data0000"]
+
+    sets = pick_all_rom_sets(names, X360)
+
+    assert sorted(s.primary for s in sets) == sorted([GOD_HEADER, other])
+
+
+def test_a_bare_god_header_beside_its_data_folder_is_a_game():
+    """Many RGH releases drop the TitleID/00007000 folders.
+
+    Taken from a real release: `<Game>/<header>` and `<header>.data/Data####`
+    with box art and a readme beside them, and nothing else.
+    """
+    folder = "Forza Horizon 2 Presents Fast & Furious"
+    header = f"{folder}/CE244B3FDB40B753497B43F6F2C90D4C4D"
+    parts = [f"{header}.data/Data{n:04d}" for n in range(3)]
+
+    got = pick_rom_set([header, *parts, "O que é Semear (Seed).jpg",
+                        "IMPORTANTE!.txt"], X360)
+
+    assert got.primary == header
+    assert set(got.members) == {header, *parts}
+    assert got.layout_root == folder
+
+
+def test_bare_god_headers_in_one_folder_are_one_multi_disc_game():
+    disc1, disc2 = "Game/AAAA1111", "Game/BBBB2222"
+    names = [disc1, f"{disc1}.data/Data0000", disc2, f"{disc2}.data/Data0000"]
+
+    sets = pick_all_rom_sets(names, X360)
+
+    assert len(sets) == 1
+    assert set(sets[0].members) == set(names)
+
+
+def test_a_file_with_an_extension_is_not_a_bare_god_header():
+    """Only an extensionless header owns a `.data` folder."""
+    assert pick_rom_set(["notes.txt", "notes.txt.data/Data0000"], X360) is None
+
+
+def test_a_bare_god_zip_lands_under_its_game_folder(tmp_path):
+    downloads, lib = tmp_path / "dl", tmp_path / "lib"
+    downloads.mkdir()
+    header = "Forza Horizon 2/CE244B3FDB40B753497B43F6F2C90D4C4D"
+    make_zip(downloads / "FH2 (RGH).zip",
+             {header: b"LIVE" + b"\x00" * 4092,
+              f"{header}.data/Data0000": b"\x01" * 4096,
+              "readme.txt": b"hi"})
+
+    [result] = import_rom(downloads / "FH2 (RGH).zip", X360, lib)
+
+    assert result.ok, result.reason
+    assert result.destination == lib / "xbox360" / "Forza Horizon 2"
+    landed = sorted(p.relative_to(result.destination).as_posix()
+                    for p in result.destination.rglob("*") if p.is_file())
+    assert landed == ["CE244B3FDB40B753497B43F6F2C90D4C4D",
+                      "CE244B3FDB40B753497B43F6F2C90D4C4D.data/Data0000"]
+
+
+def test_an_extracted_xex_folder_is_one_set_rooted_at_its_folder():
+    names = ["Gears of War/default.xex", "Gears of War/media/level1.xzp",
+             "Gears of War/$SystemUpdate/su20076000_00000000",
+             "Gears of War/nxeart", "Gears of War/info.nfo"]
+
+    got = pick_rom_set(names, X360)
+
+    assert got.primary == "Gears of War/default.xex"
+    assert got.layout_root == "Gears of War"
+    assert set(got.members) == set(names) - {"Gears of War/info.nfo"}
+
+
+def test_a_nested_executable_belongs_to_the_outer_game():
+    names = ["Game/default.xex", "Game/sub/default.xex", "Game/data.bin"]
+
+    sets = pick_all_rom_sets(names, X360)
+
+    assert len(sets) == 1
+    assert sets[0].primary == "Game/default.xex"
+
+
+def test_an_iso_still_wins_over_a_layout():
+    """A release that ships an ISO imports exactly as it did before."""
+    got = pick_rom_set(["Halo 3.iso", GOD_HEADER, *GOD_DATA], X360)
+
+    assert got.primary == "Halo 3.iso"
+    assert got.layout_root is None
+
+
+def test_a_plain_iso_is_unchanged():
+    got = pick_rom_set(["Halo 3 (USA).iso", "readme.nfo"], X360)
+
+    assert got.members == ("Halo 3 (USA).iso",)
+    assert not got.is_multi_file
+
+
+def test_other_platforms_do_not_see_xbox_layouts():
+    assert pick_rom_set([GOD_HEADER, *GOD_DATA], PSX) is None
+
+
+def test_a_hex_folder_outside_a_content_type_is_not_a_package():
+    assert pick_rom_set(["4D5307E6/notes/thing"], X360) is None
+
+
+# --- importing them ----------------------------------------------------------
+
+def test_a_god_zip_lands_with_its_layout(tmp_path):
+    downloads, lib = tmp_path / "dl", tmp_path / "lib"
+    downloads.mkdir()
+    make_zip(downloads / "Halo 3 (USA) [GOD].zip",
+             {GOD_HEADER: b"LIVE" + b"\x00" * 4092,
+              **{part: b"\x01" * 4096 for part in GOD_DATA},
+              "readme.nfo": b"hi"})
+
+    [result] = import_rom(downloads / "Halo 3 (USA) [GOD].zip", X360, lib)
+
+    assert result.ok, result.reason
+    assert result.destination == lib / "xbox360" / "Halo 3 (USA) [GOD]"
+    landed = sorted(p.relative_to(result.destination).as_posix()
+                    for p in result.destination.rglob("*") if p.is_file())
+    assert landed == sorted([GOD_HEADER, *GOD_DATA])
+
+
+def test_an_xex_folder_lands_under_its_own_name(tmp_path):
+    downloads, lib = tmp_path / "dl", tmp_path / "lib"
+    game = downloads / "release" / "Gears of War"
+    (game / "media").mkdir(parents=True)
+    (game / "default.xex").write_bytes(b"XEX2" + b"\x00" * 1020)
+    (game / "media" / "level1.xzp").write_bytes(b"\x02" * 2048)
+
+    [result] = import_rom(downloads / "release", X360, lib)
+
+    assert result.ok, result.reason
+    assert result.destination == lib / "xbox360" / "Gears of War"
+    assert (result.destination / "default.xex").is_file()
+    assert (result.destination / "media" / "level1.xzp").is_file()
+
+
+def test_an_xbla_package_lands_in_its_title_folder(tmp_path):
+    downloads, lib = tmp_path / "dl", tmp_path / "lib"
+    downloads.mkdir()
+    make_zip(downloads / "Braid (XBLA).zip", {XBLA_PACKAGE: b"LIVE" + b"\x00" * 4092})
+
+    [result] = import_rom(downloads / "Braid (XBLA).zip", X360, lib)
+
+    assert result.ok, result.reason
+    assert (result.destination / XBLA_PACKAGE).is_file()
+
+
+# --- review findings on #698 -------------------------------------------------
+
+def test_an_xex_folder_keeps_its_own_text_and_image_files():
+    """Only release metadata is dropped; a game's own files of any type stay."""
+    names = ["Game/default.xex", "Game/config.txt", "Game/media/loading.png",
+             "Game/release.nfo", "Game/release.sfv"]
+
+    got = pick_rom_set(names, X360)
+
+    assert set(got.members) == {"Game/default.xex", "Game/config.txt",
+                                "Game/media/loading.png"}
+
+
+def test_two_title_ids_at_the_top_of_a_download_land_in_two_folders(tmp_path):
+    downloads, lib = tmp_path / "dl", tmp_path / "lib"
+    downloads.mkdir()
+    other = "41560817/00007000/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    make_zip(downloads / "Pack.zip", {
+        GOD_HEADER: b"LIVE" + b"\x00" * 4092,
+        f"{GOD_HEADER}.data/Data0000": b"\x01" * 4096,
+        other: b"LIVE" + b"\x00" * 4092,
+        f"{other}.data/Data0000": b"\x01" * 4096,
+    })
+
+    results = import_rom(downloads / "Pack.zip", X360, lib)
+
+    assert all(r.ok for r in results), [r.reason for r in results]
+    assert sorted(r.destination.name for r in results) == [
+        "Pack [41560817]", "Pack [4D5307E6]"]
+
+
+def test_a_profile_folder_is_not_used_as_the_game_name():
+    from romarr.library import multi_file_set_name
+
+    got = pick_rom_set([f"Content/0000000000000000/{GOD_HEADER}",
+                        f"Content/0000000000000000/{GOD_DATA[0]}"], X360)
+
+    assert multi_file_set_name(got, Path("Halo 3 [GOD]"), X360) == "Halo 3 [GOD]"
+
+
+def test_the_preview_shows_the_folder_the_import_writes(tmp_path):
+    from romarr.import_intent import preview_import
+
+    download = tmp_path / "dl" / "release"
+    game = download / "Gears of War"
+    game.mkdir(parents=True)
+    (game / "default.xex").write_bytes(b"XEX2" + b"\x00" * 1020)
+    lib = tmp_path / "lib"
+
+    [item] = preview_import(download, X360, lib)["items"]
+    [result] = import_rom(download, X360, lib)
+
+    assert result.ok, result.reason
+    assert Path(item["destination"]) == result.destination
+
+
+def test_selected_title_matches_its_preview(tmp_path):
+    from romarr.import_intent import preview_import
+
+    lib = tmp_path / "library"
+    archive = make_zip(tmp_path / "Pack.zip", {
+        GOD_HEADER: b"LIVE", GOD_DATA[0]: b"data", XBLA_PACKAGE: b"LIVE",
+    })
+    selected = [GOD_HEADER]
+    preview = preview_import(archive, X360, lib, selected_primaries=selected)
+    item = next(i for i in preview["items"] if i["primary"] == GOD_HEADER)
+    [result] = import_rom(archive, X360, lib, selected_primaries=selected)
+    assert result.ok, result.reason
+    assert Path(item["destination"]) == result.destination == lib / "xbox360" / "Pack"
+
+
+def test_bare_package_inside_data_named_parent():
+    header = "Games.data/Game/AAAABBBB"
+    members = [header, f"{header}.data/Data0000", f"{header}.data/Data0001"]
+    [game] = pick_all_rom_sets([*members, "Games.data/Game/cover.jpg"], X360)
+    assert game.primary == header
+    assert set(game.members) == set(members)
+
+
+def test_layout_path_policy_accepts_only_relative_components():
+    from romarr.library import _validate_layout_path
+
+    _validate_layout_path("Games.data/Example Game")
+    for component in ("", ".", "..", "C:", "Game. ", "/", "Game/./media", "Game/../media"):
+        with pytest.raises(ValueError, match="unsafe layout path"):
+            _validate_layout_path(component)
+
+
+@pytest.mark.parametrize(("primary", "asset", "name"), [
+    ("./Game/default.xex", "Game/media/readme.txt", "Game"),
+    ("./default.xex", "./media/readme.txt", "Pack"),
+])
+def test_xex_zip_accepts_leading_dot_prefix(tmp_path, primary, asset, name):
+    from romarr.import_intent import preview_import
+
+    archive = make_zip(tmp_path / "Pack.zip", {primary: b"XEX2", asset: b"asset"})
+    lib = tmp_path / "lib"
+    [item] = preview_import(archive, X360, lib)["items"]
+    [result] = import_rom(archive, X360, lib)
+    assert item["primary"] == primary
+    assert result.ok, result.reason
+    assert Path(item["destination"]) == result.destination == lib / "xbox360" / name
+    assert (result.destination / "default.xex").read_bytes() == b"XEX2"
+    assert (result.destination / "media" / "readme.txt").read_bytes() == b"asset"
+
+
+# --- the folder library lists what was imported -----------------------------
+
+def _folder_library(root: Path, files: dict[str, int], **config):
+    """A folder library over `root` holding `files` of the given sizes."""
+    from romarr.libraries import FolderConfig, FolderLibrary
+
+    for name, size in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\x00" * size)
+    return FolderLibrary(FolderConfig(root=str(root), **config))
+
+
+def test_the_library_lists_a_god_game_by_its_header(tmp_path):
+    folder = "xbox360/Halo 3 (USA) [GOD]"
+    lib = _folder_library(tmp_path, {
+        f"{folder}/{GOD_HEADER}": 4096,
+        **{f"{folder}/{part}": 8192 for part in GOD_DATA},
+        "xbox360/Sonic.iso": 4096,
+    })
+
+    games = {g.name: g for g in lib.games()}
+
+    assert set(games) == {"Halo 3 (USA) [GOD]", "Sonic"}
+    assert games["Halo 3 (USA) [GOD]"].platform == "xbox360"
+    assert games["Halo 3 (USA) [GOD]"].file_name == GOD_HEADER.rsplit("/", 1)[-1]
+
+
+def test_the_library_lists_bare_god_and_xbla_games(tmp_path):
+    bare = "xbox360/Forza Horizon 2/CE244B3FDB40B753497B43F6F2C90D4C4D"
+    lib = _folder_library(tmp_path, {
+        bare: 4096, f"{bare}.data/Data0000": 8192,
+        f"xbox360/Braid/{XBLA_PACKAGE}": 4096,
+    })
+
+    assert sorted(g.name for g in lib.games()) == ["Braid", "Forza Horizon 2"]
+
+
+def test_the_library_launches_an_xex_game_from_default_xex(tmp_path):
+    """Not from whichever `.xex` is largest."""
+    lib = _folder_library(tmp_path, {
+        "xbox360/Gears of War/default.xex": 1024,
+        "xbox360/Gears of War/media/movie.xex": 9000,
+    })
+
+    [game] = lib.games()
+
+    assert game.name == "Gears of War"
+    assert game.file_name == "default.xex"
+
+
+def test_an_extensionless_file_is_still_not_a_game_by_itself(tmp_path):
+    lib = _folder_library(tmp_path, {"xbox360/Stuff/README": 100,
+                                     "snes/Mario/LICENSE": 100})
+
+    assert lib.games() == []
+
+
+def test_package_header_detection_is_xbox_only_and_honors_overrides(tmp_path):
+    lib = _folder_library(tmp_path, {
+        "roms/360-custom/Arcade/000D0000/PACKAGE": 4096,
+        "snes/Mario/README": 100,
+        "snes/Mario/README.data/asset": 100,
+        "snes/Mario/000D0000/other": 100,
+        "xbox360/Stuff/000D0000/README": 100,
+        "snes/Real.sfc": 4096,
+    }, platform_folders={"xbox360": "roms/360-custom", "snes": "xbox360"})
+    assert {(game.name, game.platform) for game in lib.games()} == {
+        ("Arcade", "xbox360"), ("Real", "snes"),
+    }
+
+
+def test_package_probe_read_failure_makes_scan_incomplete(tmp_path, monkeypatch):
+    from romarr.libraries import FolderScanError
+
+    header = "xbox360/Arcade/PACKAGE"
+    lib = _folder_library(tmp_path, {header: 4096, f"{header}.data/Data0000": 8192})
+    original = Path.lstat
+
+    def lstat(path, *args, **kwargs):
+        if path == tmp_path / f"{header}.data":
+            raise PermissionError("simulated read error")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    with pytest.raises(FolderScanError) as exc:
+        list(lib.iter_games())
+    assert exc.value.folder_failures == ("PermissionError",)

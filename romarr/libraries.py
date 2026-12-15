@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import stat
 import time
 from collections import deque
 from itertools import islice
@@ -34,6 +35,7 @@ from typing import Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 from .platforms import CARTRIDGE, resolve as resolve_platform
+from .selection import is_xbox360_package_header
 
 import requests
 
@@ -1222,13 +1224,37 @@ class FolderLibrary:
                     if self._fs_call(lambda: entry.is_dir(follow_symlinks=False)):
                         if not self._skipped_dir(entry.name, directory):
                             yield Path(entry.path), True
-                    elif (os.path.splitext(entry.name)[1].lower() in exts
+                    elif ((os.path.splitext(entry.name)[1].lower() in exts
+                           or self._is_package_header(entry.name, directory))
                           and self._fs_call(entry.is_file)):
                         yield Path(entry.path), False
                 except OSError as err:
                     failures.append(type(err).__name__)
         except OSError as err:
             failures.append(type(err).__name__)
+
+    def _is_xbox360_path(self, path: Path) -> bool:
+        raw = self._platform_of(path.parts[len(self._root.parts):])
+        platform = resolve_platform(self._resolve_folder_platform(raw))
+        return platform is not None and platform.slug == "xbox360"
+
+    def _is_package_header(self, name: str, directory: Path) -> bool:
+        """Whether an extensionless file is an Xbox 360 GoD/XBLA package header.
+
+        A Games-on-Demand or XBLA game has no file with an extension to find:
+        its header is a bare ID beside its `.data` parts. Without this, an
+        imported GoD folder holds no "ROM-looking" file and is never listed.
+        """
+        if "." in name or not self._is_xbox360_path(directory / name):
+            return False
+        if is_xbox360_package_header(name, directory.name, False):
+            return True
+        sibling = directory / f"{name}.data"
+        try:
+            has_data = stat.S_ISDIR(self._fs_call(sibling.lstat).st_mode)
+        except FileNotFoundError:
+            has_data = False
+        return is_xbox360_package_header(name, directory.name, has_data)
 
     def _game_files(self, folder: Path, exts: set[str], failures: list) -> list[Path]:
         """Every ROM-looking file under one game folder, at any depth."""
@@ -1245,11 +1271,19 @@ class FolderLibrary:
         return files
 
     def _launch_file(self, files: list[Path]) -> Path:
-        """The file that stands for a game folder: its playlist, else its largest."""
+        """The file that stands for a game folder.
+
+        Its playlist or disc sheet; else an Xbox 360 game's `default.xex`, the
+        shallowest one, which is what a console or Xenia boots; else its
+        largest file.
+        """
         for ext in self.LAUNCH_FILES:
             sheets = [f for f in files if f.suffix.lower() == ext]
             if sheets:
                 return min(sheets, key=lambda f: (len(f.parts), str(f)))
+        executables = [f for f in files if f.name.lower() == "default.xex" and self._is_xbox360_path(f)]
+        if executables:
+            return min(executables, key=lambda f: (len(f.parts), str(f)))
 
         def size(path: Path) -> int:
             try:
