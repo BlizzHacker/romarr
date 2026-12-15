@@ -228,7 +228,9 @@ def to_gamelist(rows: list[dict]) -> str:
     """
     root = ET.Element("gameList")
     for row in rows:
-        name = str(row.get("filename") or row.get("path") or "").strip()
+        # A folder game's entry runs through its folder (`Halo 3/4D5307E6/...`).
+        name = str(row.get("gamelist_path") or row.get("filename")
+                   or row.get("path") or "").strip()
         if not name:
             continue
         game = ET.SubElement(root, "game")

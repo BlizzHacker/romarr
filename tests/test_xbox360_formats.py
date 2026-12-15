@@ -10,6 +10,7 @@ layouts are recognised as games, and that they land with their layout intact.
 
 from __future__ import annotations
 
+import dataclasses
 import zipfile
 from pathlib import Path
 
@@ -502,3 +503,85 @@ def test_a_god_game_keeps_its_dlc_when_imported():
 
     assert got.primary == RE0_GOD
     assert RE0_DLC in got.members
+
+
+# --- media for folder games -------------------------------------------------
+
+GOD = "Forza Horizon 2/CE244B3FDB40B753497B43F6F2C90D4C4D"
+
+def _scrape_service(tmp_path, files: dict[str, int]):
+    """A folder library with media scraping on, read from real files."""
+    from romarr.app import ROMarr
+
+    library = tmp_path / "roms"
+    for rel, size in files.items():
+        path = library / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"x" * size)
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"),
+                      "LIBRARY_PATH": str(library)})
+    service.store.put_item("libraries", {"id": "shelf", "name": "Shelf", "type": "folder",
+                                         "enable": True, "path": str(library),
+                                         "is_default": True, "scrape_media": "legacy"})
+    service.reload_libraries()
+    [(_cfg, backend)] = service.game_libraries
+    games = [dataclasses.replace(g, source="Shelf") for g in backend.games()]
+    service._library_cache = (games, 0, "")
+    return service, library
+
+
+def test_scrape_media_keys_folder_games_on_their_folder(tmp_path):
+    """GoD, bare XBLA and extracted XEX games are scraped, each under its own
+    folder name, into the system's images folder and gamelist."""
+    import xml.etree.ElementTree as ET
+
+    from romarr import scrape_media
+
+    service, library = _scrape_service(tmp_path, {
+        f"xbox360/{GOD}": 4096, f"xbox360/{GOD}.data/Data0000": 8192,
+        f"xbox360/{BARE_XBLA}": 4096,
+        "xbox360/Halo 3/default.xex": 4096,
+        "xbox360/Gears of War/default.xex": 4096,
+    })
+    preview = service.scrape_library_preview("shelf")
+    assert sorted(item["title"] for item in preview["items"]) == [
+        "Castlevania HD", "Forza Horizon 2", "Gears of War", "Halo 3"]
+
+    rows = service._scrape_rows(service._scrape_library_cfg("shelf"))
+    items = scrape_media.plan(rows, "legacy", ("cover",))
+    identities = {"Halo 3": "halo", "Gears of War": "gears",
+                  "Forza Horizon 2": "forza", "Castlevania HD": "cv"}
+    fetched = {}
+
+    def identify(item):
+        key = identities[item["title"]]
+        return {"title": item["title"], "cover_url": f"https://example.test/{key}"}
+
+    def fetch(url):
+        fetched[url] = True
+        return b"\x89PNG\r\n\x1a\n" + url.encode().ljust(32, b"\0")
+
+    state = scrape_media.run(items, identify, style="legacy", kinds=("cover",),
+                             fetch=fetch, pause=0)
+    assert state.saved == 4
+
+    images = sorted(p.name for p in (library / "xbox360" / "images").iterdir())
+    assert images == ["Castlevania HD-thumb.png", "Forza Horizon 2-thumb.png",
+                      "Gears of War-thumb.png", "Halo 3-thumb.png"]
+    paths = {g.findtext("thumbnail"): g.findtext("path") for g in
+             ET.parse(library / "xbox360" / "gamelist.xml").getroot().iter("game")}
+    assert paths["./images/Halo 3-thumb.png"] == "./Halo 3/default.xex"
+    assert paths["./images/Castlevania HD-thumb.png"] == f"./{BARE_XBLA}"
+    assert paths["./images/Forza Horizon 2-thumb.png"] == f"./{GOD}"
+    assert not list(library.rglob("default-*"))
+    assert not (library / "xbox360" / "Halo 3" / "images").exists()
+
+
+def test_exported_gamelist_points_into_the_game_folder(tmp_path):
+    from romarr import frontends
+
+    service, _ = _scrape_service(tmp_path, {
+        f"xbox360/{GOD}": 4096, f"xbox360/{GOD}.data/Data0000": 8192})
+    [row] = service.frontend_rows("xbox360")
+    xml = frontends.to_gamelist([row])
+    assert f"<path>./{GOD}</path>" in xml

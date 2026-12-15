@@ -8822,17 +8822,22 @@ class ROMarr:
             # The quota check after each game reads this game's lookup only.
             retro_metadata.reset_screenscraper_status()
             rom = Path(item["path"])
-            stored = self._stored_identity(item.get("platform") or "", rom.stem,
-                                           str(item.get("title") or ""))
+            # A folder game is named by its folder: `default.xex` or a hex
+            # package header would identify as nothing.
+            folder = str(item.get("folder") or "")
+            name = Path(folder).name if folder else rom.stem
+            stored = self._stored_identity(item.get("platform") or "", name,
+                                           str(item.get("title") or ""), rom.stem)
             if stored:
                 return stored
             if metadata is None or not metadata.can_identify():
                 return {}
-            info = metadata.identify(filename=rom.name, platform=item.get("platform") or "")
+            info = metadata.identify(filename=Path(folder).name if folder else rom.name,
+                                     platform=item.get("platform") or "")
             if not info.found:
                 return {}
             identity = _identity_row(info)
-            self.store.set_game_identity(item.get("platform") or "", rom.stem, identity)
+            self.store.set_game_identity(item.get("platform") or "", name, identity)
             return identity
 
         def job():
@@ -8918,7 +8923,10 @@ class ROMarr:
                 continue
             if game.origin == "cloud" or not game.file_name:
                 continue
-            if os.path.splitext(game.file_name)[1].lower() not in extensions:
+            # A game that is a folder was chosen by the library's own layout
+            # rules; its launch file may be an extensionless Xbox 360 package.
+            if (not game.folder
+                    and os.path.splitext(game.file_name)[1].lower() not in extensions):
                 continue
             if not game.local_path and (not re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug)
                     or any(char in game.file_name for char in ("/", chr(92), ":", chr(0)))
@@ -8933,7 +8941,9 @@ class ROMarr:
             path = game.local_path or str(directories[key] / game.file_name)
             row = {"id": game.id, "title": game.name, "platform": slug,
                    "library_key": str(cfg.get("id") or game.source or "local"),
-                   "filename": game.file_name, "path": path,
+                   "filename": game.file_name, "path": path, "folder": game.folder,
+                   "gamelist_path": scrape_media.game_key(path, game.folder)[2]
+                   if game.folder else "",
                    "region": ", ".join(game.regions),
                    "tags": tags.get(self.game_tag_id(game), [])}
             # What a provider said about the game travels into an exported

@@ -131,6 +131,11 @@ class Game:
     library_id: str = ""
     languages: tuple[str, ...] = ()
     size_bytes: int | None = None
+    #: The game's own folder when the game is a folder rather than one file
+    #: (multi-disc sets, Xbox 360 GoD/XBLA/XEX layouts), else "". A launch
+    #: file such as `default.xex` or a hex package header names nothing, so
+    #: media and gamelist entries are keyed on this folder instead.
+    folder: str = ""
 
 
 # Budget for the background shelf fetch. Nothing waits on it, so it is
@@ -1375,7 +1380,8 @@ class FolderLibrary:
             yield Game(id=str(launch), name=self._title_of(game, launch, exts),
                        platform=self._resolve_folder_platform(raw_plat),
                        extension=launch.suffix.lower(),
-                       file_name=launch.name, local_path=str(launch))
+                       file_name=launch.name, local_path=str(launch),
+                       folder="" if game == launch else str(game))
 
     # Past this many top-level folders the check stops being cheap, and the
     # library is read in full instead.
