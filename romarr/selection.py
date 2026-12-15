@@ -1672,6 +1672,18 @@ _XBOX360_EXECUTABLE = "default.xex"
 #: a single file with no TitleID folders and no `.data` part. Shorter hex
 #: names (a 20-digit GoD header) still need their `.data` folder.
 _XBOX360_CONTENT_ID = re.compile(r"[0-9a-f]{32,}", re.IGNORECASE)
+#: Every Xbox 360 content-type folder is `000` and five more hex digits:
+#: 00000002 marketplace (DLC), 000B0000 title update, 00009000 avatar item and
+#: so on. TitleIDs carry a publisher prefix (4D53..., 4343..., 5841...) and do
+#: not start that way. A package in one of these that is not a game type is
+#: an add-on, whatever its name says, and never a game of its own.
+_XBOX360_CONTENT_TYPE = re.compile(r"000[0-9a-f]{5}", re.IGNORECASE)
+
+
+def _xbox360_add_on_folder(parent: str) -> bool:
+    """Whether `parent` is a content-type folder that holds no game."""
+    return (bool(_XBOX360_CONTENT_TYPE.fullmatch(parent))
+            and parent.lower() not in _XBOX360_GAME_CONTENT)
 
 
 #: Files a release adds about itself. They never belong to a folder-layout
@@ -1706,11 +1718,13 @@ def is_xbox360_package_header(name: str, parent: str, has_data_folder: bool) -> 
     The library scan's half of `_xbox360_layout_sets`: an extensionless file
     that sits in a game content-type folder (`00007000`, `000D0000`,
     `00004000`), beside its own `<name>.data/` folder, or is named with a
-    full-length content ID (a bare XBLA package).
+    full-length content ID (a bare XBLA package) -- unless it sits in an
+    add-on content-type folder (DLC, title update), which never holds a game.
     """
-    return "." not in name and bool(name) and (
-        has_data_folder or parent.lower() in _XBOX360_GAME_CONTENT
-        or bool(_XBOX360_CONTENT_ID.fullmatch(name)))
+    if "." in name or not name or _xbox360_add_on_folder(parent):
+        return False
+    return (has_data_folder or parent.lower() in _XBOX360_GAME_CONTENT
+            or bool(_XBOX360_CONTENT_ID.fullmatch(name)))
 
 
 def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
@@ -1771,8 +1785,10 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
         name = _basename(path)
         # A file directly inside a `.data` folder is a data part, never a
         # header, whatever it is called.
+        parent = _parent(path)
         if (original not in consumed and "." not in name
-                and not _parent(path).lower().endswith(".data")
+                and not parent.lower().endswith(".data")
+                and not _xbox360_add_on_folder(_basename(parent))
                 and (path in data_owners or _XBOX360_CONTENT_ID.fullmatch(name))):
             bare.setdefault(_parent(path), []).append(original)
     for root in sorted(bare):

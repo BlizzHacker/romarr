@@ -465,3 +465,40 @@ def test_the_library_lists_a_bare_xbla_package(tmp_path):
                                      "snes/Thing/652844FE3155A56E8CE9CA6EF3D78208784BB55558": 4096})
 
     assert [(g.name, g.platform) for g in lib.games()] == [("Castlevania HD", "xbox360")]
+
+
+# --- DLC and title updates are never the game --------------------------------
+
+RE0 = "Resident Evil Zero HD Remaster/43430842"
+RE0_GOD = f"{RE0}/00007000/413DC07A91E2F8D22EBE"
+RE0_DLC = f"{RE0}/00000002/46C80D1B96C09AC0241A306CF774AE3644C0863543"
+
+
+def test_a_dlc_package_is_not_the_launch_file(tmp_path):
+    """From a real release: an 8 MB DLC package beside a 45 KB GoD header.
+
+    The DLC's content-ID name must not make it a game header, or the library
+    launches the largest one -- the DLC.
+    """
+    lib = _folder_library(tmp_path, {
+        f"xbox360/{RE0_GOD}": 4096,
+        f"xbox360/{RE0_GOD}.data/Data0000": 8192,
+        f"xbox360/{RE0_DLC}": 65536,
+    })
+
+    [game] = lib.games()
+
+    assert game.name == "Resident Evil Zero HD Remaster"
+    assert game.file_name == RE0_GOD.rsplit("/", 1)[1]
+
+
+def test_a_dlc_only_download_is_not_a_game():
+    assert pick_rom_set([RE0_DLC], X360) is None
+    assert pick_rom_set(["Pack/000B0000/" + "A" * 40], X360) is None
+
+
+def test_a_god_game_keeps_its_dlc_when_imported():
+    got = pick_rom_set([RE0_GOD, f"{RE0_GOD}.data/Data0000", RE0_DLC], X360)
+
+    assert got.primary == RE0_GOD
+    assert RE0_DLC in got.members
