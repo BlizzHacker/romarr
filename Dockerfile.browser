@@ -91,6 +91,7 @@ RUN rm -rf "$VIRTUAL_ENV"/lib/python*/site-packages/pip \
 
 FROM browser-base
 COPY --from=browser-dependencies /opt/romarr-browser-venv /opt/romarr-browser-venv
+RUN python -c 'from cryptography.hazmat.primitives.asymmetric import rsa, ec'
 # npm stays in the builder. This keeps Igir's runtime dependencies in the
 # image SBOM and applies the same security overrides as the default image.
 COPY --from=igir-builder /usr/local/bin/node /usr/local/bin/node

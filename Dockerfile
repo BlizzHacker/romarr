@@ -98,6 +98,8 @@ RUN set -eu; \
     7zz i | grep -q Rar5
 
 COPY --from=builder /install /usr/local
+# Alpine arm/v7 has no compatible wheels and fails closed for asymmetric OIDC.
+RUN if [ "$TARGETARCH" != "arm" ]; then python -c 'from cryptography.hazmat.primitives.asymmetric import rsa, ec'; fi
 
 # Remove base-image pip/ensurepip/setuptools/wheel from the runtime stage:
 # builder already installed every runtime wheel into /usr/local, and pip's
