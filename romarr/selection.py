@@ -773,15 +773,25 @@ def _trailing_subtitle_is_allowed(folded_core: str, spans: list[re.Match[str]], 
     if not after_sep:
         return True
     chunks = [c.strip() for c in _TRAILING_CHUNK_SPLIT_RE.split(after_sep) if _normalise(c)]
-    for chunk in chunks:
-        norm = _normalise(chunk)
-        if norm not in ("nintendo", "arcade") and resolve(chunk) is not None:
-            continue
-        tokens = norm.split()
-        if all(
+
+    def is_metadata(tokens: list[str]) -> bool:
+        return all(
             tok in _TRAILING_METADATA_TOKENS or tok.isdigit() or re.fullmatch(r"v\d+", tok)
             for tok in tokens
-        ):
+        )
+
+    for chunk in chunks:
+        norm = _normalise(chunk)
+        tokens = norm.split()
+        if is_metadata(tokens):
+            continue
+        # A platform name, alone or followed only by metadata such as the
+        # year: `Forza Horizon 2 - Xbox 360 (2014)`. The longest name wins,
+        # so `Xbox 360` is not read as `Xbox` plus a stray `360`.
+        if any(" ".join(tokens[:k]) not in ("nintendo", "arcade")
+               and resolve(" ".join(tokens[:k])) is not None
+               and is_metadata(tokens[k:])
+               for k in range(len(tokens), 0, -1)):
             continue
         return False
     return True
@@ -1323,10 +1333,12 @@ def judge(release: Release, wanted: str,
         if platform.slug in ("switch", "switch-2") and any(
                 _mentions(lowered, marker) for marker in ("nsp", "xci", "nsz", "xcz")):
             has_ext = True
-        names_plat = _mentions(lowered, platform.slug.lower()) or any(
+        names_explicit_name = _mentions(lowered, platform.name.lower())
+        # The display name is as plain a statement as the slug: a release
+        # titled `... Xbox 360 ...` names the console as surely as `XBOX360`.
+        names_plat = names_explicit_name or _mentions(lowered, platform.slug.lower()) or any(
             _mentions(lowered, alias) for alias in scoring_aliases
         )
-        names_explicit_name = _mentions(lowered, platform.name.lower())
         has_native_marker = any(_mentions(lowered, m) for m in platform.native_markers)
         if has_ext:
             add(60, f"carries a {platform.name} ROM extension")

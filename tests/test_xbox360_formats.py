@@ -585,3 +585,64 @@ def test_exported_gamelist_points_into_the_game_folder(tmp_path):
     [row] = service.frontend_rows("xbox360")
     xml = frontends.to_gamelist([row])
     assert f"<path>./{GOD}</path>" in xml
+
+
+# --- scoring: the platform's own name is platform evidence -------------------
+
+def _release(title: str):
+    from romarr.selection import Release
+    return Release(title=title, size=5_000_000_000, seeders=10, categories=(1000,),
+                   download_url="https://example.test/t", protocol="torrent")
+
+
+#: Real Xbox 360 release titles from a live search, frozen. Each names the
+#: console one way or another; none carries an extension.
+REAL_X360_RELEASES = [
+    ("Forza Horizon 2", "Forza Horizon 2  Xbox 360 (2014) [JTAG RGH]"),
+    ("Forza Horizon 2", "Forza Horizon 2 - Xbox 360 (2014) [JTAG-RGH]"),
+    ("Forza Horizon 2", "Forza.Horizon.2.XBOX360-iMARS"),
+    ("Call of Duty Black Ops II", "Call Of Duty Black ops II (Xbox 360)(Jtag/RGH)(GoD)"),
+    ("FIFA 16", "fifa 16 xbox 360 rf"),
+    ("Sonic the Hedgehog", "sonic-the-hedgehog-2006-xbox-360"),
+    ("NBA 2K18", "NBA 2K18 (Xbox360)"),
+    ("BioShock Infinite", "BioShock Infinite (XBOX360) JTAG-RGH"),
+    ("BioShock Infinite", "BioShock.Infinite.XBOX360-COMPLEX"),
+]
+
+
+@pytest.mark.parametrize(("wanted", "title"), REAL_X360_RELEASES)
+def test_naming_the_console_scores_the_same_however_it_is_spelled(wanted, title):
+    """`Xbox 360` with a space used to count as no platform evidence at all
+    (-40 and no +30), so it ranked 70 points under `XBOX360`."""
+    from romarr.selection import judge
+
+    got = judge(_release(title), wanted, X360)
+
+    assert got.points == 90, got
+    assert any("names Xbox 360" in why for _, why in got.reasons)
+
+
+def test_spellings_of_one_release_rank_together():
+    """The release a user actually grabbed ranked last among its own copies."""
+    from romarr.selection import score
+
+    titles = [t for want, t in REAL_X360_RELEASES if want == "Forza Horizon 2"]
+    scores = {t: score(_release(t), "Forza Horizon 2", X360) for t in titles}
+
+    assert len(set(scores.values())) == 1, scores
+
+
+def test_a_platform_and_year_after_a_dash_is_not_a_subtitle():
+    from romarr.selection import title_matches
+
+    assert title_matches("Forza Horizon 2 - Xbox 360 (2014) [JTAG-RGH]", "Forza Horizon 2")
+    assert title_matches("Sonic the Hedgehog - Xbox 360 (2006)", "Sonic the Hedgehog")
+    assert title_matches("Resident Evil 5 - PlayStation 3 (2009)", "Resident Evil 5")
+
+
+def test_a_real_subtitle_after_a_dash_still_rejects():
+    from romarr.selection import title_matches
+
+    assert not title_matches("Halo 3 - ODST (2009) [JTAG-RGH]", "Halo 3")
+    assert not title_matches("Forza Horizon 2 - Storm Island (2014)", "Forza Horizon 2")
+    assert not title_matches("Castlevania - Xbox Collection 2010", "Castlevania")
