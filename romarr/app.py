@@ -18661,7 +18661,7 @@ def make_handler(service: ROMarr):
             """Dispatch POST requests, coordinating configuration writes and reloads."""
             route = urlparse(self.path)
             query = parse_qs(route.query)
-            if self._is_download_write_path(route.path) and not service.downloads_allowed():
+            if Handler._is_download_write_path(route.path) and not service.downloads_allowed():
                 return self._refuse_download_write()
             if route.path in ("/api/v1/manualimport/upload/start",
                               "/api/v1/manualimport/upload/finish",
@@ -20694,7 +20694,7 @@ def make_handler(service: ROMarr):
             """Dispatch DELETE requests and serialize backend removal with restore."""
             route = urlparse(self.path)
             query_del = parse_qs(route.query)
-            if self._is_download_write_path(route.path) and not service.downloads_allowed():
+            if Handler._is_download_write_path(route.path) and not service.downloads_allowed():
                 return self._refuse_download_write()
             if route.path == "/api/v1/chat/history":
                 from . import chat_agent
@@ -20835,7 +20835,7 @@ def make_handler(service: ROMarr):
         def _put(self):
             route = urlparse(self.path)
             query_put = parse_qs(route.query)
-            if self._is_download_write_path(route.path) and not service.downloads_allowed():
+            if Handler._is_download_write_path(route.path) and not service.downloads_allowed():
                 return self._refuse_download_write()
             if route.path == "/api/v1/manualimport/upload/chunk":
                 return self._upload("chunk", query_put)

@@ -153,6 +153,7 @@ def test_no_client_for_the_link_leaves_a_failed_queue_row(tmp_path, monkeypatch)
     from romarr.store import Store
     monkeypatch.setenv("ROMARR_DATA", str(tmp_path))
     service = ROMarr.__new__(ROMarr)
+    service.downloads_disabled_by_policy = False
     service.store = Store(tmp_path / "state.json")
     service.clients = []
     service._collection_lock = __import__("threading").RLock()
