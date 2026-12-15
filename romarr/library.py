@@ -1912,8 +1912,13 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                                   platform_folders=platform_folders)
 
         if chosen.is_multi_file:
-            name = multi_file_set_name(chosen, download, platform, chosen_sets)
+            try:
+                name = multi_file_set_name(chosen, download, platform, chosen_sets)
+            except ValueError as exc:
+                return [ImportResult(False, None, str(exc))]
             destination = target_dir / name
+            if chosen.layout_root is not None and not is_real_directory_chain(target_dir, destination):
+                return [ImportResult(False, None, "unsafe layout destination")]
         else:
             destination = target_dir / _import_name(chosen.primary, verdict, rename=rename)
             if bundle_routes is not None:
@@ -2190,6 +2195,17 @@ _PROFILE_FOLDER = re.compile(r"[0-9a-f]{16}", re.IGNORECASE)
 _TITLE_ID_FOLDER = re.compile(r"[0-9a-f]{8}", re.IGNORECASE)
 
 
+def _validate_layout_path(value: str) -> None:
+    """Require ordinary relative components before deriving a layout name.
+
+    Validate the original components, not a path already collapsed by Path.
+    Also refuse drive prefixes and Windows-trimmed dot/space aliases.
+    """
+    if any(not part or part.endswith((".", " ")) or ":" in part or "\x00" in part
+           for part in value.replace("\\", "/").split("/")):
+        raise ValueError("unsafe layout path")
+
+
 def _layout_set_name(chosen, download: Path) -> str:
     """The folder name for a set published with its layout.
 
@@ -2198,7 +2214,9 @@ def _layout_set_name(chosen, download: Path) -> str:
     download -- or an Xbox profile folder such as `Content/0000000000000000`
     -- has nothing better than an ID or `default` to offer.
     """
-    root = (chosen.layout_root or "").replace("\\", "/").rstrip("/")
+    root = (chosen.layout_root or "").replace("\\", "/")
+    if root:
+        _validate_layout_path(root)
     name = root.rsplit("/", 1)[-1]
     if name and not _PROFILE_FOLDER.fullmatch(name):
         return name
@@ -2234,6 +2252,9 @@ def multi_file_set_name(chosen, download: Path, platform, siblings=()) -> str:
            and _layout_set_name(other, download).casefold() == name.casefold()
            for other in siblings):
         name = f"{name} [{_layout_set_tag(chosen)}]"
+    _validate_layout_path(name)
+    if "/" in name or "\\" in name:
+        raise ValueError("unsafe layout folder name")
     return name
 
 

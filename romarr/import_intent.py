@@ -100,7 +100,7 @@ def _preview_import_from_source(source, download, platform, library_root, *,
                       "confidence": confidence,
                       "bytes": sum(sizes[m] for m in members) if all(m in sizes for m in members) else None,
                       "destination": str(_preview_destination(download, platform, target, group, switch_extras,
-                                                              folder_routes, sets)),
+                                                              folder_routes, routed)),
                       "selected": (len(sets) == 1 or folder_routes is not None) and not unknown})
     _review_mixed_title_ids(items, platform)
     # Several packages need a person to say how they relate, unless every one

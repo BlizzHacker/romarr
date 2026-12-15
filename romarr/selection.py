@@ -1731,8 +1731,11 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
 
     # The `.data` folder is the evidence for a bare header: an extensionless
     # file alone is not.
-    data_owners = {path.split(".data/", 1)[0] for path in normalised.values()
-                   if ".data/" in path}
+    # Match the package directory nearest each data part. A parent folder
+    # called Games.data is not the owner of Game/HEADER.data/Data0000.
+    owners = {f: path.rsplit(".data/", 1)[0] for f, path in normalised.items()
+              if ".data/" in path}
+    data_owners = set(owners.values())
     bare: dict[str, list[str]] = {}
     for original, path in normalised.items():
         if (original not in consumed and path in data_owners
@@ -1743,7 +1746,7 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
         owned = {normalised[h] for h in headers}
         members = [f for f in under(root)
                    if normalised[f] in owned
-                   or normalised[f].split(".data/", 1)[0] in owned]
+                   or owners.get(f) in owned]
         consumed.update(members)
         sets.append(_layout_set(headers[0], members, root))
 

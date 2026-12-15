@@ -279,3 +279,36 @@ def test_the_preview_shows_the_folder_the_import_writes(tmp_path):
 
     assert result.ok, result.reason
     assert Path(item["destination"]) == result.destination
+
+
+def test_selected_title_matches_its_preview(tmp_path):
+    from romarr.import_intent import preview_import
+
+    lib = tmp_path / "library"
+    archive = make_zip(tmp_path / "Pack.zip", {
+        GOD_HEADER: b"LIVE", GOD_DATA[0]: b"data", XBLA_PACKAGE: b"LIVE",
+    })
+    selected = [GOD_HEADER]
+    preview = preview_import(archive, X360, lib, selected_primaries=selected)
+    item = next(i for i in preview["items"] if i["primary"] == GOD_HEADER)
+    [result] = import_rom(archive, X360, lib, selected_primaries=selected)
+    assert result.ok, result.reason
+    assert Path(item["destination"]) == result.destination == lib / "xbox360" / "Pack"
+
+
+def test_bare_package_inside_data_named_parent():
+    header = "Games.data/Game/AAAABBBB"
+    members = [header, f"{header}.data/Data0000", f"{header}.data/Data0001"]
+    [game] = pick_all_rom_sets([*members, "Games.data/Game/cover.jpg"], X360)
+    assert game.primary == header
+    assert set(game.members) == set(members)
+
+
+def test_layout_path_policy_accepts_only_relative_components():
+    import pytest
+    from romarr.library import _validate_layout_path
+
+    _validate_layout_path("Games.data/Example Game")
+    for component in ("", ".", "..", "C:", "Game. ", "/"):
+        with pytest.raises(ValueError, match="unsafe layout path"):
+            _validate_layout_path(component)
