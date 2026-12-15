@@ -1913,6 +1913,7 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
 
         if chosen.is_multi_file:
             name = (_digital_set_name(download) if platform.media == "digital"
+                    else _layout_set_name(chosen, download) if chosen.layout_root is not None
                     else _set_name(chosen.primary))
             destination = target_dir / name
         else:
@@ -2051,14 +2052,15 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
             with staging_dir(target_dir) as staging:
                 staged_dir = Path(staging)
                 # Digital installers must retain their internal path layout,
-                # including subdirectories with data/configuration files.
-                # Other multi-file ROMs retain their established flat layout.
+                # including subdirectories with data/configuration files, and
+                # so must console folder layouts (Xbox 360 GoD/XBLA/XEX),
+                # relative to the set's own root. Other multi-file ROMs
+                # retain their established flat layout.
                 written: dict[str, str] = {}
                 folded: dict[str, str] = {}
                 folded_dirs: set[str] = set()
                 for member in chosen.members:
-                    relative = (member.replace("\\", "/") if platform.media == "digital"
-                                else Path(member.replace("\\", "/")).name)
+                    relative = _set_member_path(member, chosen, platform)
                     path = Path(relative)
                     if (not is_safe_name(relative, staged_dir)
                             or path.is_absolute() or ".." in path.parts
@@ -2164,6 +2166,39 @@ def _import_name(primary: str, verdict: Match, *, rename: bool) -> str:
     # Hash normalization can equate .smc/.sfc dumps. A title change must not
     # relabel the physical format, so retain the source file extension.
     return stem + Path(original).suffix
+
+
+def _set_member_path(member: str, chosen, platform) -> str:
+    """Where `member` of a multi-file set lands inside the set's folder.
+
+    Digital installers keep their full path, folder layouts keep the path
+    below their `layout_root`, and everything else is flattened to its name.
+    """
+    normalised = member.replace("\\", "/")
+    if platform.media == "digital":
+        return normalised
+    root = chosen.layout_root
+    if root is None:
+        return Path(normalised).name
+    if not root:
+        return normalised
+    prefix = root.replace("\\", "/") + "/"
+    if not normalised.startswith(prefix):
+        raise ValueError(f"set member outside its layout root: {member!r}")
+    return normalised[len(prefix):]
+
+
+def _layout_set_name(chosen, download: Path) -> str:
+    """The folder name for a set published with its layout.
+
+    The layout root's own name when it has one (`Halo 3/default.xex` becomes
+    `Halo 3/`); otherwise the download's, because a root at the top of the
+    download has nothing better than a TitleID or `default` to offer.
+    """
+    root = (chosen.layout_root or "").replace("\\", "/").rstrip("/")
+    if root:
+        return root.rsplit("/", 1)[-1]
+    return _digital_set_name(download)
 
 
 def _set_name(primary: str) -> str:
