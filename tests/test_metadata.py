@@ -336,3 +336,17 @@ def test_never_more_than_two_second_guesses(monkeypatch):
     calls = _knows(monkeypatch)
     Metadata([{"type": "fake"}]).identify(filename="complex-spider-man.web.of.shadows.iso")
     assert len(calls) == 3
+
+
+def test_igdb_identify_keeps_the_release_date(monkeypatch):
+    """The query asked IGDB for first_release_date and then dropped it, so no
+    identified game ever had a year."""
+    from romarr import metadata
+
+    monkeypatch.setattr(metadata, "igdb_query", lambda cfg, endpoint, body: [
+        {"name": "Castlevania: Harmony of Despair", "first_release_date": 1281052800}])
+    got = metadata._igdb({}, "Castlevania HD")
+    assert got.released == "2010-08-06"
+    monkeypatch.setattr(metadata, "igdb_query", lambda cfg, endpoint, body: [
+        {"name": "Undated", "first_release_date": "soon"}])
+    assert metadata._igdb({}, "Undated").released == ""

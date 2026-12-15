@@ -572,6 +572,15 @@ def igdb_catalog_search(cfg: dict, query: str, limit: int, offset: int,
     return selected, next_offset
 
 
+def _igdb_date(stamp) -> str:
+    """IGDB's `first_release_date` (Unix seconds) as `YYYY-MM-DD`, or ""."""
+    try:
+        return datetime.datetime.fromtimestamp(
+            float(stamp), datetime.timezone.utc).date().isoformat() if stamp else ""
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
 def _igdb(cfg: dict, term: str) -> GameInfo:
     """Name one game, for `identify`."""
     rows = igdb_query(cfg, "games",
@@ -584,6 +593,8 @@ def _igdb(cfg: dict, term: str) -> GameInfo:
     return GameInfo(
         title=str(row.get("name") or ""),
         summary=str(row.get("summary") or ""),
+        # Asked for in the query above and, until now, dropped here.
+        released=_igdb_date(row.get("first_release_date")),
         rating=float(row.get("rating") or 0.0) / 10.0,
         genres=tuple(str(g.get("name")) for g in (row.get("genres") or [])
                      if g.get("name")),
