@@ -311,6 +311,21 @@ def test_a_scene_file_name_is_retried_as_its_title(monkeypatch):
     assert calls == ["sonic-the-hedgehog-2006-xbox-360", "sonic the hedgehog"]
 
 
+def test_a_number_glued_to_a_name_is_split_on_a_miss(monkeypatch):
+    """`fifa14.iso`, dropped into a library on Unraid, never matched FIFA 14."""
+    calls = _knows(monkeypatch, "fifa 14", "nba 2k18")
+    metadata = Metadata([{"type": "fake"}])
+    assert metadata.identify(filename="fifa14.iso").title == "fifa 14"
+    assert calls == ["fifa14", "fifa 14"]
+    calls.clear()
+    assert metadata.identify(filename="nba2k18.iso").found
+    assert calls == ["nba2k18", "nba 2k18"]
+    calls.clear()
+    # A name with spaces is never split.
+    metadata.identify(filename="Left 4 Dead2.iso")
+    assert calls == ["Left 4 Dead2"]
+
+
 def test_an_edition_tag_is_dropped_on_a_miss(monkeypatch):
     calls = _knows(monkeypatch, "Resident Evil Zero")
     got = Metadata([{"type": "fake"}]).identify(filename="Resident Evil Zero HD Remaster")

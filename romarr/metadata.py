@@ -158,6 +158,9 @@ def retry_terms(filename: str, term: str) -> list[str]:
     3. A lowercase scene file name with its leading `group-` dropped
        (`complex-rabbids.invasion`). Tried last because the form is also a
        hyphenated title's (`spider-man.web.of.shadows`).
+    4. A one-word name with a number glued on, split at the first number
+       (`fifa14` as "fifa 14", `nba2k18` as "nba 2k18"): a search for the
+       glued word finds nothing.
     """
     out: list[str] = []
 
@@ -178,6 +181,8 @@ def retry_terms(filename: str, term: str) -> list[str]:
             first = tokens[0].split("-", 1)[1]
             words = [w for t in [first, *tokens[1:]] for w in t.split("-") if w]
             add(" ".join(_drop_trailing_platform(words)))
+    if " " not in term.strip():
+        add(re.sub(r"(?<=[A-Za-z])(?=\d)", " ", term.strip(), count=1))
     return out[:2]
 
 
