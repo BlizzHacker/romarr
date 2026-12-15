@@ -1912,9 +1912,7 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
                                   platform_folders=platform_folders)
 
         if chosen.is_multi_file:
-            name = (_digital_set_name(download) if platform.media == "digital"
-                    else _layout_set_name(chosen, download) if chosen.layout_root is not None
-                    else _set_name(chosen.primary))
+            name = multi_file_set_name(chosen, download, platform, chosen_sets)
             destination = target_dir / name
         else:
             destination = target_dir / _import_name(chosen.primary, verdict, rename=rename)
@@ -2188,17 +2186,55 @@ def _set_member_path(member: str, chosen, platform) -> str:
     return normalised[len(prefix):]
 
 
+_PROFILE_FOLDER = re.compile(r"[0-9a-f]{16}", re.IGNORECASE)
+_TITLE_ID_FOLDER = re.compile(r"[0-9a-f]{8}", re.IGNORECASE)
+
+
 def _layout_set_name(chosen, download: Path) -> str:
     """The folder name for a set published with its layout.
 
     The layout root's own name when it has one (`Halo 3/default.xex` becomes
-    `Halo 3/`); otherwise the download's, because a root at the top of the
-    download has nothing better than a TitleID or `default` to offer.
+    `Halo 3/`). Otherwise the download's, because a root at the top of the
+    download -- or an Xbox profile folder such as `Content/0000000000000000`
+    -- has nothing better than an ID or `default` to offer.
     """
     root = (chosen.layout_root or "").replace("\\", "/").rstrip("/")
-    if root:
-        return root.rsplit("/", 1)[-1]
+    name = root.rsplit("/", 1)[-1]
+    if name and not _PROFILE_FOLDER.fullmatch(name):
+        return name
     return _digital_set_name(download)
+
+
+def _layout_set_tag(chosen) -> str:
+    """What tells one layout set from a sibling with the same folder name.
+
+    The TitleID for a content package; otherwise the root's path, which is
+    unique within one download.
+    """
+    parts = chosen.primary.replace("\\", "/").split("/")
+    if len(parts) >= 3 and _TITLE_ID_FOLDER.fullmatch(parts[-3]):
+        return parts[-3].upper()
+    return (chosen.layout_root or "").replace("\\", "/").replace("/", " - ") or _set_name(chosen.primary)
+
+
+def multi_file_set_name(chosen, download: Path, platform, siblings=()) -> str:
+    """The folder a multi-file set is published as, for import and preview.
+
+    One function for both, so a preview always shows the folder the import
+    will write. `siblings` are the other sets imported with this one: two
+    layout sets that would share a name (two TitleIDs at the top of one
+    download) each get their TitleID added instead of colliding.
+    """
+    if platform.media == "digital":
+        return _digital_set_name(download)
+    if chosen.layout_root is None:
+        return _set_name(chosen.primary)
+    name = _layout_set_name(chosen, download)
+    if any(other is not chosen and other.layout_root is not None
+           and _layout_set_name(other, download).casefold() == name.casefold()
+           for other in siblings):
+        name = f"{name} [{_layout_set_tag(chosen)}]"
+    return name
 
 
 def _set_name(primary: str) -> str:

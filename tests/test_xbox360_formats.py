@@ -84,6 +84,58 @@ def test_two_titles_in_one_download_are_two_games():
     assert sorted(s.primary for s in sets) == sorted([GOD_HEADER, other])
 
 
+def test_a_bare_god_header_beside_its_data_folder_is_a_game():
+    """Many RGH releases drop the TitleID/00007000 folders.
+
+    Taken from a real release: `<Game>/<header>` and `<header>.data/Data####`
+    with box art and a readme beside them, and nothing else.
+    """
+    folder = "Forza Horizon 2 Presents Fast & Furious"
+    header = f"{folder}/CE244B3FDB40B753497B43F6F2C90D4C4D"
+    parts = [f"{header}.data/Data{n:04d}" for n in range(3)]
+
+    got = pick_rom_set([header, *parts, "O que é Semear (Seed).jpg",
+                        "IMPORTANTE!.txt"], X360)
+
+    assert got.primary == header
+    assert set(got.members) == {header, *parts}
+    assert got.layout_root == folder
+
+
+def test_bare_god_headers_in_one_folder_are_one_multi_disc_game():
+    disc1, disc2 = "Game/AAAA1111", "Game/BBBB2222"
+    names = [disc1, f"{disc1}.data/Data0000", disc2, f"{disc2}.data/Data0000"]
+
+    sets = pick_all_rom_sets(names, X360)
+
+    assert len(sets) == 1
+    assert set(sets[0].members) == set(names)
+
+
+def test_a_file_with_an_extension_is_not_a_bare_god_header():
+    """Only an extensionless header owns a `.data` folder."""
+    assert pick_rom_set(["notes.txt", "notes.txt.data/Data0000"], X360) is None
+
+
+def test_a_bare_god_zip_lands_under_its_game_folder(tmp_path):
+    downloads, lib = tmp_path / "dl", tmp_path / "lib"
+    downloads.mkdir()
+    header = "Forza Horizon 2/CE244B3FDB40B753497B43F6F2C90D4C4D"
+    make_zip(downloads / "FH2 (RGH).zip",
+             {header: b"LIVE" + b"\x00" * 4092,
+              f"{header}.data/Data0000": b"\x01" * 4096,
+              "readme.txt": b"hi"})
+
+    [result] = import_rom(downloads / "FH2 (RGH).zip", X360, lib)
+
+    assert result.ok, result.reason
+    assert result.destination == lib / "xbox360" / "Forza Horizon 2"
+    landed = sorted(p.relative_to(result.destination).as_posix()
+                    for p in result.destination.rglob("*") if p.is_file())
+    assert landed == ["CE244B3FDB40B753497B43F6F2C90D4C4D",
+                      "CE244B3FDB40B753497B43F6F2C90D4C4D.data/Data0000"]
+
+
 def test_an_extracted_xex_folder_is_one_set_rooted_at_its_folder():
     names = ["Gears of War/default.xex", "Gears of War/media/level1.xzp",
              "Gears of War/$SystemUpdate/su20076000_00000000",
@@ -171,3 +223,59 @@ def test_an_xbla_package_lands_in_its_title_folder(tmp_path):
 
     assert result.ok, result.reason
     assert (result.destination / XBLA_PACKAGE).is_file()
+
+
+# --- review findings on #698 -------------------------------------------------
+
+def test_an_xex_folder_keeps_its_own_text_and_image_files():
+    """Only release metadata is dropped; a game's own files of any type stay."""
+    names = ["Game/default.xex", "Game/config.txt", "Game/media/loading.png",
+             "Game/release.nfo", "Game/release.sfv"]
+
+    got = pick_rom_set(names, X360)
+
+    assert set(got.members) == {"Game/default.xex", "Game/config.txt",
+                                "Game/media/loading.png"}
+
+
+def test_two_title_ids_at_the_top_of_a_download_land_in_two_folders(tmp_path):
+    downloads, lib = tmp_path / "dl", tmp_path / "lib"
+    downloads.mkdir()
+    other = "41560817/00007000/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    make_zip(downloads / "Pack.zip", {
+        GOD_HEADER: b"LIVE" + b"\x00" * 4092,
+        f"{GOD_HEADER}.data/Data0000": b"\x01" * 4096,
+        other: b"LIVE" + b"\x00" * 4092,
+        f"{other}.data/Data0000": b"\x01" * 4096,
+    })
+
+    results = import_rom(downloads / "Pack.zip", X360, lib)
+
+    assert all(r.ok for r in results), [r.reason for r in results]
+    assert sorted(r.destination.name for r in results) == [
+        "Pack [41560817]", "Pack [4D5307E6]"]
+
+
+def test_a_profile_folder_is_not_used_as_the_game_name():
+    from romarr.library import multi_file_set_name
+
+    got = pick_rom_set([f"Content/0000000000000000/{GOD_HEADER}",
+                        f"Content/0000000000000000/{GOD_DATA[0]}"], X360)
+
+    assert multi_file_set_name(got, Path("Halo 3 [GOD]"), X360) == "Halo 3 [GOD]"
+
+
+def test_the_preview_shows_the_folder_the_import_writes(tmp_path):
+    from romarr.import_intent import preview_import
+
+    download = tmp_path / "dl" / "release"
+    game = download / "Gears of War"
+    game.mkdir(parents=True)
+    (game / "default.xex").write_bytes(b"XEX2" + b"\x00" * 1020)
+    lib = tmp_path / "lib"
+
+    [item] = preview_import(download, X360, lib)["items"]
+    [result] = import_rom(download, X360, lib)
+
+    assert result.ok, result.reason
+    assert Path(item["destination"]) == result.destination
