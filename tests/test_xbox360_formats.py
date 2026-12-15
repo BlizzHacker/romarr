@@ -646,3 +646,52 @@ def test_a_real_subtitle_after_a_dash_still_rejects():
     assert not title_matches("Halo 3 - ODST (2009) [JTAG-RGH]", "Halo 3")
     assert not title_matches("Forza Horizon 2 - Storm Island (2014)", "Forza Horizon 2")
     assert not title_matches("Castlevania - Xbox Collection 2010", "Castlevania")
+
+
+@pytest.mark.parametrize("pick", ["43430842/00000002", "43430842/00000002/46C80D1B96C09AC0241A306CF774AE3644C0863543",
+                                  "43430842/000B0000"])
+def test_manual_import_refuses_xbox360_add_on_content_picked_alone(tmp_path, pick):
+    """Picked on its own, a DLC package looks like a bare XBLA game: the
+    folder that marks it as DLC is the one being imported (seen on Unraid)."""
+    from romarr.app import ROMarr
+
+    library = tmp_path / "library"
+    library.mkdir()
+    release = tmp_path / "Resident Evil Zero HD Remaster"
+    for rel in ("43430842/00000002/46C80D1B96C09AC0241A306CF774AE3644C0863543",
+                "43430842/000B0000/TU00000001"):
+        (release / rel).parent.mkdir(parents=True, exist_ok=True)
+        (release / rel).write_bytes(b"LIVE" + b"\0" * 64)
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"),
+                      "LIBRARY_KIND": "folder", "LIBRARY_PATH": str(library)})
+    service.store.put_item("libraries", {"type": "folder", "name": "Shelf",
+                           "enable": True, "path": str(library), "is_default": True})
+    service.reload_libraries()
+
+    result = service.adopt(str(release / pick), "xbox360")
+
+    assert result["ok"] is False and "DLC" in result["reason"]
+    assert list(library.rglob("*")) == []
+
+
+def test_is_xbox360_add_on_leaves_games_alone():
+    from romarr.selection import is_xbox360_add_on
+
+    assert is_xbox360_add_on("/x/43430842/00000002")
+    assert is_xbox360_add_on(r"C:\x\43430842\000B0000\TU1")
+    assert not is_xbox360_add_on("/x/43430842/00007000/HEADER")
+    assert not is_xbox360_add_on("/x/Castlevania HD/652844FE0D0C7D7C5E8E0F3D4D3A1A2B3C4D5E6F58")
+    assert not is_xbox360_add_on("/x/Resident Evil Zero HD Remaster")
+
+
+def test_a_scene_repack_of_the_console_release_is_not_a_pc_repack():
+    """`REPACK` is the scene's tag for a fixed re-release. Seen live: the
+    best-seeded Forza Horizon 2 copy was rejected as "names another
+    platform (repack)"."""
+    from romarr.selection import judge, score
+
+    plain = score(_release("Forza.Horizon.2.XBOX360-iMARS"), "Forza Horizon 2", X360)
+    assert score(_release("Forza.Horizon.2.REPACK.XBOX360-iMARS"), "Forza Horizon 2", X360) == plain
+    for pc in ("Forza Horizon 2 [FitGirl Repack]", "Forza Horizon 2 Repack",
+               "Forza Horizon 2 XBOX360 FitGirl Repack"):
+        assert judge(_release(pc), "Forza Horizon 2", X360).points < 0, pc

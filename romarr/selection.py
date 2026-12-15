@@ -187,6 +187,20 @@ _JUNK_MARKERS = (
     "translat", "trainer", "repack", "update only", "dlc",
 )
 
+def _scene_repack(lowered: str, platform) -> bool:
+    """Whether "repack" in a title is the scene's tag for a fixed re-release
+    of a console game (`Forza.Horizon.2.REPACK.XBOX360-iMARS`), not a PC
+    repack or a modified dump: the title names the requested console itself,
+    and no PC repacker."""
+    if platform is None or platform.slug == "pc":
+        return False
+    words = f" {_normalise_marker(lowered)} "
+    if " repack " not in words or any(g in lowered for g in _PC_REPACKERS):
+        return False
+    own = {_normalise_marker(n) for n in (platform.slug, platform.name, *platform.aliases)}
+    return any(n and f" {n} " in words for n in own)
+
+
 #: The same idea for PC, where "repack" is FitGirl's and DODI's normal
 #: shipping form rather than a defect, and "patched" describes half the
 #: catalogue. What still marks junk on PC: betas, demos, trainers, bare
@@ -222,6 +236,8 @@ _PACKAGE_REDUNDANT_BASE_PENALTY = 15
 #: judgement a person makes on the search page.
 _TRUSTED_REPACKERS = ("fitgirl", "dodi", "elamigos", "kaoskrew", "masquerade",
                       "gog-rip", "razor1911")
+#: Names that make "repack" a PC repack whatever else the title says.
+_PC_REPACKERS = (*_TRUSTED_REPACKERS, "kaos", "xatab", "corepack", "fitgirl repack")
 
 # Language markers, and what they mean here.
 #
@@ -1145,7 +1161,9 @@ def judge(release: Release, wanted: str,
         junk = _JUNK_MARKERS_DIGITAL_PACKAGED if _digital else _JUNK_MARKERS_PACKAGED
     else:
         junk = _JUNK_MARKERS_DIGITAL if _digital else _JUNK_MARKERS
-    hit = next((m for m in junk if m in lowered), "")
+    scene_repack = _scene_repack(lowered, platform)
+    hit = next((m for m in junk if m in lowered
+                and not (m == "repack" and scene_repack)), "")
     if hit:
         add(-120, f"looks like a hack, beta or repack ({hit!r})")
 
@@ -1216,7 +1234,8 @@ def judge(release: Release, wanted: str,
         for norm in combined:
             if f" {norm} " not in remaining:
                 continue
-            if norm in own_norms or f" {norm} " in asked:
+            if (norm in own_norms or f" {norm} " in asked
+                    or (norm == "repack" and _scene_repack(lowered, platform))):
                 remaining = re.sub(rf" {re.escape(norm)}(?= )", "", remaining)
                 continue
             return Judgement(-300,
@@ -1696,6 +1715,15 @@ def _xbox360_add_on_folder(parent: str) -> bool:
     """Whether `parent` is a content-type folder that holds no game."""
     return (bool(_XBOX360_CONTENT_TYPE.fullmatch(parent))
             and parent.lower() not in _XBOX360_GAME_CONTENT)
+
+
+def is_xbox360_add_on(path: str) -> bool:
+    """Whether `path` is Xbox 360 add-on content picked on its own: an add-on
+    content-type folder (`00000002` DLC, `000B0000` title update) or a file
+    directly inside one. Such a pick has no game in it to import."""
+    parts = [p for p in str(path).replace("\\", "/").rstrip("/").split("/") if p]
+    return bool(parts) and (_xbox360_add_on_folder(parts[-1])
+                            or (len(parts) > 1 and _xbox360_add_on_folder(parts[-2])))
 
 
 #: Files a release adds about itself. They never belong to a folder-layout

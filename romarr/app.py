@@ -165,7 +165,7 @@ from .scheduler import RetryJobSoon, Scheduler, next_search_due
 from .selection import (Release, best_release, clean_group_name, infer_platform,
                         judge, protocol_rank, score,
                         collection_content_kind, collection_content_refusal,
-                        package_class)
+                        is_xbox360_add_on, package_class)
 from .game_packages import (BASE, DEFAULT_PARTS, GAME_FOLDER_LIBRARIES, PACKAGE_PLATFORMS, PARTS,
                             describe_parts, imported_role, normalise_parts)
 from . import portal_player, portal_socket
@@ -7446,6 +7446,12 @@ class ROMarr:
             return {"ok": False,
                     "reason": "could not tell which platform this belongs to; "
                               "choose one"}
+        if platform.slug == "xbox360" and is_xbox360_add_on(str(source)):
+            # Inside a full release the content-type folder marks DLC; picked
+            # on its own, its files look like a bare XBLA game.
+            return {"ok": False,
+                    "reason": "this is Xbox 360 DLC or a title update, not a game; "
+                              "import the game's folder instead"}
 
         # The bytes get a say before anything is filed. A ROM renamed by hand
         # or by a release group is otherwise filed under whatever its name
