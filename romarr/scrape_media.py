@@ -500,6 +500,12 @@ def run(items: list[dict], identify, *, style: str, kinds=KINDS, root: Path | No
             if path is not None:
                 saved[target.kind] = path
                 state.saved += 1
+        # A just-imported folder supplies its artwork key but not its launch
+        # file. Write the art now; the shelf scan supplies the canonical
+        # launch path and its stored identity on the next library scrape.
+        folder = item.get("folder")
+        if folder and rom == Path(folder):
+            continue
         if style == "legacy":
             entry = _legacy_entry(entry_path, saved, have, identity)
         else:
