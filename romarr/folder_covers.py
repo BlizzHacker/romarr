@@ -348,33 +348,66 @@ def lookup_filename(name: str, file_name: str, local_path: str, platform: str) -
     return f"{text}{ext}" if text else ""
 
 
+#: What a lookup callback reports back to `CoverLookup`.
+LOOKED_UP = "looked-up"      # the provider answered (found or not)
+FAILED = "failed"            # unreachable or refused: back off a while
+QUOTA = "quota"              # the provider's allowance is spent: stop for the day
+BUSY = "busy"                # another provider run has the provider: wait a bit
+
+
+def _next_utc_midnight(now: float) -> float:
+    return (int(now // 86400) + 1) * 86400.0
+
+
 class CoverLookup:
     """Provider cover lookups for folder games, one at a time, off the page.
 
     `request` only queues: the Library page never waits on a provider. A
     single worker thread runs `lookup(job)` for each queued game, pausing
-    between lookups to respect provider rate limits, and exits when the queue
-    is empty. The queue is bounded and de-duplicated, so paging through a
-    large library never builds an unbounded backlog; anything dropped is
-    asked for again the next time its card is shown.
+    between lookups, and exits when the queue is empty. Bounds:
+
+    * the queue is de-duplicated and holds at most `max_pending` games;
+      anything dropped is asked for again the next time its card is shown;
+    * at most `daily_budget` lookups per UTC day, so browsing a large library
+      cannot spend a provider quota that import identification relies on;
+    * a failed lookup stops the worker for `backoff` seconds and a spent
+      quota until the next UTC day; the queue is cleared, nothing is
+      remembered about those games, and their cards ask again later.
     """
 
     MAX_PENDING = 500
     PAUSE = 1.0
+    DAILY_BUDGET = 2000
+    BACKOFF = 600.0
+    BUSY_WAIT = 60.0
 
     def __init__(self, lookup, *, pause: float | None = None,
-                 max_pending: int | None = None):
+                 max_pending: int | None = None, daily_budget: int | None = None,
+                 backoff: float | None = None, clock=time.time):
         self._lookup = lookup
         self._pause = self.PAUSE if pause is None else pause
         self._max = self.MAX_PENDING if max_pending is None else max_pending
+        self._budget = self.DAILY_BUDGET if daily_budget is None else daily_budget
+        self._backoff = self.BACKOFF if backoff is None else backoff
+        self._clock = clock
         self._lock = threading.Lock()
         self._pending: OrderedDict[str, dict] = OrderedDict()
         self._running: str = ""
         self._thread: threading.Thread | None = None
+        self._paused_until = 0.0
+        self._day = -1
+        self._spent = 0
+
+    def paused_until(self) -> float:
+        """Unix time before which no lookup is queued, or 0."""
+        with self._lock:
+            return self._paused_until
 
     def request(self, key: str, job: dict) -> bool:
-        """Queue one lookup; False when it is already queued or the queue is full."""
+        """Queue one lookup; False when paused, already queued, or full."""
         with self._lock:
+            if self._clock() < self._paused_until:
+                return False
             if key == self._running or key in self._pending or len(self._pending) >= self._max:
                 return False
             self._pending[key] = job
@@ -389,21 +422,51 @@ class CoverLookup:
         with self._lock:
             return len(self._pending) + (1 if self._running else 0)
 
+    def _stop(self, until: float) -> None:
+        """Pause until `until` and forget the queue (called with the lock held)."""
+        self._paused_until = until
+        self._pending.clear()
+
+    def _take(self):
+        """The next job, or None when the worker should exit."""
+        with self._lock:
+            now = self._clock()
+            day = int(now // 86400)
+            if day != self._day:
+                self._day, self._spent = day, 0
+            if self._spent >= self._budget:
+                self._stop(_next_utc_midnight(now))
+            if not self._pending or now < self._paused_until:
+                self._running = ""
+                return None
+            key, job = self._pending.popitem(last=False)
+            self._running = key
+            self._spent += 1
+            return key, job
+
+    def _finish(self, outcome: str) -> None:
+        """Record one lookup's outcome: back off on anything but an answer."""
+        with self._lock:
+            self._running = ""
+            now = self._clock()
+            if outcome == QUOTA:
+                self._stop(_next_utc_midnight(now))
+            elif outcome == FAILED:
+                self._stop(now + self._backoff)
+            elif outcome == BUSY:
+                self._spent -= 1
+                self._stop(now + self.BUSY_WAIT)
+
     def _run(self) -> None:
         try:
-            while True:
-                with self._lock:
-                    if not self._pending:
-                        self._running = ""
-                        return
-                    key, job = self._pending.popitem(last=False)
-                    self._running = key
+            while (taken := self._take()) is not None:
+                key, job = taken
                 try:
-                    self._lookup(job)
+                    outcome = self._lookup(job)
                 except Exception:  # enhancement only: a failed lookup leaves the card blank
                     log.debug("cover lookup failed for %s", key, exc_info=True)
-                with self._lock:
-                    self._running = ""
+                    outcome = FAILED
+                self._finish(outcome)
                 if self._pause:
                     time.sleep(self._pause)
         finally:
@@ -411,7 +474,7 @@ class CoverLookup:
                 self._thread = None
                 # A request that arrived while this worker was finishing saw
                 # it alive and did not start another; start one for it now.
-                if self._pending:
+                if self._pending and self._clock() >= self._paused_until:
                     self._thread = threading.Thread(target=self._run,
                                                     name="romarr-cover-lookup", daemon=True)
                     self._thread.start()

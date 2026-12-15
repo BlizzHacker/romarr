@@ -2081,6 +2081,9 @@ class ROMarr:
             metadata = self.metadata
         if metadata is None or not metadata.can_identify():
             return
+        worker = self._cover_lookup_worker()
+        if worker.paused_until() > time.time():
+            return
         filename = folder_covers.lookup_filename(game.name, game.file_name,
                                                  game.local_path, slug)
         term = metadata_lookup_key(None, filename)[0] if filename else ""
@@ -2092,33 +2095,53 @@ class ROMarr:
         if (last.get("term") == term
                 and float(last.get("checked") or 0) > time.time() - self.COVER_LOOKUP_RETRY):
             return
-        with self._lock:
-            worker = getattr(self, "_cover_lookups", None)
-            if worker is None:
-                worker = self._cover_lookups = folder_covers.CoverLookup(self._cover_lookup)
         worker.request(f"{slug}/{game.name.casefold()}",
                        {"platform": slug, "name": game.name, "filename": filename,
                         "term": term})
 
-    def _cover_lookup(self, job: dict) -> None:
-        """Ask the metadata provider about one game; store the answer durably.
+    #: One provider call at a time across import identification and cover
+    #: lookups: ScreenScraper's free tier allows a single request in flight.
+    _PROVIDER_CALL_LOCK = threading.Lock()
+    #: Guards the lazily created cover lookup worker.
+    _COVER_WORKER_LOCK = threading.Lock()
+
+    def _cover_lookup_worker(self) -> folder_covers.CoverLookup:
+        with self._COVER_WORKER_LOCK:
+            worker = getattr(self, "_cover_lookups", None)
+            if worker is None:
+                worker = self._cover_lookups = folder_covers.CoverLookup(self._cover_lookup)
+            return worker
+
+    def _cover_lookup(self, job: dict) -> str:
+        """Ask the metadata provider about one game; keep only a real answer.
 
         A hit is stored as the game's identity under its title (what an import
         or Scrape media would store), so the cover survives restarts and
-        Scrape media reuses it without a second lookup. Found or not, the
-        answer is recorded so the provider is not asked again soon.
+        Scrape media reuses it without a second lookup. A "no cover" answer
+        is remembered with the search term. A provider that failed or ran out
+        of quota says nothing about the game, so nothing is kept and the
+        worker backs off. While a Scrape media run is going it owns the
+        provider (and ScreenScraper's quota signal), so this waits.
         """
+        run = getattr(self, "_scrape_run", None)
+        if run is not None and run.state == "running":
+            return folder_covers.BUSY
         with self._metadata_lock:
             metadata = self.metadata
         if metadata is None:
-            return
+            return folder_covers.LOOKED_UP
         platform, name = job["platform"], job["name"]
-        info = metadata.identify(filename=job["filename"], platform=platform)
+        with self._PROVIDER_CALL_LOCK:
+            info, failures = metadata.identify_checked(filename=job["filename"],
+                                                       platform=platform)
         if info.found and info.cover_url:
             if not self._stored_identity(platform, name):
                 self.store.set_game_identity(platform, name, _identity_row(info))
-            return
+            return folder_covers.LOOKED_UP
+        if failures:
+            return folder_covers.QUOTA if "quota" in failures else folder_covers.FAILED
         self.store.set_cover_lookup(platform, name, time.time(), job.get("term", ""))
+        return folder_covers.LOOKED_UP
 
     @staticmethod
     def _game_cover_key(game) -> str:
@@ -10261,7 +10284,8 @@ class ROMarr:
 
         def job():
             try:
-                info = metadata.identify(verification=verdict, platform=platform)
+                with self._PROVIDER_CALL_LOCK:
+                    info = metadata.identify(verification=verdict, platform=platform)
                 if not info.found:
                     return
                 identity = _identity_row(info)

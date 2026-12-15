@@ -269,10 +269,14 @@ def test_library_card_cover_loads_with_a_browser_session_cookie(tmp_path, lib):
 # -- provider lookups ----------------------------------------------------------
 
 class FakeMetadata:
-    """A metadata provider that knows some titles and records what it was asked."""
+    """A metadata provider that knows some titles and records what it was asked.
 
-    def __init__(self, known):
+    `fail` makes every lookup report that kind of provider failure.
+    """
+
+    def __init__(self, known, fail=""):
         self.known = known
+        self.fail = fail
         self.asked = []
 
     def can_identify(self):
@@ -282,9 +286,12 @@ class FakeMetadata:
         from romarr.metadata import GameInfo, clean_title
         term = clean_title(filename)
         self.asked.append((term, platform))
-        if term in self.known:
+        if term in self.known and not self.fail:
             return GameInfo(title=term, cover_url=self.known[term])
         return GameInfo()
+
+    def identify_checked(self, **kwargs):
+        return self.identify(**kwargs), ((self.fail,) if self.fail else ())
 
 
 @pytest.mark.parametrize(("name", "file_name", "path", "expected"), [
@@ -417,3 +424,85 @@ def test_a_loose_rom_is_still_found_by_its_file_stem(tmp_path, lib):
                                     {"title": "Known Game", "cover_url": "https://img/known.jpg"})
     [row] = service.library_view(limit=10)["items"]
     assert row["cover"] == "https://img/known.jpg"
+
+
+@pytest.mark.parametrize("failure", ["network", "auth", "quota"])
+def test_a_provider_failure_is_not_remembered_as_no_cover(tmp_path, lib, failure):
+    rom = write(lib / "snes" / "Real Game.sfc")
+    service = make_service(tmp_path, lib, [folder_game(rom)])
+    service.metadata = FakeMetadata({"Real Game": "https://img/real.jpg"}, fail=failure)
+    service.library_view(limit=10)
+    worker = service._cover_lookups
+    assert worker.wait(5)
+    assert service.store.cover_lookup("snes", "Real Game") == {}
+    # The worker backs off rather than asking again on every page view...
+    assert worker.paused_until() > folder_covers.time.time()
+    if failure == "quota":
+        assert worker.paused_until() % 86400 == 0          # until the next UTC day
+    service.library_view(limit=10)
+    assert len(service.metadata.asked) == 1
+    # ...and asks again once the pause is over, finding the cover.
+    service.metadata.fail = ""
+    worker._paused_until = 0
+    service.library_view(limit=10)
+    assert worker.wait(5)
+    [row] = service.library_view(limit=10)["items"]
+    assert row["cover"] == "https://img/real.jpg"
+
+
+def test_metadata_reports_failures_apart_from_misses(monkeypatch):
+    from romarr import metadata
+
+    service = metadata.Metadata([{"type": "rawg", "api_key": "k"}])
+
+    def broken(url, headers=None):
+        metadata.note_provider_failure(metadata.FAILED_QUOTA)
+
+    monkeypatch.setattr(metadata, "_get_json", broken)
+    info, failures = service.identify_checked(filename="Some Game.sfc", platform="snes")
+    assert not info.found and failures == ("quota",)
+    monkeypatch.setattr(metadata, "_get_json", lambda url, headers=None: {"results": []})
+    info, failures = service.identify_checked(filename="Some Game.sfc", platform="snes")
+    assert not info.found and failures == ()
+    metadata.note_provider_failure()           # outside a checked call: ignored
+
+
+def test_screenscraper_not_found_is_a_miss_not_a_failure(monkeypatch):
+    from romarr import metadata, retro_metadata
+
+    cfg = {"type": "screenscraper", "dev_id": "d", "dev_password": "p"}
+    service = metadata.Metadata([cfg])
+    monkeypatch.setattr(retro_metadata, "_fetch",
+                        lambda url, headers=None: (404, "Erreur : Jeu non trouvée !"))
+    assert service.identify_checked(filename="Unknown.sfc", platform="snes")[1] == ()
+    monkeypatch.setattr(retro_metadata, "_fetch", lambda url, headers=None: (0, ""))
+    assert service.identify_checked(filename="Unknown.sfc", platform="snes")[1] == ("network",)
+    monkeypatch.setattr(retro_metadata, "_fetch", lambda url, headers=None: (430, ""))
+    assert service.identify_checked(filename="Unknown.sfc", platform="snes")[1] == ("quota",)
+
+
+def test_lookups_wait_while_a_media_scrape_runs(tmp_path, lib):
+    rom = write(lib / "snes" / "Game.sfc")
+    service = make_service(tmp_path, lib, [folder_game(rom)])
+    service.metadata = FakeMetadata({"Game": "https://img/game.jpg"})
+    service._scrape_run = type("Run", (), {"state": "running"})()
+    service.library_view(limit=10)
+    assert service._cover_lookups.wait(5)
+    assert service.metadata.asked == []
+    assert service.store.cover_lookup("snes", "Game") == {}
+
+
+def test_the_daily_budget_stops_lookups_until_the_next_utc_day():
+    seen = []
+    clock = [86400.0 * 20_000 + 3600]
+    worker = folder_covers.CoverLookup(lambda job: (seen.append(job), folder_covers.LOOKED_UP)[1],
+                                       pause=0, daily_budget=2, clock=lambda: clock[0])
+    for n in range(3):
+        worker.request(str(n), {"n": n})
+    assert worker.wait(3)
+    assert len(seen) == 2
+    assert worker.paused_until() == 86400.0 * 20_001
+    assert not worker.request("later", {})
+    clock[0] = 86400.0 * 20_001 + 1
+    assert worker.request("next day", {"n": 9}) and worker.wait(3)
+    assert len(seen) == 3
