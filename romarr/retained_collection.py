@@ -33,6 +33,8 @@ def owner_records(owners):
         if isinstance(owner, dict):
             record = owner
         else:
+            if getattr(owner, "collection_ownership_superseded", False):
+                continue
             record = {"client": getattr(owner, "download_client", ""),
                       "download_id": getattr(owner, "download_id", ""),
                       "selected_file": getattr(owner, "selected_file", {})}
