@@ -451,15 +451,16 @@ def _manage_plugin(service, args, user):
         raise ValueError("slug must be a valid ROM Hub plugin slug")
     action = args["action"]
     if action == "install":
-        res = hub.install(slug)
+        res = service.change_hub_plugin(hub.install, slug)
     elif action == "enable":
-        res = hub.enable(slug)
+        res = service.change_hub_plugin(hub.enable, slug)
     elif action == "disable":
-        res = hub.disable(slug)
+        res = service.change_hub_plugin(hub.disable, slug)
     elif action == "repair":
-        res = hub.repair_plugin(slug) if hasattr(hub, "repair_plugin") else {"ok": False, "error": "repair unavailable"}
+        res = (service.change_hub_plugin(hub.repair_plugin, slug) if hasattr(hub, "repair_plugin")
+               else {"ok": False, "error": "repair unavailable"})
     elif action == "update":
-        res = hub.update_plugin(slug) if hasattr(hub, "update_plugin") else hub.install(slug)
+        res = service.change_hub_plugin(getattr(hub, "update_plugin", hub.install), slug)
     else:
         raise ValueError("action must be install, enable, disable, repair, or update")
     return {"ok": bool(res.get("ok")), "slug": slug, "action": action,

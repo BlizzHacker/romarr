@@ -1413,6 +1413,7 @@ class ROMarr:
         from .cloud_jobs import CloudJobs
         self.cloud = CloudStorage(self)
         self.cloud_jobs = CloudJobs(self.cloud, self)
+        self._plugin_change_lock = threading.Lock()
         import atexit
         atexit.register(self._cloud_close)
         try:
@@ -4932,6 +4933,20 @@ class ROMarr:
             log.warning("ggrequestz unreachable: %s", err.__class__.__name__)
             ok = False
         return {"configured": True, "ok": ok, "url": url}
+
+    def change_hub_plugin(self, change, *args):
+        """Resume configured auto mounts once when a plugin unlocks downloads."""
+        if not self.downloads_disabled_by_policy:
+            return change(*args)
+        with self._plugin_change_lock:
+            was_allowed = self.downloads_allowed()
+            result = change(*args)
+            if not was_allowed and self.downloads_allowed():
+                try:
+                    self.cloud_jobs.automount()
+                except Exception:  # noqa: BLE001 - a mount failure must not undo plugin setup
+                    log.warning("cloud automount did not start", exc_info=True)
+            return result
 
     def downloads_allowed(self) -> bool:
         """Built-in downloads are disabled on App Store builds unless a download plugin is installed."""
@@ -15927,7 +15942,7 @@ def make_handler(service: ROMarr):
                 return self._json(400, {
                     "ok": False,
                     "error": "Use a repository URL without a username or password."})
-            result = dict(hub.install(got.url))
+            result = dict(service.change_hub_plugin(hub.install, got.url))
             if not result.get("ok"):
                 result["error"] = (result.get("error") or result.get("err")
                                    or result.get("reason")
@@ -20036,11 +20051,11 @@ def make_handler(service: ROMarr):
                 if action == "repair":
                     if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", slug):
                         return self._json(400, {"error": "a plugin slug is required"})
-                    result = hub.repair_plugin(slug)
+                    result = service.change_hub_plugin(hub.repair_plugin, slug)
                     return self._json(200 if result["ok"] else 400, result)
                 fn = {"install": hub.install, "enable": hub.enable,
                       "disable": plugin_dashboard.disable, "uninstall": hub.uninstall}[action]
-                result = fn(slug)
+                result = service.change_hub_plugin(fn, slug)
                 return self._json(200 if result.get("ok") else 500, result)
             if route.path == "/api/v1/hub/igir":
                 cfg = hub.igir_profile_from_settings(service.store.settings)

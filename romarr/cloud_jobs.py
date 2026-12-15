@@ -623,7 +623,7 @@ class CloudJobs:
         return {m["id"]: m["mount_point"] in active for m in self.cloud.cfg()["mounts"]}
 
     def automount(self) -> None:
-        """Mount the auto mounts at startup, quietly, in the background."""
+        """Mount configured auto mounts at startup or after a plugin unlock."""
         mounts = [m for m in self.cloud.cfg()["mounts"] if m.get("auto")]
         if not mounts or not fuse_available()[0] or not self.cloud.rclone.available:
             return
@@ -631,6 +631,8 @@ class CloudJobs:
         def body():
             for m in mounts:
                 try:
+                    if not self.svc.downloads_allowed():
+                        return
                     self.mount(m["id"])
                 except (CloudError, RcloneError, OSError) as err:
                     log.warning("cloud mount %s did not start: %s", m["mount_point"], err)
