@@ -282,11 +282,11 @@ def test_a_written_gamelist_is_readable_by_a_frontend_user(tmp_path):
     scrape_media.merge_gamelist(path, [{"path": "./b.sfc", "name": "B"}])
     assert path.stat().st_mode & 0o777 == 0o664
 
-    # An owner-only gamelist from an earlier build is made readable again.
-    path.chmod(0o600)
-    scrape_media.merge_gamelist(path, [{"path": "./c.sfc", "name": "C"}])
-    readable = 0o444 & ~scrape_media._process_umask()
-    assert path.stat().st_mode & 0o777 == 0o600 | readable
+    # Rewrites must not broaden an operator's access policy.
+    for index, mode in enumerate((0o600, 0o640)):
+        path.chmod(mode)
+        scrape_media.merge_gamelist(path, [{"path": f"./private-{index}.sfc", "name": "Private"}])
+        assert path.stat().st_mode & 0o777 == mode
 
 
 def test_the_umask_is_read_without_changing_it():
