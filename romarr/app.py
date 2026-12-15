@@ -2032,13 +2032,25 @@ class ROMarr:
             return (f"/api/v1/library/cover?key={self._game_cover_key(game)}"
                     f"&v={version}")
         slug = self._slug_of(game).casefold()
-        stem = Path(game.file_name or game.local_path).stem
-        identity = self._stored_identity(slug, stem, game.name)
-        url = self._safe_cover_url(identity.get("cover_url"))
-        if url:
-            return url
+        for key in self._cover_identity_keys(game):
+            identity = (self.store.game_meta(slug, key) or {}).get("identity") or {}
+            if url := self._safe_cover_url(identity.get("cover_url")):
+                return url
         self._request_cover_lookup(game, slug)
         return ""
+
+    @staticmethod
+    def _cover_identity_keys(game) -> tuple[str, ...]:
+        """The `game_meta` names a folder game's identity may be stored under.
+
+        A loose ROM is also known by its file stem, as imports and Scrape media
+        key it. A game folder's launch file is often generic (`default.xex`,
+        `EBOOT.BIN`) or a content id, so many games share its stem -- and Scrape
+        media stores identities under it -- so only the folder's title names
+        this one.
+        """
+        stem = Path(game.local_path or game.file_name).stem
+        return (stem, game.name) if stem == game.name else (game.name,)
 
     @staticmethod
     def _safe_cover_url(value) -> str:

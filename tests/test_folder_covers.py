@@ -393,3 +393,27 @@ def test_a_miss_is_asked_again_when_the_search_term_changes(tmp_path, lib, monke
     assert service._cover_lookups.wait(5)
     [row] = service.library_view(limit=10)["items"]
     assert row["cover"] == "https://img/rabbids.jpg"
+
+
+def test_games_sharing_a_launch_file_name_never_share_a_cover(tmp_path, lib):
+    # Scrape media keys identities by file stem, so `xbox360/default` can hold
+    # one game's identity; every other `default.xex` game must not show it.
+    halo = xbox_game(lib, "Halo 3", "Halo 3/default.xex")
+    fable = xbox_game(lib, "Fable II", "Fable II/default.xex")
+    service = make_service(tmp_path, lib, [halo, fable])
+    service.store.set_game_identity("xbox360", "default",
+                                    {"title": "Halo 3", "cover_url": "https://img/halo3.jpg"})
+    service.metadata = FakeMetadata({"Fable II": "https://img/fable2.jpg"})
+    service.library_view(limit=10)
+    assert service._cover_lookups.wait(5)
+    covers = {r["name"]: r["cover"] for r in service.library_view(limit=10)["items"]}
+    assert covers == {"Halo 3": "", "Fable II": "https://img/fable2.jpg"}
+
+
+def test_a_loose_rom_is_still_found_by_its_file_stem(tmp_path, lib):
+    rom = write(lib / "snes" / "Known Game (USA).sfc")
+    service = make_service(tmp_path, lib, [folder_game(rom)])
+    service.store.set_game_identity("snes", "Known Game (USA)",
+                                    {"title": "Known Game", "cover_url": "https://img/known.jpg"})
+    [row] = service.library_view(limit=10)["items"]
+    assert row["cover"] == "https://img/known.jpg"
