@@ -163,7 +163,7 @@ def test_library_view_gives_folder_games_a_keyed_cover_url(tmp_path, lib):
     service = make_service(tmp_path, lib, [folder_game(with_art), folder_game(without), server_game])
     items = {row["name"]: row for row in service.library_view(limit=10)["items"]}
     cover = items["Art"]["cover"]
-    assert cover.startswith(f"/api/v1/library/cover?key={folder_covers.cover_key(str(with_art))}&v=")
+    assert cover.startswith(f"/api/v1/library/cover?key={folder_covers.cover_key(str(with_art), 'id:folder')}&v=")
     assert str(lib) not in cover and "Art.sfc" not in cover
     assert items["Bare"]["cover"] == ""
     assert items["Server"]["cover"] == "https://romm/cover.png"
@@ -190,7 +190,7 @@ def test_cover_endpoint_serves_art_by_key_only_and_needs_auth(tmp_path, lib):
     with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(service)) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_address[1]}/api/v1/library/cover"
-        key = folder_covers.cover_key(str(rom))
+        key = folder_covers.cover_key(str(rom), "id:folder")
         try:
             assert requests.get(url, params={"key": key}, timeout=4).status_code == 401
             with requests.Session() as client:
@@ -198,8 +198,63 @@ def test_cover_endpoint_serves_art_by_key_only_and_needs_auth(tmp_path, lib):
                 ok = client.get(url, params={"key": key}, timeout=4)
                 assert ok.status_code == 200
                 assert ok.content == PNG and ok.headers["Content-Type"].startswith("image/png")
-                for bad in (folder_covers.cover_key(str(bare)), "0" * 20, str(rom),
+                for bad in (folder_covers.cover_key(str(bare), "id:folder"), "0" * 20, str(rom),
                             "../../etc/passwd", ""):
                     assert client.get(url, params={"key": bad}, timeout=4).status_code == 404
+        finally:
+            server.shutdown()
+
+
+def test_invalid_preferred_art_does_not_hide_valid_fallback(lib):
+    rom = write(lib / "snes" / "Game.sfc")
+    write(lib / "snes" / "images" / "Game-thumb.png", b"not an image")
+    art = write(lib / "snes" / "images" / "Game-thumb.jpg", JPG)
+    assert find(lib, rom) == art.resolve()
+
+
+@pytest.mark.parametrize("layout", ["xbox360", "roms/xbox360", "xbox360/roms"])
+def test_deep_game_folder_uses_platform_media(lib, layout):
+    rom = write(lib / layout / "Arcade/Content/Profile/Title/00007000/Header")
+    art = write(lib / "downloaded_media/xbox360/covers/Arcade.png", PNG)
+    assert find(lib, rom) == art.resolve()
+
+
+def test_shared_rom_has_distinct_cover_keys_per_library(tmp_path, lib):
+    from dataclasses import replace
+    from urllib.parse import parse_qs, urlsplit
+
+    rom = write(lib / "snes" / "Shared.sfc")
+    first = folder_game(rom)
+    second = replace(first, library_id="other")
+    service = make_service(tmp_path, lib, [first, second])
+    for directory, ext, image in (("media-a", "png", PNG), ("media-b", "jpg", JPG)):
+        write(tmp_path / directory / f"snes/covers/Shared.{ext}", image)
+    cfg, backend = service.game_libraries[0]
+    cfg["media_path"] = str(tmp_path / "media-a")
+    service.game_libraries.append((dict(cfg, id="other", media_path=str(tmp_path / "media-b")), backend))
+    keys = [parse_qs(urlsplit(service.folder_cover_url(game)).query)["key"][0]
+            for game in (first, second)]
+    assert keys[0] != keys[1]
+    assert service.folder_cover(keys[0]) == (PNG, "image/png")
+    assert service.folder_cover(keys[1]) == (JPG, "image/jpeg")
+
+
+def test_library_card_cover_loads_with_a_browser_session_cookie(tmp_path, lib):
+    from romarr.app import _session_cookie
+
+    rom = write(lib / "snes/Game.sfc")
+    write(lib / "snes/images/Game-thumb.png", PNG)
+    service = make_service(tmp_path, lib, [folder_game(rom)])
+    [card] = service.library_view(limit=10)["items"]
+    cookie = _session_cookie(service.auth.issue_session(), service.auth.session_seconds)
+    headers = {"Cookie": cookie.split(";", 1)[0]}
+    with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(service)) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f"http://127.0.0.1:{server.server_address[1]}" + card["cover"]
+        try:
+            reply = requests.get(url, headers=headers, timeout=4)
+            assert reply.status_code == 200
+            assert reply.content == PNG
+            assert reply.headers["X-Content-Type-Options"] == "nosniff"
         finally:
             server.shutdown()

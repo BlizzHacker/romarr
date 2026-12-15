@@ -162,6 +162,7 @@ DEFAULT_LIMITS = {
     "general": (300, 60),
     "upload": (1024, 60),
     "assets": (10000, 60),
+    "covers": (1200, 60),
 }
 
 
@@ -196,6 +197,8 @@ class RateLimiter:
         path = str(path or "")
         if path.startswith("/api/v1/manualimport/upload/"):
             return "upload"
+        if path == "/api/v1/library/cover":
+            return "covers"
         if "/login" in path:
             return "login"
         if "/assets/" in path or "/api/v1/asset" in path or "/api/v1/portal/proxy" in path:

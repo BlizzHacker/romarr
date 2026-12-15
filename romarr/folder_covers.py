@@ -31,13 +31,17 @@ hundreds, which matters on a network share.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import stat
 import threading
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from . import scrape_media
+from .file_reports import _PinnedLibrary
+from .libraries import FolderLibrary
 
 IMAGE_EXTENSIONS = scrape_media.IMAGE_EXTENSIONS
 MAX_IMAGE_BYTES = scrape_media.MAX_IMAGE_BYTES
@@ -53,13 +57,42 @@ CONTENT_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".gif": "image/gif",
                  ".webp": "image/webp"}
 
 
-def cover_key(game_id: str) -> str:
-    """The opaque key a cover URL carries instead of the game's file path."""
-    return hashlib.sha1(str(game_id).encode("utf-8", "surrogatepass")).hexdigest()[:20]
+def cover_key(game_id: str, library_id: str = "") -> str:
+    """The opaque key, scoped to the source library as well as the game."""
+    identity = json.dumps((library_id, str(game_id)), ensure_ascii=True)
+    return hashlib.sha256(identity.encode("ascii")).hexdigest()[:20]
 
 
-def _within(path: Path, roots: tuple[Path, ...]) -> bool:
-    return any(path == root or path.is_relative_to(root) for root in roots)
+def _location(candidate: Path, roots: tuple[Path, ...]) -> tuple[Path, Path] | None:
+    """Return the scoped root and path, checking the lexical boundary first."""
+    try:
+        path = Path(candidate).absolute()
+        if ".." in path.parts or not any(path == root or path.is_relative_to(root)
+                                         for root in roots):
+            return None
+        path = path.resolve(strict=True)
+        for root in roots:
+            if path == root or path.is_relative_to(root):
+                return root, path
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def _read(location: tuple[Path, Path], cap: int, *, head_only: bool = False):
+    """Read a bounded regular file through the established native filesystem pins."""
+    root, path = location
+    try:
+        with _PinnedLibrary(root) as pinned:
+            with pinned.open(pinned.parent(path.relative_to(root).as_posix())) as handle:
+                info = os.fstat(handle.fileno())
+                if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= cap:
+                    return None
+                data = handle.read(16 if head_only else cap + 1)
+                pinned.validate()
+                return (data, info) if len(data) <= cap else None
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 class _Bounded(OrderedDict):
@@ -95,8 +128,12 @@ class CoverIndex:
 
     # -- cached disk reads --------------------------------------------------
 
-    def _names(self, directory: Path) -> dict[str, str]:
+    def _names(self, directory: Path, roots: tuple[Path, ...]) -> dict[str, str]:
         """A directory's entries by case-folded name; empty when it is absent."""
+        located = _location(directory, roots)
+        if located is None:
+            return {}
+        directory = located[1]
         key = str(directory)
         try:
             mtime = directory.stat().st_mtime_ns
@@ -119,17 +156,20 @@ class CoverIndex:
             self._dirs.put(key, (mtime, names))
         return names
 
-    def _gamelist(self, directory: Path) -> dict[str, list[str]]:
+    def _gamelist(self, directory: Path, roots: tuple[Path, ...]) -> dict[str, list[str]]:
         """`directory/gamelist.xml` as {case-folded game path: [art paths]}.
 
         Both sides are relative to `directory`, normalised. A file that is too
         big, declares a DOCTYPE or ENTITY, or does not parse gives nothing.
         """
-        names = self._names(directory)
+        names = self._names(directory, roots)
         actual = names.get("gamelist.xml")
         if not actual:
             return {}
-        path = directory / actual
+        located = _location(directory / actual, roots)
+        if located is None:
+            return {}
+        path = located[1]
         try:
             st = path.stat()
         except OSError:
@@ -139,9 +179,10 @@ class CoverIndex:
         if cached is not None and cached[:2] == (st.st_mtime_ns, st.st_size):
             return cached[2]
         art: dict[str, list[str]] = {}
-        if st.st_size <= MAX_GAMELIST_BYTES:
+        raw = _read(located, MAX_GAMELIST_BYTES) if st.st_size <= MAX_GAMELIST_BYTES else None
+        if raw is not None:
             try:
-                root = scrape_media._read_gamelist(path)
+                root = scrape_media.parse_gamelist(raw[0].decode("utf-8", errors="replace"))
             except (OSError, ValueError, ET.ParseError):
                 root = None
             for game in (root.iter("game") if root is not None else ()):
@@ -158,107 +199,112 @@ class CoverIndex:
 
     # -- lookup -------------------------------------------------------------
 
-    def _named(self, folder: Path, base: str) -> Path | None:
+    def _named(self, folder: Path, base: str, roots: tuple[Path, ...]):
         """`folder/<base>.<image ext>`, matched without regard to case."""
-        names = self._names(folder)
+        names = self._names(folder, roots)
         for ext in IMAGE_EXTENSIONS:
             actual = names.get(f"{base}{ext}".casefold())
             if actual:
-                return folder / actual
-        return None
+                yield folder / actual
 
-    def candidates(self, launch: Path, library_root: Path, media_root: Path | None):
-        """Every place art for this game could be, best first (unchecked)."""
-        launch = Path(launch)
-        root = Path(library_root)
-        # The launch file, then each folder above it that could be the game
-        # (`psx/Game/disc.cue` is the game `psx/Game`), stopping above the
-        # platform folder and never leaving the library root.
+    def candidates(self, launch: Path, library_root: Path, media_root: Path | None,
+                   roots: tuple[Path, ...]):
+        """Every place art for this game could be, best first."""
+        parts = launch.relative_to(library_root).parts
+        platform_parts = FolderLibrary._under_platforms(parts[:-1])
+        if not platform_parts:
+            return
+        platform = platform_parts[0]
+        platform_depth = 2 if parts[0] == "roms" and len(parts) > 2 else 1
+        system_dir = library_root.joinpath(*parts[:platform_depth])
+        game_depth = platform_depth + 1
+        if parts[platform_depth:game_depth] == ("roms",):
+            game_depth += 1
         entries = [launch]
-        for parent in launch.parents:
-            if (len(entries) > MAX_ANCESTORS or parent == root
-                    or root not in parent.parents or parent.parent == root):
+        for parent in list(launch.parents)[:MAX_ANCESTORS]:
+            if parent == system_dir or not parent.is_relative_to(system_dir):
                 break
-            entries.append(parent)
-        folders = [entry.parent for entry in entries]
+            if len(parent.parts) >= len(library_root.parts) + game_depth:
+                entries.append(parent)
+        if len(parts) > game_depth:
+            game = library_root.joinpath(*parts[:game_depth])
+            if game not in entries:
+                entries.append(game)
+        folders = tuple(dict.fromkeys([entry.parent for entry in entries] + [system_dir]))
+        tested = set()
         for entry in entries:
-            directory = entry.parent
-            # A gamelist in this folder or any above it, up to the platform,
-            # may list the entry by its path relative to that gamelist.
-            for listing in folders[folders.index(directory):]:
-                rel = os.path.normpath(os.path.relpath(entry, listing)).casefold()
-                for art in self._gamelist(listing).get(rel, ()):
+            for listing in folders:
+                if entry == listing or not entry.is_relative_to(listing):
+                    continue
+                rel = os.path.normpath(str(entry.relative_to(listing))).casefold()
+                for art in self._gamelist(listing, roots).get(rel, ()):
                     yield listing / art
+        for entry in entries:
             stem = entry.stem if entry == launch else entry.name
-            if hit := self._named(directory / "images", f"{stem}-thumb"):
-                yield hit
-            if media_root is not None:
-                system = scrape_media.system_of(directory)
-                if hit := self._named(Path(media_root) / system / "covers", stem):
-                    yield hit
+            for folder in dict.fromkeys((entry.parent, system_dir)):
+                key = (folder, stem)
+                if key not in tested:
+                    tested.add(key)
+                    yield from self._named(folder / "images", f"{stem}-thumb", roots)
+        if media_root is not None:
+            for stem in dict.fromkeys(entry.stem if entry == launch else entry.name
+                                      for entry in entries):
+                yield from self._named(media_root / platform / "covers", stem, roots)
 
     def find(self, launch: Path, library_root: Path,
              media_root: Path | None = None) -> Path | None:
         """The first candidate that is a safe image file, or None."""
-        roots = []
-        for root in (library_root, media_root):
-            if root is None:
-                continue
+        try:
+            original_root = Path(library_root).absolute()
+            launch = Path(launch).absolute()
+            relative = launch.relative_to(original_root)
+            if not relative.parts or ".." in relative.parts:
+                return None
+            library_root = original_root.resolve(strict=True)
+            launch = library_root / relative
+        except (OSError, RuntimeError, ValueError):
+            return None
+        roots = [library_root]
+        if media_root is not None:
             try:
-                roots.append(Path(root).resolve())
-            except (OSError, RuntimeError):
+                media_root = Path(media_root).resolve(strict=True)
+                roots.append(media_root)
+            except (OSError, RuntimeError, ValueError):
+                media_root = None
+        scope = tuple(roots)
+        for candidate in self.candidates(launch, library_root, media_root, scope):
+            located = _image_location(candidate, scope)
+            if located is None:
                 continue
-        roots_t = tuple(roots)
-        for candidate in self.candidates(launch, library_root, media_root):
-            path = safe_image(candidate, roots_t)
-            if path is not None:
-                return path
+            checked = _read(located, MAX_IMAGE_BYTES, head_only=True)
+            if checked is not None and scrape_media.sniff_image(checked[0]):
+                return located[1]
         return None
 
 
 def _relative(value: str | None) -> str:
-    """A gamelist path as a normalised relative path, or "" when it is unusable."""
-    text = str(value or "").strip().replace("\\", "/")
-    if not text or "\x00" in text:
+    """A normalised gamelist path scoped to the directory holding the list."""
+    text = str(value or "").strip().replace(chr(92), "/")
+    path = PurePosixPath(text)
+    if (not path.parts or path.is_absolute() or PureWindowsPath(text).drive
+            or ".." in path.parts or any(":" in part or chr(0) in part for part in path.parts)):
         return ""
-    text = text.removeprefix("./")
-    return os.path.normpath(text) if text else ""
+    return str(Path(*path.parts))
 
 
-def safe_image(candidate: Path, roots: tuple[Path, ...]) -> Path | None:
-    """`candidate`, resolved, when it may be served as a cover; else None.
-
-    It must be a regular file inside one of `roots` (after following any
-    symlink), carry an image extension and be no larger than the cap.
-    """
-    try:
-        path = Path(candidate).resolve()
-        if not roots or not _within(path, roots):
-            return None
-        if path.suffix.lower() not in IMAGE_EXTENSIONS:
-            return None
-        if not path.is_file() or path.stat().st_size > MAX_IMAGE_BYTES:
-            return None
-    except (OSError, RuntimeError, ValueError):
-        return None
-    return path
+def _image_location(candidate: Path, roots: tuple[Path, ...]) -> tuple[Path, Path] | None:
+    located = _location(candidate, roots)
+    if located is not None and located[1].suffix.lower() in IMAGE_EXTENSIONS:
+        return located
+    return None
 
 
 def read_image(path: Path, roots: tuple[Path, ...]) -> tuple[bytes, str] | None:
-    """The bytes and content type of a cover, re-checked at read time.
-
-    Returns None when the file is no longer safe or its bytes are not an
-    image, whatever its name says.
-    """
-    safe = safe_image(path, roots)
-    if safe is None:
+    """Read a verified cover from its pinned configured root."""
+    located = _image_location(path, roots)
+    checked = _read(located, MAX_IMAGE_BYTES) if located is not None else None
+    if checked is None:
         return None
-    try:
-        with open(safe, "rb") as handle:
-            data = handle.read(MAX_IMAGE_BYTES + 1)
-    except OSError:
-        return None
+    data, _ = checked
     ext = scrape_media.sniff_image(data[:16])
-    if not ext or len(data) > MAX_IMAGE_BYTES:
-        return None
-    return data, CONTENT_TYPES[ext]
+    return (data, CONTENT_TYPES[ext]) if ext else None

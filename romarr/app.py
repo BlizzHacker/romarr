@@ -2010,13 +2010,6 @@ class ROMarr:
             index = self._folder_covers = folder_covers.CoverIndex()
         return index
 
-    def folder_cover_path(self, game) -> Path | None:
-        """The safe cover file on disk for a folder-library game, or None."""
-        roots = self._folder_cover_roots(game)
-        if roots is None:
-            return None
-        return self._folder_cover_index().find(Path(game.local_path), *roots)
-
     def folder_cover_url(self, game) -> str:
         """A cover URL for a folder-library game, or "" when there is none.
 
@@ -2025,20 +2018,33 @@ class ROMarr:
         the cover URL a metadata provider gave when the game was identified
         at import, already stored, so nothing is looked up here.
         """
-        if self._folder_cover_roots(game) is None:
+        roots = self._folder_cover_roots(game)
+        if roots is None:
             return ""
-        path = self.folder_cover_path(game)
+        path = self._folder_cover_index().find(Path(game.local_path), *roots)
         if path is not None:
             try:
-                version = int(path.stat().st_mtime)
+                version = path.stat().st_mtime_ns
             except OSError:
                 version = 0
-            return (f"/api/v1/library/cover?key={folder_covers.cover_key(game.id)}"
+            return (f"/api/v1/library/cover?key={self._game_cover_key(game)}"
                     f"&v={version}")
         stem = Path(game.file_name or game.local_path).stem
         identity = self._stored_identity(self._slug_of(game).casefold(), stem, game.name)
         url = str(identity.get("cover_url") or "")
-        return url if url.startswith(("https://", "http://")) else ""
+        try:
+            parsed = urlsplit(url)
+            if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+                return ""
+        except ValueError:
+            return ""
+        # The library renders this URL in a quoted CSS background.
+        return quote(url, safe=":/?&=%#+@!$*,;-._~[]")
+
+    @staticmethod
+    def _game_cover_key(game) -> str:
+        library = ("id:" + game.library_id) if game.library_id else ("source:" + game.source)
+        return folder_covers.cover_key(game.id, library)
 
     def folder_cover(self, key: str) -> tuple[bytes, str] | None:
         """The image bytes and content type for a cover key, or None.
@@ -2054,7 +2060,7 @@ class ROMarr:
         with self._lock:
             cached = getattr(self, "_folder_cover_keys", None)
         if cached is None or cached[0] is not games:
-            keys = {folder_covers.cover_key(g.id): g for g in games
+            keys = {self._game_cover_key(g): g for g in games
                     if getattr(g, "local_path", "")}
             cached = (games, keys)
             with self._lock:

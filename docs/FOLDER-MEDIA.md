@@ -57,8 +57,8 @@ neither stays blank: run **Scrape media** to fill the gaps.
 
 Art is served only from inside the library path or its media folder, only
 as PNG, JPEG, GIF or WebP no larger than 10 MB, and only by a key that names
-a game ROMarr already lists. A `gamelist.xml` entry that points outside the
-library (`../../…` or an absolute path elsewhere) is ignored.
+a game ROMarr already lists. Artwork entries in `gamelist.xml` must be relative to the folder holding
+the list. Absolute paths and parent-directory references are ignored.
 
 ## What is never touched
 
