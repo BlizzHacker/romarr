@@ -330,12 +330,18 @@ def _process_umask() -> int:
 
 
 def _gamelist_mode(path: Path) -> int:
-    """The mode a rewritten gamelist.xml should have: the old file's, or
-    what a plain new file would get under this process's umask."""
+    """The mode a rewritten gamelist.xml should have.
+
+    What a plain new file would get under this process's umask, or the old
+    file's mode plus the read bits that umask grants: a frontend running as
+    another user must be able to read it, and earlier ROMarr builds wrote
+    owner-only (0600) gamelists that a rewrite should repair.
+    """
+    fresh = 0o666 & ~_process_umask()
     try:
-        return path.stat().st_mode & 0o777
+        return (path.stat().st_mode & 0o777) | (fresh & 0o444)
     except OSError:
-        return 0o666 & ~_process_umask()
+        return fresh
 
 
 # --- planning and running -----------------------------------------------------
