@@ -20,7 +20,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .metadata import GameInfo
+from .metadata import (
+    FAILED_AUTH,
+    FAILED_NETWORK,
+    FAILED_QUOTA,
+    GameInfo,
+    note_provider_failure,
+)
 
 log = logging.getLogger(__name__)
 
@@ -228,6 +234,9 @@ def screenscraper(cfg: dict, term: str, context: dict | None = None) -> GameInfo
     code, body = _fetch(screenscraper_url(cfg, term, context))
     status = classify_screenscraper(code, body)
     _last_status.update(status=status, at=time.time())
+    # A 404 is ScreenScraper's "no such game": a real answer, not a failure.
+    if status in (QUOTA, AUTH) or (status == NETWORK and code != 404):
+        note_provider_failure({QUOTA: FAILED_QUOTA, AUTH: FAILED_AUTH}.get(status, FAILED_NETWORK))
     if status != OK:
         if status in (QUOTA, AUTH):
             log.warning("ScreenScraper refused the lookup: %s", status)
@@ -245,6 +254,8 @@ STEAMGRIDDB_API = "https://www.steamgriddb.com/api/v2"
 
 
 def classify_steamgriddb(code: int, body: str) -> str:
+    if code == 429:
+        return QUOTA
     if code in (401, 403):
         return AUTH
     if code == 404:
@@ -268,10 +279,16 @@ def classify_steamgriddb(code: int, body: str) -> str:
 def _steamgriddb(cfg: dict, path: str) -> list:
     code, body = _fetch(STEAMGRIDDB_API + path,
                         {"Authorization": f"Bearer {cfg.get('api_key', '')}"})
-    if classify_steamgriddb(code, body) != OK:
+    status = classify_steamgriddb(code, body)
+    if status != OK:
+        if status != EMPTY:
+            note_provider_failure({QUOTA: FAILED_QUOTA, AUTH: FAILED_AUTH}.get(status, FAILED_NETWORK))
         return []
     data = (json.loads(body) or {}).get("data")
-    return data if isinstance(data, list) else []
+    if not isinstance(data, list):
+        note_provider_failure()
+        return []
+    return data
 
 
 def steamgriddb(cfg: dict, term: str, context: dict | None = None) -> GameInfo:

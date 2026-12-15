@@ -1247,6 +1247,108 @@ class Store:
             table[key] = row
         self.save()
 
+    def merge_scrape_identity(self, platform: str, title: str, stem: str,
+                              identity: dict, fields: list[str]) -> dict:
+        """Fill requested media without replacing an identity saved during lookup."""
+        with self._lock:
+            table = self.settings.setdefault("game_meta", {})
+            for name in dict.fromkeys((title, stem)):
+                if not name:
+                    continue
+                row = table.get(self._meta_key(platform, name)) or {}
+                current = row.get("identity") or {}
+                if current.get("title") or current.get("cover_url"):
+                    merged = dict(current)
+                    merged.update({field: identity[field] for field in fields
+                                   if identity.get(field) and not current.get(field)})
+                    if merged == current:
+                        return merged
+                    break
+            else:
+                name, merged = title, dict(identity)
+            key = self._meta_key(platform, name)
+            row = dict(table.get(key) or {})
+            row.update({"identity": merged, "game": row.get("game") or name,
+                        "platform": row.get("platform") or platform})
+            table[key] = row
+        self.save()
+        return dict(merged)
+
+    def merge_cover_identity(self, platform: str, keys, identity: dict) -> bool:
+        """Store a looked-up identity for a game, never over a better one.
+
+        For each key: no identity yet, store `identity`; an identity with no
+        cover, add only its `cover_url` (what an earlier lookup or import
+        said stays); an identity with a cover, leave it alone. Checked and
+        written under one lock, so a hash-verified identity that an import
+        stores meanwhile is never replaced by this title guess. One save.
+        Returns whether anything changed.
+        """
+        url = str(identity.get("cover_url") or "")
+        if not url:
+            return False
+        changed = False
+        with self._lock:
+            table = self.settings.setdefault("game_meta", {})
+            for game in dict.fromkeys(k for k in keys if k):
+                key = self._meta_key(platform, game)
+                row = dict(table.get(key) or {})
+                current = dict(row.get("identity") or {})
+                if current.get("cover_url"):
+                    continue
+                row["identity"] = {**current, "cover_url": url} if current else dict(identity)
+                row.setdefault("game", game)
+                row.setdefault("platform", platform)
+                table[key] = row
+                changed = True
+        if changed:
+            self.save()
+        return changed
+
+    def cover_budget(self) -> dict:
+        with self._lock:
+            row = self.settings.get("_cover_budget")
+            return dict(row) if isinstance(row, dict) else {}
+
+    def set_cover_budget(self, day: int, spent: int, until: float, *, reserve: bool) -> None:
+        """Reserve before provider I/O; settle exact usage with the batched miss save."""
+        with self._lock:
+            self.settings["_cover_budget"] = {"day": day, "spent": spent, "until": until}
+            if reserve:
+                self.save(raise_on_error=True)
+
+    def cover_lookup(self, platform: str, game: str) -> dict:
+        """When a provider last answered "no cover" for this game, and to what.
+
+        `{"checked": <unix time>, "term": <search term>}`, or `{}` when never.
+        Kept apart from `game_meta`, which holds only what a provider found,
+        so a miss is remembered across restarts without inventing an identity.
+        """
+        with self._lock:
+            row = (self.settings.get("cover_lookups") or {}).get(self._meta_key(platform, game))
+        return dict(row) if isinstance(row, dict) else {}
+
+    def note_cover_miss(self, platform: str, game: str, when: float, term: str) -> None:
+        """Remember a provider's "no cover" in memory; `save` writes it.
+
+        Not saved here: a lookup worker can record a miss a second, and each
+        save writes the whole state file. The worker saves once per batch.
+        """
+        with self._lock:
+            table = self.settings.setdefault("cover_lookups", {})
+            table[self._meta_key(platform, game)] = {"checked": round(float(when), 1),
+                                                     "term": str(term or "")}
+
+    def prune_cover_misses(self, older_than: float) -> int:
+        """Forget misses checked before `older_than`; they would be re-asked anyway."""
+        with self._lock:
+            table = self.settings.get("cover_lookups") or {}
+            stale = [k for k, v in table.items()
+                     if not isinstance(v, dict) or float(v.get("checked") or 0) < older_than]
+            for key in stale:
+                table.pop(key, None)
+        return len(stale)
+
     def game_meta(self, platform: str, game: str) -> dict:
         with self._lock:
             return dict((self.settings.get("game_meta") or {})

@@ -245,3 +245,71 @@ def test_service_refuses_a_library_server(tmp_path):
     service, _ = _service(tmp_path)
     with pytest.raises(ValueError):
         service.scrape_library_preview("no-such-library")
+
+
+def test_explicit_scrape_enriches_cover_only_identity(tmp_path, monkeypatch):
+    import threading
+    from romarr.metadata import GameInfo
+
+    service, _ = _service(tmp_path)
+    original = dict(IDENTITY, screenshot_url="", marquee_url="")
+    service.store.set_game_identity("snes", "Chrono Trigger (USA)", original)
+    monkeypatch.setattr(scrape_media, "kinds_for", lambda cfg: ("cover", "screenshot", "marquee"))
+    finished = threading.Event()
+    fetched = []
+    class Metadata:
+        def can_identify(self):
+            return True
+        def identify(self, **kwargs):
+            return GameInfo(title="Unverified title", cover_url="https://art.example/wrong.png",
+                            screenshot_url="https://art.example/shot.png",
+                            marquee_url="https://art.example/marquee.png")
+    service.metadata = Metadata()
+    def fake_run(items, identify, **kwargs):
+        try:
+            fetched.append(identify(items[0]))
+        finally:
+            kwargs["run_state"].state = "done"
+            finished.set()
+    monkeypatch.setattr(scrape_media, "run", fake_run)
+    service.scrape_library_start("shelf")
+    assert finished.wait(3)
+    [identity] = fetched
+    assert identity == dict(original, screenshot_url="https://art.example/shot.png",
+                            marquee_url="https://art.example/marquee.png")
+
+def test_scrape_enrichment_preserves_identity_saved_during_lookup(tmp_path):
+    service, _ = _service(tmp_path)
+    title, stem = "Chrono Trigger", "Chrono Trigger (USA)"
+    previous = {"title": "Earlier identity", "cover_url": "https://art.example/old.png"}
+    imported = {"title": "Verified identity", "cover_url": "https://art.example/verified.png",
+                "marquee_url": "https://art.example/verified-marquee.png"}
+    service.store.set_game_identity("snes", stem, previous)
+    observed = service._stored_identity("snes", title, stem)
+    assert observed == previous
+    # The import saves after Scrape reads its snapshot, before Scrape commits.
+    service.store.set_game_identity("snes", stem, imported)
+    provider = dict(previous, screenshot_url="https://art.example/shot.png",
+                    marquee_url="https://art.example/other-marquee.png")
+    result = service.store.merge_scrape_identity(
+        "snes", title, stem, provider, ["screenshot_url", "marquee_url"])
+    assert result == dict(imported, screenshot_url="https://art.example/shot.png")
+    assert service.store.game_meta("snes", stem)["identity"] == result
+    assert not service.store.game_meta("snes", title).get("identity")
+
+
+def test_cover_lookup_rechecks_scrape_after_provider_lock(tmp_path, monkeypatch):
+    from romarr import folder_covers
+
+    service, _ = _service(tmp_path)
+    class Metadata:
+        def identify_checked(self, **kwargs):
+            pytest.fail("cover paid for a lookup while an explicit scrape was active")
+    class AdmissionLock:
+        def __enter__(self):
+            service._scrape_run = scrape_media.Run()
+        def __exit__(self, *_):
+            pass
+    service.metadata = Metadata()
+    monkeypatch.setattr(service, "_PROVIDER_CALL_LOCK", AdmissionLock())
+    assert service._cover_lookup({"platform": "snes", "name": "Game", "filename": "Game.sfc"}) == folder_covers.BUSY

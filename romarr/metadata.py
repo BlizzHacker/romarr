@@ -152,6 +152,23 @@ def lookup_context(verification=None, filename: str = "", platform: str = "") ->
 
 # --- providers --------------------------------------------------------------
 
+#: Failures noted during one `Metadata.identify_checked` call, per thread.
+#: Providers never raise -- a lookup that fails returns an empty GameInfo,
+#: exactly like a game the provider does not know -- so a caller that keeps
+#: the answer (a cached "no cover") needs this to tell the two apart.
+_call_state = threading.local()
+
+#: A provider refused or could not be reached: worth retrying later.
+FAILED_NETWORK, FAILED_QUOTA, FAILED_AUTH = "network", "quota", "auth"
+
+
+def note_provider_failure(kind: str = FAILED_NETWORK) -> None:
+    """Record that a provider call failed, when someone on this thread asks."""
+    failures = getattr(_call_state, "failures", None)
+    if failures is not None:
+        failures.append(kind)
+
+
 def _get_json(url: str, headers: dict | None = None):
     request = urllib.request.Request(url)
     for name, value in (headers or {}).items():
@@ -161,8 +178,11 @@ def _get_json(url: str, headers: dict | None = None):
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         log.warning("metadata lookup rejected: HTTP %s", exc.code)
+        note_provider_failure(FAILED_QUOTA if exc.code == 429 else
+                              FAILED_AUTH if exc.code in (401, 403) else FAILED_NETWORK)
     except Exception as exc:
         log.warning("metadata lookup failed: %s", exc)
+        note_provider_failure()
     return None
 
 
@@ -334,6 +354,7 @@ def igdb_query(cfg: dict, endpoint: str, body: str, *, strict: bool = False) -> 
                   "as a bearer token", exc.__class__.__name__)
         bearer = secret
     if not bearer:
+        note_provider_failure(FAILED_AUTH)
         if strict:
             raise RuntimeError("IGDB authentication failed")
         return []
@@ -357,16 +378,20 @@ def igdb_query(cfg: dict, endpoint: str, body: str, *, strict: bool = False) -> 
                 try:
                     bearer = _igdb_bearer(client_id, secret, refresh=True)
                 except Exception:
+                    note_provider_failure(FAILED_AUTH)
                     if strict:
                         raise RuntimeError("IGDB authentication failed") from None
                     return []
                 continue
             log.warning("IGDB %s rejected: HTTP %s", endpoint, exc.code)
+            note_provider_failure(FAILED_QUOTA if exc.code == 429 else
+                                  FAILED_AUTH if exc.code in (401, 403) else FAILED_NETWORK)
             if strict:
                 raise RuntimeError(f"IGDB request failed with HTTP {exc.code}") from None
             return []
         except Exception as exc:
             log.warning("IGDB %s failed: %s", endpoint, exc)
+            note_provider_failure()
             if strict:
                 raise RuntimeError("IGDB request failed") from None
             return []
@@ -590,6 +615,7 @@ class Metadata:
         except Exception as exc:
             log.warning("metadata provider %r raised: %s", cfg.get("type"),
                         type(exc).__name__ if is_moby else exc)
+            note_provider_failure()
             return GameInfo()
 
     def identify(self, *, verification=None, filename: str = "",
@@ -621,6 +647,21 @@ class Metadata:
                         info = GameInfo(**{**info.__dict__, "cover_url": cover})
                 return GameInfo(**{**info.__dict__, "matched_by": how})
         return GameInfo(matched_by=how)
+
+    def identify_checked(self, **kwargs) -> tuple[GameInfo, tuple[str, ...]]:
+        """`identify`, plus the provider failures noted while it ran.
+
+        An empty failure tuple with a not-found answer is a real miss; any
+        failure (network, quota, auth) means the answer says nothing about
+        the game and should not be remembered as one.
+        """
+        _call_state.failures = []
+        try:
+            info = self.identify(**kwargs)
+        finally:
+            failures = tuple(_call_state.failures)
+            _call_state.failures = None
+        return info, failures
 
     def can_identify(self) -> bool:
         """Whether any enabled provider can name a game (not artwork-only)."""

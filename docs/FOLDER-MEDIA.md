@@ -37,6 +37,44 @@ games with no cover (or no screenshot or marquee, when those are on).
 - the run stops as soon as ScreenScraper says the daily quota is spent.
   Run it again tomorrow and it carries on with what is still missing.
 
+## Covers on the Library page
+
+Folder and RetroBat games show their box art on ROMarr's own **Library**
+page too. ROMarr looks for it on disk, in this order, and fetches nothing
+to do so:
+
+1. what the platform folder's `gamelist.xml` points the game at
+   (`<thumbnail>`, then `<boxart>`, then `<image>`), so art saved by Skraper
+   or another scraper under its own file names is found;
+2. `<system>/images/<rom name>-thumb.*` beside the ROMs;
+3. `downloaded_media/<system>/covers/<rom name>.*` (or under **ES-DE media
+   folder** when that is set).
+
+A game folder (`psx/Some Game/Some Game.cue`) is matched by its folder name
+as well as its launch file. Folder listings are cached briefly, so art that a
+scrape or another tool saves shows on the Library page within about ten
+seconds. When nothing is on disk, the cover a provider
+gave when the game was identified (at import, by **Scrape media**, or by an
+earlier lookup) is used instead.
+
+When there is neither, ROMarr asks your metadata provider (IGDB, for
+example) in the background, by title and platform. A trailing platform
+name such as ` - Xbox 360` is dropped before searching. The Library page
+does not wait: the cover appears the next time the page loads.
+
+- one game at a time, with a pause between lookups, and at most 500 waiting;
+- a cover found is saved in ROMarr's state file, so a restart does not ask
+  again. A "no cover" answer is saved too, and retried after 14 days, or
+  straight away when the name ROMarr would search for changes (a renamed
+  file, or better title cleaning in a newer ROMarr);
+- nothing is written into your ROM folders. To save art where a frontend
+  reads it, run **Scrape media**.
+
+Art is served only from inside the library path or its media folder, only
+as PNG, JPEG, GIF or WebP no larger than 10 MB, and only by a key that names
+a game ROMarr already lists. Artwork entries in `gamelist.xml` must be relative to the folder holding
+the list. Absolute paths and parent-directory references are ignored.
+
 ## What is never touched
 
 - A media file that already exists for a game, in any image format, is kept.
@@ -55,4 +93,7 @@ identified.
 
 `POST /api/v1/library/scrape` with `{"library": "<id>"}` previews;
 add `"apply": true` to start a run. `GET /api/v1/library/scrape/status`
-reports its progress.
+reports its progress. `GET /api/v1/library/cover?key=<key>` serves a
+folder game's cover; use the returned `cover` URL from
+`GET /api/v1/game` directly. If you need the opaque key for a local cover,
+extract its `key` query parameter; the full URL is not a key.
