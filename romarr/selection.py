@@ -195,7 +195,8 @@ def _scene_repack(lowered: str, platform) -> bool:
     if platform is None or platform.slug == "pc":
         return False
     words = f" {_normalise_marker(lowered)} "
-    if " repack " not in words or any(g in lowered for g in _PC_REPACKERS):
+    if " repack " not in words or any(
+            f" {_normalise_marker(g)} " in words for g in _PC_REPACKERS):
         return False
     own = {_normalise_marker(n) for n in (platform.slug, platform.name, *platform.aliases)}
     return any(n and f" {n} " in words for n in own)

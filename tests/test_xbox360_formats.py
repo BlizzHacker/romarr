@@ -693,5 +693,8 @@ def test_a_scene_repack_of_the_console_release_is_not_a_pc_repack():
     plain = score(_release("Forza.Horizon.2.XBOX360-iMARS"), "Forza Horizon 2", X360)
     assert score(_release("Forza.Horizon.2.REPACK.XBOX360-iMARS"), "Forza Horizon 2", X360) == plain
     for pc in ("Forza Horizon 2 [FitGirl Repack]", "Forza Horizon 2 Repack",
-               "Forza Horizon 2 XBOX360 FitGirl Repack"):
+               "Forza Horizon 2 XBOX360 FitGirl Repack", "Forza.Horizon.2.XBOX360.REPACK-DODI"):
         assert judge(_release(pc), "Forza Horizon 2", X360).points < 0, pc
+    # Repacker names are words, not substrings: "Kaos" is a repacker, "Chaos" a title.
+    chaos = score(_release("Chaos.Legion.REPACK.XBOX360-iMARS"), "Chaos Legion", X360)
+    assert chaos == score(_release("Chaos.Legion.XBOX360-iMARS"), "Chaos Legion", X360)
