@@ -1247,6 +1247,33 @@ class Store:
             table[key] = row
         self.save()
 
+    def merge_scrape_identity(self, platform: str, title: str, stem: str,
+                              identity: dict, fields: list[str]) -> dict:
+        """Fill requested media without replacing an identity saved during lookup."""
+        with self._lock:
+            table = self.settings.setdefault("game_meta", {})
+            for name in dict.fromkeys((title, stem)):
+                if not name:
+                    continue
+                row = table.get(self._meta_key(platform, name)) or {}
+                current = row.get("identity") or {}
+                if current.get("title") or current.get("cover_url"):
+                    merged = dict(current)
+                    merged.update({field: identity[field] for field in fields
+                                   if identity.get(field) and not current.get(field)})
+                    if merged == current:
+                        return merged
+                    break
+            else:
+                name, merged = title, dict(identity)
+            key = self._meta_key(platform, name)
+            row = dict(table.get(key) or {})
+            row.update({"identity": merged, "game": row.get("game") or name,
+                        "platform": row.get("platform") or platform})
+            table[key] = row
+        self.save()
+        return dict(merged)
+
     def merge_cover_identity(self, platform: str, keys, identity: dict) -> bool:
         """Store a looked-up identity for a game, never over a better one.
 

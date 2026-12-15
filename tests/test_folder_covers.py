@@ -732,6 +732,20 @@ def test_old_manual_import_cover_follows_exact_destination(tmp_path, lib):
     assert service.folder_cover_url(folder_game(unrelated)) == ""
 
 
+def test_old_import_with_ambiguous_method_marker_is_not_indexed(tmp_path, lib):
+    from romarr.store import Event
+    unrelated = write(lib / "snes/Other.sfc")
+    imported = write(lib / "snes/Other.sfc (copy) (USA).sfc")
+    service = make_service(tmp_path, lib, [folder_game(unrelated), folder_game(imported)])
+    service.store.set_game_identity("snes", "Old Title", {
+        "title": "Old Title", "cover_url": "https://covers.example/old-title.png",
+    })
+    service.store.record(Event(kind="imported", platform="snes", game="Old Title",
+                               detail=f"manual import (verified): {imported} (copy)"))
+    assert service.folder_cover_url(folder_game(unrelated)) == ""
+    assert service._cover_import_alias(str(imported), "snes") == ""
+
+
 def test_cover_budget_survives_restart(tmp_path, lib, monkeypatch):
     monkeypatch.setattr(folder_covers.CoverLookup, "DAILY_BUDGET", 1)
     for n in range(2):

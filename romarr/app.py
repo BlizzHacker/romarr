@@ -2063,10 +2063,11 @@ class ROMarr:
                 detail = str(event.get("detail") or "")
                 # Both import paths record the destination immediately before
                 # the parenthesised import method, followed by optional notes.
-                match = re.search(r" \((?:copy|move|hardlink|reflink|rename|symlink)\)(?: |$)", detail)
-                if match is None:
+                matches = list(re.finditer(
+                    r" \((?:copy|move|hardlink|reflink|rename|symlink)\)(?= |$)", detail))
+                if len(matches) != 1:
                     continue
-                dest = detail[:match.start()]
+                dest = detail[:matches[0].start()]
                 if dest.startswith(("manual import (", "P2P import (")):
                     _, sep, dest = dest.partition("): ")
                     if not sep:
@@ -9093,19 +9094,8 @@ class ROMarr:
                 info = metadata.identify(filename=rom.name, platform=platform)
                 if not info.found:
                     return stored
-                identity = _identity_row(info)
-                if stored:
-                    # Keep the verified import's identity and chosen cover.
-                    # Enrich only the requested media that did not exist yet.
-                    values = {field: identity[field] for field in missing_media
-                              if identity.get(field)}
-                    if not values:
-                        return stored
-                    current = self._stored_identity(platform, title, rom.stem) or stored
-                    identity = {**current, **{field: url for field, url in values.items()
-                                              if not current.get(field)}}
-                self.store.set_game_identity(platform, title, identity)
-                return identity
+                return self.store.merge_scrape_identity(
+                    platform, title, rom.stem, _identity_row(info), missing_media)
 
         def job():
             try:

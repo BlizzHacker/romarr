@@ -278,6 +278,26 @@ def test_explicit_scrape_enriches_cover_only_identity(tmp_path, monkeypatch):
     assert identity == dict(original, screenshot_url="https://art.example/shot.png",
                             marquee_url="https://art.example/marquee.png")
 
+def test_scrape_enrichment_preserves_identity_saved_during_lookup(tmp_path):
+    service, _ = _service(tmp_path)
+    title, stem = "Chrono Trigger", "Chrono Trigger (USA)"
+    previous = {"title": "Earlier identity", "cover_url": "https://art.example/old.png"}
+    imported = {"title": "Verified identity", "cover_url": "https://art.example/verified.png",
+                "marquee_url": "https://art.example/verified-marquee.png"}
+    service.store.set_game_identity("snes", stem, previous)
+    observed = service._stored_identity("snes", title, stem)
+    assert observed == previous
+    # The import saves after Scrape reads its snapshot, before Scrape commits.
+    service.store.set_game_identity("snes", stem, imported)
+    provider = dict(previous, screenshot_url="https://art.example/shot.png",
+                    marquee_url="https://art.example/other-marquee.png")
+    result = service.store.merge_scrape_identity(
+        "snes", title, stem, provider, ["screenshot_url", "marquee_url"])
+    assert result == dict(imported, screenshot_url="https://art.example/shot.png")
+    assert service.store.game_meta("snes", stem)["identity"] == result
+    assert not service.store.game_meta("snes", title).get("identity")
+
+
 def test_cover_lookup_rechecks_scrape_after_provider_lock(tmp_path, monkeypatch):
     from romarr import folder_covers
 
