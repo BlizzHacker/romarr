@@ -94,5 +94,6 @@ identified.
 `POST /api/v1/library/scrape` with `{"library": "<id>"}` previews;
 add `"apply": true` to start a run. `GET /api/v1/library/scrape/status`
 reports its progress. `GET /api/v1/library/cover?key=<key>` serves a
-folder game's cover; the key comes from the `cover` field of
-`GET /api/v1/game` and is never a path.
+folder game's cover; use the returned `cover` URL from
+`GET /api/v1/game` directly. If you need the opaque key for a local cover,
+extract its `key` query parameter; the full URL is not a key.

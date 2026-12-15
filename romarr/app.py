@@ -2043,8 +2043,35 @@ class ROMarr:
             identity = (self.store.game_meta(slug, key) or {}).get("identity") or {}
             if url := self._safe_cover_url(identity.get("cover_url")):
                 return url
+        if alias := self._cover_import_alias(game.local_path, slug):
+            identity = (self.store.game_meta(slug, alias) or {}).get("identity") or {}
+            if url := self._safe_cover_url(identity.get("cover_url")):
+                return url
         self._request_cover_lookup(game, slug)
         return ""
+
+    def _cover_import_alias(self, path: str, platform: str) -> str:
+        """Recover old import identities using an exact destination, not a title guess."""
+        cached = getattr(self, "_cover_import_aliases", None)
+        if cached is None or time.monotonic() - cached[0] >= 10:
+            aliases = {}
+            for event in self.store.history(2000, kind="imported"):
+                detail = str(event.get("detail") or "")
+                # Both import paths record the destination immediately before
+                # the parenthesised import method, followed by optional notes.
+                match = re.search(r" \((?:copy|move|hardlink|reflink|rename|symlink)\)(?: |$)", detail)
+                if match is None:
+                    continue
+                dest = detail[:match.start()]
+                if dest.startswith(("manual import (", "P2P import (")):
+                    _, sep, dest = dest.partition("): ")
+                    if not sep:
+                        continue
+                if Path(dest).is_absolute():
+                    key = (str(event.get("platform") or "").casefold(), os.path.normcase(dest))
+                    aliases.setdefault(key, str(event.get("game") or ""))
+            cached = self._cover_import_aliases = (time.monotonic(), aliases)
+        return cached[1].get((platform, os.path.normcase(path)), "")
 
     @staticmethod
     def _cover_identity_keys(game) -> tuple[str, ...]:
@@ -2140,6 +2167,9 @@ class ROMarr:
             return folder_covers.LOOKED_UP
         platform, name = job["platform"], job["name"]
         with self._PROVIDER_CALL_LOCK:
+            run = getattr(self, "_scrape_run", None)
+            if run is not None and run.state == "running":
+                return folder_covers.BUSY
             info, failures = metadata.identify_checked(filename=job["filename"],
                                                        platform=platform)
         if info.found and info.cover_url:
@@ -9028,7 +9058,10 @@ class ROMarr:
                                   root=root)[:limit]
         with self._metadata_lock:
             metadata = self.metadata
-        with self._lock:
+        # Check admission under the same lock as the provider calls. The
+        # worker checks again after acquiring it, so it cannot slip past a
+        # scrape that began while it was waiting behind an import.
+        with self._PROVIDER_CALL_LOCK, self._lock:
             current = getattr(self, "_scrape_run", None)
             if current is not None and current.state == "running":
                 raise RuntimeError("a media scrape is already running")
@@ -9040,18 +9073,30 @@ class ROMarr:
             # The quota check after each game reads this game's lookup only.
             retro_metadata.reset_screenscraper_status()
             rom = Path(item["path"])
-            stored = self._stored_identity(item.get("platform") or "", rom.stem,
-                                           str(item.get("title") or ""))
-            if stored:
+            platform = item.get("platform") or ""
+            title = str(item.get("title") or rom.stem)
+            stored = self._stored_identity(platform, title, rom.stem)
+            missing_media = [kind + "_url" for kind in item["missing"]
+                             if not scrape_media._url_for(stored, kind)]
+            if not missing_media or metadata is None or not metadata.can_identify():
                 return stored
-            if metadata is None or not metadata.can_identify():
-                return {}
-            info = metadata.identify(filename=rom.name, platform=item.get("platform") or "")
-            if not info.found:
-                return {}
-            identity = _identity_row(info)
-            self.store.set_game_identity(item.get("platform") or "", rom.stem, identity)
-            return identity
+            with self._PROVIDER_CALL_LOCK:
+                info = metadata.identify(filename=rom.name, platform=platform)
+                if not info.found:
+                    return stored
+                identity = _identity_row(info)
+                if stored:
+                    # Keep the verified import's identity and chosen cover.
+                    # Enrich only the requested media that did not exist yet.
+                    values = {field: identity[field] for field in missing_media
+                              if identity.get(field)}
+                    if not values:
+                        return stored
+                    current = self._stored_identity(platform, title, rom.stem) or stored
+                    identity = {**current, **{field: url for field, url in values.items()
+                                              if not current.get(field)}}
+                self.store.set_game_identity(platform, title, identity)
+                return identity
 
         def job():
             try:
@@ -10309,6 +10354,10 @@ class ROMarr:
                     return
                 identity = _identity_row(info)
                 self.store.set_game_identity(platform, game, identity)
+                if destination and not Path(destination).is_dir():
+                    alias = Path(destination).stem
+                    if alias.casefold() != game.casefold():
+                        self.store.set_game_identity(platform, alias, identity)
                 # A folder library that scrapes media gets this game's art
                 # now, from the answer just paid for (#542).
                 if destination and scrape_media.style_for(library_cfg or {}):

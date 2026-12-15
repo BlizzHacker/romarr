@@ -623,6 +623,8 @@ def test_an_exact_name_wins_over_a_case_folded_one():
 @pytest.mark.skipif(os.name == "nt", reason="needs a case-sensitive filesystem")
 def test_games_differing_only_in_case_keep_their_own_covers(lib):
     upper = write(lib / "snes" / "Game.sfc")
+    if upper.with_name("game.sfc").exists():
+        pytest.skip("needs a case-sensitive filesystem")
     lower = write(lib / "snes" / "game.sfc")
     write(lib / "snes" / "a.png", PNG)
     write(lib / "snes" / "b.png", JPG)
@@ -692,3 +694,28 @@ def test_the_shared_cover_index_is_created_once(tmp_path, lib):
     for thread in threads:
         thread.join()
     assert len({id(index) for index in seen}) == 1
+
+
+@pytest.mark.parametrize(("extra", "accepted"), [(0, True), (1, False)])
+def test_cover_size_boundary(lib, extra, accepted):
+    art = write(lib / "snes/images/Game-thumb.png", PNG)
+    with art.open("r+b") as image:
+        image.truncate(folder_covers.MAX_IMAGE_BYTES + extra)
+    result = folder_covers.read_image(art, (lib.resolve(),))
+    assert (result is not None) is accepted
+    if accepted:
+        assert len(result[0]) == folder_covers.MAX_IMAGE_BYTES
+
+
+def test_old_manual_import_cover_follows_exact_destination(tmp_path, lib):
+    from romarr.store import Event
+    renamed = write(lib / "snes/Chrono Trigger (USA).sfc")
+    unrelated = write(lib / "snes/Another.sfc")
+    service = make_service(tmp_path, lib, [folder_game(renamed), folder_game(unrelated)])
+    service.store.set_game_identity("snes", "Chrono", {
+        "title": "Chrono Trigger", "cover_url": "https://covers.example/chrono.png",
+    })
+    service.store.record(Event(kind="imported", platform="snes", game="Chrono",
+                               detail=f"manual import (verified): {renamed} (copy) "))
+    assert service.folder_cover_url(folder_game(renamed)) == "https://covers.example/chrono.png"
+    assert service.folder_cover_url(folder_game(unrelated)) == ""
