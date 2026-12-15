@@ -62,12 +62,16 @@ never after the launch file inside, which would give every XEX game the same
 
 On **Settings → Libraries**, press **Scrape media** on the library's row.
 The preview reads the disk only and spends no provider quota: it lists the
-games with no cover (or no screenshot or marquee, when those are on).
-**Scrape** then fetches them in the background:
+games with no cover (or no screenshot or marquee, when those are on), and
+games whose gamelist entry lacks a name, date, genre or description that
+ROMarr already knows (identified after their art was saved). **Scrape** then
+fetches them in the background:
 
 - one game at a time, with a pause between lookups;
 - at most 200 games per run (`limit` on the API, up to 2,000);
 - a game identified at import, by hash, costs no lookup at all;
+- a game that only needs gamelist fields costs no lookup either: they come
+  from what ROMarr already stored;
 - the run stops as soon as ScreenScraper says the daily quota is spent.
   Run it again tomorrow and it carries on with what is still missing.
 

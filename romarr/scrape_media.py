@@ -346,20 +346,51 @@ def _gamelist_mode(path: Path) -> int:
 
 # --- planning and running -----------------------------------------------------
 
-def plan(rows: list[dict], style: str, kinds=KINDS, *, root: Path | None = None) -> list[dict]:
+def plan(rows: list[dict], style: str, kinds=KINDS, *, root: Path | None = None,
+         known=None) -> list[dict]:
     """What a run would fetch: each ROM missing at least one wanted kind.
 
-    Reads only the disk, so a preview costs no provider quota.
+    With `known(row)` (the identity ROMarr already holds for a game, or {}),
+    also each game whose gamelist entry lacks a field that identity fills:
+    a game identified after its art was saved (Sonic's release date) gets it
+    from the next run, at no provider cost. A field nobody knows never makes
+    a game reappear.
+
+    Reads only the disk and stored identities, so a preview costs no
+    provider quota.
     """
     out = []
+    entries: dict[Path, dict] = {}
+
+    def listed(gamelist: Path) -> dict:
+        if gamelist not in entries:
+            try:
+                root_el = _read_gamelist(gamelist)
+            except (OSError, ValueError, ET.ParseError):
+                root_el = ET.Element("gameList")
+            entries[gamelist] = {(g.findtext("path") or "").strip(): g
+                                 for g in root_el.findall("game")}
+        return entries[gamelist]
+
     for row in rows:
         rom = Path(str(row.get("path") or ""))
         if not rom.name:
             continue
         folder = str(row.get("folder") or "")
-        system_dir, stem, _ = game_key(rom, folder)
+        system_dir, stem, entry_path = game_key(rom, folder)
         wanted = targets(style, rom, kinds, root=root, folder=folder)
         missing = [t.kind for t in wanted if t.existing() is None]
+        if not missing and known is not None:
+            fields = gamelist_fields(known(row) or {})
+            game = listed(gamelist_path(style, system_dir, root=root)).get(entry_path)
+            if fields and (game is None or any(
+                    not (game.findtext(tag) or "").strip() for tag in fields)):
+                missing = []
+                out.append({"title": row.get("title") or stem, "file": rom.name,
+                            "path": str(rom), "folder": folder,
+                            "platform": row.get("platform") or "",
+                            "system": system_of(system_dir), "missing": missing})
+                continue
         if missing:
             out.append({"title": row.get("title") or stem, "file": rom.name,
                         "path": str(rom), "folder": folder,

@@ -9119,6 +9119,14 @@ class ROMarr:
                     return identity
         return {}
 
+    def _scrape_known(self, row: dict) -> dict:
+        """The identity already stored for a scrape row (no provider call)."""
+        rom = Path(str(row.get("path") or ""))
+        folder = str(row.get("folder") or "")
+        name = Path(folder).name if folder else rom.stem
+        return self._stored_identity(str(row.get("platform") or ""),
+                                     str(row.get("title") or name), name)
+
     def _scrape_one(self, cfg: dict, rom: Path, identity: dict) -> None:
         """Save media for one imported ROM from an identity already fetched."""
         style = scrape_media.style_for(cfg)
@@ -9139,7 +9147,8 @@ class ROMarr:
         style = self._scrape_style(cfg, style)
         root = scrape_media.media_root(cfg, self.library_root(cfg))
         rows = self._scrape_rows(cfg, platform)
-        items = scrape_media.plan(rows, style, scrape_media.kinds_for(cfg), root=root)
+        items = scrape_media.plan(rows, style, scrape_media.kinds_for(cfg), root=root,
+                                  known=self._scrape_known)
         with self._metadata_lock:
             metadata = self.metadata
         return {"library": cfg.get("name") or library_id, "style": style,
@@ -9164,7 +9173,7 @@ class ROMarr:
         root = scrape_media.media_root(cfg, self.library_root(cfg))
         kinds = scrape_media.kinds_for(cfg)
         items = scrape_media.plan(self._scrape_rows(cfg, platform), style, kinds,
-                                  root=root)[:limit]
+                                  root=root, known=self._scrape_known)[:limit]
         with self._metadata_lock:
             metadata = self.metadata
         # Check admission under the same lock as the provider calls. The

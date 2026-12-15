@@ -339,3 +339,34 @@ def test_cover_lookup_rechecks_scrape_after_provider_lock(tmp_path, monkeypatch)
     service.metadata = Metadata()
     monkeypatch.setattr(service, "_PROVIDER_CALL_LOCK", AdmissionLock())
     assert service._cover_lookup({"platform": "snes", "name": "Game", "filename": "Game.sfc"}) == folder_covers.BUSY
+
+
+def test_a_game_with_its_art_is_revisited_for_what_its_gamelist_lacks(tmp_path):
+    """Sonic's art was saved before ROMarr knew its release date; the next
+    run (art and all) left the gamelist entry dateless, because only games
+    missing art were planned."""
+    sonic = rom(tmp_path, name="Sonic.iso")
+    undated = rom(tmp_path, name="Undated.iso")
+    images = sonic.parent / "images"
+    images.mkdir()
+    for name in ("Sonic", "Undated"):
+        (images / f"{name}-thumb.jpg").write_bytes(JPG)
+    scrape_media.merge_gamelist(sonic.parent / "gamelist.xml", [
+        {"path": "./Sonic.iso", "name": "Sonic the Hedgehog"},
+        {"path": "./Undated.iso", "name": "Undated"}])
+    identities = {"Sonic": {"title": "Sonic the Hedgehog", "released": "2006-11-14"},
+                  "Undated": {"title": "Undated"}}
+    rows = [{"path": str(sonic), "title": "Sonic"}, {"path": str(undated), "title": "Undated"}]
+    known = lambda row: identities[row["title"]]
+
+    items = scrape_media.plan(rows, "legacy", ("cover",), known=known)
+
+    assert [(i["file"], i["missing"]) for i in items] == [("Sonic.iso", [])]
+    fetched = []
+    state = scrape_media.run(items, lambda item: identities[item["title"]], style="legacy",
+                             kinds=("cover",), fetch=fetched.append, pause=0)
+    assert state.state == "done" and fetched == []                  # the art is left alone
+    game = ET.parse(sonic.parent / "gamelist.xml").getroot().find("game")
+    assert game.findtext("releasedate") == "20061114T000000"
+    # Now complete: nothing is planned again, and a field nobody knows never was.
+    assert scrape_media.plan(rows, "legacy", ("cover",), known=known) == []
