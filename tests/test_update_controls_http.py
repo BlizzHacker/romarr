@@ -797,6 +797,7 @@ def test_friend_transfer_admission_during_lxc_update(monkeypatch, tmp_path, rese
     transfers = []
     peer = SimpleNamespace(peer_id="peer", kind="romarr", name="peer")
     service = SimpleNamespace(store=SimpleNamespace(path=tmp_path / "romarr.json"),
+                              downloads_allowed=lambda: True,
                               _lock=threading.Lock(),
                               _p2p_state=lambda: (transfers, set()),
                               _friend=lambda _: (peer, ""),
@@ -835,6 +836,7 @@ def test_bulk_friend_sync_reports_lxc_update(monkeypatch, tmp_path, reservations
         _ensure_p2p_worker=lambda: None,
         _friend_shelves={},
         _library_cache=([], None, None),
+        downloads_allowed=lambda: True,
         friend_shelf=lambda *args, **kwargs: shelf,
     )
     service.friend_fetch = ROMarr.friend_fetch.__get__(service)

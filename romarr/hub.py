@@ -1508,6 +1508,18 @@ def _plugin_supports_platform(plugin, platform: str | None) -> bool:
     return True
 
 
+def has_download_plugin() -> bool:
+    """Check installed manifests for enabled ROM Hub acquisition capabilities."""
+    try:
+        _, registry = _import()
+        healthy, _ = _inspect_registry(registry)
+        return any(plugin.enabled is True
+                   and ({"importer", "torrent"} & plugin.manifest.capabilities.keys())
+                   for plugin in healthy.values())
+    except Exception:
+        return False
+
+
 def searchable_plugins() -> list[str]:
     """Slugs of installed, enabled plugins that declare `search`."""
     try:

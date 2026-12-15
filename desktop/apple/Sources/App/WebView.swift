@@ -57,8 +57,11 @@ struct WebView {
             let userInitiated = navigationAction.navigationType == .linkActivated
             switch model.policy.decide(url, isMainFrame: mainFrame, userInitiated: userInitiated) {
             case .allow:
-                // `<a download>` (the backup buttons) must become a file, not a page.
-                return navigationAction.shouldPerformDownload ? .download : .allow
+                // Only ROMarr backup/support-bundle exports may become downloads.
+                if navigationAction.shouldPerformDownload {
+                    return model.policy.allowsConfigExport(url) ? .download : .cancel
+                }
+                return .allow
             case .askSignIn:
                 model.pendingSignIn = url
                 return .cancel
@@ -70,13 +73,15 @@ struct WebView {
             }
         }
 
-        /// Responses the web view cannot show, or that the server marks as attachments, are saved as files.
+        /// Only ROMarr config backups and support bundles are saved as files; media downloads are blocked.
         func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
-            if !navigationResponse.canShowMIMEType { return .download }
+            if !navigationResponse.canShowMIMEType {
+                return model.policy.allowsConfigExport(navigationResponse.response.url) ? .download : .cancel
+            }
             if let http = navigationResponse.response as? HTTPURLResponse,
                let disposition = http.value(forHTTPHeaderField: "Content-Disposition"),
                disposition.trimmingCharacters(in: .whitespaces).lowercased().hasPrefix("attachment") {
-                return .download
+                return model.policy.allowsConfigExport(navigationResponse.response.url) ? .download : .cancel
             }
             return .allow
         }

@@ -41,6 +41,23 @@ final class NavigationPolicyTests: XCTestCase {
         XCTAssertEqual(policy.decide(URL(string: "about:blank")!, isMainFrame: true, userInitiated: false), .allow)
     }
 
+    func testExportsRequireAnExactPathOnTheChosenOrigin() {
+        var policy = NavigationPolicy(server: URL(string: "https://romarr.example.com")!)
+        policy.approve("auth.example.com")
+        XCTAssertTrue(policy.allowsConfigExport(URL(string: "https://romarr.example.com:443/api/v1/backup")))
+        XCTAssertTrue(policy.allowsConfigExport(URL(string: "https://romarr.example.com/api/v1/frontend/export?section=all")))
+        XCTAssertTrue(policy.allowsConfigExport(URL(string: "https://romarr.example.com/api/v1/frontend/portable?format=retroarch")))
+        XCTAssertFalse(policy.allowsConfigExport(URL(string: "https://auth.example.com/api/v1/frontend/portable")))
+        XCTAssertFalse(policy.allowsConfigExport(URL(string: "https://romarr.example.com/api/v1/frontend/portable-extra")))
+        XCTAssertFalse(policy.allowsConfigExport(URL(string: "https://romarr.example.com/api/v1/export-media")))
+        XCTAssertFalse(policy.allowsConfigExport(URL(string: "https://auth.example.com/api/v1/backup")))
+        XCTAssertFalse(policy.allowsConfigExport(URL(string: "https://romarr.example.com:8686/api/v1/backup")))
+
+        let local = NavigationPolicy(server: URL(string: "http://127.0.0.1:49210")!)
+        XCTAssertTrue(local.allowsConfigExport(URL(string: "http://127.0.0.1:49210/api/v1/health/support-bundle")))
+        XCTAssertFalse(local.allowsConfigExport(URL(string: "http://127.0.0.1:49211/api/v1/health/support-bundle")))
+    }
+
     func testStandaloneLoopbackAllowsOnlyItsOwnPort() {
         let local = URL(string: "http://127.0.0.1:49210")!
         let policy = NavigationPolicy(server: local)

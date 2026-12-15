@@ -30,6 +30,22 @@ struct NavigationPolicy {
         approvedAuthorities.insert(authority.lowercased())
     }
 
+    /// Only the chosen server may save ROMarr configuration files from the WebView.
+    func allowsConfigExport(_ url: URL?) -> Bool {
+        guard let url, url.user == nil, url.password == nil else { return false }
+        let fromServer = ServerAddress.authority(of: url) == serverAuthority
+        let fromLoopback = loopbackAuthority != nil
+            && ServerAddress.loopbackAuthority(of: url) == loopbackAuthority
+        guard fromServer || fromLoopback else { return false }
+        switch url.path {
+        case "/api/v1/backup", "/api/v1/health/support-bundle",
+             "/api/v1/export", "/api/v1/frontend/export", "/api/v1/frontend/portable":
+            return true
+        default:
+            return false
+        }
+    }
+
     func decide(_ url: URL, isMainFrame: Bool, userInitiated: Bool) -> NavigationDecision {
         let scheme = url.scheme?.lowercased() ?? ""
         switch scheme {
