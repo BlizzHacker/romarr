@@ -326,10 +326,11 @@ def test_lookup_filename_drops_a_trailing_platform_name_only(name, file_name, pa
 def test_lookup_queue_is_bounded_and_deduplicated():
     gate = threading.Event()
     seen = []
-    worker = folder_covers.CoverLookup(lambda job: (gate.wait(2), seen.append(job["n"])),
+    started = threading.Event()
+    worker = folder_covers.CoverLookup(lambda job: (started.set(), gate.wait(10), seen.append(job["n"])),
                                        pause=0, max_pending=2)
     assert worker.request("a", {"n": "a"})
-    folder_covers.time.sleep(0.05)        # "a" is now running
+    assert started.wait(5)
     assert not worker.request("a", {"n": "a"})
     assert worker.request("b", {"n": "b"}) and worker.request("c", {"n": "c"})
     assert not worker.request("d", {"n": "d"})
@@ -549,16 +550,26 @@ def test_a_lookup_never_replaces_a_stored_cover(tmp_path):
 
 
 def test_misses_are_saved_in_one_batch_and_kept_out_of_settings(tmp_path, lib, monkeypatch):
-    # A real pause between lookups, so the page queues all five games first.
-    monkeypatch.setattr(folder_covers.CoverLookup, "PAUSE", 0.05)
     games = [folder_game(write(lib / "snes" / f"Unknown {n}.sfc")) for n in range(5)]
     service = make_service(tmp_path, lib, games)
     service.metadata = FakeMetadata({})
     saves = []
     real_save = service.store.save
-    monkeypatch.setattr(service.store, "save", lambda: (saves.append(1), real_save())[1])
-    service.library_view(limit=10)
+    def save(**kwargs):
+        if not kwargs.get("raise_on_error"):
+            saves.append(1)
+        return real_save(**kwargs)
+
+    monkeypatch.setattr(service.store, "save", save)
+    gate = threading.Event()
+    lookup = service._cover_lookup
+    monkeypatch.setattr(service, "_cover_lookup", lambda job: (gate.wait(10), lookup(job))[1])
+    try:
+        service.library_view(limit=10)
+    finally:
+        gate.set()
     assert service._cover_lookups.wait(5)
+    assert "_cover_budget" not in service.safe_settings()
     assert len(saves) == 1                       # one write for five misses
     assert len(service.store.settings["cover_lookups"]) == 5
     assert "cover_lookups" not in service.safe_settings()
@@ -719,3 +730,37 @@ def test_old_manual_import_cover_follows_exact_destination(tmp_path, lib):
                                detail=f"manual import (verified): {renamed} (copy) "))
     assert service.folder_cover_url(folder_game(renamed)) == "https://covers.example/chrono.png"
     assert service.folder_cover_url(folder_game(unrelated)) == ""
+
+
+def test_cover_budget_survives_restart(tmp_path, lib, monkeypatch):
+    monkeypatch.setattr(folder_covers.CoverLookup, "DAILY_BUDGET", 1)
+    for n in range(2):
+        game = xbox_game(lib, f"Game {n}", f"Game {n}.iso")
+        service = make_service(tmp_path, lib, [game])
+        service.metadata = FakeMetadata({})
+        service.library_view(limit=10)
+        assert service._cover_lookups.wait(5)
+        assert len(service.metadata.asked) == 1 - n
+        service.close()
+
+
+def test_cover_shutdown_cancels_queued_and_flushes():
+    seen, saves = [], []
+    started, release = threading.Event(), threading.Event()
+
+    def lookup(job):
+        started.set()
+        release.wait(10)
+        seen.append(job)
+        return folder_covers.LOOKED_UP
+
+    worker = folder_covers.CoverLookup(lookup, pause=60, flush=lambda: saves.append(1))
+    try:
+        assert worker.request("a", {"n": 1}) and started.wait(5)
+        assert worker.request("b", {"n": 2})
+        worker.close(timeout=0)
+        assert not worker.request("c", {})
+    finally:
+        release.set()
+    worker.close()
+    assert worker.wait(1) and seen == [{"n": 1}] and saves == [1]

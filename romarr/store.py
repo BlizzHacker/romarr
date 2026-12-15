@@ -1278,6 +1278,18 @@ class Store:
             self.save()
         return changed
 
+    def cover_budget(self) -> dict:
+        with self._lock:
+            row = self.settings.get("_cover_budget")
+            return dict(row) if isinstance(row, dict) else {}
+
+    def set_cover_budget(self, day: int, spent: int, until: float, *, reserve: bool) -> None:
+        """Reserve before provider I/O; settle exact usage with the batched miss save."""
+        with self._lock:
+            self.settings["_cover_budget"] = {"day": day, "spent": spent, "until": until}
+            if reserve:
+                self.save(raise_on_error=True)
+
     def cover_lookup(self, platform: str, game: str) -> dict:
         """When a provider last answered "no cover" for this game, and to what.
 

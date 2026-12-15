@@ -1841,6 +1841,10 @@ class ROMarr:
         closed = getattr(self, "_closed", None)
         if closed is not None:
             closed.set()
+        with self._COVER_WORKER_LOCK:
+            worker = getattr(self, "_cover_lookups", None)
+        if worker is not None:
+            worker.close()
         refresh = getattr(self, "_refresh_now", None)
         if refresh is not None:
             refresh.set()
@@ -2144,7 +2148,11 @@ class ROMarr:
             worker = getattr(self, "_cover_lookups", None)
             if worker is None:
                 worker = self._cover_lookups = folder_covers.CoverLookup(
-                    self._cover_lookup, flush=self._flush_cover_lookups)
+                    self._cover_lookup, flush=self._flush_cover_lookups,
+                    budget_state=self.store.cover_budget(), persist=self.store.set_cover_budget)
+                closed = getattr(self, "_closed", None)
+                if closed is not None and closed.is_set():
+                    worker.close()
             return worker
 
     def _cover_lookup(self, job: dict) -> str:
@@ -2999,6 +3007,7 @@ class ROMarr:
         out.pop("owned_devices", None)
         # Bookkeeping for background cover lookups: no setting, and on a large
         # library it would be most of this payload.
+        out.pop("_cover_budget", None)
         out.pop("cover_lookups", None)
         # Handheld Sync keeps its RomM token in its own secret store; only its
         # two plain settings are ever shown here, whatever an old file holds.

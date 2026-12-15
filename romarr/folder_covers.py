@@ -491,7 +491,7 @@ class CoverLookup:
 
     def __init__(self, lookup, *, flush=None, pause: float | None = None,
                  max_pending: int | None = None, daily_budget: int | None = None,
-                 backoff: float | None = None, clock=time.time):
+                 backoff: float | None = None, clock=time.time, budget_state=None, persist=None):
         self._lookup = lookup
         self._flush = flush
         self._pause = self.PAUSE if pause is None else pause
@@ -506,6 +506,25 @@ class CoverLookup:
         self._paused_until = 0.0
         self._day = -1
         self._spent = 0
+        self._closed = threading.Event()
+        self._persist = persist
+        if budget_state:
+            try:
+                self._day = int(budget_state["day"])
+                self._spent = max(0, int(budget_state["spent"]))
+                self._paused_until = float(budget_state["until"])
+            except (KeyError, ValueError, TypeError, OverflowError):
+                self._paused_until = _next_utc_midnight(clock())
+        self._reserved = self._spent
+
+    def close(self, timeout: float = 5.0) -> None:
+        """Cancel queued work and allow the current callback to flush and exit."""
+        with self._lock:
+            self._closed.set()
+            self._pending.clear()
+            thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
 
     def paused_until(self) -> float:
         """Unix time before which no lookup is queued, or 0."""
@@ -515,7 +534,7 @@ class CoverLookup:
     def request(self, key: str, job: dict) -> bool:
         """Queue one lookup; False when paused, already queued, or full."""
         with self._lock:
-            if self._clock() < self._paused_until:
+            if self._closed.is_set() or self._clock() < self._paused_until:
                 return False
             if key == self._running or key in self._pending or len(self._pending) >= self._max:
                 return False
@@ -542,7 +561,7 @@ class CoverLookup:
             now = self._clock()
             day = int(now // 86400)
             if day != self._day:
-                self._day, self._spent = day, 0
+                self._day, self._spent, self._reserved = day, 0, 0
             if self._spent >= self._budget:
                 self._stop(_next_utc_midnight(now))
             if not self._pending or now < self._paused_until:
@@ -569,6 +588,9 @@ class CoverLookup:
     def _flush_now(self) -> None:
         if self._flush is not None:
             try:
+                if self._persist is not None:
+                    self._persist(self._day, self._spent, self._paused_until, reserve=False)
+                    self._reserved = self._spent
                 self._flush()
             except Exception:  # a failed save is retried at the next flush
                 log.warning("could not save cover lookups", exc_info=True)
@@ -579,7 +601,13 @@ class CoverLookup:
             while (taken := self._take()) is not None:
                 key, job = taken
                 try:
-                    outcome = self._lookup(job)
+                    # Only the worker writes counters. Never block the request
+                    # lock on storage. A crash forfeits at most one batch.
+                    if self._persist is not None and self._spent > self._reserved:
+                        limit = min(self._budget, self._spent + self.FLUSH_EVERY - 1)
+                        self._persist(self._day, limit, self._paused_until, reserve=True)
+                        self._reserved = limit
+                    outcome = BUSY if self._closed.is_set() else self._lookup(job)
                 except Exception:  # enhancement only: a failed lookup leaves the card blank
                     log.debug("cover lookup failed for %s", key, exc_info=True)
                     outcome = FAILED
@@ -588,7 +616,7 @@ class CoverLookup:
                 if done % self.FLUSH_EVERY == 0:
                     self._flush_now()
                 if self._pause:
-                    time.sleep(self._pause)
+                    self._closed.wait(self._pause)
         finally:
             self._flush_now()
             with self._lock:
