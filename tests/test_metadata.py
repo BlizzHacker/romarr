@@ -350,3 +350,49 @@ def test_igdb_identify_keeps_the_release_date(monkeypatch):
     monkeypatch.setattr(metadata, "igdb_query", lambda cfg, endpoint, body: [
         {"name": "Undated", "first_release_date": "soon"}])
     assert metadata._igdb({}, "Undated").released == ""
+
+
+#: IGDB's real answer to `search "Sonic the Hedgehog"`, trimmed: the first
+#: text match is an undated PC entry, and the Xbox 360 game is further down.
+SONIC_ROWS = [
+    {"name": "Sonic The Hedgehog", "platforms": [{"name": "PC (Microsoft Windows)"}]},
+    {"name": "Sonic the Hedgehog", "first_release_date": 694137600,
+     "platforms": [{"name": "Handheld Electronic LCD"}]},
+    {"name": "Sonic the Hedgehog", "first_release_date": 1163462400,
+     "platforms": [{"name": "Xbox 360"}, {"name": "PlayStation 3"}],
+     "release_dates": [{"date": 1170201600, "platform": {"name": "PlayStation 3"}},
+                       {"date": 1163462400, "platform": {"name": "Xbox 360"}}]},
+]
+
+
+def test_igdb_identify_prefers_the_requested_platform(monkeypatch):
+    from romarr import metadata
+
+    asked = []
+    monkeypatch.setattr(metadata, "igdb_query",
+                        lambda cfg, endpoint, body: asked.append(body) or SONIC_ROWS)
+    got = metadata._igdb({}, "Sonic the Hedgehog", {"platform": "xbox360"})
+    assert (got.title, got.released) == ("Sonic the Hedgehog", "2006-11-14")
+    assert "limit 10" in asked[0] and "platforms.name" in asked[0]
+
+
+def test_igdb_year_is_the_release_on_that_platform(monkeypatch):
+    """Resident Evil Zero's entry covers the 2002 GameCube original and the
+    2016 remaster ports; an Xbox 360 copy is the 2016 one."""
+    from romarr import metadata
+
+    monkeypatch.setattr(metadata, "igdb_query", lambda cfg, endpoint, body: [
+        {"name": "Resident Evil Zero", "first_release_date": 1037923200,
+         "platforms": [{"name": "Nintendo GameCube"}, {"name": "Xbox 360"}],
+         "release_dates": [{"date": 1037923200, "platform": {"name": "Nintendo GameCube"}},
+                           {"date": 1453161600, "platform": {"name": "Xbox 360"}}]}])
+    got = metadata._igdb({}, "Resident Evil Zero", {"platform": "xbox360"})
+    assert got.released == "2016-01-19"
+
+
+def test_igdb_without_a_platform_match_keeps_the_best_text_match(monkeypatch):
+    from romarr import metadata
+
+    monkeypatch.setattr(metadata, "igdb_query", lambda cfg, endpoint, body: SONIC_ROWS)
+    assert metadata._igdb({}, "Sonic the Hedgehog", {"platform": "gba"}).title == "Sonic The Hedgehog"
+    assert metadata._igdb({}, "Sonic the Hedgehog").title == "Sonic The Hedgehog"

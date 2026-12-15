@@ -606,20 +606,56 @@ def _igdb_date(stamp) -> str:
         return ""
 
 
-def _igdb(cfg: dict, term: str) -> GameInfo:
-    """Name one game, for `identify`."""
+#: How many IGDB matches `_igdb` weighs: enough to get past a same-named PC
+#: fan game or LCD handheld to the console release that was asked about.
+IGDB_IDENTIFY_ROWS = 10
+
+
+def _igdb_on_platform(names, slug: str) -> bool:
+    """Whether any of IGDB's platform names is this ROMarr platform."""
+    from .platforms import resolve
+
+    for name in names:
+        plat = resolve(str(name or ""))
+        if plat is not None and plat.slug == slug:
+            return True
+    return False
+
+
+def _igdb(cfg: dict, term: str, context: dict | None = None) -> GameInfo:
+    """Name one game, for `identify`.
+
+    IGDB's best text match is often another game of the same name: searching
+    "Sonic the Hedgehog" ranks an undated PC entry first. With a platform in
+    the context, the best match released on that platform wins, and its year
+    is when it came out there (Resident Evil Zero's Xbox 360 release, not the
+    GameCube original). With no platform match, the best text match stands.
+    """
+    slug = str((context or {}).get("platform") or "")
     rows = igdb_query(cfg, "games",
                       f'search "{term}"; fields name,summary,'
-                      f'first_release_date,rating,genres.name,cover.url;'
-                      f' limit 1;')
+                      f'first_release_date,rating,genres.name,cover.url,'
+                      f'platforms.name,release_dates.date,release_dates.platform.name;'
+                      f' limit {IGDB_IDENTIFY_ROWS if slug else 1};')
     if not rows:
         return GameInfo()
     row = rows[0]
+    released = _igdb_date(row.get("first_release_date"))
+    if slug:
+        for candidate in rows:
+            if _igdb_on_platform((p.get("name") for p in candidate.get("platforms") or []), slug):
+                row = candidate
+                dates = sorted(
+                    int(d["date"]) for d in candidate.get("release_dates") or []
+                    if isinstance(d.get("date"), (int, float))
+                    and _igdb_on_platform([(d.get("platform") or {}).get("name")], slug))
+                released = (_igdb_date(dates[0]) if dates
+                            else _igdb_date(candidate.get("first_release_date")))
+                break
     return GameInfo(
         title=str(row.get("name") or ""),
         summary=str(row.get("summary") or ""),
-        # Asked for in the query above and, until now, dropped here.
-        released=_igdb_date(row.get("first_release_date")),
+        released=released,
         rating=float(row.get("rating") or 0.0) / 10.0,
         genres=tuple(str(g.get("name")) for g in (row.get("genres") or [])
                      if g.get("name")),
@@ -639,7 +675,7 @@ PROVIDERS: dict[str, dict] = {
              "offer": "a free API key",
              "needs": "its API key is empty",
              "help": "A free RAWG API key."},
-    "igdb": {"label": "IGDB", "lookup": _igdb,
+    "igdb": {"label": "IGDB", "lookup": _igdb, "context": True,
              "fields": ("client_id", "token"),
              "ready": lambda cfg: bool(cfg.get("client_id")
                                        and cfg.get("token")),
