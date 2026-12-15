@@ -167,7 +167,7 @@ jobs:
   starter-plugins-arm64:
     needs: device
     permissions: {}
-    runs-on: ubuntu-22.04-arm
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -180,19 +180,6 @@ jobs:
           test "$(uname -m)" = aarch64
           sudo apt-get update -o APT::Update::Error-Mode=any
           sudo apt-get install --yes --no-install-recommends adb
-          if ! modinfo binder_linux >/dev/null 2>&1; then
-            modules="linux-modules-extra-$(uname -r)"
-            probe="$(mktemp -d)"
-            (
-              cd "$probe"
-              apt-get download "$modules"
-              debs=(./*.deb)
-              test "${#debs[@]}" -eq 1
-              dpkg-deb -c "${debs[0]}" | grep -E '/binder_linux\.ko(\.(zst|xz|gz))?$'
-              sudo apt-get install --yes --no-install-recommends "${debs[0]}"
-            )
-            modinfo binder_linux >/dev/null
-          fi
           sudo modprobe binder_linux devices=binder,hwbinder,vndbinder
           if grep -qw binder /proc/filesystems; then
             echo 'Binderfs is available for the Android container'
@@ -210,6 +197,7 @@ jobs:
             done
           fi
       - name: Start Android 16 on ARM64
+        timeout-minutes: 12
         shell: bash
         run: |
           sudo modprobe loop
@@ -223,7 +211,7 @@ jobs:
             docker run --detach --name romarr-android-arm64 --privileged \
               --device /dev/loop-control --device /dev/mapper/control \
               --publish 127.0.0.1:5555:5555 \
-              redroid/redroid@sha256:0d774872e66ba99306c3e21172b251485bbb794cfb8f8e754add99d3e75f050e \
+              redroid/redroid@sha256:e194edc99aa364358d1f8c214acb18b6d006c74fa0561f39259a20173ec30b66 \
               androidboot.use_memfd=true androidboot.redroid_gpu_mode=auto
           }
           start_redroid
