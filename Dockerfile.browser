@@ -55,8 +55,8 @@ RUN apt-get update \
 
 # Only hash-locked wheels from PyPI. Resolve both sets together when enabled.
 ARG ROMARR_WITH_DISCORD=0
-COPY locks/browser-runtime.txt locks/browser-discord.txt /tmp/
-RUN set -- -r /tmp/browser-runtime.txt \
+COPY locks/browser-runtime.txt locks/browser-discord.txt locks/oidc-runtime.txt /tmp/
+RUN set -- -r /tmp/browser-runtime.txt -r /tmp/oidc-runtime.txt \
  && if [ "$ROMARR_WITH_DISCORD" = "1" ]; then set -- "$@" -r /tmp/browser-discord.txt; fi \
  && python -m pip install --isolated --no-cache-dir --index-url https://pypi.org/simple --only-binary :all: --require-hashes "$@"
 
