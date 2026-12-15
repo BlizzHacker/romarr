@@ -506,3 +506,27 @@ def test_the_daily_budget_stops_lookups_until_the_next_utc_day():
     clock[0] = 86400.0 * 20_001 + 1
     assert worker.request("next day", {"n": 9}) and worker.wait(3)
     assert len(seen) == 3
+
+
+def test_a_title_only_identity_gets_its_cover_filled_in(tmp_path, lib):
+    # An import or scrape can store a title with no cover; a later lookup
+    # that finds one must add it, keeping what was already said.
+    rom = write(lib / "snes" / "Titled.sfc")
+    service = make_service(tmp_path, lib, [folder_game(rom)])
+    service.store.set_game_identity("snes", "Titled", {"title": "Titled", "year": 1994})
+    service.metadata = FakeMetadata({"Titled": "https://img/titled.jpg"})
+    service.library_view(limit=10)
+    assert service._cover_lookups.wait(5)
+    [row] = service.library_view(limit=10)["items"]
+    assert row["cover"] == "https://img/titled.jpg"
+    identity = service.store.game_meta("snes", "Titled")["identity"]
+    assert identity["year"] == 1994 and identity["cover_url"] == "https://img/titled.jpg"
+
+
+def test_a_lookup_never_replaces_a_stored_cover(tmp_path):
+    from romarr.store import Store
+    store = Store(tmp_path / "state.json")
+    store.set_game_identity("snes", "Game", {"title": "Game", "cover_url": "https://img/verified.jpg"})
+    assert not store.merge_cover_identity("snes", ["Game"], {"title": "Guess",
+                                                            "cover_url": "https://img/guess.jpg"})
+    assert store.game_meta("snes", "Game")["identity"]["cover_url"] == "https://img/verified.jpg"

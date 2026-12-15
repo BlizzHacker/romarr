@@ -2097,7 +2097,7 @@ class ROMarr:
             return
         worker.request(f"{slug}/{game.name.casefold()}",
                        {"platform": slug, "name": game.name, "filename": filename,
-                        "term": term})
+                        "term": term, "keys": self._cover_identity_keys(game)})
 
     #: One provider call at a time across import identification and cover
     #: lookups: ScreenScraper's free tier allows a single request in flight.
@@ -2135,8 +2135,10 @@ class ROMarr:
             info, failures = metadata.identify_checked(filename=job["filename"],
                                                        platform=platform)
         if info.found and info.cover_url:
-            if not self._stored_identity(platform, name):
-                self.store.set_game_identity(platform, name, _identity_row(info))
+            # Fill in only the cover where a title-only identity is stored,
+            # and never replace a cover an import stored meanwhile.
+            self.store.merge_cover_identity(platform, job.get("keys") or (name,),
+                                            _identity_row(info))
             return folder_covers.LOOKED_UP
         if failures:
             return folder_covers.QUOTA if "quota" in failures else folder_covers.FAILED

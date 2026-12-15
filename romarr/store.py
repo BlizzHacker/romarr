@@ -1247,6 +1247,37 @@ class Store:
             table[key] = row
         self.save()
 
+    def merge_cover_identity(self, platform: str, keys, identity: dict) -> bool:
+        """Store a looked-up identity for a game, never over a better one.
+
+        For each key: no identity yet, store `identity`; an identity with no
+        cover, add only its `cover_url` (what an earlier lookup or import
+        said stays); an identity with a cover, leave it alone. Checked and
+        written under one lock, so a hash-verified identity that an import
+        stores meanwhile is never replaced by this title guess. One save.
+        Returns whether anything changed.
+        """
+        url = str(identity.get("cover_url") or "")
+        if not url:
+            return False
+        changed = False
+        with self._lock:
+            table = self.settings.setdefault("game_meta", {})
+            for game in dict.fromkeys(k for k in keys if k):
+                key = self._meta_key(platform, game)
+                row = dict(table.get(key) or {})
+                current = dict(row.get("identity") or {})
+                if current.get("cover_url"):
+                    continue
+                row["identity"] = {**current, "cover_url": url} if current else dict(identity)
+                row.setdefault("game", game)
+                row.setdefault("platform", platform)
+                table[key] = row
+                changed = True
+        if changed:
+            self.save()
+        return changed
+
     def cover_lookup(self, platform: str, game: str) -> dict:
         """When a provider last answered "no cover" for this game, and to what.
 
