@@ -19,7 +19,7 @@ FROM node:26.15.0-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e63
 COPY docker/igir/package.json docker/igir/package-lock.json /opt/romarr/igir/
 RUN npm ci --prefix /opt/romarr/igir --omit=dev --ignore-scripts --engine-strict --no-audit --no-fund
 
-# Playwright 1.62 supports Ubuntu 26.04 on amd64 and arm64. Canonical
+# Playwright 1.65.3 supports Ubuntu 26.04 on amd64 and arm64. Canonical
 # backports the SQLite fixes to this LTS (USN-9259-1); no cross-distro packages.
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS browser-base
 
