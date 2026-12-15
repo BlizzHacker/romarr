@@ -70,6 +70,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/": ("GET", "The web UI."),
     "/manifest.webmanifest": ("GET", "Constant installable app manifest."),
     "/service-worker.js": ("GET", "Online-only app service worker; no request interception or caching."),
+    "/apple-touch-icon.png": ("GET", "ROMarr 180 pixel Apple home screen icon."),
+    "/apple-touch-icon-precomposed.png": ("GET", "Legacy Apple home screen icon alias."),
     "/app-icon-192.png": ("GET", "Constant 192 pixel app icon."),
     "/app-icon-512.png": ("GET", "Constant 512 pixel app icon."),
     "/favicon.ico": ("GET", "The retro cartridge SVG favicon."),
