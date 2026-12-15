@@ -200,6 +200,16 @@ jobs:
         timeout-minutes: 12
         shell: bash
         run: |
+          # Check upstream Redroid kernel prerequisites; do not change network policy.
+          uname -r
+          echo "Page bytes: $(getconf PAGESIZE)"
+          grep -E 'CONFIG_(ANDROID_BINDERFS|MEMFD_CREATE|IPV6|ION|DMABUF_HEAPS|DMABUF_HEAPS_SYSTEM|IP_NF_FILTER|IP6_NF_FILTER)=' "/boot/config-$(uname -r)" || true
+          grep -w binder /proc/filesystems || true
+          ls -l /dev/ion /dev/dma_heap/ || true
+          cat /proc/sys/net/ipv6/conf/all/disable_ipv6 || true
+          for module in ip_tables iptable_filter ip6_tables ip6table_filter; do
+            modinfo -F filename "$module" || true
+          done
           sudo modprobe loop
           sudo modprobe dm_mod
           sudo udevadm settle --timeout=15
@@ -216,6 +226,10 @@ jobs:
           }
           start_redroid
           diagnose() {
+            # Retain Android's crash buffer, not only the tail of a restart loop.
+            timeout 10s docker exec romarr-android-arm64 /system/bin/logcat -d -b crash -t 120 || true
+            timeout 10s docker exec romarr-android-arm64 /system/bin/logcat -b all -d | grep -Ei "fatal signal|aborting|fatal exception|abort message|Service '.*' .* (exited with status|received signal (6|11))|heap.*failed|failed.*heap|Failed to mount" | tail -80 || true
+            timeout 5s docker exec romarr-android-arm64 /system/bin/sh -c 'ls -l /dev/dma_heap/ /dev/ion; cat /proc/sys/net/ipv6/conf/all/disable_ipv6; cat /proc/net/ip_tables_names /proc/net/ip6_tables_names' || true
             docker inspect --format '{{json .State}}' romarr-android-arm64
             docker exec romarr-android-arm64 /system/bin/getprop sys.boot_completed || true
             docker exec romarr-android-arm64 /system/bin/getprop init.svc.adbd || true
