@@ -3374,6 +3374,8 @@ class ROMarr:
         nothing matched the title, everything was the wrong platform, or a
         release was simply just below the bar.
         """
+        if not self.downloads_allowed():
+            return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
         platform = resolve(platform_name) if platform_name else None
         # Both branches have to survive an indexer failing. _search_releases
         # already isolates each source, but the no-platform branch queried
@@ -7728,6 +7730,9 @@ class ROMarr:
         if not self._automatic_downloads_allowed():
             return {**batch.progress(), "paused": True, "message": "Automatic downloads are off."}
 
+        if not self.downloads_allowed():
+            return {**batch.progress(), "paused": True, "message": DOWNLOAD_PLUGIN_REQUIRED}
+
         if not resolve(batch.platform or ""):
             guess = self._dat_platform(batch.dat)
             if guess:
@@ -7764,11 +7769,13 @@ class ROMarr:
             # `request` reports most failures in its result rather than
             # raising. Counting those as done showed a set as complete when
             # nothing had been grabbed.
-            if isinstance(result, dict) and result.get("automation_disabled"):
+            if isinstance(result, dict) and (
+                    result.get("automation_disabled") or result.get("error") == DOWNLOAD_PLUGIN_REQUIRED):
                 batch.queue[:0] = names[index:]
                 self.store.put_item("batches", batch.to_dict())
                 self.store.save()
-                return {**batch.progress(), "paused": True, "message": "Automatic downloads are off."}
+                return {**batch.progress(), "paused": True,
+                        "message": result.get("error") or "Automatic downloads are off."}
             if isinstance(result, dict) and result.get("skipped"):
                 # Already on its way. Counted as requested, never as failed.
                 batch.record(name, ok=True)
@@ -11300,6 +11307,8 @@ class ROMarr:
 
     def friend_transfer_retry(self, transfer_id: str) -> dict:
         """Queue a failed transfer again. Files already received are kept."""
+        if not self.downloads_allowed():
+            return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
         transfers, cancel_set = self._p2p_state()
         with self._lock:
             job = next((t for t in transfers if t["id"] == str(transfer_id or "")), None)
@@ -11317,6 +11326,8 @@ class ROMarr:
     def friend_fetch(self, peer_id: str, title: str, platform: str = "",
                      sha1: str = "", rom_id: str = "") -> dict:
         """Enqueue a direct P2P download of one game from a friend's server."""
+        if not self.downloads_allowed():
+            return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
         import secrets
         from . import lxc_update
         peer, why = self._friend(peer_id)
@@ -11391,6 +11402,8 @@ class ROMarr:
     def friend_sync_platform(self, peer_id: str, platform: str, *,
                              dry_run: bool = True, limit: int = 500) -> dict:
         """Compare a friend's platform against your library and optionally pull all missing games."""
+        if not dry_run and not self.downloads_allowed():
+            return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
         chosen = resolve(str(platform or "").strip())
         if chosen is None:
             return {"ok": False, "error": "choose a platform to compare"}
@@ -14437,6 +14450,12 @@ class ROMarr:
 
     def run_command(self, name: str) -> dict:
         """The Tasks page. Names match how *arr labels its commands."""
+        if name in {
+            "GameSearch", "MissingGameSearch", "RssSync",
+            "GrabRelease", "Download", "DownloadUpdate",
+            "CheckForFinishedDownload", "ImportCompleted", "FailedDownloads", "ListSync",
+        } and not self.downloads_allowed():
+            return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
         if name == "MissingGameSearch":
             return self.search_missing()
         if name == "ImportCompleted":

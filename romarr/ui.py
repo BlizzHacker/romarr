@@ -2265,7 +2265,9 @@ function gameHref(platform,id,title,source="",libraryId=""){
 async function refreshDownloadPolicy(){
   const policy=$('#page')?.dataset;
   if(policy?.downloadPluginRequired!=='1') return;
+  const version=pageVersion;
   const status=await j('/api/v1/system/status').catch(()=>null);
+  if(version!==pageVersion) return;
   if(typeof status?.downloads_enabled==='boolean'&&status.downloads_enabled!==(policy.downloadsEnabled!=='0')){
     location.reload();
   }
@@ -2305,7 +2307,7 @@ function go(pageSpec){
     hub:'ROM Hub — Plugins',emulators:'Emulator Hub',portal:'Library & Devices',assistant:'Chat Agent',cloud:'Cloud & File Hosts',agents:'AI Agents (MCP)'};
   $('#top h1').textContent=t(titles[page]||'ROMarr');
   $('#search').classList.toggle('hide', page !== 'library');
-  const _dlBlockedPages=new Set(['search','missing','lists','calendar','collections','queue','blocklist','indexers','clients','cloud']);
+  const _dlBlockedPages=new Set(['search','missing','lists','queue','blocklist','indexers','clients','cloud']);
   if(page==='hub') refreshDownloadPolicy();
   if($('#page')?.dataset.downloadsEnabled==='0'&&_dlBlockedPages.has(page)){
     $('#page').innerHTML='<div class="card"><h3>Download Plugin Required</h3>'
@@ -12827,9 +12829,12 @@ let CAL={view:'releases',month:'',day:''};
 RENDER.calendar=async()=>{
   const version=pageVersion;
   const current=()=>activePage==='calendar'&&pageVersion===version;
-  const view=ROUTE_ARGS[0]==='giveaways'?'giveaways':CAL.view;
+  const downloadsEnabled=$('#page')?.dataset.downloadsEnabled!=='0';
+  const requestedView=ROUTE_ARGS[0]==='giveaways'?'giveaways':CAL.view;
+  const view=!downloadsEnabled&&requestedView==='giveaways'?'releases':requestedView;
   const views=[['releases','Anniversaries'],['added','Added'],['updated','Updated'],
-               ['upcoming','Upcoming releases'],['giveaways','Giveaways']];
+               ['upcoming','Upcoming releases'],['giveaways','Giveaways']]
+    .filter(([id])=>downloadsEnabled||id!=='giveaways');
   const tabs='<div class="row" style="margin-bottom:10px;gap:6px;flex-wrap:wrap">'
     +views.map(([id,label])=>'<button class="btn '+(id===view?'':'ghost')
       +'" data-calview="'+id+'" aria-pressed="'+(id===view)+'">'+label+'</button>').join('')+'</div>';
@@ -13536,7 +13541,9 @@ RENDER.collections=async()=>{
   const current=()=>activePage==='collections'&&pageVersion===version;
   const st=await j('/api/v1/collection').catch(()=>({dats:[],batches:[]}));
   if(!current())return;
-  const sourceState=await j('/api/v1/collection/source?all=1').catch(()=>({torrents:[],jobs:[]}));
+  const downloadsEnabled=$('#page')?.dataset.downloadsEnabled!=='0';
+  const sourceState=downloadsEnabled
+    ? await j('/api/v1/collection/source?all=1').catch(()=>({torrents:[],jobs:[]})) : {};
   if(!current())return;
   const allSources=sourceState.torrents||[];
   const sourceTorrents=allSources.filter(t=>t.game!==false)
@@ -13622,7 +13629,7 @@ RENDER.collections=async()=>{
       :collectionsNoDat())
     +'<div id="cres" style="margin-top:16px"></div></div>'
     +arcadeRebuildCard(st)
-    +'<details class="adv" style="margin-top:16px"><summary>Advanced: Fill a set from a whole-set torrent you already have (optional)</summary>'
+    +(downloadsEnabled?'<details class="adv" style="margin-top:16px"><summary>Advanced: Fill a set from a whole-set torrent you already have (optional)</summary>'
     +'<div class="card" style="margin-top:8px"><h3>Fill a set from a torrent you already have (optional)</h3>'
     +(sourceState.errors||[]).map(error=>'<div class="panel-note panel-warn">'+esc(error)+'</div>').join('')
     +(hiddenSources>0
@@ -13662,8 +13669,8 @@ RENDER.collections=async()=>{
     +'<div id="cbatch"></div></div>'
     +inlineConfig('collection-schedule-settings','Collection schedule',
       fld('collection_batch_interval_minutes','Minutes between automatic set passes',passMinutes,
-        'number','required min="1" max="2147483647" step="1"'));
-  wireInlineConfig('collection-schedule-settings',saved=>{
+        'number','required min="1" max="2147483647" step="1"')):'');
+  if(downloadsEnabled)wireInlineConfig('collection-schedule-settings',saved=>{
     $('#collection-pass-minutes').textContent=String(saved.collection_batch_interval_minutes);
   });
   wireArcadeRebuild(current);
@@ -13736,7 +13743,7 @@ RENDER.collections=async()=>{
       drawBatches();
     });
   };
-  drawBatches();
+  if(downloadsEnabled)drawBatches();
 
   let sourceJobsSeq=0;
   const drawSourceJobs=async()=>{
@@ -13786,7 +13793,7 @@ RENDER.collections=async()=>{
       drawSourceJobs();
     });
   };
-  drawSourceJobs();
+  if(downloadsEnabled)drawSourceJobs();
   const sourceSelect=$('#csrc-torrent');
   const sourcePlanButton=$('#csrc-plan');
   const sourcePlatform=$('#cplat');
@@ -13906,7 +13913,7 @@ RENDER.collections=async()=>{
     const d=await j('/api/v1/collection/plan?'+q).catch(()=>({error:'plan failed'}));
     if(!current()||seq!==cplanSeq)return;
     if(d.error){out.innerHTML='<div class="panel-note panel-warn">'+esc(d.error)+'</div>';return;}
-    out.innerHTML=collectionsPlanHtml(d,previewPolicy.platform,passMinutes);
+    out.innerHTML=collectionsPlanHtml(d,previewPolicy.platform,passMinutes,downloadsEnabled);
     wireCollectionPlanRows(out,d.titles);
     const startBtn=$('#cstart');
     if(!startBtn)return;
@@ -13978,7 +13985,7 @@ function collectionsNoDat(){
     +'<p class="help" style="margin:10px 0 0"><a href="'+COLLECTIONS_GUIDE+'" target="_blank" rel="noopener">'
     +'Read the Collections guide</a></p></div>';
 }
-function collectionsPlanHtml(d,platform,passMinutes){
+function collectionsPlanHtml(d,platform,passMinutes,downloadsEnabled=true){
   const c=d.counts;
   const scan=d.library_scan;
   const scanned=scan?(scan.folders||[]).map(f=>{
@@ -13993,7 +14000,9 @@ function collectionsPlanHtml(d,platform,passMinutes){
     +(hint?' title="'+esc(hint)+'"':'')+'>'
     +'<div style="font-size:22px;font-weight:600;color:'+colour+'">'+n+'</div>'
     +'<div class="help" style="margin:0">'+label+'</div></div>';
-  const action=c.missing
+  const action=!downloadsEnabled&&c.missing
+    ? '<p class="help">A download plugin is required to request missing games.</p>'
+    : c.missing
     ?(platform
       ?'<div class="row" style="align-items:center;gap:10px"><button class="btn" id="cstart">Request '+c.missing
        +' missing</button>'

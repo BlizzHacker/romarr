@@ -39,7 +39,7 @@ struct NavigationPolicy {
         guard fromServer || fromLoopback else { return false }
         switch url.path {
         case "/api/v1/backup", "/api/v1/health/support-bundle",
-             "/api/v1/export", "/api/v1/frontend/export":
+             "/api/v1/export", "/api/v1/frontend/export", "/api/v1/frontend/portable":
             return true
         default:
             return false
