@@ -17842,7 +17842,8 @@ FAVICON_SVG = (
     + '</svg>'
 )
 
-FAVICON_LINK = '<link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+FAVICON_LINK = ('<link rel="icon" type="image/svg+xml" href="/favicon.svg">'
+                '<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">')
 
 
 def favicon_svg() -> str:
@@ -17866,10 +17867,10 @@ def service_worker() -> str:
     return "self.addEventListener('install', () => self.skipWaiting());\nself.addEventListener('activate', event => event.waitUntil(self.clients.claim()));\n"
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=3)
 def app_icon(size: int) -> bytes:
     """Draw the cartridge brand as a PNG using the standard library."""
-    if size not in (192, 512):
+    if size not in (180, 192, 512):
         raise ValueError("Unsupported app icon size")
     rows = bytearray()
     for y in range(size):

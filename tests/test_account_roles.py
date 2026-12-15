@@ -49,6 +49,15 @@ def server(tmp_path):
     thread.join()
 
 
+def test_apple_install_icons_are_constant_even_before_sign_in(server):
+    from romarr.ui import app_icon
+
+    _, call = server
+    for path in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
+        assert call("GET", path) == (200, app_icon(180))
+    assert call("GET", "/assets/apple-touch-icon.png")[0] == 401
+
+
 def test_activation_does_not_fail_open():
     assert load_roles(None, "disabled") is None
     assert load_roles("{}", "forward") == {}

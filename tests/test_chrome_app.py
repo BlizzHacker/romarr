@@ -6,7 +6,7 @@ import shutil
 import struct
 import subprocess
 import threading
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
 import pytest
@@ -37,6 +37,59 @@ def test_public_install_assets_do_not_open_private_routes(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_apple_touch_icon_stays_local_with_romm_configured(tmp_path, monkeypatch):
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"),
+                      "ROMARR_API_KEY": "private-test-key", "ROMM_URL": "https://romm.invalid"})
+    handler = make_handler(service)
+    calls = []
+
+    def portal(self, target, sub_path, method):
+        calls.append((target, sub_path, method))
+        return self._send(200, b"portal icon", "image/png")
+
+    monkeypatch.setattr(handler, "_serve_portal_proxy", portal)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    origin = f"http://127.0.0.1:{server.server_port}"
+    headers = {"X-Api-Key": "private-test-key"}
+    try:
+        with urlopen(Request(origin + "/", headers=headers), timeout=5) as response:
+            head = response.read().split(b"</head>", 1)[0]
+            assert b'rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"' in head
+        # Constant install assets are independent of the API limiter.
+        def unexpected_limit(*args):
+            pytest.fail("Apple touch icons should not consult the API limiter")
+
+        for path in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
+            with monkeypatch.context() as patch:
+                patch.setattr(service.limiter, "check", unexpected_limit)
+                with urlopen(origin + path, timeout=5) as response:
+                    assert response.read() == ui.app_icon(180)
+                for method in ("POST", "PUT", "DELETE"):
+                    with pytest.raises(HTTPError) as exc:
+                        urlopen(Request(origin + path, method=method), timeout=5)
+                    with exc.value as response:
+                        assert response.code == 405
+                        assert response.headers["Allow"] == "GET"
+            for auth in ({}, headers):
+                with urlopen(Request(origin + path, headers=auth), timeout=5) as response:
+                    assert response.headers.get_content_type() == "image/png"
+                    png = response.read()
+                    assert png == ui.app_icon(180)
+                    assert struct.unpack(">II", png[16:24]) == (180, 180)
+        assert not calls
+        proxy = "/api/v1/portal/proxy?url=https://romm.invalid&path=/apple-touch-icon.png"
+        with urlopen(Request(origin + proxy, headers=headers), timeout=5) as response:
+            assert response.read() == b"portal icon"
+        assert calls == [("https://romm.invalid", "/apple-touch-icon.png", "GET")]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+        service.close()
 
 
 def test_manifest_identity_icons_and_online_only_worker():

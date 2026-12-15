@@ -15,6 +15,7 @@ from html import escape
 PUBLIC = frozenset({
     ("GET", "/"), ("GET", "/login"), ("POST", "/api/v1/login"),
     ("GET", "/api/health"),
+    ("GET", "/apple-touch-icon.png"), ("GET", "/apple-touch-icon-precomposed.png"),
 })
 INBOX = "/api/v1/account-requests"
 ACCOUNT = "/api/v1/account"
