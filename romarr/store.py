@@ -1272,6 +1272,28 @@ class Store:
             return dict((self.settings.get("game_meta") or {})
                         .get(self._meta_key(platform, game)) or {})
 
+    def alias_game_identities(self, aliases) -> int:
+        """Store identities under more names, in one save; never overwrite.
+
+        `aliases` is (platform, name, identity) triples. A name that already
+        has an identity keeps it. Returns how many were added.
+        """
+        added = 0
+        with self._lock:
+            table = self.settings.setdefault("game_meta", {})
+            for platform, name, identity in aliases:
+                key = self._meta_key(platform, name)
+                row = dict(table.get(key) or {})
+                if isinstance(row.get("identity"), dict):
+                    continue
+                row.update({"identity": dict(identity), "game": row.get("game") or name,
+                            "platform": row.get("platform") or platform})
+                table[key] = row
+                added += 1
+        if added:
+            self.save()
+        return added
+
     def game_identities(self) -> dict[str, dict]:
         """Every stored provider identity, by `_meta_key`, read once.
 

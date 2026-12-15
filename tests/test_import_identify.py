@@ -282,3 +282,31 @@ def test_a_library_servers_own_metadata_is_never_replaced(tmp_path):
 
     assert got[0] == own and got[2] == cloud
     assert (got[1].year, got[1].genres) == (1995, ("Wrong",))
+
+
+def test_a_renamed_row_is_still_found_by_its_new_name(tmp_path):
+    """Covers, the game page and exports look a game up by its listed name;
+    once listed by its identified title, its identity must answer to that."""
+    from romarr.libraries import Game
+
+    s = svc(tmp_path)
+    s.store.set_game_identity("xbox360", "complex-rabbids.invasion", {
+        "title": "Rabbids Invasion", "cover_url": "https://img.test/r.jpg"})
+    s.store.set_game_identity("xbox360", "Halo 3", {"title": "Halo 3", "summary": "kept"})
+    raws = [Game("1", "complex-rabbids.invasion", platform_slug="xbox360",
+                 file_name="complex-rabbids.invasion.iso"),
+            Game("2", "halo3", platform_slug="xbox360", file_name="halo3.iso")]
+    s.store.set_game_identity("xbox360", "halo3", {"title": "Halo 3", "summary": "new"})
+    saves = []
+    real_save = s.store.save
+    s.store.save = lambda: (saves.append(1), real_save())
+
+    got = s._with_identities(raws)
+
+    assert [g.name for g in got] == ["Rabbids Invasion", "Halo 3"]
+    assert s._stored_identity("xbox360", "Rabbids Invasion")["cover_url"] == "https://img.test/r.jpg"
+    assert s._stored_identity("xbox360", "Halo 3")["summary"] == "kept"   # never overwritten
+    assert len(saves) == 1                                                # one save, not one per game
+    saves.clear()
+    s._with_identities(raws)
+    assert saves == []                                                    # nothing new the second time

@@ -9291,7 +9291,7 @@ class ROMarr:
         identities = store.game_identities() if store is not None else {}
         if not identities:
             return shelf
-        out = []
+        out, aliases = [], []
         for game in shelf:
             by_file = self._named_by_file(game)
             if game.origin == "cloud" or (game.year and game.genres and not by_file):
@@ -9309,12 +9309,20 @@ class ROMarr:
             year = int(released[:4]) if released[:4].isdigit() else 0
             genres = tuple(str(g) for g in identity.get("genres") or () if g)
             title = str(identity.get("title") or "").strip()
+            renamed = by_file and title and title != game.name
+            if renamed and store._meta_key(slug, title) not in identities:
+                # Whatever looks the game up by its name (covers, game page,
+                # exports) must find it under the name it is now listed by.
+                aliases.append((slug, title, identity))
+                identities[store._meta_key(slug, title)] = identity
             out.append(replace(
                 game,
-                name=title if by_file and title else game.name,
+                name=title if renamed else game.name,
                 year=game.year or year,
                 released=game.released or (released if len(released) == 10 else ""),
                 genres=game.genres or genres))
+        if aliases:
+            store.alias_game_identities(aliases)
         return out
 
     def _publish_library(self, shelf: list, error: str, *,
