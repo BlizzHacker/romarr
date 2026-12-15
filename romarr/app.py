@@ -15948,6 +15948,11 @@ def has_unsafe_path_segments(path: str) -> bool:
     return any(segment in (".", "..") for segment in seen.split("/"))
 
 
+_APPLE_TOUCH_ICON_PATHS = frozenset({
+    "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png",
+})
+
+
 def is_portal_asset(path: str) -> bool:
     """Whether `path` is a static asset or manifest requested by the embedded portal shell."""
     if path.startswith(("/assets/", "/_next/", "/_app/", "/static/", "/emulatorjs/", "/web/",
@@ -17018,13 +17023,18 @@ def make_handler(service: ROMarr):
                 # answer and drop the connection instead of draining it.
                 self.close_connection = True
                 return self._json(400, {"error": "invalid path"})
+            is_touch_icon = path in _APPLE_TOUCH_ICON_PATHS
+            if is_touch_icon and self.command != "GET":
+                self.close_connection = True
+                return self._send(405, b'Method not allowed', "text/plain; charset=utf-8",
+                                  [("Allow", "GET"), ("Connection", "close")])
             # Rate limit before authenticating, and key on the caller's
             # address: login is the one endpoint where guessing is the attack,
             # so it has to be limited for callers who have not authenticated
             # -- which is all of them, at that point.
             # Static portal assets, image relays, and library portal traffic are
             # exempt so cover grids and emulator cores never trip HTTP 429.
-            if not (is_portal_asset(path)
+            if not (is_touch_icon or is_portal_asset(path)
                     or path.startswith(("/api/v1/asset", "/api/v1/portal/proxy"))
                     or is_portal_subpath(path)):
                 category = RateLimiter.category_for(path)
@@ -17078,8 +17088,8 @@ def make_handler(service: ROMarr):
                 return self._account_payload(403 if role else 401, {"error": "Access denied"})
             if (path in self.OPEN_PATHS
                     or path in ("/favicon.ico", "/favicon.svg", "/manifest.webmanifest",
-                                "/service-worker.js", "/app-icon-192.png", "/app-icon-512.png",
-                                "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png")
+                                "/service-worker.js", "/app-icon-192.png", "/app-icon-512.png")
+                    or is_touch_icon
                     or is_portal_asset(path)
                     or path.startswith("/netplay/invite/")
                     or path.startswith("/sso/OID/redirect/")

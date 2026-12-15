@@ -59,7 +59,21 @@ def test_apple_touch_icon_stays_local_with_romm_configured(tmp_path, monkeypatch
         with urlopen(Request(origin + "/", headers=headers), timeout=5) as response:
             head = response.read().split(b"</head>", 1)[0]
             assert b'rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"' in head
+        # Constant install assets are independent of the API limiter.
+        def unexpected_limit(*args):
+            pytest.fail("Apple touch icons should not consult the API limiter")
+
         for path in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
+            with monkeypatch.context() as patch:
+                patch.setattr(service.limiter, "check", unexpected_limit)
+                with urlopen(origin + path, timeout=5) as response:
+                    assert response.read() == ui.app_icon(180)
+                for method in ("POST", "PUT", "DELETE"):
+                    with pytest.raises(HTTPError) as exc:
+                        urlopen(Request(origin + path, method=method), timeout=5)
+                    with exc.value as response:
+                        assert response.code == 405
+                        assert response.headers["Allow"] == "GET"
             for auth in ({}, headers):
                 with urlopen(Request(origin + path, headers=auth), timeout=5) as response:
                     assert response.headers.get_content_type() == "image/png"
