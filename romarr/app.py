@@ -2236,8 +2236,10 @@ class ROMarr:
         if info.found and info.cover_url:
             # Fill in only the cover where a title-only identity is stored,
             # and never replace a cover an import stored meanwhile.
-            self.store.merge_cover_identity(platform, job.get("keys") or (name,),
-                                            _identity_row(info))
+            if self.store.merge_cover_identity(platform, job.get("keys") or (name,),
+                                               _identity_row(info)):
+                # Shown at the next flush: a batch of lookups, one republish.
+                self._shelf_identities_stale = True
             return folder_covers.LOOKED_UP
         if failures:
             return folder_covers.QUOTA if "quota" in failures else folder_covers.FAILED
@@ -2245,9 +2247,34 @@ class ROMarr:
         return folder_covers.LOOKED_UP
 
     def _flush_cover_lookups(self) -> None:
-        """Write batched misses, dropping ones old enough to be asked again."""
+        """Write batched misses, dropping ones old enough to be asked again,
+        and show what the batch identified on the Library page."""
         self.store.prune_cover_misses(time.time() - self.COVER_LOOKUP_RETRY)
         self.store.save()
+        if getattr(self, "_shelf_identities_stale", False):
+            self._shelf_identities_stale = False
+            self._reapply_identities()
+
+    def _reapply_identities(self) -> None:
+        """Apply stored identities to the served Library snapshot now.
+
+        A background cover lookup identifies a game long after the refresh
+        that listed it; without this its name, year and genres would wait for
+        the next refresh. The snapshot keeps its age, so refresh scheduling is
+        unchanged, and a refresh that published meanwhile is never replaced.
+        """
+        cached, at, error = self._library_cache
+        if not cached:
+            return
+        updated = self._with_identities(list(cached))
+        if updated == list(cached):
+            return
+        with self._lock:
+            if self._library_cache[0] is not cached:
+                return
+            self._publish_library(updated, error,
+                                  partial=getattr(self, "_library_partial", False))
+            self._library_cache = (self._library_cache[0], at, error)
 
     @staticmethod
     def _game_cover_key(game) -> str:

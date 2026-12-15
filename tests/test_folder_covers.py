@@ -778,3 +778,30 @@ def test_cover_shutdown_cancels_queued_and_flushes():
         release.set()
     worker.close()
     assert worker.wait(1) and seen == [{"n": 1}] and saves == [1]
+
+
+def test_a_looked_up_game_gets_its_year_and_genres_without_a_refresh(tmp_path, lib):
+    """A background lookup can identify a game long after the refresh that
+    listed it; what it found shows at once, not at the next refresh."""
+    import time as _time
+
+    from romarr.metadata import GameInfo
+
+    class Provider(FakeMetadata):
+        def identify(self, **kwargs):
+            self.asked.append(kwargs.get("filename"))
+            return GameInfo(title="Burnout Paradise", cover_url="https://img/burnout.jpg",
+                            released="2008-01-22", genres=["Racing"])
+
+    game = xbox_game(lib, "Burnout Paradise", "Burnout Paradise/default.xex")
+    service = make_service(tmp_path, lib, [game])
+    service.metadata = Provider({})
+    before = service._library_cache
+    service.library_view(limit=10)
+    assert service._cover_lookups.wait(5)
+    deadline = _time.monotonic() + 5
+    while _time.monotonic() < deadline and not service._library_cache[0][0].year:
+        _time.sleep(0.02)
+    [row] = service._library_cache[0]
+    assert (row.year, row.genres) == (2008, ("Racing",))
+    assert service._library_cache[1] == before[1]     # the snapshot keeps its age

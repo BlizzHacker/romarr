@@ -47,7 +47,7 @@ its file is called: `complex-rabbids.invasion.iso` is listed as **Rabbids
 Invasion**. The file itself is not renamed (use the library rename tool for
 that), and a library server such as RomM keeps its own names. It also fills
 the year and genres, so the decade and genre filters include folder-library
-games. Both appear after the next library refresh.
+games. A game identified at import or by Scrape media shows this after the next library refresh; one picked up by the Library page's background cover lookup shows it as soon as that lookup finishes.
 
 ## Games that are folders
 
