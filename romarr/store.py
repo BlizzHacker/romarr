@@ -1289,13 +1289,26 @@ class Store:
             row = (self.settings.get("cover_lookups") or {}).get(self._meta_key(platform, game))
         return dict(row) if isinstance(row, dict) else {}
 
-    def set_cover_lookup(self, platform: str, game: str, when: float, term: str) -> None:
-        """Remember a provider's "no cover" for this game, and the term asked."""
+    def note_cover_miss(self, platform: str, game: str, when: float, term: str) -> None:
+        """Remember a provider's "no cover" in memory; `save` writes it.
+
+        Not saved here: a lookup worker can record a miss a second, and each
+        save writes the whole state file. The worker saves once per batch.
+        """
         with self._lock:
             table = self.settings.setdefault("cover_lookups", {})
             table[self._meta_key(platform, game)] = {"checked": round(float(when), 1),
                                                      "term": str(term or "")}
-        self.save()
+
+    def prune_cover_misses(self, older_than: float) -> int:
+        """Forget misses checked before `older_than`; they would be re-asked anyway."""
+        with self._lock:
+            table = self.settings.get("cover_lookups") or {}
+            stale = [k for k, v in table.items()
+                     if not isinstance(v, dict) or float(v.get("checked") or 0) < older_than]
+            for key in stale:
+                table.pop(key, None)
+        return len(stale)
 
     def game_meta(self, platform: str, game: str) -> dict:
         with self._lock:

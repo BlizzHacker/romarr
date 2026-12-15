@@ -373,6 +373,9 @@ class CoverLookup:
     * a failed lookup stops the worker for `backoff` seconds and a spent
       quota until the next UTC day; the queue is cleared, nothing is
       remembered about those games, and their cards ask again later.
+
+    `flush()` is called every `FLUSH_EVERY` lookups and when the worker stops,
+    so the answers are written in batches rather than one save per game.
     """
 
     MAX_PENDING = 500
@@ -380,11 +383,13 @@ class CoverLookup:
     DAILY_BUDGET = 2000
     BACKOFF = 600.0
     BUSY_WAIT = 60.0
+    FLUSH_EVERY = 25
 
-    def __init__(self, lookup, *, pause: float | None = None,
+    def __init__(self, lookup, *, flush=None, pause: float | None = None,
                  max_pending: int | None = None, daily_budget: int | None = None,
                  backoff: float | None = None, clock=time.time):
         self._lookup = lookup
+        self._flush = flush
         self._pause = self.PAUSE if pause is None else pause
         self._max = self.MAX_PENDING if max_pending is None else max_pending
         self._budget = self.DAILY_BUDGET if daily_budget is None else daily_budget
@@ -457,7 +462,15 @@ class CoverLookup:
                 self._spent -= 1
                 self._stop(now + self.BUSY_WAIT)
 
+    def _flush_now(self) -> None:
+        if self._flush is not None:
+            try:
+                self._flush()
+            except Exception:  # a failed save is retried at the next flush
+                log.warning("could not save cover lookups", exc_info=True)
+
     def _run(self) -> None:
+        done = 0
         try:
             while (taken := self._take()) is not None:
                 key, job = taken
@@ -467,9 +480,13 @@ class CoverLookup:
                     log.debug("cover lookup failed for %s", key, exc_info=True)
                     outcome = FAILED
                 self._finish(outcome)
+                done += 1
+                if done % self.FLUSH_EVERY == 0:
+                    self._flush_now()
                 if self._pause:
                     time.sleep(self._pause)
         finally:
+            self._flush_now()
             with self._lock:
                 self._thread = None
                 # A request that arrived while this worker was finishing saw

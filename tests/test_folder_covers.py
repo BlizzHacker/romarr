@@ -530,3 +530,29 @@ def test_a_lookup_never_replaces_a_stored_cover(tmp_path):
     assert not store.merge_cover_identity("snes", ["Game"], {"title": "Guess",
                                                             "cover_url": "https://img/guess.jpg"})
     assert store.game_meta("snes", "Game")["identity"]["cover_url"] == "https://img/verified.jpg"
+
+
+def test_misses_are_saved_in_one_batch_and_kept_out_of_settings(tmp_path, lib, monkeypatch):
+    # A real pause between lookups, so the page queues all five games first.
+    monkeypatch.setattr(folder_covers.CoverLookup, "PAUSE", 0.05)
+    games = [folder_game(write(lib / "snes" / f"Unknown {n}.sfc")) for n in range(5)]
+    service = make_service(tmp_path, lib, games)
+    service.metadata = FakeMetadata({})
+    saves = []
+    real_save = service.store.save
+    monkeypatch.setattr(service.store, "save", lambda: (saves.append(1), real_save())[1])
+    service.library_view(limit=10)
+    assert service._cover_lookups.wait(5)
+    assert len(saves) == 1                       # one write for five misses
+    assert len(service.store.settings["cover_lookups"]) == 5
+    assert "cover_lookups" not in service.safe_settings()
+
+
+def test_old_misses_are_pruned(tmp_path):
+    from romarr.store import Store
+    store = Store(tmp_path / "state.json")
+    store.note_cover_miss("snes", "Old", 100.0, "old")
+    store.note_cover_miss("snes", "New", 10_000.0, "new")
+    store.settings["cover_lookups"]["snes/junk"] = "not a row"
+    assert store.prune_cover_misses(5_000.0) == 2
+    assert list(store.settings["cover_lookups"]) == ["snes/new"]

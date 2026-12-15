@@ -2109,7 +2109,8 @@ class ROMarr:
         with self._COVER_WORKER_LOCK:
             worker = getattr(self, "_cover_lookups", None)
             if worker is None:
-                worker = self._cover_lookups = folder_covers.CoverLookup(self._cover_lookup)
+                worker = self._cover_lookups = folder_covers.CoverLookup(
+                    self._cover_lookup, flush=self._flush_cover_lookups)
             return worker
 
     def _cover_lookup(self, job: dict) -> str:
@@ -2142,8 +2143,13 @@ class ROMarr:
             return folder_covers.LOOKED_UP
         if failures:
             return folder_covers.QUOTA if "quota" in failures else folder_covers.FAILED
-        self.store.set_cover_lookup(platform, name, time.time(), job.get("term", ""))
+        self.store.note_cover_miss(platform, name, time.time(), job.get("term", ""))
         return folder_covers.LOOKED_UP
+
+    def _flush_cover_lookups(self) -> None:
+        """Write batched misses, dropping ones old enough to be asked again."""
+        self.store.prune_cover_misses(time.time() - self.COVER_LOOKUP_RETRY)
+        self.store.save()
 
     @staticmethod
     def _game_cover_key(game) -> str:
@@ -2953,6 +2959,9 @@ class ROMarr:
             if isinstance(out.get(key), list):
                 out[key] = [mask_item(item, fields) for item in out[key]]
         out.pop("owned_devices", None)
+        # Bookkeeping for background cover lookups: no setting, and on a large
+        # library it would be most of this payload.
+        out.pop("cover_lookups", None)
         # Handheld Sync keeps its RomM token in its own secret store; only its
         # two plain settings are ever shown here, whatever an old file holds.
         handheld = out.get("handheld_sync")
