@@ -225,10 +225,11 @@ jobs:
               androidboot.use_memfd=true androidboot.redroid_gpu_mode=auto
           }
           start_redroid
+          priming_off=0
           diagnose() {
             # Retain Android's crash buffer, not only the tail of a restart loop.
             timeout 10s docker exec romarr-android-arm64 /system/bin/logcat -d -b crash -t 120 || true
-            timeout 10s docker exec romarr-android-arm64 /system/bin/logcat -b all -d | grep -Ei "fatal signal|aborting|fatal exception|abort message|Service '.*' .* (exited with status|received signal (6|11))|heap.*failed|failed.*heap|Failed to mount" | tail -80 || true
+            timeout 10s docker exec romarr-android-arm64 /system/bin/logcat -b all -d | grep -Ei "ashmem|memfd|gralloc|fatal signal|aborting|fatal exception|abort message|Service '.*' .* (exited with status|received signal (6|11))|heap.*failed|failed.*heap|Failed to mount" | tail -80 || true
             timeout 5s docker exec romarr-android-arm64 /system/bin/sh -c 'ls -l /dev/dma_heap/ /dev/ion; cat /proc/sys/net/ipv6/conf/all/disable_ipv6; cat /proc/net/ip_tables_names /proc/net/ip6_tables_names' || true
             docker inspect --format '{{json .State}}' romarr-android-arm64
             docker exec romarr-android-arm64 /system/bin/getprop sys.boot_completed || true
@@ -243,12 +244,29 @@ jobs:
               if [[ "$code" == 129 && "$retried" == 0 ]]; then
                 echo "Redroid exited early with status 129; retrying once."
                 retried=1
+                priming_off=0
                 start_redroid
                 sleep 2
                 continue
               fi
               diagnose
               exit 1
+            fi
+            # AOSP Android 16 aborts in Cache::primeShaderCache before APK installation.
+            # Turn off only the optional startup warmup in this disposable guest.
+            if [[ "$priming_off" == 0 ]]; then
+              if timeout 4s docker exec romarr-android-arm64 /system/bin/setprop service.sf.prime_shader_cache false &&
+                 [[ "$(timeout 4s docker exec romarr-android-arm64 /system/bin/getprop service.sf.prime_shader_cache)" == false ]]; then
+                priming_off=1
+                echo "Guest shader cache priming disabled"
+                timeout 5s docker exec romarr-android-arm64 /system/bin/sh -c 'getprop ro.boot.use_memfd; getprop sys.use_memfd; ls -l /dev/ashmem' || true
+              elif (( attempt >= 15 )); then
+                diagnose
+                exit 1
+              else
+                sleep 2
+                continue
+              fi
             fi
             timeout 5s adb connect 127.0.0.1:5555 || true
             boot=$(timeout 5s adb -s 127.0.0.1:5555 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
