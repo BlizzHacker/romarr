@@ -141,7 +141,7 @@ from .metadata import (Metadata, calendar as metadata_calendar,
                        igdb_catalog_config, igdb_catalog_platforms, igdb_catalog_search)
 from .metadata import discover as metadata_discover
 from .metadata import browse_platform as metadata_browse_platform
-from .metadata import rawg_platforms
+from .metadata import lookup_key as metadata_lookup_key, rawg_platforms
 from .openapi import spec as openapi_spec
 from .ops import (LogRing, RateLimiter, make_backup, read_backup,
                   render_metrics, to_csv)
@@ -2015,8 +2015,10 @@ class ROMarr:
 
         Art scraped to disk wins, served by `/api/v1/library/cover` under an
         opaque key with its modification time as a cache buster. Failing that,
-        the cover URL a metadata provider gave when the game was identified
-        at import, already stored, so nothing is looked up here.
+        the cover URL a metadata provider gave, stored when the game was
+        identified at import, by Scrape media or by an earlier background
+        lookup. Failing that too, a background lookup is queued and "" is
+        returned: the page never waits on a provider.
         """
         roots = self._folder_cover_roots(game)
         if roots is None:
@@ -2029,9 +2031,19 @@ class ROMarr:
                 version = 0
             return (f"/api/v1/library/cover?key={self._game_cover_key(game)}"
                     f"&v={version}")
+        slug = self._slug_of(game).casefold()
         stem = Path(game.file_name or game.local_path).stem
-        identity = self._stored_identity(self._slug_of(game).casefold(), stem, game.name)
-        url = str(identity.get("cover_url") or "")
+        identity = self._stored_identity(slug, stem, game.name)
+        url = self._safe_cover_url(identity.get("cover_url"))
+        if url:
+            return url
+        self._request_cover_lookup(game, slug)
+        return ""
+
+    @staticmethod
+    def _safe_cover_url(value) -> str:
+        """A provider cover URL safe to render, or "" when it is not one."""
+        url = str(value or "")
         try:
             parsed = urlsplit(url)
             if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
@@ -2040,6 +2052,61 @@ class ROMarr:
             return ""
         # The library renders this URL in a quoted CSS background.
         return quote(url, safe=":/?&=%#+@!$*,;-._~[]")
+
+    #: How long a provider's "no cover" stands before the game is asked
+    #: about again (a provider's catalogue grows; a renamed file is a new key).
+    COVER_LOOKUP_RETRY = 14 * 86400
+
+    def _request_cover_lookup(self, game, slug: str) -> None:
+        """Queue a background provider lookup for a folder game with no cover.
+
+        Skipped with no identifying provider, and for a game whose last
+        answer was "no cover" for the same search term within
+        `COVER_LOOKUP_RETRY`. The answer is stored by `_cover_lookup` and
+        shows on the next page load.
+        """
+        with self._metadata_lock:
+            metadata = self.metadata
+        if metadata is None or not metadata.can_identify():
+            return
+        filename = folder_covers.lookup_filename(game.name, game.file_name,
+                                                 game.local_path, slug)
+        term = metadata_lookup_key(None, filename)[0] if filename else ""
+        if not term:
+            return
+        # A miss stands only while the search term is the same: when title
+        # cleaning improves, the game is asked again at once.
+        last = self.store.cover_lookup(slug, game.name)
+        if (last.get("term") == term
+                and float(last.get("checked") or 0) > time.time() - self.COVER_LOOKUP_RETRY):
+            return
+        with self._lock:
+            worker = getattr(self, "_cover_lookups", None)
+            if worker is None:
+                worker = self._cover_lookups = folder_covers.CoverLookup(self._cover_lookup)
+        worker.request(f"{slug}/{game.name.casefold()}",
+                       {"platform": slug, "name": game.name, "filename": filename,
+                        "term": term})
+
+    def _cover_lookup(self, job: dict) -> None:
+        """Ask the metadata provider about one game; store the answer durably.
+
+        A hit is stored as the game's identity under its title (what an import
+        or Scrape media would store), so the cover survives restarts and
+        Scrape media reuses it without a second lookup. Found or not, the
+        answer is recorded so the provider is not asked again soon.
+        """
+        with self._metadata_lock:
+            metadata = self.metadata
+        if metadata is None:
+            return
+        platform, name = job["platform"], job["name"]
+        info = metadata.identify(filename=job["filename"], platform=platform)
+        if info.found and info.cover_url:
+            if not self._stored_identity(platform, name):
+                self.store.set_game_identity(platform, name, _identity_row(info))
+            return
+        self.store.set_cover_lookup(platform, name, time.time(), job.get("term", ""))
 
     @staticmethod
     def _game_cover_key(game) -> str:

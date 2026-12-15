@@ -29,6 +29,12 @@ def gamelist(folder, *games):
     write(folder / "gamelist.xml", f"<?xml version='1.0'?><gameList>{body}</gameList>".encode())
 
 
+@pytest.fixture(autouse=True)
+def no_lookup_pause(monkeypatch):
+    """Background lookups run back to back in tests."""
+    monkeypatch.setattr(folder_covers.CoverLookup, "PAUSE", 0)
+
+
 @pytest.fixture
 def lib(tmp_path):
     root = tmp_path / "roms"
@@ -258,3 +264,132 @@ def test_library_card_cover_loads_with_a_browser_session_cookie(tmp_path, lib):
             assert reply.headers["X-Content-Type-Options"] == "nosniff"
         finally:
             server.shutdown()
+
+
+# -- provider lookups ----------------------------------------------------------
+
+class FakeMetadata:
+    """A metadata provider that knows some titles and records what it was asked."""
+
+    def __init__(self, known):
+        self.known = known
+        self.asked = []
+
+    def can_identify(self):
+        return True
+
+    def identify(self, *, filename="", platform="", verification=None):
+        from romarr.metadata import GameInfo, clean_title
+        term = clean_title(filename)
+        self.asked.append((term, platform))
+        if term in self.known:
+            return GameInfo(title=term, cover_url=self.known[term])
+        return GameInfo()
+
+
+@pytest.mark.parametrize(("name", "file_name", "path", "expected"), [
+    ("Forza Horizon 2 - Xbox 360 (2014) [JTAG-RGH]", "default.xex",
+     "/r/xbox360/Forza Horizon 2 - Xbox 360 (2014) [JTAG-RGH]/default.xex",
+     "Forza Horizon 2 (2014) [JTAG-RGH].dir"),
+    ("Sonic the Hedgehog", "Sonic the Hedgehog.iso", "/r/xbox360/Sonic the Hedgehog.iso",
+     "Sonic the Hedgehog.iso"),
+    ("Xbox 360 Arcade Pack", "a.iso", "/r/xbox360/Xbox 360 Arcade Pack/a.iso",
+     "Xbox 360 Arcade Pack.dir"),
+])
+def test_lookup_filename_drops_a_trailing_platform_name_only(name, file_name, path, expected):
+    assert folder_covers.lookup_filename(name, file_name, path, "xbox360") == expected
+
+
+def test_lookup_queue_is_bounded_and_deduplicated():
+    gate = threading.Event()
+    seen = []
+    worker = folder_covers.CoverLookup(lambda job: (gate.wait(2), seen.append(job["n"])),
+                                       pause=0, max_pending=2)
+    assert worker.request("a", {"n": "a"})
+    folder_covers.time.sleep(0.05)        # "a" is now running
+    assert not worker.request("a", {"n": "a"})
+    assert worker.request("b", {"n": "b"}) and worker.request("c", {"n": "c"})
+    assert not worker.request("d", {"n": "d"})
+    gate.set()
+    assert worker.wait(3)
+    assert seen == ["a", "b", "c"]
+
+
+def xbox_game(lib, title, launch):
+    """An Xbox 360 game, loose or in its own folder, as the library lists it."""
+    path = write(lib / "xbox360" / launch)
+    return Game(str(path), title, platform="xbox360", source="Folder", library_id="folder",
+                file_name=path.name, local_path=str(path))
+
+
+def test_missing_cover_is_looked_up_once_and_stored_durably(tmp_path, lib):
+    games = [xbox_game(lib, "Sonic the Hedgehog", "Sonic the Hedgehog.iso"),
+             xbox_game(lib, "Forza Horizon 2 - Xbox 360 (2014)",
+                       "Forza Horizon 2 - Xbox 360 (2014)/4D5307E6/00007000/ABCDEF"),
+             xbox_game(lib, "Nobody Knows", "Nobody Knows.iso")]
+    service = make_service(tmp_path, lib, games)
+    service.metadata = FakeMetadata({"Sonic the Hedgehog": "https://img/sonic.jpg",
+                                     "Forza Horizon 2": "https://img/forza.jpg"})
+    first = {r["name"]: r["cover"] for r in service.library_view(limit=10)["items"]}
+    assert set(first.values()) == {""}           # the page never waits
+    assert service._cover_lookups.wait(5)
+    second = {r["name"]: r["cover"] for r in service.library_view(limit=10)["items"]}
+    assert second == {"Sonic the Hedgehog": "https://img/sonic.jpg",
+                      "Forza Horizon 2 - Xbox 360 (2014)": "https://img/forza.jpg",
+                      "Nobody Knows": ""}
+    asked = [term for term, _ in service.metadata.asked]
+    assert sorted(asked) == ["Forza Horizon 2", "Nobody Knows", "Sonic the Hedgehog"]
+
+    # A restart reads the same state file: no provider is asked again,
+    # neither for the hits nor for the miss.
+    again = make_service(tmp_path, lib, games)
+    again.metadata = FakeMetadata({})
+    third = {r["name"]: r["cover"] for r in again.library_view(limit=10)["items"]}
+    assert third == second
+    assert again.metadata.asked == []
+
+
+def test_a_looked_up_cover_goes_through_the_url_check(tmp_path, lib):
+    service = make_service(tmp_path, lib, [xbox_game(lib, "Odd", "Odd.iso")])
+    service.metadata = FakeMetadata({"Odd": "javascript:alert(1)"})
+    service.library_view(limit=10)
+    assert service._cover_lookups.wait(5)
+    [row] = service.library_view(limit=10)["items"]
+    assert row["cover"] == ""
+
+
+def test_art_on_disk_wins_and_skips_the_provider(tmp_path, lib):
+    rom = write(lib / "snes" / "Art.sfc")
+    write(lib / "snes" / "images" / "Art-thumb.png", PNG)
+    service = make_service(tmp_path, lib, [folder_game(rom)])
+    service.metadata = FakeMetadata({"Art": "https://img/art.jpg"})
+    [row] = service.library_view(limit=10)["items"]
+    assert row["cover"].startswith("/api/v1/library/cover?key=")
+    assert service.metadata.asked == []
+
+
+def test_a_miss_is_asked_again_when_the_search_term_changes(tmp_path, lib, monkeypatch):
+    game = xbox_game(lib, "complex-rabbids.invasion", "complex-rabbids.invasion.iso")
+    service = make_service(tmp_path, lib, [game])
+    service.metadata = FakeMetadata({"Rabbids Invasion": "https://img/rabbids.jpg"})
+    service.library_view(limit=10)
+    assert service._cover_lookups.wait(5)
+    assert [t for t, _ in service.metadata.asked] == ["complex-rabbids invasion"]
+    assert service.store.cover_lookup("xbox360", game.name)["term"] == "complex-rabbids invasion"
+
+    # Same term: the miss stands, nobody is asked.
+    [row] = service.library_view(limit=10)["items"]
+    assert row["cover"] == "" and service._cover_lookups.wait(5)
+    assert len(service.metadata.asked) == 1
+
+    # Better title cleaning (as a later identification fix would bring) gives
+    # a new term, so the game is asked again at once and found.
+    import romarr.app as app_module
+    from romarr import metadata
+    monkeypatch.setattr(app_module, "metadata_lookup_key",
+                        lambda v, f: ("Rabbids Invasion", "filename"))
+    monkeypatch.setattr(metadata, "clean_title", lambda name: "Rabbids Invasion")
+    service.library_view(limit=10)
+    assert service._cover_lookups.wait(5)
+    [row] = service.library_view(limit=10)["items"]
+    assert row["cover"] == "https://img/rabbids.jpg"

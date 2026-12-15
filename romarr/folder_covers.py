@@ -13,8 +13,11 @@ the frontends read:
   other scrapers that name files their own way.
 * **ES-DE**: `downloaded_media/<system>/covers/<rom>.*`.
 
-It never fetches anything: a game with no art on disk stays blank here, and
-the Scrape media run is the bounded, quota-aware way to fill the gaps.
+When nothing is on disk, `CoverLookup` asks the configured metadata provider
+(IGDB, ScreenScraper, ...) for a cover in the background, one game at a time,
+and the app keeps the answer in its state file, so a restart does not ask
+again. Nothing is written into the ROM folders; Scrape media is still the
+way to save art where frontends read it.
 
 Path safety: a candidate is served only when it resolves to a regular file
 inside the library root or its media root, has an image extension, is not
@@ -32,9 +35,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import re
 import stat
 import threading
+import time
 import xml.etree.ElementTree as ET
 from collections import OrderedDict
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -42,6 +48,9 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from . import scrape_media
 from .file_reports import _PinnedLibrary
 from .libraries import FolderLibrary
+from .platforms import by_slug
+
+log = logging.getLogger(__name__)
 
 IMAGE_EXTENSIONS = scrape_media.IMAGE_EXTENSIONS
 MAX_IMAGE_BYTES = scrape_media.MAX_IMAGE_BYTES
@@ -308,3 +317,112 @@ def read_image(path: Path, roots: tuple[Path, ...]) -> tuple[bytes, str] | None:
     data, _ = checked
     ext = scrape_media.sniff_image(data[:16])
     return (data, CONTENT_TYPES[ext]) if ext else None
+
+
+# -- provider lookups ---------------------------------------------------------
+
+def _platform_names(platform: str) -> list[str]:
+    """The names a release may append for this platform, longest first."""
+    plat = by_slug(platform) if platform else None
+    names = {str(platform or "")}
+    if plat is not None:
+        names.update({plat.name, plat.slug, *plat.aliases})
+    return sorted((n for n in names if len(n) >= 3), key=len, reverse=True)
+
+
+def lookup_filename(name: str, file_name: str, local_path: str, platform: str) -> str:
+    """The name to search a provider with, as `metadata.identify` expects it.
+
+    A loose ROM is searched by its file name. A game folder is searched by its
+    title, with a placeholder extension so `clean_title` does not mistake a
+    dot in the title for one. Either way a trailing platform name in the
+    title (`Forza Horizon 2 - Xbox 360 (2014)`) is dropped: it is part of no
+    game's name and makes the search miss.
+    """
+    loose = bool(local_path) and Path(local_path).stem == name and file_name
+    text, ext = (os.path.splitext(file_name) if loose else (str(name or ""), ".dir"))
+    for alias in _platform_names(platform):
+        text = re.sub(r"\s*[-\u2013\u2014:]\s*" + re.escape(alias) + r"(?=\s*(?:[\(\[]|$))",
+                      "", text, flags=re.IGNORECASE)
+    text = text.strip()
+    return f"{text}{ext}" if text else ""
+
+
+class CoverLookup:
+    """Provider cover lookups for folder games, one at a time, off the page.
+
+    `request` only queues: the Library page never waits on a provider. A
+    single worker thread runs `lookup(job)` for each queued game, pausing
+    between lookups to respect provider rate limits, and exits when the queue
+    is empty. The queue is bounded and de-duplicated, so paging through a
+    large library never builds an unbounded backlog; anything dropped is
+    asked for again the next time its card is shown.
+    """
+
+    MAX_PENDING = 500
+    PAUSE = 1.0
+
+    def __init__(self, lookup, *, pause: float | None = None,
+                 max_pending: int | None = None):
+        self._lookup = lookup
+        self._pause = self.PAUSE if pause is None else pause
+        self._max = self.MAX_PENDING if max_pending is None else max_pending
+        self._lock = threading.Lock()
+        self._pending: OrderedDict[str, dict] = OrderedDict()
+        self._running: str = ""
+        self._thread: threading.Thread | None = None
+
+    def request(self, key: str, job: dict) -> bool:
+        """Queue one lookup; False when it is already queued or the queue is full."""
+        with self._lock:
+            if key == self._running or key in self._pending or len(self._pending) >= self._max:
+                return False
+            self._pending[key] = job
+            if self._thread is None or not self._thread.is_alive():
+                self._thread = threading.Thread(target=self._run, name="romarr-cover-lookup",
+                                                daemon=True)
+                self._thread.start()
+        return True
+
+    def pending(self) -> int:
+        """Lookups queued or running."""
+        with self._lock:
+            return len(self._pending) + (1 if self._running else 0)
+
+    def _run(self) -> None:
+        try:
+            while True:
+                with self._lock:
+                    if not self._pending:
+                        self._running = ""
+                        return
+                    key, job = self._pending.popitem(last=False)
+                    self._running = key
+                try:
+                    self._lookup(job)
+                except Exception:  # enhancement only: a failed lookup leaves the card blank
+                    log.debug("cover lookup failed for %s", key, exc_info=True)
+                with self._lock:
+                    self._running = ""
+                if self._pause:
+                    time.sleep(self._pause)
+        finally:
+            with self._lock:
+                self._thread = None
+                # A request that arrived while this worker was finishing saw
+                # it alive and did not start another; start one for it now.
+                if self._pending:
+                    self._thread = threading.Thread(target=self._run,
+                                                    name="romarr-cover-lookup", daemon=True)
+                    self._thread.start()
+
+    def wait(self, timeout: float = 5.0) -> bool:
+        """Block until the worker has stopped (tests and shutdown); True when it did."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self._lock:
+                idle = not self._pending and not self._running and self._thread is None
+            if idle:
+                return True
+            time.sleep(0.01)
+        return False

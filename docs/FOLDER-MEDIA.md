@@ -52,8 +52,21 @@ to do so:
 
 A game folder (`psx/Some Game/Some Game.cue`) is matched by its folder name
 as well as its launch file. When nothing is on disk, the cover a provider
-gave when the game was identified at import is used instead. A game with
-neither stays blank: run **Scrape media** to fill the gaps.
+gave when the game was identified (at import, by **Scrape media**, or by an
+earlier lookup) is used instead.
+
+When there is neither, ROMarr asks your metadata provider (IGDB, for
+example) in the background, by title and platform. A trailing platform
+name such as ` - Xbox 360` is dropped before searching. The Library page
+does not wait: the cover appears the next time the page loads.
+
+- one game at a time, with a pause between lookups, and at most 500 waiting;
+- a cover found is saved in ROMarr's state file, so a restart does not ask
+  again. A "no cover" answer is saved too, and retried after 14 days, or
+  straight away when the name ROMarr would search for changes (a renamed
+  file, or better title cleaning in a newer ROMarr);
+- nothing is written into your ROM folders. To save art where a frontend
+  reads it, run **Scrape media**.
 
 Art is served only from inside the library path or its media folder, only
 as PNG, JPEG, GIF or WebP no larger than 10 MB, and only by a key that names
