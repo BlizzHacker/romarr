@@ -1694,6 +1694,17 @@ def _layout_member_name(name: str) -> str:
     return name[offset:]
 
 
+def is_xbox360_package_header(name: str, parent: str, has_data_folder: bool) -> bool:
+    """Whether a file named `name` in folder `parent` is a 360 package header.
+
+    The library scan's half of `_xbox360_layout_sets`: an extensionless file
+    that sits in a game content-type folder (`00007000`, `000D0000`,
+    `00004000`) or beside its own `<name>.data/` folder.
+    """
+    return "." not in name and bool(name) and (
+        has_data_folder or parent.lower() in _XBOX360_GAME_CONTENT)
+
+
 def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
     """Xbox 360 games that are a folder layout rather than a disc image.
 

@@ -331,3 +331,61 @@ def test_xex_zip_accepts_leading_dot_prefix(tmp_path, primary, asset, name):
     assert Path(item["destination"]) == result.destination == lib / "xbox360" / name
     assert (result.destination / "default.xex").read_bytes() == b"XEX2"
     assert (result.destination / "media" / "readme.txt").read_bytes() == b"asset"
+
+
+# --- the folder library lists what was imported -----------------------------
+
+def _folder_library(root: Path, files: dict[str, int]):
+    """A folder library over `root` holding `files` of the given sizes."""
+    from romarr.libraries import FolderConfig, FolderLibrary
+
+    for name, size in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"\x00" * size)
+    return FolderLibrary(FolderConfig(root=str(root)))
+
+
+def test_the_library_lists_a_god_game_by_its_header(tmp_path):
+    folder = "xbox360/Halo 3 (USA) [GOD]"
+    lib = _folder_library(tmp_path, {
+        f"{folder}/{GOD_HEADER}": 4096,
+        **{f"{folder}/{part}": 8192 for part in GOD_DATA},
+        "xbox360/Sonic.iso": 4096,
+    })
+
+    games = {g.name: g for g in lib.games()}
+
+    assert set(games) == {"Halo 3 (USA) [GOD]", "Sonic"}
+    assert games["Halo 3 (USA) [GOD]"].platform == "xbox360"
+    assert games["Halo 3 (USA) [GOD]"].file_name == GOD_HEADER.rsplit("/", 1)[-1]
+
+
+def test_the_library_lists_bare_god_and_xbla_games(tmp_path):
+    bare = "xbox360/Forza Horizon 2/CE244B3FDB40B753497B43F6F2C90D4C4D"
+    lib = _folder_library(tmp_path, {
+        bare: 4096, f"{bare}.data/Data0000": 8192,
+        f"xbox360/Braid/{XBLA_PACKAGE}": 4096,
+    })
+
+    assert sorted(g.name for g in lib.games()) == ["Braid", "Forza Horizon 2"]
+
+
+def test_the_library_launches_an_xex_game_from_default_xex(tmp_path):
+    """Not from whichever `.xex` is largest."""
+    lib = _folder_library(tmp_path, {
+        "xbox360/Gears of War/default.xex": 1024,
+        "xbox360/Gears of War/media/movie.xex": 9000,
+    })
+
+    [game] = lib.games()
+
+    assert game.name == "Gears of War"
+    assert game.file_name == "default.xex"
+
+
+def test_an_extensionless_file_is_still_not_a_game_by_itself(tmp_path):
+    lib = _folder_library(tmp_path, {"xbox360/Stuff/README": 100,
+                                     "snes/Mario/LICENSE": 100})
+
+    assert lib.games() == []
