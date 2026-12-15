@@ -243,6 +243,11 @@ class QBittorrent:
         return getattr(self._added, "retained_hash", "")
 
     @property
+    def last_collection_created(self) -> bool:
+        """Whether the last selection confirmed a new, exclusively owned torrent."""
+        return getattr(self._added, "collection_created", False)
+
+    @property
     def last_selected_file(self) -> dict:
         return dict(getattr(self._added, "selected_file", {}))
 
@@ -561,6 +566,7 @@ class QBittorrent:
         self._added.error = ""
         self._added.selected_file = {}
         self._added.retained_hash = ""
+        self._added.collection_created = False
         if not str(magnet or "").startswith("magnet:"):
             self._added.error = "file selection requires a magnet link"
             return False
@@ -798,6 +804,11 @@ class QBittorrent:
             "size": selected.get("size"), "hash": owned_hash,
         }
         self._added.job_id = "qbit-tag:" + tag
+        if resumed_row is not None:
+            tags = {part.strip() for part in str(resumed_row.get("tags") or "").split(",")
+                    if part.strip()}
+            self._added.collection_created = (
+                tags == {tag} and resumed_row.get("category") == self._config.category)
         self._added.error = ""
         return True
 

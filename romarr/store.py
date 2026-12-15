@@ -206,6 +206,10 @@ class QueueItem:
     # from the later of this and `at`, so a torrent that sat in the queue
     # past the timeout still gets the whole timeout to start once it leaves.
     waited_at: str = ""
+    # The first negative liveness observation in a continuous collection stall.
+    collection_stall_since: float = 0.0
+    # A verified fresh add replaced the torrent instance this row once owned.
+    collection_ownership_superseded: bool = False
     # When this row finished importing, so finished rows can be cleared from
     # the queue after a set time (#548). Empty on rows imported before this
     # field existed; those age from `at`.

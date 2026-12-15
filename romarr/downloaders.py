@@ -5191,6 +5191,8 @@ def match_queue_item(queue, download: dict, *,
 
     def client_matches(item) -> bool:
         """Return True when `item` is compatible with the reporting client and protocol."""
+        if getattr(item, "collection_ownership_superseded", False):
+            return False
         release_id = str(getattr(item, "release_id", "") or "")
         download_id = str(getattr(item, "download_id", "") or "")
         download_client = str(getattr(item, "download_client", "") or "").strip()

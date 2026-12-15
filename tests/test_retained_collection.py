@@ -1,5 +1,6 @@
 """Synthetic qBittorrent protocol and independent per-file completion proofs."""
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 import threading
 import zipfile
@@ -357,7 +358,9 @@ def test_rejected_nonmagnet_does_not_inherit_previous_retained_job():
     assert session.posts==[]
 
 
-def test_back_to_back_grabs_from_new_collection_wait_for_resumed_state(tmp_path, monkeypatch):
+@pytest.mark.parametrize("stale_owners", [False, True])
+def test_back_to_back_grabs_from_new_collection_wait_for_resumed_state(
+        tmp_path, monkeypatch, stale_owners):
     """Issue #149: second grab must not fail with 'Retained collection is stopped' while first resume lags."""
     from romarr import clients as clients_mod
     monkeypatch.setattr(clients_mod, "QBITTORRENT_RESUME_POLL_INTERVAL", 0.005)
@@ -423,12 +426,40 @@ def test_back_to_back_grabs_from_new_collection_wait_for_resumed_state(tmp_path,
     service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
     service.clients = [client]
 
-    first = service.grab(release("A"), "A", "gb")
+    if stale_owners:
+        old = owner("C", 2, tag="romarr-collection-old")
+        old.import_intent = {"selected": ["old-path"]}
+        old.import_preview = {"selected": ["old-path"]}
+        other = owner("C", 2, tag="romarr-collection-other-client")
+        other.download_client = "qbit-two"
+        service.queue.extend([old, other])
+        service._remember_collection_owners()
+    from dataclasses import replace
+    requested = replace(release("A"), torrent_file_path="A.zip")
+    first = service.grab(requested, "A", "gb")
+    assert service.queue[-1].selected_file["path"] == "Collection/A.zip"
+    assert service.queue[-1].failure_scope == "a.zip"
+    if stale_owners:
+        service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+        service.clients = [client]
+        old, other, _ = service.queue
+        assert old.collection_ownership_superseded and old.state == "failed"
+        assert not old.release_fault
+        assert not old.import_intent and not old.import_preview
+        assert not other.collection_ownership_superseded and other.state == "grabbed"
     second = service.grab(release("B"), "B", "gb")
+    if stale_owners:
+        assert {r["download_id"] for r in service._retained_owners()} == {
+            other.download_id, service.queue[-2].download_id, service.queue[-1].download_id,
+        }
     assert first["ok"] is True
     assert second["ok"] is True, f"second grab failed: {second!r} ({client.last_error})"
     assert [f["priority"] for f in session.files] == [1, 1, 0]
     assert sum(1 for endpoint, _ in session.posts if endpoint == "torrents/resume") == 1
+    if stale_owners:
+        sentinel = {"requested": ("C", "gb")}
+        monkeypatch.setattr(service, "request", lambda game, platform: {"requested": (game, platform)})
+        assert service.queue_action(0, "retry") == sentinel
     assert not any(endpoint == "torrents/delete" for endpoint, _ in session.posts)
 
 
@@ -581,3 +612,79 @@ def test_the_fake_clock_reaches_only_qbittorrent_code_on_the_test_thread(monkeyp
     assert clients_mod.time.monotonic() == 42.0
     assert time_mod.monotonic() != 42.0
     assert clients_mod.time.time() > 0, "everything else is the real time module"
+
+
+def _aged_collection_row(service):
+    """Prepare one old collection request without contacting a real downloader."""
+    from romarr.profiles import release_id
+    row = service.queue[0]
+    row.at = (datetime.now(timezone.utc) - timedelta(hours=4)).isoformat()
+    row.release_id = release_id(release("A"))
+    row.manual = True
+    service.store.settings["stalled_timeout_minutes"] = 180
+    return row
+
+
+@pytest.mark.parametrize("with_requested_scope", [False, True])
+def test_collection_stall_grace_and_file_scoped_retirement(tmp_path, with_requested_scope):
+    """A brief pause resets grace; a sustained stall leaves sibling ownership intact."""
+    service, _, session = service_with_retained(tmp_path)
+    from dataclasses import replace
+    row = _aged_collection_row(service)
+    requested = replace(release("A"), torrent_file_path="A.zip") if with_requested_scope else release("A")
+    if with_requested_scope:
+        row.failure_scope = "a.zip"
+    sibling = owner("B", 1, tag="romarr-collection-B")
+    service.queue.append(sibling)
+    session.row.update(tags="romarr-collection-A,romarr-collection-B",
+                       state="stalledDL", progress=0.5, dlspeed=0)
+    session.files[0]["progress"] = 0.5
+    session.files[1]["priority"] = 1
+
+    assert service.retire_dead_downloads()["blocklisted"] == 0
+    assert row.collection_stall_since > 0
+    assert service.retire_dead_downloads()["blocklisted"] == 0
+    session.row.update(state="downloading", dlspeed=2000)
+    assert service.retire_dead_downloads()["blocklisted"] == 0
+    assert row.collection_stall_since == 0
+
+    session.row.update(state="stalledDL", dlspeed=0)
+    assert service.retire_dead_downloads()["blocklisted"] == 0
+    row.collection_stall_since -= 61
+    service._remember_collection_owners()
+    assert service.retire_dead_downloads()["blocklisted"] == 1
+    assert requested in service.blocklist
+    assert release("B") not in service.blocklist
+    assert all(entry["id"] != row.release_id for entry in service.blocklist.as_items())
+    assert sibling in service.queue and sibling.state == "grabbed"
+    assert session.posts == []
+    assert {record["download_id"] for record in service._retained_owners()} == {
+        row.download_id, sibling.download_id,
+    }
+
+
+def test_collection_without_file_identity_is_never_blocked_by_hash(tmp_path):
+    """Legacy exact-file rows with no path require review, not a global block."""
+    service, _, session = service_with_retained(tmp_path)
+    row = _aged_collection_row(service)
+    row.selected_file = {}
+    row.state = "failed"
+    row.release_fault = True
+    assert service.retire_dead_downloads()["blocklisted"] == 0
+    assert not row.blocklisted and not row.release_fault
+    assert "Review required" in row.detail
+    assert session.posts == []
+
+
+def test_declined_tag_removal_never_falls_back_to_hash(tmp_path, monkeypatch):
+    """A downloader's removal refusal is final, including for a legacy row."""
+    service, client, session = service_with_retained(tmp_path)
+    row = _aged_collection_row(service)
+    row.download_id = "qbit-tag:romarr-example"
+    row.file_selection_required = False
+    row.selected_file = {}
+    session.row["tags"] = "romarr-example,other-request"
+    deleted = []
+    monkeypatch.setattr(client, "delete_torrent", lambda value: deleted.append(value))
+    assert service._remove_dead_from_client(row) is False
+    assert not deleted

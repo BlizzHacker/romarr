@@ -3808,6 +3808,34 @@ class ROMarr:
         if changed:
             self.store.save()
 
+    def _enqueue_recreated_collection(self, item: QueueItem) -> None:
+        """Replace ownership only after qBittorrent proves a fresh, exclusively tagged add."""
+        def superseded(client_id, download_id, selected_file):
+            return (client_id == item.download_client
+                    and str(download_id or "").startswith("qbit-tag:romarr-collection-")
+                    and download_id != item.download_id
+                    and selected_file.get("hash") == item.selected_file["hash"])
+
+        with self.store._lock:
+            ledger = self.store.settings.get("retained_collection_owners", [])
+            ledger[:] = [
+                record for record in ledger
+                if not superseded(record.get("client", ""),
+                                  record.get("download_id", ""),
+                                  record.get("selected_file") or {})
+            ]
+            for row in self.store.queue:
+                if not superseded(row.download_client, row.download_id, row.selected_file):
+                    continue
+                row.collection_ownership_superseded = True
+                row.import_intent = {}
+                row.import_preview = {}
+                if row.state in ("grabbed", "import-review", "import-failed"):
+                    row.state = "failed"
+                    row.release_fault = False
+                    row.detail = "Collection was re-added in the downloader. Grab this file again."
+            self.store.enqueue(item)
+
     def _retained_owners_readonly(self, items: list[QueueItem] | None = None) -> list[dict]:
         """Return retained-collection ownership records without mutating or saving store state."""
         from .retained_collection import owner_records
@@ -4027,11 +4055,17 @@ class ROMarr:
                          manual=manual,
                          parts=list(asked) if asked and asked != DEFAULT_PARTS else [],
                          file_selection_required=required_file,
+                         failure_scope=scoped_path(selected_file) if required_file and ok else "",
                          selected_file=(getattr(client, "last_selected_file", {})
                                         if required_file and ok else {}),
                          retained_torrent_hash=(getattr(client, "last_retained_hash", "")
                                                 if required_file else ""))
-        self.store.enqueue(item)
+        if (ok and required_file and isinstance(client, QBittorrent)
+                and client.last_collection_created and item.download_client
+                and item.selected_file.get("hash")):
+            self._enqueue_recreated_collection(item)
+        else:
+            self.store.enqueue(item)
         if ok and required_file:
             self._remember_collection_owners()
         if ok:
@@ -6385,10 +6419,9 @@ class ROMarr:
             # or complete) and None (client unreachable / API error) protect the
             # download from false stall retirement and blocklisting (#381).
             if "_is_download_active_or_complete" in self.__dict__:
-                if self._is_download_active_or_complete(row):
-                    continue
-            elif self._download_liveness(row) is not False:
-                continue
+                alive = self._is_download_active_or_complete(row)
+            else:
+                alive = self._download_liveness(row)
             with self._lock:
                 if (not any(current is row for current in self.queue)
                         or row.blocklisted or row.state != "grabbed"):
@@ -6396,9 +6429,21 @@ class ROMarr:
                 if (row.release_id, row.download_client,
                         row.download_id, row.at) != probe_identity:
                     continue
+                if alive is not False:
+                    row.collection_stall_since = 0.0
+                    continue
                 age = self._row_age_minutes(row, now)
                 if age is None or age < stall_minutes:
                     continue
+                if self._is_qbit_collection(row):
+                    # A single offline or no-peer sample is not a sustained stall.
+                    observed = now.timestamp()
+                    first = row.collection_stall_since
+                    if not first or first > observed:
+                        row.collection_stall_since = observed
+                        continue
+                    if observed - first < 60:
+                        continue
                 row.state = "failed"
                 row.release_fault = True
                 row.detail = f"stalled: no import after {int(age)} minutes"
@@ -6408,11 +6453,18 @@ class ROMarr:
         regrabbed = 0
         retried: set[tuple[str, str]] = set()
         for row in dead:
-            self._remove_dead_from_client(row)
             reason = row.detail or f"download {row.state}"
-            # A failure scoped to one file of a collection torrent blocks
-            # only that file; the rest of the collection stays usable.
-            scope = scoped_path(getattr(row, "failure_scope", ""))
+            # A collection error without an exact file identity must never
+            # poison the infohash shared by every member.
+            scope = scoped_path(row.failure_scope)
+            if row.file_selection_required or row.selected_file or self._is_qbit_collection(row):
+                scope = scope or scoped_path(row.selected_file.get("path", ""))
+                if not scope:
+                    row.release_fault = False
+                    row.detail = f"{reason}; selected file could not be identified. Review required."
+                    continue
+                row.failure_scope = scope
+            self._remove_dead_from_client(row)
             block_as = f"{row.release_id}#{scope}" if scope else row.release_id
             self.block_id(block_as, title=row.release,
                           indexer=row.indexer, size=row.size,
@@ -6484,15 +6536,38 @@ class ROMarr:
         """Return True if a download client reports `row` is completed or actively transferring (#108)."""
         return self._download_liveness(row) is True
 
+    @staticmethod
+    def _is_qbit_collection(row: QueueItem) -> bool:
+        """Identify an exact-file qBittorrent request, including older tagged rows."""
+        download_id = str(row.download_id or "")
+        return download_id.startswith("qbit-tag:romarr-collection-") or (
+            download_id.startswith("qbit-tag:")
+            and (row.file_selection_required or bool(row.selected_file))
+        )
+
     def _download_liveness(self, row: QueueItem) -> bool | None:
         """True if a client says `row` is alive, False if clients answered and it is not,
         None if a client could not be asked (so nothing can be said either way)."""
         errored = False
+        collection = self._is_qbit_collection(row)
+        checked_owner = False
+
+        def matches(item, client_id, client_protocol):
+            if collection:
+                tag = row.download_id.split(":", 1)[1]
+                tags = {part.strip() for part in str(item.get("tags") or "").split(",")}
+                if tag not in tags and item.get("id") != row.download_id:
+                    return False
+            return match_queue_item([row], item, client_id=client_id,
+                                    client_protocol=client_protocol) is row
+
         for client in self.clients:
             if not getattr(client, "configured", True):
                 continue
             client_id = str(getattr(client, "romarr_id", "") or getattr(client, "config_id", "") or "")
             client_protocol = str(getattr(client, "protocol", "") or "")
+            if collection and (not row.download_client or client_id != row.download_client):
+                continue
             try:
                 completed = getattr(client, "completed", None)
                 if callable(completed):
@@ -6504,7 +6579,7 @@ class ROMarr:
                     except TypeError:
                         finished = completed()
                     for item in finished:
-                        if match_queue_item([row], item, client_id=client_id, client_protocol=client_protocol) is not None:
+                        if matches(item, client_id, client_protocol):
                             return True
                     if getattr(client, "_last_api_error", False):
                         errored = True
@@ -6514,8 +6589,10 @@ class ROMarr:
                 active_fn = (getattr(client, "active_downloads", None)
                              or getattr(client, "torrents", None))
                 if callable(active_fn):
-                    for item in active_fn():
-                        if match_queue_item([row], item, client_id=client_id, client_protocol=client_protocol) is None:
+                    items = active_fn()
+                    checked_owner = True
+                    for item in items:
+                        if not matches(item, client_id, client_protocol):
                             continue
                         progress = float(item.get("progress", 0) or 0)
                         if progress >= 1.0 or item.get("worker_active") is True:
@@ -6543,10 +6620,12 @@ class ROMarr:
                             return True
             except Exception:
                 errored = True
-        return None if errored else False
+        return None if errored or (collection and not checked_owner) else False
 
     def _remove_dead_from_client(self, row: QueueItem) -> bool:
-        """Best-effort removal of a retired/stalled download from its client (#108)."""
+        """Best-effort removal without deleting an exact-file request's collection."""
+        if self._is_qbit_collection(row):
+            return False  # Keep tags, priorities and bytes for the remaining owners.
         removed = False
         for client in self.clients:
             if not getattr(client, "configured", True):
@@ -6554,21 +6633,29 @@ class ROMarr:
             client_id = getattr(client, "romarr_id", "") or getattr(client, "config_id", "")
             if row.download_client and client_id and str(row.download_client) != str(client_id):
                 continue
+            if isinstance(client, QBittorrent) and (row.file_selection_required or row.selected_file):
+                continue  # Legacy collection rows may record a raw infohash.
             remover = getattr(client, "remove_download", None)
             if callable(remover) and row.download_id:
                 try:
                     if remover(row.download_id):
                         removed = True
-                        continue
                 except Exception as err:
                     log.warning("could not remove dead download %r from %s: %s",
                                 row.download_id, getattr(client, "name", client), err)
+                # The client can refuse because it found other owners. A hash
+                # lookup would discard that information and bypass the refusal.
+                continue
             client_protocol = str(getattr(client, "protocol", "") or "")
             deleter = getattr(client, "delete_torrent", None)
             torrents_fn = getattr(client, "torrents", None)
             if callable(deleter) and callable(torrents_fn):
                 try:
                     for item in torrents_fn():
+                        tags = {part.strip() for part in str(item.get("tags") or "").split(",")
+                                if part.strip()}
+                        if len(tags) > 1 or any(tag.startswith("romarr-collection-") for tag in tags):
+                            continue
                         if match_queue_item([row], item, client_id=str(client_id), client_protocol=client_protocol) is not None:
                             thash = str(item.get("hash") or "").strip()
                             if thash and deleter(thash):
