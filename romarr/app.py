@@ -3828,6 +3828,8 @@ class ROMarr:
                 if not superseded(row.download_client, row.download_id, row.selected_file):
                     continue
                 row.collection_ownership_superseded = True
+                row.import_intent = {}
+                row.import_preview = {}
                 if row.state in ("grabbed", "import-review", "import-failed"):
                     row.state = "failed"
                     row.release_fault = False
@@ -4053,6 +4055,7 @@ class ROMarr:
                          manual=manual,
                          parts=list(asked) if asked and asked != DEFAULT_PARTS else [],
                          file_selection_required=required_file,
+                         failure_scope=scoped_path(selected_file) if required_file and ok else "",
                          selected_file=(getattr(client, "last_selected_file", {})
                                         if required_file and ok else {}),
                          retained_torrent_hash=(getattr(client, "last_retained_hash", "")

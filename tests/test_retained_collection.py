@@ -428,17 +428,24 @@ def test_back_to_back_grabs_from_new_collection_wait_for_resumed_state(
 
     if stale_owners:
         old = owner("C", 2, tag="romarr-collection-old")
+        old.import_intent = {"selected": ["old-path"]}
+        old.import_preview = {"selected": ["old-path"]}
         other = owner("C", 2, tag="romarr-collection-other-client")
         other.download_client = "qbit-two"
         service.queue.extend([old, other])
         service._remember_collection_owners()
-    first = service.grab(release("A"), "A", "gb")
+    from dataclasses import replace
+    requested = replace(release("A"), torrent_file_path="A.zip")
+    first = service.grab(requested, "A", "gb")
+    assert service.queue[-1].selected_file["path"] == "Collection/A.zip"
+    assert service.queue[-1].failure_scope == "a.zip"
     if stale_owners:
         service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
         service.clients = [client]
         old, other, _ = service.queue
         assert old.collection_ownership_superseded and old.state == "failed"
         assert not old.release_fault
+        assert not old.import_intent and not old.import_preview
         assert not other.collection_ownership_superseded and other.state == "grabbed"
     second = service.grab(release("B"), "B", "gb")
     if stale_owners:
@@ -449,6 +456,10 @@ def test_back_to_back_grabs_from_new_collection_wait_for_resumed_state(
     assert second["ok"] is True, f"second grab failed: {second!r} ({client.last_error})"
     assert [f["priority"] for f in session.files] == [1, 1, 0]
     assert sum(1 for endpoint, _ in session.posts if endpoint == "torrents/resume") == 1
+    if stale_owners:
+        sentinel = {"requested": ("C", "gb")}
+        monkeypatch.setattr(service, "request", lambda game, platform: {"requested": (game, platform)})
+        assert service.queue_action(0, "retry") == sentinel
     assert not any(endpoint == "torrents/delete" for endpoint, _ in session.posts)
 
 
@@ -614,10 +625,15 @@ def _aged_collection_row(service):
     return row
 
 
-def test_collection_stall_grace_and_file_scoped_retirement(tmp_path):
+@pytest.mark.parametrize("with_requested_scope", [False, True])
+def test_collection_stall_grace_and_file_scoped_retirement(tmp_path, with_requested_scope):
     """A brief pause resets grace; a sustained stall leaves sibling ownership intact."""
     service, _, session = service_with_retained(tmp_path)
+    from dataclasses import replace
     row = _aged_collection_row(service)
+    requested = replace(release("A"), torrent_file_path="A.zip") if with_requested_scope else release("A")
+    if with_requested_scope:
+        row.failure_scope = "a.zip"
     sibling = owner("B", 1, tag="romarr-collection-B")
     service.queue.append(sibling)
     session.row.update(tags="romarr-collection-A,romarr-collection-B",
@@ -637,7 +653,7 @@ def test_collection_stall_grace_and_file_scoped_retirement(tmp_path):
     row.collection_stall_since -= 61
     service._remember_collection_owners()
     assert service.retire_dead_downloads()["blocklisted"] == 1
-    assert release("A") in service.blocklist
+    assert requested in service.blocklist
     assert release("B") not in service.blocklist
     assert all(entry["id"] != row.release_id for entry in service.blocklist.as_items())
     assert sibling in service.queue and sibling.state == "grabbed"
