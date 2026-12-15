@@ -15954,7 +15954,7 @@ def is_portal_asset(path: str) -> bool:
                         "/js/", "/css/", "/fonts/", "/img/", "/jellyemu/", "/JellyEmu/", "/Moonfin/")):
         return True
     if path in ("/site.webmanifest", "/manifest.webmanifest", "/manifest.json",
-                "/apple-touch-icon.png", "/safari-pinned-tab.svg",
+                "/safari-pinned-tab.svg",
                 "/favicon-32x32.png", "/favicon-16x16.png",
                 "/android-chrome-192x192.png", "/android-chrome-512x512.png",
                 "/sw.js", "/GGR_Logo.webp"):
@@ -17078,7 +17078,8 @@ def make_handler(service: ROMarr):
                 return self._account_payload(403 if role else 401, {"error": "Access denied"})
             if (path in self.OPEN_PATHS
                     or path in ("/favicon.ico", "/favicon.svg", "/manifest.webmanifest",
-                                "/service-worker.js", "/app-icon-192.png", "/app-icon-512.png")
+                                "/service-worker.js", "/app-icon-192.png", "/app-icon-512.png",
+                                "/apple-touch-icon.png", "/apple-touch-icon-precomposed.png")
                     or is_portal_asset(path)
                     or path.startswith("/netplay/invite/")
                     or path.startswith("/sso/OID/redirect/")
@@ -17193,6 +17194,9 @@ def make_handler(service: ROMarr):
                 return self._send(200, web_manifest().encode(), "application/manifest+json")
             if route.path == "/service-worker.js":
                 return self._send(200, service_worker().encode(), "application/javascript")
+            # iOS probes these root paths even with a library portal configured.
+            if route.path in ("/apple-touch-icon.png", "/apple-touch-icon-precomposed.png"):
+                return self._send(200, app_icon(180), "image/png")
             if route.path in ("/app-icon-192.png", "/app-icon-512.png"):
                 size = 192 if route.path == "/app-icon-192.png" else 512
                 return self._send(200, app_icon(size), "image/png")
