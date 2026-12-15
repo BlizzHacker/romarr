@@ -253,7 +253,9 @@ Then the id_token itself is validated claim by claim — `iss` equals the
 configured issuer, `aud` contains our client_id, `exp`/`iat` are sane, `azp`
 (if present) is us. **Signature verification is mandatory.** Asymmetric
 tokens require the IdP's JWKS and an installed cryptography verifier; HS256
-requires the configured client secret. TLS alone is insufficient. If native
+requires the configured client secret. Supported algorithms are HS256,
+RS256/RS384/RS512 and ES256/ES384/ES512. PS variants and EdDSA are not
+supported. TLS alone is insufficient. If native
 OIDC was configured with verification disabled, re-enable it before signing
 in. The shipped amd64/arm64 Docker images include the verifier; Alpine arm/v7
 and source installs without it reject asymmetric tokens. A required group or an
