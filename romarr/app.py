@@ -77,7 +77,7 @@ from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
 from .play_time import PlayTime
 from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, ui_themes, update_retention
-from . import retro_metadata, retroachievements, scrape_media
+from . import folder_covers, retro_metadata, retroachievements, scrape_media
 from . import save_sync  # noqa: F401 - game saves across devices
 from .library_doctor import scan_library_health
 from .revision_upgrades import compare_upgrade, scan_upgrade_candidates
@@ -1965,6 +1965,8 @@ class ROMarr:
             also_on = sorted(owned_on.get(self._title_key(g.name), set()) - {slug})
             if also_on:
                 row["also_on"] = also_on
+            if not row.get("cover"):
+                row["cover"] = self.folder_cover_url(g)
             items.append(row)
         return {"items": items,
                 "loading": False,
@@ -1982,6 +1984,95 @@ class ROMarr:
                 "library": self.game_library.name,
                 "age_seconds": int(time.monotonic() - at) if at else None,
                 "error": err}
+
+    # -- folder-library covers -------------------------------------------
+
+    def _folder_cover_roots(self, game) -> tuple[Path, Path] | None:
+        """The library root and media root a folder game's art may live in.
+
+        None for any game that is not a local file from a folder library,
+        so a server's own covers and cloud rows never reach the disk lookup.
+        """
+        from .libraries import FolderLibrary
+
+        if not getattr(game, "local_path", "") or not self._is_local(game):
+            return None
+        entry = self._library_source(game.source, game.library_id)
+        if entry is None or not isinstance(entry[1], FolderLibrary):
+            return None
+        cfg, backend = entry
+        root = Path(backend._root)
+        return root, scrape_media.media_root(cfg, root)
+
+    def _folder_cover_index(self) -> folder_covers.CoverIndex:
+        index = getattr(self, "_folder_covers", None)
+        if index is None:
+            index = self._folder_covers = folder_covers.CoverIndex()
+        return index
+
+    def folder_cover_path(self, game) -> Path | None:
+        """The safe cover file on disk for a folder-library game, or None."""
+        roots = self._folder_cover_roots(game)
+        if roots is None:
+            return None
+        return self._folder_cover_index().find(Path(game.local_path), *roots)
+
+    def folder_cover_url(self, game) -> str:
+        """A cover URL for a folder-library game, or "" when there is none.
+
+        Art scraped to disk wins, served by `/api/v1/library/cover` under an
+        opaque key with its modification time as a cache buster. Failing that,
+        the cover URL a metadata provider gave when the game was identified
+        at import, already stored, so nothing is looked up here.
+        """
+        if self._folder_cover_roots(game) is None:
+            return ""
+        path = self.folder_cover_path(game)
+        if path is not None:
+            try:
+                version = int(path.stat().st_mtime)
+            except OSError:
+                version = 0
+            return (f"/api/v1/library/cover?key={folder_covers.cover_key(game.id)}"
+                    f"&v={version}")
+        stem = Path(game.file_name or game.local_path).stem
+        identity = self._stored_identity(self._slug_of(game).casefold(), stem, game.name)
+        url = str(identity.get("cover_url") or "")
+        return url if url.startswith(("https://", "http://")) else ""
+
+    def folder_cover(self, key: str) -> tuple[bytes, str] | None:
+        """The image bytes and content type for a cover key, or None.
+
+        The key must name a game in the cached library; the client never
+        supplies a path. The file is re-checked against its roots as it is
+        read.
+        """
+        key = str(key or "").strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{20}", key):
+            return None
+        games = self._library_cache[0] or ()
+        with self._lock:
+            cached = getattr(self, "_folder_cover_keys", None)
+        if cached is None or cached[0] is not games:
+            keys = {folder_covers.cover_key(g.id): g for g in games
+                    if getattr(g, "local_path", "")}
+            cached = (games, keys)
+            with self._lock:
+                self._folder_cover_keys = cached
+        game = cached[1].get(key)
+        roots = self._folder_cover_roots(game) if game is not None else None
+        if roots is None:
+            return None
+        path = self._folder_cover_index().find(Path(game.local_path), *roots)
+        if path is None:
+            return None
+        resolved = []
+        for root in roots:
+            try:
+                resolved.append(Path(root).resolve())
+            except (OSError, RuntimeError):
+                continue
+        return folder_covers.read_image(path, tuple(resolved))
 
     # -- configuration -----------------------------------------------------
 
@@ -16972,6 +17063,15 @@ def make_handler(service: ROMarr):
                 )
 
             # --- *arr-shaped API ---------------------------------------
+            if route.path == "/api/v1/library/cover":
+                # Folder-library art found on disk, by opaque key: the client
+                # never names a path, and the file is confined to its roots.
+                found = service.folder_cover((query.get("key") or [""])[0])
+                if found is None:
+                    return self._json(404, {"error": "no cover for that key"})
+                data, ctype = found
+                return self._send(200, data, ctype, [("Cache-Control", "private, max-age=86400"),
+                                                     ("X-Content-Type-Options", "nosniff")])
             if route.path == "/api/v1/game":
                 # Served from the background cache. Calling RomM here meant the
                 # page waited behind whatever else was querying that table.

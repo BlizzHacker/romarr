@@ -109,6 +109,11 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/setup/dats": ("POST", "Check and load an optional No-Intro or Redump "
                                     "DAT folder visible to ROMarr. Reports missing "
                                     "folders and unreadable DATs with a useful error."),
+    "/api/v1/library/cover": ("GET", "Box art for a folder-library game, read from art "
+                                     "already scraped to disk (ES-DE, EmulationStation, "
+                                     "RetroBat or Batocera layout). `key` is the opaque "
+                                     "value in a Library card's cover URL, never a path; "
+                                     "404 when that game has no safe image on disk."),
     "/api/v1/game": ("GET", "The library. `totals` splits it into files on "
                             "disk here, entries catalogued but streamed from "
                             "elsewhere, and the sum; `grand_total` is only how "
