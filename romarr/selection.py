@@ -1666,6 +1666,12 @@ _XBOX360_LAYOUT_PLATFORMS = frozenset({"xbox360"})
 _XBOX360_GAME_CONTENT = frozenset({"00007000", "000d0000", "00004000"})
 _XBOX360_TITLE_ID = re.compile(r"[0-9a-f]{8}", re.IGNORECASE)
 _XBOX360_EXECUTABLE = "default.xex"
+#: An STFS package's file name is its content ID: a long run of hex digits
+#: (40-42 in the wild). Thirty-two or more is evidence enough on its own --
+#: no readme or licence is named like that -- for an XBLA package shipped as
+#: a single file with no TitleID folders and no `.data` part. Shorter hex
+#: names (a 20-digit GoD header) still need their `.data` folder.
+_XBOX360_CONTENT_ID = re.compile(r"[0-9a-f]{32,}", re.IGNORECASE)
 
 
 #: Files a release adds about itself. They never belong to a folder-layout
@@ -1699,10 +1705,12 @@ def is_xbox360_package_header(name: str, parent: str, has_data_folder: bool) -> 
 
     The library scan's half of `_xbox360_layout_sets`: an extensionless file
     that sits in a game content-type folder (`00007000`, `000D0000`,
-    `00004000`) or beside its own `<name>.data/` folder.
+    `00004000`), beside its own `<name>.data/` folder, or is named with a
+    full-length content ID (a bare XBLA package).
     """
     return "." not in name and bool(name) and (
-        has_data_folder or parent.lower() in _XBOX360_GAME_CONTENT)
+        has_data_folder or parent.lower() in _XBOX360_GAME_CONTENT
+        or bool(_XBOX360_CONTENT_ID.fullmatch(name)))
 
 
 def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
@@ -1713,8 +1721,9 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
 
     * a content package -- Games on Demand, XBLA, or an NXE install -- laid out
       as `<TitleID>/<content type>/<id>` with the GoD parts in `<id>.data/`;
-    * the same GoD package with those two folders stripped, as many RGH
-      releases ship it: an extensionless header beside its `<id>.data/`;
+    * the same package with those two folders stripped, as many RGH
+      releases ship it: an extensionless header beside its `<id>.data/`, or
+      for XBLA a single file named with its full-length content ID;
     * an extracted disc: a folder holding `default.xex` and the game files
       beside and beneath it.
 
@@ -1749,8 +1758,9 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
         consumed.update(members)
         sets.append(_layout_set(headers[0], members, _parent(title_dir)))
 
-    # The `.data` folder is the evidence for a bare header: an extensionless
-    # file alone is not.
+    # A bare header needs evidence: its `.data` folder, or -- for an XBLA
+    # package shipped as one file -- a full-length content ID for a name. An
+    # extensionless file alone is not enough.
     # Match the package directory nearest each data part. A parent folder
     # called Games.data is not the owner of Game/HEADER.data/Data0000.
     owners = {f: path.rsplit(".data/", 1)[0] for f, path in normalised.items()
@@ -1758,8 +1768,12 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
     data_owners = set(owners.values())
     bare: dict[str, list[str]] = {}
     for original, path in normalised.items():
-        if (original not in consumed and path in data_owners
-                and "." not in _basename(path)):
+        name = _basename(path)
+        # A file directly inside a `.data` folder is a data part, never a
+        # header, whatever it is called.
+        if (original not in consumed and "." not in name
+                and not _parent(path).lower().endswith(".data")
+                and (path in data_owners or _XBOX360_CONTENT_ID.fullmatch(name))):
             bare.setdefault(_parent(path), []).append(original)
     for root in sorted(bare):
         headers = sorted(bare[root], key=lambda f: normalised[f].lower())

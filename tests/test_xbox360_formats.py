@@ -421,3 +421,47 @@ def test_package_probe_read_failure_makes_scan_incomplete(tmp_path, monkeypatch)
     with pytest.raises(FolderScanError) as exc:
         list(lib.iter_games())
     assert exc.value.folder_failures == ("PermissionError",)
+
+
+# --- bare XBLA packages: one STFS file, no folders, no `.data` ----------------
+
+BARE_XBLA = "Castlevania HD/652844FE3155A56E8CE9CA6EF3D78208784BB55558"
+
+
+def test_a_bare_xbla_package_is_a_game():
+    """From a real release: the package sits alone in a game folder.
+
+    No `<TitleID>/000D0000/` folders and no `.data` part, beside the release's
+    own cover art, readme and shortcut.
+    """
+    got = pick_rom_set([BARE_XBLA, "O que é Semear (Seed).jpg",
+                        "IMPORTANTE!.txt", "Mais Jogos Para Xbox 360 Aqui .url"], X360)
+
+    assert got.primary == BARE_XBLA
+    assert got.members == (BARE_XBLA,)
+    assert got.layout_root == "Castlevania HD"
+
+
+def test_a_short_hex_name_alone_is_not_a_package():
+    """Without a `.data` folder, only a full-length content ID counts."""
+    assert pick_rom_set(["Game/DEADBEEF", "Game/CAFEBABE00112233"], X360) is None
+
+
+def test_a_bare_xbla_zip_imports_under_its_game_folder(tmp_path):
+    downloads, lib = tmp_path / "dl", tmp_path / "lib"
+    downloads.mkdir()
+    make_zip(downloads / "Castlevania HD (XBLA).zip",
+             {BARE_XBLA: b"LIVE" + b"\x00" * 4092, "IMPORTANTE!.txt": b"hi"})
+
+    [result] = import_rom(downloads / "Castlevania HD (XBLA).zip", X360, lib)
+
+    assert result.ok, result.reason
+    assert result.destination == lib / "xbox360" / "Castlevania HD"
+    assert [p.name for p in result.destination.iterdir()] == [BARE_XBLA.rsplit("/", 1)[1]]
+
+
+def test_the_library_lists_a_bare_xbla_package(tmp_path):
+    lib = _folder_library(tmp_path, {f"xbox360/{BARE_XBLA}": 4096,
+                                     "snes/Thing/652844FE3155A56E8CE9CA6EF3D78208784BB55558": 4096})
+
+    assert [(g.name, g.platform) for g in lib.games()] == [("Castlevania HD", "xbox360")]
