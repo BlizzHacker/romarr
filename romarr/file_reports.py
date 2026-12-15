@@ -84,8 +84,13 @@ def _move_no_replace(source, destination, *, source_dir_fd=None, destination_dir
 
 
 def _parts(relative):
-    """Accept plain relative components without platform aliases or parent traversal."""
-    if not isinstance(relative, str) or not relative or "\\" in relative or ":" in relative:
+    """Accept plain relative components without platform aliases or parent traversal.
+
+    A colon is refused on Windows, where it names a drive or an alternate data
+    stream; on POSIX it is an ordinary character (`Zelda: Link.gba`).
+    """
+    if (not isinstance(relative, str) or not relative or "\\" in relative
+            or (sys.platform == "win32" and ":" in relative)):
         raise ValueError("Unsafe library file path")
     parts = relative.split("/")
     if any(part in ("", ".", "..") or "\x00" in part for part in parts):

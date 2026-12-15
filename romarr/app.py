@@ -2005,10 +2005,16 @@ class ROMarr:
         return root, scrape_media.media_root(cfg, root)
 
     def _folder_cover_index(self) -> folder_covers.CoverIndex:
-        index = getattr(self, "_folder_covers", None)
-        if index is None:
-            index = self._folder_covers = folder_covers.CoverIndex()
-        return index
+        """The one shared cover index, created on first use.
+
+        Created under a lock: two first requests building one each would
+        leave one request filling a cache nobody reuses.
+        """
+        with self._COVER_WORKER_LOCK:
+            index = getattr(self, "_folder_covers", None)
+            if index is None:
+                index = self._folder_covers = folder_covers.CoverIndex()
+            return index
 
     def folder_cover_url(self, game) -> str:
         """A cover URL for a folder-library game, or "" when there is none.
@@ -2023,7 +2029,8 @@ class ROMarr:
         roots = self._folder_cover_roots(game)
         if roots is None:
             return ""
-        path = self._folder_cover_index().find(Path(game.local_path), *roots)
+        path = self._folder_cover_index().find(Path(game.local_path), *roots,
+                                               title=game.name)
         if path is not None:
             try:
                 version = path.stat().st_mtime_ns
@@ -2179,7 +2186,8 @@ class ROMarr:
         roots = self._folder_cover_roots(game) if game is not None else None
         if roots is None:
             return None
-        path = self._folder_cover_index().find(Path(game.local_path), *roots)
+        path = self._folder_cover_index().find(Path(game.local_path), *roots,
+                                               title=game.name)
         if path is None:
             return None
         resolved = []

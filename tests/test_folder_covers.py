@@ -572,3 +572,123 @@ def test_old_misses_are_pruned(tmp_path):
     store.settings["cover_lookups"]["snes/junk"] = "not a row"
     assert store.prune_cover_misses(5_000.0) == 2
     assert list(store.settings["cover_lookups"]) == ["snes/new"]
+
+
+# -- review follow-ups ---------------------------------------------------------
+
+def find_titled(root, launch, title):
+    """`find` as the service calls it, with the game's listed name."""
+    return folder_covers.CoverIndex().find(launch, root, root / "downloaded_media", title=title)
+
+
+def test_a_collection_folder_is_not_an_alias_for_its_games(lib):
+    # `snes/USA` holds two separate games; the library lists A and B, not USA.
+    a = write(lib / "snes" / "USA" / "A.sfc")
+    write(lib / "snes" / "USA" / "B.sfc")
+    write(lib / "snes" / "usa.png", PNG)
+    write(lib / "snes" / "gamelist.xml",
+          b"<gameList><game><path>./USA</path><image>./usa.png</image></game></gameList>")
+    own = write(lib / "snes" / "USA" / "images" / "A-thumb.png", PNG)
+    assert find_titled(lib, a, "A") == own.resolve()
+    b = lib / "snes" / "USA" / "B.sfc"
+    assert find_titled(lib, b, "B") is None
+
+
+def test_a_game_folder_is_still_matched_by_its_title(lib):
+    cue = write(lib / "psx" / "Some Game" / "Disc 1.cue")
+    art = write(lib / "psx" / "images" / "Some Game-thumb.png", PNG)
+    assert find_titled(lib, cue, "Some Game") == art.resolve()
+    deep = write(lib / "xbox360" / "Arcade/Content/Profile/Title/00007000/Header")
+    cover = write(lib / "downloaded_media/xbox360/covers/Arcade.png", PNG)
+    assert find_titled(lib, deep, "Arcade") == cover.resolve()
+
+
+def test_art_where_scrape_media_saved_it_is_found(lib):
+    # Scrape media names the ES-DE system after the ROM's own folder.
+    rom = write(lib / "snes" / "USA" / "Game.sfc")
+    write(lib / "snes" / "USA" / "Other.sfc")
+    art = write(lib / "downloaded_media" / "USA" / "covers" / "Game.png", PNG)
+    assert find_titled(lib, rom, "Game") == art.resolve()
+
+
+def test_an_exact_name_wins_over_a_case_folded_one():
+    listing = folder_covers._Folded()
+    listing.add("Game-thumb.png", "Game-thumb.png")
+    listing.add("game-thumb.png", "game-thumb.png")
+    assert listing.best("game-thumb.png") == "game-thumb.png"
+    assert listing.best("Game-thumb.png") == "Game-thumb.png"
+    assert listing.best("GAME-THUMB.PNG") == "Game-thumb.png"     # fallback: first seen
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs a case-sensitive filesystem")
+def test_games_differing_only_in_case_keep_their_own_covers(lib):
+    upper = write(lib / "snes" / "Game.sfc")
+    lower = write(lib / "snes" / "game.sfc")
+    write(lib / "snes" / "a.png", PNG)
+    write(lib / "snes" / "b.png", JPG)
+    write(lib / "snes" / "gamelist.xml",
+          b"<gameList><game><path>./Game.sfc</path><image>./a.png</image></game>"
+          b"<game><path>./game.sfc</path><image>./b.png</image></game></gameList>")
+    assert find_titled(lib, upper, "Game").name == "a.png"
+    assert find_titled(lib, lower, "game").name == "b.png"
+
+
+@pytest.mark.parametrize(("platform", "kept"), [("linux", True), ("win32", False)])
+def test_a_colon_in_a_gamelist_path_is_refused_only_on_windows(monkeypatch, platform, kept):
+    monkeypatch.setattr(folder_covers.sys, "platform", platform)
+    assert bool(folder_covers._relative("./Zelda: Link.gba")) is kept
+    assert folder_covers._relative("C:/art.png") == ""
+    assert folder_covers._relative("../art.png") == ""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows file names cannot hold a colon")
+def test_a_rom_with_a_colon_in_its_name_gets_its_cover(lib):
+    rom = write(lib / "gba" / "Zelda: Link.gba")
+    art = write(lib / "gba" / "images" / "Zelda: Link-thumb.png", PNG)
+    assert find_titled(lib, rom, "Zelda: Link") == art.resolve()
+    listed = write(lib / "gba" / "Metroid: Fusion.gba")
+    front = write(lib / "gba" / "media" / "front.png", PNG)
+    write(lib / "gba" / "gamelist.xml",
+          b"<gameList><game><path>./Metroid: Fusion.gba</path>"
+          b"<image>./media/front.png</image></game></gameList>")
+    assert find_titled(lib, listed, "Metroid: Fusion") == front.resolve()
+
+
+def test_a_utf16_gamelist_cannot_slip_an_entity_past_the_guard(lib):
+    from romarr import scrape_media
+    xml = ('<?xml version="1.0" encoding="UTF-16"?><!DOCTYPE g [<!ENTITY art "./a.png">]>'
+           '<gameList><game><path>./Game.sfc</path><image>&art;</image></game></gameList>')
+    raw = xml.encode("utf-16-le")
+    with pytest.raises(ValueError):
+        scrape_media.parse_gamelist(raw.decode("utf-8", errors="replace"))
+    rom = write(lib / "snes" / "Game.sfc")
+    write(lib / "snes" / "a.png", PNG)
+    write(lib / "snes" / "gamelist.xml", raw)
+    assert find_titled(lib, rom, "Game") is None
+
+
+def test_openapi_documents_the_cover_key_and_image_responses():
+    from romarr import openapi
+    op = openapi.spec()["paths"]["/api/v1/library/cover"]["get"]
+    key = next(p for p in op["parameters"] if p["name"] == "key")
+    assert key["in"] == "query" and key["required"] is True
+    assert set(op["responses"]["200"]["content"]) == {"image/png", "image/jpeg", "image/gif",
+                                                      "image/webp"}
+    assert "404" in op["responses"]
+
+
+def test_the_shared_cover_index_is_created_once(tmp_path, lib):
+    service = make_service(tmp_path, lib, [])
+    barrier = threading.Barrier(8)
+    seen = []
+
+    def grab():
+        barrier.wait()
+        seen.append(service._folder_cover_index())
+
+    threads = [threading.Thread(target=grab) for _ in range(8)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len({id(index) for index in seen}) == 1

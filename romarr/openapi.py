@@ -842,6 +842,19 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
         "Attach or clear a manual for a game: {platform,id,library_id?,source?,kind:local|link|archive|clear,name?,url?,identifier?}."))
     paths["/api/v1/game/manual/pdf"]["get"]["responses"]["200"]["content"] = {
         "application/pdf": {"schema": {"type": "string", "format": "binary"}}}
+    cover = paths["/api/v1/library/cover"]["get"]
+    cover["parameters"] = [
+        *cover.get("parameters", []),
+        {"name": "key", "in": "query", "required": True,
+         "schema": {"type": "string", "pattern": "^[0-9a-f]{20}$"},
+         "description": "The opaque key from a folder game's `cover` URL."},
+        {"name": "v", "in": "query", "schema": {"type": "string"},
+         "description": "Cache buster: the art's modification time."},
+    ]
+    cover["responses"]["200"]["content"] = {
+        kind: {"schema": {"type": "string", "format": "binary"}}
+        for kind in ("image/png", "image/jpeg", "image/gif", "image/webp")}
+    cover["responses"]["404"] = {"description": "No cover for this key."}
     paths["/api/v1/tag"].update(_operation(
         "/api/v1/tag", "POST", "Add or remove tag labels on one id or up to 500 ids from a Games selection. Use tag_id from a game row; add and remove are arrays of labels."))
     paths["/api/v1/game"]["get"]["parameters"] = [

@@ -220,7 +220,14 @@ def _read_gamelist(path: Path) -> ET.Element:
 
 
 def parse_gamelist(text: str) -> ET.Element:
-    """Parse an EmulationStation gamelist without declarations or entities."""
+    """Parse an EmulationStation gamelist without declarations or entities.
+
+    Text with a NUL is refused too: a UTF-16 file read as UTF-8 keeps a NUL
+    between every letter, which hides `<!DOCTYPE` from the check below, yet
+    the XML parser still reads the file by its own encoding.
+    """
+    if "\x00" in text:
+        raise ValueError("Gamelist is not UTF-8 text; refusing to parse it")
     if _UNSAFE_XML.search(text):
         raise ValueError("Gamelist declares a DOCTYPE or ENTITY; refusing to parse it")
     root = ET.fromstring(text)
