@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import stat
 import time
 from collections import deque
 from itertools import islice
@@ -1232,6 +1233,11 @@ class FolderLibrary:
         except OSError as err:
             failures.append(type(err).__name__)
 
+    def _is_xbox360_path(self, path: Path) -> bool:
+        raw = self._platform_of(path.parts[len(self._root.parts):])
+        platform = resolve_platform(self._resolve_folder_platform(raw))
+        return platform is not None and platform.slug == "xbox360"
+
     def _is_package_header(self, name: str, directory: Path) -> bool:
         """Whether an extensionless file is an Xbox 360 GoD/XBLA package header.
 
@@ -1239,11 +1245,14 @@ class FolderLibrary:
         its header is a bare ID beside its `.data` parts. Without this, an
         imported GoD folder holds no "ROM-looking" file and is never listed.
         """
-        if "." in name:
+        if "." in name or not self._is_xbox360_path(directory / name):
             return False
+        if is_xbox360_package_header(name, directory.name, False):
+            return True
+        sibling = directory / f"{name}.data"
         try:
-            has_data = self._fs_call(lambda: (directory / f"{name}.data").is_dir())
-        except OSError:
+            has_data = stat.S_ISDIR(self._fs_call(sibling.lstat).st_mode)
+        except FileNotFoundError:
             has_data = False
         return is_xbox360_package_header(name, directory.name, has_data)
 
@@ -1272,7 +1281,7 @@ class FolderLibrary:
             sheets = [f for f in files if f.suffix.lower() == ext]
             if sheets:
                 return min(sheets, key=lambda f: (len(f.parts), str(f)))
-        executables = [f for f in files if f.name.lower() == "default.xex"]
+        executables = [f for f in files if f.name.lower() == "default.xex" and self._is_xbox360_path(f)]
         if executables:
             return min(executables, key=lambda f: (len(f.parts), str(f)))
 

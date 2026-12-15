@@ -335,7 +335,7 @@ def test_xex_zip_accepts_leading_dot_prefix(tmp_path, primary, asset, name):
 
 # --- the folder library lists what was imported -----------------------------
 
-def _folder_library(root: Path, files: dict[str, int]):
+def _folder_library(root: Path, files: dict[str, int], **config):
     """A folder library over `root` holding `files` of the given sizes."""
     from romarr.libraries import FolderConfig, FolderLibrary
 
@@ -343,7 +343,7 @@ def _folder_library(root: Path, files: dict[str, int]):
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"\x00" * size)
-    return FolderLibrary(FolderConfig(root=str(root)))
+    return FolderLibrary(FolderConfig(root=str(root), **config))
 
 
 def test_the_library_lists_a_god_game_by_its_header(tmp_path):
@@ -389,3 +389,35 @@ def test_an_extensionless_file_is_still_not_a_game_by_itself(tmp_path):
                                      "snes/Mario/LICENSE": 100})
 
     assert lib.games() == []
+
+
+def test_package_header_detection_is_xbox_only_and_honors_overrides(tmp_path):
+    lib = _folder_library(tmp_path, {
+        "roms/360-custom/Arcade/000D0000/PACKAGE": 4096,
+        "snes/Mario/README": 100,
+        "snes/Mario/README.data/asset": 100,
+        "snes/Mario/000D0000/other": 100,
+        "xbox360/Stuff/000D0000/README": 100,
+        "snes/Real.sfc": 4096,
+    }, platform_folders={"xbox360": "roms/360-custom", "snes": "xbox360"})
+    assert {(game.name, game.platform) for game in lib.games()} == {
+        ("Arcade", "xbox360"), ("Real", "snes"),
+    }
+
+
+def test_package_probe_read_failure_makes_scan_incomplete(tmp_path, monkeypatch):
+    from romarr.libraries import FolderScanError
+
+    header = "xbox360/Arcade/PACKAGE"
+    lib = _folder_library(tmp_path, {header: 4096, f"{header}.data/Data0000": 8192})
+    original = Path.lstat
+
+    def lstat(path, *args, **kwargs):
+        if path == tmp_path / f"{header}.data":
+            raise PermissionError("simulated read error")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    with pytest.raises(FolderScanError) as exc:
+        list(lib.iter_games())
+    assert exc.value.folder_failures == ("PermissionError",)
