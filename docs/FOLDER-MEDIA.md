@@ -120,9 +120,9 @@ the list. Absolute paths and parent-directory references are ignored.
 - A gamelist field that already has a value is kept. A merge only adds games
   and fills empty fields; nothing is removed. The file is replaced atomically.
 - A `gamelist.xml` that declares a DOCTYPE or ENTITY is refused, not parsed.
-- A rewritten `gamelist.xml` keeps its old permissions; a new one gets the
-  usual permissions for a new file, so a frontend running as another user
-  can read it.
+- A rewritten `gamelist.xml` keeps its existing permissions. A new file
+  follows the process's file-creation mask when it can be read safely; otherwise
+  it starts owner-only. Grant the frontend account access explicitly if needed.
 
 ## Export
 

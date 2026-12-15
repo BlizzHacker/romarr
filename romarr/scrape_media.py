@@ -340,7 +340,7 @@ def _gamelist_mode(path: Path) -> int:
     fresh = 0o666 & ~_process_umask()
     try:
         return path.stat().st_mode & 0o777
-    except OSError:
+    except FileNotFoundError:
         return fresh
 
 
