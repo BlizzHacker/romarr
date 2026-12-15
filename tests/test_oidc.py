@@ -190,6 +190,34 @@ def test_valid_asymmetric_id_token_verifies_against_jwks(monkeypatch):
     assert client.verify_id_token(token, "NONCE", require_signature=True)["groups"] == ["members"]
 
 
+@pytest.mark.parametrize("alg,curve_name,curve_type,hash_type,width", [
+    ("ES256", "P-256", "SECP256R1", "SHA256", 32),
+    ("ES384", "P-384", "SECP384R1", "SHA384", 48),
+    ("ES512", "P-521", "SECP521R1", "SHA512", 66),
+])
+def test_valid_ecdsa_id_token_verifies_against_jwks(
+        monkeypatch, alg, curve_name, curve_type, hash_type, width):
+    pytest.importorskip("cryptography")
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec, utils
+
+    client = _client()
+    key = ec.generate_private_key(getattr(ec, curve_type)())
+    pub = key.public_key().public_numbers()
+    jwk = {"kty": "EC", "kid": "ec-key", "use": "sig", "crv": curve_name,
+           "x": b64url_encode(pub.x.to_bytes(width, "big")),
+           "y": b64url_encode(pub.y.to_bytes(width, "big"))}
+    monkeypatch.setattr(client, "jwks", lambda: {"keys": [jwk]})
+    header = b64url_encode(json.dumps({"alg": alg, "kid": "ec-key"}).encode())
+    payload = b64url_encode(json.dumps(_claims(groups=["members"])).encode())
+    unsigned = f"{header}.{payload}"
+    der = key.sign(unsigned.encode(), ec.ECDSA(getattr(hashes, hash_type)()))
+    r, s = utils.decode_dss_signature(der)
+    signature = b64url_encode(r.to_bytes(width, "big") + s.to_bytes(width, "big"))
+    token = f"{unsigned}.{signature}"
+    assert client.verify_id_token(token, "NONCE", require_signature=True)["groups"] == ["members"]
+
+
 # -- a missing verifier must fail closed -------------------------------------
 
 @pytest.mark.parametrize("require_signature", [False, True])

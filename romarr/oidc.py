@@ -401,7 +401,7 @@ class OidcClient:
     def _verify_asymmetric(self, id_token: str, header: dict, sig_b64: str,
                            alg: str) -> None:
         from cryptography.hazmat.primitives import hashes, serialization
-        from cryptography.hazmat.primitives.asymmetric import padding, ec, rsa
+        from cryptography.hazmat.primitives.asymmetric import padding, ec, rsa, utils
         from cryptography.exceptions import InvalidSignature
 
         kid = header.get("kid")
@@ -425,15 +425,20 @@ class OidcClient:
                 public.verify(signature, signing_input.encode(),
                               padding.PKCS1v15(), hashalg)
             elif kty == "EC" and alg in ("ES256", "ES384", "ES512"):
-                curve = {"P-256": ec.SECP256R1, "P-384": ec.SECP384R1,
-                         "P-521": ec.SECP521R1}[jwk.get("crv")]()
+                curve_name, curve_type, hash_type, width = {
+                    "ES256": ("P-256", ec.SECP256R1, hashes.SHA256, 32),
+                    "ES384": ("P-384", ec.SECP384R1, hashes.SHA384, 48),
+                    "ES512": ("P-521", ec.SECP521R1, hashes.SHA512, 66),
+                }[alg]
+                if jwk.get("crv") != curve_name or len(signature) != width * 2:
+                    raise OidcError("id_token signature does not match its EC algorithm")
                 x = int.from_bytes(b64url_decode(jwk["x"]), "big")
                 y = int.from_bytes(b64url_decode(jwk["y"]), "big")
-                public = ec.EllipticCurvePublicNumbers(x, y, curve).public_key()
-                hashalg = {"ES256": hashes.SHA256, "ES384": hashes.SHA384,
-                           "ES512": hashes.SHA512}[alg]()
-                public.verify(signature, signing_input.encode(),
-                              ec.ECDSA(hashalg))
+                public = ec.EllipticCurvePublicNumbers(x, y, curve_type()).public_key()
+                # JWS uses fixed-width raw R || S; cryptography expects DER.
+                der = utils.encode_dss_signature(int.from_bytes(signature[:width], "big"),
+                                                 int.from_bytes(signature[width:], "big"))
+                public.verify(der, signing_input.encode(), ec.ECDSA(hash_type()))
             else:
                 raise OidcError(f"unsupported id_token alg {alg!r} / key type "
                                 f"{kty!r}")
