@@ -254,6 +254,8 @@ STEAMGRIDDB_API = "https://www.steamgriddb.com/api/v2"
 
 
 def classify_steamgriddb(code: int, body: str) -> str:
+    if code == 429:
+        return QUOTA
     if code in (401, 403):
         return AUTH
     if code == 404:
@@ -277,10 +279,16 @@ def classify_steamgriddb(code: int, body: str) -> str:
 def _steamgriddb(cfg: dict, path: str) -> list:
     code, body = _fetch(STEAMGRIDDB_API + path,
                         {"Authorization": f"Bearer {cfg.get('api_key', '')}"})
-    if classify_steamgriddb(code, body) != OK:
+    status = classify_steamgriddb(code, body)
+    if status != OK:
+        if status != EMPTY:
+            note_provider_failure({QUOTA: FAILED_QUOTA, AUTH: FAILED_AUTH}.get(status, FAILED_NETWORK))
         return []
     data = (json.loads(body) or {}).get("data")
-    return data if isinstance(data, list) else []
+    if not isinstance(data, list):
+        note_provider_failure()
+        return []
+    return data
 
 
 def steamgriddb(cfg: dict, term: str, context: dict | None = None) -> GameInfo:
