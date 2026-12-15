@@ -1685,6 +1685,15 @@ def _layout_set(primary: str, members, root: str) -> RomSet:
                   layout_root=root)
 
 
+def _layout_member_name(name: str) -> str:
+    """Strip explicit current-directory prefixes, preserving other components."""
+    name = name.replace("\\", "/")
+    offset = 0
+    while name.startswith("./", offset):
+        offset += 2
+    return name[offset:]
+
+
 def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
     """Xbox 360 games that are a folder layout rather than a disc image.
 
@@ -1706,7 +1715,7 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
     parts, because its root is often the top of the download, where the box
     art and readme sit. Release metadata (`.nfo`, `.sfv`, ...) never travels.
     """
-    normalised = {f: f.replace("\\", "/") for f in filenames
+    normalised = {f: _layout_member_name(f) for f in filenames
                   if not f.lower().endswith(_RELEASE_METADATA)}
     sets: list[RomSet] = []
     consumed: set[str] = set()

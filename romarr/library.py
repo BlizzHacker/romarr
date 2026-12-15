@@ -40,7 +40,7 @@ from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match, cartridge_hashes, hash_byte
 from .platforms import Platform, resolve, romm_fs_slug
 from .nested_zip import (MAX_OUTER_ZIP_MEMBERS, NestedZipIndex, StagingBudget,
                          check_zip_central_directory)
-from .selection import (_basename, _cue_and_gdi_names, _names_in_sheet,
+from .selection import (_basename, _cue_and_gdi_names, _layout_member_name, _names_in_sheet,
                         _parent, pick_all_rom_sets, pick_rom_set)
 
 log = logging.getLogger(__name__)
@@ -2183,9 +2183,12 @@ def _set_member_path(member: str, chosen, platform) -> str:
     root = chosen.layout_root
     if root is None:
         return Path(normalised).name
+    normalised = _layout_member_name(member)
+    _validate_layout_path(normalised)
+    root = _layout_member_name(root)
     if not root:
         return normalised
-    prefix = root.replace("\\", "/") + "/"
+    prefix = root + "/"
     if not normalised.startswith(prefix):
         raise ValueError(f"set member outside its layout root: {member!r}")
     return normalised[len(prefix):]
@@ -2214,7 +2217,7 @@ def _layout_set_name(chosen, download: Path) -> str:
     download -- or an Xbox profile folder such as `Content/0000000000000000`
     -- has nothing better than an ID or `default` to offer.
     """
-    root = (chosen.layout_root or "").replace("\\", "/")
+    root = _layout_member_name(chosen.layout_root or "")
     if root:
         _validate_layout_path(root)
     name = root.rsplit("/", 1)[-1]
@@ -2229,10 +2232,10 @@ def _layout_set_tag(chosen) -> str:
     The TitleID for a content package; otherwise the root's path, which is
     unique within one download.
     """
-    parts = chosen.primary.replace("\\", "/").split("/")
+    parts = _layout_member_name(chosen.primary).split("/")
     if len(parts) >= 3 and _TITLE_ID_FOLDER.fullmatch(parts[-3]):
         return parts[-3].upper()
-    return (chosen.layout_root or "").replace("\\", "/").replace("/", " - ") or _set_name(chosen.primary)
+    return _layout_member_name(chosen.layout_root or "").replace("/", " - ") or _set_name(chosen.primary)
 
 
 def multi_file_set_name(chosen, download: Path, platform, siblings=()) -> str:

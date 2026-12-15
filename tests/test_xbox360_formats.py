@@ -13,6 +13,8 @@ from __future__ import annotations
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from romarr.library import import_rom
 from romarr.platforms import by_slug
 from romarr.selection import pick_all_rom_sets, pick_rom_set
@@ -305,10 +307,27 @@ def test_bare_package_inside_data_named_parent():
 
 
 def test_layout_path_policy_accepts_only_relative_components():
-    import pytest
     from romarr.library import _validate_layout_path
 
     _validate_layout_path("Games.data/Example Game")
-    for component in ("", ".", "..", "C:", "Game. ", "/"):
+    for component in ("", ".", "..", "C:", "Game. ", "/", "Game/./media", "Game/../media"):
         with pytest.raises(ValueError, match="unsafe layout path"):
             _validate_layout_path(component)
+
+
+@pytest.mark.parametrize(("primary", "asset", "name"), [
+    ("./Game/default.xex", "Game/media/readme.txt", "Game"),
+    ("./default.xex", "./media/readme.txt", "Pack"),
+])
+def test_xex_zip_accepts_leading_dot_prefix(tmp_path, primary, asset, name):
+    from romarr.import_intent import preview_import
+
+    archive = make_zip(tmp_path / "Pack.zip", {primary: b"XEX2", asset: b"asset"})
+    lib = tmp_path / "lib"
+    [item] = preview_import(archive, X360, lib)["items"]
+    [result] = import_rom(archive, X360, lib)
+    assert item["primary"] == primary
+    assert result.ok, result.reason
+    assert Path(item["destination"]) == result.destination == lib / "xbox360" / name
+    assert (result.destination / "default.xex").read_bytes() == b"XEX2"
+    assert (result.destination / "media" / "readme.txt").read_bytes() == b"asset"
