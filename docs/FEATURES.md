@@ -151,12 +151,12 @@ The standard Docker image is Alpine and does not include the Playwright client. 
 ghcr.io/blizzhacker/romarr:browser
 ```
 
-That image includes the Playwright client, not Chromium. Run a compatible Playwright server separately and enter its WebSocket address in the client's **Browser Host** field. The currently pinned client/server version is **1.62.0**:
+That image includes the Playwright client, not Chromium. Run a compatible Playwright server separately and enter its WebSocket address in the client's **Browser Host** field. The currently pinned client/server version is **1.65.3**:
 
 ```bash
 docker run -d --name playwright --restart unless-stopped -p 3000:3000 \
-  --init --ipc=host mcr.microsoft.com/playwright:v1.62.0-noble \
-  npx -y playwright@1.62.0 run-server --port 3000 --host 0.0.0.0
+  --init --ipc=host mcr.microsoft.com/playwright:v1.65.3-noble \
+  npx -y playwright@1.65.3 run-server --port 3000 --host 0.0.0.0
 ```
 
 Use `ws://HOST:3000` as Browser Host, with an address reachable from ROMarr. Keep this endpoint on a trusted network. Client and server Playwright versions must agree. A source install can install Playwright and Chromium into its own environment instead; browser binaries require substantially more disk and RAM than the base app.

@@ -332,7 +332,7 @@ def test_browser_dependency_locks_only_allow_verified_wheels():
     runtime = read_lock("browser-runtime.txt")
     discord = read_lock("browser-discord.txt")
     build = read_lock("browser-build.txt")
-    assert runtime["playwright"] == "1.62.0"
+    assert runtime["playwright"] == "1.65.3"
     assert {"pyseccomp", "pydantic-core", "python-socketio", "websocket-client"} <= runtime.keys()
     assert "discord-py" in discord and not runtime.keys() & discord.keys()
     assert build.keys() == {"setuptools"} and "setuptools" not in runtime
