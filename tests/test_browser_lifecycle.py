@@ -50,3 +50,33 @@ def test_failed_navigation_closes_context_first_without_hiding_original_error(tm
     with pytest.raises(TimeoutError, match="controlled navigation timeout"):
         browser.fetch("https://fixture.invalid/", tmp_path)
     assert events == ["navigate", "context", "browser"]
+
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "method", "error", "expected"),
+    [
+        ("wss://localhost/private-path?token=sample-only", "connect",
+         TimeoutError, "Playwright WebSocket connection timed out"),
+        ("https://example.invalid/private-path?token=sample-only", "connect_over_cdp",
+         RuntimeError, "Chromium CDP connection failed"),
+    ],
+)
+def test_remote_connection_errors_hide_endpoint_from_status_and_downloads(
+    tmp_path, monkeypatch, endpoint, method, error, expected,
+):
+    def connect(address, **kwargs):
+        assert address == endpoint
+        raise error(f"Controlled failure for {address}")
+
+    driver = SimpleNamespace(chromium=SimpleNamespace(**{method: connect}))
+    monkeypatch.setattr(browser, "_playwright", lambda: lambda: nullcontext(driver))
+
+    ok, status = browser.availability(endpoint)
+    assert not ok and expected in status
+    assert "private-path" not in status and "sample-only" not in status
+    with pytest.raises(browser.Unavailable, match=expected) as raised:
+        browser.fetch("https://fixture.invalid/", tmp_path, endpoint=endpoint)
+    assert "private-path" not in str(raised.value)
+    assert "sample-only" not in str(raised.value)
+    assert raised.value.__suppress_context__

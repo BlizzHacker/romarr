@@ -187,9 +187,21 @@ def _open(pw, endpoint: str, *, timeout_ms: int = FETCH_CONNECT_MS):
     """
     if not endpoint:
         return pw.chromium.launch(headless=True, args=list(LAUNCH_ARGS), timeout=timeout_ms)
-    if endpoint.startswith(("ws://", "wss://")):
-        return pw.chromium.connect(endpoint, timeout=timeout_ms)
-    return pw.chromium.connect_over_cdp(endpoint, timeout=timeout_ms)
+    websocket = endpoint.startswith(("ws://", "wss://"))
+    try:
+        if websocket:
+            return pw.chromium.connect(endpoint, timeout=timeout_ms)
+        return pw.chromium.connect_over_cdp(endpoint, timeout=timeout_ms)
+    except Exception as err:
+        # The driver can echo a complete endpoint (including private path,
+        # query, or user information). Do not put it in status, queue or logs.
+        protocol = "Playwright WebSocket" if websocket else "Chromium CDP"
+        outcome = ("connection timed out" if type(err).__name__ == "TimeoutError"
+                   else "connection failed")
+        raise Unavailable(
+            f"{protocol} {outcome}. Check that the remote browser is running "
+            "and that Browser Host uses the correct transport."
+        ) from None
 
 
 def _close(resource, label: str) -> None:
@@ -220,9 +232,13 @@ def availability(endpoint: str = "") -> tuple[bool, str]:
                 _close(browser, "connection")
             return True, (f"connected to chromium {version}" if endpoint
                           else f"chromium {version}")
+    except Unavailable as err:
+        return False, str(err)
     except Exception as err:
-        # Anything from "no browser binary" to "that host is not listening".
-        # The class name plus the message is what tells those apart.
+        if endpoint:
+            return False, "Could not check the remote browser. Verify the remote browser and Browser Host."
+        # Local launch errors still show installation issues, such as missing
+        # browser binaries and OS dependencies.
         return False, f"{type(err).__name__}: {err}"
 
 
