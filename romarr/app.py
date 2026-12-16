@@ -16424,7 +16424,9 @@ def make_handler(service: ROMarr):
                     service, self._chat_identity(), body["id"], body["approve"]))
             if not isinstance(body.get("message"), str):
                 return self._json(400, {"error": "message is required"})
-            return self._chat_stream(chat_agent.chat(service, self._chat_identity(), body["message"]))
+            return self._chat_stream(chat_agent.chat(
+                service, self._chat_identity(), body["message"],
+                track_turn=body.get("track_turn") is True))
 
         def _upload(self, action: str, query: dict):
             """Handle the upload protocol outside the standard JSON body decoder."""
