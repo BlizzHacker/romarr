@@ -104,6 +104,45 @@ def test_setup_routes_require_authentication(server, path, method, body):
     assert not svc.store.settings.get("_setup_guide")
 
 
+def test_gg_requestz_setup_only_reports_link_presence(server):
+    base, svc = server
+    url = "/api/v1/setup/status"
+    status, data = request(base, url, key="testkey")
+    assert status == 200 and data["ggrequestz_configured"] is False
+
+    svc.ggrequestz_url = "https://requests.example.test/"
+    before = dict(svc.store.settings)
+    status, data = request(base, url, key="testkey")
+    assert status == 200 and data["ggrequestz_configured"] is True
+    assert "requests.example.test" not in json.dumps(data)
+    assert "testkey" not in json.dumps(data)
+    assert svc.store.settings == before
+
+
+def test_gg_requestz_setup_detects_enabled_saved_companion_without_probing(server, monkeypatch):
+    base, svc = server
+    svc.ggrequestz_url = ""
+    url = "/api/v1/setup/status"
+    rows = [
+        {"id": "disabled", "type": "ggrequestz", "enable": False, "url": "https://disabled.example.test/"},
+        {"id": "blank", "type": "ggrequestz", "enable": True, "url": "  "},
+        {"id": "other", "type": "romm", "enable": True, "url": "https://other.example.test/"},
+    ]
+    svc.store.settings["libraries"] = rows
+    monkeypatch.setattr(svc, "ggrequestz", lambda: pytest.fail("setup must not probe GG Requestz"))
+    status, data = request(base, url, key="testkey")
+    assert status == 200 and data["ggrequestz_configured"] is False
+
+    rows.append({"id": "enabled", "type": "ggrequestz", "enable": True,
+                 "url": "https://requests.example.test/", "api_key": "sample-companion-key"})
+    before = json.dumps(svc.store.settings, sort_keys=True)
+    status, data = request(base, url, key="testkey")
+    assert status == 200 and data["ggrequestz_configured"] is True
+    assert "requests.example.test" not in json.dumps(data)
+    assert "sample-companion-key" not in json.dumps(data)
+    assert json.dumps(svc.store.settings, sort_keys=True) == before
+
+
 def test_authenticated_guide_can_be_skipped_and_reopened(server):
     base, _ = server
     assert request(base, "/api/v1/setup/status", key="testkey")[1]["suggested"]
@@ -512,3 +551,35 @@ def test_unofficial_hub_opt_in_adds_only_preset_through_http(tmp_path, monkeypat
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_setup_plan_is_selectable_without_data_url_navigation():
+    import html
+    import re
+    import shutil
+    import subprocess
+    from urllib.parse import unquote
+
+    from romarr import ui
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js needed for the guide rendering check")
+    start = ui.JS.index("function guidedRommSetup(")
+    end = ui.JS.index("RENDER.setup=async()=>", start)
+    esc_start = ui.JS.index("const esc=")
+    # Extract the complete two-line escaping function used by the UI.
+    esc_end = ui.JS.index("\n", ui.JS.index("[c]));", esc_start))
+    result = subprocess.run(
+        [node, "-"],
+        input=ui.JS[esc_start:esc_end] + "\n" + ui.JS[start:end]
+        + "\nconsole.log(guidedRommSetup(true, false));\n",
+        encoding="utf-8", text=True, capture_output=True, check=True, timeout=10,
+    )
+    markup = result.stdout
+    inline = re.search(r'<textarea [^>]+readonly[^>]*>(.*?)</textarea>', markup, re.S)
+    download = re.search(r'href="data:text/plain;charset=utf-8,([^"]+)" download=', markup)
+    assert inline and download
+    assert html.unescape(inline.group(1)) == unquote(download.group(1))
+    assert "RomM + ROM Hub: single-user Docker Compose setup" in inline.group(1)
+    assert "Show Advanced" in markup and "GG Requestz Webhook" in markup

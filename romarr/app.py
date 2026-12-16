@@ -2219,6 +2219,15 @@ class ROMarr:
     #: again once, instead of standing for `COVER_LOOKUP_RETRY`.
     COVER_LOOKUP_REVISION = 1
 
+    @staticmethod
+    def _launchbox_cover_generation(metadata, slug: str) -> str:
+        catalog = getattr(metadata, "launchbox_catalog", None)
+        if catalog is None or not any(
+                row.get("enable", True) and str(row.get("type") or "").lower() == "launchbox"
+                for row in metadata.providers):
+            return ""
+        return catalog.cover_generation(slug)
+
     def _request_cover_lookup(self, game, slug: str, *, has_disk_art: bool = False) -> None:
         """Queue a background provider lookup for a folder game with no cover.
 
@@ -2244,7 +2253,8 @@ class ROMarr:
         last = self.store.cover_lookup(slug, game.name)
         if (last.get("term") == term
                 and int(last.get("revision") or 0) == self.COVER_LOOKUP_REVISION
-                and float(last.get("checked") or 0) > time.time() - self.COVER_LOOKUP_RETRY):
+                and float(last.get("checked") or 0) > time.time() - self.COVER_LOOKUP_RETRY
+                and (last.get("launchbox_generation") or "") == self._launchbox_cover_generation(metadata, slug)):
             return
         worker.request(f"{slug}/{game.name.casefold()}",
                        {"platform": slug, "name": game.name, "filename": filename,
@@ -2292,6 +2302,7 @@ class ROMarr:
             run = getattr(self, "_scrape_run", None)
             if run is not None and run.state == "running":
                 return folder_covers.BUSY
+            generation = self._launchbox_cover_generation(metadata, platform)
             info, failures = metadata.identify_checked(filename=job["filename"],
                                                        platform=platform)
         allow_title_only = bool(job.get("has_disk_art") and info.title)
@@ -2306,7 +2317,7 @@ class ROMarr:
         if failures:
             return folder_covers.QUOTA if "quota" in failures else folder_covers.FAILED
         self.store.note_cover_miss(platform, name, time.time(), job.get("term", ""),
-                                   self.COVER_LOOKUP_REVISION)
+                                   self.COVER_LOOKUP_REVISION, launchbox_generation=generation)
         return folder_covers.LOOKED_UP
 
     def _flush_cover_lookups(self) -> None:
@@ -3327,16 +3338,17 @@ class ROMarr:
 
     def setup_status(self) -> dict:
         """A quick setup checklist, without probing services or returning secrets."""
-        def rows(key):
+        def rows(items):
             return [{"id": str(row.get("id") or ""),
                      "name": str(row.get("name") or row.get("type") or "Unnamed"),
                      "type": str(row.get("type") or ""),
                      "enabled": bool(row.get("enable", True))}
-                    for row in self.store.list_items(key)]
+                    for row in items]
 
-        libraries = rows("libraries")
-        clients = rows("download_clients")
-        indexers = rows("indexers")
+        library_items = self.store.list_items("libraries")
+        libraries = rows(library_items)
+        clients = rows(self.store.list_items("download_clients"))
+        indexers = rows(self.store.list_items("indexers"))
         guide = self.store.settings.get("_setup_guide") or {}
         established = bool(libraries or clients or indexers
                            or self.store.events or self.store.wanted)
@@ -3357,6 +3369,12 @@ class ROMarr:
             "dat_games": sum(len(dat.games) for dat in self._dats_now().dats),
             "dat_loading": self.dats_status()["loading"],
             "hub_available": hub.available(),
+            # Only a configured service link, not proof of webhook delivery.
+            "ggrequestz_configured": bool(self.ggrequestz_url.strip()) or any(
+                str(row.get("type") or "").strip().lower() == "ggrequestz"
+                and row.get("enable", True) and str(row.get("url") or "").strip().rstrip("/")
+                for row in library_items
+            ),
         }
 
     def finish_setup_guide(self, mode: str = "organize", *, profile=None,
