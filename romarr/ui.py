@@ -7634,6 +7634,30 @@ function chatToolFailed(content){
     return !!(o&&typeof o==='object'&&(o.error||o.declined||o.cancelled));}
   catch(_){return /"(error|declined|cancelled)"\s*:\s*(true|"[^"])/.test(String(content||''));}
 }
+
+const CHAT_FEATURE_PROMPTS=[
+  ['Plugins and ROM Hub','What ROM Hub plugins are installed or enabled here, if visible? Explain what the Plugins page can do without changing anything.'],
+  ['Library and imports','What can I do with Libraries and Manual Import? Explain where to preview an import without starting it.'],
+  ['Downloads and status','Where can I check download clients, the queue, and system health? Do not run any actions.']
+];
+function chatFeatureGuide(){
+  return '<details class="chat-feature-guide"><summary>Explore ROMarr features</summary>'
+    +'<p class="help">Choose a starter question, then review and send it yourself. Some details depend on what chat can read on this server.</p>'
+    +'<div class="cd-chips">'+CHAT_FEATURE_PROMPTS.map(([label],i)=>'<button type="button" class="btn ghost" data-chat-feature="'+i+'">'+label+'</button>').join('')+'</div>'
+    +'<p class="help"><a href="#hub">Plugins</a> · <a href="#libraries">Libraries</a> · <a href="#manualimport">Manual Import</a> · <a href="#status">System Status</a></p></details>';
+}
+function wireChatFeatureGuide(root,input){
+  if(!root||!input)return;
+  root.innerHTML=chatFeatureGuide();
+  root.querySelectorAll('[data-chat-feature]').forEach(button=>{
+    button.onclick=()=>{
+      const choice=CHAT_FEATURE_PROMPTS[Number(button.dataset.chatFeature)];
+      if(choice&&!input.value.trim())input.value=choice[1];
+      input.focus();
+    };
+  });
+}
+
 function chatRenderHistory(messages,pending,version,preserveErrors=false){
   const log=$('#chat-log'); if(!log) return;
   // Only the server's accepted-turn ID can associate a local warning
@@ -7756,8 +7780,10 @@ RENDER.assistant=async()=>{
   </details>
   <div class="card"><div class="row" style="justify-content:space-between"><b>Chat</b><button class="btn ghost" id="chat-clear">Clear conversation</button></div>
     <div id="chat-log" aria-live="polite"></div>
+    <div id="chat-feature-panel"></div>
     <div class="row" style="gap:8px;margin-top:10px"><textarea id="chat-input" rows="2" maxlength="4000" style="flex:1" placeholder="${hist.enabled?'Ask ROMarr…':'Enable the chat agent above first'}"></textarea><button class="btn" id="chat-send">Send</button></div>
   </div>`;
+  wireChatFeatureGuide($('#chat-feature-panel'),$('#chat-input'));
   chatRenderHistory(hist.messages||[],hist.pending||[],version);
   let refresh=0, needsHistory=false;
   CHAT_REFRESH_ASSISTANT=async(onlyPending=false)=>{
@@ -18102,7 +18128,9 @@ details.adv[open]>summary::before{content:'▾'}
   -webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);
   border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:0 24px 64px rgba(0,0,0,.5);overflow:hidden}
 #chat-dock.min{height:auto}
-#chat-dock.min .cd-body,#chat-dock.min .cd-foot{display:none}
+#chat-dock.min .cd-body,#chat-dock.min .cd-foot,#chat-dock.min #cd-feature-panel{display:none}
+#cd-feature-panel{padding:0 12px;max-height:36%;overflow:auto}
+.chat-feature-guide{margin:8px 0}.chat-feature-guide summary{cursor:pointer}
 .cd-head{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line-soft);
   background:var(--surface-2)}
 .cd-head b{font-size:13.5px;flex:1}
@@ -18338,6 +18366,7 @@ JS += r"""
       const body=document.getElementById('cd-body');
       const input=document.getElementById('cd-input');
       const sendBtn=document.getElementById('cd-send');
+      wireChatFeatureGuide(document.getElementById('cd-feature-panel'),input);
       let loading=false, suppressClick=false;
       const isHidden=()=>{try{return localStorage.getItem(HIDE_KEY)==='1';}catch{return false;}};
       const readPos=()=>{try{const p=JSON.parse(localStorage.getItem(POS_KEY)||'null');return p&&typeof p.left==='number'&&typeof p.top==='number'?p:null;}catch{return null;}};
@@ -18645,6 +18674,7 @@ def page(*, downloads_enabled: bool = True, app_store_mode: bool = False,
     <button type="button" class="mini" id="cd-close" title="Close">×</button>
   </div>
   <div class="cd-body" id="cd-body" aria-live="polite"></div>
+  <div id="cd-feature-panel"></div>
   <div class="cd-foot">
     <textarea id="cd-input" rows="1" maxlength="4000" placeholder="Ask ROMarr AI…"></textarea>
     <button type="button" class="btn" id="cd-send">Send</button>
