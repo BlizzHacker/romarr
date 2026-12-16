@@ -64,6 +64,9 @@ log = logging.getLogger(__name__)
 #: Nothing here alters the fingerprint the site sees, and nothing here may.
 LAUNCH_ARGS = ("--no-sandbox", "--disable-dev-shm-usage")
 
+STATUS_CONNECT_MS = 10_000
+FETCH_CONNECT_MS = 30_000
+
 #: Text that means the page in front of us is a challenge rather than the
 #: page we asked for. Finding any of these ends the fetch: the answer to a
 #: challenge is to stop, not to try harder.
@@ -165,7 +168,7 @@ def split_control(url: str) -> tuple[str, str]:
     return url, ""
 
 
-def _open(pw, endpoint: str):
+def _open(pw, endpoint: str, *, timeout_ms: int = FETCH_CONNECT_MS):
     """Get hold of a browser, from whichever of the three places it lives.
 
     The endpoint's scheme picks the shape, and the difference is not cosmetic
@@ -183,10 +186,18 @@ def _open(pw, endpoint: str):
         two share a directory, and `remote_dir` is how that is declared.
     """
     if not endpoint:
-        return pw.chromium.launch(headless=True, args=list(LAUNCH_ARGS))
+        return pw.chromium.launch(headless=True, args=list(LAUNCH_ARGS), timeout=timeout_ms)
     if endpoint.startswith(("ws://", "wss://")):
-        return pw.chromium.connect(endpoint)
-    return pw.chromium.connect_over_cdp(endpoint)
+        return pw.chromium.connect(endpoint, timeout=timeout_ms)
+    return pw.chromium.connect_over_cdp(endpoint, timeout=timeout_ms)
+
+
+def _close(resource, label: str) -> None:
+    """Always try cleanup without masking the primary operation's result."""
+    try:
+        resource.close()
+    except Exception as err:
+        log.warning("could not close browser %s: %s", label, type(err).__name__)
 
 
 def availability(endpoint: str = "") -> tuple[bool, str]:
@@ -202,9 +213,11 @@ def availability(endpoint: str = "") -> tuple[bool, str]:
         return False, str(err)
     try:
         with sync_playwright() as pw:
-            browser = _open(pw, endpoint)
-            version = browser.version
-            browser.close()
+            browser = _open(pw, endpoint, timeout_ms=STATUS_CONNECT_MS)
+            try:
+                version = browser.version
+            finally:
+                _close(browser, "connection")
             return True, (f"connected to chromium {version}" if endpoint
                           else f"chromium {version}")
     except Exception as err:
@@ -293,7 +306,7 @@ def declared_user_agent(browser, token: str) -> str | None:
         try:
             base = probe.new_page().evaluate("navigator.userAgent")
         finally:
-            probe.close()
+            _close(probe, "user-agent context")
     except Exception as err:
         log.warning("could not read the browser's User-Agent: %s",
                     type(err).__name__)
@@ -331,6 +344,7 @@ def fetch(page_url: str, destination: Path, *, control: str = "",
 
     with sync_playwright() as pw:
         browser = _open(pw, endpoint)
+        context = None
         try:
             context = browser.new_context(
                 accept_downloads=True,
@@ -355,10 +369,11 @@ def fetch(page_url: str, destination: Path, *, control: str = "",
                         f"the page was ours to open but the download comes "
                         f"from {landed or 'another host'}, which is not: {why}")
             saved = _keep(download, destination, remote_dir, path_mappings)
-            context.close()
             return saved
         finally:
-            browser.close()
+            if context is not None:
+                _close(context, "download context")
+            _close(browser, "connection")
 
 
 def _keep(download, destination: Path, remote_dir: str, path_mappings) -> Path:
