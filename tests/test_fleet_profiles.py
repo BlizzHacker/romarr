@@ -337,6 +337,9 @@ def test_remote_staging_is_private_unique_and_shared_by_the_plan(transport, send
     assert f"mktemp -d {stage}/.report-XXXXXX" in first["igir_command"]
     assert '--report-output "$report_dir/finished.csv"' in first["igir_command"]
     assert 'test -s "$report_dir/finished.csv"' in first["igir_command"]
+    assert '--debug-log "$report_dir/copy.log"' in first["igir_command"]
+    assert '--overwrite-invalid' in first["igir_command"]
+    assert 'test -s "$report_dir/copy.log"' in first["igir_command"]
     assert stage[2:] in first["preview_command"]
     assert "mkdir" not in first["preview_command"]
 
@@ -359,9 +362,9 @@ def test_remote_staging_is_private_unique_and_shared_by_the_plan(transport, send
 @pytest.mark.skipif(os.name != "posix", reason="Fleet transfer commands require a POSIX shell")
 @pytest.mark.parametrize("transport", ["ssh", "rclone"])
 def test_remote_staging_requires_fresh_copy_completion(tmp_path, monkeypatch, transport):
-    """Interrupted copies cannot authorize a mirror transfer or discard staging."""
+    """Interrupted or failed copies cannot authorize mirror transfer or discard staging."""
     # Execute the actual generated commands against fake tools. Igir can exit
-    # zero on SIGINT without writing its post-copy report.
+    # zero on SIGINT without writing its report, or with a report and logged errors.
     home = tmp_path / "home"
     home.mkdir()
     tools = tmp_path / "bin"
@@ -370,15 +373,27 @@ def test_remote_staging_requires_fresh_copy_completion(tmp_path, monkeypatch, tr
     igir.write_text(
         '#!/bin/sh\n'
         'while [ "$#" -gt 0 ]; do\n'
-        '  if [ "$1" = "--report-output" ]; then shift; report="$1"; fi\n'
+        '  case "$1" in\n'
+        '    --report-output) shift; report="$1";;\n'
+        '    --debug-log) shift; log="$1";;\n'
+        '    --overwrite-invalid) verify_existing=1;;\n'
+        '  esac\n'
         '  shift\n'
         'done\n'
-        'test -n "$report" || exit 99\n'
+        'test -n "$report" && test -n "$log" && test "$verify_existing" = 1 || exit 99\n'
         'mkdir -p "$(dirname "$(dirname "$report")")/files" || exit 1\n'
         'case "$COPY_MODE" in\n'
         '  interrupted) exit 0;;\n'
         '  failed) exit 1;;\n'
-        '  complete) printf "completed\\n" > "$report";;\n'
+        'esac\n'
+        'printf "FOUND\\n" > "$report"\n'
+        'case "$COPY_MODE" in\n'
+        '  write_error) printf "[12:00:00.000] ERROR: failed to copy file\\n" > "$log";;\n'
+        '  check_error) printf "[12:00:00.000] ERROR: written file CRC mismatch\\n" > "$log";;\n'
+        '  no_log) :;;\n'
+        '  empty_log) : > "$log";;\n'
+        '  wrong_log) printf "unknown format\\n" > "$log";;\n'
+        '  complete) printf "[12:00:00.000] TRACE: verified\\n" > "$log";;\n'
         'esac\n'
     )
     igir.chmod(0o700)
@@ -407,10 +422,24 @@ def test_remote_staging_requires_fresh_copy_completion(tmp_path, monkeypatch, tr
     # An abandoned report from an earlier attempt must never authorize Resume.
     old_report = next(stage.glob(".report-*")) / "finished.csv"
     old_report.write_text("stale")
+    old_report.with_name("copy.log").write_text("[12:00:00.000] TRACE: stale\n")
     assert run(resume, "interrupted") != 0
     assert run(resume, "failed") != 0
-    assert not (stage / ".complete").exists()
-    assert run(plan["network_sync_command"], "interrupted") != 0
+    for mode in ("write_error", "check_error", "no_log", "empty_log", "wrong_log"):
+        assert run(resume, mode) != 0
+        assert stage.is_dir()
+        assert not (stage / ".complete").exists()
+        assert run(plan["network_sync_command"], mode) != 0
+        assert not (home / "sent").exists()
+
+    other = hub.build_fleet_sync_plan(
+        {"device_id": "es-de", "transport": transport, "mirror": True}
+    )
+    other_stage = home / other["output_path"].rsplit("/", 2)[0][2:]
+    assert run(other["igir_command"], "write_error") != 0
+    assert other_stage.is_dir()
+    assert not (other_stage / ".complete").exists()
+    assert run(other["network_sync_command"], "write_error") != 0
     assert not (home / "sent").exists()
 
     assert run(resume, "complete") == 0

@@ -2900,14 +2900,20 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
             f'test -n "$(find {stage_arg} -prune -type d '
             '-user "$(id -un)" -perm 0700 -print)"'
         )
-        # Igir 5.8.1 exits successfully on SIGINT. It generates its report
-        # only after all DAT copies/tests finish. Use a fresh private report
-        # directory for each attempt so an interrupted resume cannot reuse
-        # evidence from an earlier run.
+        # Igir 5.8.1 exits zero on SIGINT and can write a FOUND report
+        # even after failed writes/tests (Igir #2667). Require this attempt's
+        # post-copy report and debug log, whose logger records ERROR even
+        # when the exit code is zero. Verify existing files again on Resume.
+        # The fresh private directory prevents stale logs/reports being reused.
         complete_copy = (
             f'(report_dir=$(mktemp -d {stage_arg}/.report-XXXXXX) && '
-            f'{copy} --report-output "$report_dir/finished.csv" && '
-            'test -s "$report_dir/finished.csv" && '
+            f'{copy} --overwrite-invalid --report-output "$report_dir/finished.csv" '
+            '--debug-log "$report_dir/copy.log" && '
+            'test -s "$report_dir/finished.csv" && test -s "$report_dir/copy.log" && '
+            r'''grep -qE '^\[[^]]+\] (TRACE|DEBUG|INFO|WARN|ERROR|NOTICE): ' '''
+            '"$report_dir/copy.log" && '
+            r'''(if grep -qE '^\[[^]]+\] ERROR: ' "$report_dir/copy.log"; '''
+            'then false; else test "$?" -eq 1; fi) && '
             f'mkdir -m 700 -- {ready_arg})'
         )
         resume = (
