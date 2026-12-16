@@ -458,6 +458,16 @@ def test_remote_staging_requires_fresh_copy_completion(tmp_path, monkeypatch, tr
     assert not (other_stage / ".complete").exists()
     assert run(other["network_sync_command"], "write_error") != 0
     assert not (home / "sent").exists()
+    discard = next(step["command"] for step in other["steps"] if "discard" in step["title"])
+    other_claim = other_stage.with_name(other_stage.name + ".claim")
+    other_claim.mkdir(mode=0o700)
+    assert run(discard, "complete") != 0
+    assert other_stage.is_dir()
+    other_claim.rmdir()
+    assert run(discard, "complete") == 0
+    assert not other_stage.exists()
+    assert other_claim.is_dir()
+    assert run(other["igir_command"], "complete") != 0
 
     assert run(resume, "complete") == 0
     assert (stage / ".complete").is_dir()

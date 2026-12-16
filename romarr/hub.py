@@ -2889,6 +2889,7 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
     copy = quoted(build_igir_command({**igir_cfg, "commands": commands}))
     resume = ""
     transfer = ""
+    discard = ""
     if stage and not igir_cfg["dry_run"]:
         stage_arg = shell_arg(stage)
         ready_arg = shell_arg(f"{stage}/.complete")
@@ -2959,6 +2960,7 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
         )
 
         copy, resume, transfer = claim(copy), claim(resume), claim(transfer)
+        discard = claim(f"{stage_check} && retired=1 && rm -r -- {stage_arg}")
 
     gamelist = (f"/api/v1/frontend/export?format={profile['gamelist_format']}"
                 if profile["gamelist_format"] in ("esde", "launchbox", "playnite") else "")
@@ -2975,6 +2977,9 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
                       "command": transfer})
     if gamelist:
         steps.append({"title": "Download the frontend's game list", "url": gamelist})
+    if discard:
+        steps.append({"title": "Only if abandoning this plan: discard its local staging copy",
+                      "command": discard})
 
     warnings = []
     if mirror:

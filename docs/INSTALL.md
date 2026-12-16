@@ -467,6 +467,19 @@ ROMarr connects directly to dedicated living room cabinets, Raspberry Pi micro-c
 
 In ROMarr, navigate to **Library Shell & Device Fleet** -> **Device Fleet** to audit existing scraped images, run Igir 1G1R deduplication against verified No-Intro/Redump DATs, and push updated `gamelist.xml` files.
 
+For SSH and rclone, each generated plan has a private staging folder in the shell
+operator's home, named `~/.romarr-stage-<device>-<id>`. Retrying a failed copy
+uses a fresh attempt; it may temporarily require additional disk space. Only a
+completed attempt is sent, and a successful send removes the staging data. To
+abandon a plan, use its **Only if abandoning this plan: discard its local staging
+copy** command. It removes only that plan's local staging, not device files.
+
+A sibling `.claim` directory prevents concurrent commands. An empty claim remains
+after sending or discarding so the old plan cannot be reused. If a shell is killed
+or a plan is lost, generate a new plan. Inspect the exact staging and claim
+directories before recovering space; never remove a claim while any command for
+that plan is running, and never reuse a retired plan.
+
 | Device Fleet Sync Planner | Handheld & Console Profiles |
 |---|---|
 | ![Device Fleet non-destructive 1G1R sync planner](img/device-fleet.png) | ![Device Fleet cards for ES-DE, RetroPie, Batocera, Steam Deck, and Android handhelds](img/portal-fleet.png) |
