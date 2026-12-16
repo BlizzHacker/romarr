@@ -12,11 +12,13 @@ RUN npm ci --prefix /opt/romarr/igir --omit=dev --ignore-scripts --engine-strict
 # Select the complete runtime lock. Discord remains optional and unavailable on armv7.
 ARG TARGETARCH
 ARG ROMARR_WITH_DISCORD=0
-COPY locks/alpine-runtime.txt locks/alpine-discord.txt /tmp/
+COPY locks/alpine-runtime.txt locks/alpine-discord.txt locks/oidc-runtime.txt /tmp/
 RUN lock=/tmp/alpine-runtime.txt \
  && if [ "$ROMARR_WITH_DISCORD" = "1" ] && [ "$TARGETARCH" != "arm" ]; then lock=/tmp/alpine-discord.txt; fi \
+ && set -- -r "$lock" \
+ && if [ "$TARGETARCH" != "arm" ]; then set -- "$@" -r /tmp/oidc-runtime.txt; fi \
  && python -m pip install --isolated --no-cache-dir --index-url https://pypi.org/simple \
-      --prefix=/install --only-binary=:all: --require-hashes -r "$lock"
+      --prefix=/install --only-binary=:all: --require-hashes "$@"
 
 # Build the checksum-verified ROM Hub source using the pinned backend shared
 # with the browser image, without contacting an index or resolving dependencies.
@@ -96,6 +98,8 @@ RUN set -eu; \
     7zz i | grep -q Rar5
 
 COPY --from=builder /install /usr/local
+# Alpine arm/v7 has no compatible wheels and fails closed for asymmetric OIDC.
+RUN if [ "$TARGETARCH" != "arm" ]; then python -c 'from cryptography.hazmat.primitives.asymmetric import rsa, ec'; fi
 
 # Remove base-image pip/ensurepip/setuptools/wheel from the runtime stage:
 # builder already installed every runtime wheel into /usr/local, and pip's

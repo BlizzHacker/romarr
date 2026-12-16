@@ -1,5 +1,24 @@
 # Android preview build proof
 
+## 1.30.1 prerelease candidate (2026-12-15)
+
+- Candidate source: `7db7363e18e75b398e02d8193d813390e1b7ed48`
+  (PR #704, Android version name **1.30.1**, version code **41**).
+- [Starter-plugin CI on x86_64 / API 34](https://github.com/BlizzHacker/romarr/actions/runs/49673446995/job/153003416368)
+  passed, including starter-plugin installation/start and address-only pairing.
+- [Android 16 ARM64 / Redroid job](https://github.com/BlizzHacker/romarr/actions/runs/49673446995/job/153007662429)
+  timed out waiting for the guest to boot, before APK installation. No ARM64
+  runtime or physical-device pass is claimed.
+- [CI debug APK artifact](https://github.com/BlizzHacker/romarr/actions/runs/49673446995/artifacts/16943475508):
+  GitHub artifact archive SHA-256
+  `c56c7233ad68a2f8d410418005e6747d892a1fef37c3007bdf1c5cba9314ca6c`.
+  This is not an individual APK checksum or a signed release receipt.
+- Pending: the signed 1.30.1 release APK/AAB, signing certificate and individual
+  release checksums, and any Play submission. Verify these against the actual
+  release tag and assets before claiming distribution.
+
+## 1.10.1 preview (historical)
+
 Verified on 2026-11-15 using the server volume. No Android assets, browser profiles,
 toolchains or build outputs were written to Windows C:.
 

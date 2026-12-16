@@ -89,7 +89,9 @@ def test_oidc_read_only_status_uses_effective_environment_setting(tmp_path):
                                           {"ROMARR_OIDC_VERIFY_SIGNATURE": "on"}) is True
     assert 'data-k="oidc_verify_signature"' not in JS
     assert "chk('oidc_verify_signature'" not in JS
-    assert "Warning: ROMarr is not checking token signatures." in JS
+    assert "Warning: OIDC sign-in is blocked." in JS
+    assert "ROMARR_OIDC_VERIFY_SIGNATURE=true" in JS
+    assert "overrides saved settings" in JS
 
 
 def test_inline_config_serializes_only_its_controls():

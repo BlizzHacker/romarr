@@ -251,14 +251,28 @@ goes with it. The page is `Cache-Control: no-store`.
 
 Then the id_token itself is validated claim by claim — `iss` equals the
 configured issuer, `aud` contains our client_id, `exp`/`iat` are sane, `azp`
-(if present) is us — and its **signature is verified against the IdP's JWKS**
-when `cryptography` is installed. Without it, ROMarr falls back to the channel
-trust OIDC Core §3.1.3.7 allows (the token came straight from the token
-endpoint over TLS) — **https issuers only**; an http issuer with no verifier is
-refused, because there is no trusted channel to lean on. A required group or an
+(if present) is us. **Signature verification is mandatory.** Asymmetric
+tokens require the IdP's JWKS and an installed cryptography verifier; HS256
+requires the configured client secret. Supported algorithms are HS256,
+RS256/RS384/RS512 and ES256/ES384/ES512. PS variants and EdDSA are not
+supported. TLS alone is insufficient. If native OIDC was configured with verification disabled,
+set ROMARR_OIDC_VERIFY_SIGNATURE=true in the server environment. The environment
+overrides the saved settings; redeploy or recreate the container, or restart
+a source installation with the updated environment before signing in.
+The shipped amd64/arm64 Docker images include the verifier; Alpine arm/v7
+and source installs without it reject asymmetric tokens. A required group or an
 email allowlist is enforced last, and a *missing* `groups` claim fails a group
 restriction rather than satisfying it. The client secret is stored write-only
 and never returned by any settings response.
+
+Automated coverage uses valid synthetic tokens and mock configurations:
+test_valid_asymmetric_id_token_verifies_against_jwks checks RSA;
+test_valid_ecdsa_id_token_verifies_against_jwks checks ES256, ES384 and ES512;
+test_asymmetric_verification_requires_crypto and
+test_disabled_verification_does_not_allow_sign_in check fail-closed behavior.
+The Docker image build separately checks that RSA and EC primitives import
+on supported architectures. That import smoke is not an identity-provider
+login test.
 
 ### OIDC account roles
 
