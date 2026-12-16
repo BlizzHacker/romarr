@@ -21,7 +21,9 @@ network and indexing limits are enforced. The data is not shipped or
 redistributed by ROMarr. See [LaunchBox's database announcement](https://forums.launchbox-app.com/topic/30050-tips-and-suggestions-for-games-database/)
 and its [image information](https://forums.launchbox-app.com/topic/54163-is-there-a-public-way-to-get-images-from-the-launchbox-games-database/).
 
-**Rolling back to a release from before accent-insensitive LaunchBox matching:**
+### Rolling back a LaunchBox index
+
+When returning to a release from before accent-insensitive LaunchBox matching:
 If the newer release has already rebuilt the index, the older release can
 reuse that file but miss accented titles. Its regular refresh can also keep
 the incompatible index while LaunchBox's archive is unchanged. With ROMarr
