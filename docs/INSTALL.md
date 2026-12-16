@@ -18,6 +18,7 @@ ROMarr can import files you already have with only a destination folder. Searchi
 - [Windows source install](#windows-source-install)
 - [First run: claiming the install](#first-run-claiming-the-install)
 - [The rule that catches everyone](#the-rule-that-catches-everyone)
+- [Connect optional services](#connect-optional-services)
 - [Configuration reference](#configuration-reference)
 - [Where your data lives](#where-your-data-lives)
 - [Backing up](#backing-up)
@@ -629,6 +630,42 @@ described for a standalone ROM Hub are not installed or needed in this image.
 
 The query parameter is a credential because GG Requestz cannot attach an API
 key header. Keep it private and use a trusted Docker network or HTTPS.
+
+---
+
+## Connect optional services
+
+Start with only the pieces you need. **Settings > Setup Guide** links to the
+same setup pages described below. ROMarr does not install external services,
+enable plugins, submit requests, or start downloads just by opening the guide.
+
+### Connect Prowlarr
+
+1. Install Prowlarr on a host you manage using the [Servarr quick start](https://wiki.servarr.com/en/prowlarr/quick-start-guide).
+   Add the indexers you're authorized to use and test them in Prowlarr first.
+2. Find Prowlarr's API key under **Settings > General**. In **ROMarr >
+   Settings > Search Sources**, add **Prowlarr**, enter its base URL (including
+   its configured URL base, if any), and put the key in the separate API key
+   field. Don't add the key to the URL or paste it into logs or chat.
+3. Select **Test** before saving. If the services run in separate containers,
+   use the address ROMarr can reach, not ROMarr's own localhost. Use a
+   private network or trusted HTTPS endpoint.
+4. Configure a matching **Download Client** in ROMarr separately and test it.
+   Prowlarr is a search source, not the client that transfers the files.
+   If you already added the same source directly as Torznab or Newznab,
+   choose one connection unless you intentionally want both.
+
+### Pick the other pieces you need
+
+| If you want to… | Start here | Confirm before relying on it |
+|---|---|---|
+| Import or verify files you already own | **Libraries** or **Manual Import** | Choose a destination ROMarr can read and, for imports, write; verify and preview before copying. |
+| Connect RomM, Jellyfin/JellyEmu, Gaseous, Retrom or a different supported library | **Libraries** | Select the matching backend, confirm the address and library folder, and run the library test. |
+| Use Torznab, Newznab, or torrent RSS directly | **Search Sources** | Pick its protocol, confirm access and categories, then test. Don't duplicate an existing Prowlarr entry. |
+| Transfer torrents, Usenet jobs or direct files | **Download Clients** | Test the matching client and confirm the completed directory is visible to ROMarr. See [the path rule](#the-rule-that-catches-everyone). |
+| Add a plugin, emulator, or metadata provider | **Plugins**, or the matching settings page | Review the source, permissions and prerequisites before installing; use the plugin's supported test or preview. See [plugin setup](PLUGINS.md). |
+| Accept requests from GG Requestz | **System > GG Requestz requests** | Configure delivery on the GG Requestz side. A saved URL does not prove webhook delivery. |
+| Add a webhook or notification target | **Settings > Connections** | Keep credentials in the connection form. Use its test only when you intend to send a test notification. |
 
 ---
 

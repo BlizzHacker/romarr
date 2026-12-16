@@ -13178,6 +13178,28 @@ const setupDatState=state=>state.dat_loading
   ?'<p class="help"><b>Loading DATs…</b> Verification starts when they are ready.</p>'
   :(state.dat_loaded?'<p class="help"><b>'+fmt(state.dat_loaded)+' DAT(s) loaded</b> · '+fmt(state.dat_games)+' games</p>':'');
 
+
+const SETUP_INTEGRATION_GUIDES=[
+  ['Prowlarr','Search','indexers','Prowlarr finds releases; your separately configured download client retrieves files. Add Prowlarr under Indexers. Enter the address ROMarr can reach and its API key in the existing form, then press Test before saving. Use the container service name on a shared private Docker network; localhost inside ROMarr is not another container.','https://wiki.servarr.com/en/prowlarr/quick-start-guide'],
+  ['Newznab, Torznab and Hydra Launcher','Search','indexers','Connect a source you already use. Test it in Indexers and confirm you have a download client that supports its protocol.'],
+  ['qBittorrent, other torrent clients and Usenet clients','Downloads','clients','Choose your existing client. Use its connection test and make sure the completed-download path is visible to ROMarr.'],
+  ['Direct HTTP and ROM Hub','Downloads','clients','Review the existing installer or plugin choices in Download Clients and Plugins. This guide does not enable any engine, source or download.'],
+  ['RomM, folder libraries and companion servers','Libraries','libraries','Use a folder or select your supported server in Libraries, then use Test before saving. Open the RomM and ROM Hub setup card for a private Compose plan.'],
+  ['GG Requestz','Requests','status','Use the GG Requestz section in System Status to review webhook setup. A configured link does not prove request delivery.','https://github.com/XTREEMMAK/ggrequestz/blob/main/docs/setup/QUICKSTART.md'],
+  ['Notifications and external connections','Optional','connections','Choose a supported connection and use its test if available. Do not enable events until you have confirmed their destination.'],
+  ['Emulators','Optional','emulators','Review supported runtimes and host-specific installation options; choose a runtime and test with a ROM you already own.'],
+  ['Cloud and file hosts','Optional','cloud','Review the provider login and file access needed before connecting. Skip this if your library and downloads are local.'],
+  ['AI agents','Optional','agents','Review available agent options separately; no agent or model is enabled by this guide.']
+];
+function guidedExternalIntegrations(){
+  return '<details class="panel-note" style="margin:12px 0"><summary>Connect Prowlarr and other integrations</summary>'
+    +'<p class="help">Connection guide only. Open an existing settings page to configure and test one integration at a time. Nothing is installed, connected or enabled here.</p>'
+    +'<ul>'+SETUP_INTEGRATION_GUIDES.map(([name,kind,page,steps,docs])=>'<li style="margin:10px 0"><b>'+esc(name)+'</b> <span class="pill">'+esc(kind)+'</span>'
+    +'<p class="help">'+esc(steps)+'</p><a class="btn ghost" href="#'+esc(page)+'">Open '+esc(name)+' settings</a>'
+    +(docs?' <a class="btn ghost" href="'+esc(docs)+'" target="_blank" rel="noopener noreferrer">Official setup guide</a>':'')+'</li>').join('')
+    +'</ul></details>';
+}
+
 function guidedRommSetup(hubAvailable,ggConfigured){
   const guide=[
     'ROMarr + RomM + ROM Hub: single-user Docker Compose setup',
@@ -13287,7 +13309,7 @@ RENDER.setup=async()=>{
       +'<div class="pick"><button data-setup-mode="organize" '+(profileLocked?'disabled':'')+' aria-pressed="'+(!mustChoose&&SETUP.mode==='organize')+'">ROMarr Lite - I already have ROMs<small>Organize, import, and verify files you already have. Starts with a library-focused menu; you can reveal integration tools at any time.</small></button>'
       +'<button data-setup-mode="download" '+(profileLocked?'disabled':'')+' aria-pressed="'+(!mustChoose&&SETUP.mode==='download')+'">ROMarr Full - Find and download games<small>Choose a library, download client, and search sources. Nothing connects or starts downloading just because you choose Full.</small></button></div>'
       +'<p class="help" style="margin-top:16px"><b>ROMarr finds, checks and organizes games.</b> Your emulator plays them. <b>RomM</b> is an optional library frontend with playback support for supported systems. If you already use Sonarr or Radarr, the search-and-import workflow will feel familiar.</p>';
-    content+=guidedRommSetup(state.hub_available,state.ggrequestz_configured)+'<div class="row" style="margin:12px 0 16px"><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></div><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p><p class="help">If a full ROMarr server feels like a bit much, you’re always welcome to use our <a href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">standalone qBittorrent plugin ↗</a> directly with qBittorrent instead.</p>';
+    content+=guidedRommSetup(state.hub_available,state.ggrequestz_configured)+guidedExternalIntegrations()+'<div class="row" style="margin:12px 0 16px"><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></div><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p><p class="help">If a full ROMarr server feels like a bit much, you’re always welcome to use our <a href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">standalone qBittorrent plugin ↗</a> directly with qBittorrent instead.</p>';
   }else if(active===1){
     content='<h3>Where should your ROMs live?</h3><p class="help">Use a plain folder, or connect RomM, Jellyfin / JellyEmu, Gaseous, Retrom, or another supported library. Your existing files stay in place when you add a library.</p>'
       +added(state.libraries)
@@ -13318,6 +13340,7 @@ RENDER.setup=async()=>{
     content='<h3>Where should ROMarr search?</h3><p class="help">For Usenet, a <b>Newznab indexer</b> finds NZB release listings. Your provider supplies the files, and your download client retrieves them. A provider login alone does not add search results.</p>'
       +added(state.indexers)+'<div class="row">'+action('setup-newznab','Add a Usenet indexer')
       +action('setup-prowlarr','Connect Prowlarr')+action('setup-indexer','Other indexers')+'</div>'
+      +guidedExternalIntegrations()
       +'<p class="help">Use the indexer’s URL and API key, then press <b>Test</b>. Prowlarr is optional if you want to manage several indexers. Torrent sources use Torznab; you can use Usenet without a torrent indexer.</p>'
       +'<p class="help"><b>No indexer account?</b> A Hydra Launcher source is a public list that needs no key. <a href="#indexers">Indexers → Hydra Launcher sources</a> checks one and tells you which download client it needs before you save it.</p>'
       +'<p class="help">Game coverage varies. In <a href="#search">Interactive Search</a>, try one title your source lists before adding a large Wanted list. No results and a failed download need different checks.</p>'
