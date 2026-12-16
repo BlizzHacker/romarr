@@ -3661,7 +3661,8 @@ RENDER.library=async()=>{
   const filterCount=[LIB.genre,LIB.region,LIB.decade,LIB.origin,LIB.source,LIB.sort,LIB.tag].filter(Boolean).length;
   const head=()=>{
     const filtersOpen=LIB.filtersOpen===null?(typeof matchMedia!=='function'||!matchMedia('(max-width:700px)').matches):LIB.filtersOpen;
-    return libraryScanHelp(d)+banner+`<div class="library-platform-choice">${sel('platform','All platforms',(d.platforms||[]).map(x=>({value:x.platform,count:x.count})))}</div>
+    const platformOptions=[...(d.platforms||[])].sort((a,b)=>a.platform.localeCompare(b.platform));
+    return libraryScanHelp(d)+banner+`<div class="library-platform-choice">${sel('platform','All platforms',platformOptions.map(x=>({value:x.platform,count:x.count})))}</div>
     <div class="row library-platforms" aria-label="Popular platforms" style="flex-wrap:wrap;gap:6px;margin-bottom:10px">
       <button class="btn ${LIB.platform?'ghost':''}" data-plat=""
         style="padding:4px 10px;font-size:12px">All

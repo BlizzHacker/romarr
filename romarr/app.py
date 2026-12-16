@@ -1940,6 +1940,18 @@ class ROMarr:
             message = f"Read {read:,} games in {elapsed}s."
         return status, message
 
+    @staticmethod
+    def _library_platform_label(platform: str) -> str:
+        """Group Switch archive slugs with the corresponding catalogue labels."""
+        label = str(platform or "").strip()
+        switch_labels = {
+            "switch": "Nintendo Switch",
+            "switch-2": "Nintendo Switch 2",
+            "nintendo switch": "Nintendo Switch",
+            "nintendo switch 2": "Nintendo Switch 2",
+        }
+        return switch_labels.get(label.casefold(), label)
+
     def library_view(self, platform: str = "", q: str = "",
                      offset: int = 0, limit: int = 120, genre: str = "",
                      region: str = "", decade: str = "", origin: str = "",
@@ -1968,9 +1980,10 @@ class ROMarr:
 
         rows = games
         tags = self.store.item_tags()
-        wanted = str(platform or "").strip().lower()
+        label = self._library_platform_label
+        wanted = label(platform).casefold()
         if wanted:
-            rows = [g for g in rows if str(g.platform).lower() == wanted]
+            rows = [g for g in rows if label(g.platform).casefold() == wanted]
         needle = str(q or "").strip().lower()
         if needle:
             rows = [g for g in rows if needle in str(g.name).lower()]
@@ -2023,6 +2036,7 @@ class ROMarr:
         items = []
         for g in page:
             row = asdict(g)
+            row["platform"] = label(g.platform)
             tag_id = self.game_tag_id(g)
             row.update(tag_id=tag_id, tags=tags.get(tag_id, []))
             slug = self._slug_of(g).casefold()
@@ -9669,9 +9683,10 @@ class ROMarr:
         """
         from collections import Counter
 
-        snapshot = sorted(shelf, key=lambda g: (str(g.platform).lower(),
+        label = self._library_platform_label
+        snapshot = sorted(shelf, key=lambda g: (label(g.platform).lower(),
                                                 str(g.name).lower()))
-        platforms = Counter(str(g.platform) or "unknown" for g in snapshot)
+        platforms = Counter(label(g.platform) or "unknown" for g in snapshot)
         # The same tally split the way the headline is split. A platform chip
         # reading "Browser 94,415" invited exactly the wrong conclusion --
         # every one of those is a row for something that is not here, and the
@@ -9680,7 +9695,7 @@ class ROMarr:
         # server because no library server offers a per-platform breakdown of
         # it; that makes it a prefix while the walk runs, which is why
         # `cached` travels alongside and the UI says so.
-        on_disk = Counter(str(g.platform) or "unknown" for g in snapshot
+        on_disk = Counter(label(g.platform) or "unknown" for g in snapshot
                           if (g.origin or "local") != "cloud")
         cached_platforms = [
             {"platform": name, "count": count,
@@ -9693,17 +9708,23 @@ class ROMarr:
         # everything the walk has not reached yet. `cached` rides along so
         # the UI can show how much of each platform is browsable now.
         authoritative = getattr(self, "_server_platforms", None)
-        if authoritative:
-            have = {p["platform"]: p for p in cached_platforms}
-            self._library_platforms = [
-                {**row,
-                 "cached": have.get(row["platform"], {}).get("count", 0),
-                 "on_disk": have.get(row["platform"], {}).get("on_disk", 0),
-                 "catalogued": have.get(row["platform"], {}).get("catalogued", 0)}
-                for row in authoritative]
-        else:
-            self._library_platforms = [{**p, "cached": p["count"]}
-                                       for p in cached_platforms]
+        merged = {p["platform"]: {**p, "cached": p["count"]} for p in cached_platforms}
+        for row in authoritative or ():
+            name = label(row["platform"])
+            cached = merged.get(name, {})
+            merged[name] = {
+                **row,
+                "platform": name,
+                # Server totals cover an incomplete scan; cache counts also
+                # include additional sources, without counting the server twice.
+                "count": max(row["count"], cached.get("count", 0)),
+                "cached": cached.get("cached", 0),
+                "on_disk": cached.get("on_disk", 0),
+                "catalogued": cached.get("catalogued", 0),
+            }
+        self._library_platforms = sorted(
+            merged.values(), key=lambda row: (-row["count"], row["platform"])
+        )
 
         # Every other axis worth cutting a 166k-game shelf on, counted once
         # per publish rather than per request. Genre and year only exist for

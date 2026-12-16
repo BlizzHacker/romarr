@@ -349,3 +349,27 @@ def test_without_a_server_list_the_cache_still_answers(tmp_path):
     s = shelf(tmp_path)
     chips = {p["platform"]: p for p in s.library_view()["platforms"]}
     assert chips["snes"]["count"] == chips["snes"]["cached"] == 3
+
+
+def test_platform_chips_include_folder_sources_and_switch_aliases(tmp_path):
+    from romarr.app import ROMarr
+    s = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json")})
+    s._server_platforms = [
+        {"platform": "Nintendo Switch", "count": 1},
+        {"platform": "Xbox", "count": 12},
+    ]
+    s._publish_library([
+        Game(id="a", name="Catalogue", platform="Nintendo Switch"),
+        Game(id="b", name="Archive", platform="switch"),
+        Game(id="c", name="New generation", platform="switch-2"),
+    ], "", partial=False)
+    chips = {p["platform"]: p for p in s.library_view()["platforms"]}
+    assert chips["Nintendo Switch"]["count"] == chips["Nintendo Switch"]["cached"] == 2
+    assert chips["Nintendo Switch 2"]["count"] == 1
+    assert chips["Xbox"]["count"] == 12 and chips["Xbox"]["cached"] == 0
+    for alias in ("switch", "Nintendo Switch"):
+        rows = s.library_view(platform=alias)["items"]
+        assert {row["id"] for row in rows} == {"a", "b"}
+        assert {row["platform"] for row in rows} == {"Nintendo Switch"}
+    rows = s.library_view(platform="Nintendo Switch 2")["items"]
+    assert [(row["id"], row["platform"]) for row in rows] == [("c", "Nintendo Switch 2")]
