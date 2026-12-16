@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 from http.server import ThreadingHTTPServer
 
 import pytest
@@ -382,14 +383,34 @@ def test_a_looked_up_cover_goes_through_the_url_check(tmp_path, lib):
     assert row["cover"] == ""
 
 
-def test_art_on_disk_wins_and_skips_the_provider(tmp_path, lib):
+def test_art_on_disk_wins_and_skips_the_provider_once_identified(tmp_path, lib):
+    rom = write(lib / "snes" / "Art.sfc")
+    write(lib / "snes" / "images" / "Art-thumb.png", PNG)
+    service = make_service(tmp_path, lib, [folder_game(rom)])
+    service.store.set_game_identity("snes", "Art", {"title": "Art", "genres": ["Puzzle"]})
+    service.metadata = FakeMetadata({"Art": "https://img/art.jpg"})
+    [row] = service.library_view(limit=10)["items"]
+    assert row["cover"].startswith("/api/v1/library/cover?key=")
+    assert service.metadata.asked == []
+
+
+def test_art_on_disk_does_not_stop_an_unidentified_game_being_named(tmp_path, lib):
+    """Art from another scraper (or an identity lost) left the game listed by
+    its file name forever: the lookup that names it was skipped. The art
+    still wins, and the game is looked up once."""
     rom = write(lib / "snes" / "Art.sfc")
     write(lib / "snes" / "images" / "Art-thumb.png", PNG)
     service = make_service(tmp_path, lib, [folder_game(rom)])
     service.metadata = FakeMetadata({"Art": "https://img/art.jpg"})
     [row] = service.library_view(limit=10)["items"]
     assert row["cover"].startswith("/api/v1/library/cover?key=")
-    assert service.metadata.asked == []
+    assert service._cover_lookups.wait(5)
+    assert service.metadata.asked == [("Art", "snes")]
+    assert service._stored_identity("snes", "Art")["title"] == "Art"
+    [again] = service.library_view(limit=10)["items"]
+    assert again["cover"] == row["cover"]                # the art on disk still wins
+    assert service._cover_lookups.wait(5)
+    assert len(service.metadata.asked) == 1              # and nobody asks twice
 
 
 def test_a_miss_is_asked_again_when_the_search_term_changes(tmp_path, lib, monkeypatch):
@@ -778,3 +799,65 @@ def test_cover_shutdown_cancels_queued_and_flushes():
         release.set()
     worker.close()
     assert worker.wait(1) and seen == [{"n": 1}] and saves == [1]
+
+
+def test_a_looked_up_game_gets_its_year_and_genres_on_the_next_scan(tmp_path, lib):
+    """Background identity writes preserve the current snapshot until a scan."""
+    from romarr.metadata import GameInfo
+
+    class Provider(FakeMetadata):
+        def identify(self, **kwargs):
+            self.asked.append(kwargs.get("filename"))
+            return GameInfo(title="Burnout Paradise", cover_url="https://img/burnout.jpg",
+                            released="2008-01-22", genres=["Racing"])
+
+    game = xbox_game(lib, "Burnout Paradise", "Burnout Paradise/default.xex")
+    service = make_service(tmp_path, lib, [game])
+    service.metadata = Provider({})
+    before = service._library_cache
+    service._library_force = False
+    service.library_view(limit=10)
+    assert service._cover_lookups.wait(5)      # returns after the worker's final flush
+    assert service._library_cache is before
+    assert service._library_force
+    generation = getattr(service, "_library_generation", 0)
+    service._publish_if_current(generation, service._with_identities([game]), "", partial=False)
+    [row] = service._library_cache[0]
+    assert (row.year, row.genres) == (2008, ("Racing",))
+    service.close()
+
+
+def test_a_miss_from_older_identification_is_asked_again(tmp_path, lib):
+    """`fifa14` missed before glued numbers were split; with the same search
+    term the miss would have stood for 14 days after the fix shipped."""
+    game = xbox_game(lib, "fifa14", "fifa14.iso")
+    service = make_service(tmp_path, lib, [game])
+    service.metadata = FakeMetadata({})
+    service.store.note_cover_miss("xbox360", "fifa14", time.time(), "fifa14", revision=0)
+    service.library_view(limit=10)
+    assert service._cover_lookups.wait(5)
+    assert [t for t, _ in service.metadata.asked] == ["fifa14"]   # older revision: asked again
+    assert service.store.cover_lookup("xbox360", "fifa14")["revision"] == service.COVER_LOOKUP_REVISION
+    service.library_view(limit=10)
+    assert service._cover_lookups.wait(5)
+    assert len(service.metadata.asked) == 1                       # this revision's miss stands
+
+
+def test_disk_art_lookup_keeps_title_only_metadata(tmp_path, lib):
+    from romarr.metadata import GameInfo
+
+    game = folder_game(write(lib / "snes/Example.sfc"))
+    service = make_service(tmp_path, lib, [game])
+    service.metadata = type("Metadata", (), {
+        "identify_checked": lambda self, **kwargs: (
+            GameInfo(title="Example", released="2000-01-01"), set())
+    })()
+    job = {"platform": "snes", "name": "Example", "filename": "Example.sfc",
+           "term": "example", "has_disk_art": True}
+    assert service._cover_lookup(job) == folder_covers.LOOKED_UP
+    assert service.store.game_meta("snes", "Example")["identity"]["released"] == "2000-01-01"
+    assert not service.store.cover_lookup("snes", "Example")
+    assert not service.store.merge_cover_identity("snes", ("Example",), {
+        "title": "Different match", "released": "1999-01-01"
+    }, allow_title_only=True)
+    service.close()

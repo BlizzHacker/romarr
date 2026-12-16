@@ -1155,6 +1155,32 @@ class Store:
         self.save()
         return item
 
+    def enqueue_search_failure(self, item: QueueItem) -> QueueItem:
+        """Record a search that found nothing usable, replacing the last one.
+
+        Every attempt is already an Event in History. The queue says where a
+        game stands now, so a second "no usable release" row for the same
+        request is a duplicate, not news: it replaces the old one.
+        """
+        def same(row: QueueItem) -> bool:
+            return (row.state == "failed" and not row.release
+                    and row.platform == item.platform
+                    and row.game.casefold() == item.game.casefold()
+                    and row.external_request_id == item.external_request_id)
+
+        with self._lock:
+            # In the old row's place, so later rows keep their index and an
+            # action sent from a page drawn before this one hits its row.
+            at = next((i for i, row in enumerate(self.queue) if same(row)), None)
+            if at is None:
+                self.queue.append(item)
+            else:
+                self.queue[at] = item
+                self.queue[at + 1:] = [row for row in self.queue[at + 1:] if not same(row)]
+            self._trim_queue_locked()
+        self.save()
+        return item
+
     def set_queue(self, items) -> None:
         """Replace the whole queue -- what remove, retry and clear do."""
         with self._lock:
@@ -1232,7 +1258,8 @@ class Store:
         self.save()
         return dict(row)
 
-    def set_game_identity(self, platform: str, game: str, identity: dict) -> None:
+    def set_game_identity(self, platform: str, game: str, identity: dict, *,
+                          fill_only: bool = False) -> None:
         """What the metadata providers said a verified import is (#247).
 
         Kept beside the operator's own status, rating and notes, under its
@@ -1242,7 +1269,13 @@ class Store:
         with self._lock:
             table = self.settings.setdefault("game_meta", {})
             row = dict(table.get(key) or {})
-            row.update({"identity": dict(identity), "game": row.get("game") or game,
+            merged = dict(identity)
+            if fill_only:
+                # A catalogue pick fills blanks but cannot replace trusted metadata.
+                current = row.get("identity") or {}
+                merged = {**current, **{k: v for k, v in merged.items()
+                                       if v and not current.get(k)}}
+            row.update({"identity": merged, "game": row.get("game") or game,
                         "platform": row.get("platform") or platform})
             table[key] = row
         self.save()
@@ -1274,7 +1307,8 @@ class Store:
         self.save()
         return dict(merged)
 
-    def merge_cover_identity(self, platform: str, keys, identity: dict) -> bool:
+    def merge_cover_identity(self, platform: str, keys, identity: dict, *,
+                             allow_title_only: bool = False) -> bool:
         """Store a looked-up identity for a game, never over a better one.
 
         For each key: no identity yet, store `identity`; an identity with no
@@ -1285,7 +1319,7 @@ class Store:
         Returns whether anything changed.
         """
         url = str(identity.get("cover_url") or "")
-        if not url:
+        if not url and not (allow_title_only and identity.get("title")):
             return False
         changed = False
         with self._lock:
@@ -1294,7 +1328,7 @@ class Store:
                 key = self._meta_key(platform, game)
                 row = dict(table.get(key) or {})
                 current = dict(row.get("identity") or {})
-                if current.get("cover_url"):
+                if current.get("cover_url") or (current and not url):
                     continue
                 row["identity"] = {**current, "cover_url": url} if current else dict(identity)
                 row.setdefault("game", game)
@@ -1328,16 +1362,20 @@ class Store:
             row = (self.settings.get("cover_lookups") or {}).get(self._meta_key(platform, game))
         return dict(row) if isinstance(row, dict) else {}
 
-    def note_cover_miss(self, platform: str, game: str, when: float, term: str) -> None:
+    def note_cover_miss(self, platform: str, game: str, when: float, term: str,
+                        revision: int = 0) -> None:
         """Remember a provider's "no cover" in memory; `save` writes it.
 
-        Not saved here: a lookup worker can record a miss a second, and each
-        save writes the whole state file. The worker saves once per batch.
+        `revision` is the identification logic that missed, so a build that
+        identifies better asks again. Not saved here: a lookup worker can
+        record a miss a second, and each save writes the whole state file.
+        The worker saves once per batch.
         """
         with self._lock:
             table = self.settings.setdefault("cover_lookups", {})
             table[self._meta_key(platform, game)] = {"checked": round(float(when), 1),
-                                                     "term": str(term or "")}
+                                                     "term": str(term or ""),
+                                                     "revision": int(revision)}
 
     def prune_cover_misses(self, older_than: float) -> int:
         """Forget misses checked before `older_than`; they would be re-asked anyway."""
@@ -1353,6 +1391,16 @@ class Store:
         with self._lock:
             return dict((self.settings.get("game_meta") or {})
                         .get(self._meta_key(platform, game)) or {})
+
+    def game_identities(self) -> dict[str, dict]:
+        """Every stored provider identity, by `_meta_key`, read once.
+
+        For a whole-library pass: one lock and one copy, not one per game.
+        """
+        with self._lock:
+            return {key: dict(row["identity"])
+                    for key, row in (self.settings.get("game_meta") or {}).items()
+                    if isinstance(row, dict) and isinstance(row.get("identity"), dict)}
 
     def roulette(self, statuses=("shelved",), platform: str = "",
                  rng=None) -> dict | None:

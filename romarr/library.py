@@ -40,7 +40,7 @@ from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match, cartridge_hashes, hash_byte
 from .platforms import Platform, resolve, romm_fs_slug
 from .nested_zip import (MAX_OUTER_ZIP_MEMBERS, NestedZipIndex, StagingBudget,
                          check_zip_central_directory)
-from .selection import (_basename, _cue_and_gdi_names, _layout_member_name, _names_in_sheet,
+from .selection import (_XBOX360_CONTENT_ID, _basename, _cue_and_gdi_names, _layout_member_name, _names_in_sheet,
                         _parent, pick_all_rom_sets, pick_rom_set)
 
 log = logging.getLogger(__name__)
@@ -364,7 +364,7 @@ class _Source:
 
     def rom_sets(self, platform):
         """Select ROM sets from the members this source exposes."""
-        return pick_all_rom_sets(self.names(), platform, read=self.read)
+        return pick_all_rom_sets(self.names(), platform, read=self.read, head=self.head)
 
     def read(self, name: str) -> bytes | None:
         raise NotImplementedError
@@ -372,8 +372,8 @@ class _Source:
     def head(self, name: str, size: int) -> bytes | None:
         """The first `size` bytes of a member, or None when that is not cheap.
 
-        Only a file already on disk answers; an archive member would have to
-        be extracted, so archives fall back to what the names say.
+        Stream-capable sources can answer without extracting a whole member.
+        Tools that would have to extract a member return None.
         """
         return None
 
@@ -449,6 +449,13 @@ class _ZipSource(_Source):
     def read(self, name):
         with self._reader() as archive:
             return archive.read(name)
+
+    def head(self, name, size):
+        try:
+            with self._reader() as archive, archive.open(name) as member:
+                return member.read(size)
+        except (OSError, RuntimeError, zipfile.BadZipFile, KeyError, NotImplementedError):
+            return None
 
     def copy(self, name, destination):
         with self._reader() as archive, archive.open(name) as src, \
@@ -960,18 +967,22 @@ class _NestedZipSource(_Source):
         if platform.media == "digital":
             # A PC installer can span outer and inner ZIPs: setup.exe may
             # depend on .bin files in either container. Preserve one set.
-            return pick_all_rom_sets(self.names(), platform, read=self.read)
+            return pick_all_rom_sets(self.names(), platform, read=self.read, head=self.head)
         groups = {}
         for name in self.names():
             groups.setdefault(self.group_key(name), []).append(name)
         selected = [game for names in groups.values()
-                    for game in pick_all_rom_sets(names, platform, read=self.read)]
+                    for game in pick_all_rom_sets(names, platform, read=self.read, head=self.head)]
         return _complete_nested_zip_sets(selected, self.read)
 
     def read(self, name):
         """Read a small descriptor using the member's original ZIP source."""
         source, leaf = self._member_source(name)
         return source.read(leaf.member) if source else None
+
+    def head(self, name, size):
+        source, leaf = self._member_source(name)
+        return source.head(leaf.member, size) if source else None
 
     def hash(self, name, suffix=""):
         """Reuse streamed ZIP hashing; never materialize a disc image."""
@@ -1060,7 +1071,7 @@ class _DirectorySource(_PathSource):
             groups.setdefault(key, []).append(name)
         selected = []
         for key, names in groups.items():
-            games = pick_all_rom_sets(names, platform, read=self.read)
+            games = pick_all_rom_sets(names, platform, read=self.read, head=self.head)
             if isinstance(key, tuple) and isinstance(key[0], _NestedZipSource):
                 games = _complete_nested_zip_sets(games, self.read)
             selected.extend(games)
@@ -1080,6 +1091,12 @@ class _DirectorySource(_PathSource):
             return None
         source, member = self.members[name]
         return super().read(member) if source is self else source.read(member)
+
+    def head(self, name, size):
+        if name not in self.members:
+            return None
+        source, member = self.members[name]
+        return super().head(member, size) if source is self else source.head(member, size)
 
     def hash(self, name, suffix=""):
         """Hash through the owning source so large members can be streamed."""
@@ -1228,6 +1245,15 @@ class _MixedNestedArchiveSource(_Source):
         if kind == "outer":
             return self.outer.read(real_name)
         return self._inner_sources[key].read(real_name)
+
+    def head(self, name, size):
+        self._build_index()
+        entry = self._index.get(name)
+        if entry is None:
+            return None
+        kind, key, real_name = entry
+        source = self.outer if kind == "outer" else self._inner_sources[key]
+        return source.head(real_name, size)
 
     def copy(self, name: str, destination: Path) -> None:
         self._build_index()
@@ -2229,10 +2255,13 @@ def _layout_set_name(chosen, download: Path) -> str:
 def _layout_set_tag(chosen) -> str:
     """What tells one layout set from a sibling with the same folder name.
 
-    The TitleID for a content package; otherwise the root's path, which is
-    unique within one download.
+    The TitleID for a content package; the package's own name for a lone
+    package (two XBLA packages can share a folder); otherwise the root's
+    path, which is unique within one download.
     """
     parts = _layout_member_name(chosen.primary).split("/")
+    if tuple(chosen.members) == (chosen.primary,) and _XBOX360_CONTENT_ID.fullmatch(parts[-1]):
+        return parts[-1].upper()
     if len(parts) >= 3 and _TITLE_ID_FOLDER.fullmatch(parts[-3]):
         return parts[-3].upper()
     return _layout_member_name(chosen.layout_root or "").replace("/", " - ") or _set_name(chosen.primary)

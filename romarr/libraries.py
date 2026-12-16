@@ -35,7 +35,9 @@ from typing import Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 from .platforms import CARTRIDGE, resolve as resolve_platform
-from .selection import is_xbox360_package_header
+from .game_packages import read_head
+from .selection import (XBOX360_GAME_CONTENT, XBOX360_HEADER_SIZE,
+                        is_xbox360_package_header, xbox360_package_is_game)
 
 import requests
 
@@ -131,6 +133,14 @@ class Game:
     library_id: str = ""
     languages: tuple[str, ...] = ()
     size_bytes: int | None = None
+    #: The game's own folder when the game is a folder rather than one file
+    #: (multi-disc sets, Xbox 360 GoD/XBLA/XEX layouts), else "". A launch
+    #: file such as `default.xex` or a hex package header names nothing, so
+    #: media and gamelist entries are keyed on this folder instead.
+    folder: str = ""
+    #: Optional display label for a file-named row. The original name stays
+    #: the annotation, title matching and compatibility key.
+    identified_title: str = ""
 
 
 # Budget for the background shelf fetch. Nothing waits on it, so it is
@@ -1247,14 +1257,19 @@ class FolderLibrary:
         """
         if "." in name or not self._is_xbox360_path(directory / name):
             return False
-        if is_xbox360_package_header(name, directory.name, False):
-            return True
         sibling = directory / f"{name}.data"
         try:
             has_data = stat.S_ISDIR(self._fs_call(sibling.lstat).st_mode)
         except FileNotFoundError:
             has_data = False
-        return is_xbox360_package_header(name, directory.name, has_data)
+        if not is_xbox360_package_header(name, directory.name, has_data):
+            return False
+        if has_data or directory.name.lower() in XBOX360_GAME_CONTENT:
+            return True
+        # Known only by its content-ID name: its header has the last word, so
+        # a stripped DLC or title update is not listed as a game.
+        head = self._fs_call(lambda: read_head(directory / name, XBOX360_HEADER_SIZE))
+        return xbox360_package_is_game(head) is True
 
     def _game_files(self, folder: Path, exts: set[str], failures: list) -> list[Path]:
         """Every ROM-looking file under one game folder, at any depth."""
@@ -1375,7 +1390,8 @@ class FolderLibrary:
             yield Game(id=str(launch), name=self._title_of(game, launch, exts),
                        platform=self._resolve_folder_platform(raw_plat),
                        extension=launch.suffix.lower(),
-                       file_name=launch.name, local_path=str(launch))
+                       file_name=launch.name, local_path=str(launch),
+                       folder="" if game == launch else str(game))
 
     # Past this many top-level folders the check stops being cheap, and the
     # library is read in full instead.

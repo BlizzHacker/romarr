@@ -46,7 +46,7 @@ def test_romarr_category_counts_even_with_a_video_tag_in_the_name():
 
 def test_generic_words_alone_are_not_a_platform():
     for name in ("Switch", "Windows Wallpapers", "Arcade Fire Live",
-                 "PC Magazine 2020", "Spectrum Documentary"):
+                 "PC Magazine 2020", "Spectrum Documentary", "PC (Microsoft Windows) Wallpapers"):
         assert not looks_like_game_torrent(name), name
 
 

@@ -114,17 +114,38 @@ def system_of(rom_dir: Path) -> str:
     return rom_dir.parent.name if rom_dir.name.lower() == "roms" else rom_dir.name
 
 
-def targets(style: str, rom_path: Path, kinds=KINDS, *, root: Path | None = None) -> list[Target]:
-    """Where each wanted kind of media goes for one ROM."""
+def game_key(rom_path: Path, folder: str | Path | None = None) -> tuple[Path, str, str]:
+    """A game's system folder, media stem and gamelist path.
+
+    A loose ROM is keyed on its own file: `snes/`, `Chrono Trigger`,
+    `./Chrono Trigger.sfc`. A game that is a folder (a multi-disc set, an
+    Xbox 360 GoD or XEX layout) is keyed on that folder, because its launch
+    file -- `default.xex`, a hex package header -- names nothing and would
+    make every such game share one picture: `xbox360/`, `Halo 3`,
+    `./Halo 3/4D5307E6/00007000/0123...`.
+    """
     rom_path = Path(rom_path)
-    stem = rom_path.stem
-    system = system_of(rom_path.parent)
+    if not folder:
+        return rom_path.parent, rom_path.stem, f"./{rom_path.name}"
+    folder = Path(folder)
+    try:
+        inside = rom_path.relative_to(folder.parent).as_posix()
+    except ValueError:
+        inside = f"{folder.name}/{rom_path.name}"
+    return folder.parent, folder.name, f"./{inside}"
+
+
+def targets(style: str, rom_path: Path, kinds=KINDS, *, root: Path | None = None,
+            folder: str | Path | None = None) -> list[Target]:
+    """Where each wanted kind of media goes for one game (see `game_key`)."""
+    system_dir, stem, _ = game_key(rom_path, folder)
+    system = system_of(system_dir)
     out = []
     for kind in kinds:
         if style == "es-de":
             out.append(Target(kind, Path(root) / system / _ESDE_FOLDERS[kind], stem))
         elif style == "legacy":
-            out.append(Target(kind, rom_path.parent / "images",
+            out.append(Target(kind, system_dir / "images",
                               f"{stem}-{_LEGACY_SUFFIX[kind]}", _LEGACY_TAG[kind]))
     return out
 
@@ -279,6 +300,9 @@ def merge_gamelist(path: Path, entries: list[dict]) -> int:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(body)
+        # mkstemp makes the file owner-only (0600), and the rename would carry
+        # that over, locking out a frontend running as another user.
+        os.chmod(tmp, _gamelist_mode(path))
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -289,24 +313,89 @@ def merge_gamelist(path: Path, entries: list[dict]) -> int:
     return added
 
 
+def _process_umask() -> int:
+    """This process's umask, read without changing it.
+
+    `os.umask` can only be read by setting it, which is a race against every
+    other thread creating a file. Linux publishes it in /proc instead.
+    """
+    try:
+        with open("/proc/self/status", encoding="ascii") as status:
+            for line in status:
+                if line.startswith("Umask:"):
+                    return int(line.split()[1], 8)
+    except (OSError, ValueError, IndexError):
+        pass
+    # Without a reliable umask source, never assume a file may be shared.
+    return 0o077
+
+
+def _gamelist_mode(path: Path) -> int:
+    """The mode a rewritten gamelist.xml should have.
+
+    A new file uses normal creation permissions; an existing file keeps
+    its configured access bits. Older owner-only lists can be shared by
+    explicitly granting the frontend user access before rewriting.
+    """
+    fresh = 0o666 & ~_process_umask()
+    try:
+        return path.stat().st_mode & 0o777
+    except FileNotFoundError:
+        return fresh
+
+
 # --- planning and running -----------------------------------------------------
 
-def plan(rows: list[dict], style: str, kinds=KINDS, *, root: Path | None = None) -> list[dict]:
+def plan(rows: list[dict], style: str, kinds=KINDS, *, root: Path | None = None,
+         known=None) -> list[dict]:
     """What a run would fetch: each ROM missing at least one wanted kind.
 
-    Reads only the disk, so a preview costs no provider quota.
+    With `known(row)` (the identity ROMarr already holds for a game, or {}),
+    also each game whose gamelist entry lacks a field that identity fills:
+    a game identified after its art was saved (Sonic's release date) gets it
+    from the next run, at no provider cost. A field nobody knows never makes
+    a game reappear.
+
+    Reads only the disk and stored identities, so a preview costs no
+    provider quota.
     """
     out = []
+    entries: dict[Path, dict] = {}
+
+    def listed(gamelist: Path) -> dict:
+        if gamelist not in entries:
+            try:
+                root_el = _read_gamelist(gamelist)
+            except (OSError, ValueError, ET.ParseError):
+                root_el = ET.Element("gameList")
+            entries[gamelist] = {(g.findtext("path") or "").strip(): g
+                                 for g in root_el.findall("game")}
+        return entries[gamelist]
+
     for row in rows:
         rom = Path(str(row.get("path") or ""))
         if not rom.name:
             continue
-        wanted = targets(style, rom, kinds, root=root)
+        folder = str(row.get("folder") or "")
+        system_dir, stem, entry_path = game_key(rom, folder)
+        wanted = targets(style, rom, kinds, root=root, folder=folder)
         missing = [t.kind for t in wanted if t.existing() is None]
+        if not missing and known is not None:
+            fields = gamelist_fields(known(row) or {})
+            game = listed(gamelist_path(style, system_dir, root=root)).get(entry_path)
+            if fields and (game is None or any(
+                    not (game.findtext(tag) or "").strip() for tag in fields)):
+                missing = []
+                out.append({"title": row.get("title") or stem, "file": rom.name,
+                            "path": str(rom), "folder": folder,
+                            "platform": row.get("platform") or "",
+                            "system": system_of(system_dir), "missing": missing})
+                continue
         if missing:
-            out.append({"title": row.get("title") or rom.stem, "file": rom.name,
-                        "path": str(rom), "platform": row.get("platform") or "",
-                        "system": system_of(rom.parent), "missing": missing})
+            out.append({"title": row.get("title") or stem, "file": rom.name,
+                        "path": str(rom), "folder": folder,
+                        "platform": row.get("platform") or "",
+                        "system": system_of(system_dir), "missing": missing})
     return out
 
 
@@ -339,8 +428,9 @@ def _url_for(identity: dict, kind: str) -> str:
                              "marquee": "marquee_url"}[kind]) or "")
 
 
-def _legacy_entry(rom: Path, saved: dict[str, Path], have: dict[str, Path], identity: dict) -> dict:
-    entry = {"path": f"./{rom.name}", **gamelist_fields(identity)}
+def _legacy_entry(entry_path: str, saved: dict[str, Path], have: dict[str, Path],
+                  identity: dict) -> dict:
+    entry = {"path": entry_path, **gamelist_fields(identity)}
     media = {**have, **saved}
     for kind, path in media.items():
         entry[_LEGACY_TAG[kind]] = f"./images/{path.name}"
@@ -368,6 +458,7 @@ def run(items: list[dict], identify, *, style: str, kinds=KINDS, root: Path | No
         if index and pause:
             sleep(pause)
         rom = Path(item["path"])
+        system_dir, _, entry_path = game_key(rom, item.get("folder"))
         try:
             identity = identify(item) or {}
         except Exception as exc:                   # noqa: BLE001 - one game, not the run
@@ -386,7 +477,7 @@ def run(items: list[dict], identify, *, style: str, kinds=KINDS, root: Path | No
         state.found += 1
         saved: dict[str, Path] = {}
         have: dict[str, Path] = {}
-        for target in targets(style, rom, kinds, root=root):
+        for target in targets(style, rom, kinds, root=root, folder=item.get("folder")):
             existing = target.existing()
             if existing is not None:
                 have[target.kind] = existing
@@ -409,11 +500,17 @@ def run(items: list[dict], identify, *, style: str, kinds=KINDS, root: Path | No
             if path is not None:
                 saved[target.kind] = path
                 state.saved += 1
+        # A just-imported folder supplies its artwork key but not its launch
+        # file. Write the art now; the shelf scan supplies the canonical
+        # launch path and its stored identity on the next library scrape.
+        folder = item.get("folder")
+        if folder and rom == Path(folder):
+            continue
         if style == "legacy":
-            entry = _legacy_entry(rom, saved, have, identity)
+            entry = _legacy_entry(entry_path, saved, have, identity)
         else:
-            entry = {"path": f"./{rom.name}", **gamelist_fields(identity)}
-        pending.setdefault(gamelist_path(style, rom.parent, root=root), []).append(entry)
+            entry = {"path": entry_path, **gamelist_fields(identity)}
+        pending.setdefault(gamelist_path(style, system_dir, root=root), []).append(entry)
     for path, entries in pending.items():
         try:
             state.gamelist_fields += merge_gamelist(path, entries)

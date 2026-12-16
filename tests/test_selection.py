@@ -624,6 +624,22 @@ def test_a_retranslation_is_penalised_like_a_translation():
             < score(clean, "chrono trigger", snes), word
 
 
+def test_a_junk_marker_inside_a_word_is_not_junk():
+    """Real titles: "hack" in "Shackled", "beta" in "Alphabet", "sample" in
+    "Samplers". The markers still count where a word starts."""
+    from romarr.selection import judge
+
+    def junk(title, wanted, platform):
+        return any("hack, beta or repack" in text
+                   for _, text in judge(rel(title), wanted, platform).reasons)
+
+    nes, snes = by_slug("nes"), by_slug("snes")
+    assert not junk("Shackled (USA)", "shackled", nes)
+    assert not junk("Alphabet Jungle Game (USA)", "alphabet jungle game", snes)
+    for title in ("Shackled (USA) (Hack)", "Shackled (USA) (Beta)", "Shackled (Hacked)"):
+        assert junk(title, "shackled", nes), title
+
+
 def test_every_platform_declares_a_ceiling_matched_to_its_medium():
     """A ceiling has to be loose enough to admit the game and tight enough to
     keep a PC repack out, and where that line sits depends on the medium.
