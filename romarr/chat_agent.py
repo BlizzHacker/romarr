@@ -73,7 +73,7 @@ SYSTEM_PROMPT = (
     "and Playnite. Use the tools to answer with real data from their server; never invent releases, ids, "
     "plugins, or results. You can run setup_audit, system_health_report, library_doctor_scan, "
     "revision_upgrades_scan, audit_status, start_library_audit, igir_status, igir_preview, list_libraries, "
-    "list_emulators, plugin_hub_status, list_plugins, plugin_detail, manage_plugin (install/enable/disable/repair/update), "
+    "list_capabilities for built-in help; list_emulators, plugin_hub_status, list_plugins, plugin_detail, manage_plugin (install/enable/disable/repair/update), "
     "add_unofficial_catalog, run_plugin_search, list_clients_and_indexers, enable_builtin_downloads, "
     "run_task, recent_history, list_devices, system_updates, retroachievements_status, save_sync_status, "
     "switch_updates_status, netplay_invites, discover_community, search_releases, explain_release, "
@@ -407,41 +407,52 @@ def _setup_audit(service, args, user):
     }
 
 
+def _inventory_plugin(p):
+    """Project local catalogue data onto fixed descriptions and typed state."""
+    from . import capabilities
+    slug = p.get("slug")
+    if not isinstance(slug, str) or not _SAFE_SLUG.fullmatch(slug):
+        return None
+    declared = p.get("capabilities")
+    kinds = sorted({c for c in declared if isinstance(c, str) and c in capabilities.CAPABILITY_LABELS}
+                   if isinstance(declared, list) else ())
+    return {
+        "slug": slug, "capabilities": kinds,
+        "capability_labels": [capabilities.CAPABILITY_LABELS[c] for c in kinds],
+        "installed": p.get("installed") is True, "enabled": p.get("enabled") is True,
+        "broken": p.get("broken") is True, "repair_available": p.get("repair_available") is True,
+        "key_required": p.get("key_required") is True,
+    }
+
+
 def _list_plugins(service, args, user):
     from . import hub
     q = (args.get("query") or "").strip().lower()
     cap = (args.get("capability") or "").strip().lower()
     filt = args.get("filter", "all")
-    cat = hub.plugins()
-    items = list(cat.get("items") or [])
-    if filt == "installed":
-        items = [p for p in items if p.get("installed")]
-    elif filt == "available":
-        items = [p for p in items if not p.get("installed")]
+    cat = hub.plugins(local_only=True)
+    items = [row for p in (cat.get("items") or []) if isinstance(p, dict)
+             if (row := _inventory_plugin(p)) is not None]
+    if filt != "all":
+        items = [p for p in items if p["installed"] == (filt == "installed")]
     if cap:
-        items = [p for p in items if cap in [str(c).lower() for c in (p.get("capabilities") or [])]]
+        items = [p for p in items if cap in p["capabilities"]]
     if q:
-        items = [p for p in items if q in " ".join(
-            str(p.get(k) or "") for k in ("slug", "name", "description", "author")
-        ).lower()]
-    limit = args.get("limit", 25)
-    return {
-        "total": len(items),
-        "error": cat.get("error"),
-        "plugins": [{
-            "slug": p.get("slug"),
-            "name": p.get("name"),
-            "description": str(p.get("description") or "")[:180],
-            "capabilities": list(p.get("capabilities") or []),
-            "origin": p.get("origin"),
-            "catalogue": p.get("catalogue"),
-            "installed": bool(p.get("installed")),
-            "enabled": bool(p.get("enabled")),
-            "broken": bool(p.get("broken")),
-            "repair_available": bool(p.get("repair_available")),
-            "key_required": bool(p.get("key_required")),
-        } for p in items[:limit]],
-    }
+        items = [p for p in items if q in " ".join([p["slug"], *p["capability_labels"]]).lower()]
+    return {"total": len(items), "catalogue_unavailable": cat.get("runtime") is False or bool(cat.get("error")),
+            "plugins": items[:args.get("limit", 25)]}
+
+
+def _list_capabilities(service, args, user):
+    """Read bundled feature summaries; never ask a plugin or discover remotely."""
+    from . import capabilities
+    ctx = capabilities.Context(settings=service.store.settings, list_items=service.store.list_items)
+    rows = capabilities.build(ctx, catalogue={"items": [], "runtime": False})
+    rows = capabilities.search(rows, (args.get("query") or "").strip())
+    return {"total": len(rows), "features": [
+        {key: row[key] for key in ("id", "name", "summary", "kind", "page")}
+        for row in rows[:args.get("limit", 20)]
+    ]}
 
 
 def _manage_plugin(service, args, user):
@@ -468,31 +479,16 @@ def _manage_plugin(service, args, user):
 
 
 def _plugin_detail(service, args, user):
-    from . import hub
     slug = args["slug"].lower()
-    if not _SAFE_SLUG.match(slug):
+    if not _SAFE_SLUG.fullmatch(slug):
         raise ValueError("slug must be a valid ROM Hub plugin slug")
-    cat = hub.plugins()
-    for p in (cat.get("items") or []):
-        if str(p.get("slug") or "").lower() == slug:
-            return {
-                "found": True,
-                "slug": p.get("slug"),
-                "name": p.get("name"),
-                "author": p.get("author"),
-                "description": str(p.get("description") or "")[:300],
-                "capabilities": list(p.get("capabilities") or []),
-                "platforms": list(p.get("platforms") or [])[:30],
-                "origin": p.get("origin"),
-                "catalogue": p.get("catalogue"),
-                "installed": bool(p.get("installed")),
-                "enabled": bool(p.get("enabled")),
-                "broken": bool(p.get("broken")),
-                "problem": p.get("problem") or "",
-                "repair_available": bool(p.get("repair_available")),
-                "key_required": bool(p.get("key_required")),
-            }
-    return {"found": False, "slug": slug, "error": "Plugin not found in catalog"}
+    from . import hub
+    for plugin in hub.plugins(local_only=True).get("items") or []:
+        if isinstance(plugin, dict) and plugin.get("slug") == slug:
+            row = _inventory_plugin(plugin)
+            if row is not None:
+                return {"found": True, **row}
+    return {"found": False, "slug": slug}
 
 
 def _plugin_hub_status(service, args, user):
@@ -827,11 +823,13 @@ def tools() -> list[dict]:
     out += [
         _tool("library_stats", "Library, Wanted, queue and history counts plus activity statistics.", _stats),
         _tool("setup_audit", "Audit the user's ROMarr setup: libraries, download clients, indexers, ROM Hub plugins, DATs, and actionable gaps.", _setup_audit),
+        _tool("list_capabilities", "Explain built-in ROMarr features and their pages using bundled descriptions; this does not run anything.", _list_capabilities,
+              {"query": _OPT, "limit": {"type": "integer", "minimum": 1, "maximum": 50}}),
         _tool("list_plugins", "Browse or filter all ROM Hub plugins (installed, available, or by keyword/capability).", _list_plugins,
               {"query": _OPT, "capability": _OPT,
                "filter": {"type": "string", "enum": ["all", "installed", "available"]},
                "limit": {"type": "integer", "minimum": 1, "maximum": 100}}),
-        _tool("plugin_detail", "Inspect one ROM Hub plugin's capabilities, platforms, health, and auth requirements by slug.", _plugin_detail,
+        _tool("plugin_detail", "Inspect one locally known ROM Hub plugin by slug using declared capabilities and installation state.", _plugin_detail,
               {"slug": {"type": "string", "minLength": 1, "maxLength": 64}}, ("slug",)),
         _tool("plugin_hub_status", "Inspect ROM Hub sandbox status, enabled searchable/browser plugins, FlareSolverr, Cartridge, and Discord bot status.", _plugin_hub_status),
         _tool("manage_plugin", "Install, enable, disable, repair, or update a ROM Hub plugin by slug. The user confirms in the app before this runs.", _manage_plugin,
