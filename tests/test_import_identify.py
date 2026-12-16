@@ -414,3 +414,21 @@ def test_folder_game_never_uses_generic_launch_stem_for_identity(tmp_path):
     game = Game("sample", "Example", "xbox360", file_name="default.xex", folder=str(tmp_path / "Example"))
     assert s._with_identities([game]) == [game]
     s.close()
+
+
+def test_identity_fill_keeps_annotated_shelf_name_and_canonical_metadata(tmp_path):
+    from romarr.libraries import Game
+    s = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    old, title = "example-old-name", "Example Canonical"
+    s.store.set_game_meta("snes", old, status="shelved", rating=7, notes="Keep my note")
+    s.store.set_game_meta("snes", title, rating=9)
+    s.store.set_game_identity("snes", old, {"title": title, "released": "2000-01-01",
+                                            "genres": ["Puzzle"]})
+    game = Game("example", old, "snes", file_name=f"{old}.sfc")
+    [enriched] = s._with_identities([game])
+    assert enriched.name == old
+    assert enriched.released == "2000-01-01"
+    assert enriched.genres == ("Puzzle",)
+    assert s.store.game_meta("snes", enriched.name)["notes"] == "Keep my note"
+    assert s.store.game_meta("snes", title)["rating"] == 9
+    s.close()

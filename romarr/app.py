@@ -9625,6 +9625,7 @@ class ROMarr:
         identities = store.game_identities() if store is not None else {}
         if not identities:
             return shelf
+        annotated = store.annotated_game_keys()
         out, aliases = [], []
         for game in shelf:
             by_file = self._named_by_file(game)
@@ -9644,7 +9645,12 @@ class ROMarr:
             year = int(released[:4]) if released[:4].isdigit() else 0
             genres = tuple(str(g) for g in identity.get("genres") or () if g)
             title = str(identity.get("title") or "").strip()
-            renamed = by_file and title and title != game.name
+            # The current displayed title is also the key used by every
+            # annotation reader/writer. Do not switch that key for a game
+            # with annotations: titles can collide and moving user data could
+            # overwrite another title's annotations. Other metadata still fills.
+            renamed = (by_file and title and title != game.name
+                       and store._meta_key(slug, game.name) not in annotated)
             if renamed and store._meta_key(slug, title) not in identities:
                 # Whatever looks the game up by its name (covers, game page,
                 # exports) must find it under the name it is now listed by.

@@ -1413,6 +1413,13 @@ class Store:
             self.save()
         return added
 
+    def annotated_game_keys(self) -> set[str]:
+        """Names that must keep their existing shelf annotation key."""
+        with self._lock:
+            return {key for key, row in (self.settings.get("game_meta") or {}).items()
+                    if any(row.get(field) for field in
+                           ("status", "rating", "notes", "preferred_version"))}
+
     def game_identities(self) -> dict[str, dict]:
         """Every stored provider identity, by `_meta_key`, read once.
 
