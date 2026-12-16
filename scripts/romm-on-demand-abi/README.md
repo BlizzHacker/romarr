@@ -1,6 +1,6 @@
 # Native RomM-On-Demand ABI proof
 
-This manually dispatched hosted workflow builds the official RomM-On-Demand
+This hosted workflow (manual or harness-only pull request) builds the official RomM-On-Demand
 **v1.1.0** tag at `d2967c60596eba4451b16b88ba9c0f2bf56d0b78` from a
 checked SHA-256 source archive. It tests the installed shared library from
 a separately linked C client on native Windows x64/ARM64 and macOS

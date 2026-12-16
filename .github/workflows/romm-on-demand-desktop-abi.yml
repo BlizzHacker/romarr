@@ -1,7 +1,11 @@
-name: RomM On Demand desktop ABI (manual preview)
+name: RomM On Demand desktop ABI (preview)
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/romm-on-demand-desktop-abi.yml'
+      - 'scripts/romm-on-demand-abi/**'
 
 permissions:
   contents: read
