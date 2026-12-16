@@ -3701,12 +3701,12 @@ RENDER.library=async()=>{
       <span id="lib-tag-count" class="help" aria-live="polite">0 selected</span>
     </form></details>`;
   const grid=`<div class="grid" id="lib-grid">${items.map((g,i)=>`<div>
-    ${g.tag_id?`<label data-lib-tag-choice hidden><input type="checkbox" value="${i}" aria-label="Select ${esc(g.identified_title||g.name)}"> Select</label>`:''}
+    ${g.tag_id?`<label data-lib-tag-choice hidden><input type="checkbox" value="${i}" aria-label="Select ${esc(gameLabel(g))}"> Select</label>`:''}
     <div class="tile"
-      data-shelf="${i}" role="button" tabindex="0" aria-label="${esc(g.identified_title||g.name)} · ${esc(g.platform||'')}" style="cursor:pointer" title="Open game details and notes">
+      data-shelf="${i}" role="button" tabindex="0" aria-label="${esc(gameLabel(g))} · ${esc(g.platform||'')}" style="cursor:pointer" title="Open game details and notes">
     <div class="art" style="background-image:url('${esc(g.cover||'')}')"></div>
-    <div class="nm">${esc(g.identified_title||g.name)}</div>
-    <div class="pf">${esc(g.platform||'')}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}
+    <div class="nm">${esc(gameLabel(g))}</div>
+    <div class="pf">${esc(g.platform||'')}${(g.discs||[]).length?` <span class="pill" title="${g.discs.length} disc files, listed on the game page">${g.discs.length} discs</span>`:''}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}
     ${(g.tags||[]).map(tag=>`<span class="pill">${esc(tag)}</span>`).join('')}</div></div>`).join('')}</div>`;
   const more=LIB.offset+items.length<d.total
     ?`<div class="row" style="justify-content:center;margin:16px 0">
@@ -3847,7 +3847,7 @@ function shelfEditor(g, meta){
   m.className='modal';
   const opt=(v,label)=>`<option value="${v}"${(meta.status||'')===v?' selected':''}>${label}</option>`;
   m.innerHTML=`<div class="box">
-    <h3>${esc(g.identified_title||g.name)}</h3>
+    <h3>${esc(gameLabel(g))}</h3>
     <div class="sub">${esc(g.platform||'')} &mdash; the shelf: what you are
       doing with this game, and what you thought of it.</div>
     <div class="field"><label>Status</label>
@@ -4213,6 +4213,18 @@ RENDER.search=async()=>{
 
 
 /** Every library entry behind one game page, best first, with the reason. */
+// A library row's title: the identified game, else its name without a disc tag.
+function gameLabel(g){return g.identified_title||g.set_title||g.name;}
+// The discs of a multi-disc game, each opening its own file's page.
+function gameDiscsCard(d){
+  const discs=d.discs||[];
+  if(discs.length<2)return '';
+  return `<div class="card" id="game-discs"><h3>Discs</h3><table class="tbl"><tbody>${discs.map(x=>
+    `<tr${x.current?' aria-current="true"':''}><td>Disc ${esc(String(x.disc))}</td><td><code>${esc(x.file_name||x.name)}</code></td>
+     <td>${x.size_bytes==null?'':esc(fmtBytes(x.size_bytes))}</td>
+     <td>${x.current?'<span class="pill">Showing</span>':`<a class="mini" href="${esc(gameHref(d.platform,x.id,x.name,d.source,d.library_id))}">Open</a>`}</td></tr>`).join('')}
+    </tbody></table></div>`;
+}
 function gameVersionsCard(d){
   const v=d.versions||[];
   if(!v.length)return '';
@@ -4549,7 +4561,7 @@ RENDER.game=async()=>{
     return;
   }
   const w=d.wanted,it=d.item||{};
-  const label=it.identified_title||d.title;
+  const label=it.identified_title||d.set_title||d.title;
   const cover=gameDetailURL(it.cover||d.identity?.cover_url,true);
   const details=[d.platform_name,it.year,...(it.genres||[])].filter(Boolean).map(esc).join(' · ');
   const offlineNote=(!explicitLibrary&&d.recovery&&Array.isArray(d.recovery.offline)&&d.recovery.offline.length)?d.recovery.message:'';
@@ -4577,6 +4589,7 @@ RENDER.game=async()=>{
       </form></section>`:''}
     ${d.rom_id?`<details class="card adv" id="game-manual-panel"><summary>Manual</summary>
       <div id="game-manual-content"><p class="help">Loading manual…</p></div></details>`:''}
+    ${gameDiscsCard(d)}
     ${gameVersionsCard(d)}
     ${gameOtherPlatformsCard(d)}
     ${gamePatchCard(d)}

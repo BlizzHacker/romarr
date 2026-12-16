@@ -87,6 +87,7 @@ from .libraries import (
 )
 from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, RommConfig
 from . import soundtracks as soundtracks_mod
+from . import disc_sets as disc_sets_mod  # one listing per multi-disc game
 from . import hub  # ROM Hub bridge -- the Cartridge plugin layer
 from . import health, support_bundle  # Health page, redacted support bundle
 from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it)
@@ -1999,6 +2000,18 @@ class ROMarr:
             wanted_tag = normalise_tag(tag)
             rows = [g for g in rows if wanted_tag in tags.get(self.game_tag_id(g), ())]
 
+        # A multi-disc game is one listing, shown under its first disc,
+        # whichever of its discs the filters kept.
+        disc_sets = self._disc_sets(games)
+        if disc_sets:
+            leads, seen = [], set()
+            for g in rows:
+                lead = disc_sets[id(g)][0] if id(g) in disc_sets else g
+                if id(lead) not in seen:
+                    seen.add(id(lead))
+                    leads.append(lead)
+            rows = leads
+
         # Sorting is over the filtered set, not the page, or "top rated"
         # would mean "the best of the 120 rows you happened to be looking
         # at" -- which is the kind of quiet lie this project exists to avoid.
@@ -2032,6 +2045,9 @@ class ROMarr:
                 row["also_on"] = also_on
             if not row.get("cover"):
                 row["cover"] = self.folder_cover_url(g)
+            if id(g) in disc_sets:
+                row["discs"] = disc_sets_mod.disc_rows(disc_sets[id(g)])
+                row["set_title"] = disc_sets_mod.set_title(g)
             items.append(row)
         return {"items": items,
                 "loading": False,
@@ -2049,6 +2065,20 @@ class ROMarr:
                 "library": self.game_library.name,
                 "age_seconds": int(time.monotonic() - at) if at else None,
                 "error": err}
+
+    def _disc_sets(self, games) -> dict[int, list]:
+        """Each multi-disc game's discs, keyed by `id()` of every disc row.
+
+        Worked out once per published library: grouping 166k rows on every
+        page request would be a regex per row per click.
+        """
+        cached = getattr(self, "_disc_sets_cache", None)
+        if cached is not None and cached[0] is games:
+            return cached[1]
+        sets = {id(g): discs for _, discs in disc_sets_mod.group_discs(games or ())
+                if len(discs) > 1 for g in discs}
+        self._disc_sets_cache = (games, sets)
+        return sets
 
     # -- folder-library covers -------------------------------------------
 
@@ -6308,6 +6338,7 @@ class ROMarr:
                          if name else {}),
                 "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else "",
                 "versions": versions,
+                **self._disc_detail(row),
                 "other_platforms": self.other_platforms(name, slug) if name else [],
                 "recommended_reason": comparison.get("reason", ""),
                 "ambiguous": len(matches) > 1,
@@ -6315,6 +6346,14 @@ class ROMarr:
                 # The key the default is saved and read under, whichever
                 # row is showing.
                 "preference_title": lookup_title}
+
+    def _disc_detail(self, row) -> dict:
+        """The game page's disc list when `row` is one disc of a multi-disc game."""
+        discs = self._disc_sets(self._library_cache[0]).get(id(row)) if row is not None else None
+        if not discs:
+            return {}
+        return {"discs": disc_sets_mod.disc_rows(discs, lambda g: g is row),
+                "set_title": disc_sets_mod.set_title(row)}
 
     def _manual_game(self, scope: dict) -> Game:
         """Resolve only one exact library record, never a ranked title match."""

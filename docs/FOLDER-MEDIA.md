@@ -49,6 +49,13 @@ avoid duplicate requests. This does not change title links or ownership grouping
 missing dates, year and genres where appropriate without renaming files or
 replacing a library server's own game name. Background cover lookups and imports save their results
 without replacing the shelf mid-scan; the next normal scan picks them up.
+
+A multi-disc game is one tile. Files that differ only by a disc tag
+(`Game (Disc 1).iso`, `Game (Disc 2).iso`) in the same folder, library and
+format show once, under the first disc, with a disc count. The game page
+lists every disc and opens each one. Each disc stays its own file and row
+underneath, so nothing is renamed or merged on disk. Two files with the same
+disc number, such as two dumps of disc 1, stay separate tiles.
 Use the Library refresh action if you want to start that scan now.
 
 ## Games that are folders
