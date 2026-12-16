@@ -43,6 +43,21 @@ def test_tar_family_disc_imports_and_preserves_download(tmp_path, suffix, mode):
     assert archive.read_bytes() == original
 
 
+def test_xbla_tar_selection_does_not_reopen_the_compressed_stream(tmp_path, monkeypatch):
+    header = bytearray(0x348)
+    header[:4] = b"LIVE"
+    header[0x344:0x348] = (0x000D0000).to_bytes(4, "big")
+    name = "Sample/" + "6" * 40
+    archive = make_tar(tmp_path / "Games.tar.gz", {name: bytes(header)})
+    source = TarSource(archive)
+    try:
+        monkeypatch.setattr(source, "_consume", lambda *a: pytest.fail("stream reopened"))
+        game, = source.rom_sets(resolve("xbox360"))
+        assert game.primary == name
+    finally:
+        source.close()
+
+
 def test_single_tar_file_is_read_as_an_archive(tmp_path):
     archive = make_tar(tmp_path / "Game (USA).tar.gz", {"Game (USA).gba": b"rom"})
     source = _source_for(archive, resolve("gba"))

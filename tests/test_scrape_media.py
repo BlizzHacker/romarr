@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -27,6 +28,28 @@ IDENTITY = {"title": "Chrono Trigger", "summary": "Time travel.",
             "genres": ["RPG"], "cover_url": "https://example.test/cover",
             "screenshot_url": "https://example.test/ss",
             "marquee_url": "https://example.test/wheel"}
+
+
+def test_folder_import_writes_art_but_defers_gamelist_until_launch_file_is_known(tmp_path):
+    launch = rom(tmp_path, "xbox360", "Sample Game/default.xex")
+    folder = launch.parent
+    gamelist = folder.parent / "gamelist.xml"
+    kinds = ("cover",)
+    scrape_media.run([{"path": str(folder), "folder": str(folder)}],
+                     lambda item: IDENTITY, style="legacy", kinds=kinds,
+                     fetch=lambda url: PNG, pause=0)
+    assert (folder.parent / "images" / "Sample Game-thumb.png").is_file()
+    assert not gamelist.exists()
+
+    items = scrape_media.plan([{"path": str(launch), "folder": str(folder)}],
+                              "legacy", kinds, known=lambda row: IDENTITY)
+    assert len(items) == 1
+    assert items[0]["missing"] == []
+    scrape_media.run(items, lambda item: IDENTITY, style="legacy", kinds=kinds,
+                     fetch=lambda url: pytest.fail("already cached art"), pause=0)
+    entries = ET.parse(gamelist).findall("game")
+    assert [entry.findtext("path") for entry in entries] == ["./Sample Game/default.xex"]
+    assert entries[0].findtext("thumbnail") == "./images/Sample Game-thumb.png"
 
 
 def test_es_date_handles_every_shape_providers_send():
@@ -247,6 +270,31 @@ def test_service_refuses_a_library_server(tmp_path):
         service.scrape_library_preview("no-such-library")
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_a_written_gamelist_is_readable_by_a_frontend_user(tmp_path):
+    """mkstemp makes 0600 files; a frontend running as another user (an
+    Unraid share, a handheld over SMB) must still be able to read it."""
+    path = tmp_path / "gamelist.xml"
+    scrape_media.merge_gamelist(path, [{"path": "./a.sfc", "name": "A"}])
+    assert path.stat().st_mode & 0o777 == 0o666 & ~scrape_media._process_umask()
+
+    path.chmod(0o664)
+    scrape_media.merge_gamelist(path, [{"path": "./b.sfc", "name": "B"}])
+    assert path.stat().st_mode & 0o777 == 0o664
+
+    # Rewrites must not broaden an operator's access policy.
+    for index, mode in enumerate((0o600, 0o640)):
+        path.chmod(mode)
+        scrape_media.merge_gamelist(path, [{"path": f"./private-{index}.sfc", "name": "Private"}])
+        assert path.stat().st_mode & 0o777 == mode
+
+
+def test_the_umask_is_read_without_changing_it():
+    before = scrape_media._process_umask()
+    assert 0 <= before <= 0o777
+    assert scrape_media._process_umask() == before
+
+
 def test_explicit_scrape_enriches_cover_only_identity(tmp_path, monkeypatch):
     import threading
     from romarr.metadata import GameInfo
@@ -313,3 +361,34 @@ def test_cover_lookup_rechecks_scrape_after_provider_lock(tmp_path, monkeypatch)
     service.metadata = Metadata()
     monkeypatch.setattr(service, "_PROVIDER_CALL_LOCK", AdmissionLock())
     assert service._cover_lookup({"platform": "snes", "name": "Game", "filename": "Game.sfc"}) == folder_covers.BUSY
+
+
+def test_a_game_with_its_art_is_revisited_for_what_its_gamelist_lacks(tmp_path):
+    """Sonic's art was saved before ROMarr knew its release date; the next
+    run (art and all) left the gamelist entry dateless, because only games
+    missing art were planned."""
+    sonic = rom(tmp_path, name="Sonic.iso")
+    undated = rom(tmp_path, name="Undated.iso")
+    images = sonic.parent / "images"
+    images.mkdir()
+    for name in ("Sonic", "Undated"):
+        (images / f"{name}-thumb.jpg").write_bytes(JPG)
+    scrape_media.merge_gamelist(sonic.parent / "gamelist.xml", [
+        {"path": "./Sonic.iso", "name": "Sonic the Hedgehog"},
+        {"path": "./Undated.iso", "name": "Undated"}])
+    identities = {"Sonic": {"title": "Sonic the Hedgehog", "released": "2006-11-14"},
+                  "Undated": {"title": "Undated"}}
+    rows = [{"path": str(sonic), "title": "Sonic"}, {"path": str(undated), "title": "Undated"}]
+    known = lambda row: identities[row["title"]]
+
+    items = scrape_media.plan(rows, "legacy", ("cover",), known=known)
+
+    assert [(i["file"], i["missing"]) for i in items] == [("Sonic.iso", [])]
+    fetched = []
+    state = scrape_media.run(items, lambda item: identities[item["title"]], style="legacy",
+                             kinds=("cover",), fetch=fetched.append, pause=0)
+    assert state.state == "done" and fetched == []                  # the art is left alone
+    game = ET.parse(sonic.parent / "gamelist.xml").getroot().find("game")
+    assert game.findtext("releasedate") == "20061114T000000"
+    # Now complete: nothing is planned again, and a field nobody knows never was.
+    assert scrape_media.plan(rows, "legacy", ("cover",), known=known) == []

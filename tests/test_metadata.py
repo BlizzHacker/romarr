@@ -278,3 +278,172 @@ def test_a_calendar_provider_that_raises_does_not_break_the_page(monkeypatch):
     monkeypatch.setitem(module.CALENDAR_PROVIDERS, "rawg", boom)
     got = module.calendar([{"type": "rawg", "api_key": "k"}])
     assert got["items"] == [] and got["error"]
+
+
+# --- a filename miss gets up to two second guesses --------------------------
+
+def _knows(monkeypatch, *titles):
+    calls = []
+
+    def lookup(cfg, term):
+        calls.append(term)
+        return GameInfo(title=term, source="Fake") if term in titles else GameInfo()
+
+    monkeypatch.setitem(PROVIDERS, "fake", {"label": "Fake", "lookup": lookup,
+                                            "fields": (), "help": ""})
+    return calls
+
+
+def test_a_scene_file_name_is_retried_as_its_title(monkeypatch):
+    """Real file and release names from a live library."""
+    calls = _knows(monkeypatch, "rabbids invasion", "Rabbids Invasion", "sonic the hedgehog")
+    metadata = Metadata([{"type": "fake"}])
+
+    assert metadata.identify(filename="complex-rabbids.invasion.iso").title == "rabbids invasion"
+    assert calls == ["complex-rabbids invasion", "complex rabbids invasion", "rabbids invasion"]
+
+    calls.clear()
+    assert metadata.identify(filename="Rabbids.Invasion.XBOX360-COMPLEX").found
+    assert calls == ["Rabbids Invasion XBOX360-COMPLEX", "Rabbids Invasion"]
+
+    calls.clear()
+    assert metadata.identify(filename="sonic-the-hedgehog-2006-xbox-360").found
+    assert calls == ["sonic-the-hedgehog-2006-xbox-360", "sonic the hedgehog"]
+
+
+def test_a_number_glued_to_a_name_is_split_on_a_miss(monkeypatch):
+    """`fifa14.iso`, dropped into a library on Unraid, never matched FIFA 14."""
+    calls = _knows(monkeypatch, "fifa 14", "nba 2k18")
+    metadata = Metadata([{"type": "fake"}])
+    assert metadata.identify(filename="fifa14.iso").title == "fifa 14"
+    assert calls == ["fifa14", "fifa 14"]
+    calls.clear()
+    assert metadata.identify(filename="nba2k18.iso").found
+    assert calls == ["nba2k18", "nba 2k18"]
+    calls.clear()
+    # A name with spaces is never split.
+    metadata.identify(filename="Left 4 Dead2.iso")
+    assert calls == ["Left 4 Dead2"]
+
+
+def test_alternate_title_does_not_repeat_the_screenscraper_filename(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    from romarr import retro_metadata
+
+    original_names = []
+
+    def fetch(url):
+        original_names.append(parse_qs(urlsplit(url).query)["romnom"][0])
+        return 404, ""
+
+    monkeypatch.setattr(retro_metadata, "_fetch", fetch)
+    calls = _knows(monkeypatch, "fifa 14")
+    metadata = Metadata([{"type": "screenscraper", "dev_id": "test",
+                          "dev_password": "test"}, {"type": "fake"}])
+
+    assert metadata.identify(filename="fifa14.iso").title == "fifa 14"
+    assert original_names == ["fifa14.iso"]
+    assert calls == ["fifa14", "fifa 14"]
+
+
+def test_an_edition_tag_is_dropped_on_a_miss(monkeypatch):
+    calls = _knows(monkeypatch, "Resident Evil Zero")
+    got = Metadata([{"type": "fake"}]).identify(filename="Resident Evil Zero HD Remaster")
+    assert got.title == "Resident Evil Zero"
+    assert calls == ["Resident Evil Zero HD Remaster", "Resident Evil Zero"]
+
+
+def test_a_hit_or_a_dat_name_costs_no_second_guess(monkeypatch):
+    calls = _knows(monkeypatch, "spider-man web of shadows", "Chrono Trigger")
+    metadata = Metadata([{"type": "fake"}])
+    # A hyphenated title is found as itself, so its first word is never
+    # mistaken for a scene group.
+    assert metadata.identify(filename="spider-man.web.of.shadows.iso").found
+    assert calls == ["spider-man web of shadows"]
+
+    calls.clear()
+    metadata.identify(verification=Match("verified", game="Super Metroid (USA)"),
+                      filename="complex-super.metroid.sfc")
+    assert calls == ["Super Metroid"]
+
+
+def test_never_more_than_two_second_guesses(monkeypatch):
+    calls = _knows(monkeypatch)
+    Metadata([{"type": "fake"}]).identify(filename="complex-spider-man.web.of.shadows.iso")
+    assert len(calls) == 3
+
+
+def test_igdb_identify_keeps_the_release_date(monkeypatch):
+    """The query asked IGDB for first_release_date and then dropped it, so no
+    identified game ever had a year."""
+    from romarr import metadata
+
+    monkeypatch.setattr(metadata, "igdb_query", lambda cfg, endpoint, body: [
+        {"name": "Castlevania: Harmony of Despair", "first_release_date": 1281052800}])
+    got = metadata._igdb({}, "Castlevania HD")
+    assert got.released == "2010-08-06"
+    monkeypatch.setattr(metadata, "igdb_query", lambda cfg, endpoint, body: [
+        {"name": "Undated", "first_release_date": "soon"}])
+    assert metadata._igdb({}, "Undated").released == ""
+
+
+#: IGDB's real answer to `search "Sonic the Hedgehog"`, trimmed: the first
+#: text match is an undated PC entry, and the Xbox 360 game is further down.
+SONIC_ROWS = [
+    {"name": "Sonic The Hedgehog", "platforms": [{"name": "PC (Microsoft Windows)"}]},
+    {"name": "Sonic the Hedgehog", "first_release_date": 694137600,
+     "platforms": [{"name": "Handheld Electronic LCD"}]},
+    {"name": "Sonic the Hedgehog", "first_release_date": 1163462400,
+     "platforms": [{"name": "Xbox 360"}, {"name": "PlayStation 3"}],
+     "release_dates": [{"date": 1170201600, "platform": {"name": "PlayStation 3"}},
+                       {"date": 1163462400, "platform": {"name": "Xbox 360"}}]},
+]
+
+
+def test_igdb_identify_prefers_the_requested_platform(monkeypatch):
+    from romarr import metadata
+
+    asked = []
+    monkeypatch.setattr(metadata, "igdb_query",
+                        lambda cfg, endpoint, body: asked.append(body) or SONIC_ROWS)
+    got = metadata._igdb({}, "Sonic the Hedgehog", {"platform": "xbox360"})
+    assert (got.title, got.released) == ("Sonic the Hedgehog", "2006-11-14")
+    assert "limit 10" in asked[0] and "platforms.name" in asked[0]
+
+
+def test_igdb_year_is_the_release_on_that_platform(monkeypatch):
+    """Resident Evil Zero's entry covers the 2002 GameCube original and the
+    2016 remaster ports; an Xbox 360 copy is the 2016 one."""
+    from romarr import metadata
+
+    monkeypatch.setattr(metadata, "igdb_query", lambda cfg, endpoint, body: [
+        {"name": "Resident Evil Zero", "first_release_date": 1037923200,
+         "platforms": [{"name": "Nintendo GameCube"}, {"name": "Xbox 360"}],
+         "release_dates": [{"date": 1037923200, "platform": {"name": "Nintendo GameCube"}},
+                           {"date": 1453161600, "platform": {"name": "Xbox 360"}}]}])
+    got = metadata._igdb({}, "Resident Evil Zero", {"platform": "xbox360"})
+    assert got.released == "2016-01-19"
+
+
+def test_igdb_without_a_platform_match_keeps_the_best_text_match(monkeypatch):
+    from romarr import metadata
+
+    monkeypatch.setattr(metadata, "igdb_query", lambda cfg, endpoint, body: SONIC_ROWS)
+    assert metadata._igdb({}, "Sonic the Hedgehog", {"platform": "gba"}).title == "Sonic The Hedgehog"
+    assert metadata._igdb({}, "Sonic the Hedgehog").title == "Sonic The Hedgehog"
+
+
+def test_igdbs_windows_platform_name_is_pc():
+    """IGDB calls it "PC (Microsoft Windows)"; a Windows release date was
+    never matched to `win` (CodeRabbit on #706)."""
+    from romarr.metadata import _igdb_on_platform
+    assert _igdb_on_platform(["PC (Microsoft Windows)"], "win")
+    assert not _igdb_on_platform(["PC (Microsoft Windows)"], "xbox360")
+
+
+def test_a_hyphenated_sequel_keeps_its_number():
+    """Only a `-GROUP` after a platform name is a scene group: `X-2` is a title."""
+    from romarr.metadata import retry_terms
+    assert "Final Fantasy X" not in retry_terms("Final.Fantasy.X-2.iso", "Final Fantasy X-2")
+    assert retry_terms("Rabbids.Invasion.XBOX360-COMPLEX",
+                       "Rabbids Invasion XBOX360-COMPLEX") == ["Rabbids Invasion"]

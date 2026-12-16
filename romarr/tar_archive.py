@@ -140,9 +140,11 @@ class _CountingReader:
 class TarSource:
     """Keep a no-follow source handle and expose only regular, bounded members."""
     def __init__(self, path):
+        from .selection import _XBOX360_CONTENT_ID, XBOX360_HEADER_SIZE
         self.path = Path(path).absolute()
         self._cleanup = ExitStack()
         self.members = {}
+        self._xbox_headers = {}
         try:
             self.pins = self._cleanup.enter_context(_PinnedLibrary(self.path.parent))
             self.location = self.pins.parent(self.path.name)
@@ -178,6 +180,11 @@ class TarSource:
                     if name.lower().endswith((".cue", ".gdi", ".m3u")) and info.size > limits.MAX_DESCRIPTOR_BYTES:
                         raise ValueError("TAR descriptor size limit exceeded")
                     self.members[name] = (info.name, info.size)
+                    # The bounded initial pass can retain each candidate's tiny
+                    # header instead of replaying the stream per candidate.
+                    if _XBOX360_CONTENT_ID.fullmatch(parts.name):
+                        with archive.extractfile(info) as member:
+                            self._xbox_headers[name] = member.read(XBOX360_HEADER_SIZE)
             self._validate()
         except BaseException:
             self.close()
@@ -228,7 +235,7 @@ class TarSource:
 
     def rom_sets(self, platform):
         from .selection import pick_all_rom_sets
-        return pick_all_rom_sets(self.names(), platform, read=self.read)
+        return pick_all_rom_sets(self.names(), platform, read=self.read, head=self.head)
 
     def _consume(self, name, consume):
         wanted = self.members.get(name)
@@ -245,6 +252,10 @@ class TarSource:
         raise ValueError("TAR member disappeared")
 
     def head(self, name, size):
+        from .selection import XBOX360_HEADER_SIZE
+        if 0 <= size <= XBOX360_HEADER_SIZE and name in self._xbox_headers:
+            self._validate()
+            return self._xbox_headers[name][:size]
         return self._consume(name, lambda source: source.read(min(size, limits.MAX_DESCRIPTOR_BYTES)))
 
     def read(self, name):

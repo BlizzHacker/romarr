@@ -49,7 +49,7 @@ _SET_MARKERS = re.compile(
 _GENERIC_LABELS = frozenset({
     "arcade", "dos", "genesis", "ibm", "jaguar", "mac", "macintosh",
     "palm", "pc", "saturn", "spectrum", "switch", "win", "windows",
-    "microsoft windows", "pc windows", "pc dos", "ms dos", "ibm pc",
+    "microsoft windows", "pc windows", "pc microsoft windows", "pc dos", "ms dos", "ibm pc",
     "classic mac os", "palm os", "pc compatibles", "ibm pc compatibles",
     "games on demand", "apple macintosh",
 })

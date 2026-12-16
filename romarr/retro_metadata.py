@@ -308,6 +308,7 @@ def steamgriddb(cfg: dict, term: str, context: dict | None = None) -> GameInfo:
 PROVIDERS: dict[str, dict] = {
     "screenscraper": {
         "label": "ScreenScraper", "lookup": screenscraper, "context": True,
+        "fixed_filename": True,
         "fields": ("dev_id", "dev_password", "username", "password"),
         "ready": lambda cfg: bool(cfg.get("dev_id") and cfg.get("dev_password")),
         "offer": "ScreenScraper developer credentials",

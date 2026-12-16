@@ -107,6 +107,94 @@ def clean_title(name: str) -> str:
     return text
 
 
+#: Edition words a catalogue often leaves off its entry name: IGDB lists
+#: "Resident Evil 0", not "Resident Evil 0 HD Remaster". Trailing only, and
+#: never a bare "HD", which is part of real names ("Castlevania HD").
+_EDITION_SUFFIX = re.compile(
+    r"(?:\s*[:\-–—]\s*|\s+)(?:"
+    r"hd\s+remaster(?:ed)?|remaster(?:ed)?|(?:hd\s+)?remake|"
+    r"game\s+of\s+the\s+year(?:\s+edition)?|goty(?:\s+edition)?|"
+    r"(?:definitive|complete|ultimate|deluxe|special|anniversary|enhanced|"
+    r"collector'?s|gold|legendary)\s+edition|director'?s\s+cut"
+    r")\s*$",
+    re.IGNORECASE)
+
+
+def without_edition(title: str) -> str:
+    """`title` with one trailing edition tag removed, or "" if it has none."""
+    text = str(title or "").strip()
+    bare = _EDITION_SUFFIX.sub("", text).strip(" -–—:")
+    return bare if bare and bare != text else ""
+
+
+def _drop_trailing_platform(words: list[str]) -> list[str]:
+    """Words with any trailing platform name and release year removed."""
+    from .platforms import resolve
+    words = list(words)
+    changed = True
+    while changed and len(words) > 1:
+        changed = False
+        if re.fullmatch(r"(?:19|20)\d\d", words[-1]):
+            words.pop()
+            changed = True
+            continue
+        for k in range(min(3, len(words) - 1), 0, -1):
+            if resolve(" ".join(words[-k:])) is not None:
+                del words[-k:]
+                changed = True
+                break
+    return words
+
+
+def resolve_platform(name: str):
+    """The platform a name means, or None (`platforms.resolve`, imported late)."""
+    from .platforms import resolve
+    return resolve(name)
+
+
+def retry_terms(filename: str, term: str) -> list[str]:
+    """Second guesses at a title, for when `term` found nothing. At most two.
+
+    Least invasive first, because each is tried only after the last missed:
+
+    1. The name with one trailing edition tag dropped ("... HD Remaster").
+    2. A scene-style name read as words: separators to spaces, a trailing
+       `PLATFORM-GROUP` or platform and year dropped
+       (`Rabbids.Invasion.XBOX360-COMPLEX`, `sonic-the-hedgehog-2006-xbox-360`).
+    3. A lowercase scene file name with its leading `group-` dropped
+       (`complex-rabbids.invasion`). Tried last because the form is also a
+       hyphenated title's (`spider-man.web.of.shadows`).
+    4. A one-word name with a number glued on, split at the first number
+       (`fifa14` as "fifa 14", `nba2k18` as "nba 2k18"): a search for the
+       glued word finds nothing.
+    """
+    out: list[str] = []
+
+    def add(candidate: str) -> None:
+        candidate = _SPACES.sub(" ", candidate).strip(" -–—:")
+        if candidate and candidate.casefold() != term.casefold() and candidate not in out:
+            out.append(candidate)
+
+    add(without_edition(term))
+    raw = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", str(filename or "").strip())
+    if raw and " " not in raw:
+        tokens = [t for t in re.split(r"[._]+", raw) if t]
+        if tokens and "-" in tokens[-1] and len(tokens) > 1:
+            # PLATFORM-GROUP, only after a platform: `X-2` is a title.
+            head = tokens[-1].rsplit("-", 1)[0]
+            if resolve_platform(head) is not None:
+                tokens[-1] = head
+        words = [w for t in tokens for w in t.split("-") if w]
+        add(" ".join(_drop_trailing_platform(words)))
+        if raw.islower() and len(tokens) > 1 and "-" in tokens[0]:
+            first = tokens[0].split("-", 1)[1]
+            words = [w for t in [first, *tokens[1:]] for w in t.split("-") if w]
+            add(" ".join(_drop_trailing_platform(words)))
+    if " " not in term.strip():
+        add(re.sub(r"(?<=[A-Za-z])(?=\d)", " ", term.strip(), count=1))
+    return out[:2]
+
+
 #: A No-Intro / Redump name is `Game Name (Region) (Extras)`. The part before
 #: the first parenthesis is the title, exactly, with no guessing at all.
 _DAT_TITLE = re.compile(r"^([^(\[]+)")
@@ -523,18 +611,65 @@ def igdb_catalog_search(cfg: dict, query: str, limit: int, offset: int,
     return selected, next_offset
 
 
-def _igdb(cfg: dict, term: str) -> GameInfo:
-    """Name one game, for `identify`."""
+def _igdb_date(stamp) -> str:
+    """IGDB's `first_release_date` (Unix seconds) as `YYYY-MM-DD`, or ""."""
+    try:
+        return datetime.datetime.fromtimestamp(
+            float(stamp), datetime.timezone.utc).date().isoformat() if stamp else ""
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ""
+
+
+#: How many IGDB matches `_igdb` weighs: enough to get past a same-named PC
+#: fan game or LCD handheld to the console release that was asked about.
+IGDB_IDENTIFY_ROWS = 10
+
+
+def _igdb_on_platform(names, slug: str) -> bool:
+    """Whether any of IGDB's platform names is this ROMarr platform."""
+    from .platforms import resolve
+
+    for name in names:
+        plat = resolve(str(name or ""))
+        if plat is not None and plat.slug == slug:
+            return True
+    return False
+
+
+def _igdb(cfg: dict, term: str, context: dict | None = None) -> GameInfo:
+    """Name one game, for `identify`.
+
+    IGDB's best text match is often another game of the same name: searching
+    "Sonic the Hedgehog" ranks an undated PC entry first. With a platform in
+    the context, the best match released on that platform wins, and its year
+    is when it came out there (Resident Evil Zero's Xbox 360 release, not the
+    GameCube original). With no platform match, the best text match stands.
+    """
+    slug = str((context or {}).get("platform") or "")
     rows = igdb_query(cfg, "games",
                       f'search "{term}"; fields name,summary,'
-                      f'first_release_date,rating,genres.name,cover.url;'
-                      f' limit 1;')
+                      f'first_release_date,rating,genres.name,cover.url,'
+                      f'platforms.name,release_dates.date,release_dates.platform.name;'
+                      f' limit {IGDB_IDENTIFY_ROWS if slug else 1};')
     if not rows:
         return GameInfo()
     row = rows[0]
+    released = _igdb_date(row.get("first_release_date"))
+    if slug:
+        for candidate in rows:
+            if _igdb_on_platform((p.get("name") for p in candidate.get("platforms") or []), slug):
+                row = candidate
+                dates = sorted(
+                    int(d["date"]) for d in candidate.get("release_dates") or []
+                    if isinstance(d.get("date"), (int, float))
+                    and _igdb_on_platform([(d.get("platform") or {}).get("name")], slug))
+                released = (_igdb_date(dates[0]) if dates
+                            else _igdb_date(candidate.get("first_release_date")))
+                break
     return GameInfo(
         title=str(row.get("name") or ""),
         summary=str(row.get("summary") or ""),
+        released=released,
         rating=float(row.get("rating") or 0.0) / 10.0,
         genres=tuple(str(g.get("name")) for g in (row.get("genres") or [])
                      if g.get("name")),
@@ -554,7 +689,7 @@ PROVIDERS: dict[str, dict] = {
              "offer": "a free API key",
              "needs": "its API key is empty",
              "help": "A free RAWG API key."},
-    "igdb": {"label": "IGDB", "lookup": _igdb,
+    "igdb": {"label": "IGDB", "lookup": _igdb, "context": True,
              "fields": ("client_id", "token"),
              "ready": lambda cfg: bool(cfg.get("client_id")
                                        and cfg.get("token")),
@@ -636,16 +771,23 @@ class Metadata:
         if self.launchbox_catalog is not None:
             context["launchbox_catalog"] = self.launchbox_catalog
 
-        for cfg, spec in self._enabled():
-            if spec.get("artwork"):
-                continue
-            info = self._ask(spec, cfg, term, context)
-            if info.found:
-                if not info.cover_url:
-                    cover = self.artwork(info.title or term)
-                    if cover:
-                        info = GameInfo(**{**info.__dict__, "cover_url": cover})
-                return GameInfo(**{**info.__dict__, "matched_by": how})
+        # A DAT name is known, not guessed: it gets no second guesses.
+        terms = [term, *(retry_terms(filename, term) if how == "filename" else [])]
+        for index, attempt in enumerate(terms):
+            for cfg, spec in self._enabled():
+                if spec.get("artwork"):
+                    continue
+                # These providers send the actual filename regardless of
+                # the term, so another term would repeat the same request.
+                if index and context.get("filename") and spec.get("fixed_filename"):
+                    continue
+                info = self._ask(spec, cfg, attempt, context)
+                if info.found:
+                    if not info.cover_url:
+                        cover = self.artwork(info.title or attempt)
+                        if cover:
+                            info = GameInfo(**{**info.__dict__, "cover_url": cover})
+                    return GameInfo(**{**info.__dict__, "matched_by": how})
         return GameInfo(matched_by=how)
 
     def identify_checked(self, **kwargs) -> tuple[GameInfo, tuple[str, ...]]:

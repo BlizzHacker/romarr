@@ -528,7 +528,7 @@ PLATFORMS: tuple[Platform, ...] = (
     # it together instead of cherry-picking a setup.exe.
     Platform("win", "PC (Windows)", (".exe", ".msi", ".iso"),
              ("pc", "windows", "microsoft windows", "pc (windows)",
-              "pc windows"),
+              "pc windows", "pc (microsoft windows)"),
              max_size=250 * GB, media="digital",
              native_markers=("pc", "windows", "repack", "steam", "gog",
                              "codex", "tenoke", "rune", "empress", "skidrow",

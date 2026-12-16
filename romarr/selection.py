@@ -178,14 +178,43 @@ COMPILATION_MARKERS = (
 _DUMP_PROJECT_FOR_MEDIUM = {DISC: ("redump",)}
 _DUMP_PROJECT_BONUS = 40
 
-# Words that mean "this is not a plain cartridge dump". Matched as substrings,
-# which is why the stem "translat" is listed rather than "translation": it also
-# catches "translated", "retranslated" and "retranslation", and RetroWithin
+# Words that mean "this is not a plain cartridge dump". Matched where a word
+# starts (see `_junk_marker_in`), so a stem such as "translat" catches
+# "translated" and "translation"; it is also matched inside a word, to catch
+# "retranslated" and "retranslation", because RetroWithin
 # publishes "Chrono Trigger (Retranslated)" -- a hack the exact word missed.
 _JUNK_MARKERS = (
     "beta", "proto", "prototype", "sample", "hack", "patched",
     "translat", "trainer", "repack", "update only", "dlc",
 )
+
+#: Junk markers that count inside a word as well: "Retranslated" is a
+#: translation hack. Every other marker has to start a word, so "hack" is
+#: not found in "Shackled" nor "beta" in "Alphabet".
+_JUNK_MID_WORD = frozenset({"translat"})
+
+
+def _junk_marker_in(marker: str, lowered: str) -> bool:
+    """Whether a junk marker appears in a lowercased release title."""
+    if marker in _JUNK_MID_WORD:
+        return marker in lowered
+    return re.search(r"(?<![a-z0-9])" + re.escape(marker), lowered) is not None
+
+
+def _scene_repack(lowered: str, platform) -> bool:
+    """Whether "repack" in a title is the scene's tag for a fixed re-release
+    of a console game (`Forza.Horizon.2.REPACK.XBOX360-iMARS`), not a PC
+    repack or a modified dump: the title names the requested console itself,
+    and no PC repacker."""
+    if platform is None or platform.slug == "pc":
+        return False
+    words = f" {_normalise_marker(lowered)} "
+    if " repack " not in words or any(
+            f" {_normalise_marker(g)} " in words for g in _PC_REPACKERS):
+        return False
+    own = {_normalise_marker(n) for n in (platform.slug, platform.name, *platform.aliases)}
+    return any(n and f" {n} " in words for n in own)
+
 
 #: The same idea for PC, where "repack" is FitGirl's and DODI's normal
 #: shipping form rather than a defect, and "patched" describes half the
@@ -222,6 +251,8 @@ _PACKAGE_REDUNDANT_BASE_PENALTY = 15
 #: judgement a person makes on the search page.
 _TRUSTED_REPACKERS = ("fitgirl", "dodi", "elamigos", "kaoskrew", "masquerade",
                       "gog-rip", "razor1911")
+#: Names that make "repack" a PC repack whatever else the title says.
+_PC_REPACKERS = (*_TRUSTED_REPACKERS, "kaos", "xatab", "corepack", "fitgirl repack")
 
 # Language markers, and what they mean here.
 #
@@ -773,15 +804,25 @@ def _trailing_subtitle_is_allowed(folded_core: str, spans: list[re.Match[str]], 
     if not after_sep:
         return True
     chunks = [c.strip() for c in _TRAILING_CHUNK_SPLIT_RE.split(after_sep) if _normalise(c)]
-    for chunk in chunks:
-        norm = _normalise(chunk)
-        if norm not in ("nintendo", "arcade") and resolve(chunk) is not None:
-            continue
-        tokens = norm.split()
-        if all(
+
+    def is_metadata(tokens: list[str]) -> bool:
+        return all(
             tok in _TRAILING_METADATA_TOKENS or tok.isdigit() or re.fullmatch(r"v\d+", tok)
             for tok in tokens
-        ):
+        )
+
+    for chunk in chunks:
+        norm = _normalise(chunk)
+        tokens = norm.split()
+        if is_metadata(tokens):
+            continue
+        # A platform name, alone or followed only by metadata such as the
+        # year: `Forza Horizon 2 - Xbox 360 (2014)`. The longest name wins,
+        # so `Xbox 360` is not read as `Xbox` plus a stray `360`.
+        if any(" ".join(tokens[:k]) not in ("nintendo", "arcade")
+               and resolve(" ".join(tokens[:k])) is not None
+               and is_metadata(tokens[k:])
+               for k in range(len(tokens), 0, -1)):
             continue
         return False
     return True
@@ -1135,7 +1176,9 @@ def judge(release: Release, wanted: str,
         junk = _JUNK_MARKERS_DIGITAL_PACKAGED if _digital else _JUNK_MARKERS_PACKAGED
     else:
         junk = _JUNK_MARKERS_DIGITAL if _digital else _JUNK_MARKERS
-    hit = next((m for m in junk if m in lowered), "")
+    scene_repack = _scene_repack(lowered, platform)
+    hit = next((m for m in junk if _junk_marker_in(m, lowered)
+                and not (m == "repack" and scene_repack)), "")
     if hit:
         add(-120, f"looks like a hack, beta or repack ({hit!r})")
 
@@ -1206,7 +1249,8 @@ def judge(release: Release, wanted: str,
         for norm in combined:
             if f" {norm} " not in remaining:
                 continue
-            if norm in own_norms or f" {norm} " in asked:
+            if (norm in own_norms or f" {norm} " in asked
+                    or (norm == "repack" and _scene_repack(lowered, platform))):
                 remaining = re.sub(rf" {re.escape(norm)}(?= )", "", remaining)
                 continue
             return Judgement(-300,
@@ -1323,10 +1367,12 @@ def judge(release: Release, wanted: str,
         if platform.slug in ("switch", "switch-2") and any(
                 _mentions(lowered, marker) for marker in ("nsp", "xci", "nsz", "xcz")):
             has_ext = True
-        names_plat = _mentions(lowered, platform.slug.lower()) or any(
+        names_explicit_name = _mentions(lowered, platform.name.lower())
+        # The display name is as plain a statement as the slug: a release
+        # titled `... Xbox 360 ...` names the console as surely as `XBOX360`.
+        names_plat = names_explicit_name or _mentions(lowered, platform.slug.lower()) or any(
             _mentions(lowered, alias) for alias in scoring_aliases
         )
-        names_explicit_name = _mentions(lowered, platform.name.lower())
         has_native_marker = any(_mentions(lowered, m) for m in platform.native_markers)
         if has_ext:
             add(60, f"carries a {platform.name} ROM extension")
@@ -1664,8 +1710,62 @@ _XBOX360_LAYOUT_PLATFORMS = frozenset({"xbox360"})
 #: drive), 000D0000 is Xbox Live Arcade and 00004000 is an NXE disc install.
 #: Title updates (000B0000) and DLC (00000002) only ever travel with a game.
 _XBOX360_GAME_CONTENT = frozenset({"00007000", "000d0000", "00004000"})
+#: Public for the library scan, which applies the same rules on disk.
+XBOX360_GAME_CONTENT = _XBOX360_GAME_CONTENT
 _XBOX360_TITLE_ID = re.compile(r"[0-9a-f]{8}", re.IGNORECASE)
 _XBOX360_EXECUTABLE = "default.xex"
+#: An STFS package's file name is its content ID: a long run of hex digits
+#: (40-42 in the wild). Thirty-two or more is evidence enough on its own --
+#: no readme or licence is named like that -- for an XBLA package shipped as
+#: a single file with no TitleID folders and no `.data` part. Shorter hex
+#: names (a 20-digit GoD header) still need their `.data` folder.
+_XBOX360_CONTENT_ID = re.compile(r"[0-9a-f]{32,}", re.IGNORECASE)
+#: Every Xbox 360 content-type folder is `000` and five more hex digits:
+#: 00000002 marketplace (DLC), 000B0000 title update, 00009000 avatar item and
+#: so on. TitleIDs carry a publisher prefix (4D53..., 4343..., 5841...) and do
+#: not start that way. A package in one of these that is not a game type is
+#: an add-on, whatever its name says, and never a game of its own.
+_XBOX360_CONTENT_TYPE = re.compile(r"000[0-9a-f]{5}", re.IGNORECASE)
+
+
+#: An STFS/SVOD package (`CON `, `LIVE` or `PIRS`) states its content type,
+#: as a big-endian word, at 0x344 of its header -- the same value its
+#: content-type folder is named after.
+_STFS_MAGIC = (b"CON ", b"LIVE", b"PIRS")
+_STFS_CONTENT_TYPE = slice(0x344, 0x348)
+#: How much of a file `xbox360_package_is_game` needs.
+XBOX360_HEADER_SIZE = 0x348
+
+
+def xbox360_package_is_game(head: bytes | None) -> bool | None:
+    """What an Xbox 360 package's own header says it is.
+
+    True for a game content type (Games on Demand, XBLA, a disc install),
+    False for anything else (DLC, a title update, or not a package at all),
+    and None when the header could not be read, so the caller falls back to
+    what names and folders say.
+    """
+    if head is None or len(head) < XBOX360_HEADER_SIZE:
+        return None
+    if head[:4] not in _STFS_MAGIC:
+        return False
+    content_type = int.from_bytes(head[_STFS_CONTENT_TYPE], "big")
+    return f"{content_type:08x}" in _XBOX360_GAME_CONTENT
+
+
+def _xbox360_add_on_folder(parent: str) -> bool:
+    """Whether `parent` is a content-type folder that holds no game."""
+    return (bool(_XBOX360_CONTENT_TYPE.fullmatch(parent))
+            and parent.lower() not in _XBOX360_GAME_CONTENT)
+
+
+def is_xbox360_add_on(path: str) -> bool:
+    """Whether `path` is Xbox 360 add-on content picked on its own: an add-on
+    content-type folder (`00000002` DLC, `000B0000` title update) or a file
+    directly inside one. Such a pick has no game in it to import."""
+    parts = [p for p in str(path).replace("\\", "/").rstrip("/").split("/") if p]
+    return bool(parts) and (_xbox360_add_on_folder(parts[-1])
+                            or (len(parts) > 1 and _xbox360_add_on_folder(parts[-2])))
 
 
 #: Files a release adds about itself. They never belong to a folder-layout
@@ -1699,13 +1799,17 @@ def is_xbox360_package_header(name: str, parent: str, has_data_folder: bool) -> 
 
     The library scan's half of `_xbox360_layout_sets`: an extensionless file
     that sits in a game content-type folder (`00007000`, `000D0000`,
-    `00004000`) or beside its own `<name>.data/` folder.
+    `00004000`), beside its own `<name>.data/` folder, or is named with a
+    full-length content ID (a bare XBLA package) -- unless it sits in an
+    add-on content-type folder (DLC, title update), which never holds a game.
     """
-    return "." not in name and bool(name) and (
-        has_data_folder or parent.lower() in _XBOX360_GAME_CONTENT)
+    if "." in name or not name or _xbox360_add_on_folder(parent):
+        return False
+    return (has_data_folder or parent.lower() in _XBOX360_GAME_CONTENT
+            or bool(_XBOX360_CONTENT_ID.fullmatch(name)))
 
 
-def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
+def _xbox360_layout_sets(filenames: list[str], head=None) -> list[RomSet]:
     """Xbox 360 games that are a folder layout rather than a disc image.
 
     Three layouts exist besides an ISO, and all are what a modded (RGH/JTAG)
@@ -1713,8 +1817,9 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
 
     * a content package -- Games on Demand, XBLA, or an NXE install -- laid out
       as `<TitleID>/<content type>/<id>` with the GoD parts in `<id>.data/`;
-    * the same GoD package with those two folders stripped, as many RGH
-      releases ship it: an extensionless header beside its `<id>.data/`;
+    * the same package with those two folders stripped, as many RGH
+      releases ship it: an extensionless header beside its `<id>.data/`, or
+      for XBLA a single file named with its full-length content ID;
     * an extracted disc: a folder holding `default.xex` and the game files
       beside and beneath it.
 
@@ -1725,6 +1830,11 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
     travels with it. A bare GoD package keeps only its headers and their data
     parts, because its root is often the top of the download, where the box
     art and readme sit. Release metadata (`.nfo`, `.sfv`, ...) never travels.
+
+    A package known only by its content-ID name is a game of its own: two
+    XBLA packages side by side are two games. When `head(name, size)` can
+    read it, its header must say it is a game. With an importer reader present,
+    unreadable headers are not accepted for ambiguous bare packages.
     """
     normalised = {f: _layout_member_name(f) for f in filenames
                   if not f.lower().endswith(_RELEASE_METADATA)}
@@ -1749,18 +1859,33 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
         consumed.update(members)
         sets.append(_layout_set(headers[0], members, _parent(title_dir)))
 
-    # The `.data` folder is the evidence for a bare header: an extensionless
-    # file alone is not.
+    # A bare header needs evidence: its `.data` folder, or -- for an XBLA
+    # package shipped as one file -- a full-length content ID for a name. An
+    # extensionless file alone is not enough.
     # Match the package directory nearest each data part. A parent folder
     # called Games.data is not the owner of Game/HEADER.data/Data0000.
     owners = {f: path.rsplit(".data/", 1)[0] for f, path in normalised.items()
               if ".data/" in path}
     data_owners = set(owners.values())
     bare: dict[str, list[str]] = {}
+    standalone: list[str] = []
     for original, path in normalised.items():
-        if (original not in consumed and path in data_owners
-                and "." not in _basename(path)):
-            bare.setdefault(_parent(path), []).append(original)
+        name = _basename(path)
+        # A file directly inside a `.data` folder is a data part, never a
+        # header, whatever it is called.
+        parent = _parent(path)
+        if (original in consumed or "." in name
+                or parent.lower().endswith(".data")
+                or _xbox360_add_on_folder(_basename(parent))):
+            continue
+        if path in data_owners:
+            # Headers beside their data parts: one game, such as the discs
+            # of a multi-disc GoD set.
+            bare.setdefault(parent, []).append(original)
+        elif (_XBOX360_CONTENT_ID.fullmatch(name)
+              and (head is None or xbox360_package_is_game(
+                  head(original, XBOX360_HEADER_SIZE)) is True)):
+            standalone.append(original)
     for root in sorted(bare):
         headers = sorted(bare[root], key=lambda f: normalised[f].lower())
         owned = {normalised[h] for h in headers}
@@ -1769,6 +1894,9 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
                    or owners.get(f) in owned]
         consumed.update(members)
         sets.append(_layout_set(headers[0], members, root))
+    for original in sorted(standalone, key=lambda f: normalised[f].lower()):
+        consumed.add(original)
+        sets.append(_layout_set(original, [original], _parent(normalised[original])))
 
     executables = sorted(
         (f for f, path in normalised.items() if f not in consumed
@@ -1785,7 +1913,7 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
     return sets
 
 
-def _layout_sets(filenames: list[str], platform: Platform) -> list[RomSet]:
+def _layout_sets(filenames: list[str], platform: Platform, head=None) -> list[RomSet]:
     """Folder-layout games for platforms that have them; [] for the rest.
 
     Takes the download's full file list, not the one with extras removed: a
@@ -1797,7 +1925,7 @@ def _layout_sets(filenames: list[str], platform: Platform) -> list[RomSet]:
         return []
     if any(f.lower().endswith(".iso") for f in filenames):
         return []
-    return _xbox360_layout_sets(filenames)
+    return _xbox360_layout_sets(filenames, head)
 
 
 def pick_rom_file(filenames: list[str], platform: Platform) -> str | None:
@@ -1847,7 +1975,7 @@ def _digital_set(filenames: list[str]) -> RomSet | None:
 
 
 def pick_rom_set(filenames: list[str], platform: Platform, *,
-                 read=None) -> RomSet | None:
+                 read=None, head=None) -> RomSet | None:
     """Which files in a finished download make up the game.
 
     Prefers the platform's own extensions in declared order, then falls back to
@@ -1877,7 +2005,7 @@ def pick_rom_set(filenames: list[str], platform: Platform, *,
             listed = _playlist_members(primary, playable, read)
             return RomSet(primary, (primary, *listed))
 
-    layouts = _layout_sets(filenames, platform)
+    layouts = _layout_sets(filenames, platform, head)
     if layouts:
         return layouts[0]
 
@@ -1894,7 +2022,7 @@ def pick_rom_set(filenames: list[str], platform: Platform, *,
 
 
 def pick_all_rom_sets(filenames: list[str], platform: Platform, *,
-                      read=None) -> list[RomSet]:
+                      read=None, head=None) -> list[RomSet]:
     """Every valid ROM set the archive holds, not just the best one.
 
     A cartridge zip may bundle several ROMs (a 3-in-1 collection, a bundle of
@@ -1929,7 +2057,7 @@ def pick_all_rom_sets(filenames: list[str], platform: Platform, *,
     # as one game and the .gdi as another, because the track's name is
     # shorter. The descriptor has to be considered first so it can claim its
     # own tracks as sidecars before they are mistaken for games.
-    sets: list[RomSet] = _layout_sets(filenames, platform)
+    sets: list[RomSet] = _layout_sets(filenames, platform, head)
     consumed: set[str] = {name for game in sets for name in game.members}
 
     for ext in platform.extensions:

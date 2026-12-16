@@ -24,16 +24,63 @@ put the art and the metadata where that frontend looks.
 From then on every verified import into that library gets its cover as soon
 as the provider has identified it.
 
+## How a game is identified
+
+ROMarr names a game from the strongest key it has, and never from a
+release or folder name when it knows better:
+
+1. **A verified dump** is looked up by its hashes.
+2. **A game you requested** is named from the request. Added from
+   **Discover**, it keeps what the catalogue already said (title, genres)
+   and looks up the cover and the year the game came out on that platform. Typed in by hand,
+   the title you typed is looked up once at import. Games no DAT covers,
+   such as Xbox 360 Games on Demand and XBLA folders, are identified this way.
+3. **Anything else** (a manual import, a game already on disk) is looked up
+   by its file or folder name. When that misses, up to two second guesses
+   follow: without a trailing edition tag (`Resident Evil Zero HD
+   Remaster` → `Resident Evil Zero`), then the scene name read as words
+   (`Rabbids.Invasion.XBOX360-COMPLEX` → `Rabbids Invasion`,
+   `complex-rabbids.invasion.iso` → `rabbids invasion`).
+
+After the next complete scan, ROMarr can show a provider's identified title on
+a folder-library tile and its game detail page. The original name still keys
+status, ratings, notes, preferred versions and existing links. Discover and Add Wanted also recognize a local game's identified title to
+avoid duplicate requests. This does not change title links or ownership grouping. ROMarr also fills
+missing dates, year and genres where appropriate without renaming files or
+replacing a library server's own game name. Background cover lookups and imports save their results
+without replacing the shelf mid-scan; the next normal scan picks them up.
+Use the Library refresh action if you want to start that scan now.
+
+## Games that are folders
+
+A multi-disc set, an Xbox 360 Games on Demand or XBLA package and an
+extracted `default.xex` game are each a folder. Their media and gamelist
+entry are named after that folder, never after the launch file inside. With
+EmulationStation, RetroBat or Batocera that is `./images/Halo 3-thumb.png`
+and `<path>./Halo 3/default.xex</path>` in the system's own `gamelist.xml`;
+ES-DE keeps its own locations described above. Naming by the launch file
+would give every XEX game the same `default` picture.
+
+Bare XBLA names without a standard Xbox 360 directory layout require a
+readable game-package header. ROMarr can read those headers from loose
+files and ZIPs. Unpack an ambiguous bare package from 7z or RAR before
+importing it; named content-type and GoD data layouts retain their
+existing rules.
+
 ## Games already in the library
 
 On **Settings → Libraries**, press **Scrape media** on the library's row.
 The preview reads the disk only and spends no provider quota: it lists the
-games with no cover (or no screenshot or marquee, when those are on).
-**Scrape** then fetches them in the background:
+games with no cover (or no screenshot or marquee, when those are on), and
+games whose gamelist entry lacks a name, date, genre or description that
+ROMarr already knows (identified after their art was saved). **Scrape** then
+fetches them in the background:
 
 - one game at a time, with a pause between lookups;
 - at most 200 games per run (`limit` on the API, up to 2,000);
 - a game identified at import, by hash, costs no lookup at all;
+- a game that only needs gamelist fields costs no lookup either: they come
+  from what ROMarr already stored;
 - the run stops as soon as ScreenScraper says the daily quota is spent.
   Run it again tomorrow and it carries on with what is still missing.
 
@@ -82,6 +129,9 @@ the list. Absolute paths and parent-directory references are ignored.
 - A gamelist field that already has a value is kept. A merge only adds games
   and fills empty fields; nothing is removed. The file is replaced atomically.
 - A `gamelist.xml` that declares a DOCTYPE or ENTITY is refused, not parsed.
+- A rewritten `gamelist.xml` keeps its existing permissions. A new file
+  follows the process's file-creation mask when it can be read safely; otherwise
+  it starts owner-only. Grant the frontend account access explicitly if needed.
 
 ## Export
 

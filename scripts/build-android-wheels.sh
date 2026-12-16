@@ -9,6 +9,9 @@
 # writes one wheel per ABI for app/build.gradle's pip to install.
 #
 #   scripts/build-android-wheels.sh [OUT_DIR]     (default desktop/android/wheels)
+#   scripts/build-android-wheels.sh --prepare-targets CACHE_DIR
+#   scripts/build-android-wheels.sh --target-cache-key
+#   ROMARR_ANDROID_TARGET_CACHE reuses hash-verified target archives.
 #
 # Needs: the Android NDK (ANDROID_NDK_HOME, or ANDROID_NDK_LATEST_HOME as on
 # GitHub's runners), rustup, curl, unzip, and Python 3 as ROMARR_BUILD_PYTHON
@@ -16,14 +19,6 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-out="$(mkdir -p "${1:-$root/desktop/android/wheels}" && cd "${1:-$root/desktop/android/wheels}" && pwd)"
-python="${ROMARR_BUILD_PYTHON:-python3}"
-ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
-[ -n "$ndk" ] && [ -d "$ndk/toolchains/llvm/prebuilt" ] || {
-  echo "Set ANDROID_NDK_HOME to an Android NDK (r26 or newer)." >&2; exit 1; }
-host="$(ls "$ndk/toolchains/llvm/prebuilt" | head -n1)"
-bin="$ndk/toolchains/llvm/prebuilt/$host/bin"
-
 # The app's minSdk (app/build.gradle), and the Python Chaquopy 17.2.0 embeds.
 api=24
 chaquopy_target=3.13.16-0
@@ -35,32 +30,66 @@ declare -A target_sha256=(
 )
 declare -A triple=([arm64-v8a]=aarch64-linux-android [x86_64]=x86_64-linux-android)
 
-work="$(mktemp -d)"
-trap 'rm -rf -- "$work"' EXIT
+if [[ "${1:-}" == --target-cache-key ]]; then
+  printf '%s\n' "$chaquopy_target" "${target_sha256[arm64-v8a]}" "${target_sha256[x86_64]}" |
+    sha256sum | cut -d ' ' -f 1
+  exit
+fi
 
-fetch() {  # url sha256 dest [alternate_url]
-  local url="$1" http_status
-  local -a curl_args=(--proto '=https' --proto-redir '=https' --fail --silent
-    --show-error --location --retry 4 --output "$3")
+work="$(mktemp -d)"
+stage=""
+trap 'rm -rf -- "$work"; if [[ -n "$stage" ]]; then rm -f -- "$stage"; fi' EXIT
+
+fetch() {  # url sha256 dest [curl options...]
+  local url="$1" checksum="$2" destination="$3"
+  shift 3
   printf 'Downloading %s\n' "$url"
-  if ! http_status=$(curl "${curl_args[@]}" --write-out '%{http_code}' "$url"); then
-    if [[ "$http_status" != 429 || -z "${4:-}" ]]; then
-      printf 'Download failed for %s (HTTP %s).\n' "$url" "$http_status" >&2
-      return 1
-    fi
-    url="$4"
-    printf 'Maven Central returned HTTP 429. Trying %s\n' "$url"
-    if ! http_status=$(curl "${curl_args[@]}" --write-out '%{http_code}' "$url"); then
-      printf 'Download failed for %s (HTTP %s).\n' "$url" "$http_status" >&2
-      return 1
-    fi
-  fi
-  printf '%s  %s\n' "$2" "$3" | sha256sum --check --quiet ||
+  curl --proto '=https' --proto-redir '=https' --fail --silent \
+    --show-error --location --output "$destination" "$@" "$url" || return 1
+  printf '%s  %s\n' "$checksum" "$destination" | sha256sum --check --quiet ||
     { printf 'Hash mismatch for %s.\n' "$url" >&2; return 1; }
 }
 
+prepare_target() {
+  local abi="$1" directory="$2" archive target_path
+  archive="$directory/target-$chaquopy_target-$abi.zip"
+  if [[ -f "$archive" && ! -L "$archive" ]] &&
+      printf '%s  %s\n' "${target_sha256[$abi]}" "$archive" | sha256sum --check --status; then
+    printf 'Using verified Chaquopy target for %s\n' "$abi"
+    return
+  fi
+  target_path="com/chaquo/python/target/$chaquopy_target/${archive##*/}"
+  # Stage on the cache filesystem; publish only after digest verification.
+  stage="$(mktemp -- "$directory/.target.XXXXXXXX")"
+  # curl retries transient errors once and honors Maven Central Retry-After.
+  fetch "https://repo.maven.apache.org/maven2/$target_path" \
+    "${target_sha256[$abi]}" "$stage" \
+    --retry 1 --retry-delay 60 --retry-max-time 180 --connect-timeout 20 --max-time 90
+  mv -fT -- "$stage" "$archive"
+  stage=""
+}
+
+if [[ "${1:-}" == --prepare-targets ]]; then
+  target_directory="${2:?Set a directory for the verified Chaquopy archives}"
+  mkdir -p -- "$target_directory"
+  prepare_target arm64-v8a "$target_directory"
+  prepare_target x86_64 "$target_directory"
+  exit
+fi
+
+out="$(mkdir -p "${1:-$root/desktop/android/wheels}" && cd "${1:-$root/desktop/android/wheels}" && pwd)"
+python="${ROMARR_BUILD_PYTHON:-python3}"
+ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+[ -n "$ndk" ] && [ -d "$ndk/toolchains/llvm/prebuilt" ] || {
+  echo "Set ANDROID_NDK_HOME to an Android NDK (r26 or newer)." >&2; exit 1; }
+host="$(ls "$ndk/toolchains/llvm/prebuilt" | head -n1)"
+bin="$ndk/toolchains/llvm/prebuilt/$host/bin"
+
+target_directory="${ROMARR_ANDROID_TARGET_CACHE:-$work/targets}"
+mkdir -p -- "$target_directory"
+
 fetch "https://files.pythonhosted.org/packages/source/p/pydantic-core/pydantic_core-$pydantic_core.tar.gz" \
-  "$pydantic_core_sha256" "$work/pydantic_core.tar.gz"
+  "$pydantic_core_sha256" "$work/pydantic_core.tar.gz" --retry 4
 mkdir "$work/sdist"
 tar -xzf "$work/pydantic_core.tar.gz" -C "$work/sdist"
 src="$work/sdist/pydantic_core-$pydantic_core"
@@ -70,12 +99,9 @@ for abi in arm64-v8a x86_64; do
   if ls "$out"/pydantic_core-"$pydantic_core"-cp313-cp313-android_"$api"_"${abi//-/_}".whl >/dev/null 2>&1; then
     echo "pydantic-core $pydantic_core for $abi is already built"; continue
   fi
-  target_path="com/chaquo/python/target/$chaquopy_target/target-$chaquopy_target-$abi.zip"
-  fetch "https://repo1.maven.org/maven2/$target_path" \
-    "${target_sha256[$abi]}" "$work/target-$abi.zip" \
-    "https://repo.maven.apache.org/maven2/$target_path"
+  prepare_target "$abi" "$target_directory"
   mkdir -p "$work/python-$abi"
-  unzip -q -j "$work/target-$abi.zip" "jniLibs/$abi/libpython3.13.so" -d "$work/python-$abi"
+  unzip -q -j "$target_directory/target-$chaquopy_target-$abi.zip" "jniLibs/$abi/libpython3.13.so" -d "$work/python-$abi"
 
   # Tell PyO3 exactly which Python it builds for, rather than letting it guess
   # while cross-compiling: CPython 3.13, linked against the app's libpython
