@@ -4557,6 +4557,8 @@ RENDER.game=async()=>{
     ${cover?`<img src="${esc(cover)}" alt="${esc(label)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
+    <div class="row" id="game-romm-demand" hidden><button class="btn">Play on this computer</button>
+      <span class="help" role="status"></span></div>
     ${d.retroachievements_check?'<div class="row"><button class="btn ghost" id="game-achievements">Check RetroAchievements</button><span class="help" role="status" id="game-achievements-result"></span></div>':''}
     ${d.title?`<div id="game-mods"><p class="help">Mods:
       <a href="https://www.nexusmods.com/search/?gsearch=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">Nexus Mods ↗</a> ·
@@ -4591,6 +4593,45 @@ RENDER.game=async()=>{
   if(d.title)gameJournal(d,current);
   if(d.title)gameTimeToBeat(d,current);
   if(d.title)gameTrendingMods(d,current);
+  const demandBox=$('#game-romm-demand');
+  if(demandBox&&location.hostname==='127.0.0.1'&&location.protocol==='http:'&&d.library_id&&it.id){
+    const chosen={game_id:String(it.id),library_id:String(d.library_id)};
+    const base='/api/v1/systems/romm-on-demand';
+    const poll=base+'?'+new URLSearchParams(chosen);
+    const button=demandBox.querySelector('button'), status=demandBox.querySelector('[role=status]');
+    const check=()=>fetch(poll,{credentials:'same-origin',cache:'no-store'})
+      .then(r=>r.ok?r.json():null).catch(()=>null);
+    check().then(availability=>{
+      if(!current()||!availability)return;
+      demandBox.hidden=false;
+      button.disabled=availability.state==='active';
+      if(button.disabled)status.textContent='A local game is preparing or running.';
+      const wait=async()=>{
+        if(!current())return;
+        const result=await check();
+        if(!current())return;
+        if(result?.state==='active'){setTimeout(wait,2500);return;}
+        button.disabled=false;
+        status.textContent=result?.state==='finished'?'Local game closed.':
+          'Could not play this game. Check the local RomM and emulator setup.';
+      };
+      if(button.disabled)setTimeout(wait,2500);
+      button.onclick=async()=>{
+        button.disabled=true;
+        status.textContent='Preparing the game on this computer…';
+        const result=await fetch(base,{method:'POST',credentials:'same-origin',headers:{
+          'Content-Type':'application/json','X-ROMarr-Request':'1'},body:JSON.stringify(chosen)})
+          .catch(()=>null);
+        if(!current())return;
+        if(!result?.ok){
+          button.disabled=false;
+          status.textContent='Local play could not start. Try again when no other game is running.';
+          return;
+        }
+        setTimeout(wait,2500);
+      };
+    });
+  }
   const achievementButton=$('#game-achievements');
   if(achievementButton)achievementButton.onclick=async()=>{
     achievementButton.disabled=true;

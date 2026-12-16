@@ -1,12 +1,42 @@
 # RomM-On-Demand local preview
 
 [RomM-On-Demand](https://github.com/joonboi/RomM-On-Demand) is a separate native
-engine, not an emulator. ROMarr's opt-in host command uses its C ABI v1 to
-fetch one explicitly selected, legally owned ROM file into a temporary cache,
-then opens it in the local emulator already configured by ROMarr. The emulator
-starts **after** the file finishes caching. This is install-and-play, not
-instant streaming, and it is not a downloadable ROM Hub worker or native mobile
-integration. Do not install native libraries from the Hub worker.
+engine, not an emulator. ROMarr's opt-in Linux desktop action uses ABI v1 to cache a selected,
+legally owned RomM file, then opens it in the local emulator already configured
+by ROMarr. The emulator starts after caching, not while bytes are streaming.
+Native code, launch permission and credentials stay outside ROM Hub workers.
+
+## Enable Play on this computer
+
+1. Configure an emulator on the Linux computer that will play the game.
+2. Bind ROMarr to 127.0.0.1, not a LAN or all-interface address. Do not proxy
+   this endpoint. Open http://127.0.0.1:PORT and sign in with a ROMarr owner
+   session. API keys and non-admin accounts cannot launch the emulator.
+3. Set these variables in an owner-only service environment file, then restart
+   the local ROMarr process:
+
+   - ROMARR_ON_DEMAND_ENABLED=1
+   - ROMARR_ON_DEMAND_LIBRARY_ID: existing configured RomM library ID
+   - ROMARR_ON_DEMAND_SERVER: HTTPS origin of that same RomM library
+   - ROMARR_ON_DEMAND_USERNAME and ROMARR_ON_DEMAND_PASSWORD_FILE: a separate
+     least-privilege RomM account and an absolute path to its owner-only (0600)
+     password file, readable by the ROMarr service user
+   - ROMARR_ON_DEMAND_NATIVE_LIBRARY and ROMARR_ON_DEMAND_NATIVE_SHA256:
+     absolute operator-approved ABI 1 library path and approved SHA-256
+
+   The native library and its parent directories must be owner-controlled,
+   with no group/world write access, and native dependencies must be in
+   trusted system loader paths. Start without LD_LIBRARY_PATH, LD_PRELOAD,
+   or LD_AUDIT.
+4. Open a game from that RomM source and choose **Play on this computer**.
+   ROMarr refuses games with sibling files and doesn't start a second request
+   while one is preparing or running.
+
+Status is limited to idle, active, finished or failed. Use the desktop setup
+and known configuration to troubleshoot; ROMarr does not send the local paths
+or credentials back to the browser.
+
+## Optional terminal entry point
 
 Run from a normal ROMarr source checkout on the computer that has the emulator.
 Build the native engine yourself following upstream's build documentation, put
@@ -22,7 +52,7 @@ python -m romarr.romm_on_demand --library /absolute/path/to/libromm.so \
 
 Use the numeric ROM and ROM file IDs from your authorized RomM catalogue (the
 upstream validator or the authenticated RomM files API can show them); these
-example values are placeholders. Enter credentials interactively on the playing
+example values are placeholders. For the terminal command, enter credentials interactively on the playing
 host. They are not sent to any plugin, supplied in command arguments, reused
 from ROMarr, or saved by this integration. Use a trusted HTTPS RomM server and a
 least-privilege account.
@@ -35,6 +65,23 @@ you play. If a process is killed unexpectedly, remove any abandoned
 beside the ROM are temporary too; use an emulator configured with a separate
 persistent save directory for play you want to keep.
 
-Validation so far uses a simulated native engine and configured-launch callback;
-no real native library, real ROMs, or operating-system-specific launch proof is
-claimed.
+Validation so far uses the real ROMarr loopback HTTP route with a simulated
+native engine and configured-launch callback. No actual Linux emulator session,
+physical device, or real ROM was used.
+
+
+## Platform coverage
+
+Upstream engine support does not itself provide ROMarr packaging or device
+launch adapters. The native loader and cache modules share an ABI contract;
+this first Play button is opt-in on a Linux desktop only.
+
+| Target | ROMarr host integration status |
+| --- | --- |
+| Linux x86_64 / ARM64 | Local web action staged; native packaging and actual emulator playback still need proof on each architecture. |
+| SteamOS x86_64 / ARM64 | Same Linux contract; no Gaming Mode or Steam Deck launch/packaging verification yet. |
+| Windows x86_64 / ARM64 | HTTP fixture passes on Windows with the engine mocked; signed native dependency loading and Windows launch setup are not enabled. |
+| macOS Intel / Apple silicon | Trusted native library packaging, signing and local launch adapter not wired. |
+| Android ARM64 | Needs JNI/CA trust bridge, app-private cache sharing and emulator intent adapter. |
+| iOS / iPadOS ARM64 | Needs a signed native adapter and evidenced compatible play handoff under sandbox constraints. |
+| Nintendo Switch ARM64 | Needs an independently built, approved homebrew host and platform play handoff; no ROMarr client path exists. |

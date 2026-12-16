@@ -17554,6 +17554,8 @@ def make_handler(service: ROMarr):
                     (query.get("id") or [""])[0],
                     (query.get("source") or [""])[0],
                     (query.get("library_id") or [""])[0]))
+            if route.path == "/api/v1/systems/romm-on-demand":
+                return self._romm_on_demand()
             if route.path == "/api/v1/game/detail":
                 return self._json(200, service.game_detail(
                     (query.get("platform") or [""])[0],
@@ -19307,9 +19309,73 @@ def make_handler(service: ROMarr):
             )
             return any(path == p or path.startswith(p + "/") for p in prefixes)
 
+        def _romm_on_demand(self, *, launch=False):
+            from . import romm_on_demand as demand, romm_on_demand_host as host
+
+            def refuse(code, message):
+                self.close_connection = True
+                lengths = self.headers.get_all("Content-Length", [])
+                if launch and len(lengths) == 1 and re.fullmatch(r"[1-9][0-9]{0,3}", lengths[0]) \
+                        and int(lengths[0]) <= 2048 and not self.headers.get("Transfer-Encoding"):
+                    # Windows can reset a refusal if a small sent body is not read.
+                    self.connection.settimeout(1)
+                    self._drain()
+                return self._account_payload(code, {"error": message})
+
+            token = parse_cookies(self.headers.get("Cookie", "")).get(SESSION_COOKIE)
+            admin = (service.auth.enabled and service.auth.check_session(token)
+                     and (service.account_inbox is None or self._account_identity()[0] == "admin"))
+            if not host.browser_allowed(server=self.server.server_address, peer=self.client_address[0],
+                                        headers=self.headers, interactive_admin=admin, mutation=launch):
+                return refuse(403, "Local browser sign-in required.")
+            settings = host.config(service._env)
+            if settings is None:
+                return refuse(404, "Local RomM-on-Demand is not enabled.")
+            if launch:
+                request, error = self._account_request_json()
+                if error:
+                    return self._account_payload(error[0], {"error": error[1]})
+            else:
+                query = parse_qs(urlparse(self.path).query)
+                request = {k: values[0] for k, values in query.items() if len(values) == 1}
+            if set(request) != {"game_id", "library_id"} or not all(isinstance(v, str) for v in request.values()):
+                return self._account_payload(400, {"error": "Choose one RomM library game."})
+            game = host.select_game(settings, service.game_libraries, service._library_cache[0] or [],
+                                    request["game_id"], request["library_id"])
+            platform = service._slug_of(game) if game is not None else ""
+            if game is None or platform not in demand.PLATFORMS:
+                return self._account_payload(404, {"error": "No supported game in the selected RomM library."})
+            state = service.__dict__.setdefault("_romm_on_demand_launch", host.Launch())
+            if not launch:
+                return self._account_payload(200, state.status())
+
+            def work():
+                from . import discord_presence
+                runtime = service.runtime_manager()
+
+                def observe(proc):
+                    try:
+                        service.play_time.watch_native(game.name, platform, proc)
+                    finally:
+                        discord_presence.on_launch(service.store.settings, game.name, platform, proc)
+
+                return demand.play(
+                    runtime,
+                    lambda path, slug: demand.NativeEngine(settings["NATIVE_LIBRARY"], settings["NATIVE_SHA256"],
+                                                           path, slug),
+                    target=settings["SERVER"], username=settings["USERNAME"],
+                    password=host.read_password(settings["PASSWORD_FILE"]),
+                    platform=platform, rom_id=int(game.id), on_launch=observe)
+
+            if not state.submit(work):
+                return self._account_payload(409, {"error": "Another local play request is active."})
+            return self._account_payload(202, {"state": "active"})
+
         def _post(self):
             """Dispatch POST requests, coordinating configuration writes and reloads."""
             route = urlparse(self.path)
+            if route.path == "/api/v1/systems/romm-on-demand":
+                return self._romm_on_demand(launch=True)
             query = parse_qs(route.query)
             if Handler._is_download_write_path(route.path) and not service.downloads_allowed():
                 return self._refuse_download_write()

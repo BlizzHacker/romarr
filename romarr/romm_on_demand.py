@@ -6,6 +6,8 @@ import ctypes as C
 import getpass
 import hashlib
 import json
+import os
+import stat
 from pathlib import Path
 import re
 import sys
@@ -42,6 +44,8 @@ def select_file(rows, rom_id, file_id, platform):
     _uint(row["file_id"])
     if _uint(row.get("rom_id")) != rom_id or row.get("platform_slug") != platform:
         raise OnDemandError("The selected file does not belong to this game and platform")
+    if sum(isinstance(r, dict) and r.get("rom_id") == rom_id for r in rows) != 1:
+        raise OnDemandError("Multi-file games are not supported")
     size = _uint(row.get("size_bytes"))
     if size > MAX_ROM or Path(str(row.get("filename", ""))).suffix.casefold() != extension:
         raise OnDemandError("Unsupported file type or size for on-demand play")
@@ -75,11 +79,27 @@ class NativeEngine:
             raise OnDemandError("Use an absolute path to an operator-approved native library")
         if not re.fullmatch("[0-9a-fA-F]{64}", digest or ""):
             raise OnDemandError("An approved native-library SHA-256 is required")
-        with path.open("rb") as source:
-            actual = hashlib.file_digest(source, "sha256").hexdigest()
-        if actual != digest.lower():
-            raise OnDemandError("Native library checksum mismatch")
-        self.api = C.CDLL(str(path))
+        if sys.platform != "linux":
+            raise OnDemandError("Native RomM-on-Demand preview currently supports Linux hosts only")
+        if any(os.environ.get(key) for key in ("LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT")):
+            raise OnDemandError("Start ROMarr without custom native-loader overrides")
+        # The supplied library and directories must be controlled by the
+        # current owner or root. Load exactly the inode we hash, not the
+        # original pathname a second time. System dependencies must be
+        # installed through trusted operator-controlled loader paths.
+        uid = os.geteuid()
+        for parent in path.parents:
+            st = parent.lstat()
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0, uid) or st.st_mode & 0o022:
+                raise OnDemandError("Native library directories must be owner-controlled")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as source:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode) or st.st_uid not in (0, uid) or st.st_mode & 0o022:
+                raise OnDemandError("Native library must be an owner-controlled file")
+            if hashlib.file_digest(source, "sha256").hexdigest() != digest.lower():
+                raise OnDemandError("Native library checksum mismatch")
+            self.api = C.CDLL(f"/proc/self/fd/{fd}")
         p, u, z = C.c_void_p, C.c_uint64, C.c_size_t
         signatures = {
             "romm_abi_version": (C.c_uint32, []),
@@ -150,15 +170,74 @@ class NativeEngine:
         self._check(self.api.romm_engine_close_file(self.engine, handle))
 
 
-def play(runtime, approved_engine, *, target, username, password, rom_id, file_id, platform):
-    """User-selected local launch after a private, bounded cache fill."""
+def _origin(target):
+    # Only a trusted HTTPS origin: no path-prefix or hidden credential/URL bits.
+    if any(ord(ch) < 33 for ch in target) or chr(92) in target or "%" in target:
+        raise OnDemandError("Use an HTTPS RomM origin without a path")
     url = urlsplit(target)
-    if url.scheme != "https" or not url.hostname or url.username is not None or url.password is not None \
-            or url.query or url.fragment or any(ord(ch) < 33 for ch in target) or "\\" in target \
-            or not username or not password or "\x00" in username or "\x00" in password:
-        raise OnDemandError("An HTTPS RomM server and interactive credentials are required")
+    if (url.scheme != "https" or not url.hostname or not url.hostname.isascii()
+            or url.username is not None or url.password is not None
+            or url.query or url.fragment or url.path not in ("", "/")
+            or url.port == 0):
+        raise OnDemandError("Use an HTTPS RomM origin without a path or credentials")
+    return url.geturl()
+
+
+def pick_file(rows, platform, query, *, prompt=input, output=print):
+    """Show eligible single-file games without running catalogue-provided actions."""
+    if not isinstance(rows, list):
+        raise OnDemandError("Unexpected RomM file catalogue")
+    query = query.casefold()
+    counts = {}
+    games = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        file_id, rom_id = row.get("file_id"), row.get("rom_id")
+        if type(file_id) is int:
+            counts[file_id] = counts.get(file_id, 0) + 1
+        if type(rom_id) is int:
+            games[rom_id] = games.get(rom_id, 0) + 1
+    choices = []
+    for row in rows:
+        if not isinstance(row, dict) or row.get("platform_slug") != platform:
+            continue
+        name = str(row.get("filename") or "")
+        file_id, rom_id = row.get("file_id"), row.get("rom_id")
+        if (type(file_id) is not int or type(rom_id) is not int or
+                counts[file_id] != 1 or games[rom_id] != 1 or query not in name.casefold()):
+            continue
+        try:
+            select_file([row], rom_id, file_id, platform)
+        except OnDemandError:
+            continue
+        # No escape sequences or control characters in operator terminal output.
+        label = "".join(ch for ch in name if ch.isprintable())[:150]
+        choices.append((rom_id, file_id, label))
+        if len(choices) > 50:
+            raise OnDemandError("Too many matches. Narrow the file name with --filter")
+    if not choices:
+        raise OnDemandError("No supported single-file games match this platform and filter")
+    for index, (_, _, label) in enumerate(choices, 1):
+        output(f"{index}. {label}")
+    selected = prompt("Choose a game number (Enter cancels): ").strip()
+    if not selected:
+        return None
+    if not re.fullmatch(r"[0-9]{1,2}", selected) or not 1 <= int(selected) <= len(choices):
+        raise OnDemandError("Invalid game selection")
+    return choices[int(selected) - 1][:2]
+
+
+def play(runtime, approved_engine, *, target, username, password, platform,
+         rom_id=None, file_id=None, query="", chooser=pick_file, on_launch=None):
+    """User-selected local launch after a private, bounded cache fill."""
+    target = _origin(target)
+    if not username or not password or chr(0) in username or chr(0) in password:
+        raise OnDemandError("Interactive RomM credentials are required")
     if platform not in PLATFORMS:
         raise OnDemandError("Unsupported on-demand platform")
+    if rom_id is None and file_id is not None:
+        raise OnDemandError("The RomM game identifier is missing")
     # RuntimeSetupManager only launches files under its own data directory.
     with TemporaryDirectory(prefix="romm-demand-", dir=runtime.data_dir) as scratch:
         directory = Path(scratch)
@@ -166,10 +245,29 @@ def play(runtime, approved_engine, *, target, username, password, rom_id, file_i
         engine_dir.mkdir(mode=0o700)
         with approved_engine(engine_dir, platform) as engine:
             engine.connect(target, username, password)
-            approved = select_file(engine.files(), rom_id, file_id, platform)
+            rows = engine.files()
+            if rom_id is not None and file_id is None:
+                selected = [r for r in rows if isinstance(r, dict) and r.get("rom_id") == rom_id]
+                if len(selected) != 1:
+                    raise OnDemandError("The selected game must have exactly one available file")
+                file_id = selected[0].get("file_id")
+            if rom_id is None:
+                selection = chooser(rows, platform, query)
+                if selection is None:
+                    return 0
+                rom_id, file_id = selection
+            approved = select_file(rows, rom_id, file_id, platform)
             path = _stage(engine, approved, file_id, directory)
         processes = []
-        runtime.launch_game(platform, path, on_launch=processes.append)
+
+        def observe(proc):
+            processes.append(proc)
+            if on_launch is not None:
+                on_launch(proc)
+
+        runtime.launch_game(platform, path, on_launch=observe, launch_env={
+            key: value for key, value in os.environ.items() if not key.startswith("ROMARR_ON_DEMAND_")
+        })
         if not processes:
             raise OnDemandError("The local launcher did not return a running process")
         # Keep staged bytes until the configured emulator process exits.
@@ -187,9 +285,16 @@ def main(argv=None):
     parser.add_argument("--data-dir", required=True, type=Path, help="Existing ROMarr data directory on the playing host")
     parser.add_argument("--server", required=True, help="Trusted HTTPS RomM origin")
     parser.add_argument("--platform", choices=PLATFORMS, required=True)
-    parser.add_argument("--rom-id", required=True, type=int)
-    parser.add_argument("--file-id", required=True, type=int)
+    parser.add_argument("--rom-id", type=int, help="Use with --file-id to skip the picker")
+    parser.add_argument("--file-id", type=int, help="Use with --rom-id to skip the picker")
+    parser.add_argument("--filter", default="", help="Show file names containing this text")
     args = parser.parse_args(argv)
+    if (args.rom_id is None) != (args.file_id is None):
+        parser.error("Specify both --rom-id and --file-id, or omit both")
+    try:
+        args.server = _origin(args.server)
+    except (ValueError, OnDemandError):
+        parser.error("Use a trusted HTTPS RomM origin, e.g. https://romm.example.com")
     if not sys.stdin.isatty():
         parser.error("An interactive terminal is required for RomM credentials")
     from .runtime_setup import RuntimeSetupManager
@@ -198,7 +303,7 @@ def main(argv=None):
                     lambda path, platform: NativeEngine(args.library, args.sha256, path, platform),
                     target=args.server, username=input("RomM username: "),
                     password=getpass.getpass("RomM password: "), rom_id=args.rom_id,
-                    file_id=args.file_id, platform=args.platform)
+                    file_id=args.file_id, platform=args.platform, query=args.filter)
     except (OnDemandError, OSError, ValueError) as exc:
         parser.exit(1, f"{exc}" if isinstance(exc, OnDemandError) else
                     "RomM-on-Demand or the local emulator could not start. Check your setup.\n")
