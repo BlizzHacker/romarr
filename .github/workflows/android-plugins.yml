@@ -88,7 +88,7 @@ jobs:
           sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           yes | "$sdk/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$sdk/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" \
-            "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64" > /dev/null
+            "platform-tools" "emulator" "system-images;android-34;default;x86_64" > /dev/null
           echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
           echo "$sdk/platform-tools" >> "$GITHUB_PATH"
           echo "$sdk/emulator" >> "$GITHUB_PATH"
@@ -120,7 +120,7 @@ jobs:
           mkdir -p "$ANDROID_AVD_HOME"
           echo "ANDROID_AVD_HOME=$ANDROID_AVD_HOME" >> "$GITHUB_ENV"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force -n romarr \
-            -k "system-images;android-34;google_apis;x86_64" -d pixel_6 -p "$ANDROID_AVD_HOME/romarr.avd"
+            -k "system-images;android-34;default;x86_64" -d pixel_6 -p "$ANDROID_AVD_HOME/romarr.avd"
           [ -f "$ANDROID_AVD_HOME/romarr.ini" ] || {
             echo "::error::avdmanager did not create $ANDROID_AVD_HOME/romarr.ini"; ls -la "$ANDROID_AVD_HOME"; exit 1; }
           nohup emulator -avd romarr -no-window -no-audio -no-boot-anim -no-snapshot \
