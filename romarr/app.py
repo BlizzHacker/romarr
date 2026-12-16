@@ -585,8 +585,9 @@ def _catalog_identity(raw) -> dict:
         out["genres"] = [g.strip()[:60] for g in genres
                          if isinstance(g, str) and g.strip()][:20]
     rating = raw.get("rating")
-    if isinstance(rating, (int, float)) and not isinstance(rating, bool) and 0 <= rating <= 100:
-        out["rating"] = float(rating)
+    # Discover normalizes its providers to 0..5, while identities use 0..10.
+    if isinstance(rating, (int, float)) and not isinstance(rating, bool) and 0 <= rating <= 5:
+        out["rating"] = float(rating) * 2
     out["matched_by"] = "catalog"
     out["identified_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
     return out
@@ -6210,7 +6211,7 @@ class ROMarr:
         self.store.set_monitored(game, platform.slug, monitored)
         known = _catalog_identity(identity)
         if known:
-            self.store.set_game_identity(platform.slug, game, known)
+            self.store.set_game_identity(platform.slug, game, known, fill_only=True)
         self.store.record(Event(kind="wanted", game=game, platform=platform.slug,
                                 detail="added to Wanted" + ("" if monitored else " (unmonitored)")))
         result = {"ok": True, "state": "monitored" if monitored else "unmonitored"}
@@ -9338,7 +9339,10 @@ class ROMarr:
                    "tags": tags.get(self.game_tag_id(game), [])}
             # What a provider said about the game travels into an exported
             # gamelist.xml too (#542): description, date, developer, genre.
-            identity = self._stored_identity(slug, Path(game.file_name).stem, game.name)
+            if game.folder:
+                identity = self._stored_identity(slug, Path(game.folder).name, game.name)
+            else:
+                identity = self._stored_identity(slug, Path(game.file_name).stem, game.name)
             row.update(scrape_media.gamelist_fields(identity))
             row.pop("name", None)
             rows.append(row)
@@ -9624,11 +9628,12 @@ class ROMarr:
         out, aliases = [], []
         for game in shelf:
             by_file = self._named_by_file(game)
-            if game.origin == "cloud" or (game.year and game.genres and not by_file):
+            if game.origin == "cloud" or (game.year and game.genres and game.released and not by_file):
                 out.append(game)
                 continue
             slug = self._slug_of(game)
-            names = [game.name, Path(game.file_name).stem if game.file_name else ""]
+            names = [game.name, Path(game.folder).name if game.folder else
+                     (Path(game.file_name).stem if game.file_name else "")]
             identity = next((identities[key] for key in
                              (store._meta_key(slug, n) for n in names if n)
                              if key in identities), None)

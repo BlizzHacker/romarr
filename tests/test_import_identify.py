@@ -388,3 +388,29 @@ def test_an_import_identified_after_the_scan_updates_the_library(tmp_path, monke
     s._identify_after_import(verified("unknown"), "xbox360", "Halo 3",
                              tmp_path / "Halo 3", requested="Halo 3")
     assert reapplied == [True]
+
+
+def test_discover_identity_rating_uses_ten_point_scale():
+    from romarr.app import _catalog_identity
+    assert _catalog_identity({"title": "Example", "rating": 4})["rating"] == 8
+
+
+def test_catalogue_fills_missing_identity_fields_without_replacing_verified_fields(tmp_path):
+    from romarr.store import Store
+    store = Store(tmp_path / "catalogue-state.json")
+    verified = {"title": "Example", "released": "2000-01-01", "cover_url": "https://art.example/a.png",
+                "rating": 9, "matched_by": "hash"}
+    store.set_game_identity("snes", "Example", verified)
+    store.set_game_identity("snes", "Example", {"title": "Catalogue", "rating": 8,
+                                                "genres": ["Puzzle"], "matched_by": "catalog"},
+                            fill_only=True)
+    assert store.game_meta("snes", "Example")["identity"] == dict(verified, genres=["Puzzle"])
+
+
+def test_folder_game_never_uses_generic_launch_stem_for_identity(tmp_path):
+    from romarr.libraries import Game
+    s = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    s.store.set_game_identity("xbox360", "default", {"title": "Other game"})
+    game = Game("sample", "Example", "xbox360", file_name="default.xex", folder=str(tmp_path / "Example"))
+    assert s._with_identities([game]) == [game]
+    s.close()

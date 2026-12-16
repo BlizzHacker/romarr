@@ -1258,7 +1258,8 @@ class Store:
         self.save()
         return dict(row)
 
-    def set_game_identity(self, platform: str, game: str, identity: dict) -> None:
+    def set_game_identity(self, platform: str, game: str, identity: dict, *,
+                          fill_only: bool = False) -> None:
         """What the metadata providers said a verified import is (#247).
 
         Kept beside the operator's own status, rating and notes, under its
@@ -1268,7 +1269,13 @@ class Store:
         with self._lock:
             table = self.settings.setdefault("game_meta", {})
             row = dict(table.get(key) or {})
-            row.update({"identity": dict(identity), "game": row.get("game") or game,
+            merged = dict(identity)
+            if fill_only:
+                # A catalogue pick fills blanks but cannot replace trusted metadata.
+                current = row.get("identity") or {}
+                merged = {**current, **{k: v for k, v in merged.items()
+                                       if v and not current.get(k)}}
+            row.update({"identity": merged, "game": row.get("game") or game,
                         "platform": row.get("platform") or platform})
             table[key] = row
         self.save()
