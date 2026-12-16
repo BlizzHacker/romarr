@@ -9639,7 +9639,9 @@ class ROMarr:
         out, aliases = [], []
         for game in shelf:
             by_file = self._named_by_file(game)
-            if game.origin == "cloud" or (game.year and game.genres and game.released and not by_file):
+            # A library server's game that already has its year and genres
+            # keeps its own metadata, a missing full date included.
+            if game.origin == "cloud" or (game.year and game.genres and not by_file):
                 out.append(game)
                 continue
             slug = self._slug_of(game)
