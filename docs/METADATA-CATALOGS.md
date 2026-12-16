@@ -42,8 +42,9 @@ moving the generated index aside allowed a rebuild and restored the match.
 This did not exercise a full Docker downgrade or use a live archive.
 
 Direct title lookup uses the rebuilt index immediately. Library folder artwork
-can still remember an earlier failed cover lookup for up to 14 days; a LaunchBox
-rebuild does not clear those saved misses.
+rechecks a saved miss on the next visit when an enabled LaunchBox catalog for
+that platform has been rebuilt. An unchanged archive keeps the existing miss
+and does not make ROMarr ask the providers again.
 
 **MobyGames** uses your own v2 API key. Obtain and use it according to
 your [MobyGames subscription](https://www.mobygames.com/api/subscribe/)

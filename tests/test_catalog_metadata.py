@@ -189,6 +189,75 @@ def test_launchbox_rebuilds_an_index_from_an_older_release(tmp_path, monkeypatch
     assert seen[1]["If-None-Match"] == '"same-etag"'   # once rebuilt, the normal ETag check returns
 
 
+
+def test_folder_cover_miss_waits_for_a_material_launchbox_rebuild(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from romarr.libraries import Game
+    from romarr.scheduler import Scheduler
+    from romarr.store import Store
+
+    monkeypatch.setattr(Scheduler, "start", lambda self: None)
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "app.json")})
+    catalog = service.launchbox_catalog
+    service.metadata = metadata.Metadata([{"type": "launchbox"}], catalog)
+    name = "Pokemon Emerald Version"
+    game = Game("fixture", name, file_name=name + ".gba")
+    outcomes = iter([
+        Response(zip_payload(), headers={"ETag": '"before"'}),
+        Response(status=304),
+        Response(zip_payload(ACCENTED.replace(
+            b"</LaunchBox>", b"<GameImage><DatabaseID>10</DatabaseID><Type>Box - Front</Type>"
+            b"<FileName>fixture.jpg</FileName></GameImage></LaunchBox>",
+        )), headers={"ETag": '"after"'}),
+    ])
+    seen = []
+
+    def get(url, **kwargs):
+        assert url == cm.LB_ARCHIVE
+        seen.append(kwargs["headers"])
+        return next(outcomes)
+
+    queued = []
+    monkeypatch.setattr(cm.requests, "get", get)
+    monkeypatch.setattr(service, "_cover_lookup_worker", lambda: SimpleNamespace(
+        paused_until=lambda: 0, request=lambda _, job: queued.append(job),
+    ))
+    try:
+        catalog._refresh()
+        service._request_cover_lookup(game, "gba")
+        [job] = queued
+        queued.clear()
+        service._cover_lookup(job)
+        before = service.store.cover_lookup("gba", name)
+        assert before["launchbox_generation"] == catalog.cover_generation("gba")
+        assert not service.store.game_meta("gba", name)
+        service.store.save()
+        assert Store(service.store.path).cover_lookup("gba", name) == before
+
+        catalog._refresh()
+        assert seen[-1]["If-None-Match"] == '"before"'
+        assert catalog.cover_generation("gba") == before["launchbox_generation"]
+        service._request_cover_lookup(game, "gba")
+        assert not queued
+
+        catalog._refresh()
+        assert catalog.cover_generation("gba") != before["launchbox_generation"]
+        service._request_cover_lookup(game, "gba")
+        [job] = queued
+        queued.clear()
+        service._cover_lookup(job)
+        assert service.store.game_meta("gba", name)["identity"]["cover_url"].endswith("/fixture.jpg")
+
+        # A saved miss with no active LaunchBox provider keeps its ordinary TTL.
+        service.metadata = metadata.Metadata([{"type": "mobygames", "api_key": "fixture"}], catalog)
+        service.store.note_cover_miss("gba", name, before["checked"], before["term"], before["revision"])
+        service._request_cover_lookup(game, "gba")
+        assert not queued
+    finally:
+        service.close()
+
+
 def test_launchbox_rejects_entity_archive_and_expansion_limit(tmp_path, monkeypatch):
     archive, database = tmp_path / "z.zip", tmp_path / "i.sqlite3"
     archive.write_bytes(zip_payload(b'<!DOCTYPE LaunchBox [<!ENTITY bad "x">]>' +

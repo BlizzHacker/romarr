@@ -200,7 +200,7 @@ def _records(stream):
 
 
 _SQL = """
-CREATE TABLE online (etag TEXT);
+CREATE TABLE online (etag TEXT, generation TEXT NOT NULL);
 CREATE TABLE games (
     id INTEGER PRIMARY KEY, platform TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL,
     summary TEXT, release TEXT, developer TEXT, genres TEXT
@@ -256,7 +256,7 @@ def _index(archive: Path, database: Path, etag: str) -> None:
             if not games:
                 raise CatalogError("LaunchBox metadata contained no supported games.")
             db.execute("CREATE INDEX titles ON games (platform,key)")
-            db.execute("INSERT INTO online VALUES (?)", (etag,))
+            db.execute("INSERT INTO online VALUES (?,?)", (etag, secrets.token_hex(16)))
             db.commit()
 
 
@@ -268,9 +268,31 @@ class LaunchBoxCatalog:
         self.running = False
         self.retry_at = 0.0
         self.last_failed = False
+        self._generation_cache = None
 
     def _connect(self):
         return sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.4)
+
+    def cover_generation(self, slug: str) -> str:
+        """A platform-scoped token that remains stable across a 304 refresh."""
+        if not (_LB_EXTRA.get(slug) or LAUNCHBOX_PLATFORMS.get(slug)):
+            return ""
+        try:
+            stat = self.path.stat()
+        except OSError:
+            return ""
+        key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        cached = self._generation_cache
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        try:
+            with contextlib.closing(self._connect()) as db:
+                token = db.execute("SELECT generation FROM online").fetchone()[0]
+        except (OSError, sqlite3.Error, TypeError, IndexError):
+            # Published legacy catalogs predate generation stamps.
+            token = ""
+        self._generation_cache = (key, token)
+        return token
 
     def _current_format(self) -> bool:
         """Whether the index on disk was built with this release's keys."""
