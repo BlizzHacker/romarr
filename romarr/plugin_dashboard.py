@@ -188,12 +188,15 @@ def detail(slug: str) -> dict:
     schema = dict(getattr(manifest, "config_schema", None) or {})
     readme = _readme(plugin.path)
     help_text = _field_help(readme)
+    entry = _catalogue_entry(slug)
     fields = []
     for key, spec in schema.items():
         spec = spec if isinstance(spec, dict) else {}
         kind = str(spec.get("type") or "str")
         field = {"key": key, "type": kind, "default": spec.get("default"),
-                 "help": help_text.get(key, "")}
+                 "help": help_text.get(key, ""),
+                 "required": spec.get("required") is True or
+                 (kind == "secret" and bool(entry.get("key_required")))}
         if kind == "secret":
             field["set"] = _secret_set(slug, key, config)
         else:
@@ -206,7 +209,6 @@ def detail(slug: str) -> dict:
             "Search the plugin's catalogue under Try it. Your browser handles downloads.",
         ])}
     network = list(getattr(manifest, "network", None) or [])
-    entry = _catalogue_entry(slug)
     needs = [f"Needs your {f['key'].replace('_', ' ').replace('api', 'API')}: add it under "
              f"Settings below. The README says where to get one."
              for f in fields if f["type"] == "secret" and not f["set"] and entry.get("key_required")]

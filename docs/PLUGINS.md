@@ -1,5 +1,10 @@
 # ROM Hub plugins
 
+Open an installed plugin in **Hub > Plugins** (or choose **Configure** in the
+Capability Directory). Its **Start here** guide lists the settings and first
+action ROMarr supports for that plugin. The guide does not run anything for
+you; metadata edits, source sync, and downloads still use their own controls.
+
 ![ROM Hub showing 29 enabled confined plugins](img/hub-plugins.png)
 
 **ROM Hub** is the plugin host. A **plugin** adds a source or capability: for example, searching a homebrew catalogue or looking up metadata. Installing ROMarr and installing a plugin are separate steps.
