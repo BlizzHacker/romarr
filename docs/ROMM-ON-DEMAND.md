@@ -37,7 +37,12 @@ Native code, launch permission and credentials stay outside ROM Hub workers.
    with no group/world write access, and native dependencies must be in
    trusted system loader paths. Start without LD_LIBRARY_PATH, LD_PRELOAD,
    or LD_AUDIT.
-4. Open a game from that RomM source and choose **Download & Play on this computer**.
+4. Open a game from that RomM source and choose **On-Demand: Download & Play**
+   beside **Argosy Launcher setup** and **Open in RomM** in the game's action row.
+   In **Hub > Ecosystem**, Argosy Launcher's **Find a game for local On-Demand**
+   opens the ROMarr library; it does not launch Argosy or pick a game for you.
+   Argosy Launcher setup opens its separate Android companion configuration.
+   Argosy does not need to be installed or connected for local On-Demand play.
    ROMarr refuses games with sibling files and doesn't start a second request
    while one is preparing or running. The button follows ROMarr's download
    policy; enabling this preview cannot override a downloads-disabled mode.

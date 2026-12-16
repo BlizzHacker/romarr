@@ -4520,6 +4520,7 @@ function wireGamePatches(d,current){
     finally{if(current())controls.forEach(control=>control.disabled=false);}
   };
 }
+const localDemandOrigin=()=>location.hostname==='127.0.0.1'&&location.protocol==='https:';
 RENDER.game=async()=>{
   const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;
   const current=()=>version===pageVersion&&activePage==='game';
@@ -4557,8 +4558,6 @@ RENDER.game=async()=>{
     ${cover?`<img src="${esc(cover)}" alt="${esc(label)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
-    <div class="row" id="game-romm-demand" hidden><button class="btn">Download &amp; Play on this computer</button>
-      <span class="help" role="status"></span></div>
     ${d.retroachievements_check?'<div class="row"><button class="btn ghost" id="game-achievements">Check RetroAchievements</button><span class="help" role="status" id="game-achievements-result"></span></div>':''}
     ${d.title?`<div id="game-mods"><p class="help">Mods:
       <a href="https://www.nexusmods.com/search/?gsearch=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">Nexus Mods ↗</a> ·
@@ -4566,7 +4565,10 @@ RENDER.game=async()=>{
       <a href="https://www.moddb.com/mods?filter=t&kw=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">ModDB ↗</a></p></div>`:''}
     ${offlineNote?`<p class="help" role="status">${esc(offlineNote)}</p>`:''}
     ${d.link_notice?`<p class="help" role="status" id="game-link-notice">${esc(d.link_notice)}</p>`:''}
-    <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
+    <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>
+      <button type="button" class="btn ghost" id="game-argosy">Argosy Launcher setup</button>`:''}
+    <span id="game-romm-demand" hidden><button type="button" class="btn" title="Downloads a temporary copy before launching the configured emulator">On-Demand: Download &amp; Play</button>
+      <span class="help" role="status"></span></span>
     ${!d.in_library?'<button class="btn" id="game-add">Monitor and search now</button><button class="btn ghost" id="game-wish">Save to wishlist</button>':''}
     ${w?`<button class="btn ghost" id="game-monitor" aria-pressed="${w.monitored}">${w.monitored?'Pause monitoring':'Resume monitoring'}</button>`:''}
     <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
@@ -4593,8 +4595,12 @@ RENDER.game=async()=>{
   if(d.title)gameJournal(d,current);
   if(d.title)gameTimeToBeat(d,current);
   if(d.title)gameTrendingMods(d,current);
+  const argosy=$('#game-argosy');
+  if(argosy)argosy.onclick=()=>{
+    window._portalTab='fleet'; window._fleetDeviceId='argosy'; go('portal');
+  };
   const demandBox=$('#game-romm-demand');
-  if(demandBox&&location.hostname==='127.0.0.1'&&location.protocol==='http:'&&d.library_id&&it.id){
+  if(demandBox&&localDemandOrigin()&&d.library_id&&it.id){
     const chosen={game_id:String(it.id),library_id:String(d.library_id)};
     const base='/api/v1/systems/romm-on-demand';
     const poll=base+'?'+new URLSearchParams(chosen);
@@ -8597,6 +8603,8 @@ RENDER.ecosystem=async()=>{
         rel="noopener noreferrer" style="text-decoration:none">Docs / Site</a>`:''}
       ${p.install?`<button class="btn ghost" data-copy="${esc(p.install)}"
         title="${esc(p.install)}">Copy install</button>`:''}
+      ${localDemandOrigin()&&p.name==='Argosy Launcher'?`<button type="button" class="btn ghost" id="eco-find-demand"
+        title="Choose a RomM game to check if local On-Demand is available">Find a game for local On-Demand</button>`:''}
     </div></div>`;
   const paint=()=>{
     const tabChips=tabs.map(([id,label])=>
@@ -8637,6 +8645,8 @@ RENDER.ecosystem=async()=>{
     document.querySelectorAll('[data-ecotab]').forEach(el=>el.onclick=()=>{
       activeTab=el.dataset.ecotab; paint();
     });
+    const findDemand=$('#eco-find-demand');
+    if(findDemand) findDemand.onclick=()=>go('library');
     const openHub=$('#eco-open-hub');
     if(openHub) openHub.onclick=()=>go('hub');
     const openPortal=$('#eco-open-portal');
