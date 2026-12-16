@@ -1,4 +1,4 @@
-"""Verify official community and Open Collective links without exposing Open Collective webhook endpoints."""
+"""Verify official Discord and Open Collective links without exposing Open Collective webhook endpoints."""
 
 from __future__ import annotations
 
@@ -9,15 +9,15 @@ from romarr.openapi import DESCRIPTIONS
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-COMMUNITY_URL = "https://github.com/BlizzHacker/romarr/discussions"
+DISCORD_URL = "https://discord.gg/ZVzTpDjNV7"
 OPENCOLLECTIVE_URL = "https://opencollective.com/romarr"
 
 
-def test_in_app_ui_links_official_community_and_opencollective_without_webhook_relay():
+def test_in_app_ui_links_official_discord_and_opencollective_without_webhook_relay():
     html = ui.page()
-    assert COMMUNITY_URL in html
+    assert DISCORD_URL in html
     assert OPENCOLLECTIVE_URL in html
-    assert 'id="community-link"' in html
+    assert 'id="discord-link"' in html
     assert 'id="opencollective-link"' in html
     assert "romarr.app/opc" not in html
     assert "/api/v1/webhook/opencollective" not in html
@@ -41,9 +41,9 @@ def test_no_public_opencollective_webhook_endpoint_in_core_or_docs():
 
     funding = (ROOT / ".github" / "FUNDING.yml").read_text(encoding="utf-8")
     assert "open_collective: romarr" in funding
-    assert "discord.gg/" not in funding
+    assert DISCORD_URL in funding
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    assert COMMUNITY_URL in readme
-    assert "discord.gg/" not in readme
+    assert DISCORD_URL in readme
+    assert "https://github.com/BlizzHacker/romarr/discussions" in readme
     assert OPENCOLLECTIVE_URL in readme
