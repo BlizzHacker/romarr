@@ -107,7 +107,15 @@ def test_hub_companion_card_in_real_edge(web, monkeypatch, tmp_path):
         assert any(r["url"].endswith("/api/v1/hub/host-companion") and r["status"] == 404 for r in network)
 
         monkeypatch.setattr(companion, "_REVIEWED_PACKAGE_DIGESTS", pins(resource))
-        monkeypatch.setattr(companion, "read_shipped_artifact", lambda: resource)
+        # Exercise the real wheel exporter and ROMarr's fixed-path reader.
+        # Redirect only the package location, never write into the checkout.
+        import sys
+        package = tmp_path / "staged-romarr"
+        package.mkdir()
+        subprocess.run([sys.executable, "-m", "rom_hub.export_host_companion", str(package)],
+                       check=True, timeout=20)
+        monkeypatch.setattr(companion, "__file__", str(package / "host_companion.py"))
+        assert companion.read_shipped_artifact() == resource
         cdp("Page.reload", ignoreCache=True)
         card = "[...document.querySelectorAll('section')].find(x=>x.querySelector('h3')?.textContent==='RomM-On-Demand')"
         until(f"({card})?.querySelector('button')?.textContent==='Install'")
