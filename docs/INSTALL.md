@@ -844,6 +844,8 @@ Do not set both names for the same thing — the new one wins.
 | `MOONLIGHT_HOST` | unset | A Wolf, Sunshine or Steam Headless machine, e.g. `192.168.0.50` |
 | `MOONLIGHT_KIND` | `wolf` | Also `sunshine`, `steam-headless`. Not sniffed — `/serverinfo` cannot tell them apart |
 | `MOONLIGHT_USER` / `MOONLIGHT_PASS` | unset | Sunshine/Steam Headless admin credentials. Never written to the state file |
+| `MOONLIGHT_CERT_FILE` | unset | Public PEM certificate of Sunshine, copied from the host over a trusted route and mounted read-only if containerized. Required for its default self-signed certificate; otherwise standard hostname and CA validation applies. Never copy the private key. |
+| `WOLF_PIN_BASE_URL` | unset | Optional trusted HTTPS reverse proxy origin for Wolf's pairing page. The in-app PIN relay works without it. |
 | `WOLF_SOCKET_PATH` / `WOLF_API_URL` | unset | Wolf's API is a UNIX socket — mount `wolf.sock`, or use the nginx proxy Wolf's own docs describe |
 | `STEAM_HEADLESS_URL` | unset | The container's noVNC/neko desktop, surfaced as a link |
 | `ROMARR_PLAYERS` | all four | `emulatorjs,ruffle,jsdos,emularity`, best first. `none` turns every browser route off. Empty means all four, not none |

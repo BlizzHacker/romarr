@@ -100,7 +100,7 @@ def test_fleet_profiles_split_files_vs_app_and_never_delete_by_default():
         "transport": "rclone",
         "target_path": "remote:roms",
     })
-    assert rclone_plan["network_sync_command"].startswith("rclone copy ")
+    assert "&& rclone copy " in rclone_plan["network_sync_command"]
 
     # Explicit mirror=True enables clean / --delete-after / sync and warns
     mirror_local = hub.build_fleet_sync_plan({
@@ -179,7 +179,8 @@ def test_home_relative_device_folders_still_expand_in_the_shell():
 
     remote = hub.build_fleet_sync_plan({"device_id": "steamos-deck", "transport": "ssh"})
     assert "deck@steamdeck.local:Emulation/roms/" in remote["network_sync_command"]
-    assert "~" not in remote["network_sync_command"]
+    assert "deck@steamdeck.local:~/" not in remote["network_sync_command"]
+    assert "~/.romarr-stage-" in remote["network_sync_command"]
 
 
 def test_device_plan_clears_output_and_ignores_stale_reply_when_mirror_or_inputs_change():
@@ -319,3 +320,33 @@ const fetch = (url, opts) => new Promise((resolve) => {
 '''
     result = subprocess.run([node, "-"], input=script, encoding="utf-8", capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr + result.stdout
+
+
+@pytest.mark.parametrize(("transport", "send_command"), [("ssh", "rsync"), ("rclone", "rclone")])
+def test_remote_staging_is_private_unique_and_shared_by_the_plan(transport, send_command):
+    spec = {"device_id": "es-de", "transport": transport, "target_path": "remote:roms"}
+    first = hub.build_fleet_sync_plan(spec)
+    second = hub.build_fleet_sync_plan(spec)
+    stage, files, _token = first["output_path"].rsplit("/", 2)
+    assert stage.startswith("~/.romarr-stage-es-de-")
+    assert files == "files"
+    assert first["output_path"] != second["output_path"]
+    assert first["igir_command"].startswith(f"mkdir -m 700 -- {stage} && ")
+    assert first["igir_command"].endswith(f"&& mkdir -m 700 -- {stage}/.complete")
+    assert stage[2:] in first["preview_command"]
+    assert "mkdir" not in first["preview_command"]
+
+    resume = next(step["command"] for step in first["steps"] if step["title"].startswith("Resume"))
+    assert f"test ! -e {stage}/.complete && test ! -L {stage}/files && igir " in resume
+    assert f"mkdir -m 700 -- {stage} && " not in resume
+
+    transfer = first["network_sync_command"]
+    assert f"test -d {stage}/.complete" in transfer
+    assert f"test ! -L {stage}/files" in transfer
+    assert f"&& {send_command} " in transfer
+    assert f"{stage}/files/" in transfer
+    assert transfer.endswith(f"&& rm -r -- {stage}")
+
+    dry_run = hub.build_fleet_sync_plan({**spec, "dry_run": True})
+    assert dry_run["network_sync_command"] == ""
+    assert all("mkdir" not in step.get("command", "") for step in dry_run["steps"])

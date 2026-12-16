@@ -308,6 +308,7 @@ class NntpConnection:
         *,
         use_ssl: bool = True,
         verify_tls: bool = True,
+        tls_ca_file: str = "",
         username: str = "",
         password: str = "",
         timeout: int = 30,
@@ -316,6 +317,7 @@ class NntpConnection:
         self.port = int(port or (563 if use_ssl else 119))
         self.use_ssl = bool(use_ssl)
         self.verify_tls = bool(verify_tls)
+        self.tls_ca_file = str(tls_ca_file or "").strip()
         self.username = str(username or "")
         self.password = str(password or "")
         self.timeout = max(2, int(timeout or 30))
@@ -324,14 +326,17 @@ class NntpConnection:
 
     def connect(self) -> str:
         """Open TCP/TLS socket to the NNTP server and authenticate if credentials are set."""
-        raw = socket.create_connection((self.host, self.port), timeout=self.timeout)
+        ctx = None
         if self.use_ssl:
-            ctx = ssl.create_default_context()
-            if ctx.minimum_version < ssl.TLSVersion.TLSv1_2:
-                ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             if not self.verify_tls:
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
+                raise NntpError("TLS certificate verification is required. Enable it and configure a trusted CA file if needed.")
+            ctx = ssl.create_default_context(cafile=self.tls_ca_file or None)
+            system_minimum = ctx.minimum_version
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            if system_minimum > ctx.minimum_version:
+                ctx.minimum_version = system_minimum
+        raw = socket.create_connection((self.host, self.port), timeout=self.timeout)
+        if ctx is not None:
             try:
                 sock: socket.socket | ssl.SSLSocket = ctx.wrap_socket(
                     raw, server_hostname=self.host,
@@ -455,6 +460,7 @@ class BuiltinNzbConfig:
     port: int = 563
     use_ssl: bool = True
     verify_tls: bool = True
+    tls_ca_file: str = ""
     username: str = ""
     password: str = ""
     connections: int = 8
@@ -534,6 +540,7 @@ class BuiltinNzbClient:
             port=self._config.port,
             use_ssl=self._config.use_ssl,
             verify_tls=self._config.verify_tls,
+            tls_ca_file=self._config.tls_ca_file,
             username=self._config.username,
             password=self._config.password,
             timeout=self._config.timeout,

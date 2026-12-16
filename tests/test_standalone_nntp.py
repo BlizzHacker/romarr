@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import socketserver
+import ssl
 import threading
 import time
 import zlib
@@ -533,3 +534,47 @@ def test_remove_timeout_retains_nzb_ledger_and_files(tmp_path, monkeypatch):
     assert not client.remove_download("active", delete_files=True)
     assert client.active_downloads()[0]["id"] == "active"
     assert payload.read_bytes() == b"partial"
+
+
+def test_nntps_rejects_disabled_verification_before_connecting(monkeypatch):
+    from romarr import nntp
+    def never_connect(*args, **kwargs):
+        pytest.fail("unverified connection attempted")
+    monkeypatch.setattr(nntp.socket, "create_connection", never_connect)
+    with pytest.raises(NntpError, match="TLS certificate verification is required"):
+        nntp.NntpConnection("news.example", verify_tls=False,
+                            username="u", password="p").connect()
+
+
+@pytest.mark.parametrize(("system_minimum", "expected_minimum"), [
+    (ssl.TLSVersion.TLSv1, ssl.TLSVersion.TLSv1_2),
+    (ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_2),
+    (ssl.TLSVersion.TLSv1_3, ssl.TLSVersion.TLSv1_3),
+])
+def test_nntps_uses_trusted_ca_and_hostname_validation(
+    tmp_path, monkeypatch, system_minimum, expected_minimum
+):
+    from romarr import nntp
+    calls = []
+    ca = str(tmp_path / "ca.pem")
+    class Context:
+        minimum_version = system_minimum
+        check_hostname = True
+        verify_mode = nntp.ssl.CERT_REQUIRED
+        def wrap_socket(self, raw, *, server_hostname):
+            assert server_hostname == "news.example"
+            assert self.minimum_version == expected_minimum
+            assert self.check_hostname and self.verify_mode == nntp.ssl.CERT_REQUIRED
+            calls.append("verified")
+            raise nntp.ssl.SSLCertVerificationError("wrong host")
+    class Raw:
+        def close(self):
+            calls.append("closed")
+    def context(*, cafile):
+        assert cafile == ca
+        return Context()
+    monkeypatch.setattr(nntp.ssl, "create_default_context", context)
+    monkeypatch.setattr(nntp.socket, "create_connection", lambda *a, **k: Raw())
+    with pytest.raises(nntp.ssl.SSLCertVerificationError):
+        nntp.NntpConnection("news.example", tls_ca_file=ca).connect()
+    assert calls == ["verified", "closed"]

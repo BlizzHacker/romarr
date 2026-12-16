@@ -62,6 +62,14 @@ def test_every_action_is_pinned_to_a_commit():
     assert not [u for u in uses if not re.fullmatch(r"[\w./-]+@[0-9a-f]{40}", u)]
 
 
+@pytest.mark.parametrize("name", ["android-build", "play"])
+def test_bundletool_downloads_allow_only_https(name):
+    """Keep bundletool downloads and their redirects HTTPS-only in both jobs."""
+    commands = re.findall(r"^\s*curl .*bundletool\.jar.*$", jobs()[name], flags=re.M)
+    assert len(commands) == 1
+    assert "--proto '=https' --proto-redir '=https'" in commands[0]
+
+
 def test_the_workflow_is_read_only_by_default():
     text = WORKFLOW.read_text(encoding="utf-8")
     assert re.search(r"^permissions:\n  contents: read\n", text, flags=re.M)

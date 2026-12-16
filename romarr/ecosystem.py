@@ -362,7 +362,7 @@ ECOSYSTEM: dict[str, list[Project]] = {
             "Redump",
             "The reference database of disc dumps, per-track -- the other "
             "half of verification.",
-            site="http://redump.org", tab="dats"),
+            site="https://redump.info", tab="dats"),
     ],
 }
 

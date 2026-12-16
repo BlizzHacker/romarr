@@ -82,3 +82,26 @@ def unmanaged_update_channel(monkeypatch):
     from romarr.app import ROMarr
 
     monkeypatch.setattr(ROMarr, "_installed_update_channel", lambda self: None)
+
+
+@pytest.fixture
+def managed_chromium():
+    """Launch the configured Chromium or Playwright's managed headless shell."""
+    import os
+
+    pw = pytest.importorskip("playwright.sync_api")
+    with pw.sync_playwright() as manager:
+        executable = os.environ.get("ROMARR_TEST_CHROMIUM")
+        # The managed runner installs the headless shell, which is distinct
+        # from Playwright's full Chromium executable_path. Test the actual
+        # headless launch and only skip a genuinely missing executable.
+        try:
+            browser = manager.chromium.launch(executable_path=executable)
+        except pw.Error as exc:
+            if "Executable doesn't exist" not in str(exc) or executable:
+                raise
+            pytest.skip("Chromium is not installed")
+        try:
+            yield pw, browser
+        finally:
+            browser.close()

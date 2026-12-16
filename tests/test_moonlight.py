@@ -310,17 +310,22 @@ def test_every_status_payload_carries_the_manual_warning():
     assert host.status()["pairing"]["manual"] == playability.PAIRING_IS_MANUAL
 
 
-def test_wolf_pending_requests_become_a_pin_page_url():
-    """Wolf logs that URL at startup with the secret in the fragment. Rebuilding
-    it beats telling an operator to go and read container logs."""
-    host = live(MoonlightHost("192.168.0.50", kind=WOLF), apps=[])
+@pytest.mark.parametrize("origin, expected", [
+    ("", ""),
+    ("http://wolf.example", ""),
+    ("https://user:password@wolf.example", ""),
+    ("https://wolf.example/?query", ""),
+    ("https://wolf.example:8443/", "https://wolf.example:8443/pin/#337327E8A6FC0C66"),
+])
+def test_wolf_pending_requests_only_advertise_configured_https_pin_page(origin, expected):
+    host = live(MoonlightHost("192.168.0.50", kind=WOLF,
+                              wolf_pin_base_url=origin), apps=[])
     host._wolf_get = lambda path: {"requests": [
         {"pair_secret": "337327E8A6FC0C66", "client_ip": "192.168.0.9"}]}
-
     pending = host.pairing().pending
     assert pending[0]["client_ip"] == "192.168.0.9"
-    assert pending[0]["pin_url"] == \
-        "http://192.168.0.50:47989/pin/#337327E8A6FC0C66"
+    assert pending[0]["pair_secret"] == "337327E8A6FC0C66"
+    assert pending[0]["pin_url"] == expected
 
 
 def test_sunshine_cannot_list_waiting_clients_and_says_so():
@@ -602,3 +607,82 @@ def test_the_status_page_renders_the_host_and_the_manual_step():
     assert "PIN sent. Check Moonlight to confirm pairing." in rendered
     assert "Connect with Moonlight" in rendered
     assert "m.connect_hint" in rendered
+
+
+@pytest.mark.parametrize("pin, presented, status, sent", [
+    (False, b"server-cert", 200, True),
+    (True, b"server-cert", 200, True),
+    (True, b"other-cert", 200, False),
+    (True, b"server-cert", 302, True),
+])
+def test_sunshine_authenticates_transport_before_sending_credentials(
+        tmp_path, monkeypatch, pin, presented, status, sent):
+    events = []
+    class Context:
+        check_hostname = True
+        verify_mode = playability.ssl.CERT_REQUIRED
+        def load_verify_locations(self, *, cadata):
+            events.append("trusted-certificate-loaded")
+    context = Context()
+    monkeypatch.setattr(playability.ssl, "create_default_context", lambda: context)
+    monkeypatch.setattr(playability.ssl, "PEM_cert_to_DER_cert", lambda pem: b"server-cert")
+    cert = tmp_path / "public.pem"
+    cert.write_text("-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----")
+    class Socket:
+        def getpeercert(self, *, binary_form):
+            assert binary_form
+            events.append("peer-certificate-checked")
+            return presented
+    class Connection:
+        sock = Socket()
+        def __init__(self, host, port, *, timeout, context):
+            assert host == "sunshine.example"
+            assert port == playability.SUNSHINE_WEB_PORT
+            assert context.verify_mode == playability.ssl.CERT_REQUIRED
+        def connect(self):
+            events.append("connected")
+        def request(self, method, path, *, body, headers):
+            assert method == "GET"
+            assert path == "/api/apps"
+            assert headers["Authorization"].startswith("Basic ")
+            events.append("credential-sent")
+        def getresponse(self):
+            return type("Response", (), {"status": status, "read": lambda self: b'{"apps":[]}'})()
+        def close(self):
+            events.append("closed")
+    monkeypatch.setattr(playability.http.client, "HTTPSConnection", Connection)
+    host = MoonlightHost("sunshine.example", kind=SUNSHINE, username="u",
+                         password="p", sunshine_cert_file=str(cert) if pin else "")
+    if not sent:
+        with pytest.raises(playability._NoWayIn, match="TLS verification failed"):
+            host._sunshine_get("/apps")
+    elif status == 302:
+        with pytest.raises(RuntimeError, match="HTTP 302"):
+            host._sunshine_get("/apps")
+    else:
+        assert host._sunshine_get("/apps") == {"apps": []}
+    assert ("credential-sent" in events) is sent
+    assert events.count("connected") == 1
+    assert events[-1] == "closed"
+    assert context.check_hostname is (not pin)
+    if pin and sent:
+        assert events.index("peer-certificate-checked") < events.index("credential-sent")
+
+
+def test_sunshine_certificate_validation_failure_does_not_retry(monkeypatch):
+    calls = []
+    class Connection:
+        def __init__(self, *args, **kwargs):
+            assert kwargs["context"].verify_mode == playability.ssl.CERT_REQUIRED
+        def connect(self):
+            calls.append("connect")
+            raise playability.ssl.SSLCertVerificationError("untrusted")
+        def request(self, *args, **kwargs):
+            pytest.fail("credentials sent on an unverified connection")
+        def close(self):
+            calls.append("close")
+    monkeypatch.setattr(playability.http.client, "HTTPSConnection", Connection)
+    host = MoonlightHost("sunshine.example", kind=SUNSHINE, username="u", password="p")
+    with pytest.raises(playability._NoWayIn, match="TLS verification failed"):
+        host._sunshine_get("/apps")
+    assert calls == ["connect", "close"]

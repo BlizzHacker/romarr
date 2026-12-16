@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 from .libraries import initial_library_kind, lite_install
 from .platforms import resolve, same_machine
@@ -2784,7 +2785,6 @@ DEVICE_PROFILES: list[dict] = [
 ]
 
 TRANSPORTS = ("local", "ssh", "rclone")
-STAGE_ROOT = "/tmp/romarr-stage"
 
 
 def _device(device_id: str) -> dict | None:
@@ -2855,8 +2855,11 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
                if str(r).strip()]
     ssh_host = str(spec.get("ssh_host") or profile.get("default_ssh_host") or "user@device.local").strip()
     token = profile["igir_token"]
-    stage = f"{STAGE_ROOT}/{device_id}"
-    output = f"{target_root}/{token}" if transport == "local" else f"{stage}/{token}"
+    # The operator runs the plan in their own shell. Each remote plan gets
+    # a fresh, private directory in that operator's home, never a shared /tmp path.
+    stage = f"~/.romarr-stage-{device_id}-{uuid.uuid4().hex}" if transport != "local" else ""
+    copy_root = f"{stage}/files" if stage else target_root
+    output = f"{copy_root}/{token}"
 
     commands = ["copy", "extract", "test", "report"]
     if mirror and transport == "local":
@@ -2884,17 +2887,39 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
 
     preview = quoted(build_igir_command({**igir_cfg, "commands": ["test", "report"], "dry_run": True}))
     copy = quoted(build_igir_command({**igir_cfg, "commands": commands}))
-
+    resume = ""
     transfer = ""
-    if transport == "ssh":
-        delete = " --delete-after" if mirror else ""
-        # rsync resolves a relative remote path from the login's home folder.
-        remote = target_root[2:] if target_root.startswith("~/") else target_root
-        transfer = (f"rsync -avz --progress{delete} {shlex.quote(stage + '/')} "
-                    f"{shlex.quote(ssh_host + ':' + remote + '/')}")
-    elif transport == "rclone":
-        verb = "sync" if mirror else "copy"
-        transfer = f"rclone {verb} {shlex.quote(stage + '/')} {shlex.quote(target_root + '/')} --progress"
+    if stage and not igir_cfg["dry_run"]:
+        stage_arg = shell_arg(stage)
+        ready_arg = shell_arg(f"{stage}/.complete")
+        files_dir = shell_arg(copy_root)
+        files_arg = shell_arg(copy_root + "/")
+        # Only reuse the operator's exact private directory. The completion
+        # marker sits outside the files sent to the device.
+        stage_check = (
+            f'test -n "$(find {stage_arg} -prune -type d '
+            '-user "$(id -un)" -perm 0700 -print)"'
+        )
+        complete_copy = f"{copy} && mkdir -m 700 -- {ready_arg}"
+        resume = (
+            f"{stage_check} && test ! -e {ready_arg} && test ! -L {files_dir} && {complete_copy}"
+        )
+        copy = f"mkdir -m 700 -- {stage_arg} && {complete_copy}"
+
+        if transport == "ssh":
+            delete = " --delete-after" if mirror else ""
+            # rsync resolves a relative remote path from the login's home folder.
+            remote = target_root[2:] if target_root.startswith("~/") else target_root
+            transfer = (f"rsync -avz --progress{delete} {files_arg} "
+                        f"{shlex.quote(ssh_host + ':' + remote + '/')}")
+        else:
+            verb = "sync" if mirror else "copy"
+            transfer = f"rclone {verb} {files_arg} {shlex.quote(target_root + '/')} --progress"
+        transfer = (
+            f"{stage_check} && test -d {ready_arg} && test ! -L {ready_arg} "
+            f"&& test -d {files_dir} && test ! -L {files_dir} "
+            f"&& {transfer} && {stage_check} && rm -r -- {stage_arg}"
+        )
 
     gamelist = (f"/api/v1/frontend/export?format={profile['gamelist_format']}"
                 if profile["gamelist_format"] in ("esde", "launchbox", "playnite") else "")
@@ -2904,8 +2929,11 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
         {"title": ("Copy verified games into the device folder" if transport == "local"
                    else "Copy verified games into a staging folder"), "command": copy},
     ]
+    if resume:
+        steps.append({"title": "Resume the staging copy if it was interrupted", "command": resume})
     if transfer:
-        steps.append({"title": "Send them to the device", "command": transfer})
+        steps.append({"title": "Send games to the device and remove the completed staging copy",
+                      "command": transfer})
     if gamelist:
         steps.append({"title": "Download the frontend's game list", "url": gamelist})
 
