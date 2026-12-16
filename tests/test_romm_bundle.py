@@ -68,6 +68,11 @@ def test_collision_and_symlink_destinations_preserve_library(tmp_path):
 
 
 def service_fixture(tmp_path,monkeypatch,names=None):
+    from romarr.scheduler import Scheduler
+    # Tests advance the import queue explicitly. The periodic importer may
+    # independently move the same row to import-review and persist it between
+    # the HTTP preview and the assertion that the preview left state alone.
+    monkeypatch.setattr(Scheduler, "start", lambda self: None)
     source=bundle(tmp_path,names) if names else bundle(tmp_path)
     service=ROMarr({"ROMARR_DATA":str(tmp_path/"state.json"),"ROMARR_API_KEY":"testkey"})
     row=QueueItem("Fixture Game","switch","bundle",1,"grabbed",download_id="fixture")
