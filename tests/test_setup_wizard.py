@@ -119,6 +119,30 @@ def test_gg_requestz_setup_only_reports_link_presence(server):
     assert svc.store.settings == before
 
 
+def test_gg_requestz_setup_detects_enabled_saved_companion_without_probing(server, monkeypatch):
+    base, svc = server
+    svc.ggrequestz_url = ""
+    url = "/api/v1/setup/status"
+    rows = [
+        {"id": "disabled", "type": "ggrequestz", "enable": False, "url": "https://disabled.example.test/"},
+        {"id": "blank", "type": "ggrequestz", "enable": True, "url": "  "},
+        {"id": "other", "type": "romm", "enable": True, "url": "https://other.example.test/"},
+    ]
+    svc.store.settings["libraries"] = rows
+    monkeypatch.setattr(svc, "ggrequestz", lambda: pytest.fail("setup must not probe GG Requestz"))
+    status, data = request(base, url, key="testkey")
+    assert status == 200 and data["ggrequestz_configured"] is False
+
+    rows.append({"id": "enabled", "type": "ggrequestz", "enable": True,
+                 "url": "https://requests.example.test/", "api_key": "sample-companion-key"})
+    before = json.dumps(svc.store.settings, sort_keys=True)
+    status, data = request(base, url, key="testkey")
+    assert status == 200 and data["ggrequestz_configured"] is True
+    assert "requests.example.test" not in json.dumps(data)
+    assert "sample-companion-key" not in json.dumps(data)
+    assert json.dumps(svc.store.settings, sort_keys=True) == before
+
+
 def test_authenticated_guide_can_be_skipped_and_reopened(server):
     base, _ = server
     assert request(base, "/api/v1/setup/status", key="testkey")[1]["suggested"]
