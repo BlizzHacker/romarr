@@ -17,17 +17,26 @@ def test_assistant_dock_click_drag_and_shared_history():
     }
     seen = []
     held = []
+    old_history = []
+    defer_history = False
 
     def fixture(route):
         method = route.request.method
         path = route.request.url.split("http://romarr.test", 1)[-1]
         if path == "/":
             return route.fulfill(content_type="text/html", body=ui.page())
+        if path == "/api/platforms":
+            return route.fulfill(json=[])
+        if path.startswith("/api/v1/game?"):
+            return route.fulfill(json={"items": [], "total": 0, "platforms": []})
         if path == "/api/v1/chat/config":
             return route.fulfill(json=cfg)
         if path == "/api/v1/chat/history":
             if method == "DELETE":
                 seen.clear()
+            elif defer_history and not old_history:
+                old_history.append(route)
+                return
             return route.fulfill(json={"enabled": True, "messages": seen, "pending": []})
         if path == "/api/v1/chat" and method == "POST":
             text = route.request.post_data_json["message"]
@@ -49,6 +58,7 @@ def test_assistant_dock_click_drag_and_shared_history():
         page = browser.new_page()
         page.route("**/*", fixture)
         page.goto("http://romarr.test/#library")
+        pw.expect(page.locator("#page")).to_contain_text("No games returned by the library.")
         fab = page.locator("#chat-dock-fab")
         dock = page.locator("#chat-dock")
         fab.click()
@@ -77,10 +87,25 @@ def test_assistant_dock_click_drag_and_shared_history():
         held.pop().fulfill(content_type="application/x-ndjson",
                            body='{"type":"text","delta":"Delayed reply"}\n')
         pw.expect(page.locator("#chat-log")).to_contain_text("Delayed reply")
-        page.locator("#chat-clear").click()
+        defer_history = True
+        with page.expect_request(
+            lambda r: r.url.endswith("/api/v1/chat/history") and r.method == "GET"
+        ):
+            page.locator("#chat-clear").click()
         pw.expect(page.locator("#chat-log")).not_to_contain_text("From Hub")
+        page.locator("#chat-input").fill("After clear")
+        page.locator("#chat-send").click()
+        pw.expect(page.locator("#chat-log")).to_contain_text("Test reply")
+        pw.expect(page.locator("#chat-send")).to_be_enabled()
+        assert len(old_history) == 1
+        with page.expect_event("requestfinished", lambda r: r.url.endswith("/api/v1/chat/history")):
+            old_history.pop().fulfill(json={"enabled": True, "messages": [], "pending": []})
+        defer_history = False
+        page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        pw.expect(page.locator("#chat-log")).to_contain_text("After clear")
         page.evaluate("location.hash = 'library'")
         fab.click()
+        pw.expect(page.locator("#cd-body")).to_contain_text("After clear")
         pw.expect(page.locator("#cd-body")).not_to_contain_text("From dock")
         page.locator("#cd-close").click()
 

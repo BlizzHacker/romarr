@@ -7715,10 +7715,10 @@ RENDER.assistant=async()=>{
   let refresh=0;
   CHAT_REFRESH_ASSISTANT=async()=>{
     if(!chatCurrent(version)) return;
-    const ticket=++refresh;
+    const ticket=++refresh, startedAt=CHAT_REVISION;
     try{
       const next=await j('/api/v1/chat/history');
-      if(!CHAT_BUSY&&chatCurrent(version)&&ticket===refresh)
+      if(!CHAT_BUSY&&chatCurrent(version)&&ticket===refresh&&startedAt===CHAT_REVISION)
         chatRenderHistory(next.messages||[],next.pending||[],version);
     }catch(_){}
   };
