@@ -13177,6 +13177,56 @@ const SETUP={step:0,mode:'organize',initialized:false,picked:false,automatic:fal
 const setupDatState=state=>state.dat_loading
   ?'<p class="help"><b>Loading DATs…</b> Verification starts when they are ready.</p>'
   :(state.dat_loaded?'<p class="help"><b>'+fmt(state.dat_loaded)+' DAT(s) loaded</b> · '+fmt(state.dat_games)+' games</p>':'');
+
+function guidedRommSetup(hubAvailable,ggConfigured){
+  const guide=[
+    'ROMarr + RomM + ROM Hub: single-user Docker Compose setup',
+    '',
+    '1. On a Docker host you manage, start from the official RomM Quick Start:',
+    '   https://docs.romm.app/latest/getting-started/quick-start/',
+    '   Pick a published RomM release: https://github.com/rommapp/romm/releases',
+    '   Use the Compose example from that release, not a different release or a floating latest tag.',
+    '   Record the RomM, database and cache image tags or digests before you start.',
+    '',
+    '2. Keep the database and cache on the Compose network: do not publish their ports.',
+    '   For same-host browser access only, bind RomM as 127.0.0.1:3000:8080.',
+    '   For container-to-container access, place both apps on a trusted shared Docker network.',
+    '   Use the RomM service name and container port from inside ROMarr (e.g. http://romm:8080).',
+    '   If accessing across hosts, use a trusted private HTTPS endpoint; do not expose raw service ports.',
+    '   Set unique database credentials and a separate RomM app secret per the official guide.',
+    '   Keep secrets in local configuration, outside source control; never paste them into a URL.',
+    '',
+    '3. Review the mounts and start Compose yourself only after checking the configuration.',
+    '   Mount the same ROM library into both apps. Different container paths are OK; enter',
+    '   the path ROMarr can see and grant writes only if you want ROMarr to import.',
+    '   Sign in to RomM, then in ROMarr open Libraries, choose RomM, enter its address,',
+    '   and use Test before saving. Enter credentials only in the connection form.',
+    '',
+    '4. In ROMarr open Plugins. If ROM Hub is missing, use the installation instructions there.',
+    '   Browse a trusted catalog, review the source and requested permissions, then install only',
+    '   what you choose. If using plugins for downloads, configure the ROM Hub download client',
+    '   and press Test. Manual downloads remain a separate choice.',
+    '   ROM Hub source and release history: https://github.com/BlizzHacker/rom-hub',
+    '',
+    'This plan does not deploy services, create credentials, test hosts, or install any plugins.'
+  ].join('\n');
+  return '<details class="panel-note" style="margin:12px 0"><summary>Set up RomM and ROM Hub</summary>'
+    +'<p class="help">Start with a private Docker Compose deployment, or connect a RomM server you already run. Opening this guide changes nothing.</p>'
+    +'<ol><li>Choose a published RomM version and follow its official Docker Compose guide. Keep database and cache ports private; generate credentials separately.</li>'
+    +'<li>Open Libraries, select RomM, and use Test before saving. From a container, use the service address it can reach, not its own localhost.</li>'
+    +'<li>'+ (hubAvailable?'ROM Hub is available.':'ROM Hub is not detected here; open Plugins for installation instructions.')
+    +' Review plugin source and permissions before installing. Use Download Clients to test a ROM Hub client if you want downloads.</li></ol>'
+    +'<div class="row" style="flex-wrap:wrap;gap:8px">'
+    +'<a class="btn ghost" href="data:text/plain;charset=utf-8,'+encodeURIComponent(guide)+'" download="romarr-romm-setup.txt">Download setup plan</a>'
+    +'<a class="btn ghost" href="#libraries">Open Libraries</a><a class="btn ghost" href="#hub">Open Plugins</a>'
+    +'<a class="btn ghost" href="#clients">Open Download Clients</a></div>'
+    +'<h4>Optional: GG Requestz</h4><p class="help">'
+    +(ggConfigured?'Service link configured. Request delivery has not been verified.':'Service link not configured. You can skip GG Requestz.')
+    +' After deploying GG Requestz, open System Status and find GG Requestz requests to configure its webhook. This guide does not copy or display credentials.</p>'
+    +'<div class="row" style="flex-wrap:wrap;gap:8px"><a class="btn ghost" href="#status">Open System Status</a>'
+    +'<a class="btn ghost" href="https://github.com/XTREEMMAK/ggrequestz/blob/main/docs/setup/QUICKSTART.md" target="_blank" rel="noopener noreferrer">GG Requestz Quick Start</a></div></details>';
+}
+
 RENDER.setup=async()=>{
   const version=typeof pageVersion==='number'?pageVersion:null;
   const current=()=>version===null||(version===pageVersion&&activePage==='setup');
@@ -13237,13 +13287,14 @@ RENDER.setup=async()=>{
       +'<div class="pick"><button data-setup-mode="organize" '+(profileLocked?'disabled':'')+' aria-pressed="'+(!mustChoose&&SETUP.mode==='organize')+'">ROMarr Lite - I already have ROMs<small>Organize, import, and verify files you already have. Starts with a library-focused menu; you can reveal integration tools at any time.</small></button>'
       +'<button data-setup-mode="download" '+(profileLocked?'disabled':'')+' aria-pressed="'+(!mustChoose&&SETUP.mode==='download')+'">ROMarr Full - Find and download games<small>Choose a library, download client, and search sources. Nothing connects or starts downloading just because you choose Full.</small></button></div>'
       +'<p class="help" style="margin-top:16px"><b>ROMarr finds, checks and organizes games.</b> Your emulator plays them. <b>RomM</b> is an optional library frontend with playback support for supported systems. If you already use Sonarr or Radarr, the search-and-import workflow will feel familiar.</p>';
-    content+='<div class="row" style="margin:12px 0 16px"><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></div><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p><p class="help">If a full ROMarr server feels like a bit much, you’re always welcome to use our <a href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">standalone qBittorrent plugin ↗</a> directly with qBittorrent instead.</p>';
+    content+=guidedRommSetup(state.hub_available,state.ggrequestz_configured)+'<div class="row" style="margin:12px 0 16px"><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></div><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p><p class="help">If a full ROMarr server feels like a bit much, you’re always welcome to use our <a href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">standalone qBittorrent plugin ↗</a> directly with qBittorrent instead.</p>';
   }else if(active===1){
     content='<h3>Where should your ROMs live?</h3><p class="help">Use a plain folder, or connect RomM, Jellyfin / JellyEmu, Gaseous, Retrom, or another supported library. Your existing files stay in place when you add a library.</p>'
       +added(state.libraries)
       +'<div class="row">'+action('setup-folder','Use a folder')+action('setup-library','Connect a library server')+'</div>'
       +'<p class="help">Choose the path ROMarr can see, such as <code>/roms</code>. If you use Docker, mount your ROM folder into the container first. Use <b>Test</b> in the form to check the path before saving.</p>'
       +'<p class="help">You can preview files in <a href="#manualimport">Manual Import</a> before copying them into your library. Review the platform and destination first. DAT-verified single files can use the canonical name; multi-file disc sets keep their referenced filenames.</p>'
+      +guidedRommSetup(state.hub_available,state.ggrequestz_configured)
       +'<h4 style="margin-top:20px">New to RomM? Set up a beautiful self-hosted library</h4>'
       +'<p class="help"><b><a href="https://romm.app" target="_blank" rel="noopener">RomM</a></b> is an open-source, self-hosted ROM manager and browser player that pairs seamlessly with ROMarr. Every verified game you organize can trigger a RomM library scan automatically with box art, metadata, saves, and handheld companions (Argosy, Grout, Playnite). <i>ROMarr is an independent community tool and is not affiliated with or endorsed by the RomM team.</i></p>'
       +'<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">'

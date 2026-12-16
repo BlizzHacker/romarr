@@ -3317,6 +3317,8 @@ class ROMarr:
             "dat_games": sum(len(dat.games) for dat in self._dats_now().dats),
             "dat_loading": self.dats_status()["loading"],
             "hub_available": hub.available(),
+            # Only a configured service link, not proof of webhook delivery.
+            "ggrequestz_configured": bool(self.ggrequestz_url.strip()),
         }
 
     def finish_setup_guide(self, mode: str = "organize", *, profile=None,

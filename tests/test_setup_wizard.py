@@ -104,6 +104,21 @@ def test_setup_routes_require_authentication(server, path, method, body):
     assert not svc.store.settings.get("_setup_guide")
 
 
+def test_gg_requestz_setup_only_reports_link_presence(server):
+    base, svc = server
+    url = "/api/v1/setup/status"
+    status, data = request(base, url, key="testkey")
+    assert status == 200 and data["ggrequestz_configured"] is False
+
+    svc.ggrequestz_url = "https://requests.example.test/"
+    before = dict(svc.store.settings)
+    status, data = request(base, url, key="testkey")
+    assert status == 200 and data["ggrequestz_configured"] is True
+    assert "requests.example.test" not in json.dumps(data)
+    assert "testkey" not in json.dumps(data)
+    assert svc.store.settings == before
+
+
 def test_authenticated_guide_can_be_skipped_and_reopened(server):
     base, _ = server
     assert request(base, "/api/v1/setup/status", key="testkey")[1]["suggested"]

@@ -818,6 +818,8 @@ def _guide_contracts(paths: dict) -> None:
                 "library_path": {"type": "string"}, "dat_path": {"type": "string"},
                 "dat_loaded": {"type": "integer"}, "dat_games": {"type": "integer"},
                 "hub_available": {"type": "boolean"},
+                "ggrequestz_configured": {"type": "boolean", "description":
+                    "GG Requestz service link is configured; webhook delivery is not checked."},
                 **{key: {"type": "array", "items": checklist_row}
                    for key in ("libraries", "download_clients", "indexers")},
             },

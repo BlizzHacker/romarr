@@ -601,6 +601,12 @@ status page says so and names the Settings page as the fix.
 
 ### Connect GG Requestz
 
+Use the optional GG Requestz step in ROMarr’s Setup Guide to find this
+handoff. If you do not have GG Requestz installed, see its
+[official quickstart](https://github.com/XTREEMMAK/ggrequestz/blob/main/docs/setup/QUICKSTART.md).
+The guide reports whether the service link is configured; it does not
+send a test request, confirm delivery, or change approval settings.
+
 Request delivery is configured on the **GG Requestz side**. ROMarr's
 `GGREQUESTZ_URL` only adds and checks the link shown on the System page; it does
 not tell GG Requestz where to send anything. Open **System → GG Requestz
