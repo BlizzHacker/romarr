@@ -1,0 +1,98 @@
+"""Browser proof for both entry points to the shared assistant conversation."""
+import os
+
+import pytest
+
+from romarr import ui
+
+
+def test_assistant_dock_click_drag_and_shared_history():
+    """Run with Playwright and either Chromium or ROMARR_TEST_CHROMIUM."""
+    pw = pytest.importorskip("playwright.sync_api")
+    cfg = {
+        "enabled": True, "provider": "test", "providers": [{"id": "test", "label": "Mock"}],
+        "model": "mock", "base_url": "", "tool_mode": "none", "max_steps": 1,
+        "max_tokens": 100, "token_budget": 1000,
+        "limits": {k: [1, 1000] for k in ("max_steps", "max_tokens", "token_budget")},
+    }
+    seen = []
+    held = []
+
+    def fixture(route):
+        method = route.request.method
+        path = route.request.url.split("http://romarr.test", 1)[-1]
+        if path == "/":
+            return route.fulfill(content_type="text/html", body=ui.page())
+        if path == "/api/v1/chat/config":
+            return route.fulfill(json=cfg)
+        if path == "/api/v1/chat/history":
+            if method == "DELETE":
+                seen.clear()
+            return route.fulfill(json={"enabled": True, "messages": seen, "pending": []})
+        if path == "/api/v1/chat" and method == "POST":
+            text = route.request.post_data_json["message"]
+            if text == "Across navigation":
+                held.append(route)
+                return
+            seen.extend([{"role": "user", "content": text}, {"role": "assistant", "content": "Test reply"}])
+            return route.fulfill(content_type="application/x-ndjson",
+                                 body='{"type":"text","delta":"Test reply"}\n')
+        if path.startswith("/api/"):
+            return route.fulfill(json={})
+        return route.abort()
+
+    with pw.sync_playwright() as manager:
+        executable = os.environ.get("ROMARR_TEST_CHROMIUM")
+        if not executable and not os.path.isfile(manager.chromium.executable_path):
+            pytest.skip("Chromium is not installed")
+        browser = manager.chromium.launch(executable_path=executable)
+        page = browser.new_page()
+        page.route("**/*", fixture)
+        page.goto("http://romarr.test/#library")
+        fab = page.locator("#chat-dock-fab")
+        dock = page.locator("#chat-dock")
+        fab.click()
+        pw.expect(dock).to_be_visible()
+        page.locator("#cd-input").fill("From dock")
+        page.locator("#cd-send").click()
+        pw.expect(page.locator("#cd-body")).to_contain_text("Test reply")
+        page.locator("#cd-full").click()
+        pw.expect(page.locator("#chat-log")).to_contain_text("From dock")
+        page.locator("#chat-input").fill("From Hub")
+        page.locator("#chat-send").click()
+        pw.expect(page.locator("#chat-log")).to_contain_text("From Hub")
+        pw.expect(page.locator("#chat-send")).to_be_enabled()
+        page.evaluate("location.hash = 'library'")
+        fab.click()
+        pw.expect(page.locator("#cd-body")).to_contain_text("From Hub")
+        page.locator("#cd-input").fill("Across navigation")
+        with page.expect_request("**/api/v1/chat"):
+            page.locator("#cd-send").click()
+        page.locator("#cd-full").click()
+        pw.expect(page.locator("#chat-send")).to_be_disabled()
+        assert len(held) == 1
+        pw.expect(page.locator("#chat-clear")).to_be_disabled()
+        seen.extend([{"role": "user", "content": "Across navigation"},
+                     {"role": "assistant", "content": "Delayed reply"}])
+        held.pop().fulfill(content_type="application/x-ndjson",
+                           body='{"type":"text","delta":"Delayed reply"}\n')
+        pw.expect(page.locator("#chat-log")).to_contain_text("Delayed reply")
+        page.locator("#chat-clear").click()
+        pw.expect(page.locator("#chat-log")).not_to_contain_text("From Hub")
+        page.evaluate("location.hash = 'library'")
+        fab.click()
+        pw.expect(page.locator("#cd-body")).not_to_contain_text("From dock")
+        page.locator("#cd-close").click()
+
+        box = fab.bounding_box()
+        x, y = box["x"] + box["width"]/2, box["y"] + box["height"]/2
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x - 100, y - 50, steps=6)
+        page.mouse.up()
+        pw.expect(dock).to_be_hidden()
+        assert page.evaluate("localStorage.getItem('romarr.chatFabPos')")
+        fab.focus()
+        page.keyboard.press("Enter")
+        pw.expect(dock).to_be_visible()
+        browser.close()

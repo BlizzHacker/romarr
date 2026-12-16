@@ -7587,7 +7587,17 @@ RENDER.portal=async()=>{
 // Chat Agent: provider setup and a streaming chat with ROMarr's own tools.
 // Replies stream as NDJSON; tool calls and their results render inline, and
 // actions that change something wait for the Confirm button here.
-let CHAT_BUSY=false;
+let CHAT_BUSY=false, CHAT_REVISION=0, CHAT_REFRESH_ASSISTANT=null;
+function chatSync(busy,source,version){
+  CHAT_BUSY=busy;
+  if(!busy) CHAT_REVISION++;
+  const send=$('#chat-send'), clear=$('#chat-clear');
+  if(send) send.disabled=busy;
+  if(clear) clear.disabled=busy;
+  if(!busy&&CHAT_REFRESH_ASSISTANT&&(source!=='assistant'||!chatCurrent(version)))
+    CHAT_REFRESH_ASSISTANT();
+  window.dispatchEvent(new CustomEvent('romarr:chat-sync',{detail:{busy,source}}));
+}
 const chatCurrent=v=>activePage==='assistant'&&pageVersion===v;
 const chatJson=s=>{try{return JSON.stringify(JSON.parse(s),null,2);}catch(_){return String(s||'');}};
 function chatToolHtml(name,args,result,ok){
@@ -7635,8 +7645,8 @@ function chatRenderHistory(messages,pending,version){
   if(!messages.length) chatAppend('<span class="help">Ask about your library: “what is missing from my SNES set?”, “find Chrono Trigger for snes”, “why was that release refused?”.</span>','chat-bot');
 }
 async function chatSend(url,payload,version){
-  if(CHAT_BUSY) return; CHAT_BUSY=true;
-  const send=$('#chat-send'); if(send) send.disabled=true;
+  if(CHAT_BUSY) return;
+  chatSync(true,'assistant',version);
   let bot=null, tools={};
   const textNode=()=>{if(!bot) bot=chatAppend('','chat-bot'); return bot;};
   try{
@@ -7645,7 +7655,8 @@ async function chatSend(url,payload,version){
     const reader=r.body.getReader(), dec=new TextDecoder(); let buf='';
     for(;;){
       const {value,done}=await reader.read(); if(done) break;
-      if(!chatCurrent(version)){reader.cancel();return;}
+      // Let the server finish and persist the conversation after navigation.
+      if(!chatCurrent(version)) continue;
       buf+=dec.decode(value,{stream:true}); let nl;
       while((nl=buf.indexOf('\n'))>=0){
         const line=buf.slice(0,nl).trim(); buf=buf.slice(nl+1); if(!line) continue;
@@ -7659,8 +7670,8 @@ async function chatSend(url,payload,version){
       }
       const log=$('#chat-log'); if(log) log.scrollTop=log.scrollHeight;
     }
-  }catch(err){chatAppend(`<div class="panel-note panel-warn">${esc(err.message||err)}</div>`,'chat-bot');}
-  finally{CHAT_BUSY=false; const s=$('#chat-send'); if(s) s.disabled=false;}
+  }catch(err){if(chatCurrent(version)) chatAppend(`<div class="panel-note panel-warn">${esc(err.message||err)}</div>`,'chat-bot');}
+  finally{chatSync(false,'assistant',version);}
 }
 function chatForm(){
   const v=k=>$('#chat-'+k);
@@ -7670,7 +7681,7 @@ function chatForm(){
     token_budget:Number(v('token_budget').value)};
 }
 RENDER.assistant=async()=>{
-  const version=pageVersion;
+  const version=pageVersion, revision=CHAT_REVISION;
   $('#page').innerHTML='<div class="empty">Loading the chat agent…</div>';
   let cfg,hist;
   try{
@@ -7701,6 +7712,19 @@ RENDER.assistant=async()=>{
     <div class="row" style="gap:8px;margin-top:10px"><textarea id="chat-input" rows="2" maxlength="4000" style="flex:1" placeholder="${hist.enabled?'Ask ROMarr…':'Enable the chat agent above first'}"></textarea><button class="btn" id="chat-send">Send</button></div>
   </div>`;
   chatRenderHistory(hist.messages||[],hist.pending||[],version);
+  let refresh=0;
+  CHAT_REFRESH_ASSISTANT=async()=>{
+    if(!chatCurrent(version)) return;
+    const ticket=++refresh;
+    try{
+      const next=await j('/api/v1/chat/history');
+      if(!CHAT_BUSY&&chatCurrent(version)&&ticket===refresh)
+        chatRenderHistory(next.messages||[],next.pending||[],version);
+    }catch(_){}
+  };
+  $('#chat-send').disabled=CHAT_BUSY;
+  $('#chat-clear').disabled=CHAT_BUSY;
+  if(revision!==CHAT_REVISION&&!CHAT_BUSY) CHAT_REFRESH_ASSISTANT();
   const say=t=>{const m=$('#chat-msg'); if(m) m.textContent=t;};
   const post=(url,body)=>fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(r=>r.json());
   $('#chat-load').onclick=async()=>{say('Asking the provider…');
@@ -7718,8 +7742,16 @@ RENDER.assistant=async()=>{
     if(!chatCurrent(version)) return;
     if(!r.ok){say(d.error||'Could not save.');return;}
     say('Saved.'); go('assistant');};
-  $('#chat-clear').onclick=async()=>{await fetch('/api/v1/chat/history',{method:'DELETE'});
-    if(chatCurrent(version)) chatRenderHistory([],[],version);};
+  $('#chat-clear').onclick=async()=>{
+    if(CHAT_BUSY) return;
+    chatSync(true,'clear',version);
+    try{
+      const r=await fetch('/api/v1/chat/history',{method:'DELETE'});
+      if(!r.ok) throw new Error('Could not clear the conversation.');
+      if(chatCurrent(version)) chatRenderHistory([],[],version);
+    }catch(err){if(chatCurrent(version)) say(err.message);}
+    finally{chatSync(false,'clear',version);}
+  };
   const submit=()=>{const box=$('#chat-input'); const text=box.value.trim(); if(!text||CHAT_BUSY) return;
     box.value=''; chatAppend(esc(text),'chat-user'); chatSend('/api/v1/chat',{message:text},version);};
   $('#chat-send').onclick=submit;
@@ -18253,7 +18285,7 @@ JS += r"""
       const body=document.getElementById('cd-body');
       const input=document.getElementById('cd-input');
       const sendBtn=document.getElementById('cd-send');
-      let loaded=false, loading=false, busy=false, suppressClick=false;
+      let loading=false, suppressClick=false;
       const isHidden=()=>{try{return localStorage.getItem(HIDE_KEY)==='1';}catch{return false;}};
       const readPos=()=>{try{const p=JSON.parse(localStorage.getItem(POS_KEY)||'null');return p&&typeof p.left==='number'&&typeof p.top==='number'?p:null;}catch{return null;}};
       const savePos=p=>{try{if(p)localStorage.setItem(POS_KEY,JSON.stringify(p));else localStorage.removeItem(POS_KEY);}catch{}};
@@ -18290,16 +18322,19 @@ JS += r"""
       // Drag-to-move with 6px threshold so normal clicks still open chat cleanly
       let drag=null;
       fabWrap.addEventListener('pointerdown',e=>{
-        if(e.button!==0||(fabHide&&fabHide.contains(e.target))) return;
+        if(!e.isPrimary||e.button!==0||(fabHide&&fabHide.contains(e.target))) return;
+        suppressClick=false;
         const r=fabWrap.getBoundingClientRect();
         drag={id:e.pointerId,sx:e.clientX,sy:e.clientY,ox:r.left,oy:r.top,moved:false};
-        try{fabWrap.setPointerCapture(e.pointerId);}catch{}
       });
-      fabWrap.addEventListener('pointermove',e=>{
+      window.addEventListener('pointermove',e=>{
         if(!drag||e.pointerId!==drag.id) return;
         const dx=e.clientX-drag.sx, dy=e.clientY-drag.sy;
         if(!drag.moved&&Math.hypot(dx,dy)<6) return;
-        drag.moved=true;
+        if(!drag.moved){
+          drag.moved=true;
+          try{fabWrap.setPointerCapture(e.pointerId);}catch{}
+        }
         fabWrap.classList.add('dragging');
         applyPos({left:drag.ox+dx,top:drag.oy+dy});
       });
@@ -18316,8 +18351,9 @@ JS += r"""
           setTimeout(()=>{suppressClick=false;},0);
         }
       };
-      fabWrap.addEventListener('pointerup',endDrag);
-      fabWrap.addEventListener('pointercancel',endDrag);
+      window.addEventListener('pointerup',endDrag);
+      window.addEventListener('pointercancel',endDrag);
+      fabWrap.addEventListener('lostpointercapture',endDrag);
       if(fabHide){
         fabHide.onclick=e=>{
           e.stopPropagation();
@@ -18349,7 +18385,7 @@ JS += r"""
           +'<div class="row" style="margin-top:6px;gap:6px"><button type="button" class="mini accent" data-cdok>Confirm</button>'
           +'<button type="button" class="mini" data-cdno>Cancel</button></div>','bot');
         const answer=approve=>{
-          if(busy||loading) return;
+          if(CHAT_BUSY||loading) return;
           box.querySelectorAll('button').forEach(b=>b.disabled=true);
           streamChat('/api/v1/chat/confirm',{id:ev.id,approve});
         };
@@ -18372,13 +18408,14 @@ JS += r"""
         if(sg) sg.onclick=()=>{dock.hidden=true;syncDockVisibility();go('assistant');};
       };
       const loadDock=async()=>{
-        if(loaded||loading) return;
+        if(CHAT_BUSY||loading) return;
+        const revision=CHAT_REVISION;
         loading=true;
         if(sendBtn) sendBtn.disabled=true;
         body.innerHTML='<div class="help">Connecting to ROMarr AI…</div>';
         try{
           const hist=await j('/api/v1/chat/history');
-          loaded=true;
+          if(CHAT_BUSY||revision!==CHAT_REVISION) return;
           const msgs=hist.messages||[];
           if(!msgs.length){renderWelcome(!!hist.enabled);return;}
           body.innerHTML='';
@@ -18388,11 +18425,14 @@ JS += r"""
           });
           (hist.pending||[]).forEach(addConfirm);
         }catch(_){renderWelcome(false);}
-        finally{loading=false; if(sendBtn&&!busy) sendBtn.disabled=false;}
+        finally{
+          loading=false; sendBtn.disabled=CHAT_BUSY;
+          if(!CHAT_BUSY&&revision!==CHAT_REVISION&&!dock.hidden) loadDock();
+        }
       };
       const streamChat=async(url,payload)=>{
-        if(busy||loading) return;
-        busy=true; if(sendBtn) sendBtn.disabled=true;
+        if(CHAT_BUSY||loading) return;
+        chatSync(true,'dock');
         let bot=null;
         const botNode=()=>{if(!bot) bot=addMsg('','bot md'); return bot;};
         try{
@@ -18413,15 +18453,19 @@ JS += r"""
             body.scrollTop=body.scrollHeight;
           }
         }catch(err){addMsg('<span style="color:var(--bad)">'+esc(err.message||err)+'</span>','bot');}
-        finally{busy=false; if(sendBtn&&!loading) sendBtn.disabled=false;}
+        finally{chatSync(false,'dock');}
       };
       const submitDock=()=>{
         const text=(input.value||'').trim();
-        if(!text||busy||loading) return;
+        if(!text||CHAT_BUSY||loading) return;
         input.value='';
         addMsg(esc(text),'user');
         streamChat('/api/v1/chat',{message:text});
       };
+      window.addEventListener('romarr:chat-sync',e=>{
+        sendBtn.disabled=e.detail.busy||loading;
+        if(!e.detail.busy&&e.detail.source!=='dock'&&!dock.hidden) loadDock();
+      });
       fab.onclick=()=>{if(suppressClick)return;fabWrap.hidden=true;dock.hidden=false;dock.classList.remove('min');loadDock();input.focus();};
       document.getElementById('cd-min').onclick=()=>dock.classList.toggle('min');
       document.getElementById('cd-close').onclick=()=>{dock.hidden=true;syncDockVisibility();};
