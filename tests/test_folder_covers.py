@@ -801,9 +801,8 @@ def test_cover_shutdown_cancels_queued_and_flushes():
     assert worker.wait(1) and seen == [{"n": 1}] and saves == [1]
 
 
-def test_a_looked_up_game_gets_its_year_and_genres_without_a_refresh(tmp_path, lib):
-    """A background lookup can identify a game long after the refresh that
-    listed it; what it found shows at once, not at the next refresh."""
+def test_a_looked_up_game_gets_its_year_and_genres_on_the_next_scan(tmp_path, lib):
+    """Background identity writes preserve the current snapshot until a scan."""
     from romarr.metadata import GameInfo
 
     class Provider(FakeMetadata):
@@ -816,11 +815,16 @@ def test_a_looked_up_game_gets_its_year_and_genres_without_a_refresh(tmp_path, l
     service = make_service(tmp_path, lib, [game])
     service.metadata = Provider({})
     before = service._library_cache
+    service._library_force = False
     service.library_view(limit=10)
     assert service._cover_lookups.wait(5)      # returns after the worker's final flush
+    assert service._library_cache is before
+    assert service._library_force
+    generation = getattr(service, "_library_generation", 0)
+    service._publish_if_current(generation, service._with_identities([game]), "", partial=False)
     [row] = service._library_cache[0]
     assert (row.year, row.genres) == (2008, ("Racing",))
-    assert service._library_cache[1] == before[1]     # the snapshot keeps its age
+    service.close()
 
 
 def test_a_miss_from_older_identification_is_asked_again(tmp_path, lib):
