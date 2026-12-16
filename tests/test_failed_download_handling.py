@@ -467,3 +467,16 @@ def test_searching_again_replaces_the_last_failed_search(tmp_path, monkeypatch):
                       ("FIFA 16", "failed")]
     attempts = [e for e in service.store.events if e.kind == "failed"]
     assert len(attempts) == 4
+
+
+def test_a_replaced_failed_search_keeps_its_place(tmp_path, monkeypatch):
+    """Rows after it keep their index, so a Remove sent from a page drawn
+    before the second search still hits the row it was meant for."""
+    from romarr.app import ROMarr
+
+    service = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json")})
+    monkeypatch.setattr(service, "_search_releases", lambda game, platform: [])
+    service.request("Forza Horizon 2", "xbox360")
+    service.request("FIFA 16", "xbox360")
+    service.request("Forza Horizon 2", "xbox360")
+    assert [q.game for q in service.store.queue] == ["Forza Horizon 2", "FIFA 16"]

@@ -1169,8 +1169,14 @@ class Store:
                     and row.external_request_id == item.external_request_id)
 
         with self._lock:
-            self.queue = [row for row in self.queue if not same(row)]
-            self.queue.append(item)
+            # In the old row's place, so later rows keep their index and an
+            # action sent from a page drawn before this one hits its row.
+            at = next((i for i, row in enumerate(self.queue) if same(row)), None)
+            if at is None:
+                self.queue.append(item)
+            else:
+                self.queue[at] = item
+                self.queue[at + 1:] = [row for row in self.queue[at + 1:] if not same(row)]
             self._trim_queue_locked()
         self.save()
         return item
