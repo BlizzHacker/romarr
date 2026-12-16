@@ -527,3 +527,35 @@ def test_unofficial_hub_opt_in_adds_only_preset_through_http(tmp_path, monkeypat
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_setup_plan_is_selectable_without_data_url_navigation():
+    import html
+    import re
+    import shutil
+    import subprocess
+    from urllib.parse import unquote
+
+    from romarr import ui
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node.js needed for the guide rendering check")
+    start = ui.JS.index("function guidedRommSetup(")
+    end = ui.JS.index("RENDER.setup=async()=>", start)
+    esc_start = ui.JS.index("const esc=")
+    # Extract the complete two-line escaping function used by the UI.
+    esc_end = ui.JS.index("\n", ui.JS.index("[c]));", esc_start))
+    result = subprocess.run(
+        [node, "-"],
+        input=ui.JS[esc_start:esc_end] + "\n" + ui.JS[start:end]
+        + "\nconsole.log(guidedRommSetup(true, false));\n",
+        encoding="utf-8", text=True, capture_output=True, check=True, timeout=10,
+    )
+    markup = result.stdout
+    inline = re.search(r'<textarea [^>]+readonly[^>]*>(.*?)</textarea>', markup, re.S)
+    download = re.search(r'href="data:text/plain;charset=utf-8,([^"]+)" download=', markup)
+    assert inline and download
+    assert html.unescape(inline.group(1)) == unquote(download.group(1))
+    assert "RomM + ROM Hub: single-user Docker Compose setup" in inline.group(1)
+    assert "Show Advanced" in markup and "GG Requestz Webhook" in markup

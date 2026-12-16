@@ -13220,7 +13220,7 @@ const SETUP_INTEGRATION_GUIDES=[
   ['qBittorrent, other torrent clients and Usenet clients','Downloads','clients','Choose your existing client. Use its connection test and make sure the completed-download path is visible to ROMarr.'],
   ['Direct HTTP and ROM Hub','Downloads','clients','Review the existing installer or plugin choices in Download Clients and Plugins. This guide does not enable any engine, source or download.'],
   ['RomM, folder libraries and companion servers','Libraries','libraries','Use a folder or select your supported server in Libraries, then use Test before saving. Open the RomM and ROM Hub setup card for a private Compose plan.'],
-  ['GG Requestz','Requests','status','Use the GG Requestz section in System Status to review webhook setup. A configured link does not prove request delivery.','https://github.com/XTREEMMAK/ggrequestz/blob/main/docs/setup/QUICKSTART.md'],
+  ['GG Requestz','Requests','status','Open System Status, select Show Advanced, then find GG Requestz Webhook. A configured link does not prove request delivery.','https://github.com/XTREEMMAK/ggrequestz/blob/main/docs/setup/QUICKSTART.md'],
   ['Notifications and external connections','Optional','connections','Choose a supported connection and use its test if available. Do not enable events until you have confirmed their destination.'],
   ['Emulators','Optional','emulators','Review supported runtimes and host-specific installation options; choose a runtime and test with a ROM you already own.'],
   ['Cloud and file hosts','Optional','cloud','Review the provider login and file access needed before connecting. Skip this if your library and downloads are local.'],
@@ -13277,9 +13277,11 @@ function guidedRommSetup(hubAvailable,ggConfigured){
     +'<a class="btn ghost" href="data:text/plain;charset=utf-8,'+encodeURIComponent(guide)+'" download="romarr-romm-setup.txt">Download setup plan</a>'
     +'<a class="btn ghost" href="#libraries">Open Libraries</a><a class="btn ghost" href="#hub">Open Plugins</a>'
     +'<a class="btn ghost" href="#clients">Open Download Clients</a></div>'
+    +'<details class="panel-note" style="margin:12px 0"><summary>Read or copy setup plan</summary>'
+    +'<textarea aria-label="RomM setup plan" readonly rows="12" style="box-sizing:border-box;width:100%">'+esc(guide)+'</textarea></details>'
     +'<h4>Optional: GG Requestz</h4><p class="help">'
     +(ggConfigured?'Service link configured. Request delivery has not been verified.':'Service link not configured. You can skip GG Requestz.')
-    +' After deploying GG Requestz, open System Status and find GG Requestz requests to configure its webhook. This guide does not copy or display credentials.</p>'
+    +' After deploying GG Requestz, open System Status, select Show Advanced, then find GG Requestz Webhook. This guide does not copy or display credentials.</p>'
     +'<div class="row" style="flex-wrap:wrap;gap:8px"><a class="btn ghost" href="#status">Open System Status</a>'
     +'<a class="btn ghost" href="https://github.com/XTREEMMAK/ggrequestz/blob/main/docs/setup/QUICKSTART.md" target="_blank" rel="noopener noreferrer">GG Requestz Quick Start</a></div></details>';
 }

@@ -610,8 +610,8 @@ send a test request, confirm delivery, or change approval settings.
 
 Request delivery is configured on the **GG Requestz side**. ROMarr's
 `GGREQUESTZ_URL` only adds and checks the link shown on the System page; it does
-not tell GG Requestz where to send anything. Open **System → GG Requestz
-requests** in ROMarr to build the value, then add it to the GG Requestz
+not tell GG Requestz where to send anything. Open **System → Status**, select
+**Show Advanced**, and use **GG Requestz Webhook** to build the value. Add it to the GG Requestz
 container and restart that container:
 
 ```env
@@ -644,7 +644,7 @@ enable plugins, submit requests, or start downloads just by opening the guide.
 1. Install Prowlarr on a host you manage using the [Servarr quick start](https://wiki.servarr.com/en/prowlarr/quick-start-guide).
    Add the indexers you're authorized to use and test them in Prowlarr first.
 2. Find Prowlarr's API key under **Settings > General**. In **ROMarr >
-   Settings > Search Sources**, add **Prowlarr**, enter its base URL (including
+   Settings > Indexers**, add **Prowlarr**, enter its base URL (including
    its configured URL base, if any), and put the key in the separate API key
    field. Don't add the key to the URL or paste it into logs or chat.
 3. Select **Test** before saving. If the services run in separate containers,
@@ -661,10 +661,10 @@ enable plugins, submit requests, or start downloads just by opening the guide.
 |---|---|---|
 | Import or verify files you already own | **Libraries** or **Manual Import** | Choose a destination ROMarr can read and, for imports, write; verify and preview before copying. |
 | Connect RomM, Jellyfin/JellyEmu, Gaseous, Retrom or a different supported library | **Libraries** | Select the matching backend, confirm the address and library folder, and run the library test. |
-| Use Torznab, Newznab, or torrent RSS directly | **Search Sources** | Pick its protocol, confirm access and categories, then test. Don't duplicate an existing Prowlarr entry. |
+| Use Torznab, Newznab, or torrent RSS directly | **Indexers** | Pick its protocol, confirm access and categories, then test. Don't duplicate an existing Prowlarr entry. |
 | Transfer torrents, Usenet jobs or direct files | **Download Clients** | Test the matching client and confirm the completed directory is visible to ROMarr. See [the path rule](#the-rule-that-catches-everyone). |
 | Add a plugin, emulator, or metadata provider | **Plugins**, or the matching settings page | Review the source, permissions and prerequisites before installing; use the plugin's supported test or preview. See [plugin setup](PLUGINS.md). |
-| Accept requests from GG Requestz | **System > GG Requestz requests** | Configure delivery on the GG Requestz side. A saved URL does not prove webhook delivery. |
+| Accept requests from GG Requestz | **System > Status > Show Advanced > GG Requestz Webhook** | Configure delivery on the GG Requestz side. A saved URL does not prove webhook delivery. |
 | Add a webhook or notification target | **Settings > Connections** | Keep credentials in the connection form. Use its test only when you intend to send a test notification. |
 
 ---
