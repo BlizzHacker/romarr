@@ -435,8 +435,7 @@ def test_identity_fill_keeps_annotated_shelf_name_and_canonical_metadata(tmp_pat
 
 
 def test_a_refresh_applies_identities_saved_while_it_ran(tmp_path):
-    """The final enrichment happens at publication, under the publish lock,
-    so an identity stored mid-pass is not published away (#706 review)."""
+    """The completed scan enriches its rows, without changing annotation keys."""
     from romarr.libraries import Game
 
     s = svc(tmp_path)
@@ -444,10 +443,10 @@ def test_a_refresh_applies_identities_saved_while_it_ran(tmp_path):
     raw = Game("1", "fifa14", platform_slug="xbox360", file_name="fifa14.iso",
                local_path="/x/fifa14.iso")
     s.store.set_game_identity("xbox360", "fifa14", {"title": "FIFA 14", "released": "2013-09-24"})
-    s._publish_if_current(getattr(s, "_library_generation", 0), [raw], "",
-                          partial=False, enrich=True)
+    s._publish_if_current(getattr(s, "_library_generation", 0), s._with_identities([raw]), "",
+                          partial=False)
     [row] = s._library_cache[0]
-    assert (row.name, row.year) == ("FIFA 14", 2013)
+    assert (row.name, row.identified_title, row.year) == ("fifa14", "FIFA 14", 2013)
 
 
 def test_request_identity_does_not_keep_fields_under_other_provider_credit(tmp_path):
@@ -464,3 +463,24 @@ def test_request_identity_does_not_keep_fields_under_other_provider_credit(tmp_p
     identity = s.store.game_meta("snes", "Example (USA)")["identity"]
     assert identity["source"] == "RAWG"
     assert not any(identity.get(field) for field in ("summary", "released", "source_url"))
+
+
+def test_discover_and_wanted_use_identified_title_only_for_owned_check(tmp_path, monkeypatch):
+    from romarr.libraries import Game
+
+    s = svc(tmp_path)
+    title = "Rabbids Invasion"
+    g = Game("one", "complex-rabbids.invasion", platform_slug="xbox360", identified_title=title)
+    cloud = Game("two", "remote-only", platform_slug="xbox360", origin="cloud",
+                 identified_title="Remote Game")
+    s._library_cache = ([g, cloud], 1, "")
+    monkeypatch.setattr("romarr.app.metadata_browse_platform", lambda *a, **kw: {
+        "items": [{"title": title}, {"title": "Remote Game"}]
+    })
+
+    [owned, remote] = s.discover_platform("xbox360")["items"]
+    assert owned["owned"] and not remote["owned"]
+    assert s.add_wanted(title, "xbox360")["state"] == "library"
+    assert not s.store.wanted
+    assert s._game_state(g.name, "xbox360") == "library"
+    assert s._game_state(title, "xbox360") == ""

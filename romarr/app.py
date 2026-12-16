@@ -5911,10 +5911,12 @@ class ROMarr:
         plat = resolve(raw)
         return plat.slug if plat is not None else raw
 
-    def _owned_keys(self) -> set:
+    def _owned_keys(self, *, include_identified: bool = False) -> set:
         library, _, _ = self._library_cache
-        return {(self._title_key(g.name), self._slug_of(g).casefold())
-                for g in (library or []) if self._is_local(g)}
+        return {(self._title_key(name), self._slug_of(g).casefold())
+                for g in (library or []) if self._is_local(g)
+                for name in (g.name, getattr(g, "identified_title", "") if include_identified else "")
+                if name}
 
     def _igdb_platform_ids(self, cfg: dict, slug: str, *, strict: bool = False) -> list[int]:
         """IGDB platform ids whose names resolve to this ROMarr platform.
@@ -6032,7 +6034,7 @@ class ROMarr:
         unmonitored or empty) when the release names a platform ROMarr files.
         """
         out = self.scene_feed.latest(limit=limit, refresh=refresh)
-        known = self._owned_keys()
+        known = self._owned_keys(include_identified=True)
         items = []
         for row in out["items"]:
             row = dict(row)
@@ -6068,7 +6070,7 @@ class ROMarr:
         result = metadata_browse_platform(
             self.store.list_items("metadata_providers"), ids_for,
             sort=sort, query=query, page=page, limit=limit, provider=provider)
-        known = self._owned_keys()
+        known = self._owned_keys(include_identified=True)
         for row in result["items"]:
             row["state"] = self._game_state(row.get("title", ""), platform.slug, known)
             row["owned"] = row["state"] == "library"
@@ -6142,7 +6144,7 @@ class ROMarr:
         except Exception as err:  # noqa: BLE001
             log.warning("IGDB lookup failed: %s", err.__class__.__name__)
             return {"configured": True, "items": [], "error": "IGDB did not answer"}
-        known = self._owned_keys()
+        known = self._owned_keys(include_identified=True)
         items = []
         for row in rows:
             options, seen = [], set()
@@ -6183,7 +6185,7 @@ class ROMarr:
             asked = self._request_parts(game, platform, parts)
         except ValueError as err:
             return {"ok": False, "error": str(err)}
-        state = self._game_state(game, platform.slug)
+        state = self._game_state(game, platform.slug, self._owned_keys(include_identified=True))
         if state == "library" and (asked is None or BASE in asked):
             return {"ok": False, "error": "already in the library", "state": state}
         self.store.want(game, platform.slug, monitored=monitored,
@@ -9573,7 +9575,7 @@ class ROMarr:
                 if error:
                     self._library_cache = (cached, at, error)
                 return
-            self._publish_library_locked(shelf, error, partial=partial)
+            self._publish_library(shelf, error, partial=partial)
 
     @staticmethod
     def _named_by_file(game) -> bool:

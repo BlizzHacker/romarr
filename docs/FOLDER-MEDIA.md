@@ -44,8 +44,8 @@ release or folder name when it knows better:
 
 After the next complete scan, ROMarr can show a provider's identified title on
 a folder-library tile and its game detail page. The original name still keys
-status, ratings, notes, preferred versions and existing links. A displayed
-title does not change title matching or ownership grouping. ROMarr also fills
+status, ratings, notes, preferred versions and existing links. Discover and Add Wanted also recognize a local game's identified title to
+avoid duplicate requests. This does not change title links or ownership grouping. ROMarr also fills
 missing dates, year and genres where appropriate without renaming files or
 replacing a library server's own game name. Background cover lookups and imports save their results
 without replacing the shelf mid-scan; the next normal scan picks them up.
