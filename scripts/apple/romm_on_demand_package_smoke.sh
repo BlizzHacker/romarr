@@ -70,7 +70,7 @@ app="$derived/Build/Products/Release-iphoneos/ROMarr.app"
 test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")" = org.romarr.app
 [[ $(plutil -extract UIDeviceFamily.0 raw -o - "$app/Info.plist") == 1 ]]
 [[ $(plutil -extract UIDeviceFamily.1 raw -o - "$app/Info.plist") == 2 ]]
-xcrun lipo -verify_arch arm64 "$app/ROMarr"
+xcrun lipo "$app/ROMarr" -verify_arch arm64
 xcrun vtool -show-build "$app/ROMarr" > "$out/platform.txt"
 grep -Eq '^[[:space:]]+platform IOS$' "$out/platform.txt"
 xcrun nm "$app/ROMarr" > "$stage/app-symbols"
