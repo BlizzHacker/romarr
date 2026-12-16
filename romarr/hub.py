@@ -2858,7 +2858,7 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
     # The operator runs the plan in their own shell. Each remote plan gets
     # a fresh, private directory in that operator's home, never a shared /tmp path.
     stage = f"~/.romarr-stage-{device_id}-{uuid.uuid4().hex}" if transport != "local" else ""
-    copy_root = f"{stage}/files" if stage else target_root
+    copy_root = f"{stage}/.complete/files" if stage else target_root
     output = f"{copy_root}/{token}"
 
     commands = ["copy", "extract", "test", "report"]
@@ -2900,24 +2900,31 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
             f'test -n "$(find {stage_arg} -prune -type d '
             '-user "$(id -un)" -perm 0700 -print)"'
         )
-        # Igir 5.8.1 exits zero on SIGINT and can write a FOUND report
-        # even after failed writes/tests (Igir #2667). Require this attempt's
-        # post-copy report and debug log, whose logger records ERROR even
-        # when the exit code is zero. Verify existing files again on Resume.
-        # The fresh private directory prevents stale logs/reports being reused.
+        # Igir 5.8.1 can exit zero on SIGINT or write a FOUND report
+        # after failed writes/tests (#2667). Its cleaner also skips directories
+        # it did not write to. Retry into a fresh private tree so abandoned
+        # output cannot be sent. Promote only the verified attempt.
+        attempt_args = build_igir_command({**igir_cfg, "commands": commands})
+        output_idx = attempt_args.index(output)
+        attempt_copy = (
+            f'{quoted(attempt_args[:output_idx])} "$report_dir/files"/{shlex.quote(token)} '
+            f'{quoted(attempt_args[output_idx + 1:])}'
+        )
         complete_copy = (
             f'(report_dir=$(mktemp -d {stage_arg}/.report-XXXXXX) && '
-            f'{copy} --overwrite-invalid --report-output "$report_dir/finished.csv" '
+            f'{attempt_copy} --report-output "$report_dir/finished.csv" '
             '--debug-log "$report_dir/copy.log" && '
+            'test -d "$report_dir/files" && test ! -L "$report_dir/files" && '
             'test -s "$report_dir/finished.csv" && test -s "$report_dir/copy.log" && '
             r'''grep -qE '^\[[^]]+\] (TRACE|DEBUG|INFO|WARN|ERROR|NOTICE): ' '''
             '"$report_dir/copy.log" && '
             r'''(if grep -qE '^\[[^]]+\] ERROR: ' "$report_dir/copy.log"; '''
             'then false; else test "$?" -eq 1; fi) && '
-            f'mkdir -m 700 -- {ready_arg})'
+            f'test ! -e {ready_arg} && test ! -L {ready_arg} && '
+            f'mv -- "$report_dir" {ready_arg})'
         )
         resume = (
-            f"{stage_check} && test ! -e {ready_arg} && test ! -L {files_dir} && {complete_copy}"
+            f"{stage_check} && test ! -e {ready_arg} && test ! -L {ready_arg} && {complete_copy}"
         )
         copy = f"mkdir -m 700 -- {stage_arg} && {complete_copy}"
 
@@ -2945,7 +2952,7 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
                    else "Copy verified games into a staging folder"), "command": copy},
     ]
     if resume:
-        steps.append({"title": "Resume the staging copy if it was interrupted", "command": resume})
+        steps.append({"title": "Resume with a fresh staging copy if interrupted", "command": resume})
     if transfer:
         steps.append({"title": "Send games to the device and remove the completed staging copy",
                       "command": transfer})

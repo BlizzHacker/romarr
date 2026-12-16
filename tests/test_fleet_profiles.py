@@ -328,30 +328,31 @@ def test_remote_staging_is_private_unique_and_shared_by_the_plan(transport, send
     spec = {"device_id": "es-de", "transport": transport, "target_path": "remote:roms"}
     first = hub.build_fleet_sync_plan(spec)
     second = hub.build_fleet_sync_plan(spec)
-    stage, files, _token = first["output_path"].rsplit("/", 2)
+    stage, complete, files, _token = first["output_path"].rsplit("/", 3)
+    assert complete == ".complete"
     assert stage.startswith("~/.romarr-stage-es-de-")
     assert files == "files"
     assert first["output_path"] != second["output_path"]
     assert first["igir_command"].startswith(f"mkdir -m 700 -- {stage} && ")
-    assert first["igir_command"].endswith(f"&& mkdir -m 700 -- {stage}/.complete)")
+    assert first["igir_command"].endswith(f'&& mv -- "$report_dir" {stage}/.complete)')
     assert f"mktemp -d {stage}/.report-XXXXXX" in first["igir_command"]
     assert '--report-output "$report_dir/finished.csv"' in first["igir_command"]
     assert 'test -s "$report_dir/finished.csv"' in first["igir_command"]
     assert '--debug-log "$report_dir/copy.log"' in first["igir_command"]
-    assert '--overwrite-invalid' in first["igir_command"]
+    assert '--output "$report_dir/files"/' in first["igir_command"]
     assert 'test -s "$report_dir/copy.log"' in first["igir_command"]
     assert stage[2:] in first["preview_command"]
     assert "mkdir" not in first["preview_command"]
 
     resume = next(step["command"] for step in first["steps"] if step["title"].startswith("Resume"))
-    assert f"test ! -e {stage}/.complete && test ! -L {stage}/files && (report_dir=" in resume
+    assert f"test ! -e {stage}/.complete && test ! -L {stage}/.complete && (report_dir=" in resume
     assert f"mkdir -m 700 -- {stage} && " not in resume
 
     transfer = first["network_sync_command"]
     assert f"test -d {stage}/.complete" in transfer
-    assert f"test ! -L {stage}/files" in transfer
+    assert f"test ! -L {stage}/.complete/files" in transfer
     assert f"&& {send_command} " in transfer
-    assert f"{stage}/files/" in transfer
+    assert f"{stage}/.complete/files/" in transfer
     assert transfer.endswith(f"&& rm -r -- {stage}")
 
     dry_run = hub.build_fleet_sync_plan({**spec, "dry_run": True})
@@ -376,14 +377,14 @@ def test_remote_staging_requires_fresh_copy_completion(tmp_path, monkeypatch, tr
         '  case "$1" in\n'
         '    --report-output) shift; report="$1";;\n'
         '    --debug-log) shift; log="$1";;\n'
-        '    --overwrite-invalid) verify_existing=1;;\n'
+        '    --output) shift; output="$1";;\n'
         '  esac\n'
         '  shift\n'
         'done\n'
-        'test -n "$report" && test -n "$log" && test "$verify_existing" = 1 || exit 99\n'
-        'mkdir -p "$(dirname "$(dirname "$report")")/files" || exit 1\n'
+        'test -n "$report" && test -n "$log" && test -n "$output" || exit 99\n'
+        'mkdir -p "$output" || exit 1\n'
         'case "$COPY_MODE" in\n'
-        '  interrupted) exit 0;;\n'
+        '  interrupted) printf partial > "$output/game.rom.abandoned"; exit 0;;\n'
         '  failed) exit 1;;\n'
         'esac\n'
         'printf "FOUND\\n" > "$report"\n'
@@ -393,20 +394,31 @@ def test_remote_staging_requires_fresh_copy_completion(tmp_path, monkeypatch, tr
         '  no_log) :;;\n'
         '  empty_log) : > "$log";;\n'
         '  wrong_log) printf "unknown format\\n" > "$log";;\n'
-        '  complete) printf "[12:00:00.000] TRACE: verified\\n" > "$log";;\n'
+        '  complete) printf valid > "$output/game.rom"; printf "[12:00:00.000] TRACE: verified\\n" > "$log";;\n'
         'esac\n'
     )
     igir.chmod(0o700)
     for tool in ("rsync", "rclone"):
         sender = tools / tool
-        sender.write_text('#!/bin/sh\n: > "$HOME/sent"\n')
+        sender.write_text(
+            '#!/bin/sh\n'
+            'for arg; do\n'
+            '  case "$arg" in\n'
+            '    */.complete/files/) source="$arg";;\n'
+            '  esac\n'
+            'done\n'
+            'test -n "$source" && test -d "$source" || exit 98\n'
+            'test -n "$(find "$source" -name game.rom -print)" || exit 98\n'
+            'test -z "$(find "$source" -name "*.abandoned" -print)" || exit 98\n'
+            ': > "$HOME/sent"\n'
+        )
         sender.chmod(0o700)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("PATH", str(tools) + os.pathsep + os.environ["PATH"])
     plan = hub.build_fleet_sync_plan(
         {"device_id": "es-de", "transport": transport, "mirror": True}
     )
-    stage = home / plan["output_path"].rsplit("/", 2)[0][2:]
+    stage = home / plan["output_path"].rsplit("/", 3)[0][2:]
     resume = next(step["command"] for step in plan["steps"] if step["title"].startswith("Resume"))
 
     def run(command, mode):
@@ -435,7 +447,7 @@ def test_remote_staging_requires_fresh_copy_completion(tmp_path, monkeypatch, tr
     other = hub.build_fleet_sync_plan(
         {"device_id": "es-de", "transport": transport, "mirror": True}
     )
-    other_stage = home / other["output_path"].rsplit("/", 2)[0][2:]
+    other_stage = home / other["output_path"].rsplit("/", 3)[0][2:]
     assert run(other["igir_command"], "write_error") != 0
     assert other_stage.is_dir()
     assert not (other_stage / ".complete").exists()
@@ -444,6 +456,9 @@ def test_remote_staging_requires_fresh_copy_completion(tmp_path, monkeypatch, tr
 
     assert run(resume, "complete") == 0
     assert (stage / ".complete").is_dir()
+    assert list((stage / ".complete/files").rglob("game.rom"))
+    assert not list((stage / ".complete/files").rglob("*.abandoned"))
+    assert list(stage.glob(".report-*/files/*/game.rom.abandoned"))
     assert run(plan["network_sync_command"], "complete") == 0
     assert (home / "sent").exists()
     assert not stage.exists()
