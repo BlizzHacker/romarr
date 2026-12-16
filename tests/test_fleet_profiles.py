@@ -519,6 +519,9 @@ def test_remote_staging_requires_fresh_copy_completion(tmp_path, monkeypatch, tr
     assert run(partial["igir_command"], "complete") != 0
     assert not (home / "sent").exists()
 
+    # End the injected cleanup failure before testing normal transfers.
+    cleaner.unlink()
+
     # A replacement snapshot for the same endpoint (even another profile or
     # non-mirror copy) must invalidate the old completed mirror, not just its own claim.
     older = hub.build_fleet_sync_plan(
