@@ -2085,10 +2085,14 @@ class ROMarr:
         cached = getattr(self, "_disc_sets_cache", None)
         if cached is not None and cached[0] is games:
             return cached[1]
-        sets = {id(g): discs for _, discs in disc_sets_mod.group_discs(games or ())
-                if len(discs) > 1 for g in discs}
-        self._disc_sets_cache = (games, sets)
-        return sets
+        with self._DISC_SETS_LOCK:
+            cached = getattr(self, "_disc_sets_cache", None)
+            if cached is not None and cached[0] is games:
+                return cached[1]
+            sets = {id(g): discs for _, discs in disc_sets_mod.group_discs(games or ())
+                    if len(discs) > 1 for g in discs}
+            self._disc_sets_cache = (games, sets)
+            return sets
 
     # -- folder-library covers -------------------------------------------
 
@@ -9715,6 +9719,9 @@ class ROMarr:
     #: Held while a library snapshot is swapped in or invalidated.
     #: Provider calls and identity persistence always run outside this lock.
     _LIBRARY_PUBLISH_LOCK = threading.RLock()
+    #: Builds the multi-disc sets of one library snapshot at a time, so two
+    #: page requests after a publish never both group the whole library.
+    _DISC_SETS_LOCK = threading.Lock()
 
     def _publish_library(self, shelf: list, error: str, *,
                          partial: bool) -> None:

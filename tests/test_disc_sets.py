@@ -136,3 +136,18 @@ def test_a_later_disc_the_user_annotated_keeps_its_own_tile(tmp_path):
     first = service(tmp_path / "first", [disc(1), disc(2)])
     first.store.set_game_meta("xbox360", "Call of Duty Ghosts (Disc 1)", status="playing")
     assert first.library_view(platform="xbox360")["total"] == 1
+
+
+def test_titles_that_differ_by_punctuation_are_different_games():
+    plus = disc(1, name="A + B")
+    plain = disc(2, name="A B")
+    assert all(len(discs) == 1 for _, discs in group_discs([plus, plain]))
+    # Case and spacing alone do not make another game.
+    assert [len(d) for _, d in group_discs([disc(1, name="Watch Dogs"), disc(2, name="watch  dogs")])] == [2]
+
+
+def test_rows_without_a_local_path_never_group():
+    """A library server's rows (RomM, JellyEmu) do not say which folder they are in."""
+    remote = [Game(id=str(n), name=f"Game (Disc {n})", platform="psx", library_id="romm",
+                   extension=".chd") for n in (1, 2)]
+    assert all(len(discs) == 1 for _, discs in group_discs(remote))

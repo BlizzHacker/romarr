@@ -5,34 +5,41 @@ A two-disc game arrives from a library scan as two rows, `Game (Disc 1)` and
 game page lists every disc. This is display only: each disc keeps its own
 row, id and file, so tags, notes, versions and imports are unchanged.
 
-Discs belong to one set only when they share a library, platform, folder,
-format and title, and every disc number appears once. Anything less certain
-stays a separate listing rather than hide a file behind the wrong game.
+Discs belong to one set only when they are files on disk that share a
+library, platform, folder, format and exact title, and every disc number
+appears once. Rows a library server publishes without a local path (RomM,
+JellyEmu) never group: their folder is unknown. Anything less certain stays a
+separate listing rather than hide a file behind the wrong game.
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Iterable
 from pathlib import PurePath
 
 from .format_scan import disc_info
 
-_WORD = re.compile(r"[^\W_]+")
-
 
 def _title_key(value: str) -> str:
-    """Lowercase alphanumeric words of `value`, for comparing set titles."""
-    return " ".join(_WORD.findall(value.casefold()))
+    """`value` casefolded with its spacing collapsed; punctuation still counts.
+
+    `A + B` and `A B` are different games, so only case and spacing are
+    ignored when comparing set titles.
+    """
+    return " ".join(value.casefold().split())
 
 
 def _set_key(game) -> tuple | None:
-    """What a disc must share with its siblings, or None for a game with no disc tag."""
+    """What a disc must share with its siblings, or None when it cannot be in a set.
+
+    None for a game with no disc tag, and for a row with no local path: without
+    one its folder is unknown, so two discs could be from different folders.
+    """
     title, number, _ = disc_info(str(game.name or ""))
-    if number is None:
-        return None
     path = str(getattr(game, "local_path", "") or "")
-    folder = str(PurePath(path).parent) if path else ""
+    if number is None or not path:
+        return None
+    folder = str(PurePath(path).parent)
     return (str(game.platform or "").casefold(), getattr(game, "library_id", ""),
             getattr(game, "source", ""), folder,
             str(getattr(game, "extension", "") or "").casefold(), _title_key(title))

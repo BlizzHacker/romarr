@@ -50,9 +50,12 @@ missing dates, year and genres where appropriate without renaming files or
 replacing a library server's own game name. Background cover lookups and imports save their results
 without replacing the shelf mid-scan; the next normal scan picks them up.
 
-A multi-disc game is one tile. Files that differ only by a disc tag
-(`Game (Disc 1).iso`, `Game (Disc 2).iso`) in the same folder, library and
-format show once, under the first disc, with a disc count. The game page
+A multi-disc game is one tile. Files that differ only by a disc tag in
+parentheses or brackets (`Game (Disc 1).iso` and `Game (Disc 2).iso`; also
+`[Disc 2]`, `(Disk 2)`, `(CD 2)` and `(Disc 2 of 3)`) in the same folder,
+library and format show once, under the first disc, with a disc count. A bare
+`Game Disc 2.iso` has no tag ROMarr recognises, so it stays its own tile, and
+so do games from a library server such as RomM, whose folders ROMarr cannot see. The game page
 lists every disc and opens each one. Each disc stays its own file and row
 underneath, so nothing is renamed or merged on disk. The Library's "Showing"
 line says how many disc files are listed under their games. Two files with the
