@@ -36,6 +36,15 @@ file and game library in place; only the generated LaunchBox index needs to
 be restored or moved. No action is needed if the newer release did not
 rebuild the index.
 
+Verified December 16, 2026 with a synthetic SQLite index and pre-change
+LaunchBox reader: an unchanged archive response kept the old reader's miss;
+moving the generated index aside allowed a rebuild and restored the match.
+This did not exercise a full Docker downgrade or use a live archive.
+
+Direct title lookup uses the rebuilt index immediately. Library folder artwork
+can still remember an earlier failed cover lookup for up to 14 days; a LaunchBox
+rebuild does not clear those saved misses.
+
 **MobyGames** uses your own v2 API key. Obtain and use it according to
 your [MobyGames subscription](https://www.mobygames.com/api/subscribe/)
 and [API documentation](https://www.mobygames.com/info/api/). The key
