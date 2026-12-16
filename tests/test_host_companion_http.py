@@ -36,8 +36,10 @@ def web(tmp_path):
     public_key = subprocess.check_output([openssl, "pkey", "-in", str(key), "-pubout", "-outform", "DER"],
                                          timeout=15)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
     tls.load_cert_chain(cert, key)
     client = ssl.create_default_context(cafile=str(cert))
+    client.minimum_version = ssl.TLSVersion.TLSv1_2
     app = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"), "ROMARR_PASSWORD": "test-local-admin"})
     server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
     server.socket = tls.wrap_socket(server.socket, server_side=True)
