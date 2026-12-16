@@ -4557,7 +4557,7 @@ RENDER.game=async()=>{
     ${cover?`<img src="${esc(cover)}" alt="${esc(label)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
-    <div class="row" id="game-romm-demand" hidden><button class="btn">Play on this computer</button>
+    <div class="row" id="game-romm-demand" hidden><button class="btn">Download &amp; Play on this computer</button>
       <span class="help" role="status"></span></div>
     ${d.retroachievements_check?'<div class="row"><button class="btn ghost" id="game-achievements">Check RetroAchievements</button><span class="help" role="status" id="game-achievements-result"></span></div>':''}
     ${d.title?`<div id="game-mods"><p class="help">Mods:
@@ -4599,12 +4599,14 @@ RENDER.game=async()=>{
     const base='/api/v1/systems/romm-on-demand';
     const poll=base+'?'+new URLSearchParams(chosen);
     const button=demandBox.querySelector('button'), status=demandBox.querySelector('[role=status]');
-    const check=()=>fetch(poll,{credentials:'same-origin',cache:'no-store'})
+    let job='';
+    const check=()=>fetch(poll+(job?'&job_id='+encodeURIComponent(job):''),{credentials:'same-origin',cache:'no-store'})
       .then(r=>r.ok?r.json():null).catch(()=>null);
     check().then(availability=>{
       if(!current()||!availability)return;
       demandBox.hidden=false;
       button.disabled=availability.state==='active';
+      job=button.disabled?availability.job_id||'':'';
       if(button.disabled)status.textContent='A local game is preparing or running.';
       const wait=async()=>{
         if(!current())return;
@@ -4612,6 +4614,7 @@ RENDER.game=async()=>{
         if(!current())return;
         if(result?.state==='active'){setTimeout(wait,2500);return;}
         button.disabled=false;
+        job='';
         status.textContent=result?.state==='finished'?'Local game closed.':
           'Could not play this game. Check the local RomM and emulator setup.';
       };
@@ -4628,6 +4631,9 @@ RENDER.game=async()=>{
           status.textContent='Local play could not start. Try again when no other game is running.';
           return;
         }
+        const accepted=await result.json().catch(()=>null);
+        if(!current())return;
+        job=accepted?.job_id||'';
         setTimeout(wait,2500);
       };
     });

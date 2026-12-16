@@ -9,13 +9,18 @@ Native code, launch permission and credentials stay outside ROM Hub workers.
 ## Enable Play on this computer
 
 1. Configure an emulator on the Linux computer that will play the game.
-2. Bind ROMarr to 127.0.0.1, not a LAN or all-interface address. Do not proxy
-   this endpoint. Open http://127.0.0.1:PORT and sign in with a ROMarr owner
-   session. API keys and non-admin accounts cannot launch the emulator.
+2. Use a dedicated ROMarr backend bound to 127.0.0.1, not a LAN or all-interface
+   address. Do not publish this instance through a reverse proxy, tunnel,
+   forwarding service or SSO. Request headers alone cannot distinguish a proxy
+   that rewrites them. Open http://127.0.0.1:PORT directly and sign in with the
+   local ROMarr password (sign out and back in after enabling this preview). Forward-auth, OIDC, API keys and scoped accounts are
+   deliberately unsupported on the Play route. This is a preview with no
+   independent operating-system per-launch grant.
 3. Set these variables in an owner-only service environment file, then restart
    the local ROMarr process:
 
-   - ROMARR_ON_DEMAND_ENABLED=1
+   - ROMARR_ON_DEMAND_ENABLED=1 and ROMARR_ON_DEMAND_DIRECT_LOCAL=1 (explicitly
+     confirm this is a dedicated unproxied local backend)
    - ROMARR_ON_DEMAND_LIBRARY_ID: existing configured RomM library ID
    - ROMARR_ON_DEMAND_SERVER: HTTPS origin of that same RomM library
    - ROMARR_ON_DEMAND_USERNAME and ROMARR_ON_DEMAND_PASSWORD_FILE: a separate
@@ -28,7 +33,7 @@ Native code, launch permission and credentials stay outside ROM Hub workers.
    with no group/world write access, and native dependencies must be in
    trusted system loader paths. Start without LD_LIBRARY_PATH, LD_PRELOAD,
    or LD_AUDIT.
-4. Open a game from that RomM source and choose **Play on this computer**.
+4. Open a game from that RomM source and choose **Download & Play on this computer**.
    ROMarr refuses games with sibling files and doesn't start a second request
    while one is preparing or running. The button follows ROMarr's download
    policy; enabling this preview cannot override a downloads-disabled mode.

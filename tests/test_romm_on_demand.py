@@ -106,7 +106,26 @@ def test_local_play_button_endpoint_uses_only_local_session_and_selected_game(tm
     thread.start()
     route = "/api/v1/systems/romm-on-demand"
     origin = f"http://127.0.0.1:{httpd.server_port}"
-    cookie = f"{SESSION_COOKIE}={service.auth.issue_session()}"
+    password = "fixture-long-password"
+    service.auth.password_hash = service.auth.hash_password(password)
+
+    def login(credentials):
+        conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=3)
+        try:
+            conn.request("POST", "/api/v1/login", json.dumps(credentials),
+                         {"Origin": origin, "Content-Type": "application/json"})
+            response = conn.getresponse()
+            assert response.status == 200
+            value = response.getheader("Set-Cookie").split(";", 1)[0]
+            response.read()
+            assert value.startswith(SESSION_COOKIE + "=")
+            return value
+        finally:
+            conn.close()
+
+    cookie = login({"password": password})
+    other_cookie = login({"password": password})
+    assert cookie != other_cookie
     selection = {"game_id": "17", "library_id": "owned-romm"}
 
     def post(*, headers=None, selection=selection):
@@ -120,10 +139,23 @@ def test_local_play_button_endpoint_uses_only_local_session_and_selected_game(tm
         finally:
             with_conn.close()
 
+    def status(job, session=cookie, game="17"):
+        query = f"?game_id={game}&library_id=owned-romm&job_id={job}"
+        conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=3)
+        try:
+            conn.request("GET", route + query, headers={"Cookie": session})
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            conn.close()
+
     try:
         assert post(headers={"Cookie": "", "X-Api-Key": "test-only-key"})[0] == 403
+        assert post(headers={"Cookie": login({"apikey": "test-only-key"})})[0] == 403
         assert post(headers={"Origin": "http://localhost:8080"})[0] == 403
         assert post(headers={"X-Forwarded-For": "127.0.0.1"})[0] == 403
+        assert post(headers={"Remote-User": "local-admin"})[0] == 403
+        assert post(headers={"X-Auth-Request-User": "local-admin"})[0] == 403
         assert post(headers={"Host": f"localhost:{httpd.server_port}"})[0] == 403
         assert post(selection=dict(selection, library_id="different-romm"))[0] == 404
         cfg["url"] = "https://unrelated.example.test"
@@ -139,17 +171,23 @@ def test_local_play_button_endpoint_uses_only_local_session_and_selected_game(tm
             assert not captured
 
         with monkeypatch.context() as blocked:
-            def disable_before_worker(job, work):
+            def disable_before_worker(job, owner, work):
                 blocked.setattr(service, "downloads_allowed", lambda: False)
                 assert work() == 1
-                return True
+                return "fixture-job"
 
             blocked.setattr(host.Launch, "submit", disable_before_worker)
-            assert post() == (202, {"state": "active"})
+            assert post() == (202, {"state": "active", "job_id": "fixture-job"})
             assert not captured
 
-        assert post() == (202, {"state": "active"})
+        code, response = post()
+        assert code == 202 and response["state"] == "active"
+        job_id = response["job_id"]
+        assert len(job_id) == 32
         assert active.wait(3)
+        assert status(job_id) == (200, {"state": "active", "job_id": job_id})
+        assert status(job_id, session=other_cookie)[0] == 404
+        assert status(job_id, game="18")[0] == 404
         assert post()[0] == 409
         assert captured == [(17, "snes", "https://romm.example.test")]
     finally:

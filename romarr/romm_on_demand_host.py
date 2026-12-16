@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets
 import stat
 import sys
 import threading
@@ -14,7 +15,8 @@ CONFIG_FIELDS = ("LIBRARY_ID", "SERVER", "USERNAME", "PASSWORD_FILE", "NATIVE_LI
 
 
 def config(env):
-    if sys.platform != "linux" or env.get("ROMARR_ON_DEMAND_ENABLED") != "1":
+    if (sys.platform != "linux" or env.get("ROMARR_ON_DEMAND_ENABLED") != "1"
+            or env.get("ROMARR_ON_DEMAND_DIRECT_LOCAL") != "1"):
         return None
     result = {key: str(env.get("ROMARR_ON_DEMAND_" + key) or "") for key in CONFIG_FIELDS}
     if not all(result.values()):
@@ -48,7 +50,9 @@ def browser_allowed(*, server, peer, headers, interactive_admin, mutation=False)
     host = f"127.0.0.1:{server[1]}"
     if headers.get_all("Host", []) != [host]:
         return False
-    forwarded = ("forwarded", "x-forwarded-", "x-real-ip", "via")
+    forwarded = ("forwarded", "x-forwarded-", "x-real-ip", "via", "remote-user",
+                 "remote-groups", "remote-email", "remote-name", "x-auth-", "x-authentik-",
+                 "x-authelia-", "authorization", "x-api-key", "cf-access-")
     if any(key.lower().startswith(forwarded) for key in headers):
         return False
     if headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
@@ -82,19 +86,26 @@ def select_game(settings, libraries, library_cache, game_id, library_id):
 
 
 class Launch:
+    """One desktop job, visible only to its creating session and selected game."""
     def __init__(self):
         self._lock = threading.Lock()
         self._state = "idle"
+        self._owner = ()
+        self._job = ""
 
-    def status(self):
+    def status(self, owner, job=""):
         with self._lock:
-            return {"state": self._state}
+            if self._owner != owner or (job and self._job != job):
+                return None if job else {"state": "idle"}
+            return {"state": self._state, "job_id": self._job}
 
-    def submit(self, work):
+    def submit(self, owner, work):
         with self._lock:
             if self._state == "active":
-                return False
+                return None
             self._state = "active"
+            self._owner = owner
+            self._job = job = secrets.token_urlsafe(24)
 
         def run():
             try:
@@ -109,5 +120,5 @@ class Launch:
         except RuntimeError:
             with self._lock:
                 self._state = "failed"
-            return False
-        return True
+            return None
+        return job

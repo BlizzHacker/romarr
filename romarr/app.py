@@ -19324,8 +19324,11 @@ def make_handler(service: ROMarr):
                 return self._account_payload(code, {"error": message})
 
             token = parse_cookies(self.headers.get("Cookie", "")).get(SESSION_COOKIE)
-            admin = (service.auth.enabled and service.auth.check_session(token)
-                     and (service.account_inbox is None or self._account_identity()[0] == "admin"))
+            # Use only a local password session on the dedicated backend.
+            # Do not combine asserted SSO roles and an unrelated local cookie.
+            admin = (service.auth.enabled and service.auth.check_local_play_session(token)
+                     and service.account_inbox is None and service.sso is None
+                     and service.oidc is None)
             if not host.browser_allowed(server=self.server.server_address, peer=self.client_address[0],
                                         headers=self.headers, interactive_admin=admin, mutation=launch):
                 return refuse(403, "Local browser sign-in required.")
@@ -19341,7 +19344,10 @@ def make_handler(service: ROMarr):
             else:
                 query = parse_qs(urlparse(self.path).query)
                 request = {k: values[0] for k, values in query.items() if len(values) == 1}
-            if set(request) != {"game_id", "library_id"} or not all(isinstance(v, str) for v in request.values()):
+            job = request.pop("job_id", "") if not launch else ""
+            if ((job and not re.fullmatch(r"[A-Za-z0-9_-]{32}", job))
+                    or set(request) != {"game_id", "library_id"}
+                    or not all(isinstance(v, str) for v in request.values())):
                 return self._account_payload(400, {"error": "Choose one RomM library game."})
             game = host.select_game(settings, service.game_libraries, service._library_cache[0] or [],
                                     request["game_id"], request["library_id"])
@@ -19349,8 +19355,11 @@ def make_handler(service: ROMarr):
             if game is None or platform not in demand.PLATFORMS:
                 return self._account_payload(404, {"error": "No supported game in the selected RomM library."})
             state = service.__dict__.setdefault("_romm_on_demand_launch", host.Launch())
+            owner = (hashlib.sha256(token.encode()).digest(), request["library_id"], request["game_id"])
             if not launch:
-                return self._account_payload(200, state.status())
+                status = state.status(owner, job)
+                return (self._account_payload(200, status) if status is not None else
+                        self._account_payload(404, {"error": "Local play job not found."}))
 
             def work():
                 if not service.downloads_allowed():
@@ -19372,9 +19381,10 @@ def make_handler(service: ROMarr):
                     password=host.read_password(settings["PASSWORD_FILE"]),
                     platform=platform, rom_id=int(game.id), on_launch=observe)
 
-            if not state.submit(work):
+            job = state.submit(owner, work)
+            if not job:
                 return self._account_payload(409, {"error": "Another local play request is active."})
-            return self._account_payload(202, {"state": "active"})
+            return self._account_payload(202, {"state": "active", "job_id": job})
 
         def _post(self):
             """Dispatch POST requests, coordinating configuration writes and reloads."""
@@ -20529,7 +20539,14 @@ def make_handler(service: ROMarr):
                         return self._json(401, {"error": "unauthorised",
                                                 "detail": "two-factor code "
                                                           "required or wrong"})
-                token = service.auth.issue_session()
+                from . import romm_on_demand_host as on_demand
+                local_play = (not valid_key and service.auth.enabled
+                              and service.account_inbox is None and service.sso is None
+                              and service.oidc is None and on_demand.config(service._env) is not None
+                              and on_demand.browser_allowed(
+                                  server=self.server.server_address, peer=self.client_address[0],
+                                  headers=self.headers, interactive_admin=True, mutation=True))
+                token = service.auth.issue_session(local_play=local_play)
                 return self._send_session(token, {"ok": True})
             if route.path == "/api/v1/connection/test" and body.get("type"):
                 # The editor's Test button posts the form it is showing, which

@@ -265,8 +265,13 @@ def play(runtime, approved_engine, *, target, username, password, platform,
             if on_launch is not None:
                 on_launch(proc)
 
+        # Do not inherit ROMarr, Hub, or plugin server credentials into the
+        # emulator, even when individual secret names differ by integration.
+        desktop_env = {"HOME", "PATH", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR",
+                       "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "LANG", "LC_ALL", "TERM",
+                       "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "SDL_VIDEODRIVER"}
         runtime.launch_game(platform, path, on_launch=observe, launch_env={
-            key: value for key, value in os.environ.items() if not key.startswith("ROMARR_ON_DEMAND_")
+            key: value for key, value in os.environ.items() if key in desktop_env
         })
         if not processes:
             raise OnDemandError("The local launcher did not return a running process")

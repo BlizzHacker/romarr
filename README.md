@@ -139,7 +139,7 @@ Forks and code reuse are welcome; independent projects should use their own bran
 
 You can use a plain **folder** as your library. RomM, Gaseous, Retrom and other library integrations are optional. Your emulator or frontend plays the games; ROMarr handles finding, checking and importing files.
 
-For the Linux desktop **Play on this computer** preview with your own RomM
+For the Linux desktop **Download & Play on this computer** preview with your own RomM
 library and configured local emulator, see [RomM-On-Demand local play](docs/ROMM-ON-DEMAND.md).
 ROMarr caches the selected game before launching it; this is not instant streaming.
 

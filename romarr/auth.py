@@ -120,7 +120,8 @@ class Auth:
 
     # -- sessions -----------------------------------------------------------
 
-    def issue_session(self, subject: str = "", *, role: str = "", policy: str = "") -> str:
+    def issue_session(self, subject: str = "", *, role: str = "", policy: str = "",
+                      local_play: bool = False) -> str:
         """A signed `<expiry>.<signature>` token.
 
         Signed with the API key, so a session cannot be carried to another
@@ -138,6 +139,8 @@ class Auth:
             claims["sub"] = subject
         if subject and role and policy:
             claims.update(role=role, policy=policy)
+        if local_play and not any((subject, role, policy)):
+            claims["local_play"] = secrets.token_urlsafe(24)
         body = base64.urlsafe_b64encode(
             json.dumps(claims).encode()).decode().rstrip("=")
         return f"{body}.{self._sign(body)}"
@@ -161,6 +164,12 @@ class Auth:
         """Check a general session. Role sessions require their own live policy."""
         claims = self._session_claims(token)
         return claims is not None and "role" not in claims and "policy" not in claims
+
+    def check_local_play_session(self, token: str | None) -> bool:
+        """Only individually issued local password sessions may launch desktop play."""
+        claims = self._session_claims(token)
+        return bool(claims and claims.get("local_play")
+                    and not {"sub", "role", "policy"}.intersection(claims))
 
     def session_subject(self, token: str | None) -> str:
         """The `sub` claim of a valid session, or "" (password and key logins have none)."""
