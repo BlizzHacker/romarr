@@ -97,16 +97,18 @@ ACCENTED = b"""<?xml version="1.0" encoding="utf-8"?>
 
 
 def test_launchbox_key_ignores_latin_accents_but_not_other_marks():
-    assert cm._key("Pok\u00e9mon Emerald Version") == cm._key("Pokemon Emerald Version") == "pokemon emerald version"
-    assert cm._key("\u014ckami") == "okami"
-    assert cm._key("Pok\u00e9mon - FireRed Version") == "pokemon firered version"
+    assert cm._lb_key("Pok\u00e9mon Emerald Version") == cm._lb_key("Pokemon Emerald Version") == "pokemon emerald version"
+    assert cm._lb_key("\u014ckami") == "okami"
+    assert cm._lb_key("Pok\u00e9mon - FireRed Version") == "pokemon firered version"
     # Decomposed input (e + combining acute) folds the same way as the precomposed letter.
-    assert cm._key("Poke\u0301mon") == cm._key("Pok\u00e9mon")
+    assert cm._lb_key("Poke\u0301mon") == cm._lb_key("Pok\u00e9mon")
+    # MobyGames and generic platform matching retain their existing keys.
+    assert cm._key("Pok\u00e9mon") != cm._key("Pokemon")
     # The dakuten tells two different kana apart; it is not an accent to drop.
-    assert cm._key("\u30ac") == "\u30ac" and cm._key("\u30ac") != cm._key("\u30ab")
+    assert cm._lb_key("\u30ac") == "\u30ac" and cm._lb_key("\u30ac") != cm._lb_key("\u30ab")
     # Titles without Latin accents keep the key they always had.
     for title in ("Chrono Trigger+", "Mario & Luigi", "\uff26\uff26\uff36\uff29", "\u30c9\u30e9\u30b4\u30f3\u30af\u30a8\u30b9\u30c8"):
-        assert cm._key(title) == " ".join("".join(
+        assert cm._lb_key(title) == " ".join("".join(
             c if c.isalnum() else (f" {c} " if c in "+&" else " ")
             for c in cm.unicodedata.normalize("NFKC", title).casefold()).split())
 
@@ -140,6 +142,7 @@ def test_launchbox_literal_title_still_separates_accent_twins(tmp_path):
     gba = "Nintendo Game Boy Advance"
     assert catalog.lookup("Pok\u00e9mon Emerald Version", gba).title == "Pok\u00e9mon Emerald Version"
     assert catalog.lookup("Pokemon Emerald Version", gba).title == "Pokemon Emerald Version"
+    assert catalog.lookup("Poke\u0301mon Emerald Version", gba).title == "Pok\u00e9mon Emerald Version"
     # Neither spelling matches literally: two entries share the key, so nothing is guessed.
     assert not catalog.lookup("Pokemon - Emerald Version", gba).found
 
@@ -147,12 +150,26 @@ def test_launchbox_literal_title_still_separates_accent_twins(tmp_path):
 def test_launchbox_rebuilds_an_index_from_an_older_release(tmp_path, monkeypatch):
     catalog = cm.LaunchBoxCatalog(tmp_path / "index.sqlite3")
     archive = tmp_path / "a.zip"
-    archive.write_bytes(zip_payload(ACCENTED))
+    twins = ACCENTED.replace(b"<Name>Chrono Trigger</Name><Platform>Super Nintendo Entertainment System</Platform>",
+                             b"<Name>Pokemon Emerald Version</Name><Platform>Nintendo Game Boy Advance</Platform>")
+    archive.write_bytes(zip_payload(twins))
     cm._index(archive, catalog.path, '"same-etag"')
     with cm.contextlib.closing(cm.sqlite3.connect(catalog.path)) as db:
         assert db.execute("PRAGMA user_version").fetchone()[0] == cm.LB_INDEX_VERSION
-        db.execute("PRAGMA user_version=1")        # what an index built before this change reports
+        db.executemany("UPDATE games SET key=? WHERE id=?", [
+            (cm._key(title), game_id)
+            for game_id, title in db.execute("SELECT id,title FROM games").fetchall()
+        ])
+        db.execute("PRAGMA user_version=0")        # actual legacy index keys and header
         db.commit()
+    gba = "Nintendo Game Boy Advance"
+    assert catalog.lookup("Pok\u00e9mon Emerald Version", gba).title == "Pok\u00e9mon Emerald Version"
+    assert catalog.lookup("Pokemon Emerald Version", gba).title == "Pokemon Emerald Version"
+    with cm.contextlib.closing(cm.sqlite3.connect(catalog.path)) as db:
+        db.execute("PRAGMA user_version=99")
+    assert not catalog.lookup("Pokemon Emerald Version", gba).found
+    with cm.contextlib.closing(cm.sqlite3.connect(catalog.path)) as db:
+        db.execute("PRAGMA user_version=0")
     monkeypatch.setattr(catalog, "_background", lambda: None)   # schedule() alone, no download thread
     assert catalog.schedule() == "LaunchBox catalog refresh started"
     catalog.running = False
@@ -160,7 +177,7 @@ def test_launchbox_rebuilds_an_index_from_an_older_release(tmp_path, monkeypatch
 
     def get(url, **kwargs):
         seen.append(kwargs["headers"])
-        return Response(zip_payload(ACCENTED), headers={"ETag": '"same-etag"'})
+        return Response(zip_payload(twins), headers={"ETag": '"same-etag"'})
 
     monkeypatch.setattr(cm.requests, "get", get)
     catalog._refresh()

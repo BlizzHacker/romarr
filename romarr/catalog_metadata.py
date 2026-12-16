@@ -73,8 +73,12 @@ def _drop_latin_marks(text: str) -> str:
     return "".join(kept)
 
 
+def _lb_key(value: str) -> str:
+    return _key(_drop_latin_marks(str(value or "")))
+
+
 def _key(value: str) -> str:
-    text = unicodedata.normalize("NFKC", _drop_latin_marks(str(value or ""))).casefold()
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
     return " ".join("".join(char if char.isalnum() else
                             (f" {char} " if char in "+&" else " ")
                             for char in text).split())
@@ -203,7 +207,7 @@ CREATE TABLE games (
 );
 CREATE TABLE covers (id INTEGER PRIMARY KEY, priority INTEGER NOT NULL, name TEXT NOT NULL);
 """
-_LB_PLATFORMS = {_key(name) for name in (*LAUNCHBOX_PLATFORMS.values(), *_LB_EXTRA.values())}
+_LB_PLATFORMS = {_lb_key(name) for name in (*LAUNCHBOX_PLATFORMS.values(), *_LB_EXTRA.values())}
 _LB_TYPES = {"box - front": 0, "fanart - box - front": 10,
              "advertisement flyer - front": 20, "box - 3d": 30}
 _LB_REGIONS = {"north america": 0, "world": 1, "": 2, "europe": 3, "japan": 4}
@@ -228,12 +232,12 @@ def _index(archive: Path, database: Path, etag: str) -> None:
                     continue
                 game_id = int(raw_id)
                 if record.tag == "Game":
-                    platform = _key(record.findtext("Platform", "")[:100])
+                    platform = _lb_key(record.findtext("Platform", "")[:100])
                     title = _plain(record.findtext("Name", ""), 300)
                     if platform not in _LB_PLATFORMS or not title:
                         continue
                     db.execute("INSERT OR IGNORE INTO games VALUES (?,?,?,?,?,?,?,?)", (
-                        game_id, platform, _key(title), title, _plain(record.findtext("Overview", "")),
+                        game_id, platform, _lb_key(title), title, _plain(record.findtext("Overview", "")),
                         _date(record.findtext("ReleaseDate", "") or record.findtext("ReleaseYear", "")),
                         _plain(record.findtext("Developer", ""), 400),
                         _plain(record.findtext("Genres", ""), 600)))
@@ -355,14 +359,26 @@ class LaunchBoxCatalog:
             return GameInfo()
         try:
             with contextlib.closing(self._connect()) as db:
+                version = db.execute("PRAGMA user_version").fetchone()[0]
+                if version == LB_INDEX_VERSION:
+                    key = _lb_key
+                elif version == 0:
+                    # Previous releases did not set user_version. They can
+                    # continue answering with their own keys during refresh.
+                    key = _key
+                else:
+                    note_provider_failure()
+                    return GameInfo()
                 rows = db.execute("SELECT title,summary,release,developer,genres,name "
                                   "FROM games LEFT JOIN covers USING (id) "
                                   "WHERE platform=? AND key=? LIMIT 64",
-                                  (_key(platform), _key(title))).fetchall()
+                                  (key(platform), key(title))).fetchall()
                 # Even a punctuation-insensitive bucket can contain two
                 # real games. Prefer an unambiguous literal title before
                 # accepting a single normalized match.
-                exact = [row for row in rows if row[0].casefold() == title.casefold()]
+                literal = unicodedata.normalize("NFC", title).casefold()
+                exact = [row for row in rows
+                         if unicodedata.normalize("NFC", row[0]).casefold() == literal]
                 if exact:
                     rows = exact
         except sqlite3.Error:
