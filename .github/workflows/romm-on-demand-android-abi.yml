@@ -1,0 +1,78 @@
+name: RomM On Demand Android ARM64 engine (preview)
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/romm-on-demand-android-abi.yml'
+      - 'scripts/romm-on-demand-android-abi/**'
+
+permissions:
+  contents: read
+
+jobs:
+  engine:
+    name: Build and verify the Android ARM64 engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      ROMM_REF: d2967c60596eba4451b16b88ba9c0f2bf56d0b78
+      ROMM_SHA256: b572f7e25e4dce4e8b655a88ad386a446886097d4c5428ef81753a918c411efd
+      VCPKG_REF: 8d993c10174d856627d548c538e57c278c9e3018
+      VCPKG_BINARY_SOURCES: clear
+      VCPKG_MAX_CONCURRENCY: '2'
+      NDK_REVISION: 28.2.13676358
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build the pinned upstream Android engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(mktemp -d "$RUNNER_TEMP/romm-android.XXXXXXXX")"
+          mkdir -p "$root/source"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 2 --connect-timeout 20 --max-time 120 \
+            "https://codeload.github.com/joonboi/RomM-On-Demand/tar.gz/$ROMM_REF" -o "$root/source.tgz"
+          printf '%s  %s\n' "$ROMM_SHA256" "$root/source.tgz" | sha256sum -c
+          tar -xzf "$root/source.tgz" -C "$root/source" --strip-components=1
+          git init --quiet "$root/revision"
+          git -C "$root/revision" fetch --depth 1 https://github.com/joonboi/RomM-On-Demand.git "$ROMM_REF"
+          git -C "$root/revision" checkout --detach FETCH_HEAD
+          test "$(git -C "$root/revision" rev-parse HEAD)" = "$ROMM_REF"
+          # Upstream's builder reads the commit from git. Use only the files
+          # from the hash-verified tarball and explicitly link their Git metadata.
+          cp -R "$root/revision/.git" "$root/source/.git"
+          git -C "$root/source" diff --exit-code HEAD
+          git init --quiet "$root/vcpkg"
+          git -C "$root/vcpkg" fetch --depth 1 https://github.com/microsoft/vcpkg.git "$VCPKG_REF"
+          git -C "$root/vcpkg" checkout --detach FETCH_HEAD
+          test "$(git -C "$root/vcpkg" rev-parse HEAD)" = "$VCPKG_REF"
+          "$root/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:?missing Android SDK}}"
+          if [[ ! -x "$sdk/ndk/$NDK_REVISION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" ]]; then
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_REVISION"
+          fi
+          test "$(sed -n 's/^Pkg.Revision *= *//p' "$sdk/ndk/$NDK_REVISION/source.properties" | tr -d '\r')" = "$NDK_REVISION"
+          export VCPKG_ROOT="$root/vcpkg" ANDROID_NDK_HOME="$sdk/ndk/$NDK_REVISION"
+          (cd "$root/source"; bash scripts/build-android-engine.sh)
+          (cd "$root/source/dist/android"; sha256sum -c SHA256SUMS)
+          mkdir -p "$RUNNER_TEMP/romm-android-engine"
+          "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" --version | head -1
+          python scripts/romm-on-demand-android-abi/verify.py \
+            "$root/source/build/android-arm64/package" "$ROMM_REF" \
+            "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          cp "$root/source/dist/android/"{RomM-On-Demand-Android-arm64.tar.gz,SHA256SUMS} "$RUNNER_TEMP/romm-android-engine/"
+          printf 'Source: %s\nSource archive SHA-256: %s\nvcpkg: %s\nNDK: %s\nABI: arm64-v8a / API 26\nScope: linked engine build and ELF checks only\n' \
+            "$ROMM_REF" "$ROMM_SHA256" "$VCPKG_REF" "$NDK_REVISION" > "$RUNNER_TEMP/romm-android-engine/provenance.txt"
+      - name: Retain verified engine for packaging review (not an app)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: romm-on-demand-engine-android-arm64-preview
+          path: ${{ runner.temp }}/romm-android-engine/
+          if-no-files-found: error
+          retention-days: 7
