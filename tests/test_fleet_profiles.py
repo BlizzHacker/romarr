@@ -518,3 +518,43 @@ def test_remote_staging_requires_fresh_copy_completion(tmp_path, monkeypatch, tr
     assert run(partial["network_sync_command"], "complete") != 0
     assert run(partial["igir_command"], "complete") != 0
     assert not (home / "sent").exists()
+
+    # A replacement snapshot for the same endpoint (even another profile or
+    # non-mirror copy) must invalidate the old completed mirror, not just its own claim.
+    older = hub.build_fleet_sync_plan(
+        {"device_id": "es-de", "transport": transport, "target_path": "remote:shared",
+         "ssh_host": "user@device.local", "mirror": True}
+    )
+    newer = hub.build_fleet_sync_plan(
+        {"device_id": "steamos-deck", "transport": transport, "target_path": "remote:shared",
+         "ssh_host": "user@device.local"}
+    )
+    independent = hub.build_fleet_sync_plan(
+        {"device_id": "es-de", "transport": transport, "target_path": "remote:other"}
+    )
+    assert run(older["igir_command"], "complete") == 0
+    assert run(older["network_sync_command"], "send_failed") != 0
+    existing = set(home.glob(".romarr-destination-*"))
+    active = next(p for p in existing if (p / "current").read_text().strip()
+                  == older["output_path"].rsplit("/", 3)[0].rsplit("-", 1)[1])
+    prior_authority = (active / "current").read_bytes()
+    assert run(newer["igir_command"], "write_error") != 0
+    assert set(home.glob(".romarr-destination-*")) == existing
+    assert (active / "current").read_bytes() == prior_authority
+    assert run(older["network_sync_command"], "send_failed") != 0
+    # Occupied destination lock rejects another plan without running the sender.
+    (active / "lock").mkdir(mode=0o700)
+    new_resume = next(step["command"] for step in newer["steps"] if step["title"].startswith("Resume"))
+    assert run(new_resume, "complete") != 0
+    assert run(older["network_sync_command"], "complete") != 0
+    assert not (home / "sent").exists()
+    (active / "lock").rmdir()
+    assert run(independent["igir_command"], "complete") == 0
+    assert run(new_resume, "complete") == 0
+    assert run(older["network_sync_command"], "complete") != 0
+    assert not (home / "sent").exists()
+    assert run(newer["network_sync_command"], "complete") == 0
+    (home / "sent").unlink()
+    assert run(older["network_sync_command"], "complete") != 0
+    assert not (home / "sent").exists()
+    assert run(independent["network_sync_command"], "complete") == 0

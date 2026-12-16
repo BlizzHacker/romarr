@@ -480,6 +480,16 @@ or a plan is lost, generate a new plan. Inspect the exact staging and claim
 directories before recovering space; never remove a claim while any command for
 that plan is running, and never reuse a retired plan.
 
+Remote plans also keep a private `~/.romarr-destination-<hash>` directory in
+the same operator's home. Only the latest completed copy for that configured
+SSH login/path or rclone target can send; a replacement also supersedes older
+Mirror copies. Use the same shell account and exact destination spelling;
+different aliases or machines do not share this state. Regenerate saved commands
+from before this protection. A killed shell can leave a destination `lock` behind.
+Before removing only that empty lock, verify that no copy or send for that
+destination is running; preserve the destination's `current` file and never
+reuse retired plans.
+
 | Device Fleet Sync Planner | Handheld & Console Profiles |
 |---|---|
 | ![Device Fleet non-destructive 1G1R sync planner](img/device-fleet.png) | ![Device Fleet cards for ES-DE, RetroPie, Batocera, Steam Deck, and Android handhelds](img/portal-fleet.png) |
