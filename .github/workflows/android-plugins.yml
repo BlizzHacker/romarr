@@ -345,8 +345,8 @@ jobs:
             deadline=$((SECONDS + 180))
             for attempt in {1..90}; do
               state=$(timeout 5s docker inspect --format '{{.State.Running}}|{{.State.ExitCode}}|{{.State.OOMKilled}}' romarr-android-arm64)
-              if [[ "$state" != true\|* ]]; then
-                # Do not retry OOMs or unexpected exit codes.
+              if [[ "$state" != true\|*\|false ]]; then
+                # Do not retry OOMs (even while running) or unexpected exits.
                 if [[ "$state" != 'false|129|false' ]]; then
                   diagnose
                   exit 1
@@ -366,6 +366,17 @@ jobs:
                 printf 'Android runtime ABI: %s, API level: %s\n' "$abi" "$sdk"
                 test "$abi" = arm64-v8a
                 test "$sdk" = 35
+                # The runtime may have OOMed or exited during the ADB probes.
+                state=$(timeout 5s docker inspect --format '{{.State.Running}}|{{.State.ExitCode}}|{{.State.OOMKilled}}' romarr-android-arm64)
+                if [[ "$state" != true\|*\|false ]]; then
+                  # Only a non-OOM exit 129 remains eligible for a retry.
+                  if [[ "$state" != 'false|129|false' ]]; then
+                    diagnose
+                    exit 1
+                  fi
+                  echo "Redroid exited during boot (129) on attempt $boot_attempt/2."
+                  break
+                fi
                 exit 0
               fi
               sleep 2
