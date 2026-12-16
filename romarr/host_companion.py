@@ -54,3 +54,85 @@ def _register_reviewed(blob: bytes, *, pins: frozenset[str], opted_in: bool) -> 
 def discover_shipped_companion(blob: bytes, *, opted_in: bool = False) -> CompanionOffer:
     """Inert discovery. No production pins yet, so this always fails closed."""
     return _register_reviewed(blob, pins=_REVIEWED_PACKAGE_DIGESTS, opted_in=opted_in)
+
+
+class CompanionRegistry:
+    """Host-internal persistence. The production caller supplies trusted principal role.
+
+    This component is not mounted on the web API and never executes an adapter.
+    """
+
+    def __init__(self, data_dir):
+        from pathlib import Path
+        from threading import Lock
+
+        self._state = Path(data_dir) / "romarr-reviewed-host-companion-v1.json"
+        self._lock = Lock()
+
+    def _pins(self):
+        return _REVIEWED_PACKAGE_DIGESTS
+
+    def _read(self, digest):
+        import json
+
+        try:
+            with self._state.open("rb") as source:
+                data = source.read(513)
+            if len(data) > 512:
+                raise ValueError("Oversized state")
+            record = json.loads(data)
+        except FileNotFoundError:
+            return "available"
+        except (OSError, ValueError) as error:
+            raise CompanionUnavailable("Unreadable companion state") from error
+        if (type(record) is not dict or set(record) != {"adapter", "digest", "status"}
+                or record["adapter"] != "romm-on-demand"
+                or record["status"] not in ("installed", "enabled")):
+            raise CompanionUnavailable("Invalid persisted companion state")
+        if record["digest"] != digest:
+            return "available"     # a new package requires renewed review and consent
+        return record["status"]
+
+    def _write(self, digest, status):
+        import json
+        import os
+        import tempfile
+
+        fd, path = tempfile.mkstemp(prefix=".romarr-companion-", dir=self._state.parent)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"adapter": "romm-on-demand", "digest": digest, "status": status}, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(path, self._state)
+        finally:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+
+    def admin_action(self, *, role: str, artifact: bytes, action: str = "discover") -> CompanionOffer:
+        """Return only descriptor status and a fixed setup affordance after enable.
+
+        The handler authenticates the supplied role. Never bind it to request data.
+        The packaged artifact must come from independently verified local provenance.
+        """
+        if role != "admin":
+            raise PermissionError("Administrator required")
+        if action not in ("discover", "install", "enable"):
+            raise CompanionUnavailable("Unsupported companion action")
+        digest = _reviewed(artifact, self._pins())
+        _register_reviewed(artifact, pins=self._pins(), opted_in=False)
+        with self._lock:
+            status = self._read(digest)
+            if action == "install" and status == "available":
+                self._write(digest, "installed")
+                status = "installed"
+            if action == "enable":
+                if status == "available":
+                    raise CompanionUnavailable("Install the reviewed companion first")
+                if status == "installed":
+                    self._write(digest, "enabled")
+                    status = "enabled"
+        return CompanionOffer("romm-on-demand", status,
+                              "open-romm-on-demand-setup" if status == "enabled" else None)

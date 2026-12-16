@@ -42,3 +42,31 @@ def test_even_matching_fixture_pin_does_not_override_schema(field, value):
     test = json.dumps(obj).encode()
     with pytest.raises(consumer.CompanionUnavailable, match="validator"):
         consumer._register_reviewed(test, pins=pins(test), opted_in=True)
+
+
+def test_install_enable_is_independently_persisted_and_admin_only(tmp_path):
+    pytest.importorskip("rom_hub.host_companion")
+
+    class FixtureRegistry(consumer.CompanionRegistry):
+        def _pins(self):
+            return pins(GOOD)
+
+    first = FixtureRegistry(tmp_path)
+    for action in ("discover", "install", "enable"):
+        with pytest.raises(PermissionError):
+            first.admin_action(role="member", artifact=GOOD, action=action)
+    assert list(tmp_path.iterdir()) == []
+    with pytest.raises(consumer.CompanionUnavailable, match="Install"):
+        first.admin_action(role="admin", artifact=GOOD, action="enable")
+    assert first.admin_action(role="admin", artifact=GOOD).status == "available"
+    installed = first.admin_action(role="admin", artifact=GOOD, action="install")
+    assert installed.status == "installed" and installed.action is None
+    second = FixtureRegistry(tmp_path)
+    assert second.admin_action(role="admin", artifact=GOOD).status == "installed"
+    enabled = second.admin_action(role="admin", artifact=GOOD, action="enable")
+    assert enabled.status == "enabled" and enabled.action == "open-romm-on-demand-setup"
+    assert FixtureRegistry(tmp_path).admin_action(role="admin", artifact=GOOD) == enabled
+    with pytest.raises(consumer.CompanionUnavailable, match="not approved"):
+        consumer.CompanionRegistry(tmp_path).admin_action(role="admin", artifact=GOOD)
+    with pytest.raises(consumer.CompanionUnavailable, match="not approved"):
+        second.admin_action(role="admin", artifact=GOOD + b" ")

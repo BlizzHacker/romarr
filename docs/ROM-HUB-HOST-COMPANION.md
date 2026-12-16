@@ -5,3 +5,12 @@ ROM Hub f2cbee98 catalog pinning associates a plugin source with a Git revision 
 The fixture tests prove an exact reviewed byte sequence can be discovered and explicitly registered as an inert setup affordance. It grants no permissions, persists no settings, and launches nothing. A future coordinated release must wire this adapter to a host-admin opt-in with persisted state in an existing trusted installation flow; enough proof requires validating authorization, local readiness and launch consent independently. Until then, the actual no-pin discovery method fails closed, and no routes or listings call it.
 
 To run the full cross-repo test, include the private compatible ROM Hub src directory from 9ee7273 on PYTHONPATH; without it, only closed-failure tests run and integration cases are skipped.
+
+
+## Intended owner flow
+
+A compatible ROMarr release would show the reviewed **RomM-On-Demand** companion to an administrator only after verifying the packaged declaration. **Install** records the reviewed package; **Enable** reveals a fixed first-party setup link. Neither action downloads a ROM, installs a native library, starts a game, or asks for credentials. Review and acquire the native runtime independently. Only the separately authorized local playback action can use it.
+
+Native file access is based on [joonboi's RomM-On-Demand](https://github.com/joonboi/RomM-On-Demand), licensed under MIT. ROMarr and ROM Hub provide the optional integration; the companion registration does not make upstream an emulator or imply native compatibility.
+
+The persistence prototype is exercised at its actual admin-operation entry point with exact ROM Hub validator plus fixture-only artifact pin. It records the adapter, digest and installed/enabled state atomically in a dedicated state file, separate from generic settings. Replacing the artifact requires fresh verification and opt-in. Production pins remain empty; no catalog card, web route or release currently exposes these operations.
