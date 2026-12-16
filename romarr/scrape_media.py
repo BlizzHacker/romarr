@@ -326,21 +326,21 @@ def _process_umask() -> int:
                     return int(line.split()[1], 8)
     except (OSError, ValueError, IndexError):
         pass
-    return 0o022
+    # Without a reliable umask source, never assume a file may be shared.
+    return 0o077
 
 
 def _gamelist_mode(path: Path) -> int:
     """The mode a rewritten gamelist.xml should have.
 
-    What a plain new file would get under this process's umask, or the old
-    file's mode plus the read bits that umask grants: a frontend running as
-    another user must be able to read it, and earlier ROMarr builds wrote
-    owner-only (0600) gamelists that a rewrite should repair.
+    A new file uses normal creation permissions; an existing file keeps
+    its configured access bits. Older owner-only lists can be shared by
+    explicitly granting the frontend user access before rewriting.
     """
     fresh = 0o666 & ~_process_umask()
     try:
-        return (path.stat().st_mode & 0o777) | (fresh & 0o444)
-    except OSError:
+        return path.stat().st_mode & 0o777
+    except FileNotFoundError:
         return fresh
 
 
@@ -500,6 +500,12 @@ def run(items: list[dict], identify, *, style: str, kinds=KINDS, root: Path | No
             if path is not None:
                 saved[target.kind] = path
                 state.saved += 1
+        # A just-imported folder supplies its artwork key but not its launch
+        # file. Write the art now; the shelf scan supplies the canonical
+        # launch path and its stored identity on the next library scrape.
+        folder = item.get("folder")
+        if folder and rom == Path(folder):
+            continue
         if style == "legacy":
             entry = _legacy_entry(entry_path, saved, have, identity)
         else:

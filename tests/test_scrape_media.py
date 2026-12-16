@@ -30,6 +30,28 @@ IDENTITY = {"title": "Chrono Trigger", "summary": "Time travel.",
             "marquee_url": "https://example.test/wheel"}
 
 
+def test_folder_import_writes_art_but_defers_gamelist_until_launch_file_is_known(tmp_path):
+    launch = rom(tmp_path, "xbox360", "Sample Game/default.xex")
+    folder = launch.parent
+    gamelist = folder.parent / "gamelist.xml"
+    kinds = ("cover",)
+    scrape_media.run([{"path": str(folder), "folder": str(folder)}],
+                     lambda item: IDENTITY, style="legacy", kinds=kinds,
+                     fetch=lambda url: PNG, pause=0)
+    assert (folder.parent / "images" / "Sample Game-thumb.png").is_file()
+    assert not gamelist.exists()
+
+    items = scrape_media.plan([{"path": str(launch), "folder": str(folder)}],
+                              "legacy", kinds, known=lambda row: IDENTITY)
+    assert len(items) == 1
+    assert items[0]["missing"] == []
+    scrape_media.run(items, lambda item: IDENTITY, style="legacy", kinds=kinds,
+                     fetch=lambda url: pytest.fail("already cached art"), pause=0)
+    entries = ET.parse(gamelist).findall("game")
+    assert [entry.findtext("path") for entry in entries] == ["./Sample Game/default.xex"]
+    assert entries[0].findtext("thumbnail") == "./images/Sample Game-thumb.png"
+
+
 def test_es_date_handles_every_shape_providers_send():
     assert scrape_media.es_date("1995-03-11") == "19950311T000000"
     assert scrape_media.es_date("1995-3") == "19950301T000000"
@@ -260,11 +282,11 @@ def test_a_written_gamelist_is_readable_by_a_frontend_user(tmp_path):
     scrape_media.merge_gamelist(path, [{"path": "./b.sfc", "name": "B"}])
     assert path.stat().st_mode & 0o777 == 0o664
 
-    # An owner-only gamelist from an earlier build is made readable again.
-    path.chmod(0o600)
-    scrape_media.merge_gamelist(path, [{"path": "./c.sfc", "name": "C"}])
-    readable = 0o444 & ~scrape_media._process_umask()
-    assert path.stat().st_mode & 0o777 == 0o600 | readable
+    # Rewrites must not broaden an operator's access policy.
+    for index, mode in enumerate((0o600, 0o640)):
+        path.chmod(mode)
+        scrape_media.merge_gamelist(path, [{"path": f"./private-{index}.sfc", "name": "Private"}])
+        assert path.stat().st_mode & 0o777 == mode
 
 
 def test_the_umask_is_read_without_changing_it():

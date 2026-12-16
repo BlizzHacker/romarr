@@ -31,8 +31,8 @@ release or folder name when it knows better:
 
 1. **A verified dump** is looked up by its hashes.
 2. **A game you requested** is named from the request. Added from
-   **Discover**, it keeps what the catalogue already said (title, cover,
-   genres) and looks up only the year the game came out on that platform. Typed in by hand,
+   **Discover**, it keeps what the catalogue already said (title, genres)
+   and looks up the cover and the year the game came out on that platform. Typed in by hand,
    the title you typed is looked up once at import. Games no DAT covers,
    such as Xbox 360 Games on Demand and XBLA folders, are identified this way.
 3. **Anything else** (a manual import, a game already on disk) is looked up
@@ -121,9 +121,9 @@ the list. Absolute paths and parent-directory references are ignored.
 - A gamelist field that already has a value is kept. A merge only adds games
   and fills empty fields; nothing is removed. The file is replaced atomically.
 - A `gamelist.xml` that declares a DOCTYPE or ENTITY is refused, not parsed.
-- A rewritten `gamelist.xml` keeps its old permissions; a new one gets the
-  usual permissions for a new file, so a frontend running as another user
-  can read it.
+- A rewritten `gamelist.xml` keeps its existing permissions. A new file
+  follows the process's file-creation mask when it can be read safely; otherwise
+  it starts owner-only. Grant the frontend account access explicitly if needed.
 
 ## Export
 

@@ -158,8 +158,8 @@ CASTLEVANIA = {"title": "Castlevania: Harmony of Despair", "source": "IGDB",
 
 def test_a_catalogue_pick_looks_up_only_its_platform_date(tmp_path):
     """A catalogue's date is the game's first release anywhere (CodeRabbit on
-    #706), so it is not kept; one lookup supplies this platform's date and
-    nothing the catalogue already said is replaced."""
+    #706) and its artwork is the browser's, so neither is kept; one lookup
+    supplies both, and nothing the catalogue already said is replaced."""
     s = svc(tmp_path)
     s.metadata = DatedMetadata("Castlevania: Harmony of Despair")
     s.add_wanted("Castlevania: Harmony of Despair", "xbox360", monitored=False,
@@ -176,7 +176,8 @@ def test_a_catalogue_pick_looks_up_only_its_platform_date(tmp_path):
     listed = s.store.game_meta("xbox360", "Castlevania HD")["identity"]
     assert listed["released"] == "2010-08-04"
     assert listed["genres"] == ["Platform"] and listed["matched_by"] == "catalog"
-    assert listed["cover_url"] == CASTLEVANIA["cover_url"]
+    # Artwork is the server's own lookup's, never the browser's (#706 review).
+    assert listed["cover_url"] == "https://img.test/other.jpg"
 
 
 def test_a_lookup_that_finds_another_game_adds_nothing(tmp_path):
@@ -191,6 +192,7 @@ def test_a_lookup_that_finds_another_game_adds_nothing(tmp_path):
     listed = s.store.game_meta("xbox360", "Castlevania HD")["identity"]
     assert listed["title"] == "Castlevania: Harmony of Despair"
     assert "released" not in listed and listed["genres"] == ["Platform"]
+    assert "cover_url" not in listed
 
 
 def test_a_dotted_request_is_searched_whole(tmp_path, monkeypatch):
