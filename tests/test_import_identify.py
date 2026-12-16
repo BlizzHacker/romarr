@@ -435,3 +435,19 @@ def test_identity_fill_keeps_annotated_shelf_name_and_canonical_metadata(tmp_pat
     assert s.store.game_meta("snes", enriched.name)["notes"] == "Keep my note"
     assert s.store.game_meta("snes", title)["rating"] == 9
     s.close()
+
+
+def test_a_refresh_applies_identities_saved_while_it_ran(tmp_path):
+    """The final enrichment happens at publication, under the publish lock,
+    so an identity stored mid-pass is not published away (#706 review)."""
+    from romarr.libraries import Game
+
+    s = svc(tmp_path)
+    s._library_cache = (None, 0, "")
+    raw = Game("1", "fifa14", platform_slug="xbox360", file_name="fifa14.iso",
+               local_path="/x/fifa14.iso")
+    s.store.set_game_identity("xbox360", "fifa14", {"title": "FIFA 14", "released": "2013-09-24"})
+    s._publish_if_current(getattr(s, "_library_generation", 0), [raw], "",
+                          partial=False, enrich=True)
+    [row] = s._library_cache[0]
+    assert (row.name, row.year) == ("FIFA 14", 2013)

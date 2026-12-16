@@ -1825,9 +1825,9 @@ class ROMarr:
                     self._count_split["partial"] = True
                 # Once, when the walk ends: the walk publishes a partial shelf
                 # per page, and a pass per page would be quadratic.
-                shelf = self._with_identities(shelf)
                 self._publish_if_current(generation, shelf, "; ".join(failures),
-                                         partial=not ok or self._library_scan["limit_reached"])
+                                         partial=not ok or self._library_scan["limit_reached"],
+                                         enrich=True)
                 complete = ok and not self._library_scan["limit_reached"]
                 self._library_fingerprint_seen = fingerprint if complete else None
                 log.info("library refreshed: %d games across %d librar%s "
@@ -2286,15 +2286,16 @@ class ROMarr:
         the next refresh. The snapshot keeps its age, so refresh scheduling is
         unchanged, and a refresh that published meanwhile is never replaced.
         """
-        cached, at, error = self._library_cache
-        if not cached:
-            return
-        updated = self._with_identities(list(cached))
-        if updated == list(cached):
-            return
+        # Read, enriched and replaced under the publish lock: two re-applies
+        # (or one and a refresh) never compute from the same snapshot and
+        # publish over each other.
         with self._LIBRARY_PUBLISH_LOCK:
-            if self._library_cache[0] is not cached:
-                return                      # a refresh published meanwhile
+            cached, at, error = self._library_cache
+            if not cached:
+                return
+            updated = self._with_identities(list(cached))
+            if updated == list(cached):
+                return
             self._publish_library(updated, error,
                                   partial=getattr(self, "_library_partial", False))
             self._library_cache = (self._library_cache[0], at, error)
@@ -9584,19 +9585,26 @@ class ROMarr:
         }
 
     def _publish_if_current(self, generation: int, shelf: list, error: str, *,
-                            partial: bool) -> None:
-        """Publish a refresh pass only if the library configuration is unchanged."""
-        if generation != getattr(self, "_library_generation", 0):
-            log.info("library refresh finished for a configuration that has since changed; not published")
-            return
-        cached, at, _ = self._library_cache
-        if partial and cached is not None and not getattr(self, "_library_partial", True):
-            # Keep the completed catalogue readable while another pass is
-            # traversing its sources, or when the new pass ends incomplete.
-            if error:
-                self._library_cache = (cached, at, error)
-            return
-        self._publish_library(shelf, error, partial=partial)
+                            partial: bool, enrich: bool = False) -> None:
+        """Publish a refresh pass only if the library configuration is unchanged.
+
+        With `enrich`, stored identities are applied under the publish lock,
+        so an identity saved while the pass ran is never published away.
+        """
+        with self._LIBRARY_PUBLISH_LOCK:
+            if generation != getattr(self, "_library_generation", 0):
+                log.info("library refresh finished for a configuration that has since changed; not published")
+                return
+            cached, at, _ = self._library_cache
+            if partial and cached is not None and not getattr(self, "_library_partial", True):
+                # Keep the completed catalogue readable while another pass is
+                # traversing its sources, or when the new pass ends incomplete.
+                if error:
+                    self._library_cache = (cached, at, error)
+                return
+            if enrich:
+                shelf = self._with_identities(shelf)
+            self._publish_library(shelf, error, partial=partial)
 
     @staticmethod
     def _named_by_file(game) -> bool:
