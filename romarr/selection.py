@@ -178,14 +178,28 @@ COMPILATION_MARKERS = (
 _DUMP_PROJECT_FOR_MEDIUM = {DISC: ("redump",)}
 _DUMP_PROJECT_BONUS = 40
 
-# Words that mean "this is not a plain cartridge dump". Matched as substrings,
-# which is why the stem "translat" is listed rather than "translation": it also
-# catches "translated", "retranslated" and "retranslation", and RetroWithin
+# Words that mean "this is not a plain cartridge dump". Matched where a word
+# starts (see `_junk_marker_in`), so a stem such as "translat" catches
+# "translated" and "translation"; it is also matched inside a word, to catch
+# "retranslated" and "retranslation", because RetroWithin
 # publishes "Chrono Trigger (Retranslated)" -- a hack the exact word missed.
 _JUNK_MARKERS = (
     "beta", "proto", "prototype", "sample", "hack", "patched",
     "translat", "trainer", "repack", "update only", "dlc",
 )
+
+#: Junk markers that count inside a word as well: "Retranslated" is a
+#: translation hack. Every other marker has to start a word, so "hack" is
+#: not found in "Shackled" nor "beta" in "Alphabet".
+_JUNK_MID_WORD = frozenset({"translat"})
+
+
+def _junk_marker_in(marker: str, lowered: str) -> bool:
+    """Whether a junk marker appears in a lowercased release title."""
+    if marker in _JUNK_MID_WORD:
+        return marker in lowered
+    return re.search(r"(?<![a-z0-9])" + re.escape(marker), lowered) is not None
+
 
 def _scene_repack(lowered: str, platform) -> bool:
     """Whether "repack" in a title is the scene's tag for a fixed re-release
@@ -1163,7 +1177,7 @@ def judge(release: Release, wanted: str,
     else:
         junk = _JUNK_MARKERS_DIGITAL if _digital else _JUNK_MARKERS
     scene_repack = _scene_repack(lowered, platform)
-    hit = next((m for m in junk if m in lowered
+    hit = next((m for m in junk if _junk_marker_in(m, lowered)
                 and not (m == "repack" and scene_repack)), "")
     if hit:
         add(-120, f"looks like a hack, beta or repack ({hit!r})")
