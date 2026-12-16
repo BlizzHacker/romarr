@@ -136,23 +136,89 @@ def test_an_unverified_request_is_looked_up_by_its_requested_title(tmp_path, mon
         assert s.store.game_meta("xbox360", name)["identity"]["title"] == "Resident Evil 0"
 
 
-def test_a_catalogue_pick_costs_no_lookup_at_import(tmp_path):
+class DatedMetadata:
+    """A provider that finds every title with one platform's release date."""
+
+    def __init__(self, title, released="2010-08-04"):
+        self.title, self.released, self.asked = title, released, []
+
+    def can_identify(self):
+        return True
+
+    def identify(self, *, verification=None, filename="", platform=""):
+        self.asked.append(filename)
+        return GameInfo(title=self.title, released=self.released, genres=["Action"],
+                        cover_url="https://img.test/other.jpg", source="IGDB")
+
+
+CASTLEVANIA = {"title": "Castlevania: Harmony of Despair", "source": "IGDB",
+               "cover_url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co1.jpg",
+               "released": "2011-01-01", "genres": ["Platform"], "rating": 3.9}
+
+
+def test_a_catalogue_pick_looks_up_only_its_platform_date(tmp_path):
+    """A catalogue's date is the game's first release anywhere (CodeRabbit on
+    #706), so it is not kept; one lookup supplies this platform's date and
+    nothing the catalogue already said is replaced."""
     s = svc(tmp_path)
-    s.metadata = TitleMetadata({})
+    s.metadata = DatedMetadata("Castlevania: Harmony of Despair")
     s.add_wanted("Castlevania: Harmony of Despair", "xbox360", monitored=False,
-                 identity={"title": "Castlevania: Harmony of Despair", "source": "IGDB",
-                           "cover_url": "https://images.igdb.com/igdb/image/upload/t_cover_big/co1.jpg",
-                           "released": "2010-08-04", "genres": ["Platform"], "rating": 3.9})
+                 identity=CASTLEVANIA)
+    assert "released" not in s.store.game_meta(
+        "xbox360", "Castlevania: Harmony of Despair")["identity"]
     folder = tmp_path / "xbox360" / "Castlevania HD"
     folder.mkdir(parents=True)
 
     s._identify_after_import(verified("unknown"), "xbox360", "Castlevania: Harmony of Despair",
                              folder, requested="Castlevania: Harmony of Despair")
 
-    assert s.metadata.asked == []
+    assert s.metadata.asked == ["Castlevania: Harmony of Despair.dir"]
+    listed = s.store.game_meta("xbox360", "Castlevania HD")["identity"]
+    assert listed["released"] == "2010-08-04"
+    assert listed["genres"] == ["Platform"] and listed["matched_by"] == "catalog"
+    assert listed["cover_url"] == CASTLEVANIA["cover_url"]
+
+
+def test_a_lookup_that_finds_another_game_adds_nothing(tmp_path):
+    s = svc(tmp_path)
+    s.metadata = DatedMetadata("Castlevania: Lords of Shadow")
+    s.add_wanted("Castlevania: Harmony of Despair", "xbox360", monitored=False,
+                 identity=CASTLEVANIA)
+    folder = tmp_path / "xbox360" / "Castlevania HD"
+    folder.mkdir(parents=True)
+    s._identify_after_import(verified("unknown"), "xbox360", "Castlevania: Harmony of Despair",
+                             folder, requested="Castlevania: Harmony of Despair")
     listed = s.store.game_meta("xbox360", "Castlevania HD")["identity"]
     assert listed["title"] == "Castlevania: Harmony of Despair"
-    assert listed["genres"] == ["Platform"] and listed["matched_by"] == "catalog"
+    assert "released" not in listed and listed["genres"] == ["Platform"]
+
+
+def test_a_dotted_request_is_searched_whole(tmp_path, monkeypatch):
+    """`Watch.Dogs` must not be searched as `Watch` with a `.Dogs` extension."""
+    from romarr.metadata import PROVIDERS
+
+    asked = []
+    monkeypatch.setitem(PROVIDERS, "fake", {
+        "label": "Fake", "fields": (), "help": "",
+        "lookup": lambda cfg, term: asked.append(term) or GameInfo(title=term, source="Fake")})
+    s = svc(tmp_path)
+    s.metadata = Metadata([{"type": "fake"}])
+    s._identify_after_import(verified("unknown"), "xbox360", "Watch.Dogs",
+                             tmp_path / "Watch.Dogs", requested="Watch.Dogs")
+    assert asked == ["Watch Dogs"]
+
+
+def test_a_collection_is_not_named_after_its_request():
+    from romarr.app import _requested_for
+
+    ok = SimpleNamespace(ok=True)
+    single = SimpleNamespace(game="God of War", import_intent={"mode": "single"})
+    collection = SimpleNamespace(game="God of War", import_intent={"mode": "collection"})
+    assert _requested_for(single, [ok, ok]) == "God of War"          # discs of one game
+    assert _requested_for(collection, [ok]) == "God of War"
+    assert _requested_for(collection, [ok, ok]) == ""               # God of War and II
+    assert _requested_for(SimpleNamespace(game="X", import_intent={}), [ok]) == "X"
+    assert _requested_for(None, [ok]) == ""
 
 
 def test_a_manual_unverified_import_is_still_left_alone(tmp_path):
@@ -310,3 +376,15 @@ def test_a_renamed_row_is_still_found_by_its_new_name(tmp_path):
     saves.clear()
     s._with_identities(raws)
     assert saves == []                                                    # nothing new the second time
+
+
+def test_an_import_identified_after_the_scan_updates_the_library(tmp_path, monkeypatch):
+    """The scan may list the import by its file name before the identity
+    lands; the Library is updated then, not at the six-hourly refresh."""
+    s = svc(tmp_path)
+    s.metadata = DatedMetadata("Halo 3", "2007-09-25")
+    reapplied = []
+    monkeypatch.setattr(s, "_reapply_identities", lambda: reapplied.append(True))
+    s._identify_after_import(verified("unknown"), "xbox360", "Halo 3",
+                             tmp_path / "Halo 3", requested="Halo 3")
+    assert reapplied == [True]

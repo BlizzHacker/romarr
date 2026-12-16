@@ -32,7 +32,7 @@ release or folder name when it knows better:
 1. **A verified dump** is looked up by its hashes.
 2. **A game you requested** is named from the request. Added from
    **Discover**, it keeps what the catalogue already said (title, cover,
-   year, genres), so its import costs no lookup at all. Typed in by hand,
+   genres) and looks up only the year the game came out on that platform. Typed in by hand,
    the title you typed is looked up once at import. Games no DAT covers,
    such as Xbox 360 Games on Demand and XBLA folders, are identified this way.
 3. **Anything else** (a manual import, a game already on disk) is looked up
@@ -53,10 +53,11 @@ games. A game identified at import or by Scrape media shows this after the next 
 
 A multi-disc set, an Xbox 360 Games on Demand or XBLA package and an
 extracted `default.xex` game are each a folder. Their media and gamelist
-entry are named after that folder, in the system's own `images` folder and
-`gamelist.xml` (`./images/Halo 3-thumb.png`, `<path>./Halo 3/default.xex</path>`),
-never after the launch file inside, which would give every XEX game the same
-`default` picture.
+entry are named after that folder, never after the launch file inside. With
+EmulationStation, RetroBat or Batocera that is `./images/Halo 3-thumb.png`
+and `<path>./Halo 3/default.xex</path>` in the system's own `gamelist.xml`;
+ES-DE keeps its own locations described above. Naming by the launch file
+would give every XEX game the same `default` picture.
 
 ## Games already in the library
 

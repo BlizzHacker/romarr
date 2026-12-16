@@ -411,3 +411,11 @@ def test_igdb_without_a_platform_match_keeps_the_best_text_match(monkeypatch):
     monkeypatch.setattr(metadata, "igdb_query", lambda cfg, endpoint, body: SONIC_ROWS)
     assert metadata._igdb({}, "Sonic the Hedgehog", {"platform": "gba"}).title == "Sonic The Hedgehog"
     assert metadata._igdb({}, "Sonic the Hedgehog").title == "Sonic The Hedgehog"
+
+
+def test_igdbs_windows_platform_name_is_pc():
+    """IGDB calls it "PC (Microsoft Windows)"; a Windows release date was
+    never matched to `win` (CodeRabbit on #706)."""
+    from romarr.metadata import _igdb_on_platform
+    assert _igdb_on_platform(["PC (Microsoft Windows)"], "win")
+    assert not _igdb_on_platform(["PC (Microsoft Windows)"], "xbox360")

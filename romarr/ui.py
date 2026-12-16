@@ -5683,7 +5683,7 @@ async function discoverPlatform(){
         // The catalogue already named this game: send what it knows, so the
         // import is filed under it rather than guessed from a release name.
         body:JSON.stringify({game:g.title,platform:DISC.platform,monitored:search,search,
-          identity:{title:g.title,summary:g.summary||'',released:g.released||'',rating:g.rating||0,
+          identity:{title:g.title,summary:g.summary||'',rating:g.rating||0,
             cover_url:g.cover_url||'',genres:g.genres||[],source:g.source||''}})})
         .catch(()=>({ok:false,error:'Could not save'}));
       saving.delete(g.title);

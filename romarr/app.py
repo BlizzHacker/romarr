@@ -542,8 +542,25 @@ def _identity_row(info) -> dict:
     }
 
 
+def _requested_for(queue_item, outcomes) -> str:
+    """The requested game an import's outcomes are named from, or "".
+
+    The request names the game only when the import is that game: a
+    collection imported for one request holds other games too, and each of
+    them would otherwise be listed as the one requested.
+    """
+    requested = str(getattr(queue_item, "game", "") or "") if queue_item else ""
+    intent = getattr(queue_item, "import_intent", None) or {}
+    if (requested and intent.get("mode") == "collection"
+            and sum(bool(getattr(o, "ok", False)) for o in outcomes) > 1):
+        return ""
+    return requested
+
+
 #: A catalogue pick's text fields kept as a request's identity, with caps.
-_CATALOG_TEXT = {"title": 200, "summary": 4000, "released": 10,
+#: No release date: a catalogue row's date is the game's first release on
+#: any platform, so the import looks up this platform's own date instead.
+_CATALOG_TEXT = {"title": 200, "summary": 4000,
                  "developer": 200, "source": 40}
 #: A cover URL goes into a page's CSS `url(...)`: https and nothing that can
 #: close the string or the call.
@@ -567,8 +584,6 @@ def _catalog_identity(raw) -> dict:
             out[key] = value.strip()[:cap]
     if not out.get("title"):
         return {}
-    if not re.fullmatch(r"\d{4}(?:-\d{2}(?:-\d{2})?)?", out.get("released", "")):
-        out.pop("released", None)
     cover = raw.get("cover_url")
     if isinstance(cover, str) and _SAFE_COVER_URL.fullmatch(cover):
         out["cover_url"] = cover
@@ -2454,13 +2469,14 @@ class ROMarr:
             # Refresh passes already reading the old server check this before publishing.
             self._library_generation = getattr(self, "_library_generation", 0) + 1
         if cached is not None:
-            # Under the publish lock, so a background re-apply of identities
-            # can never put back a snapshot of a library no longer configured.
+            # Read and replaced under the publish lock, so neither a background
+            # re-apply of identities nor this reload undoes the other.
             with self._LIBRARY_PUBLISH_LOCK:
+                current = self._library_cache
                 if getattr(self, "_library_identity", identity) != identity:
                     self._library_cache = (None, 0.0, "")
                 else:
-                    self._library_cache = (cached[0], cached[1], "")
+                    self._library_cache = (current[0], current[1], "")
         self._library_identity = identity
         if getattr(self, "_refresh_now", None) is not None:
             self._refresh_now.set()
@@ -9212,7 +9228,9 @@ class ROMarr:
             if not missing_media or metadata is None or not metadata.can_identify():
                 return stored
             with self._PROVIDER_CALL_LOCK:
-                info = metadata.identify(filename=name if folder else rom.name,
+                # A folder name is a title: the placeholder extension keeps
+                # `Watch.Dogs` from being read as `Watch` plus an extension.
+                info = metadata.identify(filename=f"{name}.dir" if folder else rom.name,
                                          platform=platform)
                 if not info.found:
                     return stored
@@ -10559,12 +10577,21 @@ class ROMarr:
 
         def by_request() -> dict:
             known = self._stored_identity(platform, requested)
-            if known or not can_identify:
+            if not can_identify or (known and known.get("released")):
                 return known
-            # `identify` retries a miss without a trailing edition tag.
+            # `identify` retries a miss without a trailing edition tag. The
+            # placeholder extension keeps a dotted title (`Watch.Dogs`) whole.
             with self._PROVIDER_CALL_LOCK:
-                info = metadata.identify(filename=requested, platform=platform)
-            return _identity_row(info) if info.found else {}
+                info = metadata.identify(filename=f"{requested}.dir", platform=platform)
+            found = _identity_row(info) if info.found else {}
+            if not known:
+                return found
+            # A catalogue pick keeps its own answer; the lookup only adds what
+            # the catalogue cannot know, such as the date on this platform,
+            # and only when it found the same game.
+            if found.get("title", "").casefold() != known.get("title", "").casefold():
+                return known
+            return {**known, **{k: v for k, v in found.items() if v and not known.get(k)}}
 
         def job():
             try:
@@ -10585,6 +10612,8 @@ class ROMarr:
                     if alias and alias.casefold() not in done:
                         done.add(alias.casefold())
                         self.store.set_game_identity(platform, alias, identity)
+                # The Library may already list this import by its file name.
+                self._reapply_identities()
                 # A folder library that scrapes media gets this game's art
                 # now, from the answer just paid for (#542).
                 if destination and scrape_media.style_for(library_cfg or {}):
@@ -15994,6 +16023,7 @@ class ROMarr:
             req_id = getattr(queue_item, "external_request_id", "") if queue_item is not None else ""
             imported_assets = tuple(str(o.destination) for o in outcomes if o.ok and getattr(o, "destination", None))
             dat_loaded = self._dat_entry_for(platform) is not None
+            requested_game = _requested_for(queue_item, outcomes)
             for outcome in outcomes:
                 if outcome.ok:
                     if outcome.sha1:
@@ -16004,7 +16034,7 @@ class ROMarr:
                     self._identify_after_import(
                         outcome.verification, platform.slug, game_title,
                         outcome.destination, target_cfg,
-                        requested=getattr(queue_item, "game", "") if queue_item else "")
+                        requested=requested_game)
                     if (platform.slug == "switch" and self.store.settings.get("compress_switch_imports")
                             and (queue_item is None or all_ok)):
                         compression_candidates.append((outcome.destination, platform.slug, game_title, target_cfg))
