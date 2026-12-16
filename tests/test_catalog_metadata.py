@@ -86,6 +86,92 @@ def test_launchbox_indexes_once_accepts_304_and_preserves_old_catalog(tmp_path, 
     assert [p.name for p in tmp_path.iterdir()] == ["index.sqlite3"]
 
 
+ACCENTED = b"""<?xml version="1.0" encoding="utf-8"?>
+<LaunchBox>
+ <Game><DatabaseID>10</DatabaseID><Name>Pok\xc3\xa9mon Emerald Version</Name><Platform>Nintendo Game Boy Advance</Platform>
+ <Overview>Hoenn, third version.</Overview></Game>
+ <Game><DatabaseID>11</DatabaseID><Name>Pok\xc3\xa9mon FireRed Version</Name><Platform>Nintendo Game Boy Advance</Platform></Game>
+ <Game><DatabaseID>12</DatabaseID><Name>\xc5\x8ckami</Name><Platform>Sony Playstation 2</Platform></Game>
+ <Game><DatabaseID>13</DatabaseID><Name>Chrono Trigger</Name><Platform>Super Nintendo Entertainment System</Platform></Game>
+</LaunchBox>"""
+
+
+def test_launchbox_key_ignores_latin_accents_but_not_other_marks():
+    assert cm._key("Pok\u00e9mon Emerald Version") == cm._key("Pokemon Emerald Version") == "pokemon emerald version"
+    assert cm._key("\u014ckami") == "okami"
+    assert cm._key("Pok\u00e9mon - FireRed Version") == "pokemon firered version"
+    # Decomposed input (e + combining acute) folds the same way as the precomposed letter.
+    assert cm._key("Poke\u0301mon") == cm._key("Pok\u00e9mon")
+    # The dakuten tells two different kana apart; it is not an accent to drop.
+    assert cm._key("\u30ac") == "\u30ac" and cm._key("\u30ac") != cm._key("\u30ab")
+    # Titles without Latin accents keep the key they always had.
+    for title in ("Chrono Trigger+", "Mario & Luigi", "\uff26\uff26\uff36\uff29", "\u30c9\u30e9\u30b4\u30f3\u30af\u30a8\u30b9\u30c8"):
+        assert cm._key(title) == " ".join("".join(
+            c if c.isalnum() else (f" {c} " if c in "+&" else " ")
+            for c in cm.unicodedata.normalize("NFKC", title).casefold()).split())
+
+
+def test_launchbox_finds_accented_titles_from_unaccented_names(tmp_path):
+    archive = tmp_path / "a.zip"
+    archive.write_bytes(zip_payload(ACCENTED))
+    catalog = cm.LaunchBoxCatalog(tmp_path / "launchbox.sqlite3")
+    cm._index(archive, catalog.path, "")
+    gba = "Nintendo Game Boy Advance"
+    for asked in ("Pokemon Emerald Version", "Pok\u00e9mon Emerald Version", "POKEMON EMERALD VERSION"):
+        assert catalog.lookup(asked, gba).title == "Pok\u00e9mon Emerald Version"
+    assert catalog.lookup("Pokemon FireRed Version", gba).title == "Pok\u00e9mon FireRed Version"
+    assert catalog.lookup("Okami", "Sony Playstation 2").title == "\u014ckami"
+    assert not catalog.lookup("Pokemon Emerald", gba).found
+    # No-Intro names, as ROMarr parses them from a file, reach the same entries.
+    chain = metadata.Metadata([{"type": "launchbox"}], catalog)
+    for filename, title in (("Pokemon - Emerald Version (USA, Europe).gba", "Pok\u00e9mon Emerald Version"),
+                            ("Pokemon - FireRed Version (USA, Europe) (Rev 1).gba", "Pok\u00e9mon FireRed Version")):
+        answer = chain.identify(filename=filename, platform="gba")
+        assert answer.title == title and answer.source == "LaunchBox Games Database"
+
+
+def test_launchbox_literal_title_still_separates_accent_twins(tmp_path):
+    twins = ACCENTED.replace(b"<Name>Chrono Trigger</Name><Platform>Super Nintendo Entertainment System</Platform>",
+                             b"<Name>Pokemon Emerald Version</Name><Platform>Nintendo Game Boy Advance</Platform>")
+    archive = tmp_path / "a.zip"
+    archive.write_bytes(zip_payload(twins))
+    catalog = cm.LaunchBoxCatalog(tmp_path / "launchbox.sqlite3")
+    cm._index(archive, catalog.path, "")
+    gba = "Nintendo Game Boy Advance"
+    assert catalog.lookup("Pok\u00e9mon Emerald Version", gba).title == "Pok\u00e9mon Emerald Version"
+    assert catalog.lookup("Pokemon Emerald Version", gba).title == "Pokemon Emerald Version"
+    # Neither spelling matches literally: two entries share the key, so nothing is guessed.
+    assert not catalog.lookup("Pokemon - Emerald Version", gba).found
+
+
+def test_launchbox_rebuilds_an_index_from_an_older_release(tmp_path, monkeypatch):
+    catalog = cm.LaunchBoxCatalog(tmp_path / "index.sqlite3")
+    archive = tmp_path / "a.zip"
+    archive.write_bytes(zip_payload(ACCENTED))
+    cm._index(archive, catalog.path, '"same-etag"')
+    with cm.contextlib.closing(cm.sqlite3.connect(catalog.path)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == cm.LB_INDEX_VERSION
+        db.execute("PRAGMA user_version=1")        # what an index built before this change reports
+        db.commit()
+    monkeypatch.setattr(catalog, "_background", lambda: None)   # schedule() alone, no download thread
+    assert catalog.schedule() == "LaunchBox catalog refresh started"
+    catalog.running = False
+    seen = []
+
+    def get(url, **kwargs):
+        seen.append(kwargs["headers"])
+        return Response(zip_payload(ACCENTED), headers={"ETag": '"same-etag"'})
+
+    monkeypatch.setattr(cm.requests, "get", get)
+    catalog._refresh()
+    assert "If-None-Match" not in seen[0]            # an unchanged archive must not answer 304 here
+    assert catalog._current_format()
+    assert catalog.lookup("Pokemon Emerald Version", "Nintendo Game Boy Advance").found
+    assert "current" in catalog.schedule()
+    catalog._refresh()
+    assert seen[1]["If-None-Match"] == '"same-etag"'   # once rebuilt, the normal ETag check returns
+
+
 def test_launchbox_rejects_entity_archive_and_expansion_limit(tmp_path, monkeypatch):
     archive, database = tmp_path / "z.zip", tmp_path / "i.sqlite3"
     archive.write_bytes(zip_payload(b'<!DOCTYPE LaunchBox [<!ENTITY bad "x">]>' +

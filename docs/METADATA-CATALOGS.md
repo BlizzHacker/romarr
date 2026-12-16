@@ -5,13 +5,17 @@ to try them. It uses the first matching metadata provider, so adding
 LaunchBox after ScreenScraper makes it a fallback. The filename lookup
 tester has a **Platform** field; both these providers require a known
 platform and an exact normalized title, and reject ambiguous results.
+Normalizing ignores case, punctuation and accents on Latin letters, so
+`Pokemon Emerald Version` finds `Pokémon Emerald Version`.
 
 **LaunchBox Games Database** requires no key. Enabling it downloads the
 official Metadata.zip in the background and builds a local SQLite index
 beside the ROMarr state file. The first index takes time: the public ZIP
 is over 100 MB and needs several hundred MB of free local disk while
 building, including room for the previous index during updates. ROMarr
-checks once a week and reuses the old index if a refresh fails. Archive,
+checks once a week and reuses the old index if a refresh fails. When an
+update changes how titles are normalized, the existing index is rebuilt
+at the next check. Archive,
 network and indexing limits are enforced. The data is not shipped or
 redistributed by ROMarr. See [LaunchBox's database announcement](https://forums.launchbox-app.com/topic/30050-tips-and-suggestions-for-games-database/)
 and its [image information](https://forums.launchbox-app.com/topic/54163-is-there-a-public-way-to-get-images-from-the-launchbox-games-database/).

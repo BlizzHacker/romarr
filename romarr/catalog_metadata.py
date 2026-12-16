@@ -38,6 +38,10 @@ LB_RETRY = 6 * 3600
 LB_MAX_ZIP = 192 * 1024 * 1024
 LB_MAX_XML = 768 * 1024 * 1024
 LB_MAX_RECORDS = 6_000_000
+#: Stored as the index's `PRAGMA user_version`. Raise it whenever `_key` or the
+#: index layout changes: an index built by an older release is then rebuilt on
+#: the next check instead of being kept until LaunchBox publishes a new archive.
+LB_INDEX_VERSION = 2
 MOBY_HOST = "https://api.mobygames.com/v2/games"
 MOBY_BYTES = 2 * 1024 * 1024
 MOBY_SPACING = 10
@@ -53,8 +57,24 @@ class CatalogError(ValueError):
     pass
 
 
+def _drop_latin_marks(text: str) -> str:
+    """Remove accents from Latin letters, so "Pokémon" and "Pokemon" share a key.
+
+    No-Intro names and release titles mostly spell Latin titles without
+    accents; LaunchBox and MobyGames keep them. Marks on other scripts (the
+    dakuten that tells ガ from カ) distinguish words and are kept.
+    """
+    kept: list[str] = []
+    for char in unicodedata.normalize("NFKD", text):
+        if (unicodedata.combining(char) and kept
+                and unicodedata.name(kept[-1], "").startswith("LATIN ")):
+            continue
+        kept.append(char)
+    return "".join(kept)
+
+
 def _key(value: str) -> str:
-    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    text = unicodedata.normalize("NFKC", _drop_latin_marks(str(value or ""))).casefold()
     return " ".join("".join(char if char.isalnum() else
                             (f" {char} " if char in "+&" else " ")
                             for char in text).split())
@@ -199,6 +219,7 @@ def _index(archive: Path, database: Path, etag: str) -> None:
             raise CatalogError("Invalid bounded LaunchBox archive.")
         with bundle.open(selected[0]) as stream, contextlib.closing(sqlite3.connect(database)) as db:
             db.execute("PRAGMA max_page_count=262144")
+            db.execute(f"PRAGMA user_version={int(LB_INDEX_VERSION)}")
             db.executescript(_SQL)
             games = 0
             for record in _records(stream):
@@ -247,6 +268,14 @@ class LaunchBoxCatalog:
     def _connect(self):
         return sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.4)
 
+    def _current_format(self) -> bool:
+        """Whether the index on disk was built with this release's keys."""
+        try:
+            with contextlib.closing(self._connect()) as db:
+                return db.execute("PRAGMA user_version").fetchone()[0] == LB_INDEX_VERSION
+        except (OSError, sqlite3.Error, TypeError, IndexError):
+            return False
+
     def status(self) -> dict:
         try:
             stamp = self.path.stat().st_mtime
@@ -265,7 +294,7 @@ class LaunchBoxCatalog:
             if time.monotonic() < self.retry_at:
                 return "LaunchBox catalog refresh is waiting to retry"
             try:
-                if time.time() - self.path.stat().st_mtime < LB_WEEK:
+                if time.time() - self.path.stat().st_mtime < LB_WEEK and self._current_format():
                     return "LaunchBox catalog is current"
             except OSError:
                 pass
@@ -290,8 +319,11 @@ class LaunchBoxCatalog:
     def _refresh(self) -> None:
         etag = ""
         try:
-            with contextlib.closing(self._connect()) as db:
-                etag = db.execute("SELECT etag FROM online").fetchone()[0]
+            # An index in an older format is rebuilt even when the archive
+            # has not changed, so its ETag must not turn the download into a 304.
+            if self._current_format():
+                with contextlib.closing(self._connect()) as db:
+                    etag = db.execute("SELECT etag FROM online").fetchone()[0]
         except (OSError, sqlite3.Error, TypeError, IndexError):
             pass
         self.path.parent.mkdir(parents=True, exist_ok=True)
