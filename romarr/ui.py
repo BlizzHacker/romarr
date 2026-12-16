@@ -7631,23 +7631,35 @@ function chatToolFailed(content){
 }
 function chatRenderHistory(messages,pending,version,preserveErrors=false){
   const log=$('#chat-log'); if(!log) return;
-  // Failures belong to an outgoing prompt, not whichever reply happens to
-  // be last after history is reconciled. Pair duplicate prompts newest first.
-  const byPrompt=new Map(), unmatched=[];
-  function promptText(row){return row.firstChild?.textContent||'';}
+  // Only the server's accepted-turn ID can associate a local warning
+  // with a saved prompt. Prompt text may be repeated or never saved.
+  const errors=new Map(), unmatched=[];
+  const detach=(row,nodes)=>nodes.forEach(error=>{
+    const label=document.createElement('b');
+    label.textContent='Earlier message failed: '+(row.firstChild?.textContent||'')+' ';
+    error.prepend(label); unmatched.push(error);
+  });
   if(preserveErrors){
     unmatched.push(...log.querySelectorAll(':scope > .chat-local-error'));
-    [...log.querySelectorAll('.chat-user')].reverse().forEach(row=>{
-      const key=promptText(row), turns=byPrompt.get(key)||[];
-      turns.push([...row.querySelectorAll('.chat-local-error')]); byPrompt.set(key,turns);
+    log.querySelectorAll('.chat-user').forEach(row=>{
+      const nodes=[...row.querySelectorAll('.chat-local-error')];
+      if(!nodes.length) return;
+      if(row.dataset.turnId) errors.set(row.dataset.turnId,{row,nodes});
+      else detach(row,nodes);
     });
   }
   log.innerHTML='';
   const results={};
   messages.forEach(m=>{if(m.role==='tool')results[m.tool_call_id]=m;});
   messages.forEach(m=>{
-    if(m.role==='user') chatAppend(esc(m.content),'chat-user');
-    else if(m.role==='assistant'){
+    if(m.role==='user'){
+      const row=chatAppend(esc(m.content),'chat-user');
+      if(m.turn_id){
+        row.dataset.turnId=m.turn_id;
+        const match=errors.get(m.turn_id);
+        if(match){row.append(...match.nodes); errors.delete(m.turn_id);}
+      }
+    }else if(m.role==='assistant'){
       if(m.content) chatAppend(mdLite(m.content),'chat-bot chat-md');
       (m.tool_calls||[]).forEach(c=>{const r=results[c.id];
         chatAppend(chatToolHtml(c.name,c.arguments,r?r.content:undefined,r?!chatToolFailed(r.content):false),'chat-bot');});
@@ -7655,15 +7667,7 @@ function chatRenderHistory(messages,pending,version,preserveErrors=false){
   });
   (pending||[]).forEach(ev=>chatConfirmCard(ev,version));
   if(!messages.length) chatAppend('<span class="help">Ask about your library: “what is missing from my SNES set?”, “find Chrono Trigger for snes”, “why was that release refused?”.</span>','chat-bot');
-  [...log.querySelectorAll('.chat-user')].reverse().forEach(row=>{
-    const errors=byPrompt.get(promptText(row))?.shift();
-    if(errors?.length) row.append(...errors);
-  });
-  byPrompt.forEach((turns,prompt)=>turns.forEach(errors=>errors.forEach(error=>{
-    const label=document.createElement('b');
-    label.textContent='Earlier message failed: '+prompt+' ';
-    error.prepend(label); unmatched.push(error);
-  })));
+  errors.forEach(({row,nodes})=>detach(row,nodes));
   log.append(...unmatched);
   log.scrollTop=log.scrollHeight;
 }
@@ -7692,7 +7696,8 @@ async function chatSend(url,payload,version,turn){
       while((nl=buf.indexOf('\n'))>=0){
         const line=buf.slice(0,nl).trim(); buf=buf.slice(nl+1); if(!line) continue;
         let ev; try{ev=JSON.parse(line);}catch(_){continue;}
-        if(ev.type==='text'){const n=textNode(); n.classList.add('chat-md'); n.dataset.raw=(n.dataset.raw||'')+ev.delta; n.innerHTML=mdLite(n.dataset.raw);}
+        if(ev.type==='turn'&&turn&&typeof ev.id==='string') turn.dataset.turnId=ev.id;
+        else if(ev.type==='text'){const n=textNode(); n.classList.add('chat-md'); n.dataset.raw=(n.dataset.raw||'')+ev.delta; n.innerHTML=mdLite(n.dataset.raw);}
         else if(ev.type==='tool_call'){bot=null; tools[ev.id]=chatAppend(chatToolHtml(ev.name,ev.arguments),'chat-bot');}
         else if(ev.type==='tool_result'){const n=tools[ev.id]; if(n) n.innerHTML=chatToolHtml(ev.name,(JSON.parse(n.querySelector('pre').textContent||'{}')),ev.result,ev.ok);}
         else if(ev.type==='confirm'){bot=null; chatConfirmCard(ev,version);}
@@ -7796,7 +7801,7 @@ RENDER.assistant=async()=>{
   };
   const submit=()=>{const box=$('#chat-input'); const text=box.value.trim(); if(!text||CHAT_BUSY) return;
     box.value=''; const turn=chatAppend(esc(text),'chat-user');
-    chatSend('/api/v1/chat',{message:text},version,turn);};
+    chatSend('/api/v1/chat',{message:text,track_turn:true},version,turn);};
   $('#chat-send').onclick=submit;
   $('#chat-input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();submit();}};
 };

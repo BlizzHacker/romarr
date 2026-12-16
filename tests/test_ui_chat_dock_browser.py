@@ -1,4 +1,5 @@
 """Browser proof for both entry points to the shared assistant conversation."""
+import json
 import os
 
 import pytest
@@ -17,6 +18,7 @@ def test_assistant_dock_click_drag_and_shared_history():
     }
     seen = []
     held = []
+    repeated = []
     old_history = []
     defer_history = False
 
@@ -39,17 +41,31 @@ def test_assistant_dock_click_drag_and_shared_history():
                 return
             return route.fulfill(json={"enabled": True, "messages": seen, "pending": []})
         if path == "/api/v1/chat" and method == "POST":
-            text = route.request.post_data_json["message"]
-            if text == "Provider fails" and not any(m["content"] == text for m in seen):
-                seen.append({"role": "user", "content": text})
-                return route.fulfill(content_type="application/x-ndjson",
-                                     body='{"type":"error","message":"Test provider unavailable"}\n')
-            if text == "Across navigation":
+            payload = route.request.post_data_json
+            text = payload["message"]
+            events = []
+            prompt = {"role": "user", "content": text}
+            if payload.get("track_turn"):
+                prompt["turn_id"] = f"turn-{len(seen)}"
+                events.append({"type": "turn", "id": prompt["turn_id"]})
+            if text == "Provider fails":
+                repeated.append(text)
+                if len(repeated) == 1:
+                    seen.append(prompt)
+                    events.append({"type": "error", "message": "Test provider unavailable"})
+                elif len(repeated) == 2:
+                    events = [{"type": "error", "message": "A reply is already running"}]
+                else:
+                    seen.extend([prompt, {"role": "assistant", "content": "Test reply"}])
+                    events.append({"type": "text", "delta": "Test reply"})
+            elif text == "Across navigation":
                 held.append(route)
                 return
-            seen.extend([{"role": "user", "content": text}, {"role": "assistant", "content": "Test reply"}])
+            else:
+                seen.extend([prompt, {"role": "assistant", "content": "Test reply"}])
+                events.append({"type": "text", "delta": "Test reply"})
             return route.fulfill(content_type="application/x-ndjson",
-                                 body='{"type":"text","delta":"Test reply"}\n')
+                                 body="".join(json.dumps(ev) + "\n" for ev in events))
         if path.startswith("/api/"):
             return route.fulfill(json={})
         return route.abort()
@@ -146,13 +162,18 @@ def test_assistant_dock_click_drag_and_shared_history():
         with page.expect_request(history_get):
             page.locator("#chat-send").click()
         pw.expect(page.locator("#chat-log")).to_contain_text("Test provider unavailable")
-        # A duplicate prompt succeeds before reconciliation arrives. The
-        # failure must still be attached to the first prompt, not the retry.
+        # An identical retry is rejected before the server accepts it.
         page.locator("#chat-input").fill("Provider fails")
         with page.expect_event("requestfinished", history_get):
             page.locator("#chat-send").click()
-        page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
         turns = page.locator("#chat-log .chat-user")
+        pw.expect(turns).to_have_count(1)
+        pw.expect(turns.first).not_to_contain_text("A reply is already running")
+        pw.expect(page.locator("#chat-log > .chat-local-error")).to_contain_text("A reply is already running")
+        # An accepted retry can use identical text without inheriting errors.
+        page.locator("#chat-input").fill("Provider fails")
+        page.locator("#chat-send").click()
+        pw.expect(page.locator("#chat-log")).to_contain_text("Test reply")
         pw.expect(turns).to_have_count(2)
         pw.expect(turns.first.locator(".chat-local-error")).to_contain_text("Test provider unavailable")
         pw.expect(turns.last.locator(".chat-local-error")).to_have_count(0)

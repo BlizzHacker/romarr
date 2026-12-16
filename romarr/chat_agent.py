@@ -1064,6 +1064,8 @@ def _parse_json_reply(text: str, names: set[str]):
 
 def _wire(messages: list[dict], json_mode: bool) -> list[dict]:
     """History in the shape sent to the model; JSON mode flattens tool turns."""
+    messages = [{k: v for k, v in message.items() if k != "turn_id"}
+                if "turn_id" in message else message for message in messages]
     if not json_mode:
         return messages
     out = []
@@ -1239,7 +1241,8 @@ def _session(service, user: str, step: Callable[[list[dict]], Iterator[dict]],
     yield {"type": "done"}
 
 
-def chat(service, identity: str, text: str, **loop_options) -> Iterator[dict]:
+def chat(service, identity: str, text: str, *, track_turn: bool = False,
+         **loop_options) -> Iterator[dict]:
     """Stream the agent's events for one user message."""
     user = user_key(identity)
     text = str(text or "").strip()
@@ -1248,8 +1251,12 @@ def chat(service, identity: str, text: str, **loop_options) -> Iterator[dict]:
 
     def step(messages):
         _cancel_pending(user, messages)
-        messages.append({"role": "user", "content": text})
-        return iter(())
+        prompt = {"role": "user", "content": text}
+        if track_turn:
+            prompt["turn_id"] = secrets.token_hex(16)
+        messages.append(prompt)
+        if track_turn:
+            yield {"type": "turn", "id": prompt["turn_id"]}
     return _session(service, user, step, **loop_options)
 
 
