@@ -34,6 +34,7 @@ def web(tmp_path):
             return response.status, json.loads(raw) if "application/json" in response.getheader("Content-Type", "") else raw
         finally:
             connection.close()
+    call.origin = f"http://127.0.0.1:{server.server_port}"
     yield app, call
     server.shutdown()
     server.server_close()
