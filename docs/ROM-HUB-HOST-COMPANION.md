@@ -1,0 +1,7 @@
+# ROM Hub host companion: private consumer prototype
+
+ROM Hub f2cbee98 catalog pinning associates a plugin source with a Git revision for ordinary plugin review; it does not authorize native ROMarr host registration or authenticate a new companion descriptor. The candidate validator is the separate ROM Hub review commit 9ee7273. A compatible release must explicitly approve and pin an exact descriptor digest in **trusted ROMarr source** after independently verifying the reviewed first-party package and its provenance. Never accept a digest supplied by the same catalog entry or the browser. There is no released companion artifact, signature or production allowlist entry in this change.
+
+The fixture tests prove an exact reviewed byte sequence can be discovered and explicitly registered as an inert setup affordance. It grants no permissions, persists no settings, and launches nothing. A future coordinated release must wire this adapter to a host-admin opt-in with persisted state in an existing trusted installation flow; enough proof requires validating authorization, local readiness and launch consent independently. Until then, the actual no-pin discovery method fails closed, and no routes or listings call it.
+
+To run the full cross-repo test, include the private compatible ROM Hub src directory from 9ee7273 on PYTHONPATH; without it, only closed-failure tests run and integration cases are skipped.
