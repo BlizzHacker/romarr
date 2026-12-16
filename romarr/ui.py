@@ -2399,9 +2399,37 @@ function pluginBrowserLink(row){
 
 // One installed plugin's own page: what it is, what it still needs, its
 // settings from its manifest, how to use it, a way to try it, and its README.
+const pluginStartHere=(d, canTry, canSync)=>{
+  const fields=Array.isArray(d.fields)?d.fields:[];
+  const caps=new Set(Array.isArray(d.capabilities)?d.capabilities:[]);
+  const missing=fields.filter(f=>f.required&&(f.type==='secret'?!f.set:
+    f.value==null||(typeof f.value==='string'&&!f.value.trim())||(Array.isArray(f.value)&&!f.value.length))).length;
+  const goals=[
+    ['search','Search for one known game and check its platform before using a result.'],
+    ['metadata','Pick a known RomM game. Enrich in RomM writes metadata; it is not a preview.'],
+    ['cores','List cores first and check that the emulator supports your device.'],
+    ['assets','List add-ons first and check which emulator each one is for.'],
+    ['firmware','List firmware first and confirm the exact hardware and version before using it.'],
+    ['sync','Review the saved source settings before running a refresh.'],
+    ['importer','Set up the ROM Hub download client from the plugins list before grabbing a result.'],
+    ['torrent','Set up a torrent client before grabbing results, then review them in Interactive Search.'],
+    ['stream','Use Open in browser only when a result offers that option.'],
+  ].filter(([cap])=>caps.has(cap)).map(([,text])=>text);
+  return '<section class="pd-box" aria-labelledby="pd-start-title"><h3 id="pd-start-title">Start here</h3>'
+    +'<ol><li>'+(d.enabled?'This plugin is enabled.':'Select Enable above when you’re ready to use this plugin.')+'</li>'
+    +(fields.length?'<li>'+(missing?'Fill in '+missing+' required '+(missing===1?'setting':'settings')+' below, then save.'
+      :'Review the settings below and save any changes before trying the plugin.')+'</li>':'')
+    +(goals.length?goals.map(text=>'<li>'+text+'</li>').join(''):
+      '<li>No in-app action is known for this plugin. Review its details below or go back to All plugins.</li>')
+    +'</ol><div class="row">'
+    +(fields.length?'<button type="button" class="mini" data-pd-jump="settings">Go to settings</button>':'')
+    +(canTry?'<button type="button" class="mini" data-pd-jump="try">Go to Try it</button>':'')
+    +(canSync?'<button type="button" class="mini" data-pd-jump="sync">Go to source sync</button>':'')
+    +'</div></section>';
+};
 const pluginDashboard=async(slug,onBack)=>{
-  const p=$('#page'), version=pageVersion;
-  const current=()=>activePage==='hub'&&pageVersion===version;
+  const p=$('#page'), version=pageVersion, sourcePage=activePage;
+  const current=()=>activePage===sourcePage&&pageVersion===version;
   p.innerHTML='<div class="empty">Opening '+esc(slug)+'…</div>';
   let d;
   try{d=await j('/api/v1/hub/plugin/detail?slug='+encodeURIComponent(slug));}
@@ -2458,6 +2486,7 @@ const pluginDashboard=async(slug,onBack)=>{
     +'</div>'
     +(d.description?'<p>'+esc(d.description)+'</p>':'')
     +(d.needs||[]).map(n=>'<div class="panel-note panel-warn">'+esc(n)+'</div>').join('')
+    +pluginStartHere(d,tries.length>0,canSync)
     +'<div class="pd-grid">'
     +((d.whats_new&&(d.whats_new.items||[]).length)?'<div class="pd-box"><h3>What\'s new in '+esc(d.whats_new.version)+'</h3><ul>'
       +d.whats_new.items.map(i=>'<li>'+esc(i.replace(/\*\*|`/g,''))+'</li>').join('')+'</ul></div>':'')
@@ -2467,22 +2496,28 @@ const pluginDashboard=async(slug,onBack)=>{
     +((d.network||[]).length?'<p class="help">Connects to: '+esc(d.network.join(', '))+'</p>':'')
     +((d.platforms||[]).length?'<p class="help">Covers '+d.platforms.length+' platforms.</p>':'')
     +'</div>'
-    +'<div class="pd-box"><h3>Settings</h3>'
+    +'<div class="pd-box" id="pd-settings" tabindex="-1"><h3>Settings</h3>'
     +((d.fields||[]).length?'<form id="pd-form" autocomplete="off">'+d.fields.map(field).join('')
       +'<button class="btn" type="submit">Save settings</button></form>'
       :'<p class="help">This plugin has no settings.</p>')
     +'</div>'
-    +(canSync?'<div class="pd-box"><h3>Source sync</h3>'
+    +(canSync?'<div class="pd-box" id="pd-sync-section" tabindex="-1"><h3>Source sync</h3>'
       +'<button class="mini" id="pd-sync">Sync now</button>'
       +'<p id="pd-sync-message" class="help" role="status"></p>'
       +'<progress id="pd-sync-progress" aria-label="Source sync progress" hidden></progress>'
       +'<div id="pd-sync-results"></div></div>':'')
-    +(tries.length?'<div class="pd-box"><h3>Try it</h3>'+tries.join('')+'<div id="pd-out"></div></div>':'')
+    +(tries.length?'<div class="pd-box" id="pd-try" tabindex="-1"><h3>Try it</h3>'+tries.join('')+'<div id="pd-out"></div></div>':'')
     +'</div>'
     +(d.terms?'<div class="panel-note"><b>Terms.</b> '+esc(d.terms)+'</div>':'')
     +(d.readme?'<details class="adv pd-box"><summary><b>Instructions (README)</b></summary><div class="pd-readme">'
       +mdLite(d.readme)+'</div></details>':'');
   $('#pd-back').onclick=onBack;
+  const jumpTargets={settings:'#pd-settings',try:'#pd-try',sync:'#pd-sync-section'};
+  p.querySelectorAll('[data-pd-jump]').forEach(button=>button.onclick=()=>{
+    if(!current())return;
+    const target=$(jumpTargets[button.dataset.pdJump]);
+    target?.focus();
+  });
   $('#pd-toggle').onclick=async()=>{
     const r=await fetch('/api/v1/hub/plugin',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({slug,action:d.enabled?'disable':'enable'})}).then(r=>r.json()).catch(()=>({}));
