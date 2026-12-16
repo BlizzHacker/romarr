@@ -1,0 +1,41 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+
+PackageIdentifier: MoveWeight.ROMarr
+PackageVersion: 1.30.1
+PackageLocale: en-US
+Publisher: Move Weight
+PublisherUrl: https://romarr.app
+PublisherSupportUrl: https://github.com/BlizzHacker/romarr/issues
+PrivacyUrl: https://romarr.app/privacy/
+Author: Move Weight
+PackageName: ROMarr
+PackageUrl: https://github.com/BlizzHacker/romarr
+License: MIT
+LicenseUrl: https://github.com/BlizzHacker/romarr/blob/main/LICENSE
+Copyright: Copyright (c) 2026 MOVE WEIGHT
+ShortDescription: The *arr for games. Request a title and ROMarr finds, downloads, verifies and files it into your game library.
+Description: |-
+  ROMarr searches the indexers you configure through Prowlarr, hands the best release to qBittorrent, SABnzbd or NZBGet, verifies what arrived against No-Intro and Redump, and files the game into RomM, Gaseous, Retrom or a plain folder tree for LaunchBox, Playnite, RetroArch and ES-DE.
+  The Windows app bundles its own Python backend and WebView2 runtime. It runs ROMarr on this PC (loopback only) or connects to a ROMarr server elsewhere on your network.
+  ROMarr includes no games or BIOS files.
+Moniker: romarr
+Tags:
+- arr
+- emulation
+- games
+- launchbox
+- playnite
+- prowlarr
+- retro
+- roms
+ReleaseNotes: |-
+  - Security: Native OpenID Connect (OIDC) sign-in now requires verified ID tokens. If verification was disabled, set ROMARR_OIDC_VERIFY_SIGNATURE=true in the server environment, then restart or redeploy ROMarr. Standard and browser Docker images for amd64 and arm64 include the asymmetric verifier. Alpine arm/v7 supports HS256 with a configured client secret; use amd64 or arm64 for asymmetric OIDC. See the security guidance and issue #702.
+  - Security: Both Docker variants pin the embedded Igir semver dependency to the patched 7.8.6 release.
+  - iPhone and iPad home-screen shortcuts now use the ROMarr icon even when RomM is the library backend.
+  - Folder-based libraries can show box art and recognize Xbox 360 Games on Demand, Xbox Live Arcade, and extracted XEX layouts.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.30.1
+Documentations:
+- DocumentLabel: Getting started
+  DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0

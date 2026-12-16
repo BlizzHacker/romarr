@@ -6,10 +6,10 @@ let
 in
 pkgs.stdenvNoCC.mkDerivation rec {
   pname = "romarr";
-  version = "1.30.0";
+  version = "1.30.1";
   src = pkgs.fetchurl {
     url = "https://github.com/BlizzHacker/romarr/archive/refs/tags/v${version}.tar.gz";
-    hash = "sha256-fStOObAnjEvVSMXtQJaw1GPYoHP2wCNdUdJIe/HMxes=";
+    hash = "sha256-LCKAqg/9FwVcl4hw5qhu3aJmKpNDCo3PdNavCB2GcJ0=";
   };
 
   nativeBuildInputs = [ pkgs.makeWrapper ];
