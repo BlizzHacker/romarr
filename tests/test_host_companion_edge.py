@@ -116,6 +116,12 @@ def test_hub_companion_card_in_real_edge(web, monkeypatch, tmp_path):
         js(f"({card}).querySelector('button').click()")
         until(f"({card})?.querySelector('[role=status]')?.textContent.startsWith('Enabled.')")
         assert call("GET", token=token)[1]["status"] == "enabled"
+        until(f"({card})?.querySelector('button')?.textContent==='Disable'")
+        js(f"({card}).querySelector('button').click()")
+        until(f"({card})?.querySelector('button')?.textContent==='Enable'")
+        assert call("GET", token=token)[1]["status"] == "installed"
+        js(f"({card}).querySelector('button').click()")
+        until(f"({card})?.querySelector('button')?.textContent==='Disable'")
         assert not launches
         cdp("Page.reload", ignoreCache=True)
         until(f"({card})?.querySelector('[role=status]')?.textContent.startsWith('Enabled.')")

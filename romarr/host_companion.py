@@ -121,7 +121,7 @@ class CompanionRegistry:
         """
         if role != "admin":
             raise PermissionError("Administrator required")
-        if action not in ("discover", "install", "enable"):
+        if action not in ("discover", "install", "enable", "disable"):
             raise CompanionUnavailable("Unsupported companion action")
         digest = _reviewed(artifact, self._pins())
         _register_reviewed(artifact, pins=self._pins(), opted_in=False)
@@ -136,6 +136,12 @@ class CompanionRegistry:
                 if status == "installed":
                     self._write(digest, "enabled")
                     status = "enabled"
+            if action == "disable":
+                if status == "available":
+                    raise CompanionUnavailable("Install the reviewed companion first")
+                if status == "enabled":
+                    self._write(digest, "installed")
+                    status = "installed"
         return CompanionOffer("romm-on-demand", status,
                               "open-romm-on-demand-setup" if status == "enabled" else None)
 

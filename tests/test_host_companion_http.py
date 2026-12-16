@@ -92,3 +92,12 @@ def test_installs_and_enables_only_at_real_owner_route(web, monkeypatch):
     assert call("POST", {"action": "install"}, token=admin)[1]["status"] == "installed"
     assert call("POST", {"action": "enable"}, token=admin)[1]["status"] == "enabled"
     assert call("GET", token=admin)[1]["status"] == "enabled"
+    assert call("POST", {"action": "disable"}, token=member)[0] == 403
+    assert call("POST", {"action": "disable"}, token=admin, origin="https://example.invalid")[0] == 403
+    state_file = app.store.path.parent / "romarr-reviewed-host-companion-v1.json"
+    enabled = json.loads(state_file.read_bytes())
+    assert call("POST", {"action": "disable"}, token=admin)[1]["status"] == "installed"
+    assert json.loads(state_file.read_bytes()) == {**enabled, "status": "installed"}
+    assert call("GET", token=admin)[1]["status"] == "installed"
+    assert call("POST", {"action": "disable"}, token=admin)[1]["status"] == "installed"
+    assert call("POST", {"action": "enable"}, token=admin)[1]["status"] == "enabled"

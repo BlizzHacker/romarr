@@ -255,6 +255,11 @@ def test_local_play_button_endpoint_uses_only_local_session_and_selected_game(tm
         job_id = response["job_id"]
         assert len(job_id) == 32
         assert active.wait(3)
+        if wheel_resource is not None:
+            assert companion("disable")[1]["status"] == "installed"
+            assert post()[0] == 404
+            assert not release.is_set()
+            assert companion("enable")[1]["status"] == "enabled"
         assert status(job_id) == (200, {"state": "active", "job_id": job_id})
         assert status(job_id, session=other_cookie)[0] == 404
         assert status(job_id, game="18")[0] == 404

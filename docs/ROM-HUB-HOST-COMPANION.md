@@ -28,9 +28,10 @@ for credentials, or start a game. The separate playback route checks the host
 configuration, downloads policy, enabled descriptor, local session, exact
 origin and selected RomM game. It checks download policy and consent again
 before starting queued work. A changed descriptor pin requires fresh review
-and opt-in. To turn off playback, unset `ROMARR_ON_DEMAND_ENABLED` in the
-local environment and restart the backend. This prototype does not include a
-Disable or Uninstall button.
+and opt-in. **Disable** blocks new launches without interrupting an already
+running emulator or deleting the reviewed registration. **Enable** restores
+it without reinstalling. There is no Uninstall button. To turn off playback
+at the deployment level, unset `ROMARR_ON_DEMAND_ENABLED` and restart.
 
 ## What has been tested
 

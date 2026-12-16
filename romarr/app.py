@@ -16491,8 +16491,8 @@ def make_handler(service: ROMarr):
                 body, error = self._account_request_json()
                 if error:
                     return self._account_payload(error[0], {"error": error[1]})
-                if set(body) != {"action"} or body["action"] not in ("install", "enable"):
-                    return self._account_payload(400, {"error": "Use install or enable"})
+                if set(body) != {"action"} or body["action"] not in ("install", "enable", "disable"):
+                    return self._account_payload(400, {"error": "Use install, enable, or disable"})
                 action = body["action"]
             artifact = host_companion.read_shipped_artifact()
             if artifact is None:

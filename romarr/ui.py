@@ -2777,13 +2777,13 @@ RENDER.hub=async()=>{
           p.prepend(item);
           const show=state=>{
             item.querySelector('button')?.remove();
-            const action={available:'install',installed:'enable'}[state];
+            const action={available:'install',installed:'enable',enabled:'disable'}[state];
             status.textContent=state==='enabled'?
               'Enabled. Configure local RomM-On-Demand in ROMarr before playing.':
               'Registration does not download or launch a game.';
             if(!action)return;
             const button=document.createElement('button');
-            button.textContent=action==='install'?'Install':'Enable';
+            button.textContent={install:'Install',enable:'Enable',disable:'Disable'}[action];
             item.append(button);
             button.onclick=async()=>{
               button.disabled=true;
