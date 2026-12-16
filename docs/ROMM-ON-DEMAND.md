@@ -1,10 +1,10 @@
 # RomM-On-Demand local preview
 
-[RomM-On-Demand](https://github.com/joonboi/RomM-On-Demand) is a separate native
+[RomM-On-Demand by joonboi and contributors](https://github.com/joonboi/RomM-On-Demand) is a separate, MIT-licensed native
 engine, not an emulator. ROMarr's opt-in Linux desktop action uses ABI v1 to cache a selected,
 legally owned RomM file, then opens it in the local emulator already configured
 by ROMarr. The emulator starts after caching, not while bytes are streaming.
-Native code, launch permission and credentials stay outside ROM Hub workers.
+Native code, launch permission and credentials stay outside ROM Hub workers. This preview is not an installable ROM Hub plugin.
 
 ## Enable Play on this computer
 
