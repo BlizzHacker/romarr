@@ -30,7 +30,8 @@ Native code, launch permission and credentials stay outside ROM Hub workers.
    or LD_AUDIT.
 4. Open a game from that RomM source and choose **Play on this computer**.
    ROMarr refuses games with sibling files and doesn't start a second request
-   while one is preparing or running.
+   while one is preparing or running. The button follows ROMarr's download
+   policy; enabling this preview cannot override a downloads-disabled mode.
 
 Status is limited to idle, active, finished or failed. Use the desktop setup
 and known configuration to troubleshoot; ROMarr does not send the local paths

@@ -19289,6 +19289,7 @@ def make_handler(service: ROMarr):
                 "/api/v1/collection/source/start",
                 "/api/v1/collection/source/step",
                 "/api/v1/lancache/prefill",
+                "/api/v1/systems/romm-on-demand",
                 "/api/v1/hub/starter-pack",
                 "/api/v1/soundtracks/torrents/cancel",
                 "/api/v1/queue/clear",
@@ -19328,6 +19329,8 @@ def make_handler(service: ROMarr):
             if not host.browser_allowed(server=self.server.server_address, peer=self.client_address[0],
                                         headers=self.headers, interactive_admin=admin, mutation=launch):
                 return refuse(403, "Local browser sign-in required.")
+            if not service.downloads_allowed():
+                return refuse(403, "Downloads are disabled by this ROMarr build.")
             settings = host.config(service._env)
             if settings is None:
                 return refuse(404, "Local RomM-on-Demand is not enabled.")
@@ -19350,6 +19353,8 @@ def make_handler(service: ROMarr):
                 return self._account_payload(200, state.status())
 
             def work():
+                if not service.downloads_allowed():
+                    return 1
                 from . import discord_presence
                 runtime = service.runtime_manager()
 
@@ -19374,11 +19379,11 @@ def make_handler(service: ROMarr):
         def _post(self):
             """Dispatch POST requests, coordinating configuration writes and reloads."""
             route = urlparse(self.path)
-            if route.path == "/api/v1/systems/romm-on-demand":
-                return self._romm_on_demand(launch=True)
             query = parse_qs(route.query)
             if Handler._is_download_write_path(route.path) and not service.downloads_allowed():
                 return self._refuse_download_write()
+            if route.path == "/api/v1/systems/romm-on-demand":
+                return self._romm_on_demand(launch=True)
             if route.path in ("/api/v1/manualimport/upload/start",
                               "/api/v1/manualimport/upload/finish",
                               "/api/v1/manualimport/upload/discard"):

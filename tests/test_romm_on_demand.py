@@ -133,6 +133,21 @@ def test_local_play_button_endpoint_uses_only_local_session_and_selected_game(tm
         monkeypatch.setattr(httpd.RequestHandlerClass, "_account_identity", lambda _: ("member", "fixture"))
         assert post()[0] == 403
         service.account_inbox = None
+        with monkeypatch.context() as blocked:
+            blocked.setattr(service, "downloads_allowed", lambda: False)
+            assert post()[0] == 403
+            assert not captured
+
+        with monkeypatch.context() as blocked:
+            def disable_before_worker(job, work):
+                blocked.setattr(service, "downloads_allowed", lambda: False)
+                assert work() == 1
+                return True
+
+            blocked.setattr(host.Launch, "submit", disable_before_worker)
+            assert post() == (202, {"state": "active"})
+            assert not captured
+
         assert post() == (202, {"state": "active"})
         assert active.wait(3)
         assert post()[0] == 409
