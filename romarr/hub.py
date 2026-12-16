@@ -2900,7 +2900,16 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
             f'test -n "$(find {stage_arg} -prune -type d '
             '-user "$(id -un)" -perm 0700 -print)"'
         )
-        complete_copy = f"{copy} && mkdir -m 700 -- {ready_arg}"
+        # Igir 5.8.1 exits successfully on SIGINT. It generates its report
+        # only after all DAT copies/tests finish. Use a fresh private report
+        # directory for each attempt so an interrupted resume cannot reuse
+        # evidence from an earlier run.
+        complete_copy = (
+            f'(report_dir=$(mktemp -d {stage_arg}/.report-XXXXXX) && '
+            f'{copy} --report-output "$report_dir/finished.csv" && '
+            'test -s "$report_dir/finished.csv" && '
+            f'mkdir -m 700 -- {ready_arg})'
+        )
         resume = (
             f"{stage_check} && test ! -e {ready_arg} && test ! -L {files_dir} && {complete_copy}"
         )

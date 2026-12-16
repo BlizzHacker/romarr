@@ -1,6 +1,7 @@
 """Tests for multi-device fleet and standalone gaming launcher profiles."""
 
 import os
+import subprocess
 
 import pytest
 
@@ -332,12 +333,15 @@ def test_remote_staging_is_private_unique_and_shared_by_the_plan(transport, send
     assert files == "files"
     assert first["output_path"] != second["output_path"]
     assert first["igir_command"].startswith(f"mkdir -m 700 -- {stage} && ")
-    assert first["igir_command"].endswith(f"&& mkdir -m 700 -- {stage}/.complete")
+    assert first["igir_command"].endswith(f"&& mkdir -m 700 -- {stage}/.complete)")
+    assert f"mktemp -d {stage}/.report-XXXXXX" in first["igir_command"]
+    assert '--report-output "$report_dir/finished.csv"' in first["igir_command"]
+    assert 'test -s "$report_dir/finished.csv"' in first["igir_command"]
     assert stage[2:] in first["preview_command"]
     assert "mkdir" not in first["preview_command"]
 
     resume = next(step["command"] for step in first["steps"] if step["title"].startswith("Resume"))
-    assert f"test ! -e {stage}/.complete && test ! -L {stage}/files && igir " in resume
+    assert f"test ! -e {stage}/.complete && test ! -L {stage}/files && (report_dir=" in resume
     assert f"mkdir -m 700 -- {stage} && " not in resume
 
     transfer = first["network_sync_command"]
@@ -350,3 +354,67 @@ def test_remote_staging_is_private_unique_and_shared_by_the_plan(transport, send
     dry_run = hub.build_fleet_sync_plan({**spec, "dry_run": True})
     assert dry_run["network_sync_command"] == ""
     assert all("mkdir" not in step.get("command", "") for step in dry_run["steps"])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Fleet transfer commands require a POSIX shell")
+@pytest.mark.parametrize("transport", ["ssh", "rclone"])
+def test_remote_staging_requires_fresh_copy_completion(tmp_path, monkeypatch, transport):
+    """Interrupted copies cannot authorize a mirror transfer or discard staging."""
+    # Execute the actual generated commands against fake tools. Igir can exit
+    # zero on SIGINT without writing its post-copy report.
+    home = tmp_path / "home"
+    home.mkdir()
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    igir = tools / "igir"
+    igir.write_text(
+        '#!/bin/sh\n'
+        'while [ "$#" -gt 0 ]; do\n'
+        '  if [ "$1" = "--report-output" ]; then shift; report="$1"; fi\n'
+        '  shift\n'
+        'done\n'
+        'test -n "$report" || exit 99\n'
+        'mkdir -p "$(dirname "$(dirname "$report")")/files" || exit 1\n'
+        'case "$COPY_MODE" in\n'
+        '  interrupted) exit 0;;\n'
+        '  failed) exit 1;;\n'
+        '  complete) printf "completed\\n" > "$report";;\n'
+        'esac\n'
+    )
+    igir.chmod(0o700)
+    for tool in ("rsync", "rclone"):
+        sender = tools / tool
+        sender.write_text('#!/bin/sh\n: > "$HOME/sent"\n')
+        sender.chmod(0o700)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", str(tools) + os.pathsep + os.environ["PATH"])
+    plan = hub.build_fleet_sync_plan(
+        {"device_id": "es-de", "transport": transport, "mirror": True}
+    )
+    stage = home / plan["output_path"].rsplit("/", 2)[0][2:]
+    resume = next(step["command"] for step in plan["steps"] if step["title"].startswith("Resume"))
+
+    def run(command, mode):
+        monkeypatch.setenv("COPY_MODE", mode)
+        return subprocess.run(["sh", "-c", command], cwd=home, timeout=15).returncode
+
+    assert run(plan["igir_command"], "interrupted") != 0
+    assert stage.is_dir()
+    assert not (stage / ".complete").exists()
+    assert run(plan["network_sync_command"], "interrupted") != 0
+    assert not (home / "sent").exists()
+
+    # An abandoned report from an earlier attempt must never authorize Resume.
+    old_report = next(stage.glob(".report-*")) / "finished.csv"
+    old_report.write_text("stale")
+    assert run(resume, "interrupted") != 0
+    assert run(resume, "failed") != 0
+    assert not (stage / ".complete").exists()
+    assert run(plan["network_sync_command"], "interrupted") != 0
+    assert not (home / "sent").exists()
+
+    assert run(resume, "complete") == 0
+    assert (stage / ".complete").is_dir()
+    assert run(plan["network_sync_command"], "complete") == 0
+    assert (home / "sent").exists()
+    assert not stage.exists()
