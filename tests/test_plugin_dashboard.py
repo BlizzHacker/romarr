@@ -81,7 +81,7 @@ def test_detail_reads_the_manifest_readme_and_catalogue(env):
     assert fields["max_requests"]["value"] == 20
     assert fields["collection"]["value"] == "Demozoo"
     assert fields["api_key"] == {"key": "api_key", "type": "secret", "default": None,
-                                 "help": "required: your demozoo key", "set": False}
+                                 "help": "required: your demozoo key", "set": False, "required": True}
     assert "brand block" not in d["readme"] and "Finds demos." in d["readme"]
     assert [g["capability"] for g in d["guide"]] == ["metadata", "search"]
 
