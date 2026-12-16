@@ -1363,7 +1363,7 @@ class Store:
         return dict(row) if isinstance(row, dict) else {}
 
     def note_cover_miss(self, platform: str, game: str, when: float, term: str,
-                        revision: int = 0) -> None:
+                        revision: int = 0, *, launchbox_generation: str = "") -> None:
         """Remember a provider's "no cover" in memory; `save` writes it.
 
         `revision` is the identification logic that missed, so a build that
@@ -1373,9 +1373,10 @@ class Store:
         """
         with self._lock:
             table = self.settings.setdefault("cover_lookups", {})
-            table[self._meta_key(platform, game)] = {"checked": round(float(when), 1),
-                                                     "term": str(term or ""),
-                                                     "revision": int(revision)}
+            row = {"checked": round(float(when), 1), "term": str(term or ""), "revision": int(revision)}
+            if launchbox_generation:
+                row["launchbox_generation"] = launchbox_generation
+            table[self._meta_key(platform, game)] = row
 
     def prune_cover_misses(self, older_than: float) -> int:
         """Forget misses checked before `older_than`; they would be re-asked anyway."""

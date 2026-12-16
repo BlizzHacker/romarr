@@ -2179,6 +2179,15 @@ class ROMarr:
     #: again once, instead of standing for `COVER_LOOKUP_RETRY`.
     COVER_LOOKUP_REVISION = 1
 
+    @staticmethod
+    def _launchbox_cover_generation(metadata, slug: str) -> str:
+        catalog = getattr(metadata, "launchbox_catalog", None)
+        if catalog is None or not any(
+                row.get("enable", True) and str(row.get("type") or "").lower() == "launchbox"
+                for row in metadata.providers):
+            return ""
+        return catalog.cover_generation(slug)
+
     def _request_cover_lookup(self, game, slug: str, *, has_disk_art: bool = False) -> None:
         """Queue a background provider lookup for a folder game with no cover.
 
@@ -2204,7 +2213,8 @@ class ROMarr:
         last = self.store.cover_lookup(slug, game.name)
         if (last.get("term") == term
                 and int(last.get("revision") or 0) == self.COVER_LOOKUP_REVISION
-                and float(last.get("checked") or 0) > time.time() - self.COVER_LOOKUP_RETRY):
+                and float(last.get("checked") or 0) > time.time() - self.COVER_LOOKUP_RETRY
+                and (last.get("launchbox_generation") or "") == self._launchbox_cover_generation(metadata, slug)):
             return
         worker.request(f"{slug}/{game.name.casefold()}",
                        {"platform": slug, "name": game.name, "filename": filename,
@@ -2252,6 +2262,7 @@ class ROMarr:
             run = getattr(self, "_scrape_run", None)
             if run is not None and run.state == "running":
                 return folder_covers.BUSY
+            generation = self._launchbox_cover_generation(metadata, platform)
             info, failures = metadata.identify_checked(filename=job["filename"],
                                                        platform=platform)
         allow_title_only = bool(job.get("has_disk_art") and info.title)
@@ -2266,7 +2277,7 @@ class ROMarr:
         if failures:
             return folder_covers.QUOTA if "quota" in failures else folder_covers.FAILED
         self.store.note_cover_miss(platform, name, time.time(), job.get("term", ""),
-                                   self.COVER_LOOKUP_REVISION)
+                                   self.COVER_LOOKUP_REVISION, launchbox_generation=generation)
         return folder_covers.LOOKED_UP
 
     def _flush_cover_lookups(self) -> None:

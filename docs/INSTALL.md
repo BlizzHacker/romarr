@@ -1026,6 +1026,8 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 **A rollback is code-only.** If the version you are leaving wrote a setting the
 older one does not understand, the older one drops it — unknown keys are not
 stored — so roll back with a copy of `romarr.json` in hand.
+If your newer release rebuilt the LaunchBox index, see
+[LaunchBox index recovery](METADATA-CATALOGS.md#rolling-back-a-launchbox-index).
 
 ### Proxmox LXC
 
