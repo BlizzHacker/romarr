@@ -2399,9 +2399,37 @@ function pluginBrowserLink(row){
 
 // One installed plugin's own page: what it is, what it still needs, its
 // settings from its manifest, how to use it, a way to try it, and its README.
+const pluginStartHere=(d, canTry, canSync)=>{
+  const fields=Array.isArray(d.fields)?d.fields:[];
+  const caps=new Set(Array.isArray(d.capabilities)?d.capabilities:[]);
+  const missing=fields.filter(f=>f.required&&(f.type==='secret'?!f.set:
+    f.value==null||(typeof f.value==='string'&&!f.value.trim())||(Array.isArray(f.value)&&!f.value.length))).length;
+  const goals=[
+    ['search','Search for one known game and check its platform before using a result.'],
+    ['metadata','Pick a known RomM game. Enrich in RomM writes metadata; it is not a preview.'],
+    ['cores','List cores first and check that the emulator supports your device.'],
+    ['assets','List add-ons first and check which emulator each one is for.'],
+    ['firmware','List firmware first and confirm the exact hardware and version before using it.'],
+    ['sync','Review the saved source settings before running a refresh.'],
+    ['importer','Set up the ROM Hub download client from the plugins list before grabbing a result.'],
+    ['torrent','Set up a torrent client before grabbing results, then review them in Interactive Search.'],
+    ['stream','Use Open in browser only when a result offers that option.'],
+  ].filter(([cap])=>caps.has(cap)).map(([,text])=>text);
+  return '<section class="pd-box" aria-labelledby="pd-start-title"><h3 id="pd-start-title">Start here</h3>'
+    +'<ol><li>'+(d.enabled?'This plugin is enabled.':'Select Enable above when you’re ready to use this plugin.')+'</li>'
+    +(fields.length?'<li>'+(missing?'Fill in '+missing+' required '+(missing===1?'setting':'settings')+' below, then save.'
+      :'Review the settings below and save any changes before trying the plugin.')+'</li>':'')
+    +(goals.length?goals.map(text=>'<li>'+text+'</li>').join(''):
+      '<li>No in-app action is known for this plugin. Review its details below or go back to All plugins.</li>')
+    +'</ol><div class="row">'
+    +(fields.length?'<button type="button" class="mini" data-pd-jump="settings">Go to settings</button>':'')
+    +(canTry?'<button type="button" class="mini" data-pd-jump="try">Go to Try it</button>':'')
+    +(canSync?'<button type="button" class="mini" data-pd-jump="sync">Go to source sync</button>':'')
+    +'</div></section>';
+};
 const pluginDashboard=async(slug,onBack)=>{
-  const p=$('#page'), version=pageVersion;
-  const current=()=>activePage==='hub'&&pageVersion===version;
+  const p=$('#page'), version=pageVersion, sourcePage=activePage;
+  const current=()=>activePage===sourcePage&&pageVersion===version;
   p.innerHTML='<div class="empty">Opening '+esc(slug)+'…</div>';
   let d;
   try{d=await j('/api/v1/hub/plugin/detail?slug='+encodeURIComponent(slug));}
@@ -2458,6 +2486,7 @@ const pluginDashboard=async(slug,onBack)=>{
     +'</div>'
     +(d.description?'<p>'+esc(d.description)+'</p>':'')
     +(d.needs||[]).map(n=>'<div class="panel-note panel-warn">'+esc(n)+'</div>').join('')
+    +pluginStartHere(d,tries.length>0,canSync)
     +'<div class="pd-grid">'
     +((d.whats_new&&(d.whats_new.items||[]).length)?'<div class="pd-box"><h3>What\'s new in '+esc(d.whats_new.version)+'</h3><ul>'
       +d.whats_new.items.map(i=>'<li>'+esc(i.replace(/\*\*|`/g,''))+'</li>').join('')+'</ul></div>':'')
@@ -2467,22 +2496,28 @@ const pluginDashboard=async(slug,onBack)=>{
     +((d.network||[]).length?'<p class="help">Connects to: '+esc(d.network.join(', '))+'</p>':'')
     +((d.platforms||[]).length?'<p class="help">Covers '+d.platforms.length+' platforms.</p>':'')
     +'</div>'
-    +'<div class="pd-box"><h3>Settings</h3>'
+    +'<div class="pd-box" id="pd-settings" tabindex="-1"><h3>Settings</h3>'
     +((d.fields||[]).length?'<form id="pd-form" autocomplete="off">'+d.fields.map(field).join('')
       +'<button class="btn" type="submit">Save settings</button></form>'
       :'<p class="help">This plugin has no settings.</p>')
     +'</div>'
-    +(canSync?'<div class="pd-box"><h3>Source sync</h3>'
+    +(canSync?'<div class="pd-box" id="pd-sync-section" tabindex="-1"><h3>Source sync</h3>'
       +'<button class="mini" id="pd-sync">Sync now</button>'
       +'<p id="pd-sync-message" class="help" role="status"></p>'
       +'<progress id="pd-sync-progress" aria-label="Source sync progress" hidden></progress>'
       +'<div id="pd-sync-results"></div></div>':'')
-    +(tries.length?'<div class="pd-box"><h3>Try it</h3>'+tries.join('')+'<div id="pd-out"></div></div>':'')
+    +(tries.length?'<div class="pd-box" id="pd-try" tabindex="-1"><h3>Try it</h3>'+tries.join('')+'<div id="pd-out"></div></div>':'')
     +'</div>'
     +(d.terms?'<div class="panel-note"><b>Terms.</b> '+esc(d.terms)+'</div>':'')
     +(d.readme?'<details class="adv pd-box"><summary><b>Instructions (README)</b></summary><div class="pd-readme">'
       +mdLite(d.readme)+'</div></details>':'');
   $('#pd-back').onclick=onBack;
+  const jumpTargets={settings:'#pd-settings',try:'#pd-try',sync:'#pd-sync-section'};
+  p.querySelectorAll('[data-pd-jump]').forEach(button=>button.onclick=()=>{
+    if(!current())return;
+    const target=$(jumpTargets[button.dataset.pdJump]);
+    target?.focus();
+  });
   $('#pd-toggle').onclick=async()=>{
     const r=await fetch('/api/v1/hub/plugin',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({slug,action:d.enabled?'disable':'enable'})}).then(r=>r.json()).catch(()=>({}));
@@ -7730,6 +7765,30 @@ function chatToolFailed(content){
     return !!(o&&typeof o==='object'&&(o.error||o.declined||o.cancelled));}
   catch(_){return /"(error|declined|cancelled)"\s*:\s*(true|"[^"])/.test(String(content||''));}
 }
+
+const CHAT_FEATURE_PROMPTS=[
+  ['Plugins and ROM Hub','What ROM Hub plugins are installed or enabled here, if visible? Explain what the Plugins page can do without changing anything.'],
+  ['Library and imports','What can I do with Libraries and Manual Import? Explain where to preview an import without starting it.'],
+  ['Downloads and status','Where can I check download clients, the queue, and system health? Do not run any actions.']
+];
+function chatFeatureGuide(){
+  return '<details class="chat-feature-guide"><summary>Explore ROMarr features</summary>'
+    +'<p class="help">Choose a starter question, then review and send it yourself. Some details depend on what chat can read on this server.</p>'
+    +'<div class="cd-chips">'+CHAT_FEATURE_PROMPTS.map(([label],i)=>'<button type="button" class="btn ghost" data-chat-feature="'+i+'">'+label+'</button>').join('')+'</div>'
+    +'<p class="help"><a href="#hub">Plugins</a> · <a href="#libraries">Libraries</a> · <a href="#manualimport">Manual Import</a> · <a href="#status">System Status</a></p></details>';
+}
+function wireChatFeatureGuide(root,input){
+  if(!root||!input)return;
+  root.innerHTML=chatFeatureGuide();
+  root.querySelectorAll('[data-chat-feature]').forEach(button=>{
+    button.onclick=()=>{
+      const choice=CHAT_FEATURE_PROMPTS[Number(button.dataset.chatFeature)];
+      if(choice&&!input.value.trim())input.value=choice[1];
+      input.focus();
+    };
+  });
+}
+
 function chatRenderHistory(messages,pending,version,preserveErrors=false){
   const log=$('#chat-log'); if(!log) return;
   // Only the server's accepted-turn ID can associate a local warning
@@ -7852,8 +7911,10 @@ RENDER.assistant=async()=>{
   </details>
   <div class="card"><div class="row" style="justify-content:space-between"><b>Chat</b><button class="btn ghost" id="chat-clear">Clear conversation</button></div>
     <div id="chat-log" aria-live="polite"></div>
+    <div id="chat-feature-panel"></div>
     <div class="row" style="gap:8px;margin-top:10px"><textarea id="chat-input" rows="2" maxlength="4000" style="flex:1" placeholder="${hist.enabled?'Ask ROMarr…':'Enable the chat agent above first'}"></textarea><button class="btn" id="chat-send">Send</button></div>
   </div>`;
+  wireChatFeatureGuide($('#chat-feature-panel'),$('#chat-input'));
   chatRenderHistory(hist.messages||[],hist.pending||[],version);
   let refresh=0, needsHistory=false;
   CHAT_REFRESH_ASSISTANT=async(onlyPending=false)=>{
@@ -13277,6 +13338,80 @@ const SETUP={step:0,mode:'organize',initialized:false,picked:false,automatic:fal
 const setupDatState=state=>state.dat_loading
   ?'<p class="help"><b>Loading DATs…</b> Verification starts when they are ready.</p>'
   :(state.dat_loaded?'<p class="help"><b>'+fmt(state.dat_loaded)+' DAT(s) loaded</b> · '+fmt(state.dat_games)+' games</p>':'');
+
+
+const SETUP_INTEGRATION_GUIDES=[
+  ['Prowlarr','Search','indexers','Prowlarr finds releases; your separately configured download client retrieves files. Add Prowlarr under Indexers. Enter the address ROMarr can reach and its API key in the existing form, then press Test before saving. Use the container service name on a shared private Docker network; localhost inside ROMarr is not another container.','https://wiki.servarr.com/en/prowlarr/quick-start-guide'],
+  ['Newznab, Torznab and Hydra Launcher','Search','indexers','Connect a source you already use. Test it in Indexers and confirm you have a download client that supports its protocol.'],
+  ['qBittorrent, other torrent clients and Usenet clients','Downloads','clients','Choose your existing client. Use its connection test and make sure the completed-download path is visible to ROMarr.'],
+  ['Direct HTTP and ROM Hub','Downloads','clients','Review the existing installer or plugin choices in Download Clients and Plugins. This guide does not enable any engine, source or download.'],
+  ['RomM, folder libraries and companion servers','Libraries','libraries','Use a folder or select your supported server in Libraries, then use Test before saving. Open the RomM and ROM Hub setup card for a private Compose plan.'],
+  ['GG Requestz','Requests','status','Open System Status, select Show Advanced, then find GG Requestz Webhook. A configured link does not prove request delivery.','https://github.com/XTREEMMAK/ggrequestz/blob/main/docs/setup/QUICKSTART.md'],
+  ['Notifications and external connections','Optional','connections','Choose a supported connection and use its test if available. Do not enable events until you have confirmed their destination.'],
+  ['Emulators','Optional','emulators','Review supported runtimes and host-specific installation options; choose a runtime and test with a ROM you already own.'],
+  ['Cloud and file hosts','Optional','cloud','Review the provider login and file access needed before connecting. Skip this if your library and downloads are local.'],
+  ['AI agents','Optional','agents','Review available agent options separately; no agent or model is enabled by this guide.']
+];
+function guidedExternalIntegrations(){
+  return '<details class="panel-note" style="margin:12px 0"><summary>Connect Prowlarr and other integrations</summary>'
+    +'<p class="help">Connection guide only. Open an existing settings page to configure and test one integration at a time. Nothing is installed, connected or enabled here.</p>'
+    +'<ul>'+SETUP_INTEGRATION_GUIDES.map(([name,kind,page,steps,docs])=>'<li style="margin:10px 0"><b>'+esc(name)+'</b> <span class="pill">'+esc(kind)+'</span>'
+    +'<p class="help">'+esc(steps)+'</p><a class="btn ghost" href="#'+esc(page)+'">Open '+esc(name)+' settings</a>'
+    +(docs?' <a class="btn ghost" href="'+esc(docs)+'" target="_blank" rel="noopener noreferrer">Official setup guide</a>':'')+'</li>').join('')
+    +'</ul></details>';
+}
+
+function guidedRommSetup(hubAvailable,ggConfigured){
+  const guide=[
+    'ROMarr + RomM + ROM Hub: single-user Docker Compose setup',
+    '',
+    '1. On a Docker host you manage, start from the official RomM Quick Start:',
+    '   https://docs.romm.app/latest/getting-started/quick-start/',
+    '   Pick a published RomM release: https://github.com/rommapp/romm/releases',
+    '   Use the Compose example from that release, not a different release or a floating latest tag.',
+    '   Record the RomM, database and cache image tags or digests before you start.',
+    '',
+    '2. Keep the database and cache on the Compose network: do not publish their ports.',
+    '   For same-host browser access only, bind RomM as 127.0.0.1:3000:8080.',
+    '   For container-to-container access, place both apps on a trusted shared Docker network.',
+    '   Use the RomM service name and container port from inside ROMarr (e.g. http://romm:8080).',
+    '   If accessing across hosts, use a trusted private HTTPS endpoint; do not expose raw service ports.',
+    '   Set unique database credentials and a separate RomM app secret per the official guide.',
+    '   Keep secrets in local configuration, outside source control; never paste them into a URL.',
+    '',
+    '3. Review the mounts and start Compose yourself only after checking the configuration.',
+    '   Mount the same ROM library into both apps. Different container paths are OK; enter',
+    '   the path ROMarr can see and grant writes only if you want ROMarr to import.',
+    '   Sign in to RomM, then in ROMarr open Libraries, choose RomM, enter its address,',
+    '   and use Test before saving. Enter credentials only in the connection form.',
+    '',
+    '4. In ROMarr open Plugins. If ROM Hub is missing, use the installation instructions there.',
+    '   Browse a trusted catalog, review the source and requested permissions, then install only',
+    '   what you choose. If using plugins for downloads, configure the ROM Hub download client',
+    '   and press Test. Manual downloads remain a separate choice.',
+    '   ROM Hub source and release history: https://github.com/BlizzHacker/rom-hub',
+    '',
+    'This plan does not deploy services, create credentials, test hosts, or install any plugins.'
+  ].join('\n');
+  return '<details class="panel-note" style="margin:12px 0"><summary>Set up RomM and ROM Hub</summary>'
+    +'<p class="help">Start with a private Docker Compose deployment, or connect a RomM server you already run. Opening this guide changes nothing.</p>'
+    +'<ol><li>Choose a published RomM version and follow its official Docker Compose guide. Keep database and cache ports private; generate credentials separately.</li>'
+    +'<li>Open Libraries, select RomM, and use Test before saving. From a container, use the service address it can reach, not its own localhost.</li>'
+    +'<li>'+ (hubAvailable?'ROM Hub is available.':'ROM Hub is not detected here; open Plugins for installation instructions.')
+    +' Review plugin source and permissions before installing. Use Download Clients to test a ROM Hub client if you want downloads.</li></ol>'
+    +'<div class="row" style="flex-wrap:wrap;gap:8px">'
+    +'<a class="btn ghost" href="data:text/plain;charset=utf-8,'+encodeURIComponent(guide)+'" download="romarr-romm-setup.txt">Download setup plan</a>'
+    +'<a class="btn ghost" href="#libraries">Open Libraries</a><a class="btn ghost" href="#hub">Open Plugins</a>'
+    +'<a class="btn ghost" href="#clients">Open Download Clients</a></div>'
+    +'<details class="panel-note" style="margin:12px 0"><summary>Read or copy setup plan</summary>'
+    +'<textarea aria-label="RomM setup plan" readonly rows="12" style="box-sizing:border-box;width:100%">'+esc(guide)+'</textarea></details>'
+    +'<h4>Optional: GG Requestz</h4><p class="help">'
+    +(ggConfigured?'Service link configured. Request delivery has not been verified.':'Service link not configured. You can skip GG Requestz.')
+    +' After deploying GG Requestz, open System Status, select Show Advanced, then find GG Requestz Webhook. This guide does not copy or display credentials.</p>'
+    +'<div class="row" style="flex-wrap:wrap;gap:8px"><a class="btn ghost" href="#status">Open System Status</a>'
+    +'<a class="btn ghost" href="https://github.com/XTREEMMAK/ggrequestz/blob/main/docs/setup/QUICKSTART.md" target="_blank" rel="noopener noreferrer">GG Requestz Quick Start</a></div></details>';
+}
+
 RENDER.setup=async()=>{
   const version=typeof pageVersion==='number'?pageVersion:null;
   const current=()=>version===null||(version===pageVersion&&activePage==='setup');
@@ -13337,13 +13472,14 @@ RENDER.setup=async()=>{
       +'<div class="pick"><button data-setup-mode="organize" '+(profileLocked?'disabled':'')+' aria-pressed="'+(!mustChoose&&SETUP.mode==='organize')+'">ROMarr Lite - I already have ROMs<small>Organize, import, and verify files you already have. Starts with a library-focused menu; you can reveal integration tools at any time.</small></button>'
       +'<button data-setup-mode="download" '+(profileLocked?'disabled':'')+' aria-pressed="'+(!mustChoose&&SETUP.mode==='download')+'">ROMarr Full - Find and download games<small>Choose a library, download client, and search sources. Nothing connects or starts downloading just because you choose Full.</small></button></div>'
       +'<p class="help" style="margin-top:16px"><b>ROMarr finds, checks and organizes games.</b> Your emulator plays them. <b>RomM</b> is an optional library frontend with playback support for supported systems. If you already use Sonarr or Radarr, the search-and-import workflow will feel familiar.</p>';
-    content+='<div class="row" style="margin:12px 0 16px"><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></div><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p><p class="help">If a full ROMarr server feels like a bit much, you’re always welcome to use our <a href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">standalone qBittorrent plugin ↗</a> directly with qBittorrent instead.</p>';
+    content+=guidedRommSetup(state.hub_available,state.ggrequestz_configured)+guidedExternalIntegrations()+'<div class="row" style="margin:12px 0 16px"><a class="btn ghost" href="#libraries">I already use RomM — connect my library</a></div><p class="help">New to emulators? Start with one system and a game file you already have. You can use this guide without an indexer, plugins or a RomM server.</p><p class="help">If a full ROMarr server feels like a bit much, you’re always welcome to use our <a href="https://github.com/BlizzHacker/romarr-qbittorrent-plugin" target="_blank" rel="noopener noreferrer">standalone qBittorrent plugin ↗</a> directly with qBittorrent instead.</p>';
   }else if(active===1){
     content='<h3>Where should your ROMs live?</h3><p class="help">Use a plain folder, or connect RomM, Jellyfin / JellyEmu, Gaseous, Retrom, or another supported library. Your existing files stay in place when you add a library.</p>'
       +added(state.libraries)
       +'<div class="row">'+action('setup-folder','Use a folder')+action('setup-library','Connect a library server')+'</div>'
       +'<p class="help">Choose the path ROMarr can see, such as <code>/roms</code>. If you use Docker, mount your ROM folder into the container first. Use <b>Test</b> in the form to check the path before saving.</p>'
       +'<p class="help">You can preview files in <a href="#manualimport">Manual Import</a> before copying them into your library. Review the platform and destination first. DAT-verified single files can use the canonical name; multi-file disc sets keep their referenced filenames.</p>'
+      +guidedRommSetup(state.hub_available,state.ggrequestz_configured)
       +'<h4 style="margin-top:20px">New to RomM? Set up a beautiful self-hosted library</h4>'
       +'<p class="help"><b><a href="https://romm.app" target="_blank" rel="noopener">RomM</a></b> is an open-source, self-hosted ROM manager and browser player that pairs seamlessly with ROMarr. Every verified game you organize can trigger a RomM library scan automatically with box art, metadata, saves, and handheld companions (Argosy, Grout, Playnite). <i>ROMarr is an independent community tool and is not affiliated with or endorsed by the RomM team.</i></p>'
       +'<div class="row" style="flex-wrap:wrap;gap:8px;margin-top:8px">'
@@ -13367,6 +13503,7 @@ RENDER.setup=async()=>{
     content='<h3>Where should ROMarr search?</h3><p class="help">For Usenet, a <b>Newznab indexer</b> finds NZB release listings. Your provider supplies the files, and your download client retrieves them. A provider login alone does not add search results.</p>'
       +added(state.indexers)+'<div class="row">'+action('setup-newznab','Add a Usenet indexer')
       +action('setup-prowlarr','Connect Prowlarr')+action('setup-indexer','Other indexers')+'</div>'
+      +guidedExternalIntegrations()
       +'<p class="help">Use the indexer’s URL and API key, then press <b>Test</b>. Prowlarr is optional if you want to manage several indexers. Torrent sources use Torznab; you can use Usenet without a torrent indexer.</p>'
       +'<p class="help"><b>No indexer account?</b> A Hydra Launcher source is a public list that needs no key. <a href="#indexers">Indexers → Hydra Launcher sources</a> checks one and tells you which download client it needs before you save it.</p>'
       +'<p class="help">Game coverage varies. In <a href="#search">Interactive Search</a>, try one title your source lists before adding a large Wanted list. No results and a failed download need different checks.</p>'
@@ -18202,7 +18339,9 @@ details.adv[open]>summary::before{content:'▾'}
   -webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);
   border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:0 24px 64px rgba(0,0,0,.5);overflow:hidden}
 #chat-dock.min{height:auto}
-#chat-dock.min .cd-body,#chat-dock.min .cd-foot{display:none}
+#chat-dock.min .cd-body,#chat-dock.min .cd-foot,#chat-dock.min #cd-feature-panel{display:none}
+#cd-feature-panel{padding:0 12px;max-height:36%;overflow:auto}
+.chat-feature-guide{margin:8px 0}.chat-feature-guide summary{cursor:pointer}
 .cd-head{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line-soft);
   background:var(--surface-2)}
 .cd-head b{font-size:13.5px;flex:1}
@@ -18438,6 +18577,7 @@ JS += r"""
       const body=document.getElementById('cd-body');
       const input=document.getElementById('cd-input');
       const sendBtn=document.getElementById('cd-send');
+      wireChatFeatureGuide(document.getElementById('cd-feature-panel'),input);
       let loading=false, suppressClick=false;
       const isHidden=()=>{try{return localStorage.getItem(HIDE_KEY)==='1';}catch{return false;}};
       const readPos=()=>{try{const p=JSON.parse(localStorage.getItem(POS_KEY)||'null');return p&&typeof p.left==='number'&&typeof p.top==='number'?p:null;}catch{return null;}};
@@ -18745,6 +18885,7 @@ def page(*, downloads_enabled: bool = True, app_store_mode: bool = False,
     <button type="button" class="mini" id="cd-close" title="Close">×</button>
   </div>
   <div class="cd-body" id="cd-body" aria-live="polite"></div>
+  <div id="cd-feature-panel"></div>
   <div class="cd-foot">
     <textarea id="cd-input" rows="1" maxlength="4000" placeholder="Ask ROMarr AI…"></textarea>
     <button type="button" class="btn" id="cd-send">Send</button>

@@ -83,12 +83,34 @@ def test_assistant_dock_click_drag_and_shared_history():
         dock = page.locator("#chat-dock")
         fab.click()
         pw.expect(dock).to_be_visible()
+        guide = page.locator("#cd-feature-panel")
+        guide.locator("summary").click()
+        assert guide.get_by_role("link", name="Plugins", exact=True).get_attribute("href") == "#hub"
+        before = list(seen)
+        guide.get_by_role("button", name="Plugins and ROM Hub").click()
+        assert "without changing anything" in page.locator("#cd-input").input_value()
+        assert seen == before
         page.locator("#cd-input").fill("From dock")
+        guide.get_by_role("button", name="Library and imports").click()
+        assert page.locator("#cd-input").input_value() == "From dock"
+        assert seen == before
+        guide.locator("summary").click()
         page.locator("#cd-send").click()
         pw.expect(page.locator("#cd-body")).to_contain_text("Test reply")
         page.locator("#cd-full").click()
         pw.expect(page.locator("#chat-log")).to_contain_text("From dock")
+        guide = page.locator("#chat-feature-panel")
+        guide.locator("summary").click()
+        assert guide.get_by_role("link", name="Plugins", exact=True).get_attribute("href") == "#hub"
+        before = list(seen)
+        guide.get_by_role("button", name="Plugins and ROM Hub").click()
+        assert "without changing anything" in page.locator("#chat-input").input_value()
+        assert seen == before
         page.locator("#chat-input").fill("From Hub")
+        guide.get_by_role("button", name="Library and imports").click()
+        assert page.locator("#chat-input").input_value() == "From Hub"
+        assert seen == before
+        guide.locator("summary").click()
         page.locator("#chat-send").click()
         pw.expect(page.locator("#chat-log")).to_contain_text("From Hub")
         pw.expect(page.locator("#chat-send")).to_be_enabled()

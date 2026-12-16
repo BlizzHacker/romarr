@@ -3287,16 +3287,17 @@ class ROMarr:
 
     def setup_status(self) -> dict:
         """A quick setup checklist, without probing services or returning secrets."""
-        def rows(key):
+        def rows(items):
             return [{"id": str(row.get("id") or ""),
                      "name": str(row.get("name") or row.get("type") or "Unnamed"),
                      "type": str(row.get("type") or ""),
                      "enabled": bool(row.get("enable", True))}
-                    for row in self.store.list_items(key)]
+                    for row in items]
 
-        libraries = rows("libraries")
-        clients = rows("download_clients")
-        indexers = rows("indexers")
+        library_items = self.store.list_items("libraries")
+        libraries = rows(library_items)
+        clients = rows(self.store.list_items("download_clients"))
+        indexers = rows(self.store.list_items("indexers"))
         guide = self.store.settings.get("_setup_guide") or {}
         established = bool(libraries or clients or indexers
                            or self.store.events or self.store.wanted)
@@ -3317,6 +3318,12 @@ class ROMarr:
             "dat_games": sum(len(dat.games) for dat in self._dats_now().dats),
             "dat_loading": self.dats_status()["loading"],
             "hub_available": hub.available(),
+            # Only a configured service link, not proof of webhook delivery.
+            "ggrequestz_configured": bool(self.ggrequestz_url.strip()) or any(
+                str(row.get("type") or "").strip().lower() == "ggrequestz"
+                and row.get("enable", True) and str(row.get("url") or "").strip().rstrip("/")
+                for row in library_items
+            ),
         }
 
     def finish_setup_guide(self, mode: str = "organize", *, profile=None,
