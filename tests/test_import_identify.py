@@ -381,16 +381,21 @@ def test_a_renamed_row_is_still_found_by_its_new_name(tmp_path):
     assert saves == []                                                    # nothing new the second time
 
 
-def test_an_import_identified_after_the_scan_updates_the_library(tmp_path, monkeypatch):
-    """The scan may list the import by its file name before the identity
-    lands; the Library is updated then, not at the six-hourly refresh."""
+def test_identification_marks_next_complete_scan_without_republishing_cached_shelf(tmp_path):
+    from romarr.libraries import Game
+
     s = svc(tmp_path)
     s.metadata = DatedMetadata("Halo 3", "2007-09-25")
-    reapplied = []
-    monkeypatch.setattr(s, "_reapply_identities", lambda: reapplied.append(True))
+    raw = Game("1", "download", platform_slug="xbox360",
+               folder=str(tmp_path / "Halo 3"), file_name="default.xex")
+    s._publish_library([raw], "", partial=False)
+    before = s._library_cache
+    s._library_force = False
     s._identify_after_import(verified("unknown"), "xbox360", "Halo 3",
                              tmp_path / "Halo 3", requested="Halo 3")
-    assert reapplied == [True]
+    assert s._library_force
+    assert s._library_cache is before
+    assert s._with_identities([raw])[0].released == "2007-09-25"
 
 
 def test_discover_identity_rating_uses_ten_point_scale():

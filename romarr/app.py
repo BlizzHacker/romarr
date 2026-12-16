@@ -1825,9 +1825,9 @@ class ROMarr:
                     self._count_split["partial"] = True
                 # Once, when the walk ends: the walk publishes a partial shelf
                 # per page, and a pass per page would be quadratic.
+                shelf = self._with_identities(shelf)
                 self._publish_if_current(generation, shelf, "; ".join(failures),
-                                         partial=not ok or self._library_scan["limit_reached"],
-                                         enrich=True)
+                                         partial=not ok or self._library_scan["limit_reached"])
                 complete = ok and not self._library_scan["limit_reached"]
                 self._library_fingerprint_seen = fingerprint if complete else None
                 log.info("library refreshed: %d games across %d librar%s "
@@ -2270,35 +2270,12 @@ class ROMarr:
         return folder_covers.LOOKED_UP
 
     def _flush_cover_lookups(self) -> None:
-        """Write batched misses, dropping ones old enough to be asked again,
-        and show what the batch identified on the Library page."""
+        """Write batched misses and coalesce metadata changes into the next scan."""
         self.store.prune_cover_misses(time.time() - self.COVER_LOOKUP_RETRY)
         self.store.save()
         if getattr(self, "_shelf_identities_stale", False):
             self._shelf_identities_stale = False
-            self._reapply_identities()
-
-    def _reapply_identities(self) -> None:
-        """Apply stored identities to the served Library snapshot now.
-
-        A background cover lookup identifies a game long after the refresh
-        that listed it; without this its name, year and genres would wait for
-        the next refresh. The snapshot keeps its age, so refresh scheduling is
-        unchanged, and a refresh that published meanwhile is never replaced.
-        """
-        # Read, enriched and replaced under the publish lock: two re-applies
-        # (or one and a refresh) never compute from the same snapshot and
-        # publish over each other.
-        with self._LIBRARY_PUBLISH_LOCK:
-            cached, at, error = self._library_cache
-            if not cached:
-                return
-            updated = self._with_identities(list(cached))
-            if updated == list(cached):
-                return
-            self._publish_library(updated, error,
-                                  partial=getattr(self, "_library_partial", False))
-            self._library_cache = (self._library_cache[0], at, error)
+            self._library_force = True
 
     @staticmethod
     def _game_cover_key(game) -> str:
@@ -9585,26 +9562,18 @@ class ROMarr:
         }
 
     def _publish_if_current(self, generation: int, shelf: list, error: str, *,
-                            partial: bool, enrich: bool = False) -> None:
-        """Publish a refresh pass only if the library configuration is unchanged.
-
-        With `enrich`, stored identities are applied under the publish lock,
-        so an identity saved while the pass ran is never published away.
-        """
+                            partial: bool) -> None:
+        """Publish a refresh pass only if the library configuration is unchanged."""
         with self._LIBRARY_PUBLISH_LOCK:
             if generation != getattr(self, "_library_generation", 0):
                 log.info("library refresh finished for a configuration that has since changed; not published")
                 return
             cached, at, _ = self._library_cache
             if partial and cached is not None and not getattr(self, "_library_partial", True):
-                # Keep the completed catalogue readable while another pass is
-                # traversing its sources, or when the new pass ends incomplete.
                 if error:
                     self._library_cache = (cached, at, error)
                 return
-            if enrich:
-                shelf = self._with_identities(shelf)
-            self._publish_library(shelf, error, partial=partial)
+            self._publish_library_locked(shelf, error, partial=partial)
 
     @staticmethod
     def _named_by_file(game) -> bool:
@@ -9645,8 +9614,9 @@ class ROMarr:
                 out.append(game)
                 continue
             slug = self._slug_of(game)
-            names = [game.name, Path(game.folder).name if game.folder else
-                     (Path(game.file_name).stem if game.file_name else "")]
+            source_name = (Path(game.folder).name if game.folder else
+                           (Path(game.file_name).stem if game.file_name else ""))
+            names = [source_name, game.name] if by_file else [game.name, source_name]
             identity = next((identities[key] for key in
                              (store._meta_key(slug, n) for n in names if n)
                              if key in identities), None)
@@ -9678,9 +9648,8 @@ class ROMarr:
             store.alias_game_identities(aliases)
         return out
 
-    #: Held while a Library snapshot is swapped in, so a refresh and a
-    #: background re-apply of identities never interleave (re-entrant: the
-    #: re-apply checks and publishes under it).
+    #: Held while a library snapshot is swapped in or invalidated.
+    #: Provider calls and identity persistence always run outside this lock.
     _LIBRARY_PUBLISH_LOCK = threading.RLock()
 
     def _publish_library(self, shelf: list, error: str, *,
@@ -10634,8 +10603,9 @@ class ROMarr:
                     if alias and alias.casefold() not in done:
                         done.add(alias.casefold())
                         self.store.set_game_identity(platform, alias, identity)
-                # The Library may already list this import by its file name.
-                self._reapply_identities()
+                # The next complete scan can pick up this identity even if
+                # the library fingerprint itself did not change.
+                self._library_force = True
                 # A folder library that scrapes media gets this game's art
                 # now, from the answer just paid for (#542).
                 if destination and scrape_media.style_for(library_cfg or {}):
