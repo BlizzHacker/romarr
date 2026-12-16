@@ -54,8 +54,11 @@ A multi-disc game is one tile. Files that differ only by a disc tag
 (`Game (Disc 1).iso`, `Game (Disc 2).iso`) in the same folder, library and
 format show once, under the first disc, with a disc count. The game page
 lists every disc and opens each one. Each disc stays its own file and row
-underneath, so nothing is renamed or merged on disk. Two files with the same
-disc number, such as two dumps of disc 1, stay separate tiles.
+underneath, so nothing is renamed or merged on disk. The Library's "Showing"
+line says how many disc files are listed under their games. Two files with the
+same disc number, such as two dumps of disc 1, stay separate tiles. So does a
+later disc that has its own status, rating, notes, default version or tags, so
+nothing you wrote on it is hidden.
 Use the Library refresh action if you want to start that scan now.
 
 ## Games that are folders

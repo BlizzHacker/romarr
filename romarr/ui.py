@@ -3660,6 +3660,7 @@ RENDER.library=async()=>{
     <p class="help" style="margin-bottom:10px">
       Showing ${d.total?LIB.offset+1:0}–${Math.min(LIB.offset+items.length,d.total)}
       of ${d.total}${LIB.platform?` on ${esc(LIB.platform)}`:''}${q?` matching “${esc(q)}”`:''}
+      ${d.grouped_discs?` · ${d.grouped_discs} more disc file${d.grouped_discs>1?'s':''} listed under ${d.grouped_discs>1?'their games':'its game'}`:''}
       · ${d.grand_total} cached across ${(d.platforms||[]).length} platforms
       ${scanRunning?' · <b>still loading from the library server…</b>':d.partial?' · <b>scan incomplete — see the scan status above</b>':''}
       ${d.error?` · <span style="color:var(--warn)">last refresh: ${esc(d.error)}</span>`:''}

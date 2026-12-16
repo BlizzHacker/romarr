@@ -112,3 +112,27 @@ console.log(JSON.stringify({card: gameDiscsCard(""" + json.dumps(detail) + """),
     assert "#game/xbox360/%2Fr%2Fa%20(Disc%202).iso/lib" in out["card"]
     assert out["one"] == ""
     assert (out["label"], out["named"]) == ("a", "A")
+
+
+def test_library_view_counts_the_disc_files_it_folds_in(tmp_path):
+    out = service(tmp_path, [disc(1), disc(2), disc(3)]).library_view(platform="xbox360")
+    assert (out["total"], out["grouped_discs"], out["grand_total"]) == (1, 2, 3)
+
+
+def test_a_later_disc_the_user_annotated_keeps_its_own_tile(tmp_path):
+    """Status, notes or tags written on disc 2 must not vanish behind disc 1."""
+    noted = service(tmp_path / "noted", [disc(1), disc(2)])
+    noted.store.set_game_meta("xbox360", "Call of Duty Ghosts (Disc 2)", notes="multiplayer disc")
+    out = noted.library_view(platform="xbox360")
+    assert [g["name"] for g in out["items"]] == ["Call of Duty Ghosts (Disc 1)", "Call of Duty Ghosts (Disc 2)"]
+    assert out["grouped_discs"] == 0 and all("discs" not in g for g in out["items"])
+
+    tagged = service(tmp_path / "tagged", [disc(1), disc(2)])
+    second = next(g for g in tagged._library_cache[0] if g.name.endswith("(Disc 2)"))
+    tagged.store.update_item_tags([tagged.game_tag_id(second)], add=["online"])
+    assert tagged.library_view(platform="xbox360")["total"] == 2
+
+    # The first disc's own notes are the listing's, so the set still folds.
+    first = service(tmp_path / "first", [disc(1), disc(2)])
+    first.store.set_game_meta("xbox360", "Call of Duty Ghosts (Disc 1)", status="playing")
+    assert first.library_view(platform="xbox360")["total"] == 1

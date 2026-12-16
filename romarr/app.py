@@ -2001,15 +2001,22 @@ class ROMarr:
             rows = [g for g in rows if wanted_tag in tags.get(self.game_tag_id(g), ())]
 
         # A multi-disc game is one listing, shown under its first disc,
-        # whichever of its discs the filters kept.
+        # whichever of its discs the filters kept. A set whose later disc
+        # has its own status, rating, notes, default version or tags stays
+        # split: hiding that disc would hide what the user wrote on it.
         disc_sets = self._disc_sets(games)
+        before = len(rows)
         if disc_sets:
-            leads, seen = [], set()
+            leads, seen, split = [], set(), {}
             for g in rows:
-                lead = disc_sets[id(g)][0] if id(g) in disc_sets else g
+                discs = disc_sets.get(id(g))
+                if discs is not None and id(discs) not in split:
+                    split[id(discs)] = any(self._has_own_annotations(d, tags) for d in discs[1:])
+                lead = g if discs is None or split[id(discs)] else discs[0]
                 if id(lead) not in seen:
                     seen.add(id(lead))
                     leads.append(lead)
+            disc_sets = {key: discs for key, discs in disc_sets.items() if not split.get(id(discs))}
             rows = leads
 
         # Sorting is over the filtered set, not the page, or "top rated"
@@ -2054,6 +2061,9 @@ class ROMarr:
                 "partial": getattr(self, "_library_partial", False),
                 "scan": scan, "scan_message": scan_message,
                 "total": len(rows),
+                # Disc files folded into their game's listing, so `total`
+                # (listings) and the per-file counts can be told apart.
+                "grouped_discs": before - len(rows),
                 "grand_total": len(games),
                 "cached_total": len(games),
                 "totals": self.library_split(),
@@ -6338,7 +6348,7 @@ class ROMarr:
                          if name else {}),
                 "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else "",
                 "versions": versions,
-                **self._disc_detail(row),
+                **self._disc_detail(library, row),
                 "other_platforms": self.other_platforms(name, slug) if name else [],
                 "recommended_reason": comparison.get("reason", ""),
                 "ambiguous": len(matches) > 1,
@@ -6347,9 +6357,23 @@ class ROMarr:
                 # row is showing.
                 "preference_title": lookup_title}
 
-    def _disc_detail(self, row) -> dict:
-        """The game page's disc list when `row` is one disc of a multi-disc game."""
-        discs = self._disc_sets(self._library_cache[0]).get(id(row)) if row is not None else None
+    def _has_own_annotations(self, game, tags: dict) -> bool:
+        """Whether the user wrote anything on this exact row: shelf fields or tags."""
+        if tags.get(self.game_tag_id(game)):
+            return True
+        for platform in {str(game.platform or ""), self._slug_of(game)}:
+            meta = self.store.game_meta(platform, game.name)
+            if any(meta.get(f) for f in ("status", "rating", "notes", "preferred_version")):
+                return True
+        return False
+
+    def _disc_detail(self, library, row) -> dict:
+        """The game page's disc list when `row` is one disc of a multi-disc game.
+
+        `library` is the snapshot `row` came from, so a republish between the
+        two reads cannot drop the list.
+        """
+        discs = self._disc_sets(library).get(id(row)) if row is not None else None
         if not discs:
             return {}
         return {"discs": disc_sets_mod.disc_rows(discs, lambda g: g is row),
