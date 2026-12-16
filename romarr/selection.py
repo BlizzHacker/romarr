@@ -1833,9 +1833,8 @@ def _xbox360_layout_sets(filenames: list[str], head=None) -> list[RomSet]:
 
     A package known only by its content-ID name is a game of its own: two
     XBLA packages side by side are two games. When `head(name, size)` can
-    read it (a file on disk; archive members answer None), its header must
-    say it is a game, so a stripped DLC or title update is never imported
-    as one.
+    read it, its header must say it is a game. With an importer reader present,
+    unreadable headers are not accepted for ambiguous bare packages.
     """
     normalised = {f: _layout_member_name(f) for f in filenames
                   if not f.lower().endswith(_RELEASE_METADATA)}
@@ -1884,8 +1883,8 @@ def _xbox360_layout_sets(filenames: list[str], head=None) -> list[RomSet]:
             # of a multi-disc GoD set.
             bare.setdefault(parent, []).append(original)
         elif (_XBOX360_CONTENT_ID.fullmatch(name)
-              and xbox360_package_is_game(
-                  head(original, XBOX360_HEADER_SIZE) if head else None) is not False):
+              and (head is None or xbox360_package_is_game(
+                  head(original, XBOX360_HEADER_SIZE)) is True)):
             standalone.append(original)
     for root in sorted(bare):
         headers = sorted(bare[root], key=lambda f: normalised[f].lower())

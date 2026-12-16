@@ -472,13 +472,21 @@ def test_a_bare_xbla_zip_imports_under_its_game_folder(tmp_path):
     downloads, lib = tmp_path / "dl", tmp_path / "lib"
     downloads.mkdir()
     make_zip(downloads / "Castlevania HD (XBLA).zip",
-             {BARE_XBLA: b"LIVE" + b"\x00" * 4092, "IMPORTANTE!.txt": b"hi"})
+             {BARE_XBLA: stfs(), "IMPORTANTE!.txt": b"hi"})
 
     [result] = import_rom(downloads / "Castlevania HD (XBLA).zip", X360, lib)
 
     assert result.ok, result.reason
     assert result.destination == lib / "xbox360" / "Castlevania HD"
     assert [p.name for p in result.destination.iterdir()] == [BARE_XBLA.rsplit("/", 1)[1]]
+
+
+def test_a_bare_xbla_zip_inside_a_download_folder_is_imported(tmp_path):
+    download = tmp_path / "downloads"
+    download.mkdir()
+    make_zip(download / "Castlevania HD.zip", {BARE_XBLA: stfs()})
+    results = import_rom(download, X360, tmp_path / "library")
+    assert len(results) == 1 and results[0].ok
 
 
 def test_the_library_lists_a_bare_xbla_package(tmp_path):
@@ -769,3 +777,16 @@ def test_a_stripped_dlc_package_on_disk_is_not_a_game(tmp_path):
     (shelf / "xbox360" / "Castlevania HD" / PKG_A).write_bytes(stfs(TITLE_UPDATE_TYPE))
     from romarr.libraries import FolderConfig, FolderLibrary
     assert FolderLibrary(FolderConfig(root=str(shelf))).games() == []
+
+
+def test_a_library_needs_a_readable_header_for_a_bare_xbla_name(tmp_path):
+    shelf = tmp_path / "shelf"
+    folder = shelf / "xbox360" / "Sample Game"
+    folder.mkdir(parents=True)
+    package = folder / PKG_A
+    package.write_bytes(b"LIVE")
+    from romarr.libraries import FolderConfig, FolderLibrary
+    lib = FolderLibrary(FolderConfig(root=str(shelf)))
+    assert lib.games() == []
+    package.write_bytes(stfs())
+    assert [game.name for game in lib.games()] == ["Sample Game"]

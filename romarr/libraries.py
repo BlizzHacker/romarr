@@ -1266,7 +1266,7 @@ class FolderLibrary:
         # Known only by its content-ID name: its header has the last word, so
         # a stripped DLC or title update is not listed as a game.
         head = self._fs_call(lambda: read_head(directory / name, XBOX360_HEADER_SIZE))
-        return xbox360_package_is_game(head) is not False
+        return xbox360_package_is_game(head) is True
 
     def _game_files(self, folder: Path, exts: set[str], failures: list) -> list[Path]:
         """Every ROM-looking file under one game folder, at any depth."""

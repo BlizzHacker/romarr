@@ -372,8 +372,8 @@ class _Source:
     def head(self, name: str, size: int) -> bytes | None:
         """The first `size` bytes of a member, or None when that is not cheap.
 
-        Only a file already on disk answers; an archive member would have to
-        be extracted, so archives fall back to what the names say.
+        Stream-capable sources can answer without extracting a whole member.
+        Tools that would have to extract a member return None.
         """
         return None
 
@@ -449,6 +449,13 @@ class _ZipSource(_Source):
     def read(self, name):
         with self._reader() as archive:
             return archive.read(name)
+
+    def head(self, name, size):
+        try:
+            with self._reader() as archive, archive.open(name) as member:
+                return member.read(size)
+        except (OSError, RuntimeError, zipfile.BadZipFile, KeyError, NotImplementedError):
+            return None
 
     def copy(self, name, destination):
         with self._reader() as archive, archive.open(name) as src, \
@@ -973,6 +980,10 @@ class _NestedZipSource(_Source):
         source, leaf = self._member_source(name)
         return source.read(leaf.member) if source else None
 
+    def head(self, name, size):
+        source, leaf = self._member_source(name)
+        return source.head(leaf.member, size) if source else None
+
     def hash(self, name, suffix=""):
         """Reuse streamed ZIP hashing; never materialize a disc image."""
         source, leaf = self._member_source(name)
@@ -1080,6 +1091,12 @@ class _DirectorySource(_PathSource):
             return None
         source, member = self.members[name]
         return super().read(member) if source is self else source.read(member)
+
+    def head(self, name, size):
+        if name not in self.members:
+            return None
+        source, member = self.members[name]
+        return super().head(member, size) if source is self else source.head(member, size)
 
     def hash(self, name, suffix=""):
         """Hash through the owning source so large members can be streamed."""
@@ -1228,6 +1245,15 @@ class _MixedNestedArchiveSource(_Source):
         if kind == "outer":
             return self.outer.read(real_name)
         return self._inner_sources[key].read(real_name)
+
+    def head(self, name, size):
+        self._build_index()
+        entry = self._index.get(name)
+        if entry is None:
+            return None
+        kind, key, real_name = entry
+        source = self.outer if kind == "outer" else self._inner_sources[key]
+        return source.head(real_name, size)
 
     def copy(self, name: str, destination: Path) -> None:
         self._build_index()

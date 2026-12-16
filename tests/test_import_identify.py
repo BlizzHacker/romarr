@@ -213,14 +213,12 @@ def test_a_dotted_request_is_searched_whole(tmp_path, monkeypatch):
 def test_a_collection_is_not_named_after_its_request():
     from romarr.app import _requested_for
 
-    ok = SimpleNamespace(ok=True)
     single = SimpleNamespace(game="God of War", import_intent={"mode": "single"})
     collection = SimpleNamespace(game="God of War", import_intent={"mode": "collection"})
-    assert _requested_for(single, [ok, ok]) == "God of War"          # discs of one game
-    assert _requested_for(collection, [ok]) == "God of War"
-    assert _requested_for(collection, [ok, ok]) == ""               # God of War and II
-    assert _requested_for(SimpleNamespace(game="X", import_intent={}), [ok]) == "X"
-    assert _requested_for(None, [ok]) == ""
+    assert _requested_for(single) == "God of War"  # discs of one game
+    assert _requested_for(collection) == ""        # even if only one game imports
+    assert _requested_for(SimpleNamespace(game="X", import_intent={})) == "X"
+    assert _requested_for(None) == ""
 
 
 def test_a_manual_unverified_import_is_still_left_alone(tmp_path):

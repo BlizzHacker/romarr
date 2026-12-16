@@ -59,6 +59,12 @@ and `<path>./Halo 3/default.xex</path>` in the system's own `gamelist.xml`;
 ES-DE keeps its own locations described above. Naming by the launch file
 would give every XEX game the same `default` picture.
 
+Bare XBLA names without a standard Xbox 360 directory layout require a
+readable game-package header. ROMarr can read those headers from loose
+files and ZIPs. Unpack an ambiguous bare package from 7z or RAR before
+importing it; named content-type and GoD data layouts retain their
+existing rules.
+
 ## Games already in the library
 
 On **Settings → Libraries**, press **Scrape media** on the library's row.

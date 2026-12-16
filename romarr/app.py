@@ -542,7 +542,7 @@ def _identity_row(info) -> dict:
     }
 
 
-def _requested_for(queue_item, outcomes) -> str:
+def _requested_for(queue_item) -> str:
     """The requested game an import's outcomes are named from, or "".
 
     The request names the game only when the import is that game: a
@@ -551,8 +551,7 @@ def _requested_for(queue_item, outcomes) -> str:
     """
     requested = str(getattr(queue_item, "game", "") or "") if queue_item else ""
     intent = getattr(queue_item, "import_intent", None) or {}
-    if (requested and intent.get("mode") == "collection"
-            and sum(bool(getattr(o, "ok", False)) for o in outcomes) > 1):
+    if intent.get("mode") == "collection":
         return ""
     return requested
 
@@ -16017,7 +16016,7 @@ class ROMarr:
             req_id = getattr(queue_item, "external_request_id", "") if queue_item is not None else ""
             imported_assets = tuple(str(o.destination) for o in outcomes if o.ok and getattr(o, "destination", None))
             dat_loaded = self._dat_entry_for(platform) is not None
-            requested_game = _requested_for(queue_item, outcomes)
+            requested_game = _requested_for(queue_item)
             for outcome in outcomes:
                 if outcome.ok:
                     if outcome.sha1:
