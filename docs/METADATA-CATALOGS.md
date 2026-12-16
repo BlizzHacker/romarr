@@ -21,6 +21,19 @@ network and indexing limits are enforced. The data is not shipped or
 redistributed by ROMarr. See [LaunchBox's database announcement](https://forums.launchbox-app.com/topic/30050-tips-and-suggestions-for-games-database/)
 and its [image information](https://forums.launchbox-app.com/topic/54163-is-there-a-public-way-to-get-images-from-the-launchbox-games-database/).
 
+**Rolling back to a release from before accent-insensitive LaunchBox matching:**
+If the newer release has already rebuilt the index, the older release can
+reuse that file but miss accented titles. Its regular refresh can also keep
+the incompatible index while LaunchBox's archive is unchanged. With ROMarr
+stopped, restore a copy of the old index if you have one. Otherwise find
+`metadata-cache/launchbox.sqlite3` relative to the folder containing your
+ROMarr state file, and move the index elsewhere before starting the older
+release. Its next LaunchBox refresh will
+download the archive and build an index it can use. Leave the ROMarr state
+file and game library in place; only the generated LaunchBox index needs to
+be restored or moved. No action is needed if the newer release did not
+rebuild the index.
+
 **MobyGames** uses your own v2 API key. Obtain and use it according to
 your [MobyGames subscription](https://www.mobygames.com/api/subscribe/)
 and [API documentation](https://www.mobygames.com/info/api/). The key
