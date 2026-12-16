@@ -16253,8 +16253,8 @@ def _session_cookie(token: str, seconds: int) -> str:
     `token` is what `Auth.issue_session` signed: base64url claims and a hex
     signature, so it never holds a separator or a line break. HttpOnly so a
     script cannot read it; SameSite=Strict so another site cannot ride it;
-    Path=/ so it covers the API. Not Secure: ROMarr is normally plain http
-    on a LAN, and a Secure cookie would simply never be stored there.
+    Path=/ so it covers the API. Plain LAN sessions are unchanged; the
+    TLS-only local-play login explicitly adds Secure to this value.
     """
     return (f"{SESSION_COOKIE}={token}; HttpOnly; SameSite=Strict; "
             f"Path=/; Max-Age={seconds}")
@@ -16797,11 +16797,12 @@ def make_handler(service: ROMarr):
                       "/api/v1/peer/saves",
                       "/api/v1/peer/netplay", "/api/v1/peer/netplay/invite")
 
-        def _send_session(self, token: str, payload: dict):
+        def _send_session(self, token: str, payload: dict, *, secure=False):
             """Answer with a session cookie set (login and first-run setup)."""
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Set-Cookie", _session_cookie(token, service.auth.session_seconds))
+            self.send_header("Set-Cookie", _session_cookie(token, service.auth.session_seconds)
+                             + ("; Secure" if secure else ""))
             raw = json.dumps(payload).encode()
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
@@ -19329,8 +19330,9 @@ def make_handler(service: ROMarr):
             admin = (service.auth.enabled and service.auth.check_local_play_session(token)
                      and service.account_inbox is None and service.sso is None
                      and service.oidc is None)
-            if not host.browser_allowed(server=self.server.server_address, peer=self.client_address[0],
-                                        headers=self.headers, interactive_admin=admin, mutation=launch):
+            if not host.browser_allowed(connection=self.connection, server=self.server.server_address,
+                                          peer=self.client_address[0], headers=self.headers,
+                                          interactive_admin=admin, mutation=launch):
                 return refuse(403, "Local browser sign-in required.")
             if not service.downloads_allowed():
                 return refuse(403, "Downloads are disabled by this ROMarr build.")
@@ -20544,10 +20546,11 @@ def make_handler(service: ROMarr):
                               and service.account_inbox is None and service.sso is None
                               and service.oidc is None and on_demand.config(service._env) is not None
                               and on_demand.browser_allowed(
-                                  server=self.server.server_address, peer=self.client_address[0],
-                                  headers=self.headers, interactive_admin=True, mutation=True))
+                                  connection=self.connection, server=self.server.server_address,
+                                    peer=self.client_address[0], headers=self.headers,
+                                    interactive_admin=True, mutation=True))
                 token = service.auth.issue_session(local_play=local_play)
-                return self._send_session(token, {"ok": True})
+                return self._send_session(token, {"ok": True}, secure=local_play)
             if route.path == "/api/v1/connection/test" and body.get("type"):
                 # The editor's Test button posts the form it is showing, which
                 # may not be saved yet. Answer for that connection -- not for

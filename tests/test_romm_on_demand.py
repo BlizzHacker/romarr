@@ -73,6 +73,9 @@ def test_selection_requires_exact_single_owner_and_bounds(tmp_path):
 def test_local_play_button_endpoint_uses_only_local_session_and_selected_game(tmp_path, monkeypatch):
     import http.client
     import json
+    import shutil
+    import ssl
+    import subprocess
     import threading
     from http.server import ThreadingHTTPServer
 
@@ -101,22 +104,44 @@ def test_local_play_button_endpoint_uses_only_local_session_and_selected_game(tm
         return 0
 
     monkeypatch.setattr(demand, "play", run)
+    openssl = shutil.which("openssl")
+    if not openssl:
+        git = shutil.which("git")
+        if git:
+            bundled = Path(git).parents[1] / "usr" / "bin" / "openssl.exe"
+            if bundled.is_file():
+                openssl = str(bundled)
+    if not openssl:
+        pytest.skip("OpenSSL CLI is required to create a loopback-only disposable test certificate")
+    certificate, key = tmp_path / "loopback.crt", tmp_path / "loopback.key"
+    subprocess.run([
+        openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256",
+        "-keyout", str(key), "-out", str(certificate), "-days", "1",
+        "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
+    ], check=True, capture_output=True, timeout=30, cwd=tmp_path)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate, key)
+    client_context = ssl.create_default_context(cafile=str(certificate))
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(service))
+    httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     route = "/api/v1/systems/romm-on-demand"
-    origin = f"http://127.0.0.1:{httpd.server_port}"
+    origin = f"https://127.0.0.1:{httpd.server_port}"
     password = "fixture-long-password"
     service.auth.password_hash = service.auth.hash_password(password)
 
     def login(credentials):
-        conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=3)
+        conn = http.client.HTTPSConnection("127.0.0.1", httpd.server_port, timeout=3,
+                                            context=client_context)
         try:
             conn.request("POST", "/api/v1/login", json.dumps(credentials),
                          {"Origin": origin, "Content-Type": "application/json"})
             response = conn.getresponse()
             assert response.status == 200
-            value = response.getheader("Set-Cookie").split(";", 1)[0]
+            set_cookie = response.getheader("Set-Cookie")
+            assert ("; Secure" in set_cookie) == ("password" in credentials)
+            value = set_cookie.split(";", 1)[0]
             response.read()
             assert value.startswith(SESSION_COOKIE + "=")
             return value
@@ -131,7 +156,8 @@ def test_local_play_button_endpoint_uses_only_local_session_and_selected_game(tm
     def post(*, headers=None, selection=selection):
         request = {"Origin": origin, "X-ROMarr-Request": "1", "Content-Type": "application/json",
                    "Cookie": cookie, **(headers or {})}
-        with_conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=3)
+        with_conn = http.client.HTTPSConnection("127.0.0.1", httpd.server_port, timeout=3,
+                                            context=client_context)
         try:
             with_conn.request("POST", route, json.dumps(selection), request)
             response = with_conn.getresponse()
@@ -141,7 +167,8 @@ def test_local_play_button_endpoint_uses_only_local_session_and_selected_game(tm
 
     def status(job, session=cookie, game="17"):
         query = f"?game_id={game}&library_id=owned-romm&job_id={job}"
-        conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=3)
+        conn = http.client.HTTPSConnection("127.0.0.1", httpd.server_port, timeout=3,
+                                            context=client_context)
         try:
             conn.request("GET", route + query, headers={"Cookie": session})
             response = conn.getresponse()
@@ -152,7 +179,8 @@ def test_local_play_button_endpoint_uses_only_local_session_and_selected_game(tm
     try:
         assert post(headers={"Cookie": "", "X-Api-Key": "test-only-key"})[0] == 403
         assert post(headers={"Cookie": login({"apikey": "test-only-key"})})[0] == 403
-        assert post(headers={"Origin": "http://localhost:8080"})[0] == 403
+        assert post(headers={"Origin": f"http://127.0.0.1:{httpd.server_port}"})[0] == 403
+        assert post(headers={"Origin": "https://localhost:8080"})[0] == 403
         assert post(headers={"X-Forwarded-For": "127.0.0.1"})[0] == 403
         assert post(headers={"Remote-User": "local-admin"})[0] == 403
         assert post(headers={"X-Auth-Request-User": "local-admin"})[0] == 403
@@ -190,6 +218,35 @@ def test_local_play_button_endpoint_uses_only_local_session_and_selected_game(tm
         assert status(job_id, game="18")[0] == 404
         assert post()[0] == 409
         assert captured == [(17, "snes", "https://romm.example.test")]
+        # A fallback plain server sharing the auth issuer must neither mint
+        # a local-play grant nor accept a valid grant from the TLS listener.
+        plain = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(service))
+        plain_thread = threading.Thread(target=plain.serve_forever, daemon=True)
+        plain_thread.start()
+        conn = http.client.HTTPConnection("127.0.0.1", plain.server_port, timeout=3)
+        plain_origin = f"https://127.0.0.1:{plain.server_port}"
+        try:
+            conn.request("POST", "/api/v1/login", json.dumps({"password": password}),
+                         {"Origin": plain_origin, "Content-Type": "application/json"})
+            response = conn.getresponse()
+            assert response.status == 200
+            ordinary_cookie = response.getheader("Set-Cookie")
+            assert "; Secure" not in ordinary_cookie
+            assert not service.auth.check_local_play_session(ordinary_cookie.split(";", 1)[0].split("=", 1)[1])
+            response.read()
+            conn.request("POST", route, json.dumps(selection), {
+                "Cookie": cookie, "Origin": plain_origin,
+                "X-ROMarr-Request": "1", "Content-Type": "application/json",
+            })
+            response = conn.getresponse()
+            assert response.status == 403
+            response.read()
+            assert captured == [(17, "snes", "https://romm.example.test")]
+        finally:
+            conn.close()
+            plain.shutdown()
+            plain.server_close()
+            plain_thread.join()
     finally:
         release.set()
         httpd.shutdown()

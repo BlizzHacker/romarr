@@ -12,8 +12,12 @@ Native code, launch permission and credentials stay outside ROM Hub workers.
 2. Use a dedicated ROMarr backend bound to 127.0.0.1, not a LAN or all-interface
    address. Do not publish this instance through a reverse proxy, tunnel,
    forwarding service or SSO. Request headers alone cannot distinguish a proxy
-   that rewrites them. Open http://127.0.0.1:PORT directly and sign in with the
-   local ROMarr password (sign out and back in after enabling this preview). Forward-auth, OIDC, API keys and scoped accounts are
+   that rewrites them. Set ROMARR_SSL_CERT and ROMARR_SSL_KEY to a trusted
+   TLS certificate with IP subject alternative name 127.0.0.1 and its key.
+   Open https://127.0.0.1:PORT directly and use the local ROMarr password
+   (sign out and back in after enabling this preview). Never bypass browser
+   certificate warnings. If certificate setup fails and the server falls back
+   to HTTP, local play stays unavailable. Forward-auth, OIDC, API keys and scoped accounts are
    deliberately unsupported on the Play route. This is a preview with no
    independent operating-system per-launch grant.
 3. Set these variables in an owner-only service environment file, then restart

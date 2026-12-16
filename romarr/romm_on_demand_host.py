@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import re
 import secrets
+import ssl
 import stat
 import sys
 import threading
@@ -43,9 +44,10 @@ def read_password(path):
         return value.decode("utf-8").rstrip("\r\n")
 
 
-def browser_allowed(*, server, peer, headers, interactive_admin, mutation=False):
-    """Use exact IPv4 loopback endpoint, session, host, and browser origin."""
-    if not interactive_admin or server[0] != "127.0.0.1" or peer != "127.0.0.1":
+def browser_allowed(*, connection, server, peer, headers, interactive_admin, mutation=False):
+    """Require negotiated TLS and the exact IPv4 loopback browser endpoint."""
+    if (not isinstance(connection, ssl.SSLSocket) or not connection.version()
+            or not interactive_admin or server[0] != "127.0.0.1" or peer != "127.0.0.1"):
         return False
     host = f"127.0.0.1:{server[1]}"
     if headers.get_all("Host", []) != [host]:
@@ -58,7 +60,7 @@ def browser_allowed(*, server, peer, headers, interactive_admin, mutation=False)
     if headers.get("Sec-Fetch-Site") in ("cross-site", "same-site"):
         return False
     if mutation:
-        return headers.get_all("Origin", []) == [f"http://{host}"]
+        return headers.get_all("Origin", []) == [f"https://{host}"]
     return True
 
 
