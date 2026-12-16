@@ -1,0 +1,119 @@
+name: RomM On Demand desktop ABI (manual preview)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  abi:
+    name: Native ABI smoke (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            triplet: x64-windows
+            arch: x64
+            native_arch: X64
+          - runner: windows-11-arm
+            triplet: arm64-windows
+            arch: ARM64
+            native_arch: Arm64
+          - runner: macos-15-intel
+            triplet: x64-osx
+            arch: x86_64
+            native_arch: X64
+          - runner: macos-15
+            triplet: arm64-osx
+            arch: arm64
+            native_arch: Arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    env:
+      ROMM_REF: d2967c60596eba4451b16b88ba9c0f2bf56d0b78
+      ROMM_SHA256: b572f7e25e4dce4e8b655a88ad386a446886097d4c5428ef81753a918c411efd
+      VCPKG_REF: 8d993c10174d856627d548c538e57c278c9e3018
+      VCPKG_BINARY_SOURCES: clear
+      VCPKG_MAX_CONCURRENCY: 2
+      TARGET_TRIPLET: ${{ matrix.triplet }}
+      TARGET_ARCH: ${{ matrix.arch }}
+      NATIVE_ARCH: ${{ matrix.native_arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build pinned upstream from source and run the native ABI consumer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $actual = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+          if ($actual -cne $env:NATIVE_ARCH) { throw "Expected native $env:NATIVE_ARCH, got $actual" }
+
+          $root = Join-Path $env:RUNNER_TEMP 'romm-abi'
+          $source = Join-Path $root 'source'
+          $vcpkgDir = Join-Path $root 'vcpkg'
+          $prefix = Join-Path $root 'sdk'
+          $smoke = Join-Path $root 'smoke'
+          $state = Join-Path $root 'state'
+          New-Item -ItemType Directory -Path $root,$source,$state | Out-Null
+          $archive = Join-Path $root 'engine.tgz'
+          Invoke-WebRequest -Uri "https://codeload.github.com/joonboi/RomM-On-Demand/tar.gz/$env:ROMM_REF" -OutFile $archive
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant() -cne $env:ROMM_SHA256) {
+            throw 'Unexpected upstream source archive hash'
+          }
+          tar -xzf $archive -C $source --strip-components=1
+
+          git init --quiet $vcpkgDir
+          git -C $vcpkgDir fetch --depth 1 https://github.com/microsoft/vcpkg.git $env:VCPKG_REF
+          git -C $vcpkgDir checkout --detach FETCH_HEAD
+          if ((git -C $vcpkgDir rev-parse HEAD) -cne $env:VCPKG_REF) { throw 'Unexpected vcpkg commit' }
+          $platform = @()
+          if ($IsWindows) {
+            & (Join-Path $vcpkgDir 'bootstrap-vcpkg.bat') -disableMetrics
+            $vcpkg = Join-Path $vcpkgDir 'vcpkg.exe'
+            $curl = 'curl[core,ssl,sspi]'
+            $platform = @('-G','Visual Studio 17 2022','-A',$env:TARGET_ARCH)
+          } else {
+            & (Join-Path $vcpkgDir 'bootstrap-vcpkg.sh') -disableMetrics
+            $vcpkg = Join-Path $vcpkgDir 'vcpkg'
+            $curl = 'curl[openssl]'
+            $platform = @('-G','Unix Makefiles',"-DCMAKE_OSX_ARCHITECTURES=$env:TARGET_ARCH",'-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0')
+          }
+          $ports = @($curl,'sqlite3','openssl','nlohmann-json') | ForEach-Object { "${_}:$env:TARGET_TRIPLET" }
+          & $vcpkg install @ports
+          $toolchain = Join-Path $vcpkgDir 'scripts/buildsystems/vcpkg.cmake'
+          $common = @("-DCMAKE_TOOLCHAIN_FILE=$toolchain","-DVCPKG_TARGET_TRIPLET=$env:TARGET_TRIPLET",'-DCMAKE_BUILD_TYPE=Release')
+          $build = Join-Path $root 'build'
+          cmake -S $source -B $build @platform @common -DBUILD_SHARED_LIBS=ON -DROMM_BUILD_TESTS=OFF
+          cmake --build $build --config Release --parallel 2
+          cmake --install $build --config Release --prefix $prefix
+          cmake -S scripts/romm-on-demand-abi -B $smoke @platform @common "-DCMAKE_PREFIX_PATH=$prefix"
+          cmake --build $smoke --config Release --parallel 2
+          if ($IsWindows) {
+            $exeDir = Join-Path $smoke 'Release'
+            $dependencyDir = Join-Path $vcpkgDir "installed/$env:TARGET_TRIPLET/bin"
+            Get-ChildItem -LiteralPath $dependencyDir,(Join-Path $prefix 'bin') -Filter '*.dll' -File |
+              ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $exeDir }
+            $exe = Join-Path $exeDir 'romarr_romm_abi_smoke.exe'
+            $expectedMachine = if ($env:TARGET_ARCH -eq 'ARM64') { 0xAA64 } else { 0x8664 }
+            foreach ($binary in @($exe,(Join-Path $exeDir 'romm.dll'))) {
+              $data = [IO.File]::ReadAllBytes($binary)
+              $pe = [BitConverter]::ToInt32($data, 0x3C)
+              if ([BitConverter]::ToUInt32($data, $pe) -ne 0x4550 -or
+                  [BitConverter]::ToUInt16($data, $pe + 4) -ne $expectedMachine) {
+                throw "Unexpected PE architecture: $binary"
+              }
+            }
+            & $exe $state
+          } else {
+            $exe = Join-Path $smoke 'romarr_romm_abi_smoke'
+            lipo -verify_arch $env:TARGET_ARCH $exe
+            $library = Get-ChildItem -Path (Join-Path $prefix 'lib') -File -Filter 'libromm*.dylib' | Select-Object -First 1
+            if (-not $library) { throw 'No installed dylib found' }
+            lipo -verify_arch $env:TARGET_ARCH $library.FullName
+            otool -L $exe
+            & $exe $state
+          }
