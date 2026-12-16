@@ -419,3 +419,11 @@ def test_igdbs_windows_platform_name_is_pc():
     from romarr.metadata import _igdb_on_platform
     assert _igdb_on_platform(["PC (Microsoft Windows)"], "win")
     assert not _igdb_on_platform(["PC (Microsoft Windows)"], "xbox360")
+
+
+def test_a_hyphenated_sequel_keeps_its_number():
+    """Only a `-GROUP` after a platform name is a scene group: `X-2` is a title."""
+    from romarr.metadata import retry_terms
+    assert "Final Fantasy X" not in retry_terms("Final.Fantasy.X-2.iso", "Final Fantasy X-2")
+    assert retry_terms("Rabbids.Invasion.XBOX360-COMPLEX",
+                       "Rabbids Invasion XBOX360-COMPLEX") == ["Rabbids Invasion"]

@@ -146,6 +146,12 @@ def _drop_trailing_platform(words: list[str]) -> list[str]:
     return words
 
 
+def resolve_platform(name: str):
+    """The platform a name means, or None (`platforms.resolve`, imported late)."""
+    from .platforms import resolve
+    return resolve(name)
+
+
 def retry_terms(filename: str, term: str) -> list[str]:
     """Second guesses at a title, for when `term` found nothing. At most two.
 
@@ -174,7 +180,10 @@ def retry_terms(filename: str, term: str) -> list[str]:
     if raw and " " not in raw:
         tokens = [t for t in re.split(r"[._]+", raw) if t]
         if tokens and "-" in tokens[-1] and len(tokens) > 1:
-            tokens[-1] = tokens[-1].rsplit("-", 1)[0]       # PLATFORM-GROUP
+            # PLATFORM-GROUP, only after a platform: `X-2` is a title.
+            head = tokens[-1].rsplit("-", 1)[0]
+            if resolve_platform(head) is not None:
+                tokens[-1] = head
         words = [w for t in tokens for w in t.split("-") if w]
         add(" ".join(_drop_trailing_platform(words)))
         if raw.islower() and len(tokens) > 1 and "-" in tokens[0]:
