@@ -228,7 +228,7 @@ class TarSource:
 
     def rom_sets(self, platform):
         from .selection import pick_all_rom_sets
-        return pick_all_rom_sets(self.names(), platform, read=self.read)
+        return pick_all_rom_sets(self.names(), platform, read=self.read, head=self.head)
 
     def _consume(self, name, consume):
         wanted = self.members.get(name)

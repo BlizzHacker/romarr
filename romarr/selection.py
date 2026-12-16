@@ -1696,6 +1696,8 @@ _XBOX360_LAYOUT_PLATFORMS = frozenset({"xbox360"})
 #: drive), 000D0000 is Xbox Live Arcade and 00004000 is an NXE disc install.
 #: Title updates (000B0000) and DLC (00000002) only ever travel with a game.
 _XBOX360_GAME_CONTENT = frozenset({"00007000", "000d0000", "00004000"})
+#: Public for the library scan, which applies the same rules on disk.
+XBOX360_GAME_CONTENT = _XBOX360_GAME_CONTENT
 _XBOX360_TITLE_ID = re.compile(r"[0-9a-f]{8}", re.IGNORECASE)
 _XBOX360_EXECUTABLE = "default.xex"
 #: An STFS package's file name is its content ID: a long run of hex digits
@@ -1710,6 +1712,31 @@ _XBOX360_CONTENT_ID = re.compile(r"[0-9a-f]{32,}", re.IGNORECASE)
 #: not start that way. A package in one of these that is not a game type is
 #: an add-on, whatever its name says, and never a game of its own.
 _XBOX360_CONTENT_TYPE = re.compile(r"000[0-9a-f]{5}", re.IGNORECASE)
+
+
+#: An STFS/SVOD package (`CON `, `LIVE` or `PIRS`) states its content type,
+#: as a big-endian word, at 0x344 of its header -- the same value its
+#: content-type folder is named after.
+_STFS_MAGIC = (b"CON ", b"LIVE", b"PIRS")
+_STFS_CONTENT_TYPE = slice(0x344, 0x348)
+#: How much of a file `xbox360_package_is_game` needs.
+XBOX360_HEADER_SIZE = 0x348
+
+
+def xbox360_package_is_game(head: bytes | None) -> bool | None:
+    """What an Xbox 360 package's own header says it is.
+
+    True for a game content type (Games on Demand, XBLA, a disc install),
+    False for anything else (DLC, a title update, or not a package at all),
+    and None when the header could not be read, so the caller falls back to
+    what names and folders say.
+    """
+    if head is None or len(head) < XBOX360_HEADER_SIZE:
+        return None
+    if head[:4] not in _STFS_MAGIC:
+        return False
+    content_type = int.from_bytes(head[_STFS_CONTENT_TYPE], "big")
+    return f"{content_type:08x}" in _XBOX360_GAME_CONTENT
 
 
 def _xbox360_add_on_folder(parent: str) -> bool:
@@ -1768,7 +1795,7 @@ def is_xbox360_package_header(name: str, parent: str, has_data_folder: bool) -> 
             or bool(_XBOX360_CONTENT_ID.fullmatch(name)))
 
 
-def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
+def _xbox360_layout_sets(filenames: list[str], head=None) -> list[RomSet]:
     """Xbox 360 games that are a folder layout rather than a disc image.
 
     Three layouts exist besides an ISO, and all are what a modded (RGH/JTAG)
@@ -1789,6 +1816,12 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
     travels with it. A bare GoD package keeps only its headers and their data
     parts, because its root is often the top of the download, where the box
     art and readme sit. Release metadata (`.nfo`, `.sfv`, ...) never travels.
+
+    A package known only by its content-ID name is a game of its own: two
+    XBLA packages side by side are two games. When `head(name, size)` can
+    read it (a file on disk; archive members answer None), its header must
+    say it is a game, so a stripped DLC or title update is never imported
+    as one.
     """
     normalised = {f: _layout_member_name(f) for f in filenames
                   if not f.lower().endswith(_RELEASE_METADATA)}
@@ -1822,16 +1855,24 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
               if ".data/" in path}
     data_owners = set(owners.values())
     bare: dict[str, list[str]] = {}
+    standalone: list[str] = []
     for original, path in normalised.items():
         name = _basename(path)
         # A file directly inside a `.data` folder is a data part, never a
         # header, whatever it is called.
         parent = _parent(path)
-        if (original not in consumed and "." not in name
-                and not parent.lower().endswith(".data")
-                and not _xbox360_add_on_folder(_basename(parent))
-                and (path in data_owners or _XBOX360_CONTENT_ID.fullmatch(name))):
-            bare.setdefault(_parent(path), []).append(original)
+        if (original in consumed or "." in name
+                or parent.lower().endswith(".data")
+                or _xbox360_add_on_folder(_basename(parent))):
+            continue
+        if path in data_owners:
+            # Headers beside their data parts: one game, such as the discs
+            # of a multi-disc GoD set.
+            bare.setdefault(parent, []).append(original)
+        elif (_XBOX360_CONTENT_ID.fullmatch(name)
+              and xbox360_package_is_game(
+                  head(original, XBOX360_HEADER_SIZE) if head else None) is not False):
+            standalone.append(original)
     for root in sorted(bare):
         headers = sorted(bare[root], key=lambda f: normalised[f].lower())
         owned = {normalised[h] for h in headers}
@@ -1840,6 +1881,9 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
                    or owners.get(f) in owned]
         consumed.update(members)
         sets.append(_layout_set(headers[0], members, root))
+    for original in sorted(standalone, key=lambda f: normalised[f].lower()):
+        consumed.add(original)
+        sets.append(_layout_set(original, [original], _parent(normalised[original])))
 
     executables = sorted(
         (f for f, path in normalised.items() if f not in consumed
@@ -1856,7 +1900,7 @@ def _xbox360_layout_sets(filenames: list[str]) -> list[RomSet]:
     return sets
 
 
-def _layout_sets(filenames: list[str], platform: Platform) -> list[RomSet]:
+def _layout_sets(filenames: list[str], platform: Platform, head=None) -> list[RomSet]:
     """Folder-layout games for platforms that have them; [] for the rest.
 
     Takes the download's full file list, not the one with extras removed: a
@@ -1868,7 +1912,7 @@ def _layout_sets(filenames: list[str], platform: Platform) -> list[RomSet]:
         return []
     if any(f.lower().endswith(".iso") for f in filenames):
         return []
-    return _xbox360_layout_sets(filenames)
+    return _xbox360_layout_sets(filenames, head)
 
 
 def pick_rom_file(filenames: list[str], platform: Platform) -> str | None:
@@ -1918,7 +1962,7 @@ def _digital_set(filenames: list[str]) -> RomSet | None:
 
 
 def pick_rom_set(filenames: list[str], platform: Platform, *,
-                 read=None) -> RomSet | None:
+                 read=None, head=None) -> RomSet | None:
     """Which files in a finished download make up the game.
 
     Prefers the platform's own extensions in declared order, then falls back to
@@ -1948,7 +1992,7 @@ def pick_rom_set(filenames: list[str], platform: Platform, *,
             listed = _playlist_members(primary, playable, read)
             return RomSet(primary, (primary, *listed))
 
-    layouts = _layout_sets(filenames, platform)
+    layouts = _layout_sets(filenames, platform, head)
     if layouts:
         return layouts[0]
 
@@ -1965,7 +2009,7 @@ def pick_rom_set(filenames: list[str], platform: Platform, *,
 
 
 def pick_all_rom_sets(filenames: list[str], platform: Platform, *,
-                      read=None) -> list[RomSet]:
+                      read=None, head=None) -> list[RomSet]:
     """Every valid ROM set the archive holds, not just the best one.
 
     A cartridge zip may bundle several ROMs (a 3-in-1 collection, a bundle of
@@ -2000,7 +2044,7 @@ def pick_all_rom_sets(filenames: list[str], platform: Platform, *,
     # as one game and the .gdi as another, because the track's name is
     # shorter. The descriptor has to be considered first so it can claim its
     # own tracks as sidecars before they are mistaken for games.
-    sets: list[RomSet] = _layout_sets(filenames, platform)
+    sets: list[RomSet] = _layout_sets(filenames, platform, head)
     consumed: set[str] = {name for game in sets for name in game.members}
 
     for ext in platform.extensions:

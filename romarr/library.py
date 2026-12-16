@@ -364,7 +364,7 @@ class _Source:
 
     def rom_sets(self, platform):
         """Select ROM sets from the members this source exposes."""
-        return pick_all_rom_sets(self.names(), platform, read=self.read)
+        return pick_all_rom_sets(self.names(), platform, read=self.read, head=self.head)
 
     def read(self, name: str) -> bytes | None:
         raise NotImplementedError
@@ -960,12 +960,12 @@ class _NestedZipSource(_Source):
         if platform.media == "digital":
             # A PC installer can span outer and inner ZIPs: setup.exe may
             # depend on .bin files in either container. Preserve one set.
-            return pick_all_rom_sets(self.names(), platform, read=self.read)
+            return pick_all_rom_sets(self.names(), platform, read=self.read, head=self.head)
         groups = {}
         for name in self.names():
             groups.setdefault(self.group_key(name), []).append(name)
         selected = [game for names in groups.values()
-                    for game in pick_all_rom_sets(names, platform, read=self.read)]
+                    for game in pick_all_rom_sets(names, platform, read=self.read, head=self.head)]
         return _complete_nested_zip_sets(selected, self.read)
 
     def read(self, name):
@@ -1060,7 +1060,7 @@ class _DirectorySource(_PathSource):
             groups.setdefault(key, []).append(name)
         selected = []
         for key, names in groups.items():
-            games = pick_all_rom_sets(names, platform, read=self.read)
+            games = pick_all_rom_sets(names, platform, read=self.read, head=self.head)
             if isinstance(key, tuple) and isinstance(key[0], _NestedZipSource):
                 games = _complete_nested_zip_sets(games, self.read)
             selected.extend(games)
@@ -2229,12 +2229,15 @@ def _layout_set_name(chosen, download: Path) -> str:
 def _layout_set_tag(chosen) -> str:
     """What tells one layout set from a sibling with the same folder name.
 
-    The TitleID for a content package; otherwise the root's path, which is
-    unique within one download.
+    The TitleID for a content package; the package's own name for a lone
+    package (two XBLA packages can share a folder); otherwise the root's
+    path, which is unique within one download.
     """
     parts = _layout_member_name(chosen.primary).split("/")
     if len(parts) >= 3 and _TITLE_ID_FOLDER.fullmatch(parts[-3]):
         return parts[-3].upper()
+    if tuple(chosen.members) == (chosen.primary,):
+        return parts[-1].upper()
     return _layout_member_name(chosen.layout_root or "").replace("/", " - ") or _set_name(chosen.primary)
 
 

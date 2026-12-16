@@ -35,7 +35,9 @@ from typing import Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 from .platforms import CARTRIDGE, resolve as resolve_platform
-from .selection import is_xbox360_package_header
+from .game_packages import read_head
+from .selection import (XBOX360_GAME_CONTENT, XBOX360_HEADER_SIZE,
+                        is_xbox360_package_header, xbox360_package_is_game)
 
 import requests
 
@@ -1252,14 +1254,19 @@ class FolderLibrary:
         """
         if "." in name or not self._is_xbox360_path(directory / name):
             return False
-        if is_xbox360_package_header(name, directory.name, False):
-            return True
         sibling = directory / f"{name}.data"
         try:
             has_data = stat.S_ISDIR(self._fs_call(sibling.lstat).st_mode)
         except FileNotFoundError:
             has_data = False
-        return is_xbox360_package_header(name, directory.name, has_data)
+        if not is_xbox360_package_header(name, directory.name, has_data):
+            return False
+        if has_data or directory.name.lower() in XBOX360_GAME_CONTENT:
+            return True
+        # Known only by its content-ID name: its header has the last word, so
+        # a stripped DLC or title update is not listed as a game.
+        head = self._fs_call(lambda: read_head(directory / name, XBOX360_HEADER_SIZE))
+        return xbox360_package_is_game(head) is not False
 
     def _game_files(self, folder: Path, exts: set[str], failures: list) -> list[Path]:
         """Every ROM-looking file under one game folder, at any depth."""

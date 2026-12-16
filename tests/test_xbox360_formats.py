@@ -28,6 +28,26 @@ GOD_DATA = [f"{GOD_HEADER}.data/Data{n:04d}" for n in range(3)]
 XBLA_PACKAGE = "584108A9/000D0000/8B2D1E4F6A0C3E5B7D9F1A2C4E6B8D0F1A3C5E7B9D"
 
 
+#: STFS content types, as an Xbox 360 package header states them at 0x344.
+XBLA_TYPE, DLC_TYPE, TITLE_UPDATE_TYPE = 0x000D0000, 0x00000002, 0x000B0000
+
+
+def stfs(content_type: int = XBLA_TYPE, size: int = 4096) -> bytes:
+    """A file with a minimal Xbox 360 package header: magic and content type."""
+    head = bytearray(max(size, 0x348))
+    head[:4] = b"LIVE"
+    head[0x344:0x348] = content_type.to_bytes(4, "big")
+    return bytes(head)
+
+
+def _filler(name: str, size: int, fill: bytes = b"\x00") -> bytes:
+    """A test file's bytes: a real package header for a content-ID name."""
+    leaf = name.rsplit("/", 1)[-1]
+    if "." not in leaf and len(leaf) >= 32:
+        return stfs(XBLA_TYPE, size)
+    return fill * size
+
+
 def make_zip(path: Path, members: dict[str, bytes]) -> Path:
     """Write an in-test archive with the given member names and bytes."""
     with zipfile.ZipFile(path, "w") as archive:
@@ -343,7 +363,7 @@ def _folder_library(root: Path, files: dict[str, int], **config):
     for name, size in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"\x00" * size)
+        path.write_bytes(_filler(name, size))
     return FolderLibrary(FolderConfig(root=str(root), **config))
 
 
@@ -517,7 +537,7 @@ def _scrape_service(tmp_path, files: dict[str, int]):
     for rel, size in files.items():
         path = library / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(b"x" * size)
+        path.write_bytes(_filler(rel, size, b"x"))
     service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"),
                       "LIBRARY_PATH": str(library)})
     service.store.put_item("libraries", {"id": "shelf", "name": "Shelf", "type": "folder",
@@ -698,3 +718,54 @@ def test_a_scene_repack_of_the_console_release_is_not_a_pc_repack():
     # Repacker names are words, not substrings: "Kaos" is a repacker, "Chaos" a title.
     chaos = score(_release("Chaos.Legion.REPACK.XBOX360-iMARS"), "Chaos Legion", X360)
     assert chaos == score(_release("Chaos.Legion.XBOX360-iMARS"), "Chaos Legion", X360)
+
+
+# --- a bare package's own header decides what it is ---------------------------
+
+PKG_A = "652844FE3155A56E8CE9CA6EF3D78208784BB55558"
+PKG_B = "58410A4C0E7B9C2D1A3F5E6D7C8B9A0F1E2D3C4B5A"
+
+
+def test_a_package_header_says_whether_it_is_a_game():
+    from romarr.selection import xbox360_package_is_game
+
+    assert xbox360_package_is_game(stfs(XBLA_TYPE)) is True
+    assert xbox360_package_is_game(stfs(0x00007000)) is True           # Games on Demand
+    assert xbox360_package_is_game(stfs(DLC_TYPE)) is False
+    assert xbox360_package_is_game(stfs(TITLE_UPDATE_TYPE)) is False
+    assert xbox360_package_is_game(b"\x00" * 0x400) is False           # not a package
+    assert xbox360_package_is_game(None) is None                       # unreadable: names decide
+    assert xbox360_package_is_game(b"LIVE") is None                    # too short to say
+
+
+def test_two_bare_xbla_packages_import_as_two_games(tmp_path):
+    """CodeRabbit on #706: both were one set, published as a single game."""
+    downloads, lib = tmp_path / "dl", tmp_path / "lib"
+    pack = downloads / "XBLA Pack"
+    pack.mkdir(parents=True)
+    (pack / PKG_A).write_bytes(stfs())
+    (pack / PKG_B).write_bytes(stfs())
+
+    sets = pick_all_rom_sets([PKG_A, PKG_B], X360)
+    assert sorted(s.members for s in sets) == [(PKG_B,), (PKG_A,)]
+
+    results = import_rom(pack, X360, lib)
+    assert all(r.ok for r in results), [r.reason for r in results]
+    assert len({r.destination for r in results}) == 2
+
+
+def test_a_stripped_dlc_package_on_disk_is_not_a_game(tmp_path):
+    """Named like an XBLA package but its header says DLC: never a game."""
+    downloads, lib = tmp_path / "dl", tmp_path / "lib"
+    release = downloads / "Castlevania HD DLC"
+    release.mkdir(parents=True)
+    (release / PKG_A).write_bytes(stfs(DLC_TYPE))
+
+    results = import_rom(release, X360, lib)
+    assert not any(r.ok for r in results)
+
+    shelf = tmp_path / "shelf"
+    (shelf / "xbox360" / "Castlevania HD").mkdir(parents=True)
+    (shelf / "xbox360" / "Castlevania HD" / PKG_A).write_bytes(stfs(TITLE_UPDATE_TYPE))
+    from romarr.libraries import FolderConfig, FolderLibrary
+    assert FolderLibrary(FolderConfig(root=str(shelf))).games() == []
