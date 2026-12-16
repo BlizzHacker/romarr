@@ -191,7 +191,7 @@ A generic webhook with a **Signing Secret** (16 characters or more) signs each d
 
 ## GG Requestz
 
-GG Requestz sends approved requests to ROMarr. Open **System → GG Requestz requests** for the setting built for your install. Configure the webhook in **GG Requestz**, not as a ROMarr shell command:
+GG Requestz sends approved requests to ROMarr. Open **System → Status**, select **Show Advanced**, and use **GG Requestz Webhook** for your install. Configure the webhook in **GG Requestz**, not as a ROMarr shell command:
 
 ```env
 REQUEST_WEBHOOK_URL=http://romarr:6868/api/v1/webhook/ggrequestz?apikey=<ROMARR_API_KEY>
