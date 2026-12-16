@@ -21744,6 +21744,7 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
         import ssl
         try:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(certfile=cert, keyfile=key or None)
             httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
             scheme = "https"

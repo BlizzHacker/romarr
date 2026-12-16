@@ -120,8 +120,10 @@ def test_local_play_button_endpoint_uses_only_local_session_and_selected_game(tm
         "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
     ], check=True, capture_output=True, timeout=30, cwd=tmp_path)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(certificate, key)
     client_context = ssl.create_default_context(cafile=str(certificate))
+    client_context.minimum_version = ssl.TLSVersion.TLSv1_2
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(service))
     httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -135,6 +137,8 @@ def test_local_play_button_endpoint_uses_only_local_session_and_selected_game(tm
         conn = http.client.HTTPSConnection("127.0.0.1", httpd.server_port, timeout=3,
                                             context=client_context)
         try:
+            conn.connect()
+            assert conn.sock.version() in {"TLSv1.2", "TLSv1.3"}
             conn.request("POST", "/api/v1/login", json.dumps(credentials),
                          {"Origin": origin, "Content-Type": "application/json"})
             response = conn.getresponse()

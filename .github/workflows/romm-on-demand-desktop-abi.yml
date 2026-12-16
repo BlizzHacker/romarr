@@ -21,7 +21,7 @@ jobs:
             triplet: x64-windows
             arch: x64
             native_arch: X64
-          - runner: windows-11-arm
+          - runner: windows-11-vs2026-arm
             triplet: arm64-windows
             arch: ARM64
             native_arch: Arm64
@@ -79,7 +79,8 @@ jobs:
             & (Join-Path $vcpkgDir 'bootstrap-vcpkg.bat') -disableMetrics
             $vcpkg = Join-Path $vcpkgDir 'vcpkg.exe'
             $curl = 'curl[core,ssl,sspi]'
-            $platform = @('-G','Visual Studio 17 2022','-A',$env:TARGET_ARCH)
+            $generator = if ($env:TARGET_ARCH -eq 'ARM64') { 'Visual Studio 18 2026' } else { 'Visual Studio 17 2022' }
+            $platform = @('-G',$generator,'-A',$env:TARGET_ARCH)
           } else {
             & (Join-Path $vcpkgDir 'bootstrap-vcpkg.sh') -disableMetrics
             $vcpkg = Join-Path $vcpkgDir 'vcpkg'
@@ -114,10 +115,10 @@ jobs:
             & $exe $state
           } else {
             $exe = Join-Path $smoke 'romarr_romm_abi_smoke'
-            lipo -verify_arch $env:TARGET_ARCH $exe
+            lipo $exe -verify_arch $env:TARGET_ARCH
             $library = Get-ChildItem -Path (Join-Path $prefix 'lib') -File -Filter 'libromm*.dylib' | Select-Object -First 1
             if (-not $library) { throw 'No installed dylib found' }
-            lipo -verify_arch $env:TARGET_ARCH $library.FullName
+            lipo $library.FullName -verify_arch $env:TARGET_ARCH
             otool -L $exe
             & $exe $state
           }
