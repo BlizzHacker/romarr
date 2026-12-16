@@ -773,9 +773,13 @@ class Metadata:
 
         # A DAT name is known, not guessed: it gets no second guesses.
         terms = [term, *(retry_terms(filename, term) if how == "filename" else [])]
-        for attempt in terms:
+        for index, attempt in enumerate(terms):
             for cfg, spec in self._enabled():
                 if spec.get("artwork"):
+                    continue
+                # These providers send the actual filename regardless of
+                # the term, so another term would repeat the same request.
+                if index and context.get("filename") and spec.get("fixed_filename"):
                     continue
                 info = self._ask(spec, cfg, attempt, context)
                 if info.found:

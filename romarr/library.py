@@ -2260,10 +2260,10 @@ def _layout_set_tag(chosen) -> str:
     path, which is unique within one download.
     """
     parts = _layout_member_name(chosen.primary).split("/")
-    if len(parts) >= 3 and _TITLE_ID_FOLDER.fullmatch(parts[-3]):
-        return parts[-3].upper()
     if tuple(chosen.members) == (chosen.primary,) and _XBOX360_CONTENT_ID.fullmatch(parts[-1]):
         return parts[-1].upper()
+    if len(parts) >= 3 and _TITLE_ID_FOLDER.fullmatch(parts[-3]):
+        return parts[-3].upper()
     return _layout_member_name(chosen.layout_root or "").replace("/", " - ") or _set_name(chosen.primary)
 
 

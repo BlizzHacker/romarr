@@ -762,6 +762,15 @@ def test_two_bare_xbla_packages_import_as_two_games(tmp_path):
     assert len({r.destination for r in results}) == 2
 
 
+def test_two_bare_xbla_packages_under_same_title_id_get_distinct_destinations(tmp_path):
+    from romarr.library import multi_file_set_name
+
+    groups = pick_all_rom_sets([f"12345678/Games/{name}" for name in (PKG_A, PKG_B)], X360)
+    assert len(groups) == 2
+    names = {multi_file_set_name(group, tmp_path / "download", X360, groups) for group in groups}
+    assert names == {f"Games [{name}]" for name in (PKG_A, PKG_B)}
+
+
 def test_two_xex_folders_with_one_executable_get_distinct_destinations(tmp_path):
     from romarr.library import multi_file_set_name
 

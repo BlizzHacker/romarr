@@ -326,6 +326,26 @@ def test_a_number_glued_to_a_name_is_split_on_a_miss(monkeypatch):
     assert calls == ["Left 4 Dead2"]
 
 
+def test_alternate_title_does_not_repeat_the_screenscraper_filename(monkeypatch):
+    from urllib.parse import parse_qs, urlsplit
+    from romarr import retro_metadata
+
+    original_names = []
+
+    def fetch(url):
+        original_names.append(parse_qs(urlsplit(url).query)["romnom"][0])
+        return 404, ""
+
+    monkeypatch.setattr(retro_metadata, "_fetch", fetch)
+    calls = _knows(monkeypatch, "fifa 14")
+    metadata = Metadata([{"type": "screenscraper", "dev_id": "test",
+                          "dev_password": "test"}, {"type": "fake"}])
+
+    assert metadata.identify(filename="fifa14.iso").title == "fifa 14"
+    assert original_names == ["fifa14.iso"]
+    assert calls == ["fifa14", "fifa 14"]
+
+
 def test_an_edition_tag_is_dropped_on_a_miss(monkeypatch):
     calls = _knows(monkeypatch, "Resident Evil Zero")
     got = Metadata([{"type": "fake"}]).identify(filename="Resident Evil Zero HD Remaster")
