@@ -196,8 +196,14 @@ def _open(pw, endpoint: str, *, timeout_ms: int = FETCH_CONNECT_MS):
         # The driver can echo a complete endpoint (including private path,
         # query, or user information). Do not put it in status, queue or logs.
         protocol = "Playwright WebSocket" if websocket else "Chromium CDP"
-        outcome = ("connection timed out" if type(err).__name__ == "TimeoutError"
-                   else "connection failed")
+        kind = type(err)
+        timed_out = kind.__name__ == "TimeoutError"
+        # Playwright 1.65.3's Python WebSocket initialization deadline raises
+        # plain Error with this exact message, outside the API error formatter.
+        if not timed_out and websocket and kind.__name__ == "Error":
+            timed_out = (kind.__module__ == "playwright._impl._errors"
+                         and str(err) == f"Timeout {timeout_ms}ms exceeded")
+        outcome = "connection timed out" if timed_out else "connection failed"
         raise Unavailable(
             f"{protocol} {outcome}. Check that the remote browser is running "
             "and that Browser Host uses the correct transport."

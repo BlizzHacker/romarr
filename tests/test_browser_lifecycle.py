@@ -106,3 +106,27 @@ def test_remote_connection_errors_hide_endpoint_from_status_and_downloads(
     assert "private-path" not in str(raised.value)
     assert "sample-only" not in str(raised.value)
     assert raised.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    ("scheme", "message", "outcome"),
+    [
+        ("wss", "Timeout 10000ms exceeded", "connection timed out"),
+        ("wss", "Timeout 10000ms exceeded: private-path?token=sample-only", "connection failed"),
+        ("wss", "Timeout 30000ms exceeded", "connection failed"),
+        ("https", "Timeout 10000ms exceeded", "connection failed"),
+    ],
+)
+def test_plain_playwright_timeout_only_matches_exact_websocket_form(scheme, message, outcome):
+    error_type = type("Error", (Exception,), {"__module__": "playwright._impl._errors"})
+
+    def connect(address, *, timeout):
+        assert timeout == browser.STATUS_CONNECT_MS
+        raise error_type(message)
+
+    driver = SimpleNamespace(chromium=SimpleNamespace(connect=connect, connect_over_cdp=connect))
+    with pytest.raises(browser.Unavailable, match=outcome) as raised:
+        browser._open(driver, f"{scheme}://fixture.invalid/private-path?token=sample-only",
+                      timeout_ms=browser.STATUS_CONNECT_MS)
+    assert all(word not in str(raised.value) for word in ("private-path", "sample-only"))
+    assert raised.value.__suppress_context__
