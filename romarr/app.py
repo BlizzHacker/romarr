@@ -10607,6 +10607,12 @@ class ROMarr:
             # and only when it found the same game.
             if found.get("title", "").casefold() != known.get("title", "").casefold():
                 return known
+            # An identity has one source/URL pair. A different provider's
+            # fields cannot be displayed with accurate attribution here.
+            known_source = str(known.get("source") or "").strip().casefold()
+            found_source = str(found.get("source") or "").strip().casefold()
+            if known_source and found_source != known_source:
+                return known
             return {**known, **{k: v for k, v in found.items() if v and not known.get(k)}}
 
         def job():

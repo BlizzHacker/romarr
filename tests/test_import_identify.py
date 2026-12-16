@@ -451,3 +451,19 @@ def test_a_refresh_applies_identities_saved_while_it_ran(tmp_path):
                           partial=False, enrich=True)
     [row] = s._library_cache[0]
     assert (row.name, row.year) == ("FIFA 14", 2013)
+
+
+def test_request_identity_does_not_keep_fields_under_other_provider_credit(tmp_path):
+    title = "Example"
+    s = svc(tmp_path)
+    s.metadata = FakeMetadata(GameInfo(title=title, summary="MobyGames summary",
+                                      released="2005-01-01", source="MobyGames",
+                                      source_url="https://www.mobygames.com/game/1/example/"))
+    s.add_wanted(title, "snes", monitored=False,
+                 identity={"title": title, "rating": 4, "source": "RAWG"})
+    destination = tmp_path / "Example (USA).sfc"
+    s._identify_after_import(verified("unknown"), "snes", title, destination,
+                             requested=title)
+    identity = s.store.game_meta("snes", "Example (USA)")["identity"]
+    assert identity["source"] == "RAWG"
+    assert not any(identity.get(field) for field in ("summary", "released", "source_url"))
