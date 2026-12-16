@@ -42,12 +42,13 @@ release or folder name when it knows better:
    (`Rabbids.Invasion.XBOX360-COMPLEX` → `Rabbids Invasion`,
    `complex-rabbids.invasion.iso` → `rabbids invasion`).
 
-What a game was identified as also names it on the Library page, whatever
-its file is called: `complex-rabbids.invasion.iso` is listed as **Rabbids
-Invasion**. The file itself is not renamed (use the library rename tool for
-that), and a library server such as RomM keeps its own names. It also fills
-the year and genres, so the decade and genre filters include folder-library
-games. A game identified at import or by Scrape media shows this after the next library refresh; one picked up by the Library page's background cover lookup shows it as soon as that lookup finishes.
+ROMarr stores the provider's identified title and uses its metadata to fill
+missing year, release date and genre information after the next complete library
+scan. The Library name stays stable so its status, ratings, notes and preferred
+version remain attached. Neither the folder or file nor a library server's own
+game name is changed. Background cover lookups and imports save their results
+without replacing the shelf mid-scan; the next normal scan picks them up.
+Use the Library refresh action if you want to start that scan now.
 
 ## Games that are folders
 

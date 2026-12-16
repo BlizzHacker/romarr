@@ -301,16 +301,15 @@ def test_folder_games_get_year_and_genres_from_their_identity(tmp_path):
 
     shelf = {g.name: g for g in _refresh(s)}
 
-    cv = shelf["Castlevania: Harmony of Despair"]
+    cv = shelf["Castlevania HD"]
     assert (cv.year, cv.released, cv.genres) == (2010, "2010-08-04", ("Platform", "Adventure"))
     assert cv.folder.endswith("Castlevania HD")          # the folder is not renamed
     ct = shelf["Chrono Trigger (USA)"]
     assert (ct.year, ct.genres) == (0, ())
 
 
-def test_a_file_named_game_is_listed_by_its_identified_title(tmp_path):
-    """A scene file name is all a folder library knows: `complex-rabbids.invasion`
-    is shown as Rabbids Invasion once identified, whatever the file is called."""
+def test_a_file_named_game_keeps_its_annotation_key_after_identification(tmp_path):
+    """The provider fills date and genre without rewriting the shelf name."""
     from romarr.libraries import Game
 
     s = svc(tmp_path)
@@ -321,7 +320,7 @@ def test_a_file_named_game_is_listed_by_its_identified_title(tmp_path):
 
     [got] = s._with_identities([raw])
 
-    assert (got.name, got.year, got.genres) == ("Rabbids Invasion", 2014, ("Simulator",))
+    assert (got.name, got.year, got.genres) == ("complex-rabbids.invasion", 2014, ("Simulator",))
     assert got.file_name == "complex-rabbids.invasion.iso"
     # Idempotent: the next refresh starts from the file name again.
     assert s._with_identities([raw]) == [got]
@@ -353,32 +352,24 @@ def test_a_library_servers_own_metadata_is_never_replaced(tmp_path):
     assert (got[1].year, got[1].genres) == (1995, ("Wrong",))
 
 
-def test_a_renamed_row_is_still_found_by_its_new_name(tmp_path):
-    """Covers, the game page and exports look a game up by its listed name;
-    once listed by its identified title, its identity must answer to that."""
+def test_late_annotation_remains_available_under_the_enriched_shelf_name(tmp_path):
     from romarr.libraries import Game
 
     s = svc(tmp_path)
-    s.store.set_game_identity("xbox360", "complex-rabbids.invasion", {
-        "title": "Rabbids Invasion", "cover_url": "https://img.test/r.jpg"})
-    s.store.set_game_identity("xbox360", "Halo 3", {"title": "Halo 3", "summary": "kept"})
-    raws = [Game("1", "complex-rabbids.invasion", platform_slug="xbox360",
-                 file_name="complex-rabbids.invasion.iso"),
-            Game("2", "halo3", platform_slug="xbox360", file_name="halo3.iso")]
-    s.store.set_game_identity("xbox360", "halo3", {"title": "Halo 3", "summary": "new"})
-    saves = []
-    real_save = s.store.save
-    s.store.save = lambda: (saves.append(1), real_save())
+    old, canonical = "halo3", "Halo 3"
+    s.store.set_game_identity("xbox360", old, {"title": canonical, "released": "2007-09-25"})
+    s.store.set_game_meta("xbox360", canonical, notes="Independent canonical record")
+    raw = Game("1", old, platform_slug="xbox360", file_name="halo3.iso")
 
-    got = s._with_identities(raws)
+    # Simulate a note written after enrichment computed the next shelf.
+    [next_row] = s._with_identities([raw])
+    s.store.set_game_meta("xbox360", old, notes="Saved while scanning")
 
-    assert [g.name for g in got] == ["Rabbids Invasion", "Halo 3"]
-    assert s._stored_identity("xbox360", "Rabbids Invasion")["cover_url"] == "https://img.test/r.jpg"
-    assert s._stored_identity("xbox360", "Halo 3")["summary"] == "kept"   # never overwritten
-    assert len(saves) == 1                                                # one save, not one per game
-    saves.clear()
-    s._with_identities(raws)
-    assert saves == []                                                    # nothing new the second time
+    assert next_row.released == "2007-09-25"
+    assert next_row.name == old
+    assert s.store.game_meta("xbox360", next_row.name)["notes"] == "Saved while scanning"
+    assert s.store.game_meta("xbox360", canonical)["notes"] == "Independent canonical record"
+    assert s._stored_identity("xbox360", old)["title"] == canonical
 
 
 def test_identification_marks_next_complete_scan_without_republishing_cached_shelf(tmp_path):

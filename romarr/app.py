@@ -9588,15 +9588,11 @@ class ROMarr:
         return bool(stem) and game.name == stem
 
     def _with_identities(self, shelf: list) -> list:
-        """Fill the name, year, release date and genres from stored identities.
+        """Fill missing dates, years and genres without changing shelf names.
 
-        A folder library knows nothing but file names: `complex-rabbids.invasion`
-        is listed as exactly that, with no year or genre for the shelf's
-        decade and genre filters. What a provider or catalogue already said
-        about the game (at import, by scrape or from a Discover pick) names it
-        instead, whatever the file is called, and fills only what the row
-        lacks. The file is not renamed, and a library server's own names and
-        metadata are never replaced.
+        Shelf names are still annotation keys. Keep them stable until notes,
+        ratings, status and preferred versions have a name-independent key.
+        The provider's identified title stays in the stored identity.
         """
         # The refresh loop has never needed the store; a service built
         # without one (as the refresh tests build it) simply gets no fill.
@@ -9604,8 +9600,7 @@ class ROMarr:
         identities = store.game_identities() if store is not None else {}
         if not identities:
             return shelf
-        annotated = store.annotated_game_keys()
-        out, aliases = [], []
+        out = []
         for game in shelf:
             by_file = self._named_by_file(game)
             # A library server's game that already has its year and genres
@@ -9626,26 +9621,11 @@ class ROMarr:
             released = str(identity.get("released") or "")
             year = int(released[:4]) if released[:4].isdigit() else 0
             genres = tuple(str(g) for g in identity.get("genres") or () if g)
-            title = str(identity.get("title") or "").strip()
-            # The current displayed title is also the key used by every
-            # annotation reader/writer. Do not switch that key for a game
-            # with annotations: titles can collide and moving user data could
-            # overwrite another title's annotations. Other metadata still fills.
-            renamed = (by_file and title and title != game.name
-                       and store._meta_key(slug, game.name) not in annotated)
-            if renamed and store._meta_key(slug, title) not in identities:
-                # Whatever looks the game up by its name (covers, game page,
-                # exports) must find it under the name it is now listed by.
-                aliases.append((slug, title, identity))
-                identities[store._meta_key(slug, title)] = identity
             out.append(replace(
                 game,
-                name=title if renamed else game.name,
                 year=game.year or year,
                 released=game.released or (released if len(released) == 10 else ""),
                 genres=game.genres or genres))
-        if aliases:
-            store.alias_game_identities(aliases)
         return out
 
     #: Held while a library snapshot is swapped in or invalidated.
