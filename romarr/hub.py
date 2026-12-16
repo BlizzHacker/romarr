@@ -2894,6 +2894,21 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
         ready_arg = shell_arg(f"{stage}/.complete")
         files_dir = shell_arg(copy_root)
         files_arg = shell_arg(copy_root + "/")
+        # One private claim serializes Copy, Resume and Send. A successful
+        # Send permanently retires the plan before cleanup can remove any
+        # files; keep the empty claim as a tombstone even if cleanup fails.
+        # A killed shell can leave a claim behind: generate a new plan then.
+        claim_arg = shell_arg(f"{stage}.claim")
+
+        def claim(command: str) -> str:
+            return (
+                f'(mkdir -m 700 -- {claim_arg} || exit 1; '
+                'retired=0; '
+                f"trap 'if test \"$retired\" = 0; then rmdir -- {claim_arg}; fi' 0; "
+                "trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; "
+                f'{command})'
+            )
+
         # Only reuse the operator's exact private directory. The completion
         # marker sits outside the files sent to the device.
         stage_check = (
@@ -2940,8 +2955,10 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
         transfer = (
             f"{stage_check} && test -d {ready_arg} && test ! -L {ready_arg} "
             f"&& test -d {files_dir} && test ! -L {files_dir} "
-            f"&& {transfer} && {stage_check} && rm -r -- {stage_arg}"
+            f"&& {transfer} && retired=1 && {stage_check} && rm -r -- {stage_arg}"
         )
+
+        copy, resume, transfer = claim(copy), claim(resume), claim(transfer)
 
     gamelist = (f"/api/v1/frontend/export?format={profile['gamelist_format']}"
                 if profile["gamelist_format"] in ("esde", "launchbox", "playnite") else "")

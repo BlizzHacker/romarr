@@ -333,8 +333,9 @@ def test_remote_staging_is_private_unique_and_shared_by_the_plan(transport, send
     assert stage.startswith("~/.romarr-stage-es-de-")
     assert files == "files"
     assert first["output_path"] != second["output_path"]
-    assert first["igir_command"].startswith(f"mkdir -m 700 -- {stage} && ")
-    assert first["igir_command"].endswith(f'&& mv -- "$report_dir" {stage}/.complete)')
+    assert first["igir_command"].startswith(f"(mkdir -m 700 -- {stage}.claim || exit 1; ")
+    assert f"mkdir -m 700 -- {stage} && " in first["igir_command"]
+    assert first["igir_command"].endswith(f'&& mv -- "$report_dir" {stage}/.complete))')
     assert f"mktemp -d {stage}/.report-XXXXXX" in first["igir_command"]
     assert '--report-output "$report_dir/finished.csv"' in first["igir_command"]
     assert 'test -s "$report_dir/finished.csv"' in first["igir_command"]
@@ -353,7 +354,9 @@ def test_remote_staging_is_private_unique_and_shared_by_the_plan(transport, send
     assert f"test ! -L {stage}/.complete/files" in transfer
     assert f"&& {send_command} " in transfer
     assert f"{stage}/.complete/files/" in transfer
-    assert transfer.endswith(f"&& rm -r -- {stage}")
+    assert transfer.startswith(f"(mkdir -m 700 -- {stage}.claim || exit 1; ")
+    assert "&& retired=1 && " in transfer
+    assert transfer.endswith(f"&& rm -r -- {stage})")
 
     dry_run = hub.build_fleet_sync_plan({**spec, "dry_run": True})
     assert dry_run["network_sync_command"] == ""
@@ -410,6 +413,7 @@ def test_remote_staging_requires_fresh_copy_completion(tmp_path, monkeypatch, tr
             'test -n "$source" && test -d "$source" || exit 98\n'
             'test -n "$(find "$source" -name game.rom -print)" || exit 98\n'
             'test -z "$(find "$source" -name "*.abandoned" -print)" || exit 98\n'
+            'test "$COPY_MODE" != send_failed || exit 1\n'
             ': > "$HOME/sent"\n'
         )
         sender.chmod(0o700)
@@ -420,6 +424,7 @@ def test_remote_staging_requires_fresh_copy_completion(tmp_path, monkeypatch, tr
     )
     stage = home / plan["output_path"].rsplit("/", 3)[0][2:]
     resume = next(step["command"] for step in plan["steps"] if step["title"].startswith("Resume"))
+    claim = stage.with_name(stage.name + ".claim")
 
     def run(command, mode):
         monkeypatch.setenv("COPY_MODE", mode)
@@ -459,6 +464,47 @@ def test_remote_staging_requires_fresh_copy_completion(tmp_path, monkeypatch, tr
     assert list((stage / ".complete/files").rglob("game.rom"))
     assert not list((stage / ".complete/files").rglob("*.abandoned"))
     assert list(stage.glob(".report-*/files/*/game.rom.abandoned"))
+    # An occupied claim rejects every overlapping command without sending.
+    claim.mkdir(mode=0o700)
+    assert run(plan["network_sync_command"], "complete") != 0
+    assert run(resume, "complete") != 0
+    assert run(plan["igir_command"], "complete") != 0
+    assert not (home / "sent").exists()
+    claim.rmdir()
+    assert run(plan["network_sync_command"], "send_failed") != 0
+    assert not claim.exists()
+    assert (stage / ".complete").is_dir()
     assert run(plan["network_sync_command"], "complete") == 0
     assert (home / "sent").exists()
     assert not stage.exists()
+    assert claim.is_dir()
+    # Old commands cannot recreate or send the retired plan.
+    (home / "sent").unlink()
+    assert run(plan["igir_command"], "complete") != 0
+    assert run(plan["network_sync_command"], "complete") != 0
+    assert not (home / "sent").exists()
+
+    # Simulate cleanup that deletes a game and then fails. The claim is
+    # retained before cleanup begins, so no depleted mirror can be retried.
+    partial = hub.build_fleet_sync_plan(
+        {"device_id": "es-de", "transport": transport, "mirror": True}
+    )
+    partial_stage = home / partial["output_path"].rsplit("/", 3)[0][2:]
+    partial_claim = partial_stage.with_name(partial_stage.name + ".claim")
+    assert run(partial["igir_command"], "complete") == 0
+    cleaner = tools / "rm"
+    cleaner.write_text(
+        '#!/bin/sh\n'
+        'shift; shift\n'
+        'find "$1/.complete/files" -name game.rom -type f -delete\n'
+        'exit 1\n'
+    )
+    cleaner.chmod(0o700)
+    assert run(partial["network_sync_command"], "complete") != 0
+    assert partial_claim.is_dir()
+    assert (partial_stage / ".complete/files").is_dir()
+    assert not list((partial_stage / ".complete/files").rglob("game.rom"))
+    (home / "sent").unlink()
+    assert run(partial["network_sync_command"], "complete") != 0
+    assert run(partial["igir_command"], "complete") != 0
+    assert not (home / "sent").exists()
