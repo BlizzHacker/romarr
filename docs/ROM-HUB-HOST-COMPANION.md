@@ -14,3 +14,7 @@ A compatible ROMarr release would show the reviewed **RomM-On-Demand** companion
 Native file access is based on [joonboi's RomM-On-Demand](https://github.com/joonboi/RomM-On-Demand), licensed under MIT. ROMarr and ROM Hub provide the optional integration; the companion registration does not make upstream an emulator or imply native compatibility.
 
 The persistence prototype is exercised at its actual admin-operation entry point with exact ROM Hub validator plus fixture-only artifact pin. It records the adapter, digest and installed/enabled state atomically in a dedicated state file, separate from generic settings. Replacing the artifact requires fresh verification and opt-in. Production pins remain empty; no catalog card, web route or release currently exposes these operations.
+
+## Private HTTP prototype
+
+A new local-only Hub card calls GET or POST /api/v1/hub/host-companion. A direct local administrator browser cookie is required; remote, proxy/SSO and member identities are excluded. The POST takes only the fixed action install or enable over same-origin JSON. Release data, if independently approved and reviewed, belongs at the one fixed packaged path. With no compiled pins or descriptor the API returns unavailable and the card is not shown. The private fixture exercises real loopback HTTP auth, Install and Enable; no live rollout is implied.

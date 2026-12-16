@@ -3009,6 +3009,44 @@ RENDER.hub=async()=>{
       communityStatus='Unofficial catalog registered. No plugins were installed.';
       q='';cap='';inst='';unofficialOnly=true;
       render(await load());
+      if(location.protocol==='http:' && location.hostname==='127.0.0.1'){
+        const path='/api/v1/hub/host-companion';
+        const response=await fetch(path,{credentials:'same-origin',cache:'no-store'}).catch(()=>null);
+        const offer=response?.ok?await response.json().catch(()=>null):null;
+        if(current() && offer?.adapter_id==='romm-on-demand' && ['available','installed','enabled'].includes(offer.status)){
+          const item=document.createElement('section');
+          item.className='card';
+          item.innerHTML='<h3>RomM-On-Demand</h3><p role="status"></p>';
+          const status=item.querySelector('p');
+          p.prepend(item);
+          const show=state=>{
+            item.querySelector('button')?.remove();
+            const action={available:'install',installed:'enable'}[state];
+            status.textContent=state==='enabled'?
+              'Enabled. Configure local RomM-On-Demand in ROMarr before playing.':
+              'Registration does not download or launch a game.';
+            if(!action)return;
+            const button=document.createElement('button');
+            button.textContent=action==='install'?'Install':'Enable';
+            item.append(button);
+            button.onclick=async()=>{
+              button.disabled=true;
+              const r=await fetch(path,{method:'POST',credentials:'same-origin',headers:{
+                'Content-Type':'application/json','X-ROMarr-Request':'1'},body:JSON.stringify({action})}).catch(()=>null);
+              const value=r?.ok?await r.json().catch(()=>null):null;
+              if(!current())return;
+              if(value?.adapter_id==='romm-on-demand' && ['installed','enabled'].includes(value.status)){
+                show(value.status);
+              }else{
+                status.textContent='Could not change the local companion.';
+                button.disabled=false;
+              }
+            };
+          };
+          show(offer.status);
+        }
+      }
+
       if(current())$('#hub-all-catalogues')?.focus();
     };
     const allCatalogues=$('#hub-all-catalogues');

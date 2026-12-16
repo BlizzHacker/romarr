@@ -16467,6 +16467,50 @@ def make_handler(service: ROMarr):
         def _json(self, code: int, payload):
             self._send(code, json.dumps(payload).encode(), "application/json")
 
+        def _host_companion(self):
+            """Read or register the single bundled local companion; never launch it."""
+            from dataclasses import asdict
+            from . import host_companion
+
+            self.close_connection = True
+            local_host = f"127.0.0.1:{self.server.server_address[1]}"
+            token = parse_cookies(self.headers.get("Cookie", "")).get(SESSION_COOKIE)
+            if (self.server.server_address[0] != "127.0.0.1"
+                    or self.client_address[0] != "127.0.0.1"
+                    or self.headers.get_all("Host", []) != [local_host]
+                    or any(k.lower().startswith(("forwarded", "x-forwarded-", "via", "x-real-ip"))
+                           for k in self.headers)
+                    or not service.auth.enabled or service.sso is not None
+                    or service.oidc_roles is not None
+                    or not service.auth.check_session(token)
+                    or service.auth.session_subject(token)
+                    or (service.account_inbox is not None and self._account_identity()[0] != "admin")):
+                return self._account_payload(403, {"error": "Direct local administrator sign-in required"})
+            if urlparse(self.path).query:
+                return self._account_payload(400, {"error": "Unexpected companion query"})
+            action = "discover"
+            if self.command == "POST":
+                if self.headers.get_all("Origin", []) != [f"http://{local_host}"]:
+                    return self._account_payload(403, {"error": "Local browser origin required"})
+                body, error = self._account_request_json()
+                if error:
+                    return self._account_payload(error[0], {"error": error[1]})
+                if set(body) != {"action"} or body["action"] not in ("install", "enable"):
+                    return self._account_payload(400, {"error": "Use install or enable"})
+                action = body["action"]
+            artifact = host_companion.read_shipped_artifact()
+            if artifact is None:
+                return self._account_payload(404, {"error": "Reviewed companion is not available"})
+            with host_companion._REGISTRY_LOCK:
+                try:
+                    result = host_companion.CompanionRegistry(service.store.path.parent).admin_action(
+                        role="admin", artifact=artifact, action=action)
+                except host_companion.CompanionUnavailable:
+                    return self._account_payload(409, {"error": "Reviewed companion is unavailable or not installed"})
+                except OSError:
+                    return self._account_payload(503, {"error": "Could not update local companion state"})
+            return self._account_payload(200, asdict(result))
+
         def _capability_items(self, *, live: bool = False) -> tuple:
             """The whole capability directory for this install (capabilities.build)."""
             from . import capabilities
@@ -17783,6 +17827,8 @@ def make_handler(service: ROMarr):
                     return self._send(200, to_csv(rows).encode(),
                                       "text/csv; charset=utf-8")
                 return self._json(200, {"items": rows})
+            if route.path == "/api/v1/hub/host-companion":
+                return self._host_companion()
             if route.path == "/api/v1/capabilities":
                 return self._json(200, self._capability_directory(query))
             if route.path == "/api/v1/hub/catalogue":
@@ -19391,6 +19437,8 @@ def make_handler(service: ROMarr):
         def _post(self):
             """Dispatch POST requests, coordinating configuration writes and reloads."""
             route = urlparse(self.path)
+            if route.path == "/api/v1/hub/host-companion":
+                return self._host_companion()
             query = parse_qs(route.query)
             if Handler._is_download_write_path(route.path) and not service.downloads_allowed():
                 return self._refuse_download_write()

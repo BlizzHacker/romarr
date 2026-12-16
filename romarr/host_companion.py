@@ -3,6 +3,8 @@ from dataclasses import dataclass
 import hashlib
 import hmac
 import re
+from pathlib import Path
+from threading import Lock
 
 
 class CompanionUnavailable(ValueError):
@@ -136,3 +138,17 @@ class CompanionRegistry:
                     status = "enabled"
         return CompanionOffer("romm-on-demand", status,
                               "open-romm-on-demand-setup" if status == "enabled" else None)
+
+
+_REGISTRY_LOCK = Lock()
+
+
+def read_shipped_artifact() -> bytes | None:
+    """Fixed packaged bytes only; no catalog, user path, or environment input."""
+    if not _REVIEWED_PACKAGE_DIGESTS:
+        return None
+    try:
+        with Path(__file__).with_name("romm-on-demand.host-companion.json").open("rb") as f:
+            return f.read(1025)
+    except OSError:
+        return None
