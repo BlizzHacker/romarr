@@ -2036,7 +2036,7 @@ class ROMarr:
         items = []
         for g in page:
             row = asdict(g)
-            row["platform"] = label(g.platform)
+            row["platform_label"] = label(g.platform)
             tag_id = self.game_tag_id(g)
             row.update(tag_id=tag_id, tags=tags.get(tag_id, []))
             slug = self._slug_of(g).casefold()
@@ -9709,15 +9709,16 @@ class ROMarr:
         # the UI can show how much of each platform is browsable now.
         authoritative = getattr(self, "_server_platforms", None)
         merged = {p["platform"]: {**p, "cached": p["count"]} for p in cached_platforms}
+        server_totals = Counter()
         for row in authoritative or ():
-            name = label(row["platform"])
+            server_totals[label(row["platform"])] += row["count"]
+        for name, total in server_totals.items():
             cached = merged.get(name, {})
             merged[name] = {
-                **row,
                 "platform": name,
                 # Server totals cover an incomplete scan; cache counts also
                 # include additional sources, without counting the server twice.
-                "count": max(row["count"], cached.get("count", 0)),
+                "count": max(total, cached.get("count", 0)),
                 "cached": cached.get("cached", 0),
                 "on_disk": cached.get("on_disk", 0),
                 "catalogued": cached.get("catalogued", 0),
