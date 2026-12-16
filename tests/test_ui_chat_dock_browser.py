@@ -34,13 +34,13 @@ def test_assistant_dock_click_drag_and_shared_history():
         if path == "/api/v1/chat/history":
             if method == "DELETE":
                 seen.clear()
-            elif defer_history and not old_history:
+            elif len(old_history) < defer_history:
                 old_history.append(route)
                 return
             return route.fulfill(json={"enabled": True, "messages": seen, "pending": []})
         if path == "/api/v1/chat" and method == "POST":
             text = route.request.post_data_json["message"]
-            if text == "Provider fails":
+            if text == "Provider fails" and not any(m["content"] == text for m in seen):
                 seen.append({"role": "user", "content": text})
                 return route.fulfill(content_type="application/x-ndjson",
                                      body='{"type":"error","message":"Test provider unavailable"}\n')
@@ -138,18 +138,27 @@ def test_assistant_dock_click_drag_and_shared_history():
         page.keyboard.press("Enter")
         pw.expect(dock).to_be_visible()
         page.locator("#cd-full").click()
-        defer_history = True
+        defer_history = 2
         history_get = lambda r: r.url.endswith("/api/v1/chat/history") and r.method == "GET"
         with page.expect_request(history_get):
             page.locator("#chat-clear").click()
         page.locator("#chat-input").fill("Provider fails")
+        with page.expect_request(history_get):
+            page.locator("#chat-send").click()
+        pw.expect(page.locator("#chat-log")).to_contain_text("Test provider unavailable")
+        # A duplicate prompt succeeds before reconciliation arrives. The
+        # failure must still be attached to the first prompt, not the retry.
+        page.locator("#chat-input").fill("Provider fails")
         with page.expect_event("requestfinished", history_get):
             page.locator("#chat-send").click()
         page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
-        pw.expect(page.locator("#chat-log")).to_contain_text("Provider fails")
-        pw.expect(page.locator("#chat-log")).to_contain_text("Test provider unavailable")
+        turns = page.locator("#chat-log .chat-user")
+        pw.expect(turns).to_have_count(2)
+        pw.expect(turns.first.locator(".chat-local-error")).to_contain_text("Test provider unavailable")
+        pw.expect(turns.last.locator(".chat-local-error")).to_have_count(0)
         defer_history = False
-        old_history.pop().fulfill(json={"enabled": True, "messages": [], "pending": []})
+        for stale in old_history:
+            stale.fulfill(json={"enabled": True, "messages": [], "pending": []})
         page.locator("#chat-clear").click()
         pw.expect(page.locator("#chat-log")).not_to_contain_text("Test provider unavailable")
         browser.close()

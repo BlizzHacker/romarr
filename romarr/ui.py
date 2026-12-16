@@ -7631,8 +7631,17 @@ function chatToolFailed(content){
 }
 function chatRenderHistory(messages,pending,version,preserveErrors=false){
   const log=$('#chat-log'); if(!log) return;
-  // Stream errors are local to this view, not part of saved history.
-  const errors=preserveErrors?[...log.querySelectorAll('.chat-local-error')]:[];
+  // Failures belong to an outgoing prompt, not whichever reply happens to
+  // be last after history is reconciled. Pair duplicate prompts newest first.
+  const byPrompt=new Map(), unmatched=[];
+  function promptText(row){return row.firstChild?.textContent||'';}
+  if(preserveErrors){
+    unmatched.push(...log.querySelectorAll(':scope > .chat-local-error'));
+    [...log.querySelectorAll('.chat-user')].reverse().forEach(row=>{
+      const key=promptText(row), turns=byPrompt.get(key)||[];
+      turns.push([...row.querySelectorAll('.chat-local-error')]); byPrompt.set(key,turns);
+    });
+  }
   log.innerHTML='';
   const results={};
   messages.forEach(m=>{if(m.role==='tool')results[m.tool_call_id]=m;});
@@ -7646,10 +7655,27 @@ function chatRenderHistory(messages,pending,version,preserveErrors=false){
   });
   (pending||[]).forEach(ev=>chatConfirmCard(ev,version));
   if(!messages.length) chatAppend('<span class="help">Ask about your library: “what is missing from my SNES set?”, “find Chrono Trigger for snes”, “why was that release refused?”.</span>','chat-bot');
-  log.append(...errors);
-  if(errors.length) log.scrollTop=log.scrollHeight;
+  [...log.querySelectorAll('.chat-user')].reverse().forEach(row=>{
+    const errors=byPrompt.get(promptText(row))?.shift();
+    if(errors?.length) row.append(...errors);
+  });
+  byPrompt.forEach((turns,prompt)=>turns.forEach(errors=>errors.forEach(error=>{
+    const label=document.createElement('b');
+    label.textContent='Earlier message failed: '+prompt+' ';
+    error.prepend(label); unmatched.push(error);
+  })));
+  log.append(...unmatched);
+  log.scrollTop=log.scrollHeight;
 }
-async function chatSend(url,payload,version){
+function chatLocalError(message,turn){
+  const html=`<div class="panel-note panel-warn">${esc(message)}</div>`;
+  if(!turn){chatAppend('<b>Earlier chat action failed</b>'+html,'chat-bot chat-local-error');return;}
+  const error=document.createElement('div');
+  error.className='chat-local-error'; error.innerHTML=html;
+  turn.appendChild(error);
+  const log=$('#chat-log'); if(log) log.scrollTop=log.scrollHeight;
+}
+async function chatSend(url,payload,version,turn){
   if(CHAT_BUSY) return;
   chatSync(true,'assistant',version);
   let bot=null, tools={};
@@ -7671,11 +7697,17 @@ async function chatSend(url,payload,version){
         else if(ev.type==='tool_result'){const n=tools[ev.id]; if(n) n.innerHTML=chatToolHtml(ev.name,(JSON.parse(n.querySelector('pre').textContent||'{}')),ev.result,ev.ok);}
         else if(ev.type==='confirm'){bot=null; chatConfirmCard(ev,version);}
         else if(ev.type==='notice'){chatAppend(`<span class="help">${esc(ev.message)}</span>`,'chat-bot');}
-        else if(ev.type==='error'){bot=null; chatAppend(`<div class="panel-note panel-warn">${esc(ev.message)}</div>`,'chat-bot chat-local-error');}
+        else if(ev.type==='error'){bot=null; chatLocalError(ev.message,turn);}
       }
       const log=$('#chat-log'); if(log) log.scrollTop=log.scrollHeight;
     }
-  }catch(err){if(chatCurrent(version)) chatAppend(`<div class="panel-note panel-warn">${esc(err.message||err)}</div>`,'chat-bot chat-local-error');}
+  }catch(err){if(chatCurrent(version)){
+    // Transport failures may have no saved user message to attach to.
+    const prompt=typeof payload.message==='string'?payload.message:'';
+    const label=prompt?'Earlier message may not have been saved: '+prompt:'Earlier chat action failed';
+    chatAppend(`<b>${esc(label)}</b><div class="panel-note panel-warn">${esc(err.message||err)}</div>`,
+               'chat-bot chat-local-error');
+  }}
   finally{chatSync(false,'assistant',version);}
 }
 function chatForm(){
@@ -7763,7 +7795,8 @@ RENDER.assistant=async()=>{
     finally{chatSync(false,'clear',version);}
   };
   const submit=()=>{const box=$('#chat-input'); const text=box.value.trim(); if(!text||CHAT_BUSY) return;
-    box.value=''; chatAppend(esc(text),'chat-user'); chatSend('/api/v1/chat',{message:text},version);};
+    box.value=''; const turn=chatAppend(esc(text),'chat-user');
+    chatSend('/api/v1/chat',{message:text},version,turn);};
   $('#chat-send').onclick=submit;
   $('#chat-input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();submit();}};
 };
