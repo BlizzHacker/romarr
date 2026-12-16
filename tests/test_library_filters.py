@@ -370,8 +370,11 @@ def test_platform_chips_include_folder_sources_and_switch_aliases(tmp_path):
     for alias in ("switch", "Nintendo Switch"):
         rows = s.library_view(platform=alias)["items"]
         assert {row["id"] for row in rows} == {"a", "b"}
-        assert {row["platform_label"] for row in rows} == {"Nintendo Switch"}
-        assert {row["platform"] for row in rows} == {"Nintendo Switch", "switch"}
+        by_id = {row["id"]: row for row in rows}
+        assert by_id["a"]["platform"] == "Nintendo Switch"
+        assert "platform_label" not in by_id["a"]
+        assert by_id["b"]["platform"] == "switch"
+        assert by_id["b"]["platform_label"] == "Nintendo Switch"
     rows = s.library_view(platform="Nintendo Switch 2")["items"]
     assert [(row["id"], row["platform_label"]) for row in rows] == [("c", "Nintendo Switch 2")]
     assert rows[0]["platform"] == "switch-2"

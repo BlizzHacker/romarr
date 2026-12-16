@@ -2056,7 +2056,9 @@ class ROMarr:
         items = []
         for g in page:
             row = asdict(g)
-            row["platform_label"] = label(g.platform)
+            display_platform = label(g.platform)
+            if display_platform != g.platform:
+                row["platform_label"] = display_platform
             tag_id = self.game_tag_id(g)
             row.update(tag_id=tag_id, tags=tags.get(tag_id, []))
             slug = self._slug_of(g).casefold()
