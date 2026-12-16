@@ -9623,6 +9623,7 @@ class ROMarr:
             genres = tuple(str(g) for g in identity.get("genres") or () if g)
             out.append(replace(
                 game,
+                identified_title=str(identity.get("title") or "").strip() if by_file else "",
                 year=game.year or year,
                 released=game.released or (released if len(released) == 10 else ""),
                 genres=game.genres or genres))

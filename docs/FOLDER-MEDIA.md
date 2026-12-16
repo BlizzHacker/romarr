@@ -42,11 +42,12 @@ release or folder name when it knows better:
    (`Rabbids.Invasion.XBOX360-COMPLEX` → `Rabbids Invasion`,
    `complex-rabbids.invasion.iso` → `rabbids invasion`).
 
-ROMarr stores the provider's identified title and uses its metadata to fill
-missing year, release date and genre information after the next complete library
-scan. The Library name stays stable so its status, ratings, notes and preferred
-version remain attached. Neither the folder or file nor a library server's own
-game name is changed. Background cover lookups and imports save their results
+After the next complete scan, ROMarr can show a provider's identified title on
+a folder-library tile and its game detail page. The original name still keys
+status, ratings, notes, preferred versions and existing links. A displayed
+title does not change title matching or ownership grouping. ROMarr also fills
+missing dates, year and genres where appropriate without renaming files or
+replacing a library server's own game name. Background cover lookups and imports save their results
 without replacing the shelf mid-scan; the next normal scan picks them up.
 Use the Library refresh action if you want to start that scan now.
 

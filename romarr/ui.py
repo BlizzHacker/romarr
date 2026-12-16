@@ -3701,11 +3701,11 @@ RENDER.library=async()=>{
       <span id="lib-tag-count" class="help" aria-live="polite">0 selected</span>
     </form></details>`;
   const grid=`<div class="grid" id="lib-grid">${items.map((g,i)=>`<div>
-    ${g.tag_id?`<label data-lib-tag-choice hidden><input type="checkbox" value="${i}" aria-label="Select ${esc(g.name)}"> Select</label>`:''}
+    ${g.tag_id?`<label data-lib-tag-choice hidden><input type="checkbox" value="${i}" aria-label="Select ${esc(g.identified_title||g.name)}"> Select</label>`:''}
     <div class="tile"
-      data-shelf="${i}" role="button" tabindex="0" aria-label="${esc(g.name)} · ${esc(g.platform||'')}" style="cursor:pointer" title="Open game details and notes">
+      data-shelf="${i}" role="button" tabindex="0" aria-label="${esc(g.identified_title||g.name)} · ${esc(g.platform||'')}" style="cursor:pointer" title="Open game details and notes">
     <div class="art" style="background-image:url('${esc(g.cover||'')}')"></div>
-    <div class="nm">${esc(g.name)}</div>
+    <div class="nm">${esc(g.identified_title||g.name)}</div>
     <div class="pf">${esc(g.platform||'')}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}
     ${(g.tags||[]).map(tag=>`<span class="pill">${esc(tag)}</span>`).join('')}</div></div>`).join('')}</div>`;
   const more=LIB.offset+items.length<d.total
@@ -3847,7 +3847,7 @@ function shelfEditor(g, meta){
   m.className='modal';
   const opt=(v,label)=>`<option value="${v}"${(meta.status||'')===v?' selected':''}>${label}</option>`;
   m.innerHTML=`<div class="box">
-    <h3>${esc(g.name)}</h3>
+    <h3>${esc(g.identified_title||g.name)}</h3>
     <div class="sub">${esc(g.platform||'')} &mdash; the shelf: what you are
       doing with this game, and what you thought of it.</div>
     <div class="field"><label>Status</label>
@@ -4549,11 +4549,12 @@ RENDER.game=async()=>{
     return;
   }
   const w=d.wanted,it=d.item||{};
+  const label=it.identified_title||d.title;
   const cover=gameDetailURL(it.cover||d.identity?.cover_url,true);
   const details=[d.platform_name,it.year,...(it.genres||[])].filter(Boolean).map(esc).join(' · ');
   const offlineNote=(!explicitLibrary&&d.recovery&&Array.isArray(d.recovery.offline)&&d.recovery.offline.length)?d.recovery.message:'';
-  $('#page').innerHTML=`<div class="card"><h2>${esc(d.title)}</h2><p class="help">${details}</p>
-    ${cover?`<img src="${esc(cover)}" alt="${esc(d.title)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
+  $('#page').innerHTML=`<div class="card"><h2>${esc(label)}</h2><p class="help">${details}</p>
+    ${cover?`<img src="${esc(cover)}" alt="${esc(label)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
     ${d.retroachievements_check?'<div class="row"><button class="btn ghost" id="game-achievements">Check RetroAchievements</button><span class="help" role="status" id="game-achievements-result"></span></div>':''}

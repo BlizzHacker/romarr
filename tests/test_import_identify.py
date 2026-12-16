@@ -321,6 +321,7 @@ def test_a_file_named_game_keeps_its_annotation_key_after_identification(tmp_pat
     [got] = s._with_identities([raw])
 
     assert (got.name, got.year, got.genres) == ("complex-rabbids.invasion", 2014, ("Simulator",))
+    assert got.identified_title == "Rabbids Invasion"
     assert got.file_name == "complex-rabbids.invasion.iso"
     # Idempotent: the next refresh starts from the file name again.
     assert s._with_identities([raw]) == [got]
@@ -366,7 +367,7 @@ def test_late_annotation_remains_available_under_the_enriched_shelf_name(tmp_pat
     s.store.set_game_meta("xbox360", old, notes="Saved while scanning")
 
     assert next_row.released == "2007-09-25"
-    assert next_row.name == old
+    assert next_row.name == old and next_row.identified_title == canonical
     assert s.store.game_meta("xbox360", next_row.name)["notes"] == "Saved while scanning"
     assert s.store.game_meta("xbox360", canonical)["notes"] == "Independent canonical record"
     assert s._stored_identity("xbox360", old)["title"] == canonical

@@ -138,6 +138,9 @@ class Game:
     #: file such as `default.xex` or a hex package header names nothing, so
     #: media and gamelist entries are keyed on this folder instead.
     folder: str = ""
+    #: Optional display label for a file-named row. The original name stays
+    #: the annotation, title matching and compatibility key.
+    identified_title: str = ""
 
 
 # Budget for the background shelf fetch. Nothing waits on it, so it is
