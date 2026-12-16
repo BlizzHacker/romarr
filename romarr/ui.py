@@ -7629,8 +7629,11 @@ function chatToolFailed(content){
     return !!(o&&typeof o==='object'&&(o.error||o.declined||o.cancelled));}
   catch(_){return /"(error|declined|cancelled)"\s*:\s*(true|"[^"])/.test(String(content||''));}
 }
-function chatRenderHistory(messages,pending,version){
-  const log=$('#chat-log'); if(!log) return; log.innerHTML='';
+function chatRenderHistory(messages,pending,version,preserveErrors=false){
+  const log=$('#chat-log'); if(!log) return;
+  // Stream errors are local to this view, not part of saved history.
+  const errors=preserveErrors?[...log.querySelectorAll('.chat-local-error')]:[];
+  log.innerHTML='';
   const results={};
   messages.forEach(m=>{if(m.role==='tool')results[m.tool_call_id]=m;});
   messages.forEach(m=>{
@@ -7643,6 +7646,8 @@ function chatRenderHistory(messages,pending,version){
   });
   (pending||[]).forEach(ev=>chatConfirmCard(ev,version));
   if(!messages.length) chatAppend('<span class="help">Ask about your library: “what is missing from my SNES set?”, “find Chrono Trigger for snes”, “why was that release refused?”.</span>','chat-bot');
+  log.append(...errors);
+  if(errors.length) log.scrollTop=log.scrollHeight;
 }
 async function chatSend(url,payload,version){
   if(CHAT_BUSY) return;
@@ -7666,11 +7671,11 @@ async function chatSend(url,payload,version){
         else if(ev.type==='tool_result'){const n=tools[ev.id]; if(n) n.innerHTML=chatToolHtml(ev.name,(JSON.parse(n.querySelector('pre').textContent||'{}')),ev.result,ev.ok);}
         else if(ev.type==='confirm'){bot=null; chatConfirmCard(ev,version);}
         else if(ev.type==='notice'){chatAppend(`<span class="help">${esc(ev.message)}</span>`,'chat-bot');}
-        else if(ev.type==='error'){bot=null; chatAppend(`<div class="panel-note panel-warn">${esc(ev.message)}</div>`,'chat-bot');}
+        else if(ev.type==='error'){bot=null; chatAppend(`<div class="panel-note panel-warn">${esc(ev.message)}</div>`,'chat-bot chat-local-error');}
       }
       const log=$('#chat-log'); if(log) log.scrollTop=log.scrollHeight;
     }
-  }catch(err){if(chatCurrent(version)) chatAppend(`<div class="panel-note panel-warn">${esc(err.message||err)}</div>`,'chat-bot');}
+  }catch(err){if(chatCurrent(version)) chatAppend(`<div class="panel-note panel-warn">${esc(err.message||err)}</div>`,'chat-bot chat-local-error');}
   finally{chatSync(false,'assistant',version);}
 }
 function chatForm(){
@@ -7722,7 +7727,7 @@ RENDER.assistant=async()=>{
     try{
       const next=await j('/api/v1/chat/history');
       if(!CHAT_BUSY&&chatCurrent(version)&&ticket===refresh&&startedAt===CHAT_REVISION){
-        chatRenderHistory(next.messages||[],next.pending||[],version);
+        chatRenderHistory(next.messages||[],next.pending||[],version,true);
         needsHistory=false;
       }
     }catch(_){}

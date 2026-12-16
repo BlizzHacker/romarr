@@ -40,6 +40,10 @@ def test_assistant_dock_click_drag_and_shared_history():
             return route.fulfill(json={"enabled": True, "messages": seen, "pending": []})
         if path == "/api/v1/chat" and method == "POST":
             text = route.request.post_data_json["message"]
+            if text == "Provider fails":
+                seen.append({"role": "user", "content": text})
+                return route.fulfill(content_type="application/x-ndjson",
+                                     body='{"type":"error","message":"Test provider unavailable"}\n')
             if text == "Across navigation":
                 held.append(route)
                 return
@@ -133,4 +137,19 @@ def test_assistant_dock_click_drag_and_shared_history():
         fab.focus()
         page.keyboard.press("Enter")
         pw.expect(dock).to_be_visible()
+        page.locator("#cd-full").click()
+        defer_history = True
+        history_get = lambda r: r.url.endswith("/api/v1/chat/history") and r.method == "GET"
+        with page.expect_request(history_get):
+            page.locator("#chat-clear").click()
+        page.locator("#chat-input").fill("Provider fails")
+        with page.expect_event("requestfinished", history_get):
+            page.locator("#chat-send").click()
+        page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        pw.expect(page.locator("#chat-log")).to_contain_text("Provider fails")
+        pw.expect(page.locator("#chat-log")).to_contain_text("Test provider unavailable")
+        defer_history = False
+        old_history.pop().fulfill(json={"enabled": True, "messages": [], "pending": []})
+        page.locator("#chat-clear").click()
+        pw.expect(page.locator("#chat-log")).not_to_contain_text("Test provider unavailable")
         browser.close()
