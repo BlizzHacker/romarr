@@ -283,7 +283,10 @@ def _refresh(service):
 def test_folder_games_get_year_and_genres_from_their_identity(tmp_path):
     library = tmp_path / "roms"
     (library / "xbox360" / "Castlevania HD").mkdir(parents=True)
-    (library / "xbox360" / "Castlevania HD" / ("6" * 40)).write_bytes(b"LIVE")
+    header = bytearray(0x348)
+    header[:4] = b"LIVE"
+    header[0x344:0x348] = (0x000D0000).to_bytes(4, "big")  # Xbox Live Arcade
+    (library / "xbox360" / "Castlevania HD" / ("6" * 40)).write_bytes(header)
     (library / "snes").mkdir()
     (library / "snes" / "Chrono Trigger (USA).sfc").write_bytes(b"rom")
     from romarr.libraries import FolderConfig, FolderLibrary

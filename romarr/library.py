@@ -40,7 +40,7 @@ from .dat import BAD_DUMP, UNKNOWN, VERIFIED, Match, cartridge_hashes, hash_byte
 from .platforms import Platform, resolve, romm_fs_slug
 from .nested_zip import (MAX_OUTER_ZIP_MEMBERS, NestedZipIndex, StagingBudget,
                          check_zip_central_directory)
-from .selection import (_basename, _cue_and_gdi_names, _layout_member_name, _names_in_sheet,
+from .selection import (_XBOX360_CONTENT_ID, _basename, _cue_and_gdi_names, _layout_member_name, _names_in_sheet,
                         _parent, pick_all_rom_sets, pick_rom_set)
 
 log = logging.getLogger(__name__)
@@ -2262,7 +2262,7 @@ def _layout_set_tag(chosen) -> str:
     parts = _layout_member_name(chosen.primary).split("/")
     if len(parts) >= 3 and _TITLE_ID_FOLDER.fullmatch(parts[-3]):
         return parts[-3].upper()
-    if tuple(chosen.members) == (chosen.primary,):
+    if tuple(chosen.members) == (chosen.primary,) and _XBOX360_CONTENT_ID.fullmatch(parts[-1]):
         return parts[-1].upper()
     return _layout_member_name(chosen.layout_root or "").replace("/", " - ") or _set_name(chosen.primary)
 
