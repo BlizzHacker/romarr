@@ -2765,7 +2765,7 @@ RENDER.hub=async()=>{
 
   let companionRenderToken=0;
   const renderCompanion=async(renderToken)=>{
-      if(location.protocol==='http:' && location.hostname==='127.0.0.1'){
+      if(localDemandOrigin()){
         const path='/api/v1/hub/host-companion';
         const response=await fetch(path,{credentials:'same-origin',cache:'no-store'}).catch(()=>null);
         const offer=response?.ok?await response.json().catch(()=>null):null;

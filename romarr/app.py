@@ -16473,25 +16473,21 @@ def make_handler(service: ROMarr):
             from . import host_companion
 
             self.close_connection = True
-            local_host = f"127.0.0.1:{self.server.server_address[1]}"
+            from . import romm_on_demand_host as host
+
             token = parse_cookies(self.headers.get("Cookie", "")).get(SESSION_COOKIE)
-            if (self.server.server_address[0] != "127.0.0.1"
-                    or self.client_address[0] != "127.0.0.1"
-                    or self.headers.get_all("Host", []) != [local_host]
-                    or any(k.lower().startswith(("forwarded", "x-forwarded-", "via", "x-real-ip"))
-                           for k in self.headers)
-                    or not service.auth.enabled or service.sso is not None
-                    or service.oidc_roles is not None
-                    or not service.auth.check_session(token)
-                    or service.auth.session_subject(token)
-                    or (service.account_inbox is not None and self._account_identity()[0] != "admin")):
+            admin = (service.auth.enabled and service.auth.check_local_play_session(token)
+                     and service.account_inbox is None and service.sso is None
+                     and service.oidc is None and service.oidc_roles is None)
+            if not host.browser_allowed(
+                    connection=self.connection, server=self.server.server_address,
+                    peer=self.client_address[0], headers=self.headers,
+                    interactive_admin=admin, mutation=self.command == "POST"):
                 return self._account_payload(403, {"error": "Direct local administrator sign-in required"})
             if urlparse(self.path).query:
                 return self._account_payload(400, {"error": "Unexpected companion query"})
             action = "discover"
             if self.command == "POST":
-                if self.headers.get_all("Origin", []) != [f"http://{local_host}"]:
-                    return self._account_payload(403, {"error": "Local browser origin required"})
                 body, error = self._account_request_json()
                 if error:
                     return self._account_payload(error[0], {"error": error[1]})
@@ -19382,8 +19378,9 @@ def make_handler(service: ROMarr):
                 return refuse(403, "Local browser sign-in required.")
             if not service.downloads_allowed():
                 return refuse(403, "Downloads are disabled by this ROMarr build.")
+            from . import host_companion
             settings = host.config(service._env)
-            if settings is None:
+            if settings is None or not host_companion.on_demand_enabled(service.store.path.parent):
                 return refuse(404, "Local RomM-on-Demand is not enabled.")
             if launch:
                 request, error = self._account_request_json()
@@ -19410,7 +19407,8 @@ def make_handler(service: ROMarr):
                         self._account_payload(404, {"error": "Local play job not found."}))
 
             def work():
-                if not service.downloads_allowed():
+                if (not service.downloads_allowed()
+                        or not host_companion.on_demand_enabled(service.store.path.parent)):
                     return 1
                 from . import discord_presence
                 runtime = service.runtime_manager()

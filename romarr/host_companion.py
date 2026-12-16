@@ -1,4 +1,4 @@
-"""Fail-closed first-party companion discovery prototype; deliberately not routed."""
+"""Fail-closed first-party companion discovery and fixed host registration."""
 from dataclasses import dataclass
 import hashlib
 import hmac
@@ -61,7 +61,7 @@ def discover_shipped_companion(blob: bytes, *, opted_in: bool = False) -> Compan
 class CompanionRegistry:
     """Host-internal persistence. The production caller supplies trusted principal role.
 
-    This component is not mounted on the web API and never executes an adapter.
+    The local administrative HTTP handler calls this component; it never executes an adapter.
     """
 
     def __init__(self, data_dir):
@@ -152,3 +152,17 @@ def read_shipped_artifact() -> bytes | None:
             return f.read(1025)
     except OSError:
         return None
+
+
+def on_demand_enabled(data_dir) -> bool:
+    """Return local consent for the fixed adapter, not a launch grant."""
+    artifact = read_shipped_artifact()
+    if artifact is None:
+        return False
+    with _REGISTRY_LOCK:
+        try:
+            offer = CompanionRegistry(data_dir).admin_action(role="admin", artifact=artifact)
+        except (CompanionUnavailable, OSError):
+            return False
+    return (offer.adapter_id == "romm-on-demand" and offer.status == "enabled"
+            and offer.action == "open-romm-on-demand-setup")

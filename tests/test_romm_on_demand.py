@@ -93,6 +93,19 @@ def test_local_play_button_endpoint_uses_only_local_session_and_selected_game(tm
     monkeypatch.setattr(host, "read_password", lambda path: "dummy-session")
     monkeypatch.setattr(host, "config", lambda env: settings)
     monkeypatch.setattr(service, "runtime_manager", lambda: object())
+    from romarr import host_companion
+    wheel_resource = None
+    try:
+        from rom_hub.export_host_companion import artifact_bytes
+    except ImportError:
+        # The host security regression also runs without optional ROM Hub.
+        monkeypatch.setattr(host_companion, "on_demand_enabled", lambda _: True)
+    else:
+        import hashlib
+        wheel_resource = artifact_bytes()
+        digest = "08104389ac8e4d231831d4b1d7c0a078058565f796d47db8f602c30f0bf72a5c"
+        assert hashlib.sha256(wheel_resource).hexdigest() == digest
+
     captured = []
     active = threading.Event()
     release = threading.Event()
@@ -180,7 +193,32 @@ def test_local_play_button_endpoint_uses_only_local_session_and_selected_game(tm
         finally:
             conn.close()
 
+    def companion(action, session=cookie, send_origin=origin):
+        conn = http.client.HTTPSConnection("127.0.0.1", httpd.server_port, timeout=3,
+                                            context=client_context)
+        try:
+            conn.request("POST", "/api/v1/hub/host-companion", json.dumps({"action": action}),
+                         {"Cookie": session, "Origin": send_origin, "X-ROMarr-Request": "1", "Content-Type": "application/json"})
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+        finally:
+            conn.close()
+
     try:
+        if wheel_resource is not None:
+            assert post()[0] == 404
+            assert not captured
+            assert companion("install") == (404, {"error": "Reviewed companion is not available"})
+            monkeypatch.setattr(host_companion, "_REVIEWED_PACKAGE_DIGESTS", frozenset({digest}))
+            monkeypatch.setattr(host_companion, "read_shipped_artifact", lambda: wheel_resource)
+            assert companion("enable")[0] == 409
+            assert companion("install", login({"apikey": "test-only-key"}))[0] == 403
+            assert companion("install", send_origin="https://localhost:8080")[0] == 403
+            assert companion("install")[1]["status"] == "installed"
+            assert post()[0] == 404
+            assert not captured
+            assert companion("enable")[1]["status"] == "enabled"
+
         assert post(headers={"Cookie": "", "X-Api-Key": "test-only-key"})[0] == 403
         assert post(headers={"Cookie": login({"apikey": "test-only-key"})})[0] == 403
         assert post(headers={"Origin": f"http://127.0.0.1:{httpd.server_port}"})[0] == 403

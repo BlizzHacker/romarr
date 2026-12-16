@@ -18,3 +18,5 @@ The persistence prototype is exercised at its actual admin-operation entry point
 ## Private HTTP prototype
 
 A new local-only Hub card calls GET or POST /api/v1/hub/host-companion. A direct local administrator browser cookie is required; remote, proxy/SSO and member identities are excluded. The POST takes only the fixed action install or enable over same-origin JSON. Release data, if independently approved and reviewed, belongs at the one fixed packaged path. With no compiled pins or descriptor the API returns unavailable and the card is not shown. The private fixture exercises real loopback HTTP auth, Install and Enable; no live rollout is implied.
+
+With the local On-Demand preview configured, sign in to the direct loopback HTTPS endpoint with the local password, then open ROM Hub and use Install, followed by Enable. Open an eligible game from the configured RomM library and choose On-Demand: Download & Play. Install and Enable never download media or launch a game. The existing native launch checks still apply, including the host platform, exact origin, selected library, and per-session job. This private prototype has no production package pin.

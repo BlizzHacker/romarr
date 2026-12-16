@@ -1,4 +1,5 @@
 """Optional native Edge fixture; no browser dependencies installed."""
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -9,23 +10,43 @@ import pytest
 
 from romarr import host_companion as companion, hub
 from romarr.auth import SESSION_COOKIE
-from test_host_companion_consumer import GOOD, pins
+from test_host_companion_consumer import pins
+from romarr import romm_on_demand as demand, romm_on_demand_host as host
+from romarr.libraries import Game
 from test_host_companion_http import web
 
 
 def test_hub_companion_card_in_real_edge(web, monkeypatch, tmp_path):
     ws = pytest.importorskip("websocket")
-    pytest.importorskip("rom_hub.host_companion")
+    resource = pytest.importorskip("rom_hub.export_host_companion").artifact_bytes()
+    assert hashlib.sha256(resource).hexdigest() == "08104389ac8e4d231831d4b1d7c0a078058565f796d47db8f602c30f0bf72a5c"
     edge = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
     if not edge.is_file():
         pytest.skip("Installed Windows Edge is required")
     app, call = web
+    settings = {"LIBRARY_ID": "owned-romm", "SERVER": "https://romm.example.test", "USERNAME": "fixture",
+                "PASSWORD_FILE": "/fixture/secret", "NATIVE_LIBRARY": "never-loaded", "NATIVE_SHA256": "unused"}
+    app.game_libraries = [({"id":"owned-romm","type":"romm","url":settings["SERVER"]}, object())]
+    app._library_cache = ([Game("17","Fixture",platform_slug="snes",library_id="owned-romm")], 0, "")
+    monkeypatch.setattr(app, "game_detail", lambda *_: {"title": "Fixture", "item": {"id": "17"},
+                                                      "library_id": "owned-romm", "in_library": True})
+    monkeypatch.setattr(host, "config", lambda _: settings)
+    monkeypatch.setattr(host, "read_password", lambda _: "test-only")
+    monkeypatch.setattr(app, "runtime_manager", lambda: object())
+    launches = []
+    def play(runtime, factory, **selected):
+        launches.append((selected["rom_id"], selected["platform"], selected["target"]))
+        return 0
+    monkeypatch.setattr(demand, "play", play)
+
     # Prevent ROM Hub from following external sources in this browser fixture.
     monkeypatch.setattr(hub, "plugins", lambda **_: {"items": [], "runtime": True})
     monkeypatch.setattr(hub, "searchable_plugins", lambda: [])
     profile = tmp_path / "edge"
     proc = subprocess.Popen([str(edge), "--headless=new", f"--user-data-dir={profile}",
                              "--remote-debugging-port=0", "--disable-background-networking",
+                             f"--ignore-certificate-errors-spki-list={call.cert_pin}",
+                             "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
                              "--disable-extensions", "--no-first-run", "about:blank"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     sock = None
@@ -70,10 +91,10 @@ def test_hub_companion_card_in_real_edge(web, monkeypatch, tmp_path):
 
         cdp("Network.enable")
         # A fixture origin may access its own loopback page; other URLs are blocked at the browser.
-        cdp("Network.setBlockedURLs", urls=["https://*", "http://localhost/*"])
-        token = app.auth.issue_session()
+        cdp("Network.setBlockedURLs", urls=["https://example.test/*", "http://localhost/*"])
+        token = app.auth.issue_session(local_play=True)
         cdp("Network.setCookie", name=SESSION_COOKIE, value=token, url=call.origin,
-            httpOnly=True, sameSite="Strict")
+            httpOnly=True, secure=True, sameSite="Strict")
         cdp("Page.enable")
         cdp("Page.navigate", url=call.origin + "/#hub")
         until("document.querySelector('#page')?.innerText?.includes('Plugin')")
@@ -85,8 +106,8 @@ def test_hub_companion_card_in_real_edge(web, monkeypatch, tmp_path):
         assert not js("[...document.querySelectorAll('h3')].some(x=>x.textContent==='RomM-On-Demand')")
         assert any(r["url"].endswith("/api/v1/hub/host-companion") and r["status"] == 404 for r in network)
 
-        monkeypatch.setattr(companion, "_REVIEWED_PACKAGE_DIGESTS", pins(GOOD))
-        monkeypatch.setattr(companion, "read_shipped_artifact", lambda: GOOD)
+        monkeypatch.setattr(companion, "_REVIEWED_PACKAGE_DIGESTS", pins(resource))
+        monkeypatch.setattr(companion, "read_shipped_artifact", lambda: resource)
         cdp("Page.reload", ignoreCache=True)
         card = "[...document.querySelectorAll('section')].find(x=>x.querySelector('h3')?.textContent==='RomM-On-Demand')"
         until(f"({card})?.querySelector('button')?.textContent==='Install'")
@@ -95,8 +116,15 @@ def test_hub_companion_card_in_real_edge(web, monkeypatch, tmp_path):
         js(f"({card}).querySelector('button').click()")
         until(f"({card})?.querySelector('[role=status]')?.textContent.startsWith('Enabled.')")
         assert call("GET", token=token)[1]["status"] == "enabled"
+        assert not launches
         cdp("Page.reload", ignoreCache=True)
         until(f"({card})?.querySelector('[role=status]')?.textContent.startsWith('Enabled.')")
+        js("location.hash='#game/snes/17'")
+        button = "document.querySelector('#game-romm-demand button')"
+        until(f"({button})?.offsetParent !== null && !!({button})")
+        js(f"({button}).click()")
+        until("document.querySelector('#game-romm-demand [role=status]')?.textContent==='Local game closed.'")
+        assert launches == [(17, "snes", "https://romm.example.test")]
     finally:
         if sock:
             sock.close()
