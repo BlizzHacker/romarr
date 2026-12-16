@@ -84,10 +84,23 @@ def test_assistant_dock_click_drag_and_shared_history():
         pw.expect(page.locator("#chat-clear")).to_be_disabled()
         seen.extend([{"role": "user", "content": "Across navigation"},
                      {"role": "assistant", "content": "Delayed reply"}])
-        held.pop().fulfill(content_type="application/x-ndjson",
-                           body='{"type":"text","delta":"Delayed reply"}\n')
-        pw.expect(page.locator("#chat-log")).to_contain_text("Delayed reply")
         defer_history = True
+        with page.expect_request(
+            lambda r: r.url.endswith("/api/v1/chat/history") and r.method == "GET"
+        ):
+            held.pop().fulfill(content_type="application/x-ndjson",
+                               body='{"type":"text","delta":"Delayed reply"}\n')
+        pw.expect(page.locator("#chat-send")).to_be_enabled()
+        assert len(old_history) == 1
+        page.locator("#chat-input").fill("While history is pending")
+        page.locator("#chat-send").click()
+        # The assistant's new turn must not strand the unseen dock reply.
+        pw.expect(page.locator("#chat-log")).to_contain_text("Delayed reply")
+        pw.expect(page.locator("#chat-log")).to_contain_text("While history is pending")
+        with page.expect_event("requestfinished", lambda r: r.url.endswith("/api/v1/chat/history")):
+            old_history.pop().fulfill(json={"enabled": True, "messages": seen[:-2], "pending": []})
+        page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+        pw.expect(page.locator("#chat-log")).to_contain_text("While history is pending")
         with page.expect_request(
             lambda r: r.url.endswith("/api/v1/chat/history") and r.method == "GET"
         ):

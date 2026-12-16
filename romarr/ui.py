@@ -7594,8 +7594,8 @@ function chatSync(busy,source,version){
   const send=$('#chat-send'), clear=$('#chat-clear');
   if(send) send.disabled=busy;
   if(clear) clear.disabled=busy;
-  if(!busy&&CHAT_REFRESH_ASSISTANT&&(source!=='assistant'||!chatCurrent(version)))
-    CHAT_REFRESH_ASSISTANT();
+  if(!busy&&CHAT_REFRESH_ASSISTANT)
+    CHAT_REFRESH_ASSISTANT(source==='assistant'&&chatCurrent(version));
   window.dispatchEvent(new CustomEvent('romarr:chat-sync',{detail:{busy,source}}));
 }
 const chatCurrent=v=>activePage==='assistant'&&pageVersion===v;
@@ -7712,14 +7712,19 @@ RENDER.assistant=async()=>{
     <div class="row" style="gap:8px;margin-top:10px"><textarea id="chat-input" rows="2" maxlength="4000" style="flex:1" placeholder="${hist.enabled?'Ask ROMarr…':'Enable the chat agent above first'}"></textarea><button class="btn" id="chat-send">Send</button></div>
   </div>`;
   chatRenderHistory(hist.messages||[],hist.pending||[],version);
-  let refresh=0;
-  CHAT_REFRESH_ASSISTANT=async()=>{
-    if(!chatCurrent(version)) return;
+  let refresh=0, needsHistory=false;
+  CHAT_REFRESH_ASSISTANT=async(onlyPending=false)=>{
+    if(!chatCurrent(version)||(onlyPending&&!needsHistory)) return;
+    // Cross-view history that has not rendered still needs reconciliation,
+    // even if this view starts and finishes a new local turn meanwhile.
+    needsHistory=true;
     const ticket=++refresh, startedAt=CHAT_REVISION;
     try{
       const next=await j('/api/v1/chat/history');
-      if(!CHAT_BUSY&&chatCurrent(version)&&ticket===refresh&&startedAt===CHAT_REVISION)
+      if(!CHAT_BUSY&&chatCurrent(version)&&ticket===refresh&&startedAt===CHAT_REVISION){
         chatRenderHistory(next.messages||[],next.pending||[],version);
+        needsHistory=false;
+      }
     }catch(_){}
   };
   $('#chat-send').disabled=CHAT_BUSY;
