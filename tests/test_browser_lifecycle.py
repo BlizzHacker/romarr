@@ -27,7 +27,9 @@ def test_status_gives_each_transport_a_bounded_connection_timeout(monkeypatch, e
     assert events[1:] == ["close"]
 
 
-def test_failed_navigation_closes_context_first_without_hiding_original_error(tmp_path, monkeypatch):
+@pytest.mark.parametrize("endpoint,method", [("", "launch"), ("wss://browser.invalid/", "connect"),
+                                              ("https://browser.invalid/", "connect_over_cdp")])
+def test_failed_navigation_preserves_baseline_cleanup(tmp_path, monkeypatch, endpoint, method):
     events = []
 
     def navigate(*args, **kwargs):
@@ -41,15 +43,39 @@ def test_failed_navigation_closes_context_first_without_hiding_original_error(tm
     context = SimpleNamespace(new_page=lambda: SimpleNamespace(goto=navigate), close=close_context)
     remote = SimpleNamespace(new_context=lambda **kwargs: context, close=lambda: events.append("browser"))
 
-    def launch(**kwargs):
+    def launch(*args, **kwargs):
         assert kwargs["timeout"] == browser.FETCH_CONNECT_MS
         return remote
 
-    driver = SimpleNamespace(chromium=SimpleNamespace(launch=launch))
+    driver = SimpleNamespace(chromium=SimpleNamespace(**{method: launch}))
     monkeypatch.setattr(browser, "_playwright", lambda: lambda: nullcontext(driver))
     with pytest.raises(TimeoutError, match="controlled navigation timeout"):
-        browser.fetch("https://fixture.invalid/", tmp_path)
-    assert events == ["navigate", "context", "browser"]
+        browser.fetch("https://fixture.invalid/", tmp_path, endpoint=endpoint)
+    assert events == ["navigate", "browser"]
+
+
+def test_success_keeps_baseline_context_then_browser_close(tmp_path, monkeypatch):
+    events = []
+    result = tmp_path / "synthetic.zip"
+    page = SimpleNamespace(
+        goto=lambda *a, **k: None,
+        expect_download=lambda **k: nullcontext(SimpleNamespace(value=object())),
+    )
+    context = SimpleNamespace(new_page=lambda: page, close=lambda: events.append("context"))
+    remote = SimpleNamespace(new_context=lambda **k: context, close=lambda: events.append("browser"))
+    driver = SimpleNamespace(chromium=SimpleNamespace(connect=lambda *a, **k: remote))
+    monkeypatch.setattr(browser, "_playwright", lambda: lambda: nullcontext(driver))
+    monkeypatch.setattr(browser, "_refuse_if_challenged", lambda *a: None)
+    monkeypatch.setattr(browser, "_click_target", lambda *a: SimpleNamespace(click=lambda: None))
+
+    def keep(*args):
+        events.append("keep")
+        return result
+
+    monkeypatch.setattr(browser, "_keep", keep)
+    assert browser.fetch("https://fixture.invalid/", tmp_path,
+                         endpoint="wss://browser.invalid/") == result
+    assert events == ["keep", "context", "browser"]
 
 
 

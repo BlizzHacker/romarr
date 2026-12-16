@@ -204,14 +204,6 @@ def _open(pw, endpoint: str, *, timeout_ms: int = FETCH_CONNECT_MS):
         ) from None
 
 
-def _close(resource, label: str) -> None:
-    """Always try cleanup without masking the primary operation's result."""
-    try:
-        resource.close()
-    except Exception as err:
-        log.warning("could not close browser %s: %s", label, type(err).__name__)
-
-
 def availability(endpoint: str = "") -> tuple[bool, str]:
     """Whether a browser can be driven from here, and why not when it cannot.
 
@@ -226,10 +218,8 @@ def availability(endpoint: str = "") -> tuple[bool, str]:
     try:
         with sync_playwright() as pw:
             browser = _open(pw, endpoint, timeout_ms=STATUS_CONNECT_MS)
-            try:
-                version = browser.version
-            finally:
-                _close(browser, "connection")
+            version = browser.version
+            browser.close()
             return True, (f"connected to chromium {version}" if endpoint
                           else f"chromium {version}")
     except Unavailable as err:
@@ -322,7 +312,7 @@ def declared_user_agent(browser, token: str) -> str | None:
         try:
             base = probe.new_page().evaluate("navigator.userAgent")
         finally:
-            _close(probe, "user-agent context")
+            probe.close()
     except Exception as err:
         log.warning("could not read the browser's User-Agent: %s",
                     type(err).__name__)
@@ -360,7 +350,6 @@ def fetch(page_url: str, destination: Path, *, control: str = "",
 
     with sync_playwright() as pw:
         browser = _open(pw, endpoint)
-        context = None
         try:
             context = browser.new_context(
                 accept_downloads=True,
@@ -385,11 +374,12 @@ def fetch(page_url: str, destination: Path, *, control: str = "",
                         f"the page was ours to open but the download comes "
                         f"from {landed or 'another host'}, which is not: {why}")
             saved = _keep(download, destination, remote_dir, path_mappings)
+            context.close()
             return saved
         finally:
-            if context is not None:
-                _close(context, "download context")
-            _close(browser, "connection")
+            # Keep the existing transport cleanup. Connection timeout does
+            # not impose a deadline on Playwright teardown.
+            browser.close()
 
 
 def _keep(download, destination: Path, remote_dir: str, path_mappings) -> Path:
