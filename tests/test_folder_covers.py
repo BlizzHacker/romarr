@@ -837,3 +837,23 @@ def test_a_miss_from_older_identification_is_asked_again(tmp_path, lib):
     service.library_view(limit=10)
     assert service._cover_lookups.wait(5)
     assert len(service.metadata.asked) == 1                       # this revision's miss stands
+
+
+def test_disk_art_lookup_keeps_title_only_metadata(tmp_path, lib):
+    from romarr.metadata import GameInfo
+
+    game = folder_game(write(lib / "snes/Example.sfc"))
+    service = make_service(tmp_path, lib, [game])
+    service.metadata = type("Metadata", (), {
+        "identify_checked": lambda self, **kwargs: (
+            GameInfo(title="Example", released="2000-01-01"), set())
+    })()
+    job = {"platform": "snes", "name": "Example", "filename": "Example.sfc",
+           "term": "example", "has_disk_art": True}
+    assert service._cover_lookup(job) == folder_covers.LOOKED_UP
+    assert service.store.game_meta("snes", "Example")["identity"]["released"] == "2000-01-01"
+    assert not service.store.cover_lookup("snes", "Example")
+    assert not service.store.merge_cover_identity("snes", ("Example",), {
+        "title": "Different match", "released": "1999-01-01"
+    }, allow_title_only=True)
+    service.close()

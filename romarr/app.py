@@ -2108,7 +2108,7 @@ class ROMarr:
                                                title=game.name)
         if path is not None:
             if not any(i.get("title") or i.get("cover_url") for i in identities):
-                self._request_cover_lookup(game, slug)
+                self._request_cover_lookup(game, slug, has_disk_art=True)
             try:
                 version = path.stat().st_mtime_ns
             except OSError:
@@ -2179,7 +2179,7 @@ class ROMarr:
     #: again once, instead of standing for `COVER_LOOKUP_RETRY`.
     COVER_LOOKUP_REVISION = 1
 
-    def _request_cover_lookup(self, game, slug: str) -> None:
+    def _request_cover_lookup(self, game, slug: str, *, has_disk_art: bool = False) -> None:
         """Queue a background provider lookup for a folder game with no cover.
 
         Skipped with no identifying provider, and for a game whose last
@@ -2208,7 +2208,8 @@ class ROMarr:
             return
         worker.request(f"{slug}/{game.name.casefold()}",
                        {"platform": slug, "name": game.name, "filename": filename,
-                        "term": term, "keys": self._cover_identity_keys(game)})
+                        "term": term, "keys": self._cover_identity_keys(game),
+                        "has_disk_art": has_disk_art})
 
     #: One provider call at a time across import identification and cover
     #: lookups: ScreenScraper's free tier allows a single request in flight.
@@ -2253,11 +2254,12 @@ class ROMarr:
                 return folder_covers.BUSY
             info, failures = metadata.identify_checked(filename=job["filename"],
                                                        platform=platform)
-        if info.found and info.cover_url:
+        allow_title_only = bool(job.get("has_disk_art") and info.title)
+        if info.found and (info.cover_url or allow_title_only):
             # Fill in only the cover where a title-only identity is stored,
             # and never replace a cover an import stored meanwhile.
             if self.store.merge_cover_identity(platform, job.get("keys") or (name,),
-                                               _identity_row(info)):
+                                               _identity_row(info), allow_title_only=allow_title_only):
                 # Shown at the next flush: a batch of lookups, one republish.
                 self._shelf_identities_stale = True
             return folder_covers.LOOKED_UP

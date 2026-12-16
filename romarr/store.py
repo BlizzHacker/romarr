@@ -1307,7 +1307,8 @@ class Store:
         self.save()
         return dict(merged)
 
-    def merge_cover_identity(self, platform: str, keys, identity: dict) -> bool:
+    def merge_cover_identity(self, platform: str, keys, identity: dict, *,
+                             allow_title_only: bool = False) -> bool:
         """Store a looked-up identity for a game, never over a better one.
 
         For each key: no identity yet, store `identity`; an identity with no
@@ -1318,7 +1319,7 @@ class Store:
         Returns whether anything changed.
         """
         url = str(identity.get("cover_url") or "")
-        if not url:
+        if not url and not (allow_title_only and identity.get("title")):
             return False
         changed = False
         with self._lock:
@@ -1327,7 +1328,7 @@ class Store:
                 key = self._meta_key(platform, game)
                 row = dict(table.get(key) or {})
                 current = dict(row.get("identity") or {})
-                if current.get("cover_url"):
+                if current.get("cover_url") or (current and not url):
                     continue
                 row["identity"] = {**current, "cover_url": url} if current else dict(identity)
                 row.setdefault("game", game)
