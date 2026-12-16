@@ -721,7 +721,9 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
 
 #: Served, but deliberately undescribed: internal or legacy aliases whose
 #: presence in a public contract would imply support they do not have.
-UNDOCUMENTED: set[str] = set()
+UNDOCUMENTED: set[str] = {
+    "/api/v1/hub/host-companion",  # Prototype browser route; direct loopback HTTPS only.
+}
 
 
 def served_routes(source: str | None = None) -> set[str]:
