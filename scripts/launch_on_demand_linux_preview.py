@@ -77,6 +77,10 @@ def local_romm_settings(path: Path, bundle: Path) -> dict[str, str]:
     }
 
 
+def has_owner_auth(service) -> bool:
+    return bool(service.auth.enabled and service.claimed and service.auth.password_hash)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Start a private opt-in Linux Download & Play preview")
     parser.add_argument("--state", required=True, type=Path)
@@ -141,7 +145,7 @@ def main() -> None:
     service = ROMarr(env, defer_dats=True)
     env.pop("ROMARR_PASSWORD", None)
     del password
-    if not service.auth.enabled or not service.claimed or not service.auth.password_hash:
+    if not has_owner_auth(service):
         service.close()
         parser.exit(1, "The preview owner account is not initialized\n")
     if args.initialize:

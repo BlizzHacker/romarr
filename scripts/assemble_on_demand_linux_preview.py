@@ -30,6 +30,7 @@ OWNER_ONLY = """PRIVATE LINUX x86_64 DOWNLOAD & PLAY BUNDLE
 Downloaded games are staged in full before the emulator starts. Not streaming.
 No game files, BIOS, emulator, passwords, or system runtime libraries included.
 No installer is run here. Do not overwrite the regular ROMarr installation.
+Native RomM-On-Demand by joonboi: https://github.com/joonboi/RomM-On-Demand
 Only the fixed reviewed RomM-On-Demand descriptor is enabled for registration
 in this isolated app copy, and the user must install and enable it over local
 HTTPS. Native playback separately requires the exact native library hash,
@@ -64,6 +65,16 @@ line. The preview only uses the bundled exact native library. To stop, Ctrl-C.
 def sha(path: Path) -> str:
     with path.open("rb") as stream:
         return file_digest(stream, "sha256").hexdigest()
+
+
+def provenance_receipt(packaging_rev: str) -> str:
+    return (
+        f"ROMarr application source: {APP_SOURCE_REV}\n"
+        f"Reviewed packaging source: {packaging_rev}\n"
+        f"Native attestation repo/ref/commit: {ROMARR} {ROMARR_REF} {NATIVE_SOURCE_REV}\n"
+        f"Native binary SHA-256: {NATIVE_SHA}\n"
+        f"Inert ROM Hub companion descriptor SHA-256: {DESCRIPTOR_SHA}\n"
+    )
 
 
 def stage(native: Path, hub: Path, out: Path, packaging_rev: str) -> None:
@@ -138,14 +149,7 @@ def stage(native: Path, hub: Path, out: Path, packaging_rev: str) -> None:
         (package / "preview-requirements.txt").write_bytes(
             from_git("scripts/on-demand-linux-preview-requirements.txt"))
         (package / "README-PREVIEW.txt").write_text(OWNER_ONLY, encoding="utf-8")
-        (package / "SOURCE-PROVENANCE.txt").write_text(
-            f"ROMarr application source: {APP_SOURCE_REV}\n"
-            f"Reviewed packaging source: {packaging_rev}\n"
-            f"Native attestation repo/ref/commit: {ROMARR} {ROMARR_REF} {NATIVE_SOURCE_REV}\n"
-            f"Native binary SHA-256: {NATIVE_SHA}\n"
-            f"Inert ROM Hub companion descriptor SHA-256: {DESCRIPTOR_SHA}\n",
-            encoding="ascii",
-        )
+        (package / "SOURCE-PROVENANCE.txt").write_text(provenance_receipt(packaging_rev), encoding="ascii")
         out.mkdir(mode=0o700)
         copytree(package, out, dirs_exist_ok=True)
 
