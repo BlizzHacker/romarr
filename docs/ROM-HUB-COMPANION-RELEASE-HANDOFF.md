@@ -59,3 +59,27 @@ confirm playback is still refused without native host settings. This smoke
 check does not execute the native library or emulator. Credit to
 [joonboi’s MIT-licensed RomM-On-Demand](https://github.com/joonboi/RomM-On-Demand)
 for the separate engine.
+
+
+## Private opt-in Linux bundle
+
+For review on Linux x86_64, the local-only assembler
+`scripts/assemble_on_demand_linux_preview.py` accepts the downloaded native CI
+artifact directory from `50117923186`, the downloaded ROM Hub RC asset
+directory, and a new scratch output directory. It checks both workflow
+identities, exact source revisions, branch/tag refs and file checksums; then
+copies the native MIT notice, license and build receipt. It extracts app files
+from the exact reviewed Git commit and inserts only the fixed companion
+descriptor digest into that scratch copy, never into the regular source or
+package. The output carries the ROMarr license and reviewed ROM Hub wheel.
+Do not run it as an installer or overwrite an existing ROMarr deployment.
+
+The isolated Ubuntu test used the assembled app, exact bundled Hub wheel,
+attested native library, and the distribution-signed mGBA fixture and MIT
+test cartridge listed in the proof. The live loopback HTTPS flow rejected
+launch after Install, accepted only after Enable, reached mGBA through the
+real RomM byte-range read, rendered all 240 frames and cleaned the staged file.
+A modified native input was refused before output creation. This is private
+Linux Download & Play: the complete file stages before launching. It is not
+a signed installer, published package, streaming path, or cross-platform
+runtime proof.
