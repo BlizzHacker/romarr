@@ -1,10 +1,12 @@
 """Exercise MCP JSON-RPC over real protected HTTP sockets and the stdio bridge."""
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import threading
 from http.server import ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 import pytest
 import requests
@@ -42,6 +44,20 @@ def send(server, message, **kwargs):
     return requests.post(base + mcp.PATH, json=message, headers=headers, timeout=5, **kwargs)
 
 
+def header_response(base, *, headers, suffix="", length=1):
+    """Assert pre-body checks without racing an upload against a rejection."""
+    address = urlsplit(base)
+    connection = http.client.HTTPConnection(address.hostname, address.port, timeout=5)
+    try:
+        connection.request("POST", mcp.PATH + suffix, headers={
+            "Content-Type": "application/json", "Content-Length": str(length), **headers,
+        })
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+    finally:
+        connection.close()
+
+
 @pytest.mark.parametrize("version", mcp.VERSIONS)
 def test_initialize_and_notification_http(server, version):
     message = rpc("initialize", {"protocolVersion": version, "clientInfo": {"name": "fixture", "version": "1"}, "capabilities": {}})
@@ -57,8 +73,8 @@ def test_http_auth_cannot_be_disabled_and_does_not_accept_cookie_or_query(server
     service.auth.enabled = False
     for suffix, headers in [("", {}), ("?apikey=mcp-fixture-key", {}),
                             ("", {"Cookie": "romarr_session=" + service.auth.issue_session()})]:
-        answer = requests.post(base + mcp.PATH + suffix, json=rpc("ping"), headers=headers, timeout=5)
-        assert answer.status_code == 401
+        status, _ = header_response(base, headers=headers, suffix=suffix)
+        assert status == 401
     answer = requests.post(base + mcp.PATH, json=rpc("ping"),
                            headers={"Authorization": "Bearer mcp-fixture-key"}, timeout=5)
     assert answer.json()["result"] == {}
@@ -66,7 +82,10 @@ def test_http_auth_cannot_be_disabled_and_does_not_accept_cookie_or_query(server
 
 def test_origin_check_and_no_sse_stream(server):
     base, service = server
-    assert send(server, rpc("ping"), headers={"Origin": "https://untrusted.invalid"}).status_code == 403
+    status, _ = header_response(base, headers={
+        "X-Api-Key": "mcp-fixture-key", "Origin": "https://untrusted.invalid",
+    })
+    assert status == 403
     service._env["ROMARR_MCP_ORIGINS"] = "https://owner.example"
     assert send(server, rpc("ping"), headers={"Origin": "https://owner.example"}).status_code == 200
     stream = requests.get(base + mcp.PATH, headers={"X-Api-Key": "mcp-fixture-key", "Accept": "text/event-stream"}, timeout=5)
@@ -76,14 +95,18 @@ def test_origin_check_and_no_sse_stream(server):
 
 def test_requests_are_bounded_and_json_errors_have_no_private_details(server):
     base, _ = server
-    too_big = requests.post(base + mcp.PATH, data=b"x" * (mcp.MAX_BODY + 1),
-                            headers={"X-Api-Key": "mcp-fixture-key", "Content-Type": "application/json"}, timeout=5)
-    assert too_big.status_code == 413
+    status, document = header_response(base, headers={"X-Api-Key": "mcp-fixture-key"},
+                                       length=mcp.MAX_BODY + 1)
+    assert status == 413
+    assert document["error"] == "MCP request exceeds 64 KiB"
     invalid = requests.post(base + mcp.PATH, data=b'{bad private input',
                             headers={"X-Api-Key": "mcp-fixture-key", "Content-Type": "application/json"}, timeout=5)
     assert invalid.status_code == 400 and invalid.json()["error"]["code"] == -32700
     assert "private input" not in invalid.text
-    assert send(server, rpc("ping"), headers={"MCP-Protocol-Version": "nope"}).status_code == 400
+    status, _ = header_response(base, headers={
+        "X-Api-Key": "mcp-fixture-key", "MCP-Protocol-Version": "nope",
+    })
+    assert status == 400
 
 
 def test_tools_are_cached_readonly_bounded_and_redact_diagnostics(server, monkeypatch):
