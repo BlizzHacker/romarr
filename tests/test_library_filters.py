@@ -433,3 +433,39 @@ def test_partial_counts_reconcile_per_source_without_double_counting(tmp_path):
     assert s.library_view()["platforms"] == [
         {"platform": "Nintendo Switch", "count": 127, "cached": 31,
          "on_disk": 30, "catalogued": 1}]
+
+def test_failed_platform_refresh_retains_counts_only_for_the_same_source(tmp_path):
+    class Server:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def platforms(self):
+            if self.rows is None:
+                raise TimeoutError
+            return self.rows
+
+    s = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json")})
+    cfg_a, cfg_b = {"id": "a"}, {"id": "b"}
+    a = Server([{"platform": "SNES", "count": 100}])
+    b = Server([{"platform": "Xbox", "count": 50}])
+    s.game_libraries = [(cfg_a, a), (cfg_b, b)]
+    s._refresh_server_platforms()
+
+    def refresh_counts():
+        s._refresh_server_platforms()
+        s._publish_library([], "", partial=True)
+        return {row["platform"]: row["count"]
+                for row in s.library_view()["platforms"]}
+
+    a.rows = None
+    b.rows = [{"platform": "Xbox", "count": 60}]
+    assert refresh_counts() == {"SNES": 100, "Xbox": 60}
+    b.rows = []
+    assert refresh_counts() == {"SNES": 100}
+    s.game_libraries = [(cfg_a, Server(None))]
+    assert refresh_counts() == {}
+    s.game_libraries = [(cfg_a, a)]
+    a.rows = [{"platform": "SNES", "count": 101}]
+    assert refresh_counts() == {"SNES": 101}
+    s.game_libraries = []
+    assert refresh_counts() == {}

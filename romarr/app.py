@@ -1658,28 +1658,7 @@ class ROMarr:
             # Derived-from-the-cache chips are a prefix of the truth while
             # the walk runs, and a person looking for a platform the walk
             # has not reached concludes it is unsupported.
-            server_platforms: dict[tuple[str, str], int] = {}
-            for cfg, backend in self.game_libraries:
-                lister = getattr(backend, "platforms", None)
-                if not callable(lister):
-                    continue
-                try:
-                    library_id = str(cfg.get("id") or "")
-                    counts = {}
-                    for row in lister():
-                        name = row.get("platform") or ""
-                        if name:
-                            key = (library_id, name)
-                            counts[key] = counts.get(key, 0) + int(row.get("count") or 0)
-                    for key, count in counts.items():
-                        server_platforms[key] = server_platforms.get(key, 0) + count
-                except Exception as err:      # noqa: BLE001
-                    log.warning("platform list unavailable from %s: %s",
-                                getattr(backend, "name", backend),
-                                err.__class__.__name__)
-            self._server_platforms = [
-                {"library_id": library_id, "platform": name, "count": count}
-                for (library_id, name), count in server_platforms.items()]
+            self._refresh_server_platforms()
             # Per library, so the Libraries page can say which one is unhappy
             # and why. A joined string was enough for a log line and no use to
             # a row that has to render one server's state.
@@ -1941,6 +1920,39 @@ class ROMarr:
         else:
             message = f"Read {read:,} games in {elapsed}s."
         return status, message
+
+    def _refresh_server_platforms(self) -> None:
+        """Refresh independent source totals, keeping a source's last good list on error."""
+        previous = getattr(self, "_server_platform_snapshot", {})
+        snapshots = {}
+        rows = []
+        for cfg, backend in self.game_libraries:
+            lister = getattr(backend, "platforms", None)
+            if not callable(lister):
+                continue
+            library_id = str(cfg.get("id") or "")
+            source = (library_id, id(backend))
+            try:
+                counts = {}
+                for row in lister():
+                    name = row.get("platform") or ""
+                    if name:
+                        counts[name] = counts.get(name, 0) + int(row.get("count") or 0)
+            except Exception as err:      # noqa: BLE001
+                log.warning("platform list unavailable from %s: %s",
+                            getattr(backend, "name", backend),
+                            err.__class__.__name__)
+                # Retain only if this is the same configured backend object.
+                # A successful empty response and a replacement both clear it.
+                saved = previous.get(source)
+                if saved is None or saved[0] is not backend:
+                    continue
+                counts = saved[1]
+            snapshots[source] = (backend, counts)
+            rows.extend({"library_id": library_id, "platform": name, "count": count}
+                        for name, count in counts.items())
+        self._server_platform_snapshot = snapshots
+        self._server_platforms = rows
 
     @staticmethod
     def _library_platform_label(platform: str) -> str:
