@@ -25,10 +25,10 @@ command -v ninja
 "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
 (cd "$stage/engine" && bash scripts/build-ios-engine.sh)
 engine="$stage/engine/dist/ios"
-test "$(cat "$engine/source-commit.txt")" = "$engine_commit"
+[[ "$(cat "$engine/source-commit.txt")" == "$engine_commit" ]]
 grep -Fq 'Apple SecTrust: enabled' "$engine/engine-build-info.txt"
 slice="$engine/RomM-On-Demand.xcframework/ios-arm64"
-test -f "$slice/libRomMOnDemand.a"
+[[ -f "$slice/libRomMOnDemand.a" ]]
 
 # Leave the checked-out ROMarr source and production project unmodified.
 git worktree add --detach "$stage/romarr" HEAD
@@ -67,7 +67,7 @@ xcodebuild -project desktop/apple/ROMarr.xcodeproj -scheme ROMarr-iOS -configura
   -destination 'generic/platform=iOS' -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO \
   STRIP_INSTALLED_PRODUCT=NO COPY_PHASE_STRIP=NO DEPLOYMENT_POSTPROCESSING=NO build
 app="$derived/Build/Products/Release-iphoneos/ROMarr.app"
-test "$(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")" = org.romarr.app
+[[ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Info.plist")" == org.romarr.app ]]
 [[ $(plutil -extract UIDeviceFamily.0 raw -o - "$app/Info.plist") == 1 ]]
 [[ $(plutil -extract UIDeviceFamily.1 raw -o - "$app/Info.plist") == 2 ]]
 xcrun lipo "$app/ROMarr" -verify_arch arm64

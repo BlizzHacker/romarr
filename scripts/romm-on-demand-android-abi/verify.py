@@ -15,6 +15,21 @@ def inspect(readelf: str, *args: str) -> str:
     return subprocess.check_output([readelf, *args], text=True)
 
 
+
+def _dynamic_names(dynamic: str, tag: str) -> list[str]:
+    names = []
+    for line in dynamic.splitlines():
+        fields = line.split(None, 2)
+        if len(fields) < 2 or fields[1] != tag:
+            continue
+        details = fields[2] if len(fields) == 3 else ""
+        _, opening, rest = details.partition("[")
+        name, closing, _ = rest.partition("]")
+        if not opening or not closing or not name:
+            raise ValueError(f"malformed {tag} entry")
+        names.append(name)
+    return names
+
 def verify(stage: Path, expected_source: str, readelf: str) -> None:
     if (stage / "source-commit.txt").read_text().strip() != expected_source:
         raise ValueError("engine build source does not match the required commit")
@@ -30,9 +45,10 @@ def verify(stage: Path, expected_source: str, readelf: str) -> None:
         if "AArch64" not in hdr or not re.search(r"Type:\s+DYN\b", hdr):
             raise ValueError(f"{name} is not an Android ARM64 shared object")
         dynamic = inspect(readelf, "-d", str(path))
-        if re.findall(r"\(SONAME\).*?\[([^\]]+)\]", dynamic) != [name]:
+        sonames = _dynamic_names(dynamic, "(SONAME)")
+        if sonames != [name]:
             raise ValueError(f"{name} does not have its unversioned package SONAME")
-        needed = set(re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", dynamic))
+        needed = set(_dynamic_names(dynamic, "(NEEDED)"))
         if needed - SYSTEM - libs.keys():
             raise ValueError(f"{name} missing dependencies: {sorted(needed - SYSTEM - libs.keys())}")
         if "(RUNPATH)" in dynamic or "(RPATH)" in dynamic:

@@ -220,9 +220,23 @@ def _comparable_version(value: object) -> bool:
         text = text[1:]
     # Local build metadata (+gSHA, +dirty) is not a stable release identity.
     # Use only the release/pre/post spellings supported by compare_key.
-    return not is_unknown(value) and bool(re.fullmatch(
-        r"\d+(?:\.\d+)*(?:(?:[._-]?(?:dev|alpha|beta|preview|pre|rc|a|b|c)\.?\d*)|(?:[._-]?post\.?\d+))*",
-        text, flags=re.IGNORECASE))
+    if is_unknown(value):
+        return False
+    release = re.match(r"\d+(?:\.\d+)*", text)
+    if release is None:
+        return False
+    cursor = release.end()
+    suffix = re.compile(
+        r"[._-]?(?:(?:dev|alpha|beta|preview|pre|rc|a|b|c)\.?\d*|post\.?\d+)",
+        flags=re.IGNORECASE,
+    )
+    # Advance monotonically instead of backtracking across a suffix chain.
+    while cursor < len(text):
+        token = suffix.match(text, cursor)
+        if token is None:
+            return False
+        cursor = token.end()
+    return True
 
 # What ROMarr labels its own downloads with, so its jobs are distinguishable
 # from everything else in a shared client -- the same reason Radarr and Sonarr
