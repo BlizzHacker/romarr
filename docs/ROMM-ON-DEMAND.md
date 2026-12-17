@@ -39,8 +39,9 @@ Native code, launch permission and credentials stay outside ROM Hub workers. Thi
    or LD_AUDIT.
 4. Open a game from that RomM source and choose **On-Demand: Download & Play**
    beside **Argosy Launcher setup** and **Open in RomM** in the game's action row.
-   In **Hub > Ecosystem**, Argosy Launcher's **Find a game for local On-Demand**
-   opens the ROMarr library; it does not launch Argosy or pick a game for you.
+   After the reviewed companion is enabled, Argosy Launcher's
+   **Find a game for local On-Demand** in **Hub > Ecosystem** opens the
+   ROMarr library; it does not launch Argosy or pick a game for you.
    Argosy Launcher setup opens its separate Android companion configuration.
    Argosy does not need to be installed or connected for local On-Demand play.
    ROMarr refuses games with sibling files and doesn't start a second request
@@ -80,9 +81,11 @@ you play. If a process is killed unexpectedly, remove any abandoned
 beside the ROM are temporary too; use an emulator configured with a separate
 persistent save directory for play you want to keep.
 
-Validation so far uses the real ROMarr loopback HTTP route with a simulated
-native engine and configured-launch callback. No actual Linux emulator session,
-physical device, or real ROM was used.
+Automated coverage includes a simulated engine. Separately, the private
+Ubuntu 24.04 x86_64 package proof completed an authenticated local download and
+played a synthetic MIT-licensed test cartridge through the distribution-signed
+mGBA core. See the [isolated package proof](ROM-HUB-COMPANION-RELEASE-HANDOFF.md#private-opt-in-linux-bundle).
+This is not streaming, a public installer, or other-device playback proof.
 
 
 ## Platform coverage
@@ -93,7 +96,8 @@ this first Play button is opt-in on a Linux desktop only.
 
 | Target | ROMarr host integration status |
 | --- | --- |
-| Linux x86_64 / ARM64 | Local web action staged; native packaging and actual emulator playback still need proof on each architecture. |
+| Linux x86_64 | Private Ubuntu bundle played the test cartridge; public packaging and distribution are not verified. |
+| Linux ARM64 | Native host packaging and emulator playback not verified. |
 | SteamOS x86_64 / ARM64 | Same Linux contract; no Gaming Mode or Steam Deck launch/packaging verification yet. |
 | Windows x86_64 / ARM64 | HTTP fixture passes on Windows with the engine mocked; signed native dependency loading and Windows launch setup are not enabled. |
 | macOS Intel / Apple silicon | Trusted native library packaging, signing and local launch adapter not wired. |

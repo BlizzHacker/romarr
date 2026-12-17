@@ -7,10 +7,16 @@ import pytest
 from romarr import ui
 
 
-@pytest.mark.parametrize(("scheme", "eligible"), [("http", False), ("https", False), ("https", True)])
-def test_game_local_on_demand_action_beside_argosy(scheme, eligible):
+@pytest.mark.parametrize(("scheme", "eligible", "companion"), [
+    ("http", False, "enabled"),
+    ("https", False, None),
+    ("https", False, "installed"),
+    ("https", True, "enabled"),
+])
+def test_game_local_on_demand_action_beside_argosy(scheme, eligible, companion):
     pw = pytest.importorskip("playwright.sync_api")
     requests = []
+    discovery = []
 
     def fixture(route):
         parsed = urlsplit(route.request.url)
@@ -22,6 +28,11 @@ def test_game_local_on_demand_action_beside_argosy(scheme, eligible):
         if path == "/api/v1/ecosystem":
             return route.fulfill(json={"categories": {"Companions": [
                 {"name": "Argosy Launcher", "repo": "https://example.test/argosy", "blurb": "Android companion"}]}})
+        if path == "/api/v1/hub/host-companion":
+            discovery.append(route.request.method)
+            if companion is None:
+                return route.fulfill(status=404, json={})
+            return route.fulfill(json={"adapter_id": "romm-on-demand", "status": companion})
         if path == "/api/v1/game/detail":
             return route.fulfill(json={"title": "Fixture", "item": {"id": "17"}, "library_id": "owned-romm",
                                        "in_library": True, "romm_url": "https://example.test/rom/17"})
@@ -76,7 +87,8 @@ def test_game_local_on_demand_action_beside_argosy(scheme, eligible):
         page.evaluate("location.hash = 'ecosystem'")
         pw.expect(page.get_by_role("heading", name="Argosy Launcher")).to_be_visible()
         navigation = page.get_by_role("button", name="Find a game for local On-Demand")
-        if scheme == "https":
+        assert discovery == (["GET"] if scheme == "https" else [])
+        if scheme == "https" and companion == "enabled":
             pw.expect(navigation).to_be_visible()
             assert navigation.evaluate("(b) => b.closest('.pcard').querySelector('h4').textContent === 'Argosy Launcher'")
             navigation.click()

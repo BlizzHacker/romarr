@@ -8831,8 +8831,15 @@ RENDER.capabilities=async()=>{
 };
 
 RENDER.ecosystem=async()=>{
-  const d=await j('/api/v1/ecosystem').catch(()=>({categories:{}}));
-  const igir=await j('/api/v1/hub/igir').catch(()=>({}));
+  const route=ROUTE_SPEC;
+  const [d,igir,companion]=await Promise.all([
+    j('/api/v1/ecosystem').catch(()=>({categories:{}})),
+    j('/api/v1/hub/igir').catch(()=>({})),
+    localDemandOrigin()?fetch('/api/v1/hub/host-companion',{credentials:'same-origin',cache:'no-store'})
+      .then(r=>r.ok?r.json():null).catch(()=>null):null
+  ]);
+  if(ROUTE_SPEC!==route)return;
+  const demandEnabled=companion?.adapter_id==='romm-on-demand'&&companion.status==='enabled';
   const cats=d.categories||{};
   let activeTab='all';
   const tabs=[
@@ -8857,7 +8864,7 @@ RENDER.ecosystem=async()=>{
         rel="noopener noreferrer" style="text-decoration:none">Docs / Site</a>`:''}
       ${p.install?`<button class="btn ghost" data-copy="${esc(p.install)}"
         title="${esc(p.install)}">Copy install</button>`:''}
-      ${localDemandOrigin()&&p.name==='Argosy Launcher'?`<button type="button" class="btn ghost" id="eco-find-demand"
+      ${demandEnabled&&p.name==='Argosy Launcher'?`<button type="button" class="btn ghost" id="eco-find-demand"
         title="Choose a RomM game to check if local On-Demand is available">Find a game for local On-Demand</button>`:''}
     </div></div>`;
   const paint=()=>{
