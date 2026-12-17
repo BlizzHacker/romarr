@@ -34,6 +34,22 @@ HTTPS. Native playback separately requires the exact native library hash,
 owner-controlled paths, a configured trusted emulator and a supported RomM
 library. The native library and ROM Hub wheel carry their own license notices.
 Do not publish this private proof bundle as a production package.
+
+Ubuntu 24.04 x86_64, Python 3.12, venv/pip, openssl, curl and SQLite runtime,
+OpenSSL, libstdc++, libgcc, and libseccomp2 are expected. From the extracted
+bundle directory, as a regular user, prepare this isolated preview:
+  python3 -m venv .venv
+  .venv/bin/python -m pip download --index-url https://pypi.org/simple --only-binary=:all: --require-hashes --no-deps --find-links wheelhouse --dest wheelhouse -r preview-requirements.txt
+  .venv/bin/python -m pip install --no-index --find-links wheelhouse --only-binary=:all: --require-hashes --no-deps -r preview-requirements.txt
+  umask 077
+  openssl req -x509 -nodes -newkey rsa:2048 -days 7 -subj /CN=127.0.0.1 -addext subjectAltName=IP:127.0.0.1 -keyout preview-key.pem -out preview-cert.pem
+  .venv/bin/python -I -B launch_on_demand_linux_preview.py --enable-companion-preview --initialize --state "$PWD/preview-state" --tls-cert preview-cert.pem --tls-key preview-key.pem
+For restarts, omit --initialize. Use the displayed HTTPS loopback address
+only. This local certificate is not trusted automatically: verify its SHA256
+fingerprint before accepting an exception for this preview only, or use
+curl --cacert preview-cert.pem. Do not change system trust or use -k.
+This launcher starts the setup/UI preview; its separate RomM/emulator
+configuration is not enabled by this package. To stop, use Ctrl-C.
 """
 
 
@@ -91,6 +107,8 @@ def stage(native: Path, hub: Path, out: Path) -> None:
             raise ValueError("The reviewed regular ROMarr source pin is not empty")
         f.write_text(source.replace(EMPTY, f"{EMPTY[:-1]}{{{DESCRIPTOR_SHA!r}}})"),
                      encoding="utf-8", newline="\n")
+        copyfile(repo / "scripts/launch_on_demand_linux_preview.py", package / "launch_on_demand_linux_preview.py")
+        copyfile(repo / "scripts/on-demand-linux-preview-requirements.txt", package / "preview-requirements.txt")
         (package / "README-PREVIEW.txt").write_text(OWNER_ONLY, encoding="utf-8")
         (package / "ROMARR-SOURCE.txt").write_text(f"{ROMARR_REV}\n", encoding="ascii")
         out.mkdir(mode=0o700)
