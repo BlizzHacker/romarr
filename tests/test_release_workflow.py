@@ -101,6 +101,13 @@ def test_rehearsal_uses_matching_packaging_checkout(name):
         assert '--branch "$DEFAULT_BRANCH" --wait-minutes 60 --check-zip' in publish_branch
 
 
+def test_packaging_patch_survives_pr_creation_failure():
+    job = jobs()["packaging-pr"]
+    _, after_open = job.split("pipeline/scripts/release/open_packaging_pr.sh main packaging.patch", 1)
+    assert "if: ${{ !cancelled() && steps.bump.outputs.changed != '0' && hashFiles('packaging.patch') != '' }}" in after_open
+    assert "name: packaging-patch\n          path: packaging.patch" in after_open
+
+
 def test_only_publishing_jobs_see_publishing_secrets():
     for name, job in jobs().items():
         secrets = set(re.findall(r"secrets\.([A-Z0-9_]+)", job)) - {"GITHUB_TOKEN"}
@@ -421,6 +428,16 @@ def test_the_packaging_pr_step_saves_a_patch_and_stops_when_it_must(tmp_path):
     nopat = run("open_packaging_pr.sh", str(work), str(tmp_path / "nopat.patch"), tmp_path=tmp_path, DRY_RUN="false",
                 RELEASE_PAT_SET="false", **common)
     assert "RELEASE_PAT is not set" in nopat.stdout and "+two" in (tmp_path / "nopat.patch").read_text()
+    fake_gh = tmp_path / "gh"
+    fake_gh.write_text("#!/usr/bin/env bash\nprintf 'HTTP 401: Bad credentials\\n' >&2\nexit 1\n")
+    fake_gh.chmod(0o755)
+    bad_pat = run(
+        "open_packaging_pr.sh", str(work), str(tmp_path / "badpat.patch"),
+        tmp_path=tmp_path, check=False, DRY_RUN="false", RELEASE_PAT_SET="true",
+        PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", **common,
+    )
+    assert bad_pat.returncode != 0 and "HTTP 401" in bad_pat.stderr
+    assert "+two" in (tmp_path / "badpat.patch").read_text()
     assert git(work, "branch", "--list", "release/*").stdout.strip() == ""
 
 
