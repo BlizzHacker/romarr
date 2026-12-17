@@ -37,18 +37,33 @@ const window={confirm:()=>CONFIRM};
 const advancedToggleMarkup=prefix=>'<button id="'+prefix+'-advanced-toggle">Show Advanced</button>';
 const bindAdvancedToggle=()=>{};
 const calls=[];
+let finishRepair;
 const j=async(url,options)=>{
   calls.push({url,method:options?.method||'GET',body:options?.body?JSON.parse(options.body):null});
   if(url.endsWith('/report'))return REPORT;
   if(url.endsWith('/doctor/scan'))return DOCTOR;
   if(url.endsWith('/upgrades/revisions'))return REVISIONS;
-  if(url.endsWith('/health/fix'))return REPAIR;
+  if(url.endsWith('/health/fix')){
+    if(ACTION==='return-during-repair')return new Promise(resolve=>{finishRepair=resolve;});
+    return REPAIR;
+  }
   throw new Error('Unexpected API: '+url);
 };
 %s
 (async()=>{
   await RENDER.health();
   if(ACTION==='backup')await backup.onclick();
+  if(ACTION==='return-during-repair'){
+    const repairTask=backup.onclick();
+    pageVersion++;
+    await RENDER.health();
+    if(backup.disabled!==true)throw new Error('Duplicate repair was enabled');
+    if($('#health-recheck').disabled)throw new Error('Report refresh was disabled');
+    if(!$('#health-findings').innerHTML)throw new Error('Findings are unavailable during repair');
+    finishRepair(REPAIR);
+    await repairTask;
+    await new Promise(resolve=>setImmediate(resolve));
+  }
   if(ACTION==='repair')await repair.onclick();
   if(ACTION==='doctor')await $('#run-library-doctor').onclick();
   if(ACTION==='revisions')await $('#run-rev-upgrades').onclick();
@@ -138,8 +153,8 @@ def test_compression_and_revision_use_existing_server_fields():
     assert result["calls"][-1]["url"] == "/api/v1/doctor/scan"
     result = run_health(REPORT, "revisions", revisions={
         "scanned": 1, "upgradeable_count": 1,
-        "opportunities": [{"title": "Game", "platform": "psx", "current_tier": "beta"}]})
-    assert "Potential Upgrades" in result["revisions"] and "Game" in result["revisions"]
+        "opportunities": [{"title": "Copper Canyon Prototype", "platform": "psx", "current_tier": "beta"}]})
+    assert "Potential Upgrades" in result["revisions"] and "<b>Copper Canyon Prototype</b>" in result["revisions"]
     assert result["calls"][-1]["url"] == "/api/v1/upgrades/revisions"
 
 
@@ -148,3 +163,13 @@ def test_invalid_scan_does_not_claim_a_healthy_library():
     assert "Library Scan Failed" in result["doctor"] and "100/100" not in result["doctor"]
     result = run_health(REPORT, "revisions", revisions={"error": "No connection"})
     assert "Revision Scan Failed" in result["revisions"]
+
+
+def test_returning_to_health_reads_report_while_repair_is_pending():
+    """Show findings during an in-flight repair and refresh once it settles."""
+    result = run_health(REPORT, "return-during-repair")
+    assert [call["url"] for call in result["calls"]] == [
+        "/api/v1/health/report", "/api/v1/health/fix",
+        "/api/v1/health/report", "/api/v1/health/report",
+    ]
+    assert not result["disabled"]

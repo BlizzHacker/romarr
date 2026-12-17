@@ -111,7 +111,29 @@ final class HealthSupportDownload {
     }
     if(total<4||(expected>=0&&total!=expected))throw new IOException();
    }
-   try(java.util.zip.ZipFile zip=new java.util.zip.ZipFile(staged)){if(zip.size()==0)throw new IOException();}
+   try(java.util.zip.ZipFile zip=new java.util.zip.ZipFile(staged)){
+    if(zip.size()==0)throw new IOException();
+    byte[] buffer=new byte[65536];
+    long expanded=0;
+    var entries=zip.entries();
+    while(entries.hasMoreElements()){
+     check(current,profile,generation);
+     var entry=entries.nextElement();
+     if(entry.getSize()<0||entry.getSize()>MAX_BYTES-expanded)throw new IOException();
+     java.util.zip.CRC32 crc=new java.util.zip.CRC32();
+     long size=0;
+     try(InputStream in=zip.getInputStream(entry)){
+      int n;
+      while((n=in.read(buffer))!=-1){
+       check(current,profile,generation);
+       expanded+=n;size+=n;
+       if(expanded>MAX_BYTES||size>entry.getSize())throw new IOException();
+       crc.update(buffer,0,n);
+      }
+     }
+     if(size!=entry.getSize()||crc.getValue()!=entry.getCrc())throw new IOException();
+    }
+   }
    check(current,profile,generation);
    ParcelFileDescriptor descriptor=activity.getContentResolver().openFileDescriptor(target,"wt",current.cancellation);
    if(descriptor==null)throw new IOException();

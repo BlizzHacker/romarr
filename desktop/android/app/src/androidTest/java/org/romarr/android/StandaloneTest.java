@@ -49,9 +49,8 @@ public class StandaloneTest {
   MainActivity activity=(MainActivity)inst.startActivitySync(new android.content.Intent(c,MainActivity.class)
     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
   try{
-   java.lang.reflect.Field webField=MainActivity.class.getDeclaredField("web"),originField=MainActivity.class.getDeclaredField("origin"),
-     adapterField=MainActivity.class.getDeclaredField("healthDownload"),generationField=MainActivity.class.getDeclaredField("navigationGeneration");
-   for(java.lang.reflect.Field field:new java.lang.reflect.Field[]{webField,originField,adapterField,generationField})field.setAccessible(true);
+   java.lang.reflect.Field webField=MainActivity.class.getDeclaredField("web");
+   webField.setAccessible(true);
    android.webkit.WebView web=(android.webkit.WebView)webField.get(activity);
    long deadline=android.os.SystemClock.elapsedRealtime()+60000;
    boolean ready=false;
@@ -76,11 +75,11 @@ public class StandaloneTest {
    inst.addMonitor(monitor);
    // Exercise the native handler and real authenticated HTTP transfer. Use an
    // actual document URI while intercepting only the external picker UI.
-   String origin=(String)originField.get(activity);
-   HealthSupportDownload adapter=(HealthSupportDownload)adapterField.get(activity);
-   int generation=generationField.getInt(activity);
-   inst.runOnMainSync(()->adapter.begin(origin+"/api/v1/health/support-bundle",origin,generation));
-   assertEquals(1,monitor.getHits());
+   inst.runOnMainSync(()->web.evaluateJavascript(
+     "document.querySelector('#health-support-download').click()",null));
+   deadline=android.os.SystemClock.elapsedRealtime()+15000;
+   while(monitor.getHits()==0&&android.os.SystemClock.elapsedRealtime()<deadline)Thread.sleep(100);
+   assertEquals("The WebView download opens the document picker",1,monitor.getHits());
    deadline=android.os.SystemClock.elapsedRealtime()+200000;
    boolean valid=false;
    while(!valid&&android.os.SystemClock.elapsedRealtime()<deadline){

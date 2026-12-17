@@ -15305,14 +15305,14 @@ RENDER.health=async()=>{
   // across route changes; do not replay an ambiguous POST automatically.
   const state=RENDER._healthUiRepair||(RENDER._healthUiRepair={pending:null});
   const buttons=()=>Array.from($('#page').querySelectorAll('[data-fix]'));
-  let reportBusy=false,reportValid=false;
+  let reportBusy=false,reportValid=false,refreshQueued=false;
   const sync=()=>{
     recheck.hidden=reportBusy;
-    recheck.disabled=reportBusy||Boolean(state.pending);
+    recheck.disabled=reportBusy;
     buttons().forEach(btn=>btn.disabled=reportBusy||!reportValid||Boolean(state.pending));
   };
   const refreshReport=async()=>{
-    if(!current()||reportBusy||state.pending)return;
+    if(!current()||reportBusy)return;
     const restoreFocus=document.activeElement===recheck;
     reportBusy=true;reportValid=false;sync();
     summary.innerHTML=statusMarkup('checking','Checking…','',false);
@@ -15345,6 +15345,7 @@ RENDER.health=async()=>{
     }
     bindFixes();reportBusy=false;sync();
     if(restoreFocus&&(document.activeElement===document.body||document.activeElement===recheck))recheck.focus?.();
+    if(refreshQueued){refreshQueued=false;await refreshReport();}
   };
   const showRepairResult=(out,res,backup)=>{
     if(res?.ok===true){
@@ -15444,12 +15445,13 @@ RENDER.health=async()=>{
     </div>${scannedMeta()}${rows?`<ul class="health-revision-list">${rows}</ul>${limit}`:'<p class="help health-result">'+esc(t('No non-retail releases found in the scanned games.'))+'</p>'}`;
   });
   bindFixes();sync();
-  if(state.pending){
-    const pending=state.pending;
-    await pending;
-    if(state.pending===pending)state.pending=null;
+  const pending=state.pending;
+  if(pending)void pending.then(()=>{
     if(!current())return;
-  }
+    sync();
+    if(reportBusy)refreshQueued=true;
+    else void refreshReport();
+  });
   await refreshReport();
 };
 
