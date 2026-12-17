@@ -1679,27 +1679,7 @@ class ROMarr:
             # Derived-from-the-cache chips are a prefix of the truth while
             # the walk runs, and a person looking for a platform the walk
             # has not reached concludes it is unsupported.
-            server_platforms: dict[str, int] = {}
-            for _cfg, backend in self.game_libraries:
-                lister = getattr(backend, "platforms", None)
-                if not callable(lister):
-                    continue
-                try:
-                    for row in lister():
-                        name = row.get("platform") or ""
-                        if name:
-                            server_platforms[name] = (
-                                server_platforms.get(name, 0)
-                                + int(row.get("count") or 0))
-                except Exception as err:      # noqa: BLE001
-                    log.warning("platform list unavailable from %s: %s",
-                                getattr(backend, "name", backend),
-                                err.__class__.__name__)
-            if server_platforms:
-                self._server_platforms = [
-                    {"platform": name, "count": count}
-                    for name, count in sorted(server_platforms.items(),
-                                              key=lambda kv: (-kv[1], kv[0]))]
+            self._refresh_server_platforms()
             # Per library, so the Libraries page can say which one is unhappy
             # and why. A joined string was enough for a log line and no use to
             # a row that has to render one server's state.
@@ -1962,6 +1942,58 @@ class ROMarr:
             message = f"Read {read:,} games in {elapsed}s."
         return status, message
 
+    def _refresh_server_platforms(self) -> None:
+        """Refresh independent source totals, keeping a source's last good list on error."""
+        previous = getattr(self, "_server_platform_snapshot", {})
+        snapshots = {}
+        rows = []
+        for cfg, backend in self.game_libraries:
+            lister = getattr(backend, "platforms", None)
+            if not callable(lister):
+                continue
+            library_id = str(cfg.get("id") or "")
+            source = (library_id, id(backend))
+            try:
+                counts = {}
+                for row in lister():
+                    name = row.get("platform") or ""
+                    if name:
+                        counts[name] = counts.get(name, 0) + int(row.get("count") or 0)
+            except Exception as err:      # noqa: BLE001
+                log.warning("platform list unavailable from %s: %s",
+                            getattr(backend, "name", backend),
+                            err.__class__.__name__)
+                # Retain only if this is the same configured backend object.
+                # A successful empty response and a replacement both clear it.
+                saved = previous.get(source)
+                if saved is None or saved[0] is not backend:
+                    continue
+                counts = saved[1]
+            snapshots[source] = (backend, counts)
+            rows.extend({"library_id": library_id, "platform": name, "count": count}
+                        for name, count in counts.items())
+        self._server_platform_snapshot = snapshots
+        self._server_platforms = rows
+
+    @staticmethod
+    def _library_platform_label(platform: str) -> str:
+        """Group Switch archive slugs with the corresponding catalogue labels."""
+        label = str(platform or "").strip()
+        switch_labels = {
+            "switch": "Nintendo Switch",
+            "switch-2": "Nintendo Switch 2",
+            "nintendo switch": "Nintendo Switch",
+            "nintendo switch 2": "Nintendo Switch 2",
+        }
+        return switch_labels.get(label.casefold(), label)
+
+    @classmethod
+    def _library_platform_key(cls, platform: str) -> str:
+        """Use the catalogue identity for known aliases without rewriting route keys."""
+        label = cls._library_platform_label(platform)
+        known = resolve(label)
+        return known.slug if known is not None else label.casefold()
+
     def library_view(self, platform: str = "", q: str = "",
                      offset: int = 0, limit: int = 120, genre: str = "",
                      region: str = "", decade: str = "", origin: str = "",
@@ -1990,9 +2022,11 @@ class ROMarr:
 
         rows = games
         tags = self.store.item_tags()
-        wanted = str(platform or "").strip().lower()
-        if wanted:
-            rows = [g for g in rows if str(g.platform).lower() == wanted]
+        label = self._library_platform_label
+        if wanted := self._library_platform_key(platform):
+            keys = {name: self._library_platform_key(name)
+                    for name in {g.platform for g in rows}}
+            rows = [g for g in rows if keys[g.platform] == wanted]
         needle = str(q or "").strip().lower()
         if needle:
             rows = [g for g in rows if needle in str(g.name).lower()]
@@ -2064,6 +2098,9 @@ class ROMarr:
         items = []
         for g in page:
             row = asdict(g)
+            display_platform = label(g.platform)
+            if display_platform != g.platform:
+                row["platform_label"] = display_platform
             tag_id = self.game_tag_id(g)
             row.update(tag_id=tag_id, tags=tags.get(tag_id, []))
             slug = self._slug_of(g).casefold()
@@ -2077,8 +2114,14 @@ class ROMarr:
                 row["discs"] = disc_sets_mod.disc_rows(disc_sets[id(g)])
                 row["set_title"] = disc_sets_mod.set_title(g)
             items.append(row)
+        platforms = getattr(self, "_library_platforms", [])
+        selected_platform = next(
+            (row["platform"] for row in platforms
+             if self._library_platform_key(row["platform"]) == wanted), platform
+        ) if wanted else ""
         return {"items": items,
                 "loading": False,
+                **({"selected_platform": selected_platform} if selected_platform else {}),
                 "partial": getattr(self, "_library_partial", False),
                 "scan": scan, "scan_message": scan_message,
                 "total": len(rows),
@@ -2089,7 +2132,7 @@ class ROMarr:
                 "cached_total": len(games),
                 "totals": self.library_split(),
                 "offset": offset,
-                "platforms": getattr(self, "_library_platforms", []),
+                "platforms": platforms,
                 "facets": getattr(self, "_library_facets", {}),
                 "tag_options": sorted({value for values in tags.values() for value in values}),
                 "libraries": names,
@@ -9760,41 +9803,40 @@ class ROMarr:
         """
         from collections import Counter
 
-        snapshot = sorted(shelf, key=lambda g: (str(g.platform).lower(),
+        label = self._library_platform_label
+        snapshot = sorted(shelf, key=lambda g: (label(g.platform).lower(),
                                                 str(g.name).lower()))
-        platforms = Counter(str(g.platform) or "unknown" for g in snapshot)
-        # The same tally split the way the headline is split. A platform chip
-        # reading "Browser 94,415" invited exactly the wrong conclusion --
-        # every one of those is a row for something that is not here, and the
-        # chip looked identical to "Nintendo DS 8,112", which is 8,112 files
-        # on a disk. The split comes from the walked rows rather than the
-        # server because no library server offers a per-platform breakdown of
-        # it; that makes it a prefix while the walk runs, which is why
-        # `cached` travels alongside and the UI says so.
-        on_disk = Counter(str(g.platform) or "unknown" for g in snapshot
-                          if (g.origin or "local") != "cloud")
-        cached_platforms = [
-            {"platform": name, "count": count,
-             "on_disk": on_disk.get(name, 0),
-             "catalogued": count - on_disk.get(name, 0)}
-            for name, count in sorted(platforms.items(),
-                                      key=lambda kv: (-kv[1], kv[0]))]
-        # Prefer the server's own list: it is complete from the first
-        # second, where the cached one grows a platform at a time and hides
-        # everything the walk has not reached yet. `cached` rides along so
-        # the UI can show how much of each platform is browsable now.
-        authoritative = getattr(self, "_server_platforms", None)
-        if authoritative:
-            have = {p["platform"]: p for p in cached_platforms}
-            self._library_platforms = [
-                {**row,
-                 "cached": have.get(row["platform"], {}).get("count", 0),
-                 "on_disk": have.get(row["platform"], {}).get("on_disk", 0),
-                 "catalogued": have.get(row["platform"], {}).get("catalogued", 0)}
-                for row in authoritative]
-        else:
-            self._library_platforms = [{**p, "cached": p["count"]}
-                                       for p in cached_platforms]
+        # Keep source identity in both tallies: a folder library contributes
+        # rows in addition to a server's authoritative count, not inside it.
+        authoritative = getattr(self, "_server_platforms", None) or ()
+        keys = {name: self._library_platform_key(name) or "unknown"
+                for name in {g.platform for g in snapshot}
+                | {row["platform"] for row in authoritative}}
+        labels = {}
+        server_counts = Counter()
+        for row in authoritative:
+            raw = row["platform"]
+            key = keys[raw]
+            labels.setdefault(key, label(raw) or "unknown")
+            server_counts[key, row.get("library_id") or ""] += row["count"]
+        cached_counts, cached, on_disk = Counter(), Counter(), Counter()
+        for game in snapshot:
+            key = keys[game.platform]
+            labels.setdefault(key, label(game.platform) or "unknown")
+            cached_counts[key, game.library_id or ""] += 1
+            cached[key] += 1
+            if (game.origin or "local") != "cloud":
+                on_disk[key] += 1
+        totals = Counter()
+        for key, source in cached_counts.keys() | server_counts.keys():
+            totals[key] += max(cached_counts[key, source], server_counts[key, source])
+        self._library_platforms = sorted(
+            ({"platform": labels[key], "count": total,
+              "cached": cached[key], "on_disk": on_disk[key],
+              "catalogued": cached[key] - on_disk[key]}
+             for key, total in totals.items()),
+            key=lambda row: (-row["count"], row["platform"]),
+        )
 
         # Every other axis worth cutting a 166k-game shelf on, counted once
         # per publish rather than per request. Genre and year only exist for

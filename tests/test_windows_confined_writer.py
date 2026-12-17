@@ -11,12 +11,13 @@ from unittest.mock import patch
 from romarr.file_reports import _PinnedLibrary
 
 def windows_junction(link, target):
-    # Pass paths as data, not interpolated PowerShell syntax.
-    subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
-                    "$ErrorActionPreference='Stop'; New-Item -ItemType Junction "
-                    "-Path $env:ROMARR_TEST_LINK -Target $env:ROMARR_TEST_TARGET | Out-Null"],
-                   env={**os.environ, "ROMARR_TEST_LINK": str(link), "ROMARR_TEST_TARGET": str(target)},
+    # Use CPython's native junction helper without starting PowerShell.
+    # Keep the subprocess bounded; paths are arguments, not executable syntax.
+    subprocess.run([sys.executable, "-I", "-S", "-c",
+                    "import _winapi, sys; _winapi.CreateJunction(sys.argv[1], sys.argv[2])",
+                    str(target), str(link)],
                    capture_output=True, check=True, timeout=10)
+    assert os.lstat(link).st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT
 
 
 @unittest.skipUnless(sys.platform == "win32", "confined Win32 handle semantics")
