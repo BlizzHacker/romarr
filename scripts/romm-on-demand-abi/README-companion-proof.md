@@ -18,3 +18,57 @@ Use fresh random synthetic fixture secrets. Use only process-local overrides for
 ## Exact proof receipt
 
 Two Linux repeats passed via actual API, real native ABI and real mGBA. 240 frames at 160×144; 233 nonuniform. Expected frame SHA 225d840117b1bec5148138824298f330967c5b73dd77f743298824dbd604a95c. Receipt SHA 53f4d68eb4cee4f748e941c251020bb430d60101023e0dea1022fa6f40adb844. Separate Windows Edge proof used actual buttons with a synthetic controller. This proves staged Download & Play for a licensed test cartridge, not streaming before full transfer, public availability, other platforms, personal libraries or commercial game support.
+
+
+## Ubuntu packaged Download & Play proof (Linux x86_64 only)
+
+Verified twice in an unprivileged Ubuntu 24.04 x86_64 scratch environment.
+Nothing was installed into the operating system. The test used a scratch copy
+of ROMarr `329e5c8`, the published and attested ROM Hub `0.1.0rc1` wheel,
+and the compiled descriptor digest in that copy only. There was no runtime
+override of the reader or pin; the repository default remains empty.
+
+- [joonboi’s MIT-licensed engine](https://github.com/joonboi/RomM-On-Demand/tree/d2967c60596eba4451b16b88ba9c0f2bf56d0b78):
+  exact source revision `d2967c60596eba4451b16b88ba9c0f2bf56d0b78`,
+  archive SHA-256
+  `b572f7e25e4dce4e8b655a88ad386a446886097d4c5428ef81753a918c411efd`.
+  Locally compiled ABI 1 library SHA-256:
+  `cd76ce574a7a6bb18c973cc3bc777a60f9ee824a3e42b05207f8c38c40702629`.
+  This is not a hash for an upstream prebuilt.
+- Ubuntu archive-signed packages: GCC `13.3.0-6ubuntu2~24.04.1`,
+  libretro mGBA `0.10.2+dfsg-1.1build3`, SQLite, libcurl, OpenSSL and
+  nlohmann-json. Packages were downloaded without installing, checked against
+  Ubuntu's apt SHA-256 records, and extracted to scratch. The package receipt
+  SHA-256 is `ac769d8a75284bb114030a2c87b16eb242e0bc33a58856a6ae6f14ea7c4cfa3e`.
+- The MIT Mooneye test cartridge and mGBA interface header are the exact
+  authorized inputs listed above. No retail ROM, BIOS, or credentials.
+
+Use the same frame harness and HTTPS fixture above. Build the engine as a
+release C++17 shared library using its checked-in `src/exports.map` and
+ABI 1 SONAME, linking Ubuntu SQLite, OpenSSL and libcurl. Stage the verified
+public wheel and fixed descriptor using the
+[release handoff](../../docs/ROM-HUB-COMPANION-RELEASE-HANDOFF.md). In the
+scratch package, compile only that reviewed descriptor digest; leave public
+source unchanged. The fixture reads the descriptor from the fixed package
+path and does not substitute the reader. Baseline the frame harness directly
+against the test cartridge, then invoke the emulator through the local HTTPS
+launch endpoint; require the same frame checksum and deleted staged cartridge.
+
+Use an unprivileged private user, mount and network namespace with only
+loopback enabled. Bind the test CA and owner-controlled scratch path inside
+the namespace only. The ROMarr process uses the default native loader; its
+custom loader-override rejection was verified rather than disabled. Only
+the independent emulator fixture process receives the path for its
+distribution-extracted core.
+
+Observed sequence: TLS password login, Install, pre-enable launch refusal,
+Enable, launch accepted, real authenticated RomM byte-range transfer, real
+mGBA emulator, staged-file cleanup. All 240 frames were 160×144; 233 were
+nonuniform. Baseline and routed frame SHA-256:
+`225d840117b1bec5148138824298f330967c5b73dd77f743298824dbd604a95c`.
+Playback receipt SHA-256:
+`b5ebe7ddcf3be10591750d2d89214c184a14770deac77a560e2a2420164bcf6f`.
+
+This is staged Download & Play, not pre-completion streaming. It does not
+establish a distributed native installer, signed mobile package, production
+companion pin, support for other operating systems, or retail-game behavior.

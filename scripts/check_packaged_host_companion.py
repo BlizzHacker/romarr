@@ -20,6 +20,8 @@ from stage_published_host_companion import DESCRIPTOR_SHA
 
 
 def smoke():
+    if not __debug__:
+        raise RuntimeError("Assertions must be enabled for the packaged smoke check")
     expected = frozenset({DESCRIPTOR_SHA})
     if host_companion._REVIEWED_PACKAGE_DIGESTS != expected:
         raise RuntimeError("Run against an isolated preview with only the reviewed RC digest")
