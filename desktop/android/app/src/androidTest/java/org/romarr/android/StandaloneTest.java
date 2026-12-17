@@ -19,6 +19,79 @@ public class StandaloneTest {
   while((n=in.read(buffer))!=-1) out.write(buffer,0,n);
   return out.toByteArray();
  }
+
+ @Test public void healthSupportDownloadRequiresExactOriginAndDistinctPicker() throws Exception {
+  String origin="http://127.0.0.1:8765",path="/api/v1/health/support-bundle";
+  assertTrue(HealthSupportDownload.allowed(origin+path,origin));
+  assertTrue(HealthSupportDownload.allowed("https://romarr.example"+path,"https://romarr.example"));
+  assertFalse(HealthSupportDownload.allowed("http://127.0.0.1:8766"+path,origin));
+  assertFalse(HealthSupportDownload.allowed(origin+path+"?key=x",origin));
+  assertFalse(HealthSupportDownload.allowed(origin+path+"#extra",origin));
+  assertFalse(HealthSupportDownload.allowed(origin+"/api/v1/backup",origin));
+  assertFalse(HealthSupportDownload.allowed("http://user@127.0.0.1:8765"+path,origin));
+  assertNotEquals(WebDialogs.FILE_CHOOSER,HealthSupportDownload.REQUEST);
+  assertNotEquals(10,HealthSupportDownload.REQUEST);
+  assertNotEquals(11,HealthSupportDownload.REQUEST);
+ }
+
+ @Test public void healthPageAndSupportZipWorkOnDevice() throws Exception {
+  android.app.Instrumentation inst=InstrumentationRegistry.getInstrumentation();
+  Context c=inst.getTargetContext();
+  File library=new File(c.getFilesDir(),"library");library.mkdirs();
+  File target=File.createTempFile("health-device-test-",".zip",library);
+  android.net.Uri selected=FileProvider.getUriForFile(c,c.getPackageName()+".files",target);
+  android.content.IntentFilter filter=new android.content.IntentFilter(android.content.Intent.ACTION_CREATE_DOCUMENT);
+  filter.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+  filter.addDataType("application/zip");
+  android.app.Instrumentation.ActivityMonitor monitor=new android.app.Instrumentation.ActivityMonitor(
+    filter,new android.app.Instrumentation.ActivityResult(android.app.Activity.RESULT_OK,
+      new android.content.Intent().setData(selected)),true);
+  MainActivity activity=(MainActivity)inst.startActivitySync(new android.content.Intent(c,MainActivity.class)
+    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+  try{
+   java.lang.reflect.Field webField=MainActivity.class.getDeclaredField("web");
+   webField.setAccessible(true);
+   android.webkit.WebView web=(android.webkit.WebView)webField.get(activity);
+   long deadline=android.os.SystemClock.elapsedRealtime()+60000;
+   boolean ready=false;
+   while(!ready&&android.os.SystemClock.elapsedRealtime()<deadline){
+    java.util.concurrent.atomic.AtomicBoolean loaded=new java.util.concurrent.atomic.AtomicBoolean();
+    inst.runOnMainSync(()->loaded.set(web.getUrl()!=null&&web.getUrl().startsWith("http://127.0.0.1:")&&web.getProgress()==100));
+    ready=loaded.get();if(!ready)Thread.sleep(100);
+   }
+   assertTrue("Local WebView loaded",ready);
+   inst.runOnMainSync(()->web.evaluateJavascript("location.hash='#health'",null));
+   boolean pageReady=false;
+   while(!pageReady&&android.os.SystemClock.elapsedRealtime()<deadline){
+    java.util.concurrent.CountDownLatch latch=new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.atomic.AtomicReference<String> value=new java.util.concurrent.atomic.AtomicReference<>("");
+    inst.runOnMainSync(()->web.evaluateJavascript(
+      "Boolean(document.querySelector('#health-title')&&document.querySelector('#health-recheck:not([hidden])')&&document.querySelector('#health-support-download'))",
+      response->{value.set(response);latch.countDown();}));
+    assertTrue(latch.await(5,java.util.concurrent.TimeUnit.SECONDS));
+    pageReady="true".equals(value.get());if(!pageReady)Thread.sleep(100);
+   }
+   assertTrue("Native WebView renders the Health report and download control",pageReady);
+   inst.addMonitor(monitor);
+   // Exercise the native handler and real authenticated HTTP transfer. Use an
+   // actual document URI while intercepting only the external picker UI.
+   inst.runOnMainSync(()->web.evaluateJavascript(
+     "document.querySelector('#health-support-download').click()",null));
+   deadline=android.os.SystemClock.elapsedRealtime()+15000;
+   while(monitor.getHits()==0&&android.os.SystemClock.elapsedRealtime()<deadline)Thread.sleep(100);
+   assertEquals("The WebView download opens the document picker",1,monitor.getHits());
+   deadline=android.os.SystemClock.elapsedRealtime()+200000;
+   boolean valid=false;
+   while(!valid&&android.os.SystemClock.elapsedRealtime()<deadline){
+    try(java.util.zip.ZipFile zip=new java.util.zip.ZipFile(target)){valid=zip.size()>0;}
+    catch(IOException ignored){}
+    if(!valid)Thread.sleep(100);
+   }
+   assertTrue("Selected document contains a real authenticated support ZIP",valid);
+  }finally{
+   inst.removeMonitor(monitor);inst.runOnMainSync(activity::finish);target.delete();
+  }
+ }
  @Test public void bundledServerAndStdlibWorkWithoutExternalPython() throws Exception {
   Context c=InstrumentationRegistry.getInstrumentation().getTargetContext();
   String base=Python.getInstance().getModule("android_backend").callAttr("start",c.getFilesDir().getAbsolutePath()).toString();
