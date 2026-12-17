@@ -12841,11 +12841,22 @@ class ROMarr:
                         | set(MANUAL_EXTENSIONS.get(platform.slug, ()))
                         | set(FolderLibrary.ARCHIVES) | ZIP_ARCHIVES)
         }
-        return (path for path in root.rglob("*")
-                if path.suffix.lower() in extensions
-                and not any(part.startswith(".romarr-import-")
-                            for part in path.relative_to(root).parts[:-1])
-                and not path.is_symlink() and path.is_file())
+        def raise_walk_error(err: OSError) -> None:
+            # Path.rglob can silently skip an unreadable subtree. An audit
+            # must not mistake a partial listing for a complete inventory.
+            raise err
+
+        try:
+            root.stat()
+        except FileNotFoundError:
+            return
+        for folder, dirs, names in os.walk(root, onerror=raise_walk_error):
+            dirs[:] = [name for name in dirs if not name.startswith(".romarr-import-")]
+            parent = Path(folder)
+            for name in names:
+                path = parent / name
+                if path.suffix.lower() in extensions and stat.S_ISREG(path.lstat().st_mode):
+                    yield path
 
     def audit_platforms(self) -> list[dict[str, str]]:
         """List platforms with at least one file eligible for this audit."""
@@ -12931,7 +12942,8 @@ class ROMarr:
         self._audit_scope = (audit_id, library_root, root.resolve())
         state = {"status": "running", "platform": platform.slug,
                  "audit_id": audit_id, "deep_chd": bool(deep_chd),
-                 "scanned": 0, "total": 0, "current": "", "bytes_done": 0,
+                 "scanned": 0, "attempted": 0, "skipped": 0, "total": 0,
+                 "current": "", "bytes_done": 0,
                  "verified": 0, "bad": 0, "unknown": 0, "unavailable": 0,
                  "shared_tracks": 0,
                  "bad_files": [], "unknown_files": [], "duplicates": [], "archive_skipped": 0,
@@ -12948,6 +12960,7 @@ class ROMarr:
             from .compressatorium import (DOLPHIN_CONTAINERS, DOLPHIN_PLATFORMS,
                                           verify_dolphin_image_detailed)
             from .library_doctor import _parse_cue_tracks, _parse_gdi_tracks, _parse_m3u_tracks
+            from .hashes import Entry
             from .quarantine import raw_sha1
             disc_client = self._disc_match_client(platform.slug)
             dolphin_cache = getattr(self, "_dolphin_audit_cache", None)
@@ -12982,23 +12995,25 @@ class ROMarr:
                     except OSError:
                         pass
                     sheet_tracks_by_dir[parent] = owned
+                if not owned:
+                    return False
                 try:
                     return os.path.normcase(str(fpath.resolve())) in owned
                 except OSError:
                     return False
             verified_archives = {}
-            # Replace this platform's hashes rather than accumulating them,
-            # so a re-audit after a cleanup does not leave netplay offering
-            # dumps that are no longer on disk.
-            self.hashes.clear_platform(platform.slug)
+            index_entries: list[Entry] = []
             try:
-                files = sorted(self._audit_files(root, platform))[:50_000]
-            except OSError as err:
-                state.update(status="failed", error=str(err))
-                return
+                root_before = root.stat()
+            except FileNotFoundError:
+                root_before = None
+            # Inventory first, then hash one file at a time. Keep a single,
+            # deterministic ordering so duplicate keepers cannot change by page.
+            files = sorted(self._audit_files(root, platform))
             state["total"] = len(files)
             inspect_archive = not platform.archive_is_the_rom or platform.slug in CHIP_ARCHIVES
             for path in files:
+                state["attempted"] += 1
                 state["current"] = path.name
                 suffix = path.suffix.lower()
                 archive = suffix in ZIP_ARCHIVES or suffix in EXTERNAL_ARCHIVES
@@ -13009,7 +13024,10 @@ class ROMarr:
                 disc_sha = ""
                 digest = None
                 try:
-                    st_before = path.stat()
+                    st_before = path.lstat()
+                    if not stat.S_ISREG(st_before.st_mode):
+                        state["skipped"] += 1
+                        continue
                     before = archive_file_stamp(st_before)
                     if archive and inspect_archive:
                         digest = hash_file(path)
@@ -13052,10 +13070,24 @@ class ROMarr:
                                     verdict = Match(UNKNOWN, detail=dreason)
                                     is_unavailable = dreason in ("tool missing", "timeout", "read error")
                                 dolphin_cache[dkey] = (verdict, is_unavailable, disc_sha)
-                    after = archive_file_stamp(path.stat())
+                    after = archive_file_stamp(path.lstat())
+                    if before != after:
+                        state["skipped"] += 1
+                        continue
+                    sha = (digest or {}).get("sha1", "")
+                    # Reuse the single-pass SHA-1 when no copier header was
+                    # stripped. Check the stamp after any second read as well.
+                    raw_size = st_before.st_size
+                    if (archive and sha) or is_chd or (
+                            sha and header_size(suffix, raw_size) == 0):
+                        raw_sha = sha
+                    else:
+                        raw_sha = raw_sha1(path)
+                    if after != archive_file_stamp(path.lstat()):
+                        state["skipped"] += 1
+                        continue
                 except OSError:
-                    continue
-                if before != after:
+                    state["skipped"] += 1
                     continue
                 state["scanned"] += 1
                 if skipped:
@@ -13069,25 +13101,6 @@ class ROMarr:
                     state["unknown"] += 1
                 else:
                     state["unknown"] += 1
-                sha = (digest or {}).get("sha1", "")
-                # Reuse the single-pass SHA-1 when no copier header was stripped;
-                # only re-hash if a header was skipped. Skip physical full-file
-                # hashing for non-verifiable CHDs to avoid reading gigabytes twice.
-                try:
-                    final = path.stat()
-                    raw_size = final.st_size
-                    if archive and sha:
-                        raw_sha = sha
-                    elif is_chd:
-                        raw_sha = sha
-                    elif sha and header_size(suffix, raw_size) == 0:
-                        raw_sha = sha
-                    else:
-                        raw_sha = raw_sha1(path)
-                except OSError:
-                    continue
-                if after != archive_file_stamp(final):
-                    continue
                 state["bytes_done"] += raw_size
                 relative = path.relative_to(library_root).as_posix()
                 if verdict.status == BAD_DUMP:
@@ -13107,10 +13120,9 @@ class ROMarr:
                 if archive_hashes and verdict.status == VERIFIED:
                     verified_archives[path] = (after, archive_hashes)
                 if sha or disc_sha:
-                    self.hashes.add(
+                    index_entries.append(Entry(
                         disc_sha or sha, verdict.game or path.stem, platform.slug,
-                        verdict.status == VERIFIED,
-                        relative, physical_sha1=raw_sha)
+                        verdict.status == VERIFIED, relative, raw_sha))
                 if raw_sha:
                     if _is_sheet_referenced(path):
                         state["shared_tracks"] += 1
@@ -13128,12 +13140,30 @@ class ROMarr:
                                     "size": raw_size})
                         else:
                             seen[key] = (relative, cur_game)
-            self.hashes.save(strict=True)
-            self._archive_audit_hashes[platform.slug] = verified_archives
-            state["status"] = "done"
-            state["indexed"] = len(self.hashes)
-            state["finished"] = datetime.now(timezone.utc)\
-                .isoformat(timespec="seconds")
+            finished = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            with self._audit_quarantine_lock:
+                current_library = self.library.resolve()
+                current_root = platform_dir(
+                    current_library, platform, platform_folders=self.platform_folders())
+                try:
+                    root_after = root.stat()
+                except FileNotFoundError:
+                    root_after = None
+                def root_id(info):
+                    return (info.st_dev, info.st_ino) if info is not None else None
+                root_changed = (self._audit_scope != (audit_id, current_library, current_root.resolve())
+                                or root_id(root_before) != root_id(root_after)
+                                or (root_after is None and platform.slug in self.hashes.platforms()))
+                if state["skipped"] or root_changed:
+                    detail = ("The platform folder changed or is unavailable."
+                              if root_changed else "Some files changed or could not be read.")
+                    state.update(status="partial", error=detail, current="", finished=finished)
+                    return
+                # Publish only a complete, persisted platform replacement.
+                # Other platforms can keep updating while this audit hashes.
+                self.hashes.replace_platform(platform.slug, index_entries)
+                self._archive_audit_hashes[platform.slug] = verified_archives
+                state.update(status="done", current="", indexed=len(self.hashes), finished=finished)
             log.info("audit of %s: %d scanned, %d verified, %d bad, "
                      "%d unknown, %d duplicate(s); %d dump(s) now known to "
                      "netplay", platform.slug,
@@ -13163,8 +13193,8 @@ class ROMarr:
     def duplicate_quarantine_state(self) -> dict:
         from .quarantine import manifests, preview
         audit = dict(self._audit_state or {})
-        return {"preview": preview(audit.get("duplicates") or []),
-                "manifests": manifests(self.library)}
+        duplicates = (audit.get("duplicates") or []) if audit.get("status") == "done" else []
+        return {"preview": preview(duplicates), "manifests": manifests(self.library)}
 
     def quarantine_duplicates(self, platform_slug: str,
                               candidates: list[dict]) -> dict:

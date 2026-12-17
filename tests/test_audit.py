@@ -37,6 +37,11 @@ def test_failed_hash_save_releases_the_audit_gate(tmp_path):
     service = _svc(tmp_path)
     other = _svc(tmp_path / "other")
     service.dats = DatIndex()
+    old_sha = "a" * 40
+    service.hashes.add(old_sha, "Previously indexed", "snes", True, "snes/old.smc")
+    service.hashes.save(strict=True)
+    saved = service.hashes.path.read_bytes()
+    (service.library / "snes").mkdir(parents=True)
 
     index_temp_path = service.hashes.path.with_suffix(service.hashes.path.suffix + ".tmp")
     index_temp_path.parent.mkdir(parents=True, exist_ok=True)
@@ -47,6 +52,8 @@ def test_failed_hash_save_releases_the_audit_gate(tmp_path):
         assert not service._audit_thread.is_alive()
         assert service._audit_state["status"] == "failed"
         assert other._audit_state == {}
+        assert service.hashes.by_sha1(old_sha).name == "Previously indexed"
+        assert service.hashes.path.read_bytes() == saved
         assert service._audit_state["finished"]
         assert not service._audit_blocks_rename("snes")
         assert service.restore_duplicate("missing", "missing")["error"] != (
@@ -56,6 +63,7 @@ def test_failed_hash_save_releases_the_audit_gate(tmp_path):
     service.audit_library("snes")
     service._audit_thread.join(timeout=5)
     assert service._audit_state["status"] == "done"
+    assert service.hashes.by_sha1(old_sha) is None
 
 
 def test_the_audit_distinguishes_size_collisions_and_duplicates(tmp_path):
@@ -267,7 +275,7 @@ def test_audit_and_quarantine_work_with_custom_platform_folders(tmp_path):
 
 
 def test_audit_keeps_library_root_snapshot_if_library_changes_mid_audit(tmp_path, monkeypatch):
-    """Changing svc.library mid-audit must not raise ValueError on path.relative_to."""
+    """Finish counting the original shelf without publishing it into a new scope."""
     import hashlib
     import zlib
     import romarr.dat as dat_mod
@@ -284,6 +292,10 @@ def test_audit_keeps_library_root_snapshot_if_library_changes_mid_audit(tmp_path
     index = DatIndex()
     index.add(parse_dat(xml))
     svc.dats = index
+    old_sha = "9" * 40
+    svc.hashes.add(old_sha, "Last complete", "snes", True, "snes/previous.smc")
+    svc.hashes.save(strict=True)
+    saved = svc.hashes.path.read_bytes()
 
     shelf = tmp_path / "lib" / "snes"
     shelf.mkdir(parents=True)
@@ -304,12 +316,16 @@ def test_audit_keeps_library_root_snapshot_if_library_changes_mid_audit(tmp_path
     out = svc.audit_library("snes")
     assert "error" not in out
     state = _wait_done(svc)
-    assert state["status"] == "done"
+    assert state["status"] == "partial"
+    assert "changed" in state["error"]
     assert state["scanned"] == 3
     assert state["verified"] == 2
     assert state["bad"] == 0
     assert state["unknown"] == 1
     assert len(state["duplicates"]) == 1
+    assert svc.hashes.by_sha1(old_sha).name == "Last complete"
+    assert svc.hashes.path.read_bytes() == saved
+    assert svc.duplicate_quarantine_state()["preview"]["groups"] == []
 
 
 def _zip_dat_index(entries):

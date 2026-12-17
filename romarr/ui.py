@@ -9307,7 +9307,7 @@ RENDER.stats=async()=>{
       const data=response?.ok?await response.json().catch(()=>null):null;
       clearTimeout(deadline);
       if(!current()||token!==generation)return;
-      if(data&&(!data.error||['failed','stale'].includes(data.status))){
+      if(data&&(!data.error||['failed','stale','partial'].includes(data.status))){
         notice.hidden=true;
         paint(data);
         if(isRunning(data))timer=setTimeout(()=>refresh(token),2000);
@@ -9467,6 +9467,14 @@ RENDER.stats=async()=>{
       return;
     }
     const platform=esc(maintenanceTitle(a.platform));
+    if(a.status==='partial'){
+      const coverage=a.total?' · '+num(a.scanned??0)+' of '+num(a.total)+' files checked':'';
+      out.innerHTML='<div class="stats-maintenance-head stats-audit-heading"><h4>'+platform+'</h4>'
+        +'<span class="stats-maintenance-status warn" role="status">Incomplete'+coverage+'</span></div>'
+        +'<p class="help warn">'+esc(a.error||'Some files could not be checked.')
+        +' The previous hash index was kept. Run Audit again before quarantining files.</p>';
+      return;
+    }
     if(auditRunning){
       const prog=a.total?`${num(a.scanned??0)} of ${num(a.total)} files`:`${num(a.scanned??0)} scanned`;
       const cur=a.current?` · ${esc(a.current)}`:'';

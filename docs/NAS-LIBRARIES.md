@@ -22,6 +22,45 @@ a universal fix: the available sharing options depend on the Docker Desktop
 version and Mac configuration. Check Docker's settings and test with one small
 platform folder before scanning the full collection.
 
+## Batocera Amiga games are missing
+
+Start with one known working game, not a rename or rescan of the whole
+collection. Keep the original Batocera folders and files where they are.
+
+- **Check the mount first.** From the container or host that runs each app,
+  confirm it can read the same game file. For example, if your RomM layout
+  uses a `roms/` folder under its library root, check
+  `docker exec romm ls -l /romm/library/roms/amiga500`. Use the actual
+  container name, mounted path and platform folder for your setup. See
+  [RomM’s folder structure guide](https://docs.romm.app/latest/getting-started/folder-structure/).
+- **If the game is missing from RomM:** check the installed RomM version and
+  scan output first. Current RomM’s
+  [platform alias list](https://docs.romm.app/latest/platforms/supported-platforms/)
+  maps Batocera’s `amiga500`, `amiga600`, `amiga1200` and `amiga4000` to
+  `amiga`, and keeps `amigacd32` under `amiga-cd32`. If your installed
+  version doesn’t recognize those folders, see the
+  [configuration guide for your version](https://docs.romm.app/latest/reference/configuration-file/)
+  for a `system.platforms` binding. If the platform is visible but a file is
+  not, check exclusions, permissions and scan output; a platform alias
+  cannot fix any of those.
+- **To isolate RomM from the file test:** add a **Folder** library under
+  **Settings → Libraries** in ROMarr. Point it at the parent of the platform
+  folders as ROMarr sees it, not the path visible only on Batocera. For a
+  read-only smoke check, use a small mounted test folder and open **Library**
+  to see what appears. Do not run import, rename, conversion or cleanup on
+  the collection to diagnose a missing game.
+- **Check the filename and disc files.** Examples recognized by ROMarr’s
+  folder scanner include classic Amiga `.adf`, `.hdf`, `.ipf`, `.lha`
+  (including WHDLoad packages with that extension) and `.zip`. CD32 is a
+  separate platform; examples include `.chd`, `.iso` and complete
+  `.cue`/`.bin` sets. A file appearing in ROMarr proves it is listed, not
+  that its contents, metadata, firmware or emulator are ready to play.
+
+Keep MAME separate from Amiga troubleshooting. If the small test still
+fails, report the exact ROMarr/RomM versions, redacted mount and folder
+paths, one game filename including its extension, and whether the issue
+is missing from the catalogue or fails only when launched.
+
 ## Slow reads and temporary storage errors
 
 The Library page shows how many games ROMarr has read and how long the scan
