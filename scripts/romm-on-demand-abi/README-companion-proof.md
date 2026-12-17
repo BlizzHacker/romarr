@@ -72,3 +72,30 @@ Playback receipt SHA-256:
 This is staged Download & Play, not pre-completion streaming. It does not
 establish a distributed native installer, signed mobile package, production
 companion pin, support for other operating systems, or retail-game behavior.
+
+
+## Build-only Linux x86_64 distribution receipt
+
+The local recipe below builds a reviewable native output; it is not run by
+ordinary ROMarr builds, doesn't install packages, and doesn't publish. Prepare
+the exact upstream source archive and the Ubuntu 24.04 packages from signed
+Ubuntu archive records, as above. The script validates the supplied files
+against the reviewed source digest and checked-in package lock before use.
+
+```sh
+bash scripts/romm-on-demand-abi/build-linux-amd64-receipt.sh \
+  /path/to/pinned-source.tar.gz /path/to/downloaded-debs /path/to/new-scratch-output
+(cd /path/to/new-scratch-output && sha256sum --check SHA256SUMS)
+```
+
+Output includes only the native library, upstream copyright/license, notice,
+build-input lock, and build receipt. Ubuntu and emulator dependencies aren't
+distributed. The receipt captures source, compiler, recipe, dependency lock,
+ELF dependencies and output digests. It is not a signed publisher attestation.
+A future release job should sign the complete output set from a reviewed
+workflow before it can be independently approved for packaging.
+
+Two independent scratch builds matched byte-for-byte at native SHA-256
+`a5224a21973122e40e912a5df89413d2b6c9595b15100a603a6fe91df62be73e`.
+A mismatched source was refused without output. The new library also passed
+the same no-egress HTTPS -> mGBA Download & Play fixture, not streaming.
