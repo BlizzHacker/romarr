@@ -15337,7 +15337,7 @@ RENDER.health=async()=>{
       const counts=r.findings.reduce((acc,f)=>(acc[f.severity]++,acc),{error:0,warning:0,info:0});
       const heading=[[counts.error,'Problem','Problems'],[counts.warning,'Warning','Warnings'],[counts.info,'Note','Notes']]
         .filter(([n])=>n>0).map(([n,one,many])=>fmt(n)+' '+t(n===1?one:many)).join(', ')
-        ||(r.status==='ok'?t('All Checks Passed'):r.summary);
+        ||(r.summary||(r.status==='ok'?t('System Health'):''));
       summary.innerHTML=statusMarkup({ok:'current',warning:'warning',error:'failed'}[r.status],heading,'',false)
         +reportMeta(fmt(r.checks_run)+' '+t('checks completed in')+' '+r.took_seconds+' s',backupAge,r.generated_at);
       findings.innerHTML=groupedFindings(r.findings);

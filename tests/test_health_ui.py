@@ -124,7 +124,8 @@ def test_a_report_renders_every_finding_with_its_fix_buttons():
 
 def test_a_healthy_report_says_nothing_needs_attention():
     result = run_health(REPORT)
-    assert "All Checks Passed" in result["summary"]
+    assert REPORT["summary"] in result["summary"]
+    assert "All Checks Passed" not in result["summary"]
     assert result["findings"] == ""
 
 

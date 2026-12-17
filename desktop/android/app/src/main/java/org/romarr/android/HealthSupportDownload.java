@@ -18,13 +18,28 @@ final class HealthSupportDownload {
  static final int REQUEST=13;
  private static final long MAX_BYTES=64L*1024*1024;
  private final MainActivity activity;
+ private static final String UNCONFIRMED_DOCUMENT="unconfirmed_document";
+ private final android.content.SharedPreferences saveRecord;
  private final ExecutorService worker=Executors.newSingleThreadExecutor();
  private final ScheduledExecutorService watchdog=Executors.newSingleThreadScheduledExecutor();
  private volatile boolean closed,busy;
  private String pendingUrl,pendingOrigin;
  private int pendingGeneration;
  private volatile Transfer transfer;
- HealthSupportDownload(MainActivity activity){this.activity=activity;}
+ HealthSupportDownload(MainActivity activity){
+  this.activity=activity;
+  saveRecord=activity.getSharedPreferences("health_support_download",Activity.MODE_PRIVATE);
+ }
+ private boolean acknowledgeUnconfirmedSave(){
+  String destination=saveRecord.getString(UNCONFIRMED_DOCUMENT,null);
+  if(destination==null)return true;
+  new android.app.AlertDialog.Builder(activity)
+   .setTitle("Previous support ZIP was not confirmed")
+   .setMessage("Check the selected document and remove it if it is empty or incomplete.\n\n"+destination)
+   .setPositiveButton("Acknowledge",(dialog,which)->saveRecord.edit().remove(UNCONFIRMED_DOCUMENT).apply())
+   .setNegativeButton("Cancel",null).show();
+  return false;
+ }
  static boolean allowed(String url,String origin){
   try{
    URI uri=new URI(url),base=new URI(origin);
@@ -39,6 +54,7 @@ final class HealthSupportDownload {
  void begin(String url,String origin,int generation){
   if(closed||busy||pendingUrl!=null)return;
   if(!allowed(url,origin)){notice("This download is not supported in the app.");return;}
+  if(!acknowledgeUnconfirmedSave())return;
   pendingUrl=url;pendingOrigin=origin;pendingGeneration=generation;
   try{
    activity.startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -53,6 +69,10 @@ final class HealthSupportDownload {
   pendingUrl=null;pendingOrigin=null;
   if(result!=Activity.RESULT_OK||data==null||data.getData()==null)return;
   Uri target=data.getData();
+  if("content".equals(target.getScheme())&&!saveRecord.edit()
+      .putString(UNCONFIRMED_DOCUMENT,target.toString()).commit()){
+   notice("The save could not be tracked. Check the selected document before trying again.");return;
+  }
   if(closed||busy||url==null||expected!=generation||!profile.equals(origin)||!allowed(url,origin)
       ||!"content".equals(target.getScheme())){
    notice("The connection changed. Try downloading the support bundle again.");return;
@@ -148,11 +168,13 @@ final class HealthSupportDownload {
      while(bytes.hasRemaining()){check(current,profile,generation);channel.write(bytes);}
     }
    }
-   check(current,profile,generation);notice("Support bundle saved.");
+   check(current,profile,generation);
+   saveRecord.edit().remove(UNCONFIRMED_DOCUMENT).apply();
+   notice("Support bundle saved.");
   }catch(Exception e){
    // Never delete a provider-selected URI. Alert about any incomplete output.
    notice(writing?"The ZIP could not be saved completely. Remove the incomplete file and try again."
-       :"The ZIP could not be downloaded. Try again.");
+       :"The ZIP could not be downloaded. The selected document may be empty.");
   }finally{
    if(expiry!=null)expiry.cancel(false);
    if(task!=null)task.connection.disconnect();
