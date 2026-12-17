@@ -99,3 +99,27 @@ Two independent scratch builds matched byte-for-byte at native SHA-256
 `a5224a21973122e40e912a5df89413d2b6c9595b15100a603a6fe91df62be73e`.
 A mismatched source was refused without output. The new library also passed
 the same no-egress HTTPS -> mGBA Download & Play fixture, not streaming.
+
+
+### Build-only GitHub proof
+
+`romm-on-demand-linux-build-proof.yml` is manual-dispatch-only on the project
+main or dedicated preview branch once GitHub recognizes the workflow on the
+default branch. It builds the same locked Linux x86_64 ABI
+using the Ubuntu archive-signed snapshot from 2026-12-10 UTC. The APT config
+and historical snapshot exception are confined to scratch; exact checked-in
+package hashes and the upstream archive hash are still mandatory.
+
+The build job has read-only source access and no signing or publishing
+permissions. A separate hosted job validates the exact six regular output
+files and their manifest, then requests GitHub provenance attestations without
+checking out source or executing the native library. The workflow uploads only
+a seven-day CI artifact; it neither creates a tag nor release, and ordinary
+ROMarr packages don't consume it.
+
+Verify any artifact under review with GitHub CLI: check each file against
+`SHA256SUMS` (and attest the manifest itself), using repository
+`BlizzHacker/romarr`, exact source ref and SHA, signer workflow
+`BlizzHacker/romarr/.github/workflows/romm-on-demand-linux-build-proof.yml`,
+and `--deny-self-hosted-runners`. The local receipt is not a GitHub
+attestation. Runtime playback and CI build provenance are separate checks.
