@@ -167,7 +167,7 @@ def test_invalid_scan_does_not_claim_a_healthy_library():
 
 def test_returning_to_health_reads_report_while_repair_is_pending():
     """Show findings during an in-flight repair and refresh once it settles."""
-    result = run_health(REPORT, "return-during-repair")
+    result = run_health({**REPORT, "status": "error", "findings": [finding()]}, "return-during-repair")
     assert [call["url"] for call in result["calls"]] == [
         "/api/v1/health/report", "/api/v1/health/fix",
         "/api/v1/health/report", "/api/v1/health/report",
