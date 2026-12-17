@@ -2,12 +2,25 @@ name: RomM On Demand Linux build-only provenance
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - feat/romm-on-demand-local-play
+    paths:
+      - '.github/workflows/romm-on-demand-linux-build-proof.yml'
 
 permissions: {}
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/romm-on-demand-local-play'
+    if: >-
+      github.repository_id == '1314859463' &&
+      github.repository == 'BlizzHacker/romarr' &&
+      github.actor_id == '272658442' &&
+      ((github.event_name == 'workflow_dispatch' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/romm-on-demand-local-play')) ||
+      (github.event_name == 'push' &&
+      github.ref == 'refs/heads/feat/romm-on-demand-local-play' &&
+      github.event.forced == false && github.event.deleted == false && github.event.created == false))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     permissions:

@@ -103,9 +103,12 @@ the same no-egress HTTPS -> mGBA Download & Play fixture, not streaming.
 
 ### Build-only GitHub proof
 
-`romm-on-demand-linux-build-proof.yml` is manual-dispatch-only on the project
-main or dedicated preview branch once GitHub recognizes the workflow on the
-default branch. It builds the same locked Linux x86_64 ABI
+`romm-on-demand-linux-build-proof.yml` may run from an ordinary, existing
+owner-preview-branch push only when that workflow file itself changes, in
+the canonical repository and by its exact owner account. Forks, pull requests,
+branch creation, tag and force pushes do not activate this route. The owner
+can also manually dispatch it on the project main or preview branch once the
+workflow is on the default branch. It builds the same locked Linux x86_64 ABI
 using the Ubuntu archive-signed snapshot from 2026-12-10 UTC. The APT config
 and historical snapshot exception are confined to scratch; exact checked-in
 package hashes and the upstream archive hash are still mandatory.
