@@ -469,3 +469,61 @@ def test_failed_platform_refresh_retains_counts_only_for_the_same_source(tmp_pat
     assert refresh_counts() == {"SNES": 101}
     s.game_libraries = []
     assert refresh_counts() == {}
+
+def test_active_platform_survives_a_server_label_change_and_can_be_cleared(
+        tmp_path, managed_chromium):
+    from urllib.parse import parse_qs, urlsplit
+
+    from romarr import ui
+
+    service = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json")})
+    games = [
+        Game(id="local", name="Local", platform="snes", library_id="folder"),
+        Game(id="other", name="Other game", platform="nes", library_id="folder"),
+    ]
+    service._publish_library(games, "", partial=False)
+    requests = []
+
+    def fixture(route):
+        url = urlsplit(route.request.url)
+        if url.path == "/":
+            return route.fulfill(content_type="text/html", body=ui.page())
+        if url.path == "/api/v1/game" and "offset" in url.query:
+            platform = parse_qs(url.query).get("platform", [""])[0]
+            requests.append(platform)
+            return route.fulfill(json=service.library_view(platform=platform))
+        if url.path == "/api/platforms":
+            return route.fulfill(json=[])
+        if url.path.startswith("/api/"):
+            return route.fulfill(json={})
+        return route.abort()
+
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    try:
+        page.route("**/*", fixture)
+        page.goto("http://romarr.test/#library")
+        selector = page.get_by_role("combobox", name="All platforms")
+        selector.select_option("snes")
+        pw.expect(selector).to_have_value("snes")
+        assert requests[-1] == "snes"
+
+        service._server_platforms = [{"platform": "Super Nintendo", "count": 10,
+                                      "library_id": "romm"}]
+        service._publish_library(games, "", partial=True)
+        page.evaluate("RENDER.library()")
+        pw.expect(selector).to_have_value("Super Nintendo")
+        pw.expect(page.locator('[data-plat="Super Nintendo"]')).not_to_have_class(
+            "btn ghost")
+        assert requests[-1] == "snes"
+
+        service._server_platforms = []
+        service._publish_library([games[1]], "", partial=False)
+        page.evaluate("RENDER.library()")
+        pw.expect(selector).to_have_value("snes")
+        selector.select_option("")
+        pw.expect(selector).to_have_value("")
+        pw.expect(page.get_by_text("Other game", exact=True)).to_be_visible()
+        assert requests[-1] == ""
+    finally:
+        page.close()

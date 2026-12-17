@@ -2114,8 +2114,14 @@ class ROMarr:
                 row["discs"] = disc_sets_mod.disc_rows(disc_sets[id(g)])
                 row["set_title"] = disc_sets_mod.set_title(g)
             items.append(row)
+        platforms = getattr(self, "_library_platforms", [])
+        selected_platform = next(
+            (row["platform"] for row in platforms
+             if self._library_platform_key(row["platform"]) == wanted), platform
+        ) if wanted else ""
         return {"items": items,
                 "loading": False,
+                **({"selected_platform": selected_platform} if selected_platform else {}),
                 "partial": getattr(self, "_library_partial", False),
                 "scan": scan, "scan_message": scan_message,
                 "total": len(rows),
@@ -2126,7 +2132,7 @@ class ROMarr:
                 "cached_total": len(games),
                 "totals": self.library_split(),
                 "offset": offset,
-                "platforms": getattr(self, "_library_platforms", []),
+                "platforms": platforms,
                 "facets": getattr(self, "_library_facets", {}),
                 "tag_options": sorted({value for values in tags.values() for value in values}),
                 "libraries": names,
