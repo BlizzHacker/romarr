@@ -9105,7 +9105,13 @@ RENDER.stats=async()=>{
       <p class="help stats-full-help">Find bad dumps and exact duplicates. To check files inside 7z or RAR archives, you need bsdtar.</p>
       <div class="row stats-controls stats-action-row">
         <select id="au-plat" aria-label="Audit platform" disabled><option value="" disabled selected hidden>Loading platforms…</option></select>
-        <button class="btn ghost" id="au-go" disabled>Audit</button></div>
+        <button class="btn ghost" id="au-go" disabled>Audit</button>
+        <button class="btn ghost" id="au-add" disabled>Add to Batch</button>
+        <button class="btn ghost" id="au-start-batch" hidden>Start Batch</button>
+        <button class="btn ghost" id="au-clear-batch" hidden>Clear Selection</button>
+        <button class="btn ghost" id="au-clear-pending" hidden>Stop After Current</button></div>
+      <p class="help" id="au-selection" role="status" hidden></p>
+      <ul id="au-batch-status" aria-label="Audit batch status" aria-live="polite" hidden></ul>
       <p class="help" id="au-platform-note" role="status" hidden></p>
       <div id="au-out" class="stats-maintenance-results"></div>
       <div id="au-quarantine"></div>
@@ -9152,6 +9158,10 @@ RENDER.stats=async()=>{
   });
   const auditPlatform=$('#au-plat'), auditButton=$('#au-go'), platformNote=$('#au-platform-note');
   let auditRunning=false,auditStarting=false,loadingAuditPlatforms=false,quarantineBusy=false;
+  const auditSelection=new Map(), auditAdd=$('#au-add'), batchStart=$('#au-start-batch');
+  const batchClear=$('#au-clear-batch'), pendingClear=$('#au-clear-pending');
+  const batchStatus=$('#au-batch-status'), batchSelection=$('#au-selection');
+  let auditPending=false, pendingBusy=false;
   const maintenanceRequest=async(url,options,timeout,requireSuccess=false)=>{
     const controller=new AbortController();
     const deadline=setTimeout(()=>controller.abort(),timeout);
@@ -9163,7 +9173,23 @@ RENDER.stats=async()=>{
       clearTimeout(deadline);
     }
   };
-  const syncAuditButton=()=>{auditButton.disabled=auditPlatform.disabled||!auditPlatform.value||auditRunning||auditStarting||quarantineBusy;};
+  const syncAuditButton=()=>{
+    const busy=auditRunning||auditStarting||quarantineBusy||pendingBusy;
+    auditButton.disabled=auditPlatform.disabled||!auditPlatform.value||busy;
+    auditAdd.disabled=auditButton.disabled||auditSelection.has(auditPlatform.value)||auditSelection.size>=20;
+    batchStart.hidden=batchClear.hidden=batchSelection.hidden=!auditSelection.size;
+    batchStart.disabled=batchClear.disabled=busy;
+    pendingClear.hidden=!auditPending;
+    pendingClear.disabled=pendingBusy||auditStarting;
+    batchSelection.textContent=auditSelection.size
+      ?'Selected (one at a time): '+[...auditSelection.values()].join(', '):'';
+  };
+  auditAdd.onclick=()=>{
+    if(auditAdd.disabled)return;
+    auditSelection.set(auditPlatform.value,auditPlatform.selectedOptions[0].textContent);
+    syncAuditButton();
+  };
+  batchClear.onclick=()=>{auditSelection.clear();syncAuditButton();};
   auditPlatform.addEventListener('change',()=>{
     if(auditPlatform.value)statsInputs.set('au-plat',auditPlatform.value);
     syncAuditButton();
@@ -9459,7 +9485,16 @@ RENDER.stats=async()=>{
       clearAuditSelection();
       ++auditRevision;
     }
-    auditRunning=a?.status==='running';
+    const batch=Array.isArray(a?.batch)?a.batch:[];
+    auditPending=batch.some(row=>row.status==='queued');
+    auditRunning=a?.status==='running'||auditPending;
+    const stateNames={queued:'Queued',running:'Auditing',done:'Complete',
+      partial:'Incomplete',failed:'Failed',cancelled:'Not started'};
+    batchStatus.hidden=!batch.length;
+    const markup=batch.map(row=>'<li>'+esc(maintenanceTitle(row.platform))+' · '
+      +esc(stateNames[row.status]||row.status)
+      +(row.reason?' · '+esc(row.reason):'')+'</li>').join('');
+    if(batchStatus.innerHTML!==markup)batchStatus.innerHTML=markup;
     syncAuditButton();
     if(!a||!a.status||a.status==='never run'){out.replaceChildren();return;}
     if(a.status==='failed'||a.status==='stale'){
@@ -9475,7 +9510,7 @@ RENDER.stats=async()=>{
         +' The previous hash index was kept. Run Audit again before quarantining files.</p>';
       return;
     }
-    if(auditRunning){
+    if(auditRunning && a.status==='running'){
       const prog=a.total?`${num(a.scanned??0)} of ${num(a.total)} files`:`${num(a.scanned??0)} scanned`;
       const cur=a.current?` · ${esc(a.current)}`:'';
       out.innerHTML='<div class="stats-maintenance-head stats-audit-heading"><h4>'+platform+'</h4><span class="stats-maintenance-status" role="status">'
@@ -9578,11 +9613,22 @@ RENDER.stats=async()=>{
     if(next)next.onclick=()=>{auditDuplicateOffset=Math.min(allDupes.length-1,auditDuplicateOffset+pageSize);paintAudit(a);};
   };
   refreshQuarantine();
-  const auditWatch=watchMaintenance('/api/v1/audit',$('#au-out'),paintAudit,a=>a.status==='running');
+  const auditWatch=watchMaintenance('/api/v1/audit',$('#au-out'),paintAudit,
+    a=>a.status==='running'||a.batch?.some(row=>row.status==='queued'));
   auditWatch.refresh();
-  auditButton.onclick=async()=>{
-    const platform=auditPlatform.value;
-    if(!platform||auditButton.disabled)return;
+  pendingClear.onclick=async()=>{
+    if(pendingClear.disabled||!auditPending)return;
+    pendingBusy=true;
+    syncAuditButton();
+    auditWatch.stop();
+    const result=await maintenanceRequest('/api/v1/audit',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify({action:'clear_pending'})},15000);
+    if(!current())return;
+    pendingBusy=false;
+    if(!result||result.error)toast(result?.error||'Could not confirm that the pending audits were stopped.');
+    auditWatch.refresh();
+  };
+  const startAudit=async(payload)=>{
     auditStarting=true;
     ++auditRevision;
     clearAuditSelection();
@@ -9591,7 +9637,7 @@ RENDER.stats=async()=>{
     auditWatch.stop();
     const a=await maintenanceRequest('/api/v1/audit',{method:'POST',
       headers:{'content-type':'application/json'},
-      body:JSON.stringify({platform})},15000);
+      body:JSON.stringify(payload)},15000);
     if(!current())return;
     auditStarting=false;
     if(!a||a.error){
@@ -9600,8 +9646,17 @@ RENDER.stats=async()=>{
       auditWatch.refresh();
       return;
     }
+    if(payload.platforms)auditSelection.clear();
     paintAudit(a);
-    if(a.status==='running')auditWatch.refresh();
+    if(auditRunning)auditWatch.refresh();
+  };
+  auditButton.onclick=()=>{
+    if(auditButton.disabled)return;
+    startAudit({platform:auditPlatform.value});
+  };
+  batchStart.onclick=()=>{
+    if(batchStart.disabled||!auditSelection.size)return;
+    startAudit({platforms:[...auditSelection.keys()]});
   };
 
   const rnOut=$('#rn-out'), rnJournals=$('#rn-journals');

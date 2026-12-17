@@ -1074,6 +1074,8 @@ class ROMarr:
         self._quarantine_revision = 0
         self._audit_state: dict = {}
         self._audit_thread = None
+        self._audit_batch: list[dict] = []
+        self._audit_pending: list[tuple] = []
         self._audit_platform_lock = threading.Lock()
         self._audit_platform_thread = None
         self._audit_platform_snapshot = None
@@ -12904,12 +12906,71 @@ class ROMarr:
                 self._audit_platform_thread.start()
         return {"status": "running", "platforms": []}
 
-    def audit_library(self, platform_slug: str, *, deep_chd: bool = False) -> dict:
-        """Start an audit while excluding concurrent library mutations."""
-        with self._audit_quarantine_lock:
-            return self._start_library_audit(platform_slug, deep_chd=deep_chd)
+    def _audit_status_locked(self) -> dict:
+        status = dict(self._audit_state) or {"status": "never run"}
+        if self._audit_batch:
+            status["batch"] = [dict(row) for row in self._audit_batch]
+        return status
 
-    def _start_library_audit(self, platform_slug: str, *, deep_chd: bool = False) -> dict:
+    def audit_status(self) -> dict:
+        with self._audit_quarantine_lock:
+            return self._audit_status_locked()
+
+    def clear_pending_audits(self) -> dict:
+        """Stop after the current platform; never interrupt a hash or index write."""
+        with self._audit_quarantine_lock:
+            self._audit_pending.clear()
+            for row in self._audit_batch:
+                if row["status"] == "queued":
+                    row["status"] = "cancelled"
+            return self._audit_status_locked()
+
+    def audit_library(self, platform_slug: str, *, deep_chd: bool = False,
+                      platforms=None) -> dict:
+        """Start a single audit or an explicitly requested serial batch."""
+        with self._audit_quarantine_lock:
+            if self._audit_thread is not None and self._audit_thread.is_alive():
+                return {**self._audit_status_locked(), "error": "an audit is already running"}
+            if platforms is None:
+                resolved = resolve(platform_slug)
+                if resolved is None:
+                    return {"error": f"unknown platform: {platform_slug!r}"}
+                selected = [resolved]
+            else:
+                if (platform_slug or not isinstance(platforms, list)
+                        or not 1 <= len(platforms) <= 20):
+                    return {"error": "provide a list of 1 to 20 audit platforms"}
+                selected = [resolve(value) if isinstance(value, str) and len(value) <= 100
+                            else None for value in platforms]
+                if any(item is None for item in selected):
+                    return {"error": "unknown audit platform"}
+                if len({item.slug for item in selected}) != len(selected):
+                    return {"error": "each audit platform can be selected only once"}
+            if self.dats is None:
+                return {"error": "no DATs loaded -- set the DAT directory under "
+                                 "Settings -> Media Management first"}
+            library = self.library.resolve()
+            folders = self.platform_folders() or {}
+            roots = [platform_dir(library, item, platform_folders=folders).resolve()
+                     for item in selected]
+            if len(set(roots)) != len(roots) or any(
+                    parent in child.parents for parent in roots for child in roots):
+                return {"error": "audit platforms must use distinct, non-overlapping folders"}
+            self._audit_batch = ([{"platform": item.slug, "status": "queued"}
+                                  for item in selected] if len(selected) > 1 else [])
+            self._audit_pending = [(row, deep_chd, library, root, self.dats)
+                                    for row, root in zip(self._audit_batch[1:], roots[1:])]
+            started = self._start_library_audit(
+                selected[0].slug, deep_chd=deep_chd,
+                batch_row=self._audit_batch[0] if self._audit_batch else None)
+            if "status" not in started:
+                self._audit_batch.clear()
+                self._audit_pending.clear()
+                return started
+            return self._audit_status_locked()
+
+    def _start_library_audit(self, platform_slug: str, *, deep_chd: bool = False,
+                             batch_row: dict | None = None) -> dict:
         """Verify what is already on the shelf, one platform at a time.
 
         The import path verifies files at the border; this walks files that
@@ -12925,9 +12986,6 @@ class ROMarr:
         """
         import threading as _threading
 
-        if self._audit_thread is not None and self._audit_thread.is_alive():
-            return {"error": "an audit is already running",
-                    **self._audit_state}
         platform = resolve(platform_slug)
         if platform is None:
             return {"error": f"unknown platform: {platform_slug!r}"}
@@ -12950,6 +13008,8 @@ class ROMarr:
                  "started": datetime.now(timezone.utc).isoformat()}
         self._audit_state = state
         dats = self.dats
+        if batch_row is not None:
+            batch_row["status"] = "running"
 
         def run():
             from .audit_archive import (CHIP_ARCHIVES, EXTERNAL_ARCHIVES, ZIP_ARCHIVES,
@@ -13179,6 +13239,10 @@ class ROMarr:
                 log.exception("library audit failed for %s", platform.slug)
                 state.update(status="failed", error=f"Library audit failed ({type(err).__name__}).",
                              finished=datetime.now(timezone.utc).isoformat())
+            finally:
+                if batch_row is not None:
+                    with self._audit_quarantine_lock:
+                        self._advance_library_audit_batch(batch_row, state)
 
         self._audit_thread = _threading.Thread(
             target=finish, name="romarr-audit", daemon=True)
@@ -13188,7 +13252,35 @@ class ROMarr:
             log.exception("could not start library audit")
             state.update(status="failed", error="Could not start the library audit.",
                          finished=datetime.now(timezone.utc).isoformat())
+            if batch_row is not None:
+                self._advance_library_audit_batch(batch_row, state)
         return dict(state)
+
+    def _advance_library_audit_batch(self, row: dict, state: dict) -> None:
+        row.update(status=state["status"], scanned=state["scanned"], total=state["total"])
+        if not self._audit_pending:
+            return
+        if state["status"] == "done":
+            next_row, deep, library, root, dats = self._audit_pending.pop(0)
+            try:
+                current_library = self.library.resolve()
+                current_root = platform_dir(
+                    current_library, next_row["platform"],
+                    platform_folders=self.platform_folders()).resolve()
+                if (current_library == library and current_root == root and self.dats is dats):
+                    started = self._start_library_audit(
+                        next_row["platform"], deep_chd=deep, batch_row=next_row)
+                    if "status" in started:
+                        return
+                    reason = started["error"]
+                else:
+                    reason = "The library location or DATs changed."
+            except (OSError, RuntimeError):
+                reason = "The queued platform folder is unavailable."
+            next_row.update(status="cancelled", reason=reason)
+        for pending, *_ in self._audit_pending:
+            pending.update(status="cancelled", reason="The preceding platform did not complete.")
+        self._audit_pending.clear()
 
     def duplicate_quarantine_state(self) -> dict:
         from .quarantine import manifests, preview
@@ -13212,7 +13304,7 @@ class ROMarr:
             if kind not in categories:
                 return {"error": "unknown audit quarantine category"}
             state = self._audit_state or {}
-            if state.get("status") != "done" or state.get("platform") != platform_slug:
+            if self._audit_pending or state.get("status") != "done" or state.get("platform") != platform_slug:
                 return {"error": "run a completed audit for this platform first"}
             if ((kind == "bad-dump" or audit_id is not None)
                     and audit_id != state.get("audit_id")
@@ -13267,7 +13359,7 @@ class ROMarr:
         """Restore a quarantined file and its checked index evidence."""
         with self._audit_quarantine_lock:
             from .quarantine import restore
-            if self._audit_state.get("status") == "running":
+            if self._audit_pending or self._audit_state.get("status") == "running":
                 return {"error": "wait for the current library audit to finish"}
             try:
                 self._quarantine_revision = getattr(self, "_quarantine_revision", 0) + 1
@@ -18665,8 +18757,7 @@ def make_handler(service: ROMarr):
                     return self._json(200, service.audit_platform_snapshot())
                 return self._json(200, service.audit_platforms())
             if route.path == "/api/v1/audit":
-                return self._json(200, dict(service._audit_state)
-                                  or {"status": "never run"})
+                return self._json(200, service.audit_status())
             if route.path == "/api/v1/audit/quarantine":
                 return self._json(200, service.duplicate_quarantine_state())
             if route.path == "/api/v1/audit/renames":
@@ -20398,9 +20489,12 @@ def make_handler(service: ROMarr):
                     str(body.get("manifest_id") or ""),
                     str(body.get("entry_id") or "")))
             if route.path == "/api/v1/audit":
+                if body.get("action") == "clear_pending":
+                    return self._json(200, service.clear_pending_audits())
                 return self._json(200, service.audit_library(
                     str(body.get("platform") or ""),
                     deep_chd=bool(body.get("deep_chd")),
+                    platforms=body.get("platforms"),
                 ))
             if route.path == "/api/v1/queue/import-plan":
                 return self._json(200, service.queue_import_plan(int(body.get("index", -1)), body))
