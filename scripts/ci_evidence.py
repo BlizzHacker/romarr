@@ -22,7 +22,7 @@ import subprocess
 import sys
 from time import sleep
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 import xml.etree.ElementTree as ET
 
 REPOSITORY = "BlizzHacker/romarr"
@@ -58,44 +58,53 @@ def read(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+class NoMetadataRedirect(HTTPRedirectHandler):
+    """Reject redirects: live source metadata must come from the exact route."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+urlopen = build_opener(NoMetadataRedirect()).open
+
+
 def api(path):
-    """Read live official repository metadata using the appropriate credential."""
+    """Read live official repository metadata, with one quota-only fallback."""
+    pr_route = re.fullmatch(r"pulls/[1-9][0-9]{0,6}", path)
+    ref_route = re.fullmatch(r"commits/refs/(heads|tags)/[A-Za-z0-9._/-]+", path)
+    if not (pr_route or ref_route) or ".." in path:
+        raise ValueError("invalid source metadata route")
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "ROMarr-CI-evidence"}
-    # Public fork PRs can read this endpoint without an Actions token.
-    public_pr = (os.environ.get("CI_EVIDENCE_PUBLIC_PR") == "true"
-                 and re.fullmatch(r"pulls/[1-9][0-9]{0,6}", path))
     token = os.environ.get("GH_TOKEN")
-    if token and not public_pr:
-        headers["Authorization"] = "Bearer " + token
+    public_pr = pr_route and os.environ.get("CI_EVIDENCE_PUBLIC_PR") == "true"
+    authorized = bool(token and not public_pr)
     url = "https://api.github.com/repos/" + REPOSITORY + "/" + path
-    request = Request(url, headers=headers)
     delays = (2, 4, 0)
     attempt = 0
+    alternate = False
     while attempt < len(delays):
         delay = delays[attempt]
+        request = Request(url, headers=headers)
+        if authorized:
+            request.add_unredirected_header("Authorization", "Bearer " + token)
         try:
             with urlopen(request, timeout=15) as response:
                 return json.load(response)
         except HTTPError as error:
-            if error.code in (403, 429) and error.headers.get("X-RateLimit-Remaining") == "0":
+            if rate_limited(error):
                 reset = error.headers.get("X-RateLimit-Reset", "")
                 if reset.isascii() and reset.isdecimal() and len(reset) <= 12:
                     print(f"CI metadata rate limit resets at Unix time {reset}", file=sys.stderr)
-                if "Authorization" in request.headers:
-                    # The workflow token's hourly quota is shared by every job in
-                    # the repository. These endpoints are public, and an
-                    # anonymous read has its own quota, so the same live lookup
-                    # is made once more without the token instead of failing CI.
+                if token and not alternate:
+                    # Retain the same official route and an independent live
+                    # lookup; switch quota pools only on explicit exhaustion.
                     error.close()
-                    print("CI metadata token quota spent; retrying the read anonymously",
+                    authorized = not authorized
+                    alternate = True
+                    print("CI metadata quota spent; trying the same read with the alternate quota",
                           file=sys.stderr)
-                    headers.pop("Authorization", None)
-                    request = Request(url, headers=headers)
-                    # The anonymous read is its own attempt: it does not use up
-                    # one of the three, so a quota refusal on the last one still
-                    # gets the anonymous try and its HTTPError is what surfaces.
                     continue
-            if not delay or error.code not in (500, 502, 503, 504):
+            if alternate or not delay or error.code not in (500, 502, 503, 504):
                 raise
             retry_after = error.headers.get("Retry-After")
             if retry_after is not None and (not retry_after.isascii()
