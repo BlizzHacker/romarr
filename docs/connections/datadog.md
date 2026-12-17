@@ -8,7 +8,7 @@
 
 Posts each event to Datadog's event stream, tagged romarr and by event and platform, with failures as error events.
 
-**[Turn it on](#turn-it-on)** · **[Settings](#settings)** · **[How it works](#how-it-works)** · **[Troubleshooting](#troubleshooting)** · **[All connections](README.md)** · **[ROMarr](https://github.com/BlizzHacker/romarr)** · **[Discord](https://discord.gg/ywNFceuAd)**
+**[Turn it on](#turn-it-on)** · **[Settings](#settings)** · **[How it works](#how-it-works)** · **[Troubleshooting](#troubleshooting)** · **[All connections](README.md)** · **[ROMarr](https://github.com/BlizzHacker/romarr)** · **[Discord](https://discord.gg/ZVzTpDjNV7)**
 
 ## What it does
 

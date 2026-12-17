@@ -9,7 +9,7 @@ from romarr.openapi import DESCRIPTIONS
 
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-DISCORD_URL = "https://discord.gg/ywNFceuAd"
+DISCORD_URL = "https://discord.gg/ZVzTpDjNV7"
 OPENCOLLECTIVE_URL = "https://opencollective.com/romarr"
 
 
@@ -45,4 +45,5 @@ def test_no_public_opencollective_webhook_endpoint_in_core_or_docs():
 
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert DISCORD_URL in readme
+    assert "https://github.com/BlizzHacker/romarr/discussions" in readme
     assert OPENCOLLECTIVE_URL in readme

@@ -208,7 +208,7 @@ jobs:
       - name: Build with apkg-tools
         run: |
           set -eu
-          curl -fsSL -o "$RUNNER_TEMP/apkg-tools.py" "$APKG_TOOLS_URL"
+          curl --proto '=https' --proto-redir '=https' -fsSL -o "$RUNNER_TEMP/apkg-tools.py" "$APKG_TOOLS_URL"
           echo "$APKG_TOOLS_SHA256  $RUNNER_TEMP/apkg-tools.py" | sha256sum -c -
           cp -r packaging/asustor/apk "$RUNNER_TEMP/apk"
           mkdir -p dist

@@ -349,6 +349,8 @@ because, per §1, neither of them does.
 | `MOONLIGHT_HOST` | Host, `host:port`, or a URL (scheme discarded). Default port 47989. |
 | `MOONLIGHT_KIND` | `wolf` (default), `sunshine`, or `steam-headless`. |
 | `MOONLIGHT_USER` / `MOONLIGHT_PASS` | Sunshine/Steam Headless admin credentials, for the app list and PIN relay. Read from the environment and **never written to the store**, same rule as `ROMARR_API_KEY`. |
+| `MOONLIGHT_CERT_FILE` | Optional exact public Sunshine PEM certificate for a self-signed endpoint; no private key. |
+| `WOLF_PIN_BASE_URL` | Optional HTTPS origin proxying Wolf's pairing page; the in-app relay does not require it. |
 | `WOLF_SOCKET_PATH` | Path to a mounted `wolf.sock`. A stock Wolf puts it at **`/tmp/sockets/wolf.sock`**, following the `XDG_RUNTIME_DIR` its own compose file sets — not the `/var/run/wolf/` its docs call conventional. |
 | `WOLF_API_URL` | An nginx proxy in front of that socket, per Wolf's own documented config. |
 | `STEAM_HEADLESS_URL` | The noVNC/neko desktop, surfaced as a link. |
@@ -384,7 +386,7 @@ Every row below is `scripts/moonlight_proof.py` output against the rig in §7
 | `GET /serverinfo` against a real host | Parsed off live Wolf and live Sunshine. Every field the UI shows came back; the always-zero `PairStatus` and the `SUNSHINE_SERVER_FREE` state are observed, not inferred |
 | **Wolf's UNIX socket transport** — the one that mattered most | `_UnixHTTPConnection` opened a real `wolf.sock` and drove `/apps`, `/profiles`, `/clients`, `/pair/pending` and `POST /pair/client`. `http.client`'s framing is accepted exactly as written |
 | The nginx TCP proxy path (`WOLF_API_URL`) | Stood up per Wolf's documented `proxy_pass`, and every socket assertion above re-run through it with identical results |
-| Sunshine's self-signed TLS handshake | TLSv1.3 / `TLS_AES_256_GCM_SHA384` against a `CN=Sunshine Gamestream Host` certificate. A verifying context fails it with `CERTIFICATE_VERIFY_FAILED`, which is why `check_hostname=False` / `CERT_NONE` is there |
+| Sunshine's self-signed TLS handshake (historical proof) | The 2026-08-11 run used the then-unverified transport. Current ROMarr requires standard TLS verification or the exact public certificate in `MOONLIGHT_CERT_FILE`; retest with the pinned certificate for a current live proof. |
 | Sunshine's CSRF behaviour | Basic auth with no `Origin` and no `Referer` was served on every call |
 | **Every PIN relay, on both implementations** | A real moonlight-qt 6.1.0 started a genuine handshake; ROMarr listed the waiting client (Wolf), relayed the PIN, and **both hosts then listed the client as paired**. Wolf logged `Succesfully paired`; Sunshine's `named_certs` gained an entry named `ROMarr`, the name `submit_pin` sends |
 | The Sunshine wrong-PIN claim | No longer a citation of somebody else's bug report. A wrong PIN with a request outstanding returned `{"status": true}` and paired nothing |

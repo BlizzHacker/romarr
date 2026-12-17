@@ -5,8 +5,7 @@ stored as `romarr.ant1695.fyi` made every Friends-page fetch die with
 `MissingSchema: Invalid URL ... No scheme supplied` -- requests never
 sent anything, and the operator read "could not reach" for what was a
 missing `https://`. The rule now: an explicit scheme is honoured; a
-scheme-less address is tried as https first, then http; junk is refused
-with a message that says what to type.
+scheme-less address uses HTTPS only; explicit HTTP remains available. Junk is refused with a message that says what to type.
 """
 
 import pytest
@@ -24,15 +23,26 @@ def test_an_explicit_scheme_is_honoured_exactly_once():
     assert url_candidates("http://a.example") == ["http://a.example"]
 
 
-def test_a_scheme_less_address_tries_https_before_http():
-    assert url_candidates("romarr.ant1695.fyi") == [
-        "https://romarr.ant1695.fyi", "http://romarr.ant1695.fyi"]
+def test_a_scheme_less_public_address_is_https_only():
+    assert url_candidates("romarr.ant1695.fyi") == ["https://romarr.ant1695.fyi"]
+
+
+@pytest.mark.parametrize("host", ["localhost:7878", "peer.local", "peer.lan",
+                                  "192.168.1.50:7878", "10.0.0.1", "172.16.0.1",
+                                  "[::1]:7878", "[fd00::1]:7878"])
+def test_a_scheme_less_lan_address_uses_https(host):
+    assert url_candidates(host) == [f"https://{host}"]
+
+
+@pytest.mark.parametrize("host", ["peer.example", "8.8.8.8", "192.0.2.1",
+                                  "[2001:4860:4860::8888]"])
+def test_public_addresses_never_silently_downgrade(host):
+    assert url_candidates(host) == [f"https://{host}"]
 
 
 def test_scheme_probing_survives_the_messy_pastes():
     assert url_candidates("  https://a.example/  ") == ["https://a.example/"]
-    assert url_candidates("A.EXAMPLE.com") == ["https://A.EXAMPLE.com",
-                                               "http://A.EXAMPLE.com"]
+    assert url_candidates("A.EXAMPLE.com") == ["https://A.EXAMPLE.com"]
     assert url_candidates("https://a.example:8443/x") == [
         "https://a.example:8443/x"]
 
@@ -132,39 +142,29 @@ def _call(peer, monkeypatch, responder):
 def test_the_reported_bug_now_completes_instead_of_erroring(monkeypatch):
     # Exactly the live failure: scheme-less peer URL, shelf fetch. Before the
     # fix this raised MissingSchema from inside requests and reported
-    # "could not reach". Now https is tried, fails, and http answers.
-    import requests
-
+    # "could not reach". Now the scheme-less public URL receives HTTPS.
     def responder(url):
-        if url.startswith("https://"):
-            raise requests.exceptions.ConnectionError("no TLS here")
+        assert url.startswith("https://")
         return _StubResponse(payload={"rows": []})
 
     (body, err), calls = _call(_StubPeer("romarr.ant1695.fyi"), monkeypatch,
                                responder)
     assert err == ""
     assert body == {"rows": []}
-    assert len(calls) == 2
+    assert calls == ["https://romarr.ant1695.fyi/api/v1/peer/shelf"]
     assert "MissingSchema" not in err
 
 
-def test_https_first_http_fallback_and_the_first_answer_wins(monkeypatch):
+def test_lan_tls_failure_does_not_retry_over_http(monkeypatch):
     import requests
-    seen = []
 
     def responder(url):
-        seen.append(url)
-        if url.startswith("https://"):
-            raise requests.exceptions.ConnectionError("refused")
-        return _StubResponse(payload={"rows": ["ok"]})
+        raise requests.exceptions.ConnectionError("refused")
 
     (body, err), calls = _call(_StubPeer("peer.lan"), monkeypatch, responder)
-    assert err == ""
-    assert body == {"rows": ["ok"]}
-    assert calls == ["https://peer.lan/api/v1/peer/shelf",
-                     "http://peer.lan/api/v1/peer/shelf"], (
-        "https must be tried first, http second -- not the reverse")
-    assert seen == calls
+    assert body is None
+    assert "could not reach" in err
+    assert calls == ["https://peer.lan/api/v1/peer/shelf"]
 
 
 def test_an_explicit_http_peer_is_not_upgraded_to_https(monkeypatch):
@@ -207,7 +207,7 @@ def test_an_http_500_answer_is_reported_not_retried_on_http(monkeypatch):
     assert len(calls) == 1
 
 
-def test_both_schemes_failing_reports_the_last_error(monkeypatch):
+def test_a_public_tls_failure_does_not_send_peer_headers_over_http(monkeypatch):
     import requests
 
     def responder(url):
@@ -217,4 +217,4 @@ def test_both_schemes_failing_reports_the_last_error(monkeypatch):
                                responder)
     assert body is None
     assert "could not reach" in err
-    assert len(calls) == 2, "both schemes must have been attempted"
+    assert calls == ["https://peer.example/api/v1/peer/shelf"]

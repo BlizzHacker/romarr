@@ -7,7 +7,7 @@ contact_links:
     url: https://github.com/BlizzHacker/romarr/security/advisories/new
     about: Do not open a public issue for anything exploitable. Use a private security advisory.
   - name: Ask a question or chat on Discord
-    url: https://discord.gg/ywNFceuAd
+    url: https://discord.gg/ZVzTpDjNV7
     about: Setup help and general questions are quicker on Discord than in an issue.
   - name: Which build is official?
     url: https://github.com/BlizzHacker/romarr/blob/main/docs/OFFICIAL-DISTRIBUTION.md
