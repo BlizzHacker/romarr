@@ -393,3 +393,43 @@ def test_alias_totals_include_all_servers_during_partial_scan(tmp_path):
     chip, = s.library_view()["platforms"]
     assert chip["platform"] == "Nintendo Switch"
     assert chip["count"] == 4 and chip["cached"] == 3
+
+def test_mixed_platform_aliases_share_one_filter_without_changing_route_keys(tmp_path):
+    s = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json")})
+    s._server_platforms = [{"platform": "Super Nintendo", "count": 10,
+                            "library_id": "romm"}]
+    s._publish_library([
+        Game(id="remote", name="Remote", platform="Super Nintendo", library_id="romm"),
+        Game(id="local", name="Local", platform="snes", library_id="folder"),
+        Game(id="fce", name="Other", platform="nes", library_id="folder"),
+    ], "", partial=True)
+    for alias in ("snes", "SNES", "Super Nintendo"):
+        assert {row["platform"] for row in s.library_view(platform=alias)["items"]} == {
+            "snes", "Super Nintendo"}
+    chips = s.library_view()["platforms"]
+    assert chips == [
+        {"platform": "Super Nintendo", "count": 11, "cached": 2,
+         "on_disk": 2, "catalogued": 0},
+        {"platform": "nes", "count": 1, "cached": 1,
+         "on_disk": 1, "catalogued": 0},
+    ]
+
+
+def test_partial_counts_reconcile_per_source_without_double_counting(tmp_path):
+    s = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json")})
+    s._server_platforms = [
+        {"platform": "Nintendo Switch", "count": 100, "library_id": "catalogue"},
+        {"platform": "Switch", "count": 4, "library_id": "catalogue"},
+        {"platform": "Switch", "count": 12, "library_id": "other-server"},
+    ]
+    s._publish_library([
+        *[Game(id=str(i), name=str(i), platform="switch", library_id="catalogue")
+          for i in range(20)],
+        *[Game(id=str(i), name=str(i), platform="switch", library_id="folder")
+          for i in range(10)],
+        Game(id="cloud", name="Cloud", platform="Nintendo Switch", origin="cloud",
+             library_id="server-without-counts"),
+    ], "", partial=True)
+    assert s.library_view()["platforms"] == [
+        {"platform": "Nintendo Switch", "count": 127, "cached": 31,
+         "on_disk": 30, "catalogued": 1}]
