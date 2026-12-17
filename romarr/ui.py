@@ -3796,7 +3796,8 @@ RENDER.library=async()=>{
     const platformOptions=(d.platforms||[]).map(x=>({value:x.platform,count:x.count}));
     if(activePlatform&&!platformOptions.some(x=>x.value===activePlatform))
       platformOptions.push({value:activePlatform});
-    platformOptions.sort((a,b)=>a.value.localeCompare(b.value));
+    const platformOrder=new Intl.Collator(undefined,{sensitivity:'base',numeric:true});
+    platformOptions.sort((a,b)=>platformOrder.compare(a.value,b.value));
     return libraryScanHelp(d)+banner+`<div class="library-platform-choice">${sel('platform','All platforms',platformOptions)}</div>
     <div class="row library-platforms" aria-label="Popular platforms" style="flex-wrap:wrap;gap:6px;margin-bottom:10px">
       <button class="btn ${LIB.platform?'ghost':''}" data-plat=""

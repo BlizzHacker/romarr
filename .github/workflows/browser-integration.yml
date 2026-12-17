@@ -30,13 +30,14 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: --no-binary=rom-hub -r locks/ci.txt
           python -m pip install --require-hashes --only-binary=:all: -r locks/browser-ci.txt
           python -m playwright install --with-deps chromium
-      - name: Test download, conversion, and resumable upload
+      - name: Test download, conversion, resumable upload, and Library platform filter
         shell: bash
         run: |
           tests=(
             tests/test_site_downloader.py::test_the_referer_the_browser_sends_is_one_it_actually_earned
             tests/test_conversion_page.py::test_ps1_conversion_preview_run_history_and_confirmed_cleanup
             tests/test_manual_upload.py::test_browser_resumes_after_committed_response_is_lost
+            tests/test_library_platform_dropdown.py::test_library_platform_dropdown_uses_natural_display_label_order
           )
           if [[ "$ROMARR_TEST_LARGE_UPLOAD" == 1 ]]; then
             tests+=(tests/test_manual_upload.py::test_four_gib_upload_resumes_and_preserves_exact_bytes)
