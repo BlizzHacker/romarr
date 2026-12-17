@@ -49,6 +49,7 @@ jobs:
           unset ROMARR_ANDROID_SIGNING
           sdk="${ANDROID_HOME:?}"
           "$sdk/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
+          ROMARR_BUILD_PYTHON="$(command -v python)" bash scripts/build-android-wheels.sh
           ROMARR_BUILD_PYTHON="$(command -v python)" ./scripts/build-android.sh bundleRelease assembleRelease
           aab=desktop/android/app/build/outputs/bundle/release/app-release.aab
           apk=desktop/android/app/build/outputs/apk/release/app-release-unsigned.apk
