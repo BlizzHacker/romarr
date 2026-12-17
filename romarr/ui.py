@@ -1660,7 +1660,7 @@ def _theme_control_html() -> str:
         '</div></div>'
         '<a id="report-issue-link" class="nav rail-community" data-page="reports" href="#reports">Report an issue or idea</a>'
         '<div id="community-links" style="display:flex;gap:6px;margin:4px 10px 6px;">'
-        '<a id="discord-link" href="https://discord.gg/ywNFceuAd" '
+        '<a id="discord-link" href="https://discord.gg/ZVzTpDjNV7" '
         'target="_blank" rel="noopener noreferrer" class="nav" '
         'title="Join the ROMarr Discord" '
         'style="flex:1;min-width:0;margin:0;padding:6px 8px;font-size:11.5px;font-weight:600;'
@@ -3695,6 +3695,7 @@ RENDER.library=async()=>{
     <p class="help" style="margin-bottom:10px">
       Showing ${d.total?LIB.offset+1:0}–${Math.min(LIB.offset+items.length,d.total)}
       of ${d.total}${LIB.platform?` on ${esc(LIB.platform)}`:''}${q?` matching “${esc(q)}”`:''}
+      ${d.grouped_discs?` · ${d.grouped_discs} more disc file${d.grouped_discs>1?'s':''} listed under ${d.grouped_discs>1?'their games':'its game'}`:''}
       · ${d.grand_total} cached across ${(d.platforms||[]).length} platforms
       ${scanRunning?' · <b>still loading from the library server…</b>':d.partial?' · <b>scan incomplete — see the scan status above</b>':''}
       ${d.error?` · <span style="color:var(--warn)">last refresh: ${esc(d.error)}</span>`:''}
@@ -3736,12 +3737,12 @@ RENDER.library=async()=>{
       <span id="lib-tag-count" class="help" aria-live="polite">0 selected</span>
     </form></details>`;
   const grid=`<div class="grid" id="lib-grid">${items.map((g,i)=>`<div>
-    ${g.tag_id?`<label data-lib-tag-choice hidden><input type="checkbox" value="${i}" aria-label="Select ${esc(g.identified_title||g.name)}"> Select</label>`:''}
+    ${g.tag_id?`<label data-lib-tag-choice hidden><input type="checkbox" value="${i}" aria-label="Select ${esc(gameLabel(g))}"> Select</label>`:''}
     <div class="tile"
-      data-shelf="${i}" role="button" tabindex="0" aria-label="${esc(g.identified_title||g.name)} · ${esc(g.platform||'')}" style="cursor:pointer" title="Open game details and notes">
+      data-shelf="${i}" role="button" tabindex="0" aria-label="${esc(gameLabel(g))} · ${esc(g.platform||'')}" style="cursor:pointer" title="Open game details and notes">
     <div class="art" style="background-image:url('${esc(g.cover||'')}')"></div>
-    <div class="nm">${esc(g.identified_title||g.name)}</div>
-    <div class="pf">${esc(g.platform||'')}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}
+    <div class="nm">${esc(gameLabel(g))}</div>
+    <div class="pf">${esc(g.platform||'')}${(g.discs||[]).length?` <span class="pill" title="${g.discs.length} disc files, listed on the game page">${g.discs.length} discs</span>`:''}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}
     ${(g.tags||[]).map(tag=>`<span class="pill">${esc(tag)}</span>`).join('')}</div></div>`).join('')}</div>`;
   const more=LIB.offset+items.length<d.total
     ?`<div class="row" style="justify-content:center;margin:16px 0">
@@ -3882,7 +3883,7 @@ function shelfEditor(g, meta){
   m.className='modal';
   const opt=(v,label)=>`<option value="${v}"${(meta.status||'')===v?' selected':''}>${label}</option>`;
   m.innerHTML=`<div class="box">
-    <h3>${esc(g.identified_title||g.name)}</h3>
+    <h3>${esc(gameLabel(g))}</h3>
     <div class="sub">${esc(g.platform||'')} &mdash; the shelf: what you are
       doing with this game, and what you thought of it.</div>
     <div class="field"><label>Status</label>
@@ -4248,6 +4249,18 @@ RENDER.search=async()=>{
 
 
 /** Every library entry behind one game page, best first, with the reason. */
+// A library row's title: the identified game, else its name without a disc tag.
+function gameLabel(g){return g.identified_title||g.set_title||g.name;}
+// The discs of a multi-disc game, each opening its own file's page.
+function gameDiscsCard(d){
+  const discs=d.discs||[];
+  if(discs.length<2)return '';
+  return `<div class="card" id="game-discs"><h3>Discs</h3><table class="tbl"><tbody>${discs.map(x=>
+    `<tr${x.current?' aria-current="true"':''}><td>Disc ${esc(String(x.disc))}</td><td><code>${esc(x.file_name||x.name)}</code></td>
+     <td>${x.size_bytes==null?'':esc(fmtBytes(x.size_bytes))}</td>
+     <td>${x.current?'<span class="pill">Showing</span>':`<a class="mini" href="${esc(gameHref(d.platform,x.id,x.name,d.source,d.library_id))}">Open</a>`}</td></tr>`).join('')}
+    </tbody></table></div>`;
+}
 function gameVersionsCard(d){
   const v=d.versions||[];
   if(!v.length)return '';
@@ -4584,7 +4597,7 @@ RENDER.game=async()=>{
     return;
   }
   const w=d.wanted,it=d.item||{};
-  const label=it.identified_title||d.title;
+  const label=it.identified_title||d.set_title||d.title;
   const cover=gameDetailURL(it.cover||d.identity?.cover_url,true);
   const details=[d.platform_name,it.year,...(it.genres||[])].filter(Boolean).map(esc).join(' · ');
   const offlineNote=(!explicitLibrary&&d.recovery&&Array.isArray(d.recovery.offline)&&d.recovery.offline.length)?d.recovery.message:'';
@@ -4612,6 +4625,7 @@ RENDER.game=async()=>{
       </form></section>`:''}
     ${d.rom_id?`<details class="card adv" id="game-manual-panel"><summary>Manual</summary>
       <div id="game-manual-content"><p class="help">Loading manual…</p></div></details>`:''}
+    ${gameDiscsCard(d)}
     ${gameVersionsCard(d)}
     ${gameOtherPlatformsCard(d)}
     ${gamePatchCard(d)}
@@ -11944,7 +11958,7 @@ RENDER.status=async()=>{
       <div id="status-dat-games"><b>${h.dat_games||0}</b><span>Games in DATs</span></div>
       <div><b>${h.events}</b><span>History events</span></div>
       <div><b>${esc(h.uptime)}</b><span>Uptime</span></div>
-    </div><p class="help"><a href="https://romarr.app/privacy" target="_blank" rel="noopener noreferrer">Privacy policy</a> · <a href="mailto:me@romarr.app">Contact support</a> · <a href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Discord</a> · <a href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Open Collective</a> · <a href="https://github.com/BlizzHacker/romarr" target="_blank" rel="noopener noreferrer">GitHub</a></p></div>
+    </div><p class="help"><a href="https://romarr.app/privacy" target="_blank" rel="noopener noreferrer">Privacy policy</a> · <a href="mailto:me@romarr.app">Contact support</a> · <a href="https://discord.gg/ZVzTpDjNV7" target="_blank" rel="noopener noreferrer">Discord</a> · <a href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Open Collective</a> · <a href="https://github.com/BlizzHacker/romarr" target="_blank" rel="noopener noreferrer">GitHub</a></p></div>
     <section class="card status-advanced" id="status-advanced-card" aria-labelledby="status-advanced-heading" hidden><h3 id="status-advanced-heading">Advanced Options</h3>
     <div class="card status-section"><h3>Backup and Export</h3>
     <div class="status-action-group"><div><p class="help">Download a backup or restore settings from a file. The standard backup excludes credentials. If state encryption is enabled, credential backups are encrypted and need the original key, which is not included.</p></div>
@@ -13435,7 +13449,7 @@ RENDER.setup=async()=>{
       +'<h4 style="margin-top:22px">Want a dedicated player?</h4><p class="help">Cartridge is an optional companion for a RomM library. Choose the version for your device; ROMarr works without it.</p>'
       +'<div class="row" style="flex-wrap:wrap"><a class="btn ghost" href="https://github.com/BlizzHacker/romarr/releases/download/v1.8.0/Cartridge-Windows-Portable-0.2.0-x64.exe" target="_blank" rel="noopener">Cartridge for Windows</a><a class="btn ghost" href="https://apps.microsoft.com/detail/9MXC51W17LH4" target="_blank" rel="noopener">Cartridge for Xbox</a></div>'
       +'<h4 style="margin-top:22px">Mobile App Beta &amp; Community</h4><p class="help">Help ROMarr reach Google Play: join the testers group with the Google account you use on Play, then tap Become a tester. You can connect with the community on Discord or back ROMarr on Open Collective.</p>'
-      +'<div class="row" style="flex-wrap:wrap"><a class="btn ghost" href="https://groups.google.com/g/romarr-testers" target="_blank" rel="noopener">📲 1. Join the Android testers group</a><a class="btn ghost" href="https://play.google.com/apps/testing/org.romarr.android" target="_blank" rel="noopener noreferrer">2. Become a tester on Google Play</a><a class="btn ghost" href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Join ROMarr Discord</a><a class="btn ghost" href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Support on Open Collective</a></div>'
+      +'<div class="row" style="flex-wrap:wrap"><a class="btn ghost" href="https://groups.google.com/g/romarr-testers" target="_blank" rel="noopener">📲 1. Join the Android testers group</a><a class="btn ghost" href="https://play.google.com/apps/testing/org.romarr.android" target="_blank" rel="noopener noreferrer">2. Become a tester on Google Play</a><a class="btn ghost" href="https://discord.gg/ZVzTpDjNV7" target="_blank" rel="noopener noreferrer">Join ROMarr Discord</a><a class="btn ghost" href="https://opencollective.com/romarr" target="_blank" rel="noopener noreferrer">Support on Open Collective</a></div>'
       +'<p class="help">Stuck? You do not need to know the technical terms. Tell us the last step you reached. <a href="https://github.com/BlizzHacker/romarr/issues" target="_blank" rel="noopener">Open a GitHub issue</a> with your ROMarr version, what you expected, and the relevant error. Remove passwords and API keys from logs.</p>';
   }
   $('#page').innerHTML='<div class="card" style="max-width:900px"><div class="row" style="justify-content:space-between"><span class="help">Setup Guide</span><div class="row"><a class="btn ghost" href="#setup/quick-start">Quick Start reference</a><button class="btn ghost" id="setup-dismiss">Set up later</button></div></div>'
@@ -18659,7 +18673,7 @@ JS += r"""
         sendBtn.disabled=e.detail.busy||loading;
         if(!e.detail.busy&&e.detail.source!=='dock'&&!dock.hidden) loadDock();
       });
-      fab.onclick=()=>{if(suppressClick)return;fabWrap.hidden=true;dock.hidden=false;dock.classList.remove('min');loadDock();input.focus();};
+      fab.onclick=e=>{if(suppressClick&&e.detail>0)return;fabWrap.hidden=true;dock.hidden=false;dock.classList.remove('min');loadDock();input.focus();};
       document.getElementById('cd-min').onclick=()=>dock.classList.toggle('min');
       document.getElementById('cd-close').onclick=()=>{dock.hidden=true;syncDockVisibility();};
       document.getElementById('cd-full').onclick=()=>{dock.hidden=true;go('assistant');};

@@ -8,7 +8,7 @@
 
 Sends each event to Graylog as a GELF 1.1 message over HTTP, UDP or TCP, with the event and platform as searchable fields.
 
-**[Turn it on](#turn-it-on)** · **[Settings](#settings)** · **[How it works](#how-it-works)** · **[Troubleshooting](#troubleshooting)** · **[All connections](README.md)** · **[ROMarr](https://github.com/BlizzHacker/romarr)** · **[Discord](https://discord.gg/ywNFceuAd)**
+**[Turn it on](#turn-it-on)** · **[Settings](#settings)** · **[How it works](#how-it-works)** · **[Troubleshooting](#troubleshooting)** · **[All connections](README.md)** · **[ROMarr](https://github.com/BlizzHacker/romarr)** · **[Discord](https://discord.gg/ZVzTpDjNV7)**
 
 ## What it does
 

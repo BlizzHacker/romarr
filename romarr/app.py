@@ -87,6 +87,7 @@ from .libraries import (
 )
 from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, RommConfig
 from . import soundtracks as soundtracks_mod
+from . import disc_sets as disc_sets_mod  # one listing per multi-disc game
 from . import hub  # ROM Hub bridge -- the Cartridge plugin layer
 from . import health, support_bundle  # Health page, redacted support bundle
 from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it)
@@ -214,15 +215,34 @@ DOWNLOAD_PLUGIN_REQUIRED = (
 
 
 def _comparable_version(value: object) -> bool:
-    """Only well-formed, named versions may be ordered against release tags."""
+    """Only bounded, well-formed release versions may be ordered."""
     text = str(value or "").strip()
     if text[:1].lower() == "v":
         text = text[1:]
-    # Local build metadata (+gSHA, +dirty) is not a stable release identity.
-    # Use only the release/pre/post spellings supported by compare_key.
-    return not is_unknown(value) and bool(re.fullmatch(
-        r"\d+(?:\.\d+)*(?:(?:[._-]?(?:dev|alpha|beta|preview|pre|rc|a|b|c)\.?\d*)|(?:[._-]?post\.?\d+))*",
-        text, flags=re.IGNORECASE))
+    # Version tags are short ASCII identifiers. Reject oversized or non-ASCII
+    # metadata before parsing, and consume each numeric or suffix token once.
+    if is_unknown(value) or not text or len(text) > 128 or not text.isascii():
+        return False
+    number = re.compile(r"[0-9]+")
+    suffix = re.compile(
+        r"[._-]?(?:post\.?[0-9]+|(?:dev|alpha|beta|preview|pre|rc|a|b|c)\.?[0-9]*)",
+        re.IGNORECASE)
+    first = number.match(text)
+    if not first:
+        return False
+    pos = first.end()
+    while pos < len(text) and text[pos] == ".":
+        part = number.match(text, pos + 1)
+        if not part:
+            break
+        pos = part.end()
+    while pos < len(text):
+        part = suffix.match(text, pos)
+        if not part:
+            return False
+        pos = part.end()
+    return True
+
 
 # What ROMarr labels its own downloads with, so its jobs are distinguishable
 # from everything else in a shared client -- the same reason Radarr and Sonarr
@@ -1195,6 +1215,8 @@ class ROMarr:
             socket_path=e.get("WOLF_SOCKET_PATH", ""),
             api_url=e.get("WOLF_API_URL", ""),
             desktop_url=e.get("STEAM_HEADLESS_URL", ""),
+            sunshine_cert_file=e.get("MOONLIGHT_CERT_FILE", ""),
+            wolf_pin_base_url=e.get("WOLF_PIN_BASE_URL", ""),
         ) if moonlight_host else None
 
         # Real RetroArch, as opposed to a custom HTTP server in front of one.
@@ -1999,6 +2021,25 @@ class ROMarr:
             wanted_tag = normalise_tag(tag)
             rows = [g for g in rows if wanted_tag in tags.get(self.game_tag_id(g), ())]
 
+        # A multi-disc game is one listing, shown under its first disc,
+        # whichever of its discs the filters kept. A set whose later disc
+        # has its own status, rating, notes, default version or tags stays
+        # split: hiding that disc would hide what the user wrote on it.
+        disc_sets = self._disc_sets(games)
+        before = len(rows)
+        if disc_sets:
+            leads, seen, split = [], set(), {}
+            for g in rows:
+                discs = disc_sets.get(id(g))
+                if discs is not None and id(discs) not in split:
+                    split[id(discs)] = any(self._has_own_annotations(d, tags) for d in discs[1:])
+                lead = g if discs is None or split[id(discs)] else discs[0]
+                if id(lead) not in seen:
+                    seen.add(id(lead))
+                    leads.append(lead)
+            disc_sets = {key: discs for key, discs in disc_sets.items() if not split.get(id(discs))}
+            rows = leads
+
         # Sorting is over the filtered set, not the page, or "top rated"
         # would mean "the best of the 120 rows you happened to be looking
         # at" -- which is the kind of quiet lie this project exists to avoid.
@@ -2032,12 +2073,18 @@ class ROMarr:
                 row["also_on"] = also_on
             if not row.get("cover"):
                 row["cover"] = self.folder_cover_url(g)
+            if id(g) in disc_sets:
+                row["discs"] = disc_sets_mod.disc_rows(disc_sets[id(g)])
+                row["set_title"] = disc_sets_mod.set_title(g)
             items.append(row)
         return {"items": items,
                 "loading": False,
                 "partial": getattr(self, "_library_partial", False),
                 "scan": scan, "scan_message": scan_message,
                 "total": len(rows),
+                # Disc files folded into their game's listing, so `total`
+                # (listings) and the per-file counts can be told apart.
+                "grouped_discs": before - len(rows),
                 "grand_total": len(games),
                 "cached_total": len(games),
                 "totals": self.library_split(),
@@ -2049,6 +2096,24 @@ class ROMarr:
                 "library": self.game_library.name,
                 "age_seconds": int(time.monotonic() - at) if at else None,
                 "error": err}
+
+    def _disc_sets(self, games) -> dict[int, list]:
+        """Each multi-disc game's discs, keyed by `id()` of every disc row.
+
+        Worked out once per published library: grouping 166k rows on every
+        page request would be a regex per row per click.
+        """
+        cached = getattr(self, "_disc_sets_cache", None)
+        if cached is not None and cached[0] is games:
+            return cached[1]
+        with self._DISC_SETS_LOCK:
+            cached = getattr(self, "_disc_sets_cache", None)
+            if cached is not None and cached[0] is games:
+                return cached[1]
+            sets = {id(g): discs for _, discs in disc_sets_mod.group_discs(games or ())
+                    if len(discs) > 1 for g in discs}
+            self._disc_sets_cache = (games, sets)
+            return sets
 
     # -- folder-library covers -------------------------------------------
 
@@ -6326,6 +6391,7 @@ class ROMarr:
                          if name else {}),
                 "romm_url": f"{romm}/rom/{quote(rom_id, safe='')}" if romm and rom_id else "",
                 "versions": versions,
+                **self._disc_detail(library, row),
                 "other_platforms": self.other_platforms(name, slug) if name else [],
                 "recommended_reason": comparison.get("reason", ""),
                 "ambiguous": len(matches) > 1,
@@ -6333,6 +6399,28 @@ class ROMarr:
                 # The key the default is saved and read under, whichever
                 # row is showing.
                 "preference_title": lookup_title}
+
+    def _has_own_annotations(self, game, tags: dict) -> bool:
+        """Whether the user wrote anything on this exact row: shelf fields or tags."""
+        if tags.get(self.game_tag_id(game)):
+            return True
+        for platform in {str(game.platform or ""), self._slug_of(game)}:
+            meta = self.store.game_meta(platform, game.name)
+            if any(meta.get(f) for f in ("status", "rating", "notes", "preferred_version")):
+                return True
+        return False
+
+    def _disc_detail(self, library, row) -> dict:
+        """The game page's disc list when `row` is one disc of a multi-disc game.
+
+        `library` is the snapshot `row` came from, so a republish between the
+        two reads cannot drop the list.
+        """
+        discs = self._disc_sets(library).get(id(row)) if row is not None else None
+        if not discs:
+            return {}
+        return {"discs": disc_sets_mod.disc_rows(discs, lambda g: g is row),
+                "set_title": disc_sets_mod.set_title(row)}
 
     def _manual_game(self, scope: dict) -> Game:
         """Resolve only one exact library record, never a ranked title match."""
@@ -9652,6 +9740,9 @@ class ROMarr:
     #: Held while a library snapshot is swapped in or invalidated.
     #: Provider calls and identity persistence always run outside this lock.
     _LIBRARY_PUBLISH_LOCK = threading.RLock()
+    #: Builds the multi-disc sets of one library snapshot at a time, so two
+    #: page requests after a publish never both group the whole library.
+    _DISC_SETS_LOCK = threading.Lock()
 
     def _publish_library(self, shelf: list, error: str, *,
                          partial: bool) -> None:
@@ -11117,11 +11208,10 @@ class ROMarr:
         """One request to a friend's server, as a server rather than a user.
 
         Their address may have been typed without a scheme, so every candidate
-        `url_candidates` offers is tried in order (https first, then http for
-        a scheme-less address) and the first that answers wins. A
-        `MissingSchema` -- the old failure -- cannot happen, because a
-        scheme-less address now produces two absolute URLs instead of one
-        un-sendable string.
+        `url_candidates` offers is tried in order (HTTPS first, with HTTP
+        fallback only for a LAN address) and the first that answers wins.
+        A scheme-less public address is HTTPS-only; an explicit scheme is
+        honored, so the `MissingSchema` failure cannot happen.
         """
         import requests as _rq
         from .federation import url_candidates
@@ -11143,9 +11233,8 @@ class ROMarr:
                                        json=payload,
                                        timeout=(3, timeout) if base in lan else timeout)
             except _rq.RequestException as err:
-                # This candidate did not answer. Try the next scheme before
-                # giving up -- an https-only guess that hits a plain-http LAN
-                # box is exactly the case this loop exists for.
+                # This candidate did not answer. Try another authorized
+                # address; public scheme-less peers cannot downgrade to HTTP.
                 last_err = f"could not reach {peer.name}: {err}"
                 continue
             if response.status_code == 401:

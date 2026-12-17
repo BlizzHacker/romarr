@@ -238,7 +238,7 @@ Your saved platform choices and library folders stay the same.
 
 Plugin submitters can host their plugin on **any** public Git host (GitHub, GitLab, Codeberg, Gitea, Forgejo, `git.romarr.app`, `git.moveweight.com`, or `git.blizzhackers.net`) and submit it via [ROM Hub Plugin Submission](https://github.com/BlizzHacker/rom-hub/issues/new?template=plugin_submission.yml).
 
-If you encounter a private Git repository, need help moving or mirroring a plugin off GitHub, or want to reach the maintainer directly, visit **[romarr.app/#plugin-contact](https://romarr.app/#plugin-contact)**, email **[me@romarr.app](mailto:me@romarr.app)**, or join **[Discord](https://discord.gg/ywNFceuAd)**.
+If you encounter a private Git repository, need help moving or mirroring a plugin off GitHub, or want to reach the maintainer directly, visit **[romarr.app/#plugin-contact](https://romarr.app/#plugin-contact)**, email **[me@romarr.app](mailto:me@romarr.app)**, or join **[Discord](https://discord.gg/ZVzTpDjNV7)**.
 
 ### Attach a game manual
 

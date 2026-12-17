@@ -8,7 +8,7 @@
 
 Sends the title of everything ROMarr does (grabs, imports with their DAT verdict, failures, updates) as a command to an openHAB String item, so openHAB rules can announce it, push it to the openHAB app or show it on a sitemap. An optional second item receives the event's name, for rules that treat imports and failures differently.
 
-**[Turn it on](#turn-it-on)** · **[Settings](#settings)** · **[What gets sent](#what-gets-sent)** · **[Troubleshooting](#troubleshooting)** · **[All connections](README.md)** · **[ROMarr](https://github.com/BlizzHacker/romarr)** · **[Discord](https://discord.gg/ywNFceuAd)**
+**[Turn it on](#turn-it-on)** · **[Settings](#settings)** · **[What gets sent](#what-gets-sent)** · **[Troubleshooting](#troubleshooting)** · **[All connections](README.md)** · **[ROMarr](https://github.com/BlizzHacker/romarr)** · **[Discord](https://discord.gg/ZVzTpDjNV7)**
 
 ## What it does
 

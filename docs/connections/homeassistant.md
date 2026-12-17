@@ -8,7 +8,7 @@
 
 Fires an event on Home Assistant's event bus for everything ROMarr does (`romarr_grab`, `romarr_import`, `romarr_failure` and the rest), carrying the title, details, platform and link as event data, so your automations can send a phone notification, announce an import on a speaker or flash a light. It can also keep an entity such as `sensor.romarr` showing the latest event for a dashboard card.
 
-**[Turn it on](#turn-it-on)** · **[Settings](#settings)** · **[What gets sent](#what-gets-sent)** · **[Troubleshooting](#troubleshooting)** · **[All connections](README.md)** · **[ROMarr](https://github.com/BlizzHacker/romarr)** · **[Discord](https://discord.gg/ywNFceuAd)**
+**[Turn it on](#turn-it-on)** · **[Settings](#settings)** · **[What gets sent](#what-gets-sent)** · **[Troubleshooting](#troubleshooting)** · **[All connections](README.md)** · **[ROMarr](https://github.com/BlizzHacker/romarr)** · **[Discord](https://discord.gg/ZVzTpDjNV7)**
 
 ## What it does
 

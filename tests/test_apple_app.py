@@ -84,6 +84,15 @@ def test_shell_scripts_are_strict_executable_and_lf(script):
         assert path.stat().st_mode & stat.S_IXUSR
 
 
+def test_python_support_downloads_allow_only_https():
+    """Keep the initial and redirected URLs HTTPS-only for pinned support archives."""
+    text = (SCRIPTS / "prepare_python.sh").read_text(encoding="utf-8")
+    commands = re.findall(r"^\s*curl .+$", text, flags=re.M)
+    assert len(commands) == 2
+    for command in commands:
+        assert "--proto '=https' --proto-redir '=https'" in command
+
+
 def test_xcodegen_is_pinned_by_checksum():
     text = (SCRIPTS / "generate.sh").read_text(encoding="utf-8")
     assert re.search(r"^XCODEGEN_VERSION=\d+\.\d+\.\d+$", text, flags=re.M)

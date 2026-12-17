@@ -169,7 +169,7 @@ def _member(base: Path, raw: str) -> tuple[Path | None, str]:
     return path, ""
 
 
-def _disc_info(stem: str) -> tuple[str, int | None, int | None]:
+def disc_info(stem: str) -> tuple[str, int | None, int | None]:
     """`Game (Disc 2 of 3)` -> ("Game", 2, 3)."""
     match = _DISC_MARKER.search(stem)
     if not match:
@@ -376,7 +376,7 @@ def scan(root: str | Path) -> ScanResult:
         if unit is not None:
             units.append(unit)
     for unit in units:
-        unit.title, unit.disc, unit.disc_total = _disc_info(unit.primary.stem)
+        unit.title, unit.disc, unit.disc_total = disc_info(unit.primary.stem)
     _attach_companions(units, files, result.playlists)
     result.units = sorted(units, key=lambda u: str(u.primary).lower())
     result.sets = _disc_sets(result.units, result.playlists)

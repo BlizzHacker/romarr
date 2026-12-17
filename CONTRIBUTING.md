@@ -16,7 +16,7 @@ For UI changes, follow the [UI consistency guide](docs/design/ui-consistency.md)
 - **Report a security problem privately** through a
   [security advisory](https://github.com/BlizzHacker/romarr/security/advisories/new),
   never a public issue. See [`SECURITY.md`](SECURITY.md).
-- **Ask for help** on [Discord](https://discord.gg/ywNFceuAd); see
+- **Ask for help** on [Discord](https://discord.gg/ZVzTpDjNV7); see
   [`SUPPORT.md`](SUPPORT.md) for what counts as an official build.
 - **Make a theme.** Build one under Settings → Themes, then share it through a
   [theme submission](https://github.com/BlizzHacker/romarr/issues/new?template=theme_submission.yml)
