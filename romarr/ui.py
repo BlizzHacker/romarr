@@ -9651,8 +9651,9 @@ RENDER.stats=async()=>{
     if(auditRunning)auditWatch.refresh();
   };
   auditButton.onclick=()=>{
-    if(auditButton.disabled)return;
-    startAudit({platform:auditPlatform.value});
+    const platform=auditPlatform.value;
+    if(!platform||auditButton.disabled)return;
+    startAudit({platform});
   };
   batchStart.onclick=()=>{
     if(batchStart.disabled||!auditSelection.size)return;
