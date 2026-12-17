@@ -349,3 +349,181 @@ def test_without_a_server_list_the_cache_still_answers(tmp_path):
     s = shelf(tmp_path)
     chips = {p["platform"]: p for p in s.library_view()["platforms"]}
     assert chips["snes"]["count"] == chips["snes"]["cached"] == 3
+
+
+def test_platform_chips_include_folder_sources_and_switch_aliases(tmp_path):
+    from romarr.app import ROMarr
+    s = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json")})
+    s._server_platforms = [
+        {"platform": "Nintendo Switch", "count": 1},
+        {"platform": "Xbox", "count": 12},
+    ]
+    s._publish_library([
+        Game(id="a", name="Catalogue", platform="Nintendo Switch"),
+        Game(id="b", name="Archive", platform="switch"),
+        Game(id="c", name="New generation", platform="switch-2"),
+    ], "", partial=False)
+    chips = {p["platform"]: p for p in s.library_view()["platforms"]}
+    assert chips["Nintendo Switch"]["count"] == chips["Nintendo Switch"]["cached"] == 2
+    assert chips["Nintendo Switch 2"]["count"] == 1
+    assert chips["Xbox"]["count"] == 12 and chips["Xbox"]["cached"] == 0
+    for alias in ("switch", "Nintendo Switch"):
+        rows = s.library_view(platform=alias)["items"]
+        assert {row["id"] for row in rows} == {"a", "b"}
+        by_id = {row["id"]: row for row in rows}
+        assert by_id["a"]["platform"] == "Nintendo Switch"
+        assert "platform_label" not in by_id["a"]
+        assert by_id["b"]["platform"] == "switch"
+        assert by_id["b"]["platform_label"] == "Nintendo Switch"
+    rows = s.library_view(platform="Nintendo Switch 2")["items"]
+    assert [(row["id"], row["platform_label"]) for row in rows] == [("c", "Nintendo Switch 2")]
+    assert rows[0]["platform"] == "switch-2"
+
+
+def test_alias_totals_include_all_servers_during_partial_scan(tmp_path):
+    from romarr.app import ROMarr
+    s = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json")})
+    s._server_platforms = [
+        {"platform": "Nintendo Switch", "count": 2},
+        {"platform": "switch", "count": 2},
+    ]
+    s._publish_library([
+        Game(id=str(i), name=str(i), platform="switch") for i in range(3)
+    ], "", partial=True)
+    chip, = s.library_view()["platforms"]
+    assert chip["platform"] == "Nintendo Switch"
+    assert chip["count"] == 4 and chip["cached"] == 3
+
+def test_mixed_platform_aliases_share_one_filter_without_changing_route_keys(tmp_path):
+    s = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json")})
+    s._server_platforms = [{"platform": "Super Nintendo", "count": 10,
+                            "library_id": "romm"}]
+    s._publish_library([
+        Game(id="remote", name="Remote", platform="Super Nintendo", library_id="romm"),
+        Game(id="local", name="Local", platform="snes", library_id="folder"),
+        Game(id="fce", name="Other", platform="nes", library_id="folder"),
+    ], "", partial=True)
+    for alias in ("snes", "SNES", "Super Nintendo"):
+        assert {row["platform"] for row in s.library_view(platform=alias)["items"]} == {
+            "snes", "Super Nintendo"}
+    chips = s.library_view()["platforms"]
+    assert chips == [
+        {"platform": "Super Nintendo", "count": 11, "cached": 2,
+         "on_disk": 2, "catalogued": 0},
+        {"platform": "nes", "count": 1, "cached": 1,
+         "on_disk": 1, "catalogued": 0},
+    ]
+
+
+def test_partial_counts_reconcile_per_source_without_double_counting(tmp_path):
+    s = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json")})
+    s._server_platforms = [
+        {"platform": "Nintendo Switch", "count": 100, "library_id": "catalogue"},
+        {"platform": "Switch", "count": 4, "library_id": "catalogue"},
+        {"platform": "Switch", "count": 12, "library_id": "other-server"},
+    ]
+    s._publish_library([
+        *[Game(id=str(i), name=str(i), platform="switch", library_id="catalogue")
+          for i in range(20)],
+        *[Game(id=str(i), name=str(i), platform="switch", library_id="folder")
+          for i in range(10)],
+        Game(id="cloud", name="Cloud", platform="Nintendo Switch", origin="cloud",
+             library_id="server-without-counts"),
+    ], "", partial=True)
+    assert s.library_view()["platforms"] == [
+        {"platform": "Nintendo Switch", "count": 127, "cached": 31,
+         "on_disk": 30, "catalogued": 1}]
+
+def test_failed_platform_refresh_retains_counts_only_for_the_same_source(tmp_path):
+    class Server:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def platforms(self):
+            if self.rows is None:
+                raise TimeoutError
+            return self.rows
+
+    s = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json")})
+    cfg_a, cfg_b = {"id": "a"}, {"id": "b"}
+    a = Server([{"platform": "SNES", "count": 100}])
+    b = Server([{"platform": "Xbox", "count": 50}])
+    s.game_libraries = [(cfg_a, a), (cfg_b, b)]
+    s._refresh_server_platforms()
+
+    def refresh_counts():
+        s._refresh_server_platforms()
+        s._publish_library([], "", partial=True)
+        return {row["platform"]: row["count"]
+                for row in s.library_view()["platforms"]}
+
+    a.rows = None
+    b.rows = [{"platform": "Xbox", "count": 60}]
+    assert refresh_counts() == {"SNES": 100, "Xbox": 60}
+    b.rows = []
+    assert refresh_counts() == {"SNES": 100}
+    s.game_libraries = [(cfg_a, Server(None))]
+    assert refresh_counts() == {}
+    s.game_libraries = [(cfg_a, a)]
+    a.rows = [{"platform": "SNES", "count": 101}]
+    assert refresh_counts() == {"SNES": 101}
+    s.game_libraries = []
+    assert refresh_counts() == {}
+
+def test_active_platform_survives_a_server_label_change_and_can_be_cleared(
+        tmp_path, managed_chromium):
+    from urllib.parse import parse_qs, urlsplit
+
+    from romarr import ui
+
+    service = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json")})
+    games = [
+        Game(id="local", name="Local", platform="snes", library_id="folder"),
+        Game(id="other", name="Other game", platform="nes", library_id="folder"),
+    ]
+    service._publish_library(games, "", partial=False)
+    requests = []
+
+    def fixture(route):
+        url = urlsplit(route.request.url)
+        if url.path == "/":
+            return route.fulfill(content_type="text/html", body=ui.page())
+        if url.path == "/api/v1/game" and "offset" in url.query:
+            platform = parse_qs(url.query).get("platform", [""])[0]
+            requests.append(platform)
+            return route.fulfill(json=service.library_view(platform=platform))
+        if url.path == "/api/platforms":
+            return route.fulfill(json=[])
+        if url.path.startswith("/api/"):
+            return route.fulfill(json={})
+        return route.abort()
+
+    pw, browser = managed_chromium
+    page = browser.new_page()
+    try:
+        page.route("**/*", fixture)
+        page.goto("http://romarr.test/#library")
+        selector = page.get_by_role("combobox", name="All platforms")
+        selector.select_option("snes")
+        pw.expect(selector).to_have_value("snes")
+        assert requests[-1] == "snes"
+
+        service._server_platforms = [{"platform": "Super Nintendo", "count": 10,
+                                      "library_id": "romm"}]
+        service._publish_library(games, "", partial=True)
+        page.evaluate("RENDER.library()")
+        pw.expect(selector).to_have_value("Super Nintendo")
+        pw.expect(page.locator('[data-plat="Super Nintendo"]')).not_to_have_class(
+            "btn ghost")
+        assert requests[-1] == "snes"
+
+        service._server_platforms = []
+        service._publish_library([games[1]], "", partial=False)
+        page.evaluate("RENDER.library()")
+        pw.expect(selector).to_have_value("snes")
+        selector.select_option("")
+        pw.expect(selector).to_have_value("")
+        pw.expect(page.get_by_text("Other game", exact=True)).to_be_visible()
+        assert requests[-1] == ""
+    finally:
+        page.close()

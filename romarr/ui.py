@@ -3782,14 +3782,15 @@ RENDER.library=async()=>{
   // 8,112" looking like the same claim, when not one of those 94,415 is a
   // file on this disk. A chip whose contents are wholly or partly catalogued
   // now shows the split and says which is which on hover.
-  const chips=(d.platforms||[]).filter((x,i)=>i<12||x.platform===LIB.platform).map(x=>{
+  const activePlatform=d.selected_platform||LIB.platform;
+  const chips=(d.platforms||[]).filter((x,i)=>i<12||x.platform===activePlatform).map(x=>{
     const part=x.cached!==undefined&&x.cached<x.count;
     const cat=x.catalogued||0, disk=x.on_disk||0;
     const mixed=cat>0;
     const tip=[part?`${x.cached} of ${x.count} loaded so far`:'',
                mixed?`${disk} on disk · ${cat} catalogued elsewhere`:'']
               .filter(Boolean).join(' — ');
-    return `<button class="btn ${LIB.platform===x.platform?'':'ghost'}" data-plat="${esc(x.platform)}"
+    return `<button class="btn ${activePlatform===x.platform?'':'ghost'}" data-plat="${esc(x.platform)}"
       style="padding:4px 10px;font-size:12px"
       title="${esc(tip)}">${esc(x.platform)}
       <span style="opacity:.7">${part?x.cached+'/'+x.count:x.count}</span>
@@ -3800,8 +3801,8 @@ RENDER.library=async()=>{
     if(!list||!list.length) return '';
     return `<select data-lf="${key}" aria-label="${esc(label)}" style="padding:4px 8px;font-size:12px">
       <option value="">${label}</option>
-      ${list.map(x=>`<option value="${esc(x.value)}"${LIB[key]===x.value?' selected':''}
-        >${esc(fmt?fmt(x.value):x.value)} (${x.count})</option>`).join('')}
+      ${list.map(x=>`<option value="${esc(x.value)}"${(key==='platform'?activePlatform:LIB[key])===x.value?' selected':''}
+        >${esc(fmt?fmt(x.value):x.value)}${x.count===undefined?'':' ('+x.count+')'}</option>`).join('')}
     </select>`;
   };
   const coverage=f.identified&&d.grand_total
@@ -3835,7 +3836,11 @@ RENDER.library=async()=>{
   const filterCount=[LIB.genre,LIB.region,LIB.decade,LIB.origin,LIB.source,LIB.sort,LIB.tag].filter(Boolean).length;
   const head=()=>{
     const filtersOpen=LIB.filtersOpen===null?(typeof matchMedia!=='function'||!matchMedia('(max-width:700px)').matches):LIB.filtersOpen;
-    return libraryScanHelp(d)+banner+`<div class="library-platform-choice">${sel('platform','All platforms',(d.platforms||[]).map(x=>({value:x.platform,count:x.count})))}</div>
+    const platformOptions=(d.platforms||[]).map(x=>({value:x.platform,count:x.count}));
+    if(activePlatform&&!platformOptions.some(x=>x.value===activePlatform))
+      platformOptions.push({value:activePlatform});
+    platformOptions.sort((a,b)=>a.value.localeCompare(b.value));
+    return libraryScanHelp(d)+banner+`<div class="library-platform-choice">${sel('platform','All platforms',platformOptions)}</div>
     <div class="row library-platforms" aria-label="Popular platforms" style="flex-wrap:wrap;gap:6px;margin-bottom:10px">
       <button class="btn ${LIB.platform?'ghost':''}" data-plat=""
         style="padding:4px 10px;font-size:12px">All
@@ -3868,7 +3873,7 @@ RENDER.library=async()=>{
     </div></details>
     <p class="help" style="margin-bottom:10px">
       Showing ${d.total?LIB.offset+1:0}–${Math.min(LIB.offset+items.length,d.total)}
-      of ${d.total}${LIB.platform?` on ${esc(LIB.platform)}`:''}${q?` matching “${esc(q)}”`:''}
+      of ${d.total}${activePlatform?` on ${esc(activePlatform)}`:''}${q?` matching “${esc(q)}”`:''}
       ${d.grouped_discs?` · ${d.grouped_discs} more disc file${d.grouped_discs>1?'s':''} listed under ${d.grouped_discs>1?'their games':'its game'}`:''}
       · ${d.grand_total} cached across ${(d.platforms||[]).length} platforms
       ${scanRunning?' · <b>still loading from the library server…</b>':d.partial?' · <b>scan incomplete — see the scan status above</b>':''}
@@ -3913,10 +3918,10 @@ RENDER.library=async()=>{
   const grid=`<div class="grid" id="lib-grid">${items.map((g,i)=>`<div>
     ${g.tag_id?`<label data-lib-tag-choice hidden><input type="checkbox" value="${i}" aria-label="Select ${esc(gameLabel(g))}"> Select</label>`:''}
     <div class="tile"
-      data-shelf="${i}" role="button" tabindex="0" aria-label="${esc(gameLabel(g))} · ${esc(g.platform||'')}" style="cursor:pointer" title="Open game details and notes">
+      data-shelf="${i}" role="button" tabindex="0" aria-label="${esc(gameLabel(g))} · ${esc(g.platform_label||g.platform||'')}" style="cursor:pointer" title="Open game details and notes">
     <div class="art" style="background-image:url('${esc(g.cover||'')}')"></div>
     <div class="nm">${esc(gameLabel(g))}</div>
-    <div class="pf">${esc(g.platform||'')}${(g.discs||[]).length?` <span class="pill" title="${g.discs.length} disc files, listed on the game page">${g.discs.length} discs</span>`:''}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}
+    <div class="pf">${esc(g.platform_label||g.platform||'')}${(g.discs||[]).length?` <span class="pill" title="${g.discs.length} disc files, listed on the game page">${g.discs.length} discs</span>`:''}${(g.also_on||[]).length?` <span class="pill" title="Also in your library on ${esc(g.also_on.join(', '))}">+${g.also_on.length}</span>`:''}</div>${mark(g)}
     ${(g.tags||[]).map(tag=>`<span class="pill">${esc(tag)}</span>`).join('')}</div></div>`).join('')}</div>`;
   const more=LIB.offset+items.length<d.total
     ?`<div class="row" style="justify-content:center;margin:16px 0">
