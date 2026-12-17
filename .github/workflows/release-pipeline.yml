@@ -322,7 +322,7 @@ jobs:
         run: |
           set -eu
           aab=desktop/android/app/build/outputs/bundle/release/app-release.aab
-          curl -fsSL -o "$RUNNER_TEMP/bundletool.jar" \
+          curl --proto '=https' --proto-redir '=https' -fsSL -o "$RUNNER_TEMP/bundletool.jar" \
             "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar"
           echo "$BUNDLETOOL_SHA256  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
           dump() { java -jar "$RUNNER_TEMP/bundletool.jar" dump manifest --bundle "$aab" --xpath "$1"; }
@@ -421,7 +421,7 @@ jobs:
           KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
         run: |
           set -eu
-          curl -fsSL -o "$RUNNER_TEMP/bundletool.jar" \
+          curl --proto '=https' --proto-redir '=https' -fsSL -o "$RUNNER_TEMP/bundletool.jar" \
             "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar"
           echo "$BUNDLETOOL_SHA256  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
           java -jar "$RUNNER_TEMP/bundletool.jar" build-apks \

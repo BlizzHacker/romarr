@@ -1082,3 +1082,18 @@ def test_lxc_marker_preserves_git_worker_capability(tmp_path, monkeypatch):
     monkeypatch.setenv("ROMARR_INSTALL_METHOD", "lxc")
     assert selfupdate.detect(tmp_path) == baseline
     assert baseline.kind == "git" and baseline.can_apply
+
+
+@pytest.mark.parametrize("version", ["1", "v1.8.2", "1.2.3rc1", "1.2.3-rc.1",
+                                    "1.2.3.post1", "1.2.3dev", "V1.2.alpha1"])
+def test_comparable_release_grammar_preserves_supported_versions(version):
+    from romarr.app import _comparable_version
+    assert _comparable_version(version)
+
+
+@pytest.mark.parametrize("version", ["", "1.2.3+dirty", "1..2", "v1.2post",
+                                    "1" + ".1" * 10000, "1" + "dev" * 10000 + "!",
+                                    "1.2.3\nrc", "１.２.３"])
+def test_comparable_release_grammar_rejects_invalid_or_oversized_versions(version):
+    from romarr.app import _comparable_version
+    assert not _comparable_version(version)

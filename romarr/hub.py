@@ -22,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 from .libraries import initial_library_kind, lite_install
 from .platforms import resolve, same_machine
@@ -2784,7 +2785,6 @@ DEVICE_PROFILES: list[dict] = [
 ]
 
 TRANSPORTS = ("local", "ssh", "rclone")
-STAGE_ROOT = "/tmp/romarr-stage"
 
 
 def _device(device_id: str) -> dict | None:
@@ -2855,8 +2855,12 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
                if str(r).strip()]
     ssh_host = str(spec.get("ssh_host") or profile.get("default_ssh_host") or "user@device.local").strip()
     token = profile["igir_token"]
-    stage = f"{STAGE_ROOT}/{device_id}"
-    output = f"{target_root}/{token}" if transport == "local" else f"{stage}/{token}"
+    # The operator runs the plan in their own shell. Each remote plan gets
+    # a fresh, private directory in that operator's home, never a shared /tmp path.
+    plan_id = uuid.uuid4().hex if transport != "local" else ""
+    stage = f"~/.romarr-stage-{device_id}-{plan_id}" if plan_id else ""
+    copy_root = f"{stage}/.complete/files" if stage else target_root
+    output = f"{copy_root}/{token}"
 
     commands = ["copy", "extract", "test", "report"]
     if mirror and transport == "local":
@@ -2884,17 +2888,115 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
 
     preview = quoted(build_igir_command({**igir_cfg, "commands": ["test", "report"], "dry_run": True}))
     copy = quoted(build_igir_command({**igir_cfg, "commands": commands}))
-
+    resume = ""
     transfer = ""
-    if transport == "ssh":
-        delete = " --delete-after" if mirror else ""
-        # rsync resolves a relative remote path from the login's home folder.
+    discard = ""
+    if stage and not igir_cfg["dry_run"]:
+        stage_arg = shell_arg(stage)
+        ready_arg = shell_arg(f"{stage}/.complete")
+        files_dir = shell_arg(copy_root)
+        files_arg = shell_arg(copy_root + "/")
+        # One private claim serializes Copy, Resume and Send. A successful
+        # Send permanently retires the plan before cleanup can remove any
+        # files; keep the empty claim as a tombstone even if cleanup fails.
+        # A killed shell can leave a claim behind: generate a new plan then.
+        claim_arg = shell_arg(f"{stage}.claim")
+
+        # Serialize all plans for the same configured endpoint (not profile).
+        # Keep the latest verified snapshot's authority in the operator's home.
         remote = target_root[2:] if target_root.startswith("~/") else target_root
-        transfer = (f"rsync -avz --progress{delete} {shlex.quote(stage + '/')} "
-                    f"{shlex.quote(ssh_host + ':' + remote + '/')}")
-    elif transport == "rclone":
-        verb = "sync" if mirror else "copy"
-        transfer = f"rclone {verb} {shlex.quote(stage + '/')} {shlex.quote(target_root + '/')} --progress"
+        endpoint = ssh_host + ":" + remote if transport == "ssh" else target_root
+        destination_id = hashlib.sha256(f"{transport}\0{endpoint}".encode()).hexdigest()
+        destination = shell_arg(f"~/.romarr-destination-{destination_id}")
+        destination_lock = f"{destination}/lock"
+        current = f"{destination}/current"
+        destination_check = (
+            f'test -n "$(find {destination} -prune -type d '
+            '-user "$(id -un)" -perm 0700 -print)"'
+        )
+
+        def claim(command: str, *, for_destination: bool = True) -> str:
+            release_destination = (
+                f'if test "$destination_locked" = 1; then rmdir -- {destination_lock}; fi; '
+                if for_destination else ""
+            )
+            acquire_destination = (
+                f'(mkdir -m 700 -- {destination} 2>/dev/null || test -d {destination}) '
+                f'&& {destination_check} && mkdir -m 700 -- {destination_lock} || exit 1; '
+                'destination_locked=1; '
+                if for_destination else ""
+            )
+            return (
+                f'(mkdir -m 700 -- {claim_arg} || exit 1; '
+                'retired=0; destination_locked=0; '
+                f"trap '{release_destination}if test \"$retired\" = 0; then rmdir -- {claim_arg}; fi' 0; "
+                "trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; "
+                f'{acquire_destination}{command})'
+            )
+
+        # Set authority under the destination lock before exposing .complete.
+        # If promotion fails, no stale completion is allowed to send.
+        publish_snapshot = (
+            f'test ! -L {current} && test ! -d {current} && '
+            f'authority=$(mktemp {destination}/.current-XXXXXX) && '
+            f'printf "%s\\n" {plan_id} > "$authority" && mv -f -- "$authority" {current}'
+        )
+        snapshot_check = (
+            f'(test -f {current} && test ! -L {current} '
+            f'&& test "$(cat {current})" = {plan_id} || '
+            ' { printf "%s\\n" "This snapshot is no longer current; generate a new plan." >&2; false; })'
+        )
+
+        # Only reuse the operator's exact private directory. The completion
+        # marker sits outside the files sent to the device.
+        stage_check = (
+            f'test -n "$(find {stage_arg} -prune -type d '
+            '-user "$(id -un)" -perm 0700 -print)"'
+        )
+        # Igir 5.8.1 can exit zero on SIGINT or write a FOUND report
+        # after failed writes/tests (#2667). Its cleaner also skips directories
+        # it did not write to. Retry into a fresh private tree so abandoned
+        # output cannot be sent. Promote only the verified attempt.
+        attempt_args = build_igir_command({**igir_cfg, "commands": commands})
+        output_idx = attempt_args.index(output)
+        attempt_copy = (
+            f'{quoted(attempt_args[:output_idx])} "$report_dir/files"/{shlex.quote(token)} '
+            f'{quoted(attempt_args[output_idx + 1:])}'
+        )
+        complete_copy = (
+            f'(report_dir=$(mktemp -d {stage_arg}/.report-XXXXXX) && '
+            f'{attempt_copy} --report-output "$report_dir/finished.csv" '
+            '--debug-log "$report_dir/copy.log" && '
+            'test -d "$report_dir/files" && test ! -L "$report_dir/files" && '
+            'test -s "$report_dir/finished.csv" && test -s "$report_dir/copy.log" && '
+            r'''grep -qE '^\[[^]]+\] (TRACE|DEBUG|INFO|WARN|ERROR|NOTICE): ' '''
+            '"$report_dir/copy.log" && '
+            r'''(if grep -qE '^\[[^]]+\] ERROR: ' "$report_dir/copy.log"; '''
+            'then false; else test "$?" -eq 1; fi) && '
+            f'test ! -e {ready_arg} && test ! -L {ready_arg} && '
+            f'{publish_snapshot} && mv -- "$report_dir" {ready_arg})'
+        )
+        resume = (
+            f"{stage_check} && test ! -e {ready_arg} && test ! -L {ready_arg} && {complete_copy}"
+        )
+        copy = f"mkdir -m 700 -- {stage_arg} && {complete_copy}"
+
+        if transport == "ssh":
+            delete = " --delete-after" if mirror else ""
+            # rsync resolves a relative remote path from the login's home folder.
+            transfer = (f"rsync -avz --progress{delete} {files_arg} "
+                        f"{shlex.quote(ssh_host + ':' + remote + '/')}")
+        else:
+            verb = "sync" if mirror else "copy"
+            transfer = f"rclone {verb} {files_arg} {shlex.quote(target_root + '/')} --progress"
+        transfer = (
+            f"{stage_check} && test -d {ready_arg} && test ! -L {ready_arg} "
+            f"&& test -d {files_dir} && test ! -L {files_dir} "
+            f"&& {snapshot_check} && {transfer} && retired=1 && {stage_check} && rm -r -- {stage_arg}"
+        )
+
+        copy, resume, transfer = claim(copy), claim(resume), claim(transfer)
+        discard = claim(f"{stage_check} && retired=1 && rm -r -- {stage_arg}", for_destination=False)
 
     gamelist = (f"/api/v1/frontend/export?format={profile['gamelist_format']}"
                 if profile["gamelist_format"] in ("esde", "launchbox", "playnite") else "")
@@ -2904,14 +3006,22 @@ def build_fleet_sync_plan(spec: dict | None = None) -> dict:
         {"title": ("Copy verified games into the device folder" if transport == "local"
                    else "Copy verified games into a staging folder"), "command": copy},
     ]
+    if resume:
+        steps.append({"title": "Resume with a fresh staging copy if interrupted", "command": resume})
     if transfer:
-        steps.append({"title": "Send them to the device", "command": transfer})
+        steps.append({"title": "Send games to the device and remove the completed staging copy",
+                      "command": transfer})
     if gamelist:
         steps.append({"title": "Download the frontend's game list", "url": gamelist})
+    if discard:
+        steps.append({"title": "Only if abandoning this plan: discard its local staging copy",
+                      "command": discard})
 
     warnings = []
     if mirror:
         warnings.append("Mirror is on: files on the device that are not in this set will be deleted.")
+        if stage:
+            warnings.append("Use only the latest completed plan for this destination from this shell operator's home. Regenerate older saved commands.")
 
     return {
         "ok": True,

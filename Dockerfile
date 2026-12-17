@@ -86,8 +86,8 @@ RUN set -eu; \
       *) echo "no 7-Zip build for $TARGETARCH; split RAR sets will not import"; exit 0 ;; \
     esac; \
     f="7z2605-linux-$a.tar.xz"; \
-    apk add --no-cache --virtual .sevenzip-fetch xz; \
-    wget -q -O "/tmp/$f" "https://github.com/ip7z/7zip/releases/download/26.05/$f"; \
+    apk add --no-cache --virtual .sevenzip-fetch xz curl; \
+    curl --proto '=https' --proto-redir '=https' -fsSL -o "/tmp/$f" "https://github.com/ip7z/7zip/releases/download/26.05/$f"; \
     echo "$s  /tmp/$f" | sha256sum -c -; \
     mkdir /tmp/7z; \
     xz -dc "/tmp/$f" | tar -x -C /tmp/7z 7zzs License.txt; \
