@@ -83,3 +83,33 @@ A modified native input was refused before output creation. This is private
 Linux Download & Play: the complete file stages before launching. It is not
 a signed installer, published package, streaming path, or cross-platform
 runtime proof.
+
+### Private Linux lifecycle proof
+
+The separate Ubuntu 24.04 x86_64 proof used an unprivileged disposable prefix,
+Python 3.12.3 in a clean venv (no system packages), glibc 2.39, and a network
+namespace containing only loopback. It used the release wheel's exact hash and
+six binary wheels verified against the reviewed ROMarr CI lock: requests 2.34.2,
+urllib3 2.8.0, certifi 2026.11.20, idna 3.20, charset-normalizer 3.5.3 and
+pyseccomp 0.1.2. ROM Hub was 0.1.0rc1. No system packages were installed.
+
+The native library resolved against glibc, libcurl (OpenSSL backend), SQLite,
+libcrypto/OpenSSL, libstdc++ and libgcc; the test also had libseccomp2. These
+are observed Ubuntu 24.04 runtime prerequisites, not a promise that another
+Linux release or architecture works. The official Ubuntu mGBA libretro core
+was unpacked into the scratch prefix only. No emulator or game is shipped.
+
+A separate copy of 093115ddcd3e7bbe06ad9a4c59e419f54ebc29d5 was staged with
+the same attested descriptor, clean-installed, enabled and used to Download &
+Play the MIT Mooneye fixture. Replacing only the app code with the assembled
+c7473abf8f600f0926641ca736da42af589963c2 copy retained the owner credential
+and enabled companion status without reinstalling or reenabling the
+companion. Both runs delivered 240 Game Boy-size frames (233 non-uniform)
+and removed the temporary staged game. The marked, realpath-checked scratch
+prefix was removed; the original fixture remained intact. No production settings
+or package pins were touched.
+
+This establishes an isolated source-bundle lifecycle, not a signed installer,
+normal-launcher setup, another platform, or play-before-download streaming.
+An ordinary user-facing launcher/configuration smoke and distribution approval
+are still needed before offering this as a downloadable tester package.
