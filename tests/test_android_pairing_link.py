@@ -30,7 +30,11 @@ def test_native_parser_reads_cli_link(tmp_path):
         if os.environ.get("ROMARR_REQUIRE_ANDROID_PAIRING_JAVA") == "1":
             pytest.fail("Install a Java compiler/runtime to prove Android pairing")
         pytest.skip("Java runtime unavailable")
-    modules = subprocess.check_output([java, "--list-modules"], text=True, timeout=5)
+    # Shared Windows runners have timed out before the compiler or parser ran.
+    # Bound JVM detection and compilation separately; keep the parser deadline.
+    windows = os.name == "nt"
+    modules = subprocess.check_output([java, "--list-modules"], text=True,
+                                      timeout=30 if windows else 5)
     if "jdk.compiler@" not in modules:
         if os.environ.get("ROMARR_REQUIRE_ANDROID_PAIRING_JAVA") == "1":
             pytest.fail("Java compiler module unavailable")
@@ -50,7 +54,7 @@ public final class PairingProof {
 """)
     subprocess.run([java, "--module", "jdk.compiler/com.sun.tools.javac.Main",
                     "-d", str(tmp_path), str(APP / "PairingLink.java"), str(harness)],
-                   check=True, timeout=20)
+                   check=True, timeout=60 if windows else 20)
     subprocess.run([java, "-cp", str(tmp_path), "org.romarr.android.PairingProof",
                     cli("https://romarr.example.org:8443/"), "https://romarr.example.org:8443"],
                    check=True, timeout=5)
