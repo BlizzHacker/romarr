@@ -475,3 +475,47 @@ def test_a_quota_refusal_on_the_last_attempt_still_gets_an_anonymous_read(monkey
         ci.api("commits/refs/heads/main")
     assert refused.value.code == 403
     assert calls == ["Bearer t0ken", "Bearer t0ken", "Bearer t0ken", None]
+
+
+@pytest.mark.parametrize("second", [200, 403, 503])
+def test_public_fork_pr_quota_retries_once_with_the_existing_token(monkeypatch, second):
+    requests = []
+
+    def fetch(request, *, timeout):
+        requests.append(request)
+        if len(requests) == 1 or second == 403:
+            raise _quota_spent()
+        if second == 503:
+            raise HTTPError(request.full_url, second, "busy", Message(), None)
+        return _Response({"state": "open"})
+
+    monkeypatch.setenv("GH_TOKEN", "test-token")
+    monkeypatch.setenv("CI_EVIDENCE_PUBLIC_PR", "true")
+    monkeypatch.setattr(ci, "urlopen", fetch)
+    if second == 200:
+        assert ci.api("pulls/188") == {"state": "open"}
+    else:
+        with pytest.raises(HTTPError):
+            ci.api("pulls/188")
+    assert [request.get_header("Authorization") for request in requests] == [
+        None, "Bearer test-token"
+    ]
+    assert {request.full_url for request in requests} == {
+        "https://api.github.com/repos/BlizzHacker/romarr/pulls/188"
+    }
+    assert "Authorization" not in requests[1].headers
+
+
+@pytest.mark.parametrize("path", ["pulls/188?extra", "../users", "commits/refs/heads/../../other"])
+def test_metadata_api_never_sends_credentials_to_an_unexpected_route(monkeypatch, path):
+    monkeypatch.setenv("GH_TOKEN", "test-token")
+    monkeypatch.setattr(ci, "urlopen", lambda *args, **kwargs: pytest.fail("unexpected request"))
+    with pytest.raises(ValueError, match="invalid source metadata route"):
+        ci.api(path)
+
+
+def test_metadata_opener_rejects_redirects():
+    request = ci.Request("https://api.github.com/repos/BlizzHacker/romarr/pulls/188")
+    request.add_unredirected_header("Authorization", "Bearer test-token")
+    for target in ("https://example.org/collect", "https://api.github.com/other"):
+        assert ci.NoMetadataRedirect().redirect_request(request, None, 302, "", {}, target) is None
