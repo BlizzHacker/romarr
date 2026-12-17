@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import argparse
 from getpass import getpass
+from hashlib import file_digest
+import json
 import logging
 import os
+import re
 from pathlib import Path
 import signal
 import ssl
@@ -23,6 +26,57 @@ def private_home(path: Path, *, create: bool = False) -> Path:
     return path
 
 
+NATIVE_SHA = "a5224a21973122e40e912a5df89413d2b6c9595b15100a603a6fe91df62be73e"
+
+
+def local_romm_settings(path: Path, bundle: Path) -> dict[str, str]:
+    from romarr.romm_on_demand import _origin
+    from romarr.romm_on_demand_host import read_password
+
+    def object_fields(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Duplicate settings field")
+        return result
+
+    if not path.is_absolute():
+        raise ValueError("Settings file must use an absolute path")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise ValueError("Settings must be an owner-only regular file")
+        payload = source.read(4097)
+    if not 0 < len(payload) <= 4096:
+        raise ValueError("Settings exceeds the allowed size")
+    fields = json.loads(payload, object_pairs_hook=object_fields)
+    keys = {"library_id", "server", "username", "password_file"}
+    if not isinstance(fields, dict) or fields.keys() != keys or any(
+            not isinstance(v, str) or not v or len(v) > 1024 or not v.isprintable() for v in fields.values()):
+        raise ValueError("Use only four nonempty plain string fields")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", fields["library_id"]):
+        raise ValueError("Invalid saved library identifier")
+    origin = _origin(fields["server"])
+    if not Path(fields["password_file"]).is_absolute() or not read_password(fields["password_file"]):
+        raise ValueError("Use a separate nonempty owner-only password file")
+
+    library = bundle / "native/libromm.so.1.1.0"
+    if library.is_symlink():
+        raise ValueError("Bundled native library may not be a symlink")
+    with library.open("rb") as src:
+        if file_digest(src, "sha256").hexdigest() != NATIVE_SHA:
+            raise ValueError("Bundled native library hash does not match")
+    # The runtime rechecks library ownership, the path and the hash before use.
+    return {
+        "ROMARR_ON_DEMAND_LIBRARY_ID": fields["library_id"],
+        "ROMARR_ON_DEMAND_SERVER": origin,
+        "ROMARR_ON_DEMAND_USERNAME": fields["username"],
+        "ROMARR_ON_DEMAND_PASSWORD_FILE": fields["password_file"],
+        "ROMARR_ON_DEMAND_NATIVE_LIBRARY": str(library),
+        "ROMARR_ON_DEMAND_NATIVE_SHA256": NATIVE_SHA,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Start a private opt-in Linux Download & Play preview")
     parser.add_argument("--state", required=True, type=Path)
@@ -30,6 +84,7 @@ def main() -> None:
     parser.add_argument("--tls-key", required=True, type=Path)
     parser.add_argument("--port", type=int, default=16868)
     parser.add_argument("--initialize", action="store_true")
+    parser.add_argument("--romm-settings", type=Path)
     parser.add_argument("--enable-companion-preview", action="store_true", required=True)
     args = parser.parse_args()
     if sys.platform != "linux" or os.geteuid() == 0 or not 1024 <= args.port <= 65535:
@@ -78,10 +133,15 @@ def main() -> None:
     }
     # Bind TLS before activate, and never fall back to an HTTP server.
     logging.basicConfig(level=logging.WARNING)
+    if args.romm_settings:
+        try:
+            env.update(local_romm_settings(args.romm_settings, bundle))
+        except (OSError, ValueError, RuntimeError):
+            parser.exit(1, "Invalid private RomM configuration or native artifact\n")
     service = ROMarr(env, defer_dats=True)
     env.pop("ROMARR_PASSWORD", None)
     del password
-    if not service.claimed or not service.auth.password_hash:
+    if not service.auth.enabled or not service.claimed or not service.auth.password_hash:
         service.close()
         parser.exit(1, "The preview owner account is not initialized\n")
     if args.initialize:
