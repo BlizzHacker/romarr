@@ -15286,7 +15286,7 @@ RENDER.health=async()=>{
           <a class="btn ghost" id="health-support-download" href="/api/v1/health/support-bundle" download aria-label="${esc(t('Download Support Bundle'))}">${esc(t('Download'))}</a>
         </div>
         <details class="health-support-detail"><summary>What is in the support bundle?</summary>
-          <p class="help">Need help troubleshooting ROMarr? Download the support bundle and share it on <a href="https://discord.gg/ywNFceuAd" target="_blank" rel="noopener noreferrer">Discord</a> or attach it to a <a href="https://github.com/BlizzHacker/romarr/issues/new" target="_blank" rel="noopener noreferrer">GitHub issue</a> if requested. It includes your health report, system status, settings, tasks, queue and recent logs. Sensitive information is automatically hidden, but check the file before sharing it.</p>
+          <p class="help">Need help troubleshooting ROMarr? Download the support bundle and share it on <a href="https://discord.gg/ZVzTpDjNV7" target="_blank" rel="noopener noreferrer">Discord</a> or attach it to a <a href="https://github.com/BlizzHacker/romarr/issues/new" target="_blank" rel="noopener noreferrer">GitHub issue</a> if requested. It includes your health report, system status, settings, tasks, queue and recent logs. Sensitive information is automatically hidden, but check the file before sharing it.</p>
         </details>
       </div>
       <div class="card status-section"><div class="health-scan-head"><h3>Library Doctor</h3><button class="btn ghost" type="button" id="run-library-doctor" aria-label="${esc(t('Scan Library Doctor'))}">${esc(t('Scan'))}</button></div>
