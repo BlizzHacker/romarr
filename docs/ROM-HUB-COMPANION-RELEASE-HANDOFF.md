@@ -28,3 +28,22 @@ Validate clean installs from built packages, not from a checkout or
 `PYTHONPATH`. An absent, invalid, or unexpected descriptor must keep the
 card and launch path unavailable. Verify supported native launch separately
 before changing the platform matrix.
+
+## Verify and stage the published RC
+
+ROM Hub's [0.1.0 RC 1 release](https://github.com/BlizzHacker/rom-hub/releases/tag/v0.1.0-rc.1)
+comes from commit `79501763808673e852e5a174b92241ff824d4935`.
+With authenticated GitHub CLI, download its wheel, source archive and manifest
+into an empty local directory. Then run the build-only verification:
+
+```sh
+gh release download v0.1.0-rc.1 -R BlizzHacker/rom-hub -D /tmp/hub-release \
+  -p 'rom_hub-0.1.0rc1-py3-none-any.whl' -p 'rom_hub-0.1.0rc1.tar.gz' -p 'SHA256SUMS.txt'
+python3 scripts/stage_published_host_companion.py /tmp/hub-release /path/to/scratch/app/romarr
+```
+
+This checks all three hashes and attestations against the exact publishing
+workflow, source revision, and tag; it writes only the fixed inert descriptor.
+It does not turn on registration in a public ROMarr build. The compatible
+trusted native library and its emulator launch adapter still need validation
+through the packaged host path before enabling the companion.
