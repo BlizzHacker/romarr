@@ -18673,7 +18673,7 @@ JS += r"""
         sendBtn.disabled=e.detail.busy||loading;
         if(!e.detail.busy&&e.detail.source!=='dock'&&!dock.hidden) loadDock();
       });
-      fab.onclick=()=>{if(suppressClick)return;fabWrap.hidden=true;dock.hidden=false;dock.classList.remove('min');loadDock();input.focus();};
+      fab.onclick=e=>{if(suppressClick&&e.detail>0)return;fabWrap.hidden=true;dock.hidden=false;dock.classList.remove('min');loadDock();input.focus();};
       document.getElementById('cd-min').onclick=()=>dock.classList.toggle('min');
       document.getElementById('cd-close').onclick=()=>{dock.hidden=true;syncDockVisibility();};
       document.getElementById('cd-full').onclick=()=>{dock.hidden=true;go('assistant');};

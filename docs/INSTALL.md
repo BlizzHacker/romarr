@@ -467,6 +467,29 @@ ROMarr connects directly to dedicated living room cabinets, Raspberry Pi micro-c
 
 In ROMarr, navigate to **Library Shell & Device Fleet** -> **Device Fleet** to audit existing scraped images, run Igir 1G1R deduplication against verified No-Intro/Redump DATs, and push updated `gamelist.xml` files.
 
+For SSH and rclone, each generated plan has a private staging folder in the shell
+operator's home, named `~/.romarr-stage-<device>-<id>`. Retrying a failed copy
+uses a fresh attempt; it may temporarily require additional disk space. Only a
+completed attempt is sent, and a successful send removes the staging data. To
+abandon a plan, use its **Only if abandoning this plan: discard its local staging
+copy** command. It removes only that plan's local staging, not device files.
+
+A sibling `.claim` directory prevents concurrent commands. An empty claim remains
+after sending or discarding so the old plan cannot be reused. If a shell is killed
+or a plan is lost, generate a new plan. Inspect the exact staging and claim
+directories before recovering space; never remove a claim while any command for
+that plan is running, and never reuse a retired plan.
+
+Remote plans also keep a private `~/.romarr-destination-<hash>` directory in
+the same operator's home. Only the latest completed copy for that configured
+SSH login/path or rclone target can send; a replacement also supersedes older
+Mirror copies. Use the same shell account and exact destination spelling;
+different aliases or machines do not share this state. Regenerate saved commands
+from before this protection. A killed shell can leave a destination `lock` behind.
+Before removing only that empty lock, verify that no copy or send for that
+destination is running; preserve the destination's `current` file and never
+reuse retired plans.
+
 | Device Fleet Sync Planner | Handheld & Console Profiles |
 |---|---|
 | ![Device Fleet non-destructive 1G1R sync planner](img/device-fleet.png) | ![Device Fleet cards for ES-DE, RetroPie, Batocera, Steam Deck, and Android handhelds](img/portal-fleet.png) |
@@ -844,6 +867,8 @@ Do not set both names for the same thing — the new one wins.
 | `MOONLIGHT_HOST` | unset | A Wolf, Sunshine or Steam Headless machine, e.g. `192.168.0.50` |
 | `MOONLIGHT_KIND` | `wolf` | Also `sunshine`, `steam-headless`. Not sniffed — `/serverinfo` cannot tell them apart |
 | `MOONLIGHT_USER` / `MOONLIGHT_PASS` | unset | Sunshine/Steam Headless admin credentials. Never written to the state file |
+| `MOONLIGHT_CERT_FILE` | unset | Public PEM certificate of Sunshine, copied from the host over a trusted route and mounted read-only if containerized. Required for its default self-signed certificate; otherwise standard hostname and CA validation applies. Never copy the private key. |
+| `WOLF_PIN_BASE_URL` | unset | Optional trusted HTTPS reverse proxy origin for Wolf's pairing page. The in-app PIN relay works without it. |
 | `WOLF_SOCKET_PATH` / `WOLF_API_URL` | unset | Wolf's API is a UNIX socket — mount `wolf.sock`, or use the nginx proxy Wolf's own docs describe |
 | `STEAM_HEADLESS_URL` | unset | The container's noVNC/neko desktop, surfaced as a link |
 | `ROMARR_PLAYERS` | all four | `emulatorjs,ruffle,jsdos,emularity`, best first. `none` turns every browser route off. Empty means all four, not none |

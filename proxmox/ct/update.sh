@@ -74,7 +74,7 @@ if ! command -v git >/dev/null 2>&1; then
 fi
 
 info "Fetching latest"
-answer=$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null || true)
+answer=$(curl --proto '=https' --proto-redir '=https' -fsSL "https://api.github.com/repos/${REPO}/releases/latest" 2>/dev/null || true)
 # `|| true` because `pipefail` is on and no releases means grep exits 1, which
 # would take the whole script with it -- silently, right after "Fetching latest".
 url=$(echo "$answer" | grep -o '"tarball_url": *"[^"]*"' | head -1 | cut -d'"' -f4 || true)
@@ -100,7 +100,7 @@ if [[ -z "$url" ]]; then
     url="https://github.com/${REPO}/archive/refs/heads/main.tar.gz"
   fi
 fi
-curl -fsSL "$url" -o /tmp/romarr-update.tar.gz \
+curl --proto '=https' --proto-redir '=https' -fsSL "$url" -o /tmp/romarr-update.tar.gz \
   || die "Download failed from ${REPO}."
 
 # Unpack into a staging directory first. Extracting straight over a running

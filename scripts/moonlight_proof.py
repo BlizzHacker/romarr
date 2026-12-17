@@ -121,9 +121,8 @@ def prove_live_pairing(server, kind: str, moonlight: str, host: str, pin: str):
             if pairing.pending:
                 secret = pairing.pending[0].get("pair_secret", "")
                 url = pairing.pending[0].get("pin_url", "")
-                check(kind, "the rebuilt PIN-page URL points at the host",
-                      url.startswith(f"http://{server.host}:{server.port}/pin/#"),
-                      url[:80])
+                check(kind, "no unauthenticated pairing-page URL is advertised",
+                      not url or url.startswith("https://"))
         else:
             check(kind, "Sunshine is reported as unable to list waiters",
                   not pairing.can_list_pending, pairing.detail[:80])
@@ -170,6 +169,7 @@ def main() -> int:
     parser.add_argument("--wolf-api-url", default="")
     parser.add_argument("--sunshine", default="")
     parser.add_argument("--sunshine-auth", default="")
+    parser.add_argument("--sunshine-cert-file", default="", help="trusted public Sunshine PEM certificate")
     parser.add_argument("--moonlight", default="",
                         help="path to a real moonlight-qt; enables the "
                              "pairing proofs")
@@ -199,7 +199,8 @@ def main() -> int:
     if args.sunshine:
         user, _, password = (args.sunshine_auth or ":").partition(":")
         server = prove_serverinfo(args.sunshine, "sunshine",
-                                  username=user, password=password)
+                                  username=user, password=password,
+                                  sunshine_cert_file=args.sunshine_cert_file)
         if server:
             prove_apps(server, "sunshine", args.platform)
             prove_pin_without_a_client(server, "sunshine")
@@ -213,7 +214,8 @@ def main() -> int:
         if args.sunshine:
             user, _, password = (args.sunshine_auth or ":").partition(":")
             server = probed("sunshine", args.sunshine,
-                            username=user, password=password)
+                            username=user, password=password,
+                                  sunshine_cert_file=args.sunshine_cert_file)
             prove_live_pairing(server, "sunshine", args.moonlight,
                                args.sunshine, "5678")
     else:

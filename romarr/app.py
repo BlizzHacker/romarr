@@ -215,15 +215,34 @@ DOWNLOAD_PLUGIN_REQUIRED = (
 
 
 def _comparable_version(value: object) -> bool:
-    """Only well-formed, named versions may be ordered against release tags."""
+    """Only bounded, well-formed release versions may be ordered."""
     text = str(value or "").strip()
     if text[:1].lower() == "v":
         text = text[1:]
-    # Local build metadata (+gSHA, +dirty) is not a stable release identity.
-    # Use only the release/pre/post spellings supported by compare_key.
-    return not is_unknown(value) and bool(re.fullmatch(
-        r"\d+(?:\.\d+)*(?:(?:[._-]?(?:dev|alpha|beta|preview|pre|rc|a|b|c)\.?\d*)|(?:[._-]?post\.?\d+))*",
-        text, flags=re.IGNORECASE))
+    # Version tags are short ASCII identifiers. Reject oversized or non-ASCII
+    # metadata before parsing, and consume each numeric or suffix token once.
+    if is_unknown(value) or not text or len(text) > 128 or not text.isascii():
+        return False
+    number = re.compile(r"[0-9]+")
+    suffix = re.compile(
+        r"[._-]?(?:post\.?[0-9]+|(?:dev|alpha|beta|preview|pre|rc|a|b|c)\.?[0-9]*)",
+        re.IGNORECASE)
+    first = number.match(text)
+    if not first:
+        return False
+    pos = first.end()
+    while pos < len(text) and text[pos] == ".":
+        part = number.match(text, pos + 1)
+        if not part:
+            break
+        pos = part.end()
+    while pos < len(text):
+        part = suffix.match(text, pos)
+        if not part:
+            return False
+        pos = part.end()
+    return True
+
 
 # What ROMarr labels its own downloads with, so its jobs are distinguishable
 # from everything else in a shared client -- the same reason Radarr and Sonarr
@@ -1196,6 +1215,8 @@ class ROMarr:
             socket_path=e.get("WOLF_SOCKET_PATH", ""),
             api_url=e.get("WOLF_API_URL", ""),
             desktop_url=e.get("STEAM_HEADLESS_URL", ""),
+            sunshine_cert_file=e.get("MOONLIGHT_CERT_FILE", ""),
+            wolf_pin_base_url=e.get("WOLF_PIN_BASE_URL", ""),
         ) if moonlight_host else None
 
         # Real RetroArch, as opposed to a custom HTTP server in front of one.
@@ -11187,11 +11208,10 @@ class ROMarr:
         """One request to a friend's server, as a server rather than a user.
 
         Their address may have been typed without a scheme, so every candidate
-        `url_candidates` offers is tried in order (https first, then http for
-        a scheme-less address) and the first that answers wins. A
-        `MissingSchema` -- the old failure -- cannot happen, because a
-        scheme-less address now produces two absolute URLs instead of one
-        un-sendable string.
+        `url_candidates` offers is tried in order (HTTPS first, with HTTP
+        fallback only for a LAN address) and the first that answers wins.
+        A scheme-less public address is HTTPS-only; an explicit scheme is
+        honored, so the `MissingSchema` failure cannot happen.
         """
         import requests as _rq
         from .federation import url_candidates
@@ -11213,9 +11233,8 @@ class ROMarr:
                                        json=payload,
                                        timeout=(3, timeout) if base in lan else timeout)
             except _rq.RequestException as err:
-                # This candidate did not answer. Try the next scheme before
-                # giving up -- an https-only guess that hits a plain-http LAN
-                # box is exactly the case this loop exists for.
+                # This candidate did not answer. Try another authorized
+                # address; public scheme-less peers cannot downgrade to HTTP.
                 last_err = f"could not reach {peer.name}: {err}"
                 continue
             if response.status_code == 401:

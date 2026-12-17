@@ -23,7 +23,7 @@ fetch_support() {
   if [ ! -d "$dest/Python.xcframework" ]; then
     if [ ! -f "$archive" ]; then
       echo "Downloading Python 3.13 ${label} support..."
-      curl -fsSL --retry 3 --connect-timeout 30 -o "$archive" "$url"
+      curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 30 -o "$archive" "$url"
     fi
     echo "${expected}  ${archive}" | shasum -a 256 -c - > /dev/null \
       || { echo "::error::SHA-256 mismatch for ${label} Python support" >&2; rm -f "$archive"; exit 1; }
@@ -65,7 +65,7 @@ CHARSET_NORMALIZER_USE_MYPYC=0 python3 -m pip install --isolated --no-cache-dir 
 # Bundle checksum-verified ROM Hub (pure Python) so standalone iOS/macOS has full plugin & hub support
 rom_hub_archive="$cache/rom-hub-${ROM_HUB_COMMIT}.tar.gz"
 if [ ! -f "$rom_hub_archive" ]; then
-  curl -fsSL --retry 3 --connect-timeout 30 -o "$rom_hub_archive" "$ROM_HUB_URL"
+  curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 30 -o "$rom_hub_archive" "$ROM_HUB_URL"
 fi
 echo "${ROM_HUB_SHA256}  ${rom_hub_archive}" | shasum -a 256 -c - > /dev/null \
   || { echo "::error::SHA-256 mismatch for ROM Hub archive" >&2; rm -f "$rom_hub_archive"; exit 1; }
