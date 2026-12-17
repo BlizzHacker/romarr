@@ -19,6 +19,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  private WebView web;
  private WebViewClient navigationClient;
  private WebDialogs dialogs;
+ private HealthSupportDownload healthDownload;
  private TextView status;
  private LinearLayout toolbar;
  private ImageButton actions;
@@ -75,6 +76,8 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   web.getSettings().setJavaScriptEnabled(true); web.getSettings().setDomStorageEnabled(true);
   web.getSettings().setAllowFileAccess(false); web.getSettings().setAllowContentAccess(false);
   web.getSettings().setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+  healthDownload=new HealthSupportDownload(this);
+  web.setDownloadListener((url,agent,disposition,type,length) -> healthDownload.begin(url,origin,navigationGeneration));
   web.setWebViewClient(navigationClient = new WebViewClient() {
    @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
     return navigateRequest(r);
@@ -279,6 +282,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   clearSignIn();
   wantLocal=true;
   final int generation=++navigationGeneration;
+  healthDownload.cancel();
   if (local.isEmpty()) return;
   worker.execute(() -> {
    try {
@@ -292,7 +296,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   });
  }
  private void remote(String url) {
-  try { String canonical=profileOrigin(url); clearSignIn(); wantLocal=false; navigationGeneration++; open(canonical); }
+  try { String canonical=profileOrigin(url); clearSignIn(); wantLocal=false; navigationGeneration++; healthDownload.cancel(); open(canonical); }
   catch(Exception e) { message("Enter a valid HTTPS server origin."); }
  }
  private void profiles() {
@@ -358,6 +362,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
  }
  @Override protected void onActivityResult(int request,int result,Intent data) {
   super.onActivityResult(request,result,data);
+  if(request==HealthSupportDownload.REQUEST){healthDownload.result(result,data,origin,navigationGeneration);return;}
   if (dialogs!=null && dialogs.onActivityResult(request,result,data)) return;
   if ((request!=10 && request!=11) || result!=RESULT_OK || data==null || data.getData()==null) return;
   Uri uri=data.getData();
@@ -408,6 +413,7 @@ public final class MainActivity extends androidx.activity.ComponentActivity {
   } catch (ActivityNotFoundException e) { message("Install an emulator supporting ACTION_VIEW content URIs. Some require their own file picker."); }
   catch (Exception e) { message("Could not share this local file."); }
  }
+ boolean healthDownloadCurrent(String profile,int generation){return !destroyed&&generation==navigationGeneration&&profile.equals(origin);}
  private void message(String text) { if (!destroyed) new AlertDialog.Builder(this).setMessage(text).setPositiveButton("OK",null).show(); }
- @Override protected void onDestroy() { destroyed=true; if (lanDiscovery!=null) lanDiscovery.close(); if (dialogs!=null) dialogs.cancelPending(); clearSignIn(); web.stopLoading(); web.destroy(); worker.shutdown(); super.onDestroy(); }
+ @Override protected void onDestroy() { destroyed=true; if(healthDownload!=null) healthDownload.close(); if (lanDiscovery!=null) lanDiscovery.close(); if (dialogs!=null) dialogs.cancelPending(); clearSignIn(); web.stopLoading(); web.destroy(); worker.shutdown(); super.onDestroy(); }
 }
