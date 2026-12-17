@@ -315,3 +315,37 @@ def test_retrom_rescan_still_asks_the_server():
     lib = RetromLibrary(RetromConfig(base_url="http://r"), session=session)
     lib.rescan("snes")
     assert session.posts, "Retrom rescan should reach the server"
+
+def test_batocera_amiga_models_share_classic_filter_without_changing_paths(tmp_path):
+    from pathlib import Path
+
+    from romarr.app import ROMarr
+    from romarr.libraries import FolderConfig, FolderLibrary
+
+    root = tmp_path / "roms"
+    files = {
+        "amiga500": "Disk game.adf",
+        "amiga600": "Installed game.hdf",
+        "amiga1200": "Preserved disk.ipf",
+        "amiga4000": "WHDLoad package.lha",
+        "amigacd32": "CD release.chd",
+        "mame": "Arcade game.zip",
+    }
+    for folder, filename in files.items():
+        (root / folder).mkdir(parents=True)
+        (root / folder / filename).write_bytes(b"synthetic fixture")
+
+    games = list(FolderLibrary(FolderConfig(str(root))).iter_games(limit=20))
+    assert {g.platform for g in games} == set(files)
+    assert {Path(g.local_path).name for g in games} == set(files.values())
+    s = ROMarr(env={"ROMARR_DATA": str(tmp_path / "state.json")})
+    s._publish_library(games, "", partial=False)
+
+    classic = {"amiga500", "amiga600", "amiga1200", "amiga4000"}
+    for key in ("amiga", "Commodore Amiga", "amiga500"):
+        assert {item["platform"] for item in s.library_view(platform=key)["items"]} == classic
+    assert {item["platform"] for item in s.library_view(platform="amiga-cd32")["items"]} == {
+        "amigacd32"}
+    assert {item["platform"] for item in s.library_view(platform="mame")["items"]} == {"mame"}
+    assert {s._slug_of(g) for g in games if g.platform in classic} == {"amiga"}
+    assert {s._slug_of(g) for g in games if g.platform == "amigacd32"} == {"amiga-cd32"}
