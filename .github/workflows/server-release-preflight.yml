@@ -59,8 +59,13 @@ jobs:
           docker run -d --name romarr-candidate-smoke -p 127.0.0.1::6868 "$image"
           trap 'docker rm -f romarr-candidate-smoke >/dev/null' EXIT
           endpoint=$(docker port romarr-candidate-smoke 6868/tcp)
-          curl --fail --silent --show-error --retry 25 --retry-delay 1 --retry-connrefused \
-            --connect-timeout 2 --max-time 4 --output "$RUNNER_TEMP/romarr-health.json" "http://$endpoint/api/health"
+          # Docker's bound host port can reset the connection until ROMarr starts listening.
+          if ! curl --fail --silent --show-error --retry 25 --retry-delay 1 --retry-all-errors \
+            --retry-max-time 60 --connect-timeout 2 --max-time 4 \
+            --output "$RUNNER_TEMP/romarr-health.json" "http://$endpoint/api/health"; then
+            docker inspect --format '{{.State.Status}} (exit {{.State.ExitCode}})' romarr-candidate-smoke
+            exit 1
+          fi
           jq -e '.ok == true' "$RUNNER_TEMP/romarr-health.json"
           docker exec -e "EXPECTED_VERSION=$VERSION" -e "EXPECTED_SOURCE=$GITHUB_SHA" romarr-candidate-smoke python -c \
             'import os; from romarr import _version, _build_info; assert _version.__version__ == os.environ["EXPECTED_VERSION"]; assert _build_info.romarr_source_revision == os.environ["EXPECTED_SOURCE"]'
