@@ -12,7 +12,7 @@ binary=$tools/xcodegen/bin/xcodegen
 
 if [ ! -x "$binary" ]; then
   mkdir -p "$tools"
-  curl -fsSL --retry 3 --connect-timeout 20 -o "$tools/xcodegen.zip" \
+  curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 20 -o "$tools/xcodegen.zip" \
     "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
   echo "$XCODEGEN_SHA256  $tools/xcodegen.zip" | shasum -a 256 -c - > /dev/null \
     || { echo "::error::XcodeGen checksum mismatch" >&2; exit 1; }

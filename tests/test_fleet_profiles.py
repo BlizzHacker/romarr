@@ -1,6 +1,7 @@
 """Tests for multi-device fleet and standalone gaming launcher profiles."""
 
 import os
+import subprocess
 
 import pytest
 
@@ -100,7 +101,7 @@ def test_fleet_profiles_split_files_vs_app_and_never_delete_by_default():
         "transport": "rclone",
         "target_path": "remote:roms",
     })
-    assert rclone_plan["network_sync_command"].startswith("rclone copy ")
+    assert "&& rclone copy " in rclone_plan["network_sync_command"]
 
     # Explicit mirror=True enables clean / --delete-after / sync and warns
     mirror_local = hub.build_fleet_sync_plan({
@@ -179,7 +180,8 @@ def test_home_relative_device_folders_still_expand_in_the_shell():
 
     remote = hub.build_fleet_sync_plan({"device_id": "steamos-deck", "transport": "ssh"})
     assert "deck@steamdeck.local:Emulation/roms/" in remote["network_sync_command"]
-    assert "~" not in remote["network_sync_command"]
+    assert "deck@steamdeck.local:~/" not in remote["network_sync_command"]
+    assert "~/.romarr-stage-" in remote["network_sync_command"]
 
 
 def test_device_plan_clears_output_and_ignores_stale_reply_when_mirror_or_inputs_change():
@@ -319,3 +321,243 @@ const fetch = (url, opts) => new Promise((resolve) => {
 '''
     result = subprocess.run([node, "-"], input=script, encoding="utf-8", capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr + result.stdout
+
+
+@pytest.mark.parametrize(("transport", "send_command"), [("ssh", "rsync"), ("rclone", "rclone")])
+def test_remote_staging_is_private_unique_and_shared_by_the_plan(transport, send_command):
+    spec = {"device_id": "es-de", "transport": transport, "target_path": "remote:roms"}
+    first = hub.build_fleet_sync_plan(spec)
+    second = hub.build_fleet_sync_plan(spec)
+    stage, complete, files, _token = first["output_path"].rsplit("/", 3)
+    assert complete == ".complete"
+    assert stage.startswith("~/.romarr-stage-es-de-")
+    assert files == "files"
+    assert first["output_path"] != second["output_path"]
+    assert first["igir_command"].startswith(f"(mkdir -m 700 -- {stage}.claim || exit 1; ")
+    assert f"mkdir -m 700 -- {stage} && " in first["igir_command"]
+    assert first["igir_command"].endswith(f'&& mv -- "$report_dir" {stage}/.complete))')
+    assert f"mktemp -d {stage}/.report-XXXXXX" in first["igir_command"]
+    assert '--report-output "$report_dir/finished.csv"' in first["igir_command"]
+    assert 'test -s "$report_dir/finished.csv"' in first["igir_command"]
+    assert '--debug-log "$report_dir/copy.log"' in first["igir_command"]
+    assert '--output "$report_dir/files"/' in first["igir_command"]
+    assert 'test -s "$report_dir/copy.log"' in first["igir_command"]
+    assert stage[2:] in first["preview_command"]
+    assert "mkdir" not in first["preview_command"]
+
+    resume = next(step["command"] for step in first["steps"] if step["title"].startswith("Resume"))
+    assert f"test ! -e {stage}/.complete && test ! -L {stage}/.complete && (report_dir=" in resume
+    assert f"mkdir -m 700 -- {stage} && " not in resume
+
+    transfer = first["network_sync_command"]
+    assert f"test -d {stage}/.complete" in transfer
+    assert f"test ! -L {stage}/.complete/files" in transfer
+    assert f"&& {send_command} " in transfer
+    assert f"{stage}/.complete/files/" in transfer
+    assert transfer.startswith(f"(mkdir -m 700 -- {stage}.claim || exit 1; ")
+    assert "&& retired=1 && " in transfer
+    assert transfer.endswith(f"&& rm -r -- {stage})")
+
+    dry_run = hub.build_fleet_sync_plan({**spec, "dry_run": True})
+    assert dry_run["network_sync_command"] == ""
+    assert all("mkdir" not in step.get("command", "") for step in dry_run["steps"])
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Fleet transfer commands require a POSIX shell")
+@pytest.mark.parametrize("transport", ["ssh", "rclone"])
+def test_remote_staging_requires_fresh_copy_completion(tmp_path, monkeypatch, transport):
+    """Interrupted or failed copies cannot authorize mirror transfer or discard staging."""
+    # Execute the actual generated commands against fake tools. Igir can exit
+    # zero on SIGINT without writing its report, or with a report and logged errors.
+    home = tmp_path / "home"
+    home.mkdir()
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    igir = tools / "igir"
+    igir.write_text(
+        '#!/bin/sh\n'
+        'while [ "$#" -gt 0 ]; do\n'
+        '  case "$1" in\n'
+        '    --report-output) shift; report="$1";;\n'
+        '    --debug-log) shift; log="$1";;\n'
+        '    --output) shift; output="$1";;\n'
+        '  esac\n'
+        '  shift\n'
+        'done\n'
+        'test -n "$report" && test -n "$log" && test -n "$output" || exit 99\n'
+        'mkdir -p "$output" || exit 1\n'
+        'case "$COPY_MODE" in\n'
+        '  interrupted) printf partial > "$output/game.rom.abandoned"; exit 0;;\n'
+        '  failed) exit 1;;\n'
+        'esac\n'
+        'printf "FOUND\\n" > "$report"\n'
+        'case "$COPY_MODE" in\n'
+        '  write_error) printf "[12:00:00.000] ERROR: failed to copy file\\n" > "$log";;\n'
+        '  check_error) printf "[12:00:00.000] ERROR: written file CRC mismatch\\n" > "$log";;\n'
+        '  no_log) :;;\n'
+        '  empty_log) : > "$log";;\n'
+        '  wrong_log) printf "unknown format\\n" > "$log";;\n'
+        '  complete) printf valid > "$output/game.rom"; printf "[12:00:00.000] TRACE: verified\\n" > "$log";;\n'
+        'esac\n'
+    )
+    igir.chmod(0o700)
+    for tool in ("rsync", "rclone"):
+        sender = tools / tool
+        sender.write_text(
+            '#!/bin/sh\n'
+            'for arg; do\n'
+            '  case "$arg" in\n'
+            '    */.complete/files/) source="$arg";;\n'
+            '  esac\n'
+            'done\n'
+            'test -n "$source" && test -d "$source" || exit 98\n'
+            'test -n "$(find "$source" -name game.rom -print)" || exit 98\n'
+            'test -z "$(find "$source" -name "*.abandoned" -print)" || exit 98\n'
+            'test "$COPY_MODE" != send_failed || exit 1\n'
+            ': > "$HOME/sent"\n'
+        )
+        sender.chmod(0o700)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("PATH", str(tools) + os.pathsep + os.environ["PATH"])
+    plan = hub.build_fleet_sync_plan(
+        {"device_id": "es-de", "transport": transport, "mirror": True}
+    )
+    stage = home / plan["output_path"].rsplit("/", 3)[0][2:]
+    resume = next(step["command"] for step in plan["steps"] if step["title"].startswith("Resume"))
+    claim = stage.with_name(stage.name + ".claim")
+
+    def run(command, mode):
+        monkeypatch.setenv("COPY_MODE", mode)
+        return subprocess.run(["sh", "-c", command], cwd=home, timeout=15).returncode
+
+    assert run(plan["igir_command"], "interrupted") != 0
+    assert stage.is_dir()
+    assert not (stage / ".complete").exists()
+    assert run(plan["network_sync_command"], "interrupted") != 0
+    assert not (home / "sent").exists()
+
+    # An abandoned report from an earlier attempt must never authorize Resume.
+    old_report = next(stage.glob(".report-*")) / "finished.csv"
+    old_report.write_text("stale")
+    old_report.with_name("copy.log").write_text("[12:00:00.000] TRACE: stale\n")
+    assert run(resume, "interrupted") != 0
+    assert run(resume, "failed") != 0
+    for mode in ("write_error", "check_error", "no_log", "empty_log", "wrong_log"):
+        assert run(resume, mode) != 0
+        assert stage.is_dir()
+        assert not (stage / ".complete").exists()
+        assert run(plan["network_sync_command"], mode) != 0
+        assert not (home / "sent").exists()
+
+    other = hub.build_fleet_sync_plan(
+        {"device_id": "es-de", "transport": transport, "mirror": True}
+    )
+    other_stage = home / other["output_path"].rsplit("/", 3)[0][2:]
+    assert run(other["igir_command"], "write_error") != 0
+    assert other_stage.is_dir()
+    assert not (other_stage / ".complete").exists()
+    assert run(other["network_sync_command"], "write_error") != 0
+    assert not (home / "sent").exists()
+    discard = next(step["command"] for step in other["steps"] if "discard" in step["title"])
+    other_claim = other_stage.with_name(other_stage.name + ".claim")
+    other_claim.mkdir(mode=0o700)
+    assert run(discard, "complete") != 0
+    assert other_stage.is_dir()
+    other_claim.rmdir()
+    assert run(discard, "complete") == 0
+    assert not other_stage.exists()
+    assert other_claim.is_dir()
+    assert run(other["igir_command"], "complete") != 0
+
+    assert run(resume, "complete") == 0
+    assert (stage / ".complete").is_dir()
+    assert list((stage / ".complete/files").rglob("game.rom"))
+    assert not list((stage / ".complete/files").rglob("*.abandoned"))
+    assert list(stage.glob(".report-*/files/*/game.rom.abandoned"))
+    # An occupied claim rejects every overlapping command without sending.
+    claim.mkdir(mode=0o700)
+    assert run(plan["network_sync_command"], "complete") != 0
+    assert run(resume, "complete") != 0
+    assert run(plan["igir_command"], "complete") != 0
+    assert not (home / "sent").exists()
+    claim.rmdir()
+    assert run(plan["network_sync_command"], "send_failed") != 0
+    assert not claim.exists()
+    assert (stage / ".complete").is_dir()
+    assert run(plan["network_sync_command"], "complete") == 0
+    assert (home / "sent").exists()
+    assert not stage.exists()
+    assert claim.is_dir()
+    # Old commands cannot recreate or send the retired plan.
+    (home / "sent").unlink()
+    assert run(plan["igir_command"], "complete") != 0
+    assert run(plan["network_sync_command"], "complete") != 0
+    assert not (home / "sent").exists()
+
+    # Simulate cleanup that deletes a game and then fails. The claim is
+    # retained before cleanup begins, so no depleted mirror can be retried.
+    partial = hub.build_fleet_sync_plan(
+        {"device_id": "es-de", "transport": transport, "mirror": True}
+    )
+    partial_stage = home / partial["output_path"].rsplit("/", 3)[0][2:]
+    partial_claim = partial_stage.with_name(partial_stage.name + ".claim")
+    assert run(partial["igir_command"], "complete") == 0
+    cleaner = tools / "rm"
+    cleaner.write_text(
+        '#!/bin/sh\n'
+        'shift; shift\n'
+        'find "$1/.complete/files" -name game.rom -type f -delete\n'
+        'exit 1\n'
+    )
+    cleaner.chmod(0o700)
+    assert run(partial["network_sync_command"], "complete") != 0
+    assert partial_claim.is_dir()
+    assert (partial_stage / ".complete/files").is_dir()
+    assert not list((partial_stage / ".complete/files").rglob("game.rom"))
+    (home / "sent").unlink()
+    assert run(partial["network_sync_command"], "complete") != 0
+    assert run(partial["igir_command"], "complete") != 0
+    assert not (home / "sent").exists()
+
+    # End the injected cleanup failure before testing normal transfers.
+    cleaner.unlink()
+
+    # A replacement snapshot for the same endpoint (even another profile or
+    # non-mirror copy) must invalidate the old completed mirror, not just its own claim.
+    older = hub.build_fleet_sync_plan(
+        {"device_id": "es-de", "transport": transport, "target_path": "remote:shared",
+         "ssh_host": "user@device.local", "mirror": True}
+    )
+    newer = hub.build_fleet_sync_plan(
+        {"device_id": "steamos-deck", "transport": transport, "target_path": "remote:shared",
+         "ssh_host": "user@device.local"}
+    )
+    independent = hub.build_fleet_sync_plan(
+        {"device_id": "es-de", "transport": transport, "target_path": "remote:other"}
+    )
+    assert run(older["igir_command"], "complete") == 0
+    assert run(older["network_sync_command"], "send_failed") != 0
+    existing = set(home.glob(".romarr-destination-*"))
+    active = next(p for p in existing if (p / "current").read_text().strip()
+                  == older["output_path"].rsplit("/", 3)[0].rsplit("-", 1)[1])
+    prior_authority = (active / "current").read_bytes()
+    assert run(newer["igir_command"], "write_error") != 0
+    assert set(home.glob(".romarr-destination-*")) == existing
+    assert (active / "current").read_bytes() == prior_authority
+    assert run(older["network_sync_command"], "send_failed") != 0
+    # Occupied destination lock rejects another plan without running the sender.
+    (active / "lock").mkdir(mode=0o700)
+    new_resume = next(step["command"] for step in newer["steps"] if step["title"].startswith("Resume"))
+    assert run(new_resume, "complete") != 0
+    assert run(older["network_sync_command"], "complete") != 0
+    assert not (home / "sent").exists()
+    (active / "lock").rmdir()
+    assert run(independent["igir_command"], "complete") == 0
+    assert run(new_resume, "complete") == 0
+    assert run(older["network_sync_command"], "complete") != 0
+    assert not (home / "sent").exists()
+    assert run(newer["network_sync_command"], "complete") == 0
+    (home / "sent").unlink()
+    assert run(older["network_sync_command"], "complete") != 0
+    assert not (home / "sent").exists()
+    assert run(independent["network_sync_command"], "complete") == 0

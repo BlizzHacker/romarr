@@ -8,7 +8,7 @@
 
 Publishes everything ROMarr does as JSON to an MQTT broker such as Mosquitto or EMQX: each event to its own topic (`romarr/grab`, `romarr/import` ...) and the latest one, retained, to `romarr/last`. Node-RED, Home Assistant, openHAB, ioBroker and anything else that speaks MQTT can subscribe. With Home Assistant discovery on, Home Assistant shows a `sensor.romarr_last_event` entity without any YAML.
 
-**[Turn it on](#turn-it-on)** · **[Settings](#settings)** · **[What gets sent](#what-gets-sent)** · **[Troubleshooting](#troubleshooting)** · **[All connections](README.md)** · **[ROMarr](https://github.com/BlizzHacker/romarr)** · **[Discord](https://discord.gg/ywNFceuAd)**
+**[Turn it on](#turn-it-on)** · **[Settings](#settings)** · **[What gets sent](#what-gets-sent)** · **[Troubleshooting](#troubleshooting)** · **[All connections](README.md)** · **[ROMarr](https://github.com/BlizzHacker/romarr)** · **[Discord](https://discord.gg/ZVzTpDjNV7)**
 
 ## What it does
 

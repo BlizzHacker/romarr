@@ -38,6 +38,10 @@ LB_RETRY = 6 * 3600
 LB_MAX_ZIP = 192 * 1024 * 1024
 LB_MAX_XML = 768 * 1024 * 1024
 LB_MAX_RECORDS = 6_000_000
+#: Stored as the index's `PRAGMA user_version`. Raise it whenever `_key` or the
+#: index layout changes: an index built by an older release is then rebuilt on
+#: the next check instead of being kept until LaunchBox publishes a new archive.
+LB_INDEX_VERSION = 2
 MOBY_HOST = "https://api.mobygames.com/v2/games"
 MOBY_BYTES = 2 * 1024 * 1024
 MOBY_SPACING = 10
@@ -51,6 +55,26 @@ CHUNK = 64 * 1024
 
 class CatalogError(ValueError):
     pass
+
+
+def _drop_latin_marks(text: str) -> str:
+    """Remove accents from Latin letters, so "Pokémon" and "Pokemon" share a key.
+
+    No-Intro names and release titles mostly spell Latin titles without
+    accents; LaunchBox and MobyGames keep them. Marks on other scripts (the
+    dakuten that tells ガ from カ) distinguish words and are kept.
+    """
+    kept: list[str] = []
+    for char in unicodedata.normalize("NFKD", text):
+        if (unicodedata.combining(char) and kept
+                and unicodedata.name(kept[-1], "").startswith("LATIN ")):
+            continue
+        kept.append(char)
+    return "".join(kept)
+
+
+def _lb_key(value: str) -> str:
+    return _key(_drop_latin_marks(str(value or "")))
 
 
 def _key(value: str) -> str:
@@ -176,14 +200,14 @@ def _records(stream):
 
 
 _SQL = """
-CREATE TABLE online (etag TEXT);
+CREATE TABLE online (etag TEXT, generation TEXT NOT NULL);
 CREATE TABLE games (
     id INTEGER PRIMARY KEY, platform TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL,
     summary TEXT, release TEXT, developer TEXT, genres TEXT
 );
 CREATE TABLE covers (id INTEGER PRIMARY KEY, priority INTEGER NOT NULL, name TEXT NOT NULL);
 """
-_LB_PLATFORMS = {_key(name) for name in (*LAUNCHBOX_PLATFORMS.values(), *_LB_EXTRA.values())}
+_LB_PLATFORMS = {_lb_key(name) for name in (*LAUNCHBOX_PLATFORMS.values(), *_LB_EXTRA.values())}
 _LB_TYPES = {"box - front": 0, "fanart - box - front": 10,
              "advertisement flyer - front": 20, "box - 3d": 30}
 _LB_REGIONS = {"north america": 0, "world": 1, "": 2, "europe": 3, "japan": 4}
@@ -199,6 +223,7 @@ def _index(archive: Path, database: Path, etag: str) -> None:
             raise CatalogError("Invalid bounded LaunchBox archive.")
         with bundle.open(selected[0]) as stream, contextlib.closing(sqlite3.connect(database)) as db:
             db.execute("PRAGMA max_page_count=262144")
+            db.execute(f"PRAGMA user_version={int(LB_INDEX_VERSION)}")
             db.executescript(_SQL)
             games = 0
             for record in _records(stream):
@@ -207,12 +232,12 @@ def _index(archive: Path, database: Path, etag: str) -> None:
                     continue
                 game_id = int(raw_id)
                 if record.tag == "Game":
-                    platform = _key(record.findtext("Platform", "")[:100])
+                    platform = _lb_key(record.findtext("Platform", "")[:100])
                     title = _plain(record.findtext("Name", ""), 300)
                     if platform not in _LB_PLATFORMS or not title:
                         continue
                     db.execute("INSERT OR IGNORE INTO games VALUES (?,?,?,?,?,?,?,?)", (
-                        game_id, platform, _key(title), title, _plain(record.findtext("Overview", "")),
+                        game_id, platform, _lb_key(title), title, _plain(record.findtext("Overview", "")),
                         _date(record.findtext("ReleaseDate", "") or record.findtext("ReleaseYear", "")),
                         _plain(record.findtext("Developer", ""), 400),
                         _plain(record.findtext("Genres", ""), 600)))
@@ -231,7 +256,7 @@ def _index(archive: Path, database: Path, etag: str) -> None:
             if not games:
                 raise CatalogError("LaunchBox metadata contained no supported games.")
             db.execute("CREATE INDEX titles ON games (platform,key)")
-            db.execute("INSERT INTO online VALUES (?)", (etag,))
+            db.execute("INSERT INTO online VALUES (?,?)", (etag, secrets.token_hex(16)))
             db.commit()
 
 
@@ -243,9 +268,39 @@ class LaunchBoxCatalog:
         self.running = False
         self.retry_at = 0.0
         self.last_failed = False
+        self._generation_cache = None
 
     def _connect(self):
         return sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.4)
+
+    def cover_generation(self, slug: str) -> str:
+        """A platform-scoped token that remains stable across a 304 refresh."""
+        if not (_LB_EXTRA.get(slug) or LAUNCHBOX_PLATFORMS.get(slug)):
+            return ""
+        try:
+            stat = self.path.stat()
+        except OSError:
+            return ""
+        key = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns)
+        cached = self._generation_cache
+        if cached is not None and cached[0] == key:
+            return cached[1]
+        try:
+            with contextlib.closing(self._connect()) as db:
+                token = db.execute("SELECT generation FROM online").fetchone()[0]
+        except (OSError, sqlite3.Error, TypeError, IndexError):
+            # Published legacy catalogs predate generation stamps.
+            token = ""
+        self._generation_cache = (key, token)
+        return token
+
+    def _current_format(self) -> bool:
+        """Whether the index on disk was built with this release's keys."""
+        try:
+            with contextlib.closing(self._connect()) as db:
+                return db.execute("PRAGMA user_version").fetchone()[0] == LB_INDEX_VERSION
+        except (OSError, sqlite3.Error, TypeError, IndexError):
+            return False
 
     def status(self) -> dict:
         try:
@@ -265,7 +320,7 @@ class LaunchBoxCatalog:
             if time.monotonic() < self.retry_at:
                 return "LaunchBox catalog refresh is waiting to retry"
             try:
-                if time.time() - self.path.stat().st_mtime < LB_WEEK:
+                if time.time() - self.path.stat().st_mtime < LB_WEEK and self._current_format():
                     return "LaunchBox catalog is current"
             except OSError:
                 pass
@@ -290,8 +345,11 @@ class LaunchBoxCatalog:
     def _refresh(self) -> None:
         etag = ""
         try:
-            with contextlib.closing(self._connect()) as db:
-                etag = db.execute("SELECT etag FROM online").fetchone()[0]
+            # An index in an older format is rebuilt even when the archive
+            # has not changed, so its ETag must not turn the download into a 304.
+            if self._current_format():
+                with contextlib.closing(self._connect()) as db:
+                    etag = db.execute("SELECT etag FROM online").fetchone()[0]
         except (OSError, sqlite3.Error, TypeError, IndexError):
             pass
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -323,14 +381,26 @@ class LaunchBoxCatalog:
             return GameInfo()
         try:
             with contextlib.closing(self._connect()) as db:
+                version = db.execute("PRAGMA user_version").fetchone()[0]
+                if version == LB_INDEX_VERSION:
+                    key = _lb_key
+                elif version == 0:
+                    # Previous releases did not set user_version. They can
+                    # continue answering with their own keys during refresh.
+                    key = _key
+                else:
+                    note_provider_failure()
+                    return GameInfo()
                 rows = db.execute("SELECT title,summary,release,developer,genres,name "
                                   "FROM games LEFT JOIN covers USING (id) "
                                   "WHERE platform=? AND key=? LIMIT 64",
-                                  (_key(platform), _key(title))).fetchall()
+                                  (key(platform), key(title))).fetchall()
                 # Even a punctuation-insensitive bucket can contain two
                 # real games. Prefer an unambiguous literal title before
                 # accepting a single normalized match.
-                exact = [row for row in rows if row[0].casefold() == title.casefold()]
+                literal = unicodedata.normalize("NFC", title).casefold()
+                exact = [row for row in rows
+                         if unicodedata.normalize("NFC", row[0]).casefold() == literal]
                 if exact:
                     rows = exact
         except sqlite3.Error:

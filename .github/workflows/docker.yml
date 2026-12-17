@@ -48,7 +48,7 @@ jobs:
       - name: Install
         # Hash-pinned: every package and file hash is in locks/ci.txt
         # (regenerate with scripts/lock-requirements.sh).
-        run: pip install --require-hashes -r locks/ci.txt
+        run: 'pip install --only-binary=:all: --no-binary=rom-hub --require-hashes -r locks/ci.txt'
 
       - name: Report and validate locale coverage
         run: |

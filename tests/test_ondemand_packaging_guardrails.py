@@ -7,13 +7,13 @@ from romarr.app import _comparable_version
 
 
 @pytest.mark.parametrize("value", ["1.2", " V1.2.3-rc.1 ", "1.2preview2",
-                                   "1.2rc1.post1", "1.2post1.dev2", "1.2.٣"])
+                                   "1.2rc1.post1", "1.2post1.dev2", "1.2.3"])
 def test_release_spellings_are_comparable(value):
     assert _comparable_version(value)
 
 
 @pytest.mark.parametrize("value", [None, "unknown", "rubbish", "1.2post",
-                                   "1.2+dirty", "1.2-", "1.2.invalid"])
+                                   "1.2+dirty", "1.2-", "1.2.invalid", "1.2.٣", "1." + "2" * 127])
 def test_invalid_release_spellings_are_not_comparable(value):
     assert not _comparable_version(value)
 

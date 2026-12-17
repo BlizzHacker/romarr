@@ -101,3 +101,9 @@ def test_portal_fleet_and_mcp_routes_are_wired():
     assert "romarr" in mcp["mcp_client_config"]["mcpServers"]
     assert mcp["transport"] == "streamable-http"
     assert mcp["optional_desktop_control"]["required"] is False
+
+
+def test_redump_link_uses_the_current_https_site():
+    """The Redump credit must link to the current HTTPS project site."""
+    redump = next(p for p in all_projects() if p.name == "Redump")
+    assert redump.site == "https://redump.info"

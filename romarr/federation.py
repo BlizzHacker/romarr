@@ -66,10 +66,7 @@ def url_candidates(raw: str) -> list[str]:
       * An explicit `http://` or `https://` is honoured as-is (one candidate).
         Somebody who typed a scheme told us which one; guessing a second would
         silently downgrade a deliberate choice.
-      * A scheme-less address yields **https first, then http** -- the secure
-        default, with the plain fallback for the LAN box that has no cert.
-        Trying both is what "make it work" means here: the caller probes in
-        order and keeps the first that answers.
+      * A scheme-less address uses HTTPS. HTTP requires an explicit scheme.
       * Anything else (empty, a bare path, a non-http scheme) yields nothing,
         so the caller reports "no address" rather than constructing a URL that
         cannot be right.
@@ -84,7 +81,12 @@ def url_candidates(raw: str) -> list[str]:
     # scheme like ftp://) rather than gluing https:// onto it.
     if "://" in lowered or text.startswith("/"):
         return []
-    return [f"https://{text}", f"http://{text}"]
+    secure = f"https://{text}"
+    try:
+        host = urlsplit(secure).hostname
+    except ValueError:
+        return []
+    return [secure] if host else []
 
 
 def ensure_scheme(raw: str) -> str:

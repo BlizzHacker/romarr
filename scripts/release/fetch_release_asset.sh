@@ -8,7 +8,7 @@ set -euo pipefail
 
 version=$1 asset=$2 sums=$(realpath "$3") dest=$4
 mkdir -p "$dest"
-curl -fsSL --retry 3 --connect-timeout 20 -o "$dest/$asset" \
+curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 20 -o "$dest/$asset" \
   "https://github.com/BlizzHacker/romarr/releases/download/v$version/$asset"
 line=$(grep -F "  $asset" "$sums" | head -1 || true)
 [ -n "$line" ] || die "SHA256SUMS.txt does not list $asset"
