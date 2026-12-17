@@ -7,11 +7,12 @@ on:
       - desktop/android/app/build.gradle
       - desktop/windows/ROMarr.Desktop.csproj
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   container:
+    permissions:
+      contents: read
     if: github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'chore/prepare-romarr-')
     name: Linux package and recipe preflight (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
@@ -56,17 +57,34 @@ jobs:
             --build-arg "ROMARR_SOURCE_REPOSITORY=$GITHUB_REPOSITORY" \
             --build-arg "ROMARR_SOURCE_COMMITTED_AT=$(git show -s --format=%cI HEAD)" .
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$ARCH"
-          docker run -d --name romarr-candidate-smoke -p 127.0.0.1::6868 "$image"
+          # Use only the container loopback. No runner port or network is needed.
+          docker run -d --network none --name romarr-candidate-smoke "$image"
           trap 'docker rm -f romarr-candidate-smoke >/dev/null' EXIT
-          endpoint=$(docker port romarr-candidate-smoke 6868/tcp)
-          # Docker's bound host port can reset the connection until ROMarr starts listening.
-          if ! curl --fail --silent --show-error --retry 25 --retry-delay 1 --retry-all-errors \
-            --retry-max-time 60 --connect-timeout 2 --max-time 4 \
-            --output "$RUNNER_TEMP/romarr-health.json" "http://$endpoint/api/health"; then
+          if ! docker exec -i romarr-candidate-smoke python - <<'PY'
+          import http.client
+          import json
+          import time
+
+          deadline = time.monotonic() + 60
+          while time.monotonic() < deadline:
+              client = http.client.HTTPConnection("127.0.0.1", 6868, timeout=2)
+              try:
+                  client.request("GET", "/api/health")
+                  response = client.getresponse()
+                  if response.status != 200 or json.load(response).get("ok") is not True:
+                      raise ValueError("unexpected health response")
+                  break
+              except (OSError, http.client.HTTPException, ValueError, AttributeError):
+                  time.sleep(1)
+              finally:
+                  client.close()
+          else:
+              raise SystemExit("ROMarr did not become healthy over container loopback")
+          PY
+          then
             docker inspect --format '{{.State.Status}} (exit {{.State.ExitCode}})' romarr-candidate-smoke
             exit 1
           fi
-          jq -e '.ok == true' "$RUNNER_TEMP/romarr-health.json"
           docker exec -e "EXPECTED_VERSION=$VERSION" -e "EXPECTED_SOURCE=$GITHUB_SHA" romarr-candidate-smoke python -c \
             'import os; from romarr import _version, _build_info; assert _version.__version__ == os.environ["EXPECTED_VERSION"]; assert _build_info.romarr_source_revision == os.environ["EXPECTED_SOURCE"]'
           docker save "$image" | gzip -n > "$dist/ROMarr-$VERSION-linux-$ARCH-candidate-image.tar.gz"
