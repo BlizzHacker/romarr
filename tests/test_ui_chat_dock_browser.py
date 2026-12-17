@@ -173,7 +173,12 @@ def test_assistant_dock_click_drag_and_shared_history():
         pw.expect(dock).to_be_hidden()
         assert page.evaluate("localStorage.getItem('romarr.chatFabPos')")
         fab.focus()
+        pw.expect(fab).to_be_focused()
         page.keyboard.press("Enter")
+        pw.expect(dock).to_be_visible()
+        page.locator("#cd-close").click()
+        fab.focus()
+        page.keyboard.press("Space")
         pw.expect(dock).to_be_visible()
         page.locator("#cd-full").click()
         defer_history = 2
