@@ -15347,6 +15347,10 @@ RENDER.health=async()=>{
     if(restoreFocus&&(document.activeElement===document.body||document.activeElement===recheck))recheck.focus?.();
     if(refreshQueued){refreshQueued=false;await refreshReport();}
   };
+  const refreshAfterRepair=async()=>{
+    if(reportBusy)refreshQueued=true;
+    else await refreshReport();
+  };
   const showRepairResult=(out,res,backup)=>{
     if(res?.ok===true){
       paint(out,'current',res.message||t('Done.'));
@@ -15371,9 +15375,9 @@ RENDER.health=async()=>{
     // in the stable summary when a successful repair removes its finding.
     if(res?.ok===true){
       showRepairResult(backup&&btn.dataset.feedbackTarget?$('#health-backup-result'):actionResult,res,backup);
-      await refreshReport();
+      await refreshAfterRepair();
     }else{
-      showRepairResult(out,res,backup);sync();
+      showRepairResult(out?.isConnected ? out : actionResult,res,backup);sync();
       if(typeof res?.ok!=='boolean'){reportValid=false;sync();}
     }
   });
@@ -15449,8 +15453,7 @@ RENDER.health=async()=>{
   if(pending)void pending.then(()=>{
     if(!current())return;
     sync();
-    if(reportBusy)refreshQueued=true;
-    else void refreshReport();
+    return refreshAfterRepair();
   });
   await refreshReport();
 };

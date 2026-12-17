@@ -37,14 +37,17 @@ const window={confirm:()=>CONFIRM};
 const advancedToggleMarkup=prefix=>'<button id="'+prefix+'-advanced-toggle">Show Advanced</button>';
 const bindAdvancedToggle=()=>{};
 const calls=[];
-let finishRepair;
+let finishRepair,finishReport;
 const j=async(url,options)=>{
   calls.push({url,method:options?.method||'GET',body:options?.body?JSON.parse(options.body):null});
-  if(url.endsWith('/report'))return REPORT;
+  if(url.endsWith('/report')){
+    if(ACTION==='repair-during-report'&&calls.length===3)return new Promise(resolve=>{finishReport=resolve;});
+    return REPORT;
+  }
   if(url.endsWith('/doctor/scan'))return DOCTOR;
   if(url.endsWith('/upgrades/revisions'))return REVISIONS;
   if(url.endsWith('/health/fix')){
-    if(ACTION==='return-during-repair')return new Promise(resolve=>{finishRepair=resolve;});
+    if(['return-during-repair','repair-during-report','detached-repair-result'].includes(ACTION))return new Promise(resolve=>{finishRepair=resolve;});
     return REPAIR;
   }
   throw new Error('Unexpected API: '+url);
@@ -65,10 +68,25 @@ const j=async(url,options)=>{
     await new Promise(resolve=>setImmediate(resolve));
   }
   if(ACTION==='repair')await repair.onclick();
+  if(ACTION==='repair-during-report'){
+    const repairTask=backup.onclick();
+    const reportTask=$('#health-recheck').onclick();
+    finishRepair(REPAIR);
+    await repairTask;
+    finishReport(REPORT);
+    await reportTask;
+  }
+  if(ACTION==='detached-repair-result'){
+    $('repair-result').isConnected=false;
+    const repairTask=repair.onclick();
+    await $('#health-recheck').onclick();
+    finishRepair(REPAIR);
+    await repairTask;
+  }
   if(ACTION==='doctor')await $('#run-library-doctor').onclick();
   if(ACTION==='revisions')await $('#run-rev-upgrades').onclick();
   console.log(JSON.stringify({html:[...nodes.values()].map(n=>n.innerHTML).join('\n'),calls,
-    backupFeedback:$('#health-backup-result').innerHTML,disabled:backup.disabled,
+    actionFeedback:$('#health-action-result').innerHTML,backupFeedback:$('#health-backup-result').innerHTML,disabled:backup.disabled,
     findings:$('#health-findings').innerHTML,summary:$('#health-summary').innerHTML,
     doctor:$('#doctor-out').innerHTML,revisions:$('#upgrades-out').innerHTML}));
 })().catch(e=>{console.error(e);process.exit(1);});
@@ -173,3 +191,18 @@ def test_returning_to_health_reads_report_while_repair_is_pending():
         "/api/v1/health/report", "/api/v1/health/report",
     ]
     assert not result["disabled"]
+
+def test_repair_success_refreshes_again_after_an_active_report_read():
+    """A report started before a successful repair cannot be the last read."""
+    result = run_health(REPORT, "repair-during-report")
+    assert [call["url"] for call in result["calls"]] == [
+        "/api/v1/health/report", "/api/v1/health/fix",
+        "/api/v1/health/report", "/api/v1/health/report",
+    ]
+
+
+def test_repair_failure_survives_replaced_findings():
+    """Show failures in the summary when their finding row was replaced."""
+    result = run_health(REPORT, "detached-repair-result",
+                        repair={"ok": False, "error": "The repair could not complete."})
+    assert "Action Failed" in result["actionFeedback"]
