@@ -2,6 +2,7 @@
 from importlib import import_module
 import hashlib
 import json
+import ssl
 from pathlib import Path
 import subprocess
 import sys
@@ -162,3 +163,23 @@ def test_tls_is_required_before_preview_state_is_created(launcher, monkeypatch, 
         launcher.main()
     assert fail.value.code == 1
     assert not state.exists()
+
+
+def test_preview_tls_uses_hardened_server_context_and_requires_tls_1_2(launcher, monkeypatch):
+    seen = []
+    create = ssl.create_default_context
+
+    def create_context(purpose):
+        assert purpose == ssl.Purpose.CLIENT_AUTH
+        return create(purpose=purpose)
+
+    def load_chain(context, cert, key):
+        assert context.protocol == ssl.PROTOCOL_TLS_SERVER
+        assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
+        seen.append((cert, key))
+
+    monkeypatch.setattr(ssl, "create_default_context", create_context)
+    monkeypatch.setattr(ssl.SSLContext, "load_cert_chain", load_chain)
+    context = launcher.preview_tls_context(Path("cert.pem"), Path("key.pem"))
+    assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
+    assert seen == [(Path("cert.pem"), Path("key.pem"))]

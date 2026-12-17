@@ -81,6 +81,14 @@ def has_owner_auth(service) -> bool:
     return bool(service.auth.enabled and service.claimed and service.auth.password_hash)
 
 
+def preview_tls_context(cert: Path, key: Path) -> ssl.SSLContext:
+    """Use the standard hardened server context and require TLS 1.2 or newer."""
+    context = ssl.create_default_context(purpose=ssl.Purpose.CLIENT_AUTH)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(cert, key)
+    return context
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Start a private opt-in Linux Download & Play preview")
     parser.add_argument("--state", required=True, type=Path)
@@ -98,9 +106,7 @@ def main() -> None:
         key = args.tls_key.lstat()
         if not stat.S_ISREG(key.st_mode) or key.st_uid != os.geteuid() or key.st_mode & 0o077:
             raise ValueError("TLS key must be an owner-only regular file")
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(args.tls_cert, args.tls_key)
+        context = preview_tls_context(args.tls_cert, args.tls_key)
         state = private_home(args.state, create=args.initialize)
         data = state / "preview.json"
         marker = state / ".romarr-on-demand-private-preview"
