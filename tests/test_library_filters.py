@@ -470,6 +470,51 @@ def test_failed_platform_refresh_retains_counts_only_for_the_same_source(tmp_pat
     s.game_libraries = []
     assert refresh_counts() == {}
 
+
+def test_library_export_preserves_raw_platform_and_columns(tmp_path, monkeypatch):
+    """An aliased platform is presented in Games and exported by its raw key."""
+    import csv
+    import io
+    from dataclasses import asdict
+
+    monkeypatch.setattr(ROMarr, "_refresh_counts", lambda self: None)
+    monkeypatch.setattr(ROMarr, "reload_titled", lambda self: {})
+    service = ROMarr(env={"ROMARR_DATA": str(tmp_path / "s.json"), "ROMARR_AUTH": "disabled"})
+    game = Game(id="sample", name='Sample, "Alpha"', platform="switch")
+    service._publish_library([game], "", partial=False)
+    try:
+        with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(service)) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+
+            def get(path):
+                """Read a response from this test's loopback server."""
+                with urllib.request.urlopen(base + path, timeout=10) as response:
+                    return response.read().decode()
+
+            try:
+                csv_body = get("/api/v1/export?what=library&format=csv")
+                json_body = get("/api/v1/export?what=library&format=json")
+                games_body = get("/api/v1/game?platform=Nintendo%20Switch")
+            finally:
+                server.shutdown()
+                thread.join(timeout=5)
+    finally:
+        service.close()
+
+    expected_fields = sorted(set(asdict(game)) | {"tag_id", "tags"})
+    reader = csv.DictReader(io.StringIO(csv_body))
+    exported, = json.loads(json_body)["items"]
+    assert reader.fieldnames == expected_fields
+    assert sorted(exported) == expected_fields
+    csv_row, = reader
+    assert (csv_row["platform"], csv_row["name"]) == (game.platform, game.name)
+    assert (exported["platform"], exported["name"]) == (game.platform, game.name)
+    shown, = json.loads(games_body)["items"]
+    assert (shown["platform"], shown["platform_label"]) == ("switch", "Nintendo Switch")
+
+
 def test_active_platform_survives_a_server_label_change_and_can_be_cleared(
         tmp_path, managed_chromium):
     from urllib.parse import parse_qs, urlsplit

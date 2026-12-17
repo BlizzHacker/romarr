@@ -124,6 +124,130 @@ def test_a_failed_change_check_reads_in_full():
     assert server.reads == 2
 
 
+@pytest.fixture
+def manual_refresh(tmp_path, monkeypatch):
+    """Drive the real refresh loop without racing the background reader."""
+    with monkeypatch.context() as setup:
+        setup.setattr(ROMarr, "_refresh_counts", lambda self: None)
+        service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+        service._count_thread.join()
+    yield service
+    service.close()
+
+
+def test_partial_refresh_retains_platform_counts_only_for_failed_sources(manual_refresh):
+    """A failed list is different from an empty list, even beside a healthy source."""
+    service = manual_refresh
+    service.LIBRARY_MAX = 1
+    game = Game(id="1", name="Sample", platform="switch")
+    first = SimpleNamespace(
+        platforms=lambda: [{"platform": "Switch", "count": 7}, {"platform": "Xbox", "count": 3}],
+        iter_games=lambda limit: iter([game]))
+    second = SimpleNamespace(platforms=lambda: [{"platform": "Nintendo Switch", "count": 2}],
+                             iter_games=lambda limit: iter([game]))
+    service.game_libraries = [({"id": "first"}, first), ({"id": "second"}, second)]
+    run(service, 1)
+
+    def interrupted():
+        """Even a partially received listing must not overwrite the last good one."""
+        yield {"platform": "Switch", "count": 99}
+        raise TimeoutError
+
+    first.platforms = interrupted
+    second.platforms = lambda: [{"platform": "Switch", "count": 5}]
+    run(service, 1)
+    assert service._library_partial
+    assert [(p["platform"], p["cached"], p["count"]) for p in service._library_platforms] == [
+        ("Nintendo Switch", 2, 12), ("Xbox", 0, 3)]
+    first.platforms = lambda: []
+    run(service, 1)
+    chip, = service._library_platforms
+    assert (chip["cached"], chip["count"]) == (2, 6)
+
+    # An exhaustive read supersedes fallback counts, even while the other
+    # library is still capped. The empty source no longer contributes five.
+    second.platforms = interrupted
+    second.iter_games = lambda limit: iter(())
+    run(service, 1)
+    chip, = service._library_platforms
+    assert (chip["cached"], chip["count"]) == (1, 1)
+
+
+def test_complete_read_updates_fallback_for_the_next_interrupted_refresh(manual_refresh):
+    """One capped library must not hide an interrupted read of the other."""
+    service = manual_refresh
+    service.LIBRARY_MAX = 3
+    games = [Game(id=str(i), name=f"Sample {i}", platform="switch") for i in range(2)]
+    capped = SimpleNamespace(iter_games=lambda limit: iter(
+        Game(id=str(i), name=f"Other {i}", platform="snes") for i in range(limit)))
+    server = SimpleNamespace(platforms=lambda: [{"platform": "Switch", "count": 10}],
+                             iter_games=lambda limit: iter(games))
+    service.game_libraries = [({"id": "capped"}, capped), ({"id": "server"}, server)]
+    run(service, 1)
+
+    def unavailable():
+        raise TimeoutError
+
+    def partial(limit):
+        yield games[0]
+        raise TimeoutError
+
+    server.platforms = unavailable
+    run(service, 1)
+    server.iter_games = partial
+    run(service, 1)
+    chip = next(p for p in service._library_platforms if p["platform"] == "Nintendo Switch")
+    assert (chip["cached"], chip["count"]) == (1, 2)
+
+
+def test_completed_page_read_replaces_unavailable_counts(manual_refresh):
+    """An empty page confirms the last observed platform has disappeared."""
+    service = manual_refresh
+
+    def unavailable():
+        raise TimeoutError
+
+    server = SimpleNamespace(name="Sample", count=lambda: 0,
+                             games=lambda **kwargs: [], BACKGROUND_TIMEOUT=1)
+    service.game_libraries = [({"id": "sample"}, server)]
+    server.platforms = lambda: [{"platform": "Switch", "count": 10}]
+    service._refresh_server_platforms()
+    server.platforms = unavailable
+    run(service, 1)
+    assert not service._library_partial
+    assert service._library_platforms == []
+
+
+def test_reload_during_platform_lookup_cannot_mix_servers(manual_refresh, tmp_path, monkeypatch):
+    """Replace a library in place while the previous backend is listing platforms."""
+    service = manual_refresh
+    old, new = Server(), Server()
+    monkeypatch.setattr("romarr.app.build_library_from_config",
+                        lambda cfg: old if cfg["name"] == "Old" else new)
+    row = service.store.put_item("libraries", {"type": "folder", "name": "Old",
+                                               "path": str(tmp_path / "old")})
+    service.reload_libraries()
+    service.LIBRARY_MAX = 2
+    old.platforms = lambda: [{"platform": "snes", "count": 12}]
+    run(service, 1)
+
+    def replace_library():
+        """Change configuration synchronously for a deterministic in-flight reload."""
+        service.store.put_item("libraries", dict(row, name="New", path=str(tmp_path / "new")))
+        service.reload_libraries()
+        return [{"platform": "snes", "count": 18}]
+
+    def unavailable():
+        raise TimeoutError
+
+    old.platforms = replace_library
+    new.platforms = unavailable
+    run(service, 1)
+    assert old.reads == new.reads == 1
+    chip, = service.library_view()["platforms"]
+    assert (chip["cached"], chip["count"]) == (2, 2)
+
+
 def test_folder_fingerprint_sees_a_new_rom_in_a_platform_folder(tmp_path):
     snes = tmp_path / "snes"
     snes.mkdir()
