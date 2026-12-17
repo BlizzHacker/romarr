@@ -70,3 +70,13 @@ def test_install_enable_is_independently_persisted_and_admin_only(tmp_path):
         consumer.CompanionRegistry(tmp_path).admin_action(role="admin", artifact=GOOD)
     with pytest.raises(consumer.CompanionUnavailable, match="not approved"):
         second.admin_action(role="admin", artifact=GOOD + b" ")
+
+
+def test_setup_recognizes_only_a_reviewed_shipped_descriptor(monkeypatch):
+    pytest.importorskip("rom_hub.host_companion")
+    monkeypatch.setattr(consumer, "read_shipped_artifact", lambda: GOOD)
+    assert not consumer.reviewed_package_available()
+    monkeypatch.setattr(consumer, "_REVIEWED_PACKAGE_DIGESTS", pins(GOOD))
+    assert consumer.reviewed_package_available()
+    monkeypatch.setattr(consumer, "read_shipped_artifact", lambda: GOOD + b" ")
+    assert not consumer.reviewed_package_available()

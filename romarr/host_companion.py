@@ -160,6 +160,18 @@ def read_shipped_artifact() -> bytes | None:
         return None
 
 
+def reviewed_package_available() -> bool:
+    """Recognize only the fixed, shipped companion before native setup."""
+    artifact = read_shipped_artifact()
+    if artifact is None:
+        return False
+    try:
+        discover_shipped_companion(artifact)
+    except CompanionUnavailable:
+        return False
+    return True
+
+
 def on_demand_enabled(data_dir) -> bool:
     """Return local consent for the fixed adapter, not a launch grant."""
     artifact = read_shipped_artifact()

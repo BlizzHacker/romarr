@@ -15,9 +15,14 @@ from . import romm_on_demand as demand
 CONFIG_FIELDS = ("LIBRARY_ID", "SERVER", "USERNAME", "PASSWORD_FILE", "NATIVE_LIBRARY", "NATIVE_SHA256")
 
 
+def direct_local_requested(env) -> bool:
+    """Require explicit opt-in on a supported dedicated Linux backend."""
+    return (sys.platform == "linux" and env.get("ROMARR_ON_DEMAND_ENABLED") == "1"
+            and env.get("ROMARR_ON_DEMAND_DIRECT_LOCAL") == "1")
+
+
 def config(env):
-    if (sys.platform != "linux" or env.get("ROMARR_ON_DEMAND_ENABLED") != "1"
-            or env.get("ROMARR_ON_DEMAND_DIRECT_LOCAL") != "1"):
+    if not direct_local_requested(env):
         return None
     result = {key: str(env.get("ROMARR_ON_DEMAND_" + key) or "") for key in CONFIG_FIELDS}
     if not all(result.values()):

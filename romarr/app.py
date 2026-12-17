@@ -20694,14 +20694,17 @@ def make_handler(service: ROMarr):
                         return self._json(401, {"error": "unauthorised",
                                                 "detail": "two-factor code "
                                                           "required or wrong"})
-                from . import romm_on_demand_host as on_demand
+                from . import host_companion, romm_on_demand_host as on_demand
                 local_play = (not valid_key and service.auth.enabled
                               and service.account_inbox is None and service.sso is None
-                              and service.oidc is None and on_demand.config(service._env) is not None
+                              and service.oidc is None and service.oidc_roles is None
                               and on_demand.browser_allowed(
                                   connection=self.connection, server=self.server.server_address,
                                     peer=self.client_address[0], headers=self.headers,
-                                    interactive_admin=True, mutation=True))
+                                    interactive_admin=True, mutation=True)
+                              and (on_demand.config(service._env) is not None
+                                   or (on_demand.direct_local_requested(service._env)
+                                       and host_companion.reviewed_package_available())))
                 token = service.auth.issue_session(local_play=local_play)
                 return self._send_session(token, {"ok": True}, secure=local_play)
             if route.path == "/api/v1/connection/test" and body.get("type"):

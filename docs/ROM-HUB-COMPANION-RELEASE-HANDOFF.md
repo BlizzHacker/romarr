@@ -47,3 +47,15 @@ workflow, source revision, and tag; it writes only the fixed inert descriptor.
 It does not turn on registration in a public ROMarr build. The compatible
 trusted native library and its emulator launch adapter still need validation
 through the packaged host path before enabling the companion.
+
+
+A separately reviewed, isolated Linux preview can install and enable the fixed
+companion before configuring native playback. With explicit direct-local
+opt-in, only a local password sign-in over loopback HTTPS can perform those
+steps; the packaged descriptor must pass its compiled trust check. Use
+`scripts/check_packaged_host_companion.py` against that scratch package and its
+trusted ROM Hub wheel to confirm the real sign-in and registration API, and
+confirm playback is still refused without native host settings. This smoke
+check does not execute the native library or emulator. Credit to
+[joonboi’s MIT-licensed RomM-On-Demand](https://github.com/joonboi/RomM-On-Demand)
+for the separate engine.
