@@ -1,5 +1,37 @@
 # Android preview build proof
 
+## System Health support ZIP (2026-12-17)
+
+- Pull request #722 source head: `71dbaa9eec4b3f78fbc47cc42b17aa7bfce58d6c`.
+- [GitHub build](https://github.com/BlizzHacker/romarr/actions/runs/50047378439):
+  Temurin JDK 17, Python 3.13, Gradle 9.9.3, Android Gradle Plugin 9.5.3,
+  Chaquopy 17.2.0, Android SDK API 36 and Build Tools 36.0.0. Build the
+  debug app and instrumentation APK using:
+
+  ```sh
+  ROMARR_BUILD_PYTHON="$(command -v python)" ./scripts/build-android.sh assembleDebug assembleDebugAndroidTest
+  ```
+
+- [Debug artifact](https://github.com/BlizzHacker/romarr/actions/runs/50047378439/artifacts/17111503449)
+  (short retention): the app contains `arm64-v8a` and `x86_64` native code.
+
+  | File | SHA-256 |
+  | --- | --- |
+  | Artifact ZIP | `7a182492c375266e0f912393e5faacf98802aca8935c17271df7aec0f04e0480` |
+  | `app-debug.apk` | `29c9dbd3ed0a776824446a9a9bb84803be5036fb8b99a0daea36c57d51b33aa5` |
+  | `app-debug-androidTest.apk` | `7af03a2a7da1772de5b82163dd29892a0440f59d7937da5f45cc609a482c408b` |
+
+- **Physical Google Pixel 10, Android 16 (API 36), ARM64:** 19 instrumentation
+  tests passed and 2 opt-in live tests were skipped. Both
+  `StandaloneTest.healthSupportDownloadRequiresExactOriginAndDistinctPicker`
+  and `StandaloneTest.healthPageAndSupportZipWorkOnDevice` passed. The latter
+  exercises the real native WebView, authenticated ZIP transfer, and writing
+  to the selected URI; instrumentation supplies the URI instead of interacting
+  with the external picker UI.
+- The hosted API 36 ARM64 Redroid job failed at guest startup before APK
+  installation. The physical test is separate and does not make that job green.
+  No signed release package, Play submission, or other physical model is verified.
+
 ## 1.30.1 prerelease candidate (2026-12-15)
 
 - Candidate source: `7db7363e18e75b398e02d8193d813390e1b7ed48`

@@ -1,9 +1,4 @@
-"""The Health page renders a report faithfully and escapes what it was given.
-
-The renderer is cut out of the single-file UI and run under Node against a
-stubbed DOM, so a syntax slip or an unescaped field fails here rather than as
-a blank page on a live install.
-"""
+"""Exercise the Health presentation and unchanged API contract under Node."""
 
 from __future__ import annotations
 
@@ -16,111 +11,199 @@ import pytest
 from romarr import ui
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
-
 START = "RENDER.health=async()=>{"
 END = "RENDER.tasks=async()=>{"
 
 
-def _slice() -> str:
-    source = ui.JS
-    return source[source.index(START):source.index(END)]
-
-
-def render(report: dict, *, click_backup: bool = False) -> str:
-    """Run the real Health renderer and optionally click its backup control."""
-    harness = """
-const REPORT = %s;
-const CLICK_BACKUP = %s;
-let pageVersion = 1, activePage = 'health';
-const RENDER = {};
-const page = {innerHTML: ''};
-const recheck = {};
-const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g,
-  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const $ = sel => sel === '#page' ? page : (sel === '#health-recheck' ? recheck : null);
-const progress = {textContent: ''};
-const backup = {dataset: {fix: 'create-backup'}, disabled: false,
-  parentElement: {querySelector: sel => {
-    const button = page.innerHTML.indexOf('data-fix="create-backup"');
-    const end = page.innerHTML.indexOf('</div>', button);
-    return sel === '.fix-result' && page.innerHTML.slice(button, end).includes('fix-result')
-      ? progress : null;
-  }}};
-const calls = [];
-const j = async (url, options) => {
-  if (!options) return REPORT;
-  calls.push({url, method: options.method, body: JSON.parse(options.body)});
-  return {ok: true, message: 'Settings backup created.'};
+def run_health(report: dict, action: str = "", *, doctor=None, revisions=None, repair=None, confirm=True) -> dict:
+    """Execute the real renderer and record its DOM updates and API calls."""
+    source = ui.JS[ui.JS.index(START):ui.JS.index(END)]
+    harness = r"""
+const REPORT = %s, ACTION = %s, DOCTOR = %s, REVISIONS = %s, REPAIR = %s, CONFIRM = %s;
+let pageVersion=1, activePage='health';
+const RENDER={}, I18N={language:'en'}, t=s=>s, fmt=n=>Number(n||0).toLocaleString(), fmtBytes=n=>String(n)+' B';
+const esc=s=>String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const nodes=new Map();
+const $=selector=>{
+  if(!nodes.has(selector))nodes.set(selector,{innerHTML:'',textContent:'',hidden:false,disabled:false});
+  return nodes.get(selector);
 };
-const document = {querySelectorAll: () => CLICK_BACKUP ? [backup] : []};
-const window = {confirm: () => true};
-%s
-RENDER.health().then(async () => {
-  if (!CLICK_BACKUP) {
-    console.log(page.innerHTML);
-    return;
+const backup={dataset:{fix:'create-backup',feedbackTarget:'health-backup-result'}};
+const repair={dataset:{fix:'release-update-lock',destructive:'1',confirm:'Sure?'},closest:()=>$('footer')};
+$('footer').querySelector=()=>$('repair-result');
+$('#page').querySelectorAll=()=>[backup,repair];
+const document={body:{},activeElement:null};
+const window={confirm:()=>CONFIRM};
+const advancedToggleMarkup=prefix=>'<button id="'+prefix+'-advanced-toggle">Show Advanced</button>';
+const bindAdvancedToggle=()=>{};
+const calls=[];
+let finishRepair,finishReport;
+const j=async(url,options)=>{
+  calls.push({url,method:options?.method||'GET',body:options?.body?JSON.parse(options.body):null});
+  if(url.endsWith('/report')){
+    if(ACTION==='repair-during-report'&&calls.length===3)return new Promise(resolve=>{finishReport=resolve;});
+    return REPORT;
   }
-  await backup.onclick();
-  console.log(JSON.stringify({calls, message: progress.textContent, disabled: backup.disabled}));
-});
-""" % (json.dumps(report), json.dumps(click_backup), _slice())
-    done = subprocess.run(["node", "-"], input=harness, encoding="utf-8", capture_output=True, text=True,
-                          timeout=30)
+  if(url.endsWith('/doctor/scan'))return DOCTOR;
+  if(url.endsWith('/upgrades/revisions'))return REVISIONS;
+  if(url.endsWith('/health/fix')){
+    if(['return-during-repair','repair-during-report','detached-repair-result'].includes(ACTION))return new Promise(resolve=>{finishRepair=resolve;});
+    return REPAIR;
+  }
+  throw new Error('Unexpected API: '+url);
+};
+%s
+(async()=>{
+  await RENDER.health();
+  if(ACTION==='backup')await backup.onclick();
+  if(ACTION==='return-during-repair'){
+    const repairTask=backup.onclick();
+    pageVersion++;
+    await RENDER.health();
+    if(backup.disabled!==true)throw new Error('Duplicate repair was enabled');
+    if($('#health-recheck').disabled)throw new Error('Report refresh was disabled');
+    if(!$('#health-findings').innerHTML)throw new Error('Findings are unavailable during repair');
+    finishRepair(REPAIR);
+    await repairTask;
+    await new Promise(resolve=>setImmediate(resolve));
+  }
+  if(ACTION==='repair')await repair.onclick();
+  if(ACTION==='repair-during-report'){
+    const repairTask=backup.onclick();
+    const reportTask=$('#health-recheck').onclick();
+    finishRepair(REPAIR);
+    await repairTask;
+    finishReport(REPORT);
+    await reportTask;
+  }
+  if(ACTION==='detached-repair-result'){
+    $('repair-result').isConnected=false;
+    const repairTask=repair.onclick();
+    await $('#health-recheck').onclick();
+    finishRepair(REPAIR);
+    await repairTask;
+  }
+  if(ACTION==='doctor')await $('#run-library-doctor').onclick();
+  if(ACTION==='revisions')await $('#run-rev-upgrades').onclick();
+  console.log(JSON.stringify({html:[...nodes.values()].map(n=>n.innerHTML).join('\n'),calls,
+    actionFeedback:$('#health-action-result').innerHTML,backupFeedback:$('#health-backup-result').innerHTML,disabled:backup.disabled,
+    findings:$('#health-findings').innerHTML,summary:$('#health-summary').innerHTML,
+    doctor:$('#doctor-out').innerHTML,revisions:$('#upgrades-out').innerHTML}));
+})().catch(e=>{console.error(e);process.exit(1);});
+""" % (json.dumps(report), json.dumps(action), json.dumps(doctor), json.dumps(revisions),
+       json.dumps(repair if repair is not None else {"ok": True, "message": "Settings backup created."}),
+       json.dumps(confirm), source)
+    done = subprocess.run(["node", "-"], input=harness, encoding="utf-8", capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr
-    return done.stdout
+    return json.loads(done.stdout)
 
 
 def finding(**over):
-    base = {"id": "x", "category": "services", "severity": "error", "title": "T",
-            "explanation": "E", "fix": "F", "fixes": [], "detail": ""}
-    return {**base, **over}
+    """Build a baseline server finding."""
+    return {"id": "x", "category": "services", "severity": "error", "title": "T",
+            "explanation": "E", "fix": "F", "fixes": [], "detail": "", **over}
 
 
-REPORT = {"status": "error", "summary": "1 problem to fix.", "checks_run": 12,
+REPORT = {"status": "ok", "summary": "Everything ROMarr can check looks healthy.", "checks_run": 12,
           "took_seconds": 0.4, "findings": [], "backup": {"exists": False}}
 
 
 def test_a_report_renders_every_finding_with_its_fix_buttons():
-    html = render({**REPORT, "findings": [
-        finding(id="a", title="qBittorrent is not answering", fixes=[
-            {"id": "retest-client:c1", "label": "Test the connection again",
-             "safe": True, "destructive": False}]),
-        finding(id="b", severity="error", title="A failed update needs a look", fixes=[
-            {"id": "release-update-lock", "label": "Release the lock",
-             "safe": False, "destructive": True, "confirm": "Sure?"}])]})
-    assert "qBittorrent is not answering" in html
-    assert 'data-fix="retest-client:c1"' in html
-    assert 'data-destructive="1"' in html and "(asks first)" in html
-    assert "/api/v1/health/support-bundle" in html
-    assert "1 problem to fix." in html
+    result = run_health({**REPORT, "status": "error", "findings": [
+        finding(id="unreachable:client:c1", title="qBittorrent is not answering", fixes=[
+            {"id": "retest-client:c1", "label": "Test the connection again", "safe": True, "destructive": False}]),
+        finding(id="b", title="A failed update needs a look", fixes=[
+            {"id": "release-update-lock", "label": "Release the lock", "safe": False,
+             "destructive": True, "confirm": "Sure?"}])]})
+    assert "qBittorrent" in result["findings"] and "Connection Failed" in result["findings"]
+    assert 'data-fix="retest-client:c1"' in result["findings"]
+    assert 'data-destructive="1"' in result["findings"] and "(asks first)" in result["findings"]
+    assert "/api/v1/health/support-bundle" in result["html"]
+    assert "2 Problems" in result["summary"]
 
 
 def test_a_healthy_report_says_nothing_needs_attention():
-    html = render({**REPORT, "status": "ok", "summary": "Everything ROMarr can check looks healthy."})
-    assert "Nothing needs attention" in html
+    result = run_health(REPORT)
+    assert REPORT["summary"] in result["summary"]
+    assert "All Checks Passed" not in result["summary"]
+    assert result["findings"] == ""
 
 
 def test_report_text_is_escaped_not_injected():
-    html = render({**REPORT, "findings": [finding(
-        title="<img src=x onerror=alert(1)>", detail="<script>bad()</script>")]})
+    html = run_health({**REPORT, "findings": [finding(
+        title="<img src=x onerror=alert(1)>", detail="<script>bad()</script>")]})["findings"]
     assert "<img src=x" not in html and "<script>bad" not in html
     assert "&lt;img src=x" in html
 
 
 def test_an_unreadable_report_shows_a_warning_instead_of_a_blank_page():
-    html = render({"error": "boom"})
-    assert "Could not read the health report" in html
-
+    result = run_health({"error": "boom"})
+    assert "Health Check Failed" in result["summary"]
+    assert "Could not read the health report" in result["html"]
+    assert result["disabled"]
 
 
 def test_health_header_backup_sends_request_and_displays_result():
-    result = json.loads(render(REPORT, click_backup=True))
-    assert result == {
-        "calls": [{
-            "url": "/api/v1/health/fix",
-            "method": "POST",
-            "body": {"id": "create-backup", "confirm": False},
-        }],
-        "message": "Settings backup created.",
-        "disabled": False,
-    }
+    result = run_health(REPORT, "backup")
+    assert result["calls"] == [
+        {"url": "/api/v1/health/report", "method": "GET", "body": None},
+        {"url": "/api/v1/health/fix", "method": "POST", "body": {"id": "create-backup", "confirm": False}},
+        {"url": "/api/v1/health/report", "method": "GET", "body": None},
+    ]
+    assert "Settings backup created." in result["backupFeedback"]
+    assert not result["disabled"]
+
+
+def test_destructive_repair_respects_confirmation():
+    assert all(c["method"] != "POST" for c in run_health(REPORT, "repair", confirm=False)["calls"])
+    result = run_health(REPORT, "repair")
+    assert result["calls"][1]["body"] == {"id": "release-update-lock", "confirm": True}
+
+
+def test_compression_and_revision_use_existing_server_fields():
+    result = run_health(REPORT, "doctor", doctor={
+        "ok": True, "root": "/library", "total_files": 3, "health_score": 100, "truncated": False,
+        "summary": {"compressible_disc_count": 1, "estimated_compression_savings_bytes": 20},
+        "broken_cues": [], "empty_files": [], "duplicate_groups": [],
+        "compressible_discs": [{"path": "psx/Game.iso", "estimated_savings_bytes": 20}],
+    })
+    assert "Review Compression" in result["doctor"] and "Game.iso" in result["doctor"]
+    assert "/library" in result["doctor"] and "100/100" in result["doctor"]
+    assert result["calls"][-1]["url"] == "/api/v1/doctor/scan"
+    result = run_health(REPORT, "revisions", revisions={
+        "scanned": 1, "upgradeable_count": 1,
+        "opportunities": [{"title": "Copper Canyon Prototype", "platform": "psx", "current_tier": "beta"}]})
+    assert "Potential Upgrades" in result["revisions"] and "<b>Copper Canyon Prototype</b>" in result["revisions"]
+    assert result["calls"][-1]["url"] == "/api/v1/upgrades/revisions"
+
+
+def test_invalid_scan_does_not_claim_a_healthy_library():
+    result = run_health(REPORT, "doctor", doctor={"ok": False, "error": "No access"})
+    assert "Library Scan Failed" in result["doctor"] and "100/100" not in result["doctor"]
+    result = run_health(REPORT, "revisions", revisions={"error": "No connection"})
+    assert "Revision Scan Failed" in result["revisions"]
+
+
+def test_returning_to_health_reads_report_while_repair_is_pending():
+    """Show findings during an in-flight repair and refresh once it settles."""
+    result = run_health({**REPORT, "status": "error", "findings": [finding()]}, "return-during-repair")
+    assert [call["url"] for call in result["calls"]] == [
+        "/api/v1/health/report", "/api/v1/health/fix",
+        "/api/v1/health/report", "/api/v1/health/report",
+    ]
+    assert not result["disabled"]
+
+def test_repair_success_refreshes_again_after_an_active_report_read():
+    """A report started before a successful repair cannot be the last read."""
+    result = run_health(REPORT, "repair-during-report")
+    assert [call["url"] for call in result["calls"]] == [
+        "/api/v1/health/report", "/api/v1/health/fix",
+        "/api/v1/health/report", "/api/v1/health/report",
+    ]
+
+
+def test_repair_failure_survives_replaced_findings():
+    """Show failures in the summary when their finding row was replaced."""
+    result = run_health(REPORT, "detached-repair-result",
+                        repair={"ok": False, "error": "The repair could not complete."})
+    assert "Action Failed" in result["actionFeedback"]
