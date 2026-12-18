@@ -536,11 +536,14 @@ def test_sigterm_cleans_up_romarr_while_opt_in_iso_readers_are_stuck(tmp_path, r
     # Markers avoid relying on timing to prove both readers reached the block.
     child = r"""
 import atexit
+import faulthandler
 import sys
 import threading
 from pathlib import Path
 from types import SimpleNamespace
 
+# A stuck bootstrap should leave a stack in the fixture's private log.
+faulthandler.dump_traceback_later(105)
 from romarr import app, dat
 
 root = Path(sys.argv[1])
@@ -571,6 +574,7 @@ class FixtureService(app.ROMarr):
 
 class FixtureServer(app.ThreadingHTTPServer):
     def serve_forever(self):
+        faulthandler.cancel_dump_traceback_later()
         port = root / "port.tmp"
         port.write_text(str(self.server_port), encoding="utf-8")
         port.rename(root / "port")
@@ -599,21 +603,28 @@ app.serve(0, env={"ROMARR_HOST": "127.0.0.1",
     shelf.mkdir(parents=True)
     for name in ("a.iso", "b.iso", "c.iso"):
         (shelf / name).write_bytes(b"synthetic disc")
-    proc = subprocess.Popen([sys.executable, "-c", child, str(tmp_path), str(release_on_stop)],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                            cwd=Path(__file__).resolve().parents[1])
+    child_log = tmp_path / "server.stderr"
+    with child_log.open("wb") as log:
+        proc = subprocess.Popen([sys.executable, "-c", child, str(tmp_path), str(release_on_stop)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+                                cwd=Path(__file__).resolve().parents[1])
 
-    def await_file(path):
-        deadline = time.monotonic() + 15
+    def await_file(path, timeout=15):
+        deadline = time.monotonic() + timeout
         while not path.exists() and time.monotonic() < deadline and proc.poll() is None:
             time.sleep(0.01)
         if not path.exists():
-            detail = proc.stderr.read().decode(errors="replace") if proc.poll() is not None else ""
-            pytest.fail(f"server did not create {path.name}: {detail}")
+            with child_log.open("rb") as log:
+                log.seek(max(0, child_log.stat().st_size - 4096))
+                detail = log.read(4096).decode(errors="replace")
+            pytest.fail(f"server did not create {path.name} within {timeout}s "
+                        f"(exit={proc.poll()}): {detail}")
 
     try:
         port_file = tmp_path / "port"
-        await_file(port_file)
+        # Match scripts/prove_platform.py: hosted macOS can take ~40s to
+        # bring up ROMarr. This does not extend the audit or SIGTERM wait.
+        await_file(port_file, timeout=120)
         index = Path((tmp_path / "index-path").read_text(encoding="utf-8"))
         before = index.read_bytes()
         conn = http.client.HTTPConnection("127.0.0.1", int(port_file.read_text()), timeout=5)
@@ -642,4 +653,3 @@ app.serve(0, env={"ROMARR_HOST": "127.0.0.1",
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
-        proc.stderr.close()
