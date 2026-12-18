@@ -74,15 +74,16 @@ class SendTo:
 
     def save(self, body: dict) -> dict:
         target = self.target(_s(body, "slug"))
+        for key in ("destination", "device_root"):
+            if key in body and not isinstance(body[key], str):
+                raise TargetError(f"{key} must be text")
         entry = {
             "destination": _s(body, "destination")[:1024],
             "device_root": _s(body, "device_root")[:512],
             "options": target.clean_options(body.get("options")),
             "include": _include(body, target),
         }
-        table = dict(self.settings.get(SETTINGS_KEY) or {})
-        table[target.slug] = entry
-        self.service.store.update_settings({SETTINGS_KEY: table})
+        self.service.store.save_send_to_settings(target.slug, entry)
         return {"ok": True, "saved": entry}
 
     # ---------------------------------------------------------------- plan

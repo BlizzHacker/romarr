@@ -1568,6 +1568,14 @@ class Store:
                 self.settings.update(previous)
                 raise
 
+    def save_send_to_settings(self, slug: str, entry: dict[str, Any]) -> None:
+        """Persist one registry-validated Send To target, not a public settings patch."""
+        with self._lock:
+            current = self.settings.get("send_to")
+            table = dict(current) if isinstance(current, dict) else {}
+            table[slug] = entry
+            self.restore_settings({"send_to": table})
+
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
         """Apply a partial settings update.
 

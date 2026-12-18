@@ -26,6 +26,9 @@ class Store:
         self.settings.update(patch)
         return self.settings
 
+    def save_send_to_settings(self, slug, entry):
+        self.settings.setdefault(SETTINGS_KEY, {})[slug] = entry
+
 
 class Service:
     def __init__(self, root: Path):
