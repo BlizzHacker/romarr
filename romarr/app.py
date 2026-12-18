@@ -40,7 +40,7 @@ import inspect
 import dataclasses
 import json
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from copy import copy, deepcopy
 import logging
@@ -1074,6 +1074,7 @@ class ROMarr:
         self._quarantine_revision = 0
         self._audit_state: dict = {}
         self._audit_thread = None
+        self._audit_stopping = False
         self._audit_batch: list[dict] = []
         self._audit_pending: list[tuple] = []
         self._audit_platform_lock = threading.Lock()
@@ -13038,7 +13039,7 @@ class ROMarr:
         if batch_row is not None:
             batch_row["status"] = "running"
 
-        def run(pool=None):
+        def run():
             from .audit_archive import (CHIP_ARCHIVES, EXTERNAL_ARCHIVES, ZIP_ARCHIVES,
                                         archive_file_stamp, audit_external, audit_zip)
             from .chd_header import CD, DVD, GDROM, chd_media, chd_raw_sha1, verify_cd_or_gd_chd
@@ -13110,18 +13111,44 @@ class ROMarr:
                     raise OSError("ISO changed during audit")
                 return start, variants
 
+            def start_iso_read(path):
+                result = Future()
+
+                def complete():
+                    try:
+                        if self._audit_stopping:
+                            raise OSError("ROMarr is shutting down")
+                        hashed = read_iso(path)
+                    except BaseException as err:
+                        result.set_exception(err)
+                    else:
+                        result.set_result(hashed)
+
+                # ThreadPoolExecutor workers are joined during interpreter
+                # shutdown, even when their coordinator is a daemon. Keep
+                # this read-only work subordinate to the daemon audit instead.
+                worker = _threading.Thread(target=complete, name="romarr-iso", daemon=True)
+                worker.start()
+                return worker, result
+
             def reads():
                 i = 0
-                while i < len(files):
+                while i < len(files) and not (parallel_iso and self._audit_stopping):
                     path = files[i]
-                    if (pool is not None and i + 1 < len(files)
+                    if (parallel_iso and i + 1 < len(files)
                             and path.suffix.lower() == ".iso"
                             and files[i + 1].suffix.lower() == ".iso"):
                         other = files[i + 1]
-                        left = pool.submit(read_iso, path)
-                        right = pool.submit(read_iso, other)
-                        yield path, left
-                        yield other, right
+                        left_worker, left = start_iso_read(path)
+                        try:
+                            right_worker, right = start_iso_read(other)
+                            try:
+                                yield path, left
+                                yield other, right
+                            finally:
+                                right_worker.join()
+                        finally:
+                            left_worker.join()
                         i += 2
                     else:
                         yield path, None
@@ -13264,6 +13291,10 @@ class ROMarr:
                             seen[key] = (relative, cur_game)
             finished = datetime.now(timezone.utc).isoformat(timespec="seconds")
             with self._audit_quarantine_lock:
+                if parallel_iso and self._audit_stopping:
+                    state.update(status="partial", error="ROMarr is shutting down.",
+                                 current="", finished=finished)
+                    return
                 current_library = self.library.resolve()
                 current_root = platform_dir(
                     current_library, platform, platform_folders=self.platform_folders())
@@ -13296,13 +13327,7 @@ class ROMarr:
         def finish():
             """Publish a terminal audit state if the worker cannot complete."""
             try:
-                if parallel_iso:
-                    from concurrent.futures import ThreadPoolExecutor
-
-                    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="romarr-iso") as pool:
-                        run(pool)
-                else:
-                    run()
+                run()
             except Exception as err:
                 log.exception("library audit failed for %s", platform.slug)
                 state.update(status="failed", error=f"Library audit failed ({type(err).__name__}).",
@@ -22016,6 +22041,7 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
     import signal
 
     def _terminate(signum, frame):
+        service._audit_stopping = True
         raise SystemExit(0)
     try:
         signal.signal(signal.SIGTERM, _terminate)
