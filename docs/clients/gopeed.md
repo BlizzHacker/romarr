@@ -1,0 +1,65 @@
+# Gopeed
+
+## What it is
+
+Gopeed is a free download manager for Windows, macOS, Linux, Android, iOS and
+Docker. ROMarr hands it a release's file URL and imports the file once Gopeed
+has it.
+
+How a grab works:
+
+1. ROMarr creates a task through `POST /api/v1/tasks`, saved to
+   `<Download Directory>/<release> [romarr-<token>]` and labelled with the
+   same token.
+2. ROMarr finds its own tasks by that label and shows their progress on the
+   Queue page. Tasks you add yourself are never touched.
+3. When the task is done, ROMarr imports from its folder.
+
+Gopeed has no file-host plugins of its own, so by default ROMarr only gives it
+plain file URLs. Turn on **Take file-host links** only if a Gopeed extension
+you installed handles those links.
+
+## Setup
+
+1. In Gopeed, open **Settings -> Advanced**.
+2. Set **Communication Protocol** to **TCP** and choose a port (the API
+   reference uses 9999).
+3. Set an **API Token**.
+4. Restart Gopeed. The settings take effect after a restart.
+5. In ROMarr: **Settings -> Download Clients -> Add -> Gopeed**. Enter the host,
+   port and token, set the Download Directory, and save. The status dot turns
+   green when `/api/v1/info` answers.
+
+## ROMarr fields
+
+| Field | Meaning |
+|---|---|
+| Name | Label shown in ROMarr. |
+| Enable | Turn the row off without deleting it. |
+| Host / Port | Where Gopeed's API listens. |
+| API Token | The token from Gopeed's settings, sent as the `X-Api-Token` header. Stored as a secret. |
+| Download Directory | A folder **as Gopeed sees it**. Each release gets its own subfolder in here. |
+| Take file-host links | Off by default. See above. |
+| Remote Path / Local Path | Path mapping, below. |
+
+## Path mapping (Docker)
+
+Gopeed writes the files, so ROMarr must be able to read the folder. If both
+containers mount the same host folder at the same path, nothing else is
+needed. Otherwise set **Remote Path** to the folder as Gopeed sees it and
+**Local Path** to the same folder as ROMarr sees it.
+
+## Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Status: "could not connect" with a hint about the Communication Protocol | The API is off, on another port, or Gopeed was not restarted. | Follow Setup steps 1 to 4. |
+| Status: "refused the API token" | The token is wrong. | Copy it from Gopeed's settings again. |
+| Status: "not Gopeed's API" | The address points at something else. | Check the host and port. |
+| A grab is marked failed: "Gopeed stopped the download with an error" | Gopeed gives no reason with an error, so ROMarr does not blame the release. | Open the task in Gopeed to see why, then retry or remove it. |
+| Removing a job in ROMarr | With "delete files" ROMarr asks Gopeed to delete the files too (`force=true`); without it the files stay. | Nothing to fix. |
+
+## Sources
+
+- Gopeed API setup: https://gopeed.com/docs/dev-api
+- Gopeed OpenAPI specification: https://gopeed.com/openapi.json

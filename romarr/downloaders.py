@@ -6177,12 +6177,12 @@ def _service_text(text) -> str:
 # after everything they import from this module exists, so `CLIENT_TYPES`,
 # `build_client`, `redact` and `merge_secrets` see them like any other row.
 from . import (  # noqa: E402
-    dl_easydebrid, dl_highway, dl_jdownloader, dl_megadebrid, dl_pyload, dl_qnap,
-    dl_rqbit, dl_tribler,
+    dl_easydebrid, dl_gopeed, dl_highway, dl_jdownloader, dl_megadebrid, dl_pyload,
+    dl_qnap, dl_rqbit, dl_tribler,
 )
 
 _MODULE_BUILDERS: dict = {}
-for _module in (dl_tribler, dl_rqbit, dl_qnap, dl_jdownloader, dl_pyload,
+for _module in (dl_tribler, dl_rqbit, dl_qnap, dl_jdownloader, dl_pyload, dl_gopeed,
                 dl_easydebrid, dl_highway, dl_megadebrid):
     for _kind, _spec in _module.CLIENT_TYPES.items():
         if _kind in CLIENT_TYPES:
