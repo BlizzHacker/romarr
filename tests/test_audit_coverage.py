@@ -257,6 +257,7 @@ def wait_batch(call, seconds=25):
             return state
         if time.monotonic() >= deadline:
             pytest.fail(f"audit batch did not finish: {rows}")
+        time.sleep(0.25)  # Keep long-running tests below the API request budget.
 
 
 def test_audit_batch_checks_platforms_serially_and_keeps_only_final_quarantine_review(audit_http, monkeypatch):
