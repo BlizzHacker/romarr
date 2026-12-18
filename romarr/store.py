@@ -74,6 +74,10 @@ class StateUnreadable(RuntimeError):
     """
 
 
+class StateWriteUncertain(OSError):
+    """A replacement is visible, but its crash durability could not be confirmed."""
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -754,11 +758,14 @@ class Store:
             os.replace(tmp, self.path)
             tmp = None
             if sync:
-                dir_fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
                 try:
-                    os.fsync(dir_fd)
-                finally:
-                    os.close(dir_fd)
+                    dir_fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(dir_fd)
+                    finally:
+                        os.close(dir_fd)
+                except OSError as err:
+                    raise StateWriteUncertain("State replaced; directory sync failed") from err
         finally:
             if tmp is not None:
                 try:
@@ -1566,6 +1573,34 @@ class Store:
             except OSError:
                 self.settings.clear()
                 self.settings.update(previous)
+                raise
+
+    def settings_snapshot(self, *keys: str) -> dict[str, Any]:
+        """Copy selected keys together after any in-flight state write finishes."""
+        with self._lock:
+            return {key: copy.deepcopy(self.settings[key]) for key in keys if key in self.settings}
+
+    def save_send_to_settings(self, slug: str, entry: dict[str, Any]) -> None:
+        """Persist one registry-validated Send To target, not a public settings patch."""
+        from .state_crypto import StateCryptoError
+
+        with self._lock:
+            present = "send_to" in self.settings
+            current = self.settings.get("send_to")
+            table = dict(current) if isinstance(current, dict) else {}
+            table[slug] = copy.deepcopy(entry)
+            self.settings["send_to"] = table
+            try:
+                self.save(raise_on_error=True)
+            except StateWriteUncertain:
+                # Replacement already happened. Keep reads consistent with the
+                # visible disk state and let the caller report uncertain durability.
+                raise
+            except (OSError, StateCryptoError):
+                if present:
+                    self.settings["send_to"] = current
+                else:
+                    self.settings.pop("send_to", None)
                 raise
 
     def update_settings(self, patch: dict[str, Any]) -> dict[str, Any]:
