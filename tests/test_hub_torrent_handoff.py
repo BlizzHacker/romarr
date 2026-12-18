@@ -137,6 +137,10 @@ def _wire(monkeypatch, declares_torrent=True, proc=None):
     import rom_hub.registry as registry_mod
     monkeypatch.setattr(registry_mod, "Registry", _Reg)
     import rom_hub.broker.host as host_mod
+    # rom_hub.dispatcher binds PluginProcess when it is first imported. Import
+    # it before the patch, or a first import during this test keeps the fake
+    # for every later test in the same process.
+    import rom_hub.dispatcher  # noqa: F401
     monkeypatch.setattr(host_mod, "PluginProcess",
                         lambda **kw: proc or _FakeProc())
     import rom_hub.broker.fetcher as fetcher_mod
