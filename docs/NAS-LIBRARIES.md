@@ -78,9 +78,12 @@ location. Full file-by-file review and quarantine are available only for the
 most recent completed platform. Audit that platform by itself if you need to
 review it again.
 
-This queues work; it does not enable parallel reads or promise faster disk
-throughput. See [the read-only hash benchmark](DAT-HASH-BENCHMARK.md) for
-comparing one and two readers on representative storage.
+Batch mode always uses one reader. In a single PS2 audit, you can explicitly
+enable the experimental two-reader option for consecutive loose ISO files.
+Archives, CHDs, and any unpaired files still use the normal serial path.
+The default is one reader; two readers may be slower on a spinning drive or
+busy network share. See [the read-only hash benchmark](DAT-HASH-BENCHMARK.md)
+before comparing the two options.
 
 ## Slow reads and temporary storage errors
 

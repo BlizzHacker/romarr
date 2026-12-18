@@ -395,3 +395,124 @@ def test_audit_batch_browser_start_and_stop_pending(audit_http, managed_chromium
     finally:
         resume.set()
         page.close()
+
+def test_ps2_parallel_iso_http_is_opt_in_bounded_and_ordered(audit_http, monkeypatch):
+    svc, call, _ = audit_http
+    shelf = svc.library / "ps2"
+    shelf.mkdir(parents=True)
+    for name, contents in (("a.iso", b"same"), ("b.iso", b"same"), ("c.iso", b"different")):
+        (shelf / name).write_bytes(contents)
+    for invalid in ({"platform": "snes", "parallel_iso": True},
+                    {"platforms": ["ps2"], "parallel_iso": True},
+                    {"platform": "ps2", "parallel_iso": 2}):
+        assert call("POST", "/api/v1/audit", invalid)["error"]
+    assert svc._audit_thread is None
+
+    call("POST", "/api/v1/audit", {"platform": "ps2"})
+    serial = _changed_state(svc, call)
+    assert serial["status"] == "done" and "parallel_iso" not in serial
+    assert serial["scanned"] == 3
+
+    started, release = threading.Event(), threading.Event()
+    real_hash = dat.file_hash_variants
+    reads = set()
+    guard = threading.Lock()
+
+    def prepare(path):
+        with guard:
+            reads.add(path.name)
+            if reads == {"a.iso", "b.iso"}:
+                started.set()
+        if path.name in {"a.iso", "b.iso"}:
+            assert release.wait(8)
+        return real_hash(path)
+
+    monkeypatch.setattr(dat, "file_hash_variants", prepare)
+    try:
+        result = call("POST", "/api/v1/audit", {"platform": "ps2", "parallel_iso": True})
+        assert result["parallel_iso"] is True
+        assert started.wait(5)
+        assert reads == {"a.iso", "b.iso"}
+        status = call("GET", "/api/v1/audit")
+        assert (status["scanned"], status["attempted"], status["total"]) == (0, 1, 3)
+    finally:
+        release.set()
+
+    parallel = _changed_state(svc, call)
+    compare = ("status", "scanned", "attempted", "skipped", "total", "verified",
+               "bad", "unknown", "bytes_done", "indexed", "duplicates")
+    assert {k: parallel[k] for k in compare} == {k: serial[k] for k in compare}
+    assert parallel["duplicates"][0]["same_as"] == "ps2/a.iso"
+    assert reads == {"a.iso", "b.iso", "c.iso"}
+
+
+@pytest.mark.parametrize("failure", ["read", "change"])
+def test_ps2_parallel_iso_partial_preserves_index_and_blocks_quarantine(audit_http, monkeypatch, failure):
+    svc, call, _ = audit_http
+    shelf = svc.library / "ps2"
+    shelf.mkdir(parents=True)
+    (shelf / "a.iso").write_bytes(b"two equal fixtures")
+    (shelf / "b.iso").write_bytes(b"two equal fixtures")
+    problem = shelf / "d.iso"
+    (shelf / "c.iso").write_bytes(b"another fixture")
+    problem.write_bytes(b"fixture to change")
+    before_sha = "0" * 40
+    svc.hashes.add(before_sha, "Keep", "ps2", True, "ps2/old.iso")
+    svc.hashes.save(strict=True)
+    old = svc.hashes.path.read_bytes()
+    real_hash = dat.file_hash_variants
+
+    def fail(path):
+        if path == problem and failure == "read":
+            raise OSError("synthetic read failure")
+        variants = real_hash(path)
+        if path == problem and failure == "change":
+            path.write_bytes(b"different size than initial file")
+        return variants
+
+    monkeypatch.setattr(dat, "file_hash_variants", fail)
+    call("POST", "/api/v1/audit", {"platform": "ps2", "parallel_iso": True})
+    result = _changed_state(svc, call)
+    assert (result["status"], result["scanned"], result["skipped"]) == ("partial", 3, 1)
+    assert svc.hashes.by_sha1(before_sha) is not None
+    assert svc.hashes.path.read_bytes() == old
+    assert call("GET", "/api/v1/audit/quarantine")["preview"]["groups"] == []
+    assert "completed audit" in call("POST", "/api/v1/audit/quarantine/move", {
+        "platform": "ps2", "files": result["duplicates"], "audit_id": result["audit_id"],
+    })["error"]
+    assert (shelf / "b.iso").is_file()
+
+
+def test_ps2_parallel_iso_browser_is_unchecked_and_excluded_from_batches(audit_http, managed_chromium):
+    svc, call, base = audit_http
+    pw, browser = managed_chromium
+    seed(svc)
+    folder = svc.library / "ps2"
+    folder.mkdir(parents=True)
+    (folder / "file-a.iso").write_bytes(b"fixture A")
+    (folder / "file-b.iso").write_bytes(b"fixture B")
+    page = browser.new_page(extra_http_headers={"X-Api-Key": "local-audit-fixture"})
+    try:
+        page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(base + "/")
+                   else route.abort())
+        page.goto(base + "/#stats")
+        page.locator("#stats-advanced-toggle").click()
+        select = page.locator("#au-plat")
+        pw.expect(select).to_be_enabled(timeout=10000)
+        select.select_option("snes", force=True)
+        checkbox = page.locator("#au-parallel-iso")
+        pw.expect(checkbox).to_be_hidden()
+        select.select_option("ps2", force=True)
+        pw.expect(checkbox).not_to_be_checked()
+        checkbox.check()
+        with page.expect_response(lambda resp: resp.request.method == "POST" and resp.url.endswith("/api/v1/audit")) as audit:
+            page.get_by_role("button", name="Audit", exact=True).click()
+        assert audit.value.request.post_data_json == {"platform": "ps2", "parallel_iso": True}
+        assert _changed_state(svc, call)["parallel_iso"] is True
+        page.get_by_role("button", name="Add to Batch").click(timeout=8000)
+        with page.expect_response(lambda resp: resp.request.method == "POST" and resp.url.endswith("/api/v1/audit")) as batch:
+            page.get_by_role("button", name="Start Batch").click()
+        assert batch.value.request.post_data_json == {"platforms": ["ps2"]}
+        assert "parallel_iso" not in _changed_state(svc, call)
+    finally:
+        page.close()

@@ -12947,7 +12947,7 @@ class ROMarr:
             return self._audit_status_locked()
 
     def audit_library(self, platform_slug: str, *, deep_chd: bool = False,
-                      platforms=None) -> dict:
+                      platforms=None, parallel_iso: bool = False) -> dict:
         """Start a single audit or an explicitly requested serial batch."""
         with self._audit_quarantine_lock:
             if self._audit_thread is not None and self._audit_thread.is_alive():
@@ -12967,6 +12967,9 @@ class ROMarr:
                     return {"error": "unknown audit platform"}
                 if len({item.slug for item in selected}) != len(selected):
                     return {"error": "each audit platform can be selected only once"}
+            if (type(parallel_iso) is not bool or
+                    (parallel_iso and (platforms is not None or selected[0].slug != "ps2"))):
+                return {"error": "Two readers are only available for a single PS2 audit."}
             if self.dats is None:
                 return {"error": "no DATs loaded -- set the DAT directory under "
                                  "Settings -> Media Management first"}
@@ -12982,7 +12985,7 @@ class ROMarr:
             self._audit_pending = [(row, deep_chd, library, root, self.dats)
                                     for row, root in zip(self._audit_batch[1:], roots[1:])]
             started = self._start_library_audit(
-                selected[0].slug, deep_chd=deep_chd,
+                selected[0].slug, deep_chd=deep_chd, parallel_iso=parallel_iso,
                 batch_row=self._audit_batch[0] if self._audit_batch else None)
             if "status" not in started:
                 self._audit_batch.clear()
@@ -12991,7 +12994,8 @@ class ROMarr:
             return self._audit_status_locked()
 
     def _start_library_audit(self, platform_slug: str, *, deep_chd: bool = False,
-                             batch_row: dict | None = None) -> dict:
+                             batch_row: dict | None = None,
+                             parallel_iso: bool = False) -> dict:
         """Verify what is already on the shelf, one platform at a time.
 
         The import path verifies files at the border; this walks files that
@@ -13027,12 +13031,14 @@ class ROMarr:
                  "shared_tracks": 0,
                  "bad_files": [], "unknown_files": [], "duplicates": [], "archive_skipped": 0,
                  "started": datetime.now(timezone.utc).isoformat()}
+        if parallel_iso:
+            state["parallel_iso"] = True
         self._audit_state = state
         dats = self.dats
         if batch_row is not None:
             batch_row["status"] = "running"
 
-        def run():
+        def run(pool=None):
             from .audit_archive import (CHIP_ARCHIVES, EXTERNAL_ARCHIVES, ZIP_ARCHIVES,
                                         archive_file_stamp, audit_external, audit_zip)
             from .chd_header import CD, DVD, GDROM, chd_media, chd_raw_sha1, verify_cd_or_gd_chd
@@ -13088,12 +13094,40 @@ class ROMarr:
                 root_before = root.stat()
             except FileNotFoundError:
                 root_before = None
-            # Inventory first, then hash one file at a time. Keep a single,
-            # deterministic ordering so duplicate keepers cannot change by page.
+            # Keep deterministic aggregation and duplicate ownership, even
+            # when two opt-in loose ISO reads finish out of order.
             files = sorted(self._audit_files(root, platform))
             state["total"] = len(files)
             inspect_archive = not platform.archive_is_the_rom or platform.slug in CHIP_ARCHIVES
-            for path in files:
+
+            def read_iso(path):
+                st = path.lstat()
+                if not stat.S_ISREG(st.st_mode):
+                    raise OSError("not a regular file")
+                start = archive_file_stamp(st)
+                variants = file_hash_variants(path)
+                if archive_file_stamp(path.lstat()) != start:
+                    raise OSError("ISO changed during audit")
+                return start, variants
+
+            def reads():
+                i = 0
+                while i < len(files):
+                    path = files[i]
+                    if (pool is not None and i + 1 < len(files)
+                            and path.suffix.lower() == ".iso"
+                            and files[i + 1].suffix.lower() == ".iso"):
+                        other = files[i + 1]
+                        left = pool.submit(read_iso, path)
+                        right = pool.submit(read_iso, other)
+                        yield path, left
+                        yield other, right
+                        i += 2
+                    else:
+                        yield path, None
+                        i += 1
+
+            for path, read in reads():
                 state["attempted"] += 1
                 state["current"] = path.name
                 suffix = path.suffix.lower()
@@ -13105,11 +13139,17 @@ class ROMarr:
                 disc_sha = ""
                 digest = None
                 try:
+                    # Drain both futures before scheduling the next pair; a
+                    # missing or replaced file still counts as incomplete.
+                    prepared = read.result() if read is not None else None
                     st_before = path.lstat()
                     if not stat.S_ISREG(st_before.st_mode):
                         state["skipped"] += 1
                         continue
                     before = archive_file_stamp(st_before)
+                    if prepared is not None and prepared[0] != before:
+                        state["skipped"] += 1
+                        continue
                     if archive and inspect_archive:
                         digest = hash_file(path)
                         verdict = dats.lookup(**digest) if platform.archive_is_the_rom else Match(UNKNOWN)
@@ -13134,7 +13174,8 @@ class ROMarr:
                             digest = {}
                             verdict = Match(UNKNOWN, detail="CHD container (not verifiable without decompression)")
                     else:
-                        verdict, digest = lookup_hash_variants(dats, file_hash_variants(path))
+                        variants = prepared[1] if prepared is not None else file_hash_variants(path)
+                        verdict, digest = lookup_hash_variants(dats, variants)
                         if (verdict.status != VERIFIED and platform.slug in DOLPHIN_PLATFORMS
                                 and suffix in DOLPHIN_CONTAINERS):
                             dkey = (str(path), st_before.st_size, st_before.st_mtime_ns, id(dats))
@@ -13255,7 +13296,13 @@ class ROMarr:
         def finish():
             """Publish a terminal audit state if the worker cannot complete."""
             try:
-                run()
+                if parallel_iso:
+                    from concurrent.futures import ThreadPoolExecutor
+
+                    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="romarr-iso") as pool:
+                        run(pool)
+                else:
+                    run()
             except Exception as err:
                 log.exception("library audit failed for %s", platform.slug)
                 state.update(status="failed", error=f"Library audit failed ({type(err).__name__}).",
@@ -20519,6 +20566,7 @@ def make_handler(service: ROMarr):
                     str(body.get("platform") or ""),
                     deep_chd=bool(body.get("deep_chd")),
                     platforms=body.get("platforms"),
+                    parallel_iso=body.get("parallel_iso", False),
                 ))
             if route.path == "/api/v1/queue/import-plan":
                 return self._json(200, service.queue_import_plan(int(body.get("index", -1)), body))
