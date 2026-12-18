@@ -139,6 +139,10 @@ Forks and code reuse are welcome; independent projects should use their own bran
 
 You can use a plain **folder** as your library. RomM, Gaseous, Retrom and other library integrations are optional. Your emulator or frontend plays the games; ROMarr handles finding, checking and importing files.
 
+For the Linux desktop **Download & Play on this computer** preview with your own RomM
+library and configured local emulator, see [RomM-On-Demand local play](docs/ROMM-ON-DEMAND.md).
+The native engine is [RomM-On-Demand by joonboi and contributors](https://github.com/joonboi/RomM-On-Demand) (MIT). ROMarr caches the selected game before launching it; this is not instant streaming or an installable ROM Hub plugin.
+
 Imports can be checked against DAT checksums. The result is **verified**, **bad dump**, or **unknown**. Without a matching DAT, a file is unknown; that does not mean it is damaged. **Rename on import** can use a verified single-file ROM's DAT name while keeping its source extension; unknown filenames are retained and existing files are not overwritten. For files already in your library, use the [rename preview and rollback guide](docs/EXISTING-LIBRARY-RENAME.md). Review each proposed change; multi-file disc sets and ambiguous matches are skipped.
 
 ## Editions & Screenshots

@@ -69,3 +69,9 @@ def test_lxc_channel_check_documents_no_build_conflict():
     schema = response["content"]["application/json"]["schema"]
     assert set(schema["required"]) == {"ok", "error"}
     assert schema["properties"]["code"]["enum"] == ["no_channel_build"]
+
+
+def test_local_companion_is_not_an_openapi_client_contract():
+    route = "/api/v1/hub/host-companion"
+    assert route in served_routes() and route in UNDOCUMENTED
+    assert route not in spec()["paths"]

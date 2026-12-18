@@ -2929,7 +2929,48 @@ RENDER.hub=async()=>{
       +authForm+cmForm+mdForm+apForm+'</div>';
   };
 
+  let companionRenderToken=0;
+  const renderCompanion=async(renderToken)=>{
+      if(localDemandOrigin()){
+        const path='/api/v1/hub/host-companion';
+        const response=await fetch(path,{credentials:'same-origin',cache:'no-store'}).catch(()=>null);
+        const offer=response?.ok?await response.json().catch(()=>null):null;
+        if(current() && renderToken===companionRenderToken && offer?.adapter_id==='romm-on-demand' && ['available','installed','enabled'].includes(offer.status)){
+          const item=document.createElement('section');
+          item.className='card';
+          item.innerHTML='<h3>RomM-On-Demand</h3><p role="status"></p>';
+          const status=item.querySelector('p');
+          p.prepend(item);
+          const show=state=>{
+            item.querySelector('button')?.remove();
+            const action={available:'install',installed:'enable',enabled:'disable'}[state];
+            status.textContent=state==='enabled'?
+              'Enabled. Configure local RomM-On-Demand in ROMarr before playing.':
+              'Registration does not download or launch a game.';
+            if(!action)return;
+            const button=document.createElement('button');
+            button.textContent={install:'Install',enable:'Enable',disable:'Disable'}[action];
+            item.append(button);
+            button.onclick=async()=>{
+              button.disabled=true;
+              const r=await fetch(path,{method:'POST',credentials:'same-origin',headers:{
+                'Content-Type':'application/json','X-ROMarr-Request':'1'},body:JSON.stringify({action})}).catch(()=>null);
+              const value=r?.ok?await r.json().catch(()=>null):null;
+              if(!current()||renderToken!==companionRenderToken)return;
+              if(value?.adapter_id==='romm-on-demand' && ['installed','enabled'].includes(value.status)){
+                show(value.status);
+              }else{
+                status.textContent='Could not change the local companion.';
+                button.disabled=false;
+              }
+            };
+          };
+          show(offer.status);
+        }
+      }
+  };
   const render=d=>{
+    renderCompanion(++companionRenderToken).catch(()=>{});
   if(!current()||!showingCatalogue)return;
   const confined=hs.sandboxed===true;
   const sandboxNote=hs.available===false ? '' :
@@ -3175,6 +3216,8 @@ RENDER.hub=async()=>{
       communityStatus='Unofficial catalog registered. No plugins were installed.';
       q='';cap='';inst='';unofficialOnly=true;
       render(await load());
+
+
       if(current())$('#hub-all-catalogues')?.focus();
     };
     const allCatalogues=$('#hub-all-catalogues');
@@ -4705,6 +4748,7 @@ function wireGamePatches(d,current){
     finally{if(current())controls.forEach(control=>control.disabled=false);}
   };
 }
+const localDemandOrigin=()=>location.hostname==='127.0.0.1'&&location.protocol==='https:';
 RENDER.game=async()=>{
   const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;
   const current=()=>version===pageVersion&&activePage==='game';
@@ -4749,7 +4793,10 @@ RENDER.game=async()=>{
       <a href="https://www.moddb.com/mods?filter=t&kw=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">ModDB ↗</a></p></div>`:''}
     ${offlineNote?`<p class="help" role="status">${esc(offlineNote)}</p>`:''}
     ${d.link_notice?`<p class="help" role="status" id="game-link-notice">${esc(d.link_notice)}</p>`:''}
-    <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>`:''}
+    <div class="row">${d.romm_url?`<a class="btn" id="game-romm" target="_blank" rel="noopener noreferrer">Open in RomM</a>
+      <button type="button" class="btn ghost" id="game-argosy">Argosy Launcher setup</button>`:''}
+    <span id="game-romm-demand" hidden><button type="button" class="btn" title="Downloads a temporary copy before launching the configured emulator">On-Demand: Download &amp; Play</button>
+      <span class="help" role="status"></span></span>
     ${!d.in_library?'<button class="btn" id="game-add">Monitor and search now</button><button class="btn ghost" id="game-wish">Save to wishlist</button>':''}
     ${w?`<button class="btn ghost" id="game-monitor" aria-pressed="${w.monitored}">${w.monitored?'Pause monitoring':'Resume monitoring'}</button>`:''}
     <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
@@ -4777,6 +4824,55 @@ RENDER.game=async()=>{
   if(d.title)gameJournal(d,current);
   if(d.title)gameTimeToBeat(d,current);
   if(d.title)gameTrendingMods(d,current);
+  const argosy=$('#game-argosy');
+  if(argosy)argosy.onclick=()=>{
+    window._portalTab='fleet'; window._fleetDeviceId='argosy'; go('portal');
+  };
+  const demandBox=$('#game-romm-demand');
+  if(demandBox&&localDemandOrigin()&&d.library_id&&it.id){
+    const chosen={game_id:String(it.id),library_id:String(d.library_id)};
+    const base='/api/v1/systems/romm-on-demand';
+    const poll=base+'?'+new URLSearchParams(chosen);
+    const button=demandBox.querySelector('button'), status=demandBox.querySelector('[role=status]');
+    let job='';
+    const check=()=>fetch(poll+(job?'&job_id='+encodeURIComponent(job):''),{credentials:'same-origin',cache:'no-store'})
+      .then(r=>r.ok?r.json():null).catch(()=>null);
+    check().then(availability=>{
+      if(!current()||!availability)return;
+      demandBox.hidden=false;
+      button.disabled=availability.state==='active';
+      job=button.disabled?availability.job_id||'':'';
+      if(button.disabled)status.textContent='A local game is preparing or running.';
+      const wait=async()=>{
+        if(!current())return;
+        const result=await check();
+        if(!current())return;
+        if(result?.state==='active'){setTimeout(wait,2500);return;}
+        button.disabled=false;
+        job='';
+        status.textContent=result?.state==='finished'?'Local game closed.':
+          'Could not play this game. Check the local RomM and emulator setup.';
+      };
+      if(button.disabled)setTimeout(wait,2500);
+      button.onclick=async()=>{
+        button.disabled=true;
+        status.textContent='Preparing the game on this computer…';
+        const result=await fetch(base,{method:'POST',credentials:'same-origin',headers:{
+          'Content-Type':'application/json','X-ROMarr-Request':'1'},body:JSON.stringify(chosen)})
+          .catch(()=>null);
+        if(!current())return;
+        if(!result?.ok){
+          button.disabled=false;
+          status.textContent='Local play could not start. Try again when no other game is running.';
+          return;
+        }
+        const accepted=await result.json().catch(()=>null);
+        if(!current())return;
+        job=accepted?.job_id||'';
+        setTimeout(wait,2500);
+      };
+    });
+  }
   const achievementButton=$('#game-achievements');
   if(achievementButton)achievementButton.onclick=async()=>{
     achievementButton.disabled=true;
@@ -8736,8 +8832,15 @@ RENDER.capabilities=async()=>{
 };
 
 RENDER.ecosystem=async()=>{
-  const d=await j('/api/v1/ecosystem').catch(()=>({categories:{}}));
-  const igir=await j('/api/v1/hub/igir').catch(()=>({}));
+  const route=ROUTE_SPEC;
+  const [d,igir,companion]=await Promise.all([
+    j('/api/v1/ecosystem').catch(()=>({categories:{}})),
+    j('/api/v1/hub/igir').catch(()=>({})),
+    localDemandOrigin()?fetch('/api/v1/hub/host-companion',{credentials:'same-origin',cache:'no-store'})
+      .then(r=>r.ok?r.json():null).catch(()=>null):null
+  ]);
+  if(ROUTE_SPEC!==route)return;
+  const demandEnabled=companion?.adapter_id==='romm-on-demand'&&companion.status==='enabled';
   const cats=d.categories||{};
   let activeTab='all';
   const tabs=[
@@ -8762,6 +8865,8 @@ RENDER.ecosystem=async()=>{
         rel="noopener noreferrer" style="text-decoration:none">Docs / Site</a>`:''}
       ${p.install?`<button class="btn ghost" data-copy="${esc(p.install)}"
         title="${esc(p.install)}">Copy install</button>`:''}
+      ${demandEnabled&&p.name==='Argosy Launcher'?`<button type="button" class="btn ghost" id="eco-find-demand"
+        title="Choose a RomM game to check if local On-Demand is available">Find a game for local On-Demand</button>`:''}
     </div></div>`;
   const paint=()=>{
     const tabChips=tabs.map(([id,label])=>
@@ -8802,6 +8907,8 @@ RENDER.ecosystem=async()=>{
     document.querySelectorAll('[data-ecotab]').forEach(el=>el.onclick=()=>{
       activeTab=el.dataset.ecotab; paint();
     });
+    const findDemand=$('#eco-find-demand');
+    if(findDemand) findDemand.onclick=()=>go('library');
     const openHub=$('#eco-open-hub');
     if(openHub) openHub.onclick=()=>go('hub');
     const openPortal=$('#eco-open-portal');
