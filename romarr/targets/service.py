@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from .. import builtin_plugins
+from ..store import StateWriteUncertain
 from . import engine, get, registry
 from .base import Context, Target
 
@@ -47,8 +48,10 @@ class SendTo:
     def settings(self) -> dict:
         return self.service.store.settings
 
-    def saved(self, slug: str) -> dict:
-        table = self.settings.get(SETTINGS_KEY)
+    def saved(self, slug: str, settings: dict | None = None) -> dict:
+        if settings is None:
+            settings = self.service.store.settings_snapshot(SETTINGS_KEY)
+        table = settings.get(SETTINGS_KEY)
         entry = table.get(slug) if isinstance(table, dict) else None
         return entry if isinstance(entry, dict) else {}
 
@@ -61,11 +64,12 @@ class SendTo:
         return target
 
     def catalogue(self) -> dict:
+        settings = self.service.store.settings_snapshot(SETTINGS_KEY, builtin_plugins.SETTINGS_KEY)
         out = []
         for slug, target in registry().items():
             item = target.describe()
-            item["enabled"] = builtin_plugins.enabled(self.settings, slug)
-            saved = self.saved(slug)
+            item["enabled"] = builtin_plugins.enabled(settings, slug)
+            saved = self.saved(slug, settings)
             item["saved"] = {k: saved.get(k) for k in ("destination", "device_root",
                                                         "options", "include") if k in saved}
             out.append(item)
@@ -74,15 +78,20 @@ class SendTo:
 
     def save(self, body: dict) -> dict:
         target = self.target(_s(body, "slug"))
+        for key in ("destination", "device_root"):
+            if key in body and not isinstance(body[key], str):
+                raise TargetError(f"{key} must be text")
         entry = {
             "destination": _s(body, "destination")[:1024],
             "device_root": _s(body, "device_root")[:512],
             "options": target.clean_options(body.get("options")),
             "include": _include(body, target),
         }
-        table = dict(self.settings.get(SETTINGS_KEY) or {})
-        table[target.slug] = entry
-        self.service.store.update_settings({SETTINGS_KEY: table})
+        try:
+            self.service.store.save_send_to_settings(target.slug, entry)
+        except StateWriteUncertain as err:
+            raise TargetError("Send To preferences are visible, but storage could not confirm "
+                              "they will survive a restart. Check storage and retry.", 503) from err
         return {"ok": True, "saved": entry}
 
     # ---------------------------------------------------------------- plan
