@@ -246,15 +246,18 @@ def seed(svc):
         (folder / f"sample.{suffix}").write_bytes(platform.encode())
 
 
-def wait_batch(svc, call):
-    # Each joined worker starts at most one successor before exiting.
-    for _ in range(21):
-        thread = svc._audit_thread
-        thread.join(timeout=10)
-        assert not thread.is_alive()
-        if svc._audit_thread is thread:
-            return call("GET", "/api/v1/audit")
-    raise AssertionError("unexpected extra batch worker")
+def wait_batch(call, seconds=25):
+    # The worker reference is replaced before Thread.start() at each handoff.
+    # Observe completion through the same batch status the UI polls instead.
+    deadline = time.monotonic() + seconds
+    while True:
+        state = call("GET", "/api/v1/audit")
+        rows = state["batch"]
+        if rows and all(row["status"] not in {"queued", "running"} for row in rows):
+            return state
+        if time.monotonic() >= deadline:
+            pytest.fail(f"audit batch did not finish: {rows}")
+        time.sleep(0.25)  # Keep long-running tests below the API request budget.
 
 
 def test_audit_batch_checks_platforms_serially_and_keeps_only_final_quarantine_review(audit_http, monkeypatch):
@@ -271,6 +274,16 @@ def test_audit_batch_checks_platforms_serially_and_keeps_only_final_quarantine_r
             assert resume.wait(timeout=10)
         return real_hash(path)
 
+    original_start = threading.Thread.start
+    successor_published, start_successor = threading.Event(), threading.Event()
+
+    def pause_successor(thread):
+        if thread.name == "romarr-audit" and reads == ["snes"]:
+            successor_published.set()
+            assert start_successor.wait(timeout=10)
+        return original_start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", pause_successor)
     monkeypatch.setattr(dat, "file_hash_variants", record)
     try:
         started = call("POST", "/api/v1/audit", {"platforms": ["snes", "gba", "nes"]})
@@ -279,7 +292,18 @@ def test_audit_batch_checks_platforms_serially_and_keeps_only_final_quarantine_r
         assert call("POST", "/api/v1/audit", {"platform": "gba"})["error"]
     finally:
         resume.set()
-    completed = wait_batch(svc, call)
+    try:
+        assert successor_published.wait(timeout=5)
+        # Pin the failure window instead of relying on hosted timing.
+        assert svc._audit_thread.ident is None
+
+        def poll_during_handoff(method, path):
+            start_successor.set()
+            return call(method, path)
+
+        completed = wait_batch(poll_during_handoff)
+    finally:
+        start_successor.set()
     assert reads == ["snes", "gba", "nes"]
     assert [row["status"] for row in completed["batch"]] == ["done", "done", "done"]
     assert [row["scanned"] for row in completed["batch"]] == [1, 1, 1]
@@ -312,7 +336,7 @@ def test_audit_batch_cancel_pending_leaves_current_and_existing_indexes(audit_ht
         assert [row["status"] for row in stopped["batch"]] == ["running", "cancelled"]
     finally:
         resume.set()
-    final = wait_batch(svc, call)
+    final = wait_batch(call)
     assert [row["status"] for row in final["batch"]] == ["done", "cancelled"]
     assert svc.hashes.by_sha1(prior_sha) is not None
 
@@ -332,7 +356,7 @@ def test_audit_batch_stops_on_partial_and_rejects_invalid_batches(audit_http, mo
         raise OSError("fixture disk error")
     monkeypatch.setattr(dat, "file_hash_variants", broken)
     call("POST", "/api/v1/audit", {"platforms": ["snes", "gba"]})
-    result = wait_batch(svc, call)
+    result = wait_batch(call)
     assert result["status"] == "partial"
     assert [row["status"] for row in result["batch"]] == ["partial", "cancelled"]
     assert svc.hashes.path.read_bytes() == old_bytes
@@ -358,7 +382,7 @@ def test_audit_batch_does_not_follow_a_changed_library_setting(audit_http, monke
         svc.dats = dat.DatIndex()
     finally:
         resume.set()
-    final = wait_batch(svc, call)
+    final = wait_batch(call)
     assert [row["status"] for row in final["batch"]] == ["done", "cancelled"]
     assert final["batch"][1]["reason"] == "The library location or DATs changed."
 
