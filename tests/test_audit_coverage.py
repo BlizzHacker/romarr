@@ -233,3 +233,165 @@ def test_partial_audit_browser_does_not_claim_complete_or_show_quarantine(audit_
         pw.expect(panel.get_by_role("button", name="Quarantine Selected", exact=False)).to_have_count(0)
     finally:
         page.close()
+
+
+def seed(svc):
+    for platform, suffix in (("snes", "sfc"), ("gba", "gba"), ("nes", "nes")):
+        folder = svc.library / platform
+        folder.mkdir(parents=True)
+        (folder / f"sample.{suffix}").write_bytes(platform.encode())
+
+
+def wait_batch(svc, call):
+    # Each joined worker starts at most one successor before exiting.
+    for _ in range(21):
+        thread = svc._audit_thread
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+        if svc._audit_thread is thread:
+            return call("GET", "/api/v1/audit")
+    raise AssertionError("unexpected extra batch worker")
+
+
+def test_audit_batch_checks_platforms_serially_and_keeps_only_final_quarantine_review(audit_http, monkeypatch):
+    svc, call, _ = audit_http
+    seed(svc)
+    first, resume = threading.Event(), threading.Event()
+    real_hash = dat.file_hash_variants
+    reads = []
+
+    def record(path):
+        reads.append(path.parent.name)
+        if path.parent.name == "snes":
+            first.set()
+            assert resume.wait(timeout=10)
+        return real_hash(path)
+
+    monkeypatch.setattr(dat, "file_hash_variants", record)
+    try:
+        started = call("POST", "/api/v1/audit", {"platforms": ["snes", "gba", "nes"]})
+        assert [row["status"] for row in started["batch"]] == ["running", "queued", "queued"]
+        assert first.wait(timeout=5) and reads == ["snes"]
+        assert call("POST", "/api/v1/audit", {"platform": "gba"})["error"]
+    finally:
+        resume.set()
+    completed = wait_batch(svc, call)
+    assert reads == ["snes", "gba", "nes"]
+    assert [row["status"] for row in completed["batch"]] == ["done", "done", "done"]
+    assert [row["scanned"] for row in completed["batch"]] == [1, 1, 1]
+    assert completed["platform"] == "nes"
+    assert set(svc.hashes.platforms()) == {"snes", "gba", "nes"}
+    assert call("POST", "/api/v1/audit/quarantine/move",
+                {"platform": "snes", "files": []})["error"]
+
+
+def test_audit_batch_cancel_pending_leaves_current_and_existing_indexes(audit_http, monkeypatch):
+    svc, call, _ = audit_http
+    seed(svc)
+    first, resume = threading.Event(), threading.Event()
+    prior_sha = "b" * 40
+    svc.hashes.add(prior_sha, "Keep me", "gba", True, "gba/old.gba")
+    svc.hashes.save(strict=True)
+    real_hash = dat.file_hash_variants
+
+    def record(path):
+        assert path.parent.name == "snes"
+        first.set()
+        assert resume.wait(timeout=10)
+        return real_hash(path)
+
+    monkeypatch.setattr(dat, "file_hash_variants", record)
+    try:
+        call("POST", "/api/v1/audit", {"platforms": ["snes", "gba"]})
+        assert first.wait(timeout=5)
+        stopped = call("POST", "/api/v1/audit", {"action": "clear_pending"})
+        assert [row["status"] for row in stopped["batch"]] == ["running", "cancelled"]
+    finally:
+        resume.set()
+    final = wait_batch(svc, call)
+    assert [row["status"] for row in final["batch"]] == ["done", "cancelled"]
+    assert svc.hashes.by_sha1(prior_sha) is not None
+
+
+def test_audit_batch_stops_on_partial_and_rejects_invalid_batches(audit_http, monkeypatch):
+    svc, call, _ = audit_http
+    seed(svc)
+    for values in ([], ["snes", "snEs"], ["snes", "unrecognized slug"], ["snes"] * 21, "snes"):
+        assert call("POST", "/api/v1/audit", {"platforms": values})["error"]
+    assert svc._audit_thread is None
+    prior_sha = "a" * 40
+    svc.hashes.add(prior_sha, "Old index", "snes", True, "snes/old.sfc")
+    svc.hashes.save(strict=True)
+    old_bytes = svc.hashes.path.read_bytes()
+    def broken(path):
+        assert path.parent.name == "snes"
+        raise OSError("fixture disk error")
+    monkeypatch.setattr(dat, "file_hash_variants", broken)
+    call("POST", "/api/v1/audit", {"platforms": ["snes", "gba"]})
+    result = wait_batch(svc, call)
+    assert result["status"] == "partial"
+    assert [row["status"] for row in result["batch"]] == ["partial", "cancelled"]
+    assert svc.hashes.path.read_bytes() == old_bytes
+
+
+
+def test_audit_batch_does_not_follow_a_changed_library_setting(audit_http, monkeypatch):
+    svc, call, _ = audit_http
+    seed(svc)
+    ready, resume = threading.Event(), threading.Event()
+    real_hash = dat.file_hash_variants
+
+    def record(path):
+        assert path.parent.name == "snes"
+        ready.set()
+        assert resume.wait(timeout=10)
+        return real_hash(path)
+
+    monkeypatch.setattr(dat, "file_hash_variants", record)
+    try:
+        call("POST", "/api/v1/audit", {"platforms": ["snes", "gba"]})
+        assert ready.wait(timeout=5)
+        svc.dats = dat.DatIndex()
+    finally:
+        resume.set()
+    final = wait_batch(svc, call)
+    assert [row["status"] for row in final["batch"]] == ["done", "cancelled"]
+    assert final["batch"][1]["reason"] == "The library location or DATs changed."
+
+
+def test_audit_batch_browser_start_and_stop_pending(audit_http, managed_chromium, monkeypatch):
+    svc, _, base = audit_http
+    pw, browser = managed_chromium
+    seed(svc)
+    ready, resume = threading.Event(), threading.Event()
+    real_hash = dat.file_hash_variants
+
+    def record(path):
+        assert path.parent.name == "snes"
+        ready.set()
+        assert resume.wait(timeout=15)
+        return real_hash(path)
+
+    monkeypatch.setattr(dat, "file_hash_variants", record)
+    page = browser.new_page(extra_http_headers={"X-Api-Key": "local-audit-fixture"})
+    try:
+        page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(base + "/")
+                   else route.abort())
+        page.goto(base + "/#stats")
+        page.locator("#stats-advanced-toggle").click()
+        select = page.locator("#au-plat")
+        pw.expect(select).to_be_enabled(timeout=10000)
+        for slug in ("snes", "gba"):
+            select.select_option(slug, force=True)
+            page.get_by_role("button", name="Add to Batch").click()
+        page.get_by_role("button", name="Start Batch").click()
+        assert ready.wait(timeout=5)
+        summary = page.get_by_role("list", name="Audit batch status")
+        pw.expect(summary.get_by_text("Queued", exact=False)).to_have_count(1)
+        page.get_by_role("button", name="Stop After Current").click()
+        pw.expect(summary.get_by_text("Not started", exact=False)).to_have_count(1)
+        resume.set()
+        pw.expect(summary.get_by_text("Complete", exact=False)).to_have_count(1, timeout=10000)
+    finally:
+        resume.set()
+        page.close()

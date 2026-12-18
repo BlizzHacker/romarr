@@ -61,6 +61,27 @@ fails, report the exact ROMarr/RomM versions, redacted mount and folder
 paths, one game filename including its extension, and whether the issue
 is missing from the catalogue or fails only when launched.
 
+
+## Queue audits for several platforms
+
+In **Stats → Advanced Maintenance → Library Audit**, choose a platform and
+select **Add to Batch**. Repeat for up to 20 platforms, then select **Start
+Batch**. ROMarr audits them in the order selected, one platform and one reader
+at a time. Leave the page and come back to see progress while the server is
+still running. The batch does not resume after a server restart.
+
+**Stop After Current** drops pending platforms without interrupting the
+active audit or its index write. An incomplete or failed platform stops the
+batch; check the reported error before starting another. If the library path
+or loaded DATs change, pending work stops rather than scanning the new
+location. Full file-by-file review and quarantine are available only for the
+most recent completed platform. Audit that platform by itself if you need to
+review it again.
+
+This queues work; it does not enable parallel reads or promise faster disk
+throughput. See [the read-only hash benchmark](DAT-HASH-BENCHMARK.md) for
+comparing one and two readers on representative storage.
+
 ## Slow reads and temporary storage errors
 
 The Library page shows how many games ROMarr has read and how long the scan
