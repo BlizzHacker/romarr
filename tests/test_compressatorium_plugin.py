@@ -48,7 +48,10 @@ _GIT = shutil.which("git") or "git"
 
 def _git(*args, cwd):
     # git from the developer's PATH, run with an isolated HOME.
-    subprocess.run([_GIT, *args], cwd=cwd, check=True, capture_output=True,
+    # The write-only fixture must be stable before install copies .git. Git
+    # can otherwise detach maintenance and remove its lock mid-copy.
+    subprocess.run([_GIT, "-c", "maintenance.auto=false", "-c", "gc.auto=0", *args],
+                   cwd=cwd, check=True, capture_output=True,
                    env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
                         "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
                         "HOME": str(cwd), "PATH": os.environ.get("PATH", "")})

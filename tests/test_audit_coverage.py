@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import http.client
 import json
+import os
+import subprocess
+import sys
+import time
 import threading
 from dataclasses import dataclass
 from http.server import ThreadingHTTPServer
@@ -395,3 +399,257 @@ def test_audit_batch_browser_start_and_stop_pending(audit_http, managed_chromium
     finally:
         resume.set()
         page.close()
+
+def test_ps2_parallel_iso_http_is_opt_in_bounded_and_ordered(audit_http, monkeypatch):
+    svc, call, _ = audit_http
+    shelf = svc.library / "ps2"
+    shelf.mkdir(parents=True)
+    for name, contents in (("a.iso", b"same"), ("b.iso", b"same"), ("c.iso", b"different")):
+        (shelf / name).write_bytes(contents)
+    for invalid in ({"platform": "snes", "parallel_iso": True},
+                    {"platforms": ["ps2"], "parallel_iso": True},
+                    {"platform": "ps2", "parallel_iso": 2}):
+        assert call("POST", "/api/v1/audit", invalid)["error"]
+    assert svc._audit_thread is None
+
+    call("POST", "/api/v1/audit", {"platform": "ps2"})
+    serial = _changed_state(svc, call)
+    assert serial["status"] == "done" and "parallel_iso" not in serial
+    assert serial["scanned"] == 3
+
+    started, release = threading.Event(), threading.Event()
+    real_hash = dat.file_hash_variants
+    reads = set()
+    guard = threading.Lock()
+
+    def prepare(path):
+        with guard:
+            reads.add(path.name)
+            if reads == {"a.iso", "b.iso"}:
+                started.set()
+        if path.name in {"a.iso", "b.iso"}:
+            assert release.wait(8)
+        return real_hash(path)
+
+    monkeypatch.setattr(dat, "file_hash_variants", prepare)
+    try:
+        result = call("POST", "/api/v1/audit", {"platform": "ps2", "parallel_iso": True})
+        assert result["parallel_iso"] is True
+        assert started.wait(5)
+        assert reads == {"a.iso", "b.iso"}
+        # Both workers can be inside prepare() before the coordinator
+        # publishes the current file. Wait for that separate state transition.
+        deadline = time.monotonic() + 5
+        status = call("GET", "/api/v1/audit")
+        while status["current"] != "a.iso" and time.monotonic() < deadline:
+            time.sleep(0.01)
+            status = call("GET", "/api/v1/audit")
+        assert status["current"] == "a.iso"
+        assert (status["scanned"], status["attempted"], status["total"]) == (0, 1, 3)
+    finally:
+        release.set()
+
+    parallel = _changed_state(svc, call)
+    compare = ("status", "scanned", "attempted", "skipped", "total", "verified",
+               "bad", "unknown", "bytes_done", "indexed", "duplicates")
+    assert {k: parallel[k] for k in compare} == {k: serial[k] for k in compare}
+    assert parallel["duplicates"][0]["same_as"] == "ps2/a.iso"
+    assert reads == {"a.iso", "b.iso", "c.iso"}
+
+
+@pytest.mark.parametrize("failure", ["read", "change"])
+def test_ps2_parallel_iso_partial_preserves_index_and_blocks_quarantine(audit_http, monkeypatch, failure):
+    svc, call, _ = audit_http
+    shelf = svc.library / "ps2"
+    shelf.mkdir(parents=True)
+    (shelf / "a.iso").write_bytes(b"two equal fixtures")
+    (shelf / "b.iso").write_bytes(b"two equal fixtures")
+    problem = shelf / "d.iso"
+    (shelf / "c.iso").write_bytes(b"another fixture")
+    problem.write_bytes(b"fixture to change")
+    before_sha = "0" * 40
+    svc.hashes.add(before_sha, "Keep", "ps2", True, "ps2/old.iso")
+    svc.hashes.save(strict=True)
+    old = svc.hashes.path.read_bytes()
+    real_hash = dat.file_hash_variants
+
+    def fail(path):
+        if path == problem and failure == "read":
+            raise OSError("synthetic read failure")
+        variants = real_hash(path)
+        if path == problem and failure == "change":
+            path.write_bytes(b"different size than initial file")
+        return variants
+
+    monkeypatch.setattr(dat, "file_hash_variants", fail)
+    call("POST", "/api/v1/audit", {"platform": "ps2", "parallel_iso": True})
+    result = _changed_state(svc, call)
+    assert (result["status"], result["scanned"], result["skipped"]) == ("partial", 3, 1)
+    assert svc.hashes.by_sha1(before_sha) is not None
+    assert svc.hashes.path.read_bytes() == old
+    assert call("GET", "/api/v1/audit/quarantine")["preview"]["groups"] == []
+    assert "completed audit" in call("POST", "/api/v1/audit/quarantine/move", {
+        "platform": "ps2", "files": result["duplicates"], "audit_id": result["audit_id"],
+    })["error"]
+    assert (shelf / "b.iso").is_file()
+
+
+def test_ps2_parallel_iso_browser_is_unchecked_and_excluded_from_batches(audit_http, managed_chromium):
+    svc, call, base = audit_http
+    pw, browser = managed_chromium
+    seed(svc)
+    folder = svc.library / "ps2"
+    folder.mkdir(parents=True)
+    (folder / "file-a.iso").write_bytes(b"fixture A")
+    (folder / "file-b.iso").write_bytes(b"fixture B")
+    page = browser.new_page(extra_http_headers={"X-Api-Key": "local-audit-fixture"})
+    try:
+        page.route("**/*", lambda route: route.continue_() if route.request.url.startswith(base + "/")
+                   else route.abort())
+        page.goto(base + "/#stats")
+        page.locator("#stats-advanced-toggle").click()
+        select = page.locator("#au-plat")
+        pw.expect(select).to_be_enabled(timeout=10000)
+        select.select_option("snes", force=True)
+        checkbox = page.locator("#au-parallel-iso")
+        pw.expect(checkbox).to_be_hidden()
+        select.select_option("ps2", force=True)
+        pw.expect(checkbox).not_to_be_checked()
+        checkbox.check()
+        with page.expect_response(lambda resp: resp.request.method == "POST" and resp.url.endswith("/api/v1/audit")) as audit:
+            page.get_by_role("button", name="Audit", exact=True).click()
+        assert audit.value.request.post_data_json == {"platform": "ps2", "parallel_iso": True}
+        assert _changed_state(svc, call)["parallel_iso"] is True
+        page.get_by_role("button", name="Add to Batch").click(timeout=8000)
+        with page.expect_response(lambda resp: resp.request.method == "POST" and resp.url.endswith("/api/v1/audit")) as batch:
+            page.get_by_role("button", name="Start Batch").click()
+        assert batch.value.request.post_data_json == {"platforms": ["ps2"]}
+        assert "parallel_iso" not in _changed_state(svc, call)
+    finally:
+        page.close()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="requires POSIX SIGTERM delivery")
+@pytest.mark.parametrize("release_on_stop", [False, True])
+def test_sigterm_cleans_up_romarr_while_opt_in_iso_readers_are_stuck(tmp_path, release_on_stop):
+    # Start the real server and make only its two synthetic ISO reads block.
+    # Markers avoid relying on timing to prove both readers reached the block.
+    child = r"""
+import atexit
+import faulthandler
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+# A stuck bootstrap should leave a stack in the fixture's private log.
+faulthandler.dump_traceback_later(105)
+from romarr import app, dat
+
+root = Path(sys.argv[1])
+release_on_stop = sys.argv[2] == "True"
+resume = threading.Event()
+hash_file = dat.file_hash_variants
+
+class FixtureService(app.ROMarr):
+    def __init__(self, env, **kwargs):
+        super().__init__(env, **kwargs)
+        self.dats = dat.DatIndex()
+        self.hashes.add("a" * 40, "Prior entry", "ps2", True, "ps2/prior.iso")
+        self.hashes.save(strict=True)
+        (root / "index-path").write_text(str(self.hashes.path), encoding="utf-8")
+        self.cloud_jobs = SimpleNamespace(unmount_all=self.fixture_unmount)
+        self.cloud = SimpleNamespace(close=(root / "cloud-closed").touch)
+
+    def fixture_unmount(self):
+        (root / "cloud-unmounted").touch()
+        if release_on_stop:
+            resume.set()
+            self._audit_thread.join(timeout=5)
+            if not self._audit_thread.is_alive():
+                (root / "audit-stopped").touch()
+
+    def load_dats_in_background(self):
+        return False
+
+class FixtureServer(app.ThreadingHTTPServer):
+    def serve_forever(self):
+        faulthandler.cancel_dump_traceback_later()
+        port = root / "port.tmp"
+        port.write_text(str(self.server_port), encoding="utf-8")
+        port.rename(root / "port")
+        super().serve_forever()
+
+    def server_close(self):
+        super().server_close()
+        (root / "server-closed").touch()
+
+def block(path):
+    (root / (path.name + ".reading")).touch()
+    if path.name in ("a.iso", "b.iso"):
+        resume.wait()
+    return hash_file(path)
+
+app.ROMarr = FixtureService
+app.ThreadingHTTPServer = FixtureServer
+dat.file_hash_variants = block
+atexit.register((root / "clean-exit").touch)
+app.serve(0, env={"ROMARR_HOST": "127.0.0.1",
+                  "ROMARR_DATA": str(root / "state.json"),
+                  "LIBRARY_PATH": str(root / "library"),
+                  "ROMARR_API_KEY": "local-audit-fixture"})
+"""
+    shelf = tmp_path / "library" / "ps2"
+    shelf.mkdir(parents=True)
+    for name in ("a.iso", "b.iso", "c.iso"):
+        (shelf / name).write_bytes(b"synthetic disc")
+    child_log = tmp_path / "server.stderr"
+    with child_log.open("wb") as log:
+        proc = subprocess.Popen([sys.executable, "-c", child, str(tmp_path), str(release_on_stop)],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=log,
+                                cwd=Path(__file__).resolve().parents[1])
+
+    def await_file(path, timeout=15):
+        deadline = time.monotonic() + timeout
+        while not path.exists() and time.monotonic() < deadline and proc.poll() is None:
+            time.sleep(0.01)
+        if not path.exists():
+            with child_log.open("rb") as log:
+                log.seek(max(0, child_log.stat().st_size - 4096))
+                detail = log.read(4096).decode(errors="replace")
+            pytest.fail(f"server did not create {path.name} within {timeout}s "
+                        f"(exit={proc.poll()}): {detail}")
+
+    try:
+        port_file = tmp_path / "port"
+        # Match scripts/prove_platform.py: hosted macOS can take ~40s to
+        # bring up ROMarr. This does not extend the audit or SIGTERM wait.
+        await_file(port_file, timeout=120)
+        index = Path((tmp_path / "index-path").read_text(encoding="utf-8"))
+        before = index.read_bytes()
+        conn = http.client.HTTPConnection("127.0.0.1", int(port_file.read_text()), timeout=5)
+        try:
+            conn.request("POST", "/api/v1/audit",
+                         json.dumps({"platform": "ps2", "parallel_iso": True}),
+                         {"X-Api-Key": "local-audit-fixture", "X-ROMarr-Request": "1"})
+            response = conn.getresponse()
+            assert response.status == 200
+            assert json.loads(response.read())["parallel_iso"] is True
+        finally:
+            conn.close()
+        for name in ("a.iso", "b.iso"):
+            await_file(tmp_path / (name + ".reading"))
+        proc.terminate()
+        assert proc.wait(timeout=8) == 0
+        assert (tmp_path / "server-closed").exists()
+        assert (tmp_path / "clean-exit").exists()
+        assert (tmp_path / "cloud-unmounted").exists()
+        assert (tmp_path / "cloud-closed").exists()
+        if release_on_stop:
+            assert (tmp_path / "audit-stopped").exists()
+        assert not (tmp_path / "c.iso.reading").exists()
+        assert index.read_bytes() == before
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
