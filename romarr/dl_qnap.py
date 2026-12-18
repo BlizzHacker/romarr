@@ -325,7 +325,11 @@ class QnapDownloadStation:
                 self._last_api_error = True
                 break
             data = body.get("data")
-            if not isinstance(data, list) or not data:
+            if not isinstance(data, list):
+                # A page with no list is a failed read, not the end.
+                self._last_api_error = True
+                break
+            if not data:
                 break
             out.extend(task for task in data if isinstance(task, dict))
             total = body.get("total")
@@ -363,6 +367,35 @@ class QnapDownloadStation:
                 row["id"] = job
             out.append(row)
         return out
+
+    def active_downloads(self) -> list[dict]:
+        """Every task, shaped for the stall check.
+
+        Download Station's task list carries no progress the stall check can
+        trust, so a task that is not downloading is reported as waiting its
+        turn and is never retired as stalled while it is on the NAS. Raises
+        when the NAS cannot be read: the stall check reads that as "unknown".
+        """
+        if not self.configured:
+            return []
+        self._last_api_error = False
+        tasks = self._tasks("all")
+        if self._last_api_error:
+            raise RuntimeError(self.detail or "QNAP Download Station could not be read")
+        rows = []
+        for task in tasks:
+            job = str(task.get("hash") or "").strip()
+            name = str(task.get("source_name") or "").strip()
+            if not job and not name:
+                continue
+            downloading = str(task.get("state")).strip() == _STATE_DOWNLOADING
+            # No "hash": the task hash is Download Station's id, not a
+            # verified infohash.
+            rows.append({"id": job, "name": name,
+                         "state": "downloading" if downloading else "queuedDL",
+                         "worker_active": downloading, "progress": 0.0,
+                         "dlspeed": 0})
+        return rows
 
 
 CLIENT_TYPES = {

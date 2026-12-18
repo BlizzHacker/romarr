@@ -410,3 +410,36 @@ def test_module_stays_portable():
                  if isinstance(node, ast.ImportFrom) and node.level == 0}
     assert not imported & {"subprocess", "socket", "ctypes", "multiprocessing",
                            "fcntl", "pwd", "grp", "termios", "httpx"}
+
+
+# -- the stall check ----------------------------------------------------------
+
+def test_active_downloads_keeps_unfinished_tasks_alive():
+    nas = FakeNas([task("Going", job="j1", status="downloading", state=104),
+                   task("Waiting", job="j2", status="waiting", state=1)])
+    rows = {r["id"]: r for r in client(nas).active_downloads()}
+    assert rows["j1"]["state"] == "downloading" and rows["j1"]["worker_active"]
+    assert rows["j2"]["state"] == "queuedDL" and not rows["j2"]["worker_active"]
+    assert all("hash" not in row for row in rows.values())
+
+
+def test_active_downloads_raises_when_the_nas_cannot_be_read():
+    nas = FakeNas()
+    nas.post = lambda url, **kw: (_ for _ in ()).throw(requests.ConnectionError())
+    with pytest.raises(RuntimeError):
+        client(nas).active_downloads()
+
+
+def test_a_page_without_a_list_is_a_failed_read():
+    nas = FakeNas([task(f"Game {i}", job=f"j{i}") for i in range(150)])
+    real = nas.post
+
+    def second_page_breaks(url, **kwargs):
+        reply = real(url, **kwargs)
+        if url.endswith("Task/Query") and kwargs["data"].get("from") == 100:
+            return Reply({"data": None, "total": 150})
+        return reply
+    nas.post = second_page_breaks
+    c = client(nas)
+    assert len(c.completed()) == 100
+    assert c._last_api_error is True

@@ -191,7 +191,10 @@ class MegaDebrid(DebridClient):
             self._last_api_error = True
             log.warning("%s %s failed: %s", self.name, action, err.__class__.__name__)
             return None
-        if not isinstance(body, dict):
+        if not isinstance(body, dict) or not body.get("response_code"):
+            # No envelope is not a refusal: nothing says the link is dead,
+            # so the job is "could not ask", like a timeout.
+            self._answers.refusal = ""
             self._last_api_error = True
             return None
         if str(body.get("response_code") or "").lower() != "ok":
@@ -305,7 +308,8 @@ class MegaDebrid(DebridClient):
         # as the URL, and a quoted URL would otherwise be refused below.
         direct = str(body.get("debridLink") or "").strip().strip('"').strip()
         if not direct.lower().startswith(("https://", "http://")):
-            self._refused[key] = "Mega-Debrid answered without a download link"
+            # "ok" with no link is a malformed answer, not a dead link.
+            self._last_api_error = True
             return "", ""
         self._refused.pop(key, None)
         name = os.path.basename(str(body.get("filename") or "").replace("\\", "/")).strip()
