@@ -9111,6 +9111,10 @@ RENDER.stats=async()=>{
         <button class="btn ghost" id="au-start-batch" hidden>Start Batch</button>
         <button class="btn ghost" id="au-clear-batch" hidden>Clear Selection</button>
         <button class="btn ghost" id="au-clear-pending" hidden>Stop After Current</button></div>
+      <div id="au-parallel-option" hidden>
+        <label><input id="au-parallel-iso" type="checkbox"> Two readers for loose PS2 ISOs (experimental)</label>
+        <p class="help">Single-platform audits only. May be slower on shared or spinning drives.</p>
+      </div>
       <p class="help" id="au-selection" role="status" hidden></p>
       <ul id="au-batch-status" aria-label="Audit batch status" aria-live="polite" hidden></ul>
       <p class="help" id="au-platform-note" role="status" hidden></p>
@@ -9162,6 +9166,7 @@ RENDER.stats=async()=>{
   const auditSelection=new Map(), auditAdd=$('#au-add'), batchStart=$('#au-start-batch');
   const batchClear=$('#au-clear-batch'), pendingClear=$('#au-clear-pending');
   const batchStatus=$('#au-batch-status'), batchSelection=$('#au-selection');
+  const parallelOption=$('#au-parallel-option'), parallelIso=$('#au-parallel-iso');
   let auditPending=false, pendingBusy=false;
   const maintenanceRequest=async(url,options,timeout,requireSuccess=false)=>{
     const controller=new AbortController();
@@ -9177,6 +9182,9 @@ RENDER.stats=async()=>{
   const syncAuditButton=()=>{
     const busy=auditRunning||auditStarting||quarantineBusy||pendingBusy;
     auditButton.disabled=auditPlatform.disabled||!auditPlatform.value||busy;
+    parallelOption.hidden=auditPlatform.value!=='ps2';
+    parallelIso.disabled=auditButton.disabled||parallelOption.hidden;
+    if(parallelOption.hidden)parallelIso.checked=false;
     auditAdd.disabled=auditButton.disabled||auditSelection.has(auditPlatform.value)||auditSelection.size>=20;
     batchStart.hidden=batchClear.hidden=batchSelection.hidden=!auditSelection.size;
     batchStart.disabled=batchClear.disabled=busy;
@@ -9654,7 +9662,9 @@ RENDER.stats=async()=>{
   auditButton.onclick=()=>{
     const platform=auditPlatform.value;
     if(!platform||auditButton.disabled)return;
-    startAudit({platform});
+    const payload={platform};
+    if(platform==='ps2'&&parallelIso.checked&&!parallelIso.disabled)payload.parallel_iso=true;
+    startAudit(payload);
   };
   batchStart.onclick=()=>{
     if(batchStart.disabled||!auditSelection.size)return;
