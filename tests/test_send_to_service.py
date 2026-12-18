@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import http.client
+import json
+import threading
 import time
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
 
 from romarr import builtin_plugins, targets_routes
+from romarr.app import ROMarr, make_handler
 from romarr.targets.service import SETTINGS_KEY
 
 
@@ -67,19 +72,60 @@ def test_a_switched_off_target_answers_404(tmp_path):
     assert card["enabled"] is False
 
 
-def test_save_preview_send_and_job(service, tmp_path):
+def test_save_preview_send_and_job(service, tmp_path, monkeypatch):
+    svc = ROMarr({"ROMARR_DATA": str(tmp_path / "http-state" / "romarr.json"),
+                  "LIBRARY_PATH": str(service.library),
+                  "ROMARR_API_KEY": "local-target-fixture"})
+    svc.store.update_settings({builtin_plugins.SETTINGS_KEY: {"attract-mode": True}})
+    worker_started, release_worker, worker_finished = (threading.Event() for _ in range(3))
+    send_to = targets_routes.for_service(service)
+    monkeypatch.setattr(targets_routes, "for_service", lambda _: send_to)
+    run = send_to._run
+
+    def gated_run(*args):
+        worker_started.set()
+        try:
+            assert release_worker.wait(timeout=10)
+            run(*args)
+        finally:
+            worker_finished.set()
+
+    monkeypatch.setattr(send_to, "_run", gated_run)
     dest = tmp_path / "card"
     dest.mkdir()
     body = {"slug": "attract-mode", "destination": str(dest), "options": {"executable": "ra"}}
-    code, saved = targets_routes.post_route(service, "/api/v1/targets/save", body)
-    assert code == 200
-    assert service.store.settings[SETTINGS_KEY]["attract-mode"]["options"]["executable"] == "ra"
-    code, preview = targets_routes.post_route(service, "/api/v1/targets/plan", body)
-    assert code == 200 and preview["games"] == 1
-    code, started = targets_routes.post_route(service, "/api/v1/targets/send", body)
-    assert code == 200 and started["job"]["state"] == "running"
-    job = _wait(targets_routes.for_service(service))
-    assert job["state"] == "finished", job
+    with ThreadingHTTPServer(("127.0.0.1", 0), make_handler(svc)) as server:
+        server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+        server_thread.start()
+
+        def call(method, suffix, payload=None):
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            try:
+                conn.request(method, "/api/v1/targets/" + suffix,
+                             json.dumps(payload) if payload is not None else None,
+                             {"X-Api-Key": "local-target-fixture", "X-ROMarr-Request": "1"})
+                response = conn.getresponse()
+                result = json.loads(response.read())
+                assert response.status == 200, result
+                return result
+            finally:
+                conn.close()
+
+        try:
+            call("POST", "save", body)
+            assert service.store.settings[SETTINGS_KEY]["attract-mode"]["options"]["executable"] == "ra"
+            assert call("POST", "plan", body)["games"] == 1
+            assert call("POST", "send", body)["job"]["state"] == "running"
+            assert worker_started.wait(timeout=5)
+            assert call("GET", "job")["current"]["state"] == "running"
+            release_worker.set()
+            assert worker_finished.wait(timeout=10)
+            job = call("GET", "job")["current"]
+            assert job["state"] == "finished", job
+        finally:
+            release_worker.set()
+            server.shutdown()
+            server_thread.join(timeout=5)
     assert (dest / "roms" / "snes" / "Game (USA).sfc").read_bytes() == b"rom"
     assert "executable           ra" in (dest / "emulators" / "snes.cfg").read_text()
 
