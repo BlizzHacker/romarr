@@ -44,6 +44,20 @@ python3 scripts/stage_published_host_companion.py /tmp/hub-release /path/to/scra
 
 This checks all three hashes and attestations against the exact publishing
 workflow, source revision, and tag; it writes only the fixed inert descriptor.
+
+For each clean package smoke, verify the installed SDK bytes before importing
+ROM Hub. In a disposable venv, install the verified wheel with
+`pip install --no-index --no-deps --no-compile /tmp/hub-release/rom_hub-0.1.0rc1-py3-none-any.whl`
+and run:
+
+```sh
+/path/to/venv/bin/python -I scripts/check_installed_host_companion_sdk.py \
+  /tmp/hub-release/rom_hub-0.1.0rc1-py3-none-any.whl
+```
+
+This fails on a source-shadowed SDK, altered or extra package files, or a
+different wheel. It checks the clean installed SDK, not the native adapter.
+
 It does not turn on registration in a public ROMarr build. The compatible
 trusted native library and its emulator launch adapter still need validation
 through the packaged host path before enabling the companion.
