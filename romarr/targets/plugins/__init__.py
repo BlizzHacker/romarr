@@ -10,6 +10,7 @@ MODULES: tuple[str, ...] = (
     "analogue_pocket",
     "attract_mode",
     "flycast",
+    "hatari",
     "mame",
     "mister",
 )
