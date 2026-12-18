@@ -53,6 +53,9 @@ def test_send_to_settings_persist_and_only_send_writes_the_device(tmp_path, monk
     body = {"slug": "attract-mode", "destination": str(dest), "device_root": "/Games",
             "options": {"executable": "ra"}, "include": ["games", "settings"]}
     svc = ROMarr(env)
+    # The scheduler lazily creates this empty table on its first due check.
+    # Settle that startup bookkeeping before taking the full-state baseline.
+    assert svc.store.list_items("batches") == []
     svc.store.update_settings({builtin_plugins.SETTINGS_KEY: {"attract-mode": True}})
     before = json.loads(state.read_text(encoding="utf-8"))["settings"]
     prepared, changed = threading.Event(), threading.Event()
