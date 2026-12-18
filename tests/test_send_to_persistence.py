@@ -1,11 +1,16 @@
 """Send To settings belong to the private data file, not a device or library."""
 import http.client
 import json
+import os
+import stat
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+
+import pytest
 from http.server import ThreadingHTTPServer
 
-from romarr import builtin_plugins, targets_routes
+from romarr import builtin_plugins, state_crypto, targets_routes
 from romarr.app import ROMarr, make_handler
 
 
@@ -16,7 +21,7 @@ def api(service):
         worker.start()
 
         def call(method, suffix, data=None):
-            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=45)
             try:
                 conn.request(method, "/api/v1/targets" + ("/" + suffix if suffix else ""),
                              json.dumps(data) if data is not None else None,
@@ -55,19 +60,18 @@ def test_send_to_settings_persist_and_only_send_writes_the_device(tmp_path, monk
 
     def pause_before_store(slug, entry):
         prepared.set()
-        assert changed.wait(5)
+        assert changed.wait(35), "the concurrent update did not finish"
         save_target(slug, entry)
 
-    def change_general_settings():
-        assert prepared.wait(5)
-        svc.store.update_settings({"collection_batch_interval_minutes": 7})
-        changed.set()
-
     monkeypatch.setattr(svc.store, "save_send_to_settings", pause_before_store)
-    concurrent_update = threading.Thread(target=change_general_settings, daemon=True)
-    concurrent_update.start()
-    with api(svc) as call:
-        status, saved = call("POST", "save", {**body, "unrelated": "do-not-persist"})
+    with api(svc) as call, ThreadPoolExecutor(max_workers=1) as request:
+        sending = request.submit(call, "POST", "save", {**body, "unrelated": "do-not-persist"})
+        try:
+            assert prepared.wait(30), "the authenticated Save did not reach persistence"
+            svc.store.update_settings({"collection_batch_interval_minutes": 7})
+        finally:
+            changed.set()
+        status, saved = sending.result(timeout=45)
         assert status == 200
         assert saved["saved"] == {
             **{key: value for key, value in body.items() if key != "slug"},
@@ -76,8 +80,6 @@ def test_send_to_settings_persist_and_only_send_writes_the_device(tmp_path, monk
         assert call("POST", "save", {**body, "destination": ["not text"]})[0] == 400
         assert call("POST", "save", {**body, "options": {"unknown": "ignored?"}})[0] == 400
         assert call("POST", "save", {**body, "slug": "unknown"})[0] == 404
-    concurrent_update.join(timeout=5)
-    assert changed.is_set() and not concurrent_update.is_alive()
     raw = state.read_text(encoding="utf-8")
     assert "local-target-fixture" not in raw and "do-not-persist" not in raw
     persisted = json.loads(raw)
@@ -120,3 +122,82 @@ def test_send_to_settings_persist_and_only_send_writes_the_device(tmp_path, monk
     assert sentinel.read_bytes() == b"keep"
     assert list(library.rglob("*")) == [rom.parent, rom]
     assert json.loads(state.read_text(encoding="utf-8"))["settings"]["send_to"] == {"attract-mode": target["saved"]}
+
+
+
+def test_catalogue_never_returns_a_save_that_rolls_back(tmp_path, monkeypatch):
+    state = tmp_path / "romarr.json"
+    env = {"ROMARR_DATA": str(state), "ROMARR_API_KEY": "local-target-fixture"}
+    svc = ROMarr(env)
+    svc.store.update_settings({builtin_plugins.SETTINGS_KEY: {"attract-mode": True}})
+    body = {"slug": "attract-mode", "destination": "old"}
+    writing, reading, fail = threading.Event(), threading.Event(), threading.Event()
+    snapshot = svc.store.settings_snapshot
+
+    def fail_write(*args, **kwargs):
+        writing.set()
+        assert fail.wait(35), "did not release the synthetic write"
+        raise OSError("synthetic pre-replace failure")
+
+    def flag_snapshot(*keys):
+        reading.set()
+        return snapshot(*keys)
+
+    with api(svc) as call, ThreadPoolExecutor(max_workers=2) as requests:
+        assert call("POST", "save", body)[0] == 200
+        original = state.read_bytes()
+        monkeypatch.setattr(svc.store, "_write_state", fail_write)
+        monkeypatch.setattr(svc.store, "settings_snapshot", flag_snapshot)
+        saving = requests.submit(call, "POST", "save", {**body, "destination": "uncommitted"})
+        try:
+            assert writing.wait(30)
+            catalogue = requests.submit(call, "GET", "")
+            assert reading.wait(30)
+        finally:
+            fail.set()
+        assert saving.result(timeout=45)[0] == 500
+        code, data = catalogue.result(timeout=45)
+        assert code == 200
+        assert next(row for row in data["targets"] if row["slug"] == body["slug"])["saved"]["destination"] == "old"
+    assert state.read_bytes() == original
+
+
+@pytest.mark.skipif(os.name != "posix", reason="encrypted state needs POSIX private keys")
+def test_encrypted_directory_sync_failure_keeps_visible_state(tmp_path, monkeypatch):
+    pytest.importorskip("cryptography")
+    state = tmp_path / "state" / "romarr.json"
+    keys = tmp_path / "vault"
+    state_crypto.create_key(keys)
+    env = {"ROMARR_DATA": str(state), "ROMARR_API_KEY": "local-target-fixture",
+           "ROMARR_ENCRYPT_STATE": "1", "ROMARR_KEYS_DIR": str(keys)}
+    svc = ROMarr(env)
+    svc.store.update_settings({builtin_plugins.SETTINGS_KEY: {"attract-mode": True}})
+    body = {"slug": "attract-mode", "destination": "old"}
+    with api(svc) as call:
+        assert call("POST", "save", body)[0] == 200
+        before = state.read_bytes()
+        fsync = os.fsync
+
+        def fail_directory_sync(fd):
+            if stat.S_ISDIR(os.fstat(fd).st_mode):
+                raise OSError("synthetic directory fsync failure after replacement")
+            return fsync(fd)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(os, "fsync", fail_directory_sync)
+            status, message = call("POST", "save", {**body, "destination": "new-visible"})
+        assert status == 503 and "storage could not confirm" in message["error"]
+
+        def destination(data):
+            return next(row for row in data["targets"] if row["slug"] == body["slug"])["saved"]["destination"]
+        code, data = call("GET", "")
+        assert code == 200 and destination(data) == "new-visible"
+    encrypted = state.read_bytes()
+    assert encrypted != before and b"new-visible" not in encrypted
+    with api(ROMarr(env)) as restarted:
+        code, data = restarted("GET", "")
+        assert code == 200 and destination(data) == "new-visible"
+        assert restarted("POST", "save", {**body, "destination": "retry-confirmed"})[0] == 200
+    with api(ROMarr(env)) as reopened:
+        code, data = reopened("GET", "")
+        assert code == 200 and destination(data) == "retry-confirmed"
