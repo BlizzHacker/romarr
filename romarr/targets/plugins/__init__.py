@@ -14,4 +14,5 @@ MODULES: tuple[str, ...] = (
     "mame",
     "mister",
     "openmsx",
+    "xemu",
 )
