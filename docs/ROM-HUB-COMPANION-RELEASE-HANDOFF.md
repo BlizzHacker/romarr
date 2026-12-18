@@ -127,3 +127,34 @@ This establishes an isolated source-bundle lifecycle, not a signed installer,
 normal-launcher setup, another platform, or play-before-download streaming.
 An ordinary user-facing launcher/configuration smoke and distribution approval
 are still needed before offering this as a downloadable tester package.
+
+
+## Windows native host: prerequisites for a playback claim
+
+The native Windows ABI jobs prove offline load and lifecycle on x64/ARM64.
+They do not produce an attested native distribution or prove ROMarr playback.
+Keep the Linux-only runtime guards intact until these stages pass:
+
+1. Produce a build-only Windows ABI receipt from the pinned upstream revision:
+   PE machine, toolchain and locked inputs, exported ABI, digests for the DLL
+   and every bundled dependency, then publisher attestation on the whole set.
+   Do not rely on a name search or an unsigned binary from a workstation.
+2. Implement a Windows-specific file-trust module in isolation. The first
+   testable code should open a read-only file handle (no write/delete sharing),
+   reject reparse points and network/special paths, use handle-based final
+   identity and owner/DACL checks, and compute the digest on that handle.
+   Retain the handle through the loader handoff. Test with inert harmless
+   files: known hash, changed hash, another owner's or broadly writable ACL,
+   junction/symlink, locked file, and attempted replacement while the handle
+   is held. No DLL should be executed in these tests.
+3. Only then restrict DLL loading to the verified absolute library and Windows
+   system dependencies or additional individually verified package DLLs.
+   Do not use ordinary PATH/current-directory resolution. Validate credential
+   ACLs separately and keep interactive owner authentication, direct loopback
+   TLS, exact Origin/Host, and per-game grants. Keep the production pin empty
+   while reviewing each package and runtime separately.
+4. Exercise the existing authenticated local HTTPS Install -> Enable -> Launch
+   sequence against a synthetic RomM server with authorized open homebrew.
+   Use a publisher-verified mGBA build. Compare baseline and routed frame
+   hashes, show a real native range request and staged-file cleanup. Run on
+   actual Windows x64 first, then ARM64; do not substitute Wine/WSL results.
