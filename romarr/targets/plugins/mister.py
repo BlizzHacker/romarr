@@ -20,9 +20,9 @@ MRA files and the exact romsets each one names, not a folder of zips.
 from __future__ import annotations
 
 import posixpath
-import re
 
 from ..base import BiosFile, Context, Option, Target, canon, join, safe_component
+from .common import disc_folder_name
 
 #: ROMarr slug -> MiSTer games folder. The console names follow the MiSTer
 #: docs (Console Cores table) and the cores' READMEs; computer names follow
@@ -77,19 +77,9 @@ SAVE_PLATFORMS = frozenset({
 #: Save files from other emulators that are the raw battery save MiSTer uses.
 SAVE_SUFFIXES = (".sav", ".srm")
 
-_DISC_TAG = re.compile(r"\s*\((?:disc|disk|cd|gd)\s*[0-9a-z]{1,2}(?:\s*of\s*\d+)?\)",
-                       re.IGNORECASE)
-
-
 def game_folder_name(filename: str) -> str:
-    """The per-game folder for a CD game: its name without the disc tag.
-
-    ``Final Fantasy VII (USA) (Disc 2).chd`` -> ``Final Fantasy VII (USA)``,
-    so every disc of a game lands in one folder, as the PSX core asks.
-    """
-    stem = posixpath.basename(str(filename or "")).rsplit(".", 1)[0]
-    stem = _DISC_TAG.sub("", stem).strip()
-    return safe_component(stem, fallback="game")
+    """The per-game folder for a CD game (see :func:`common.disc_folder_name`)."""
+    return disc_folder_name(filename)
 
 
 class MiSTer(Target):

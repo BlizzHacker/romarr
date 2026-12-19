@@ -48,6 +48,9 @@ SAVE_EXTENSIONS = (".srm", ".sav", ".state", ".sta", ".mcr", ".mcd", ".dsv", ".e
 SHEETS = (".cue", ".gdi", ".m3u")
 #: A sheet bigger than this is not one.
 _SHEET_LIMIT = 1024 * 1024
+#: Most files one game's sheets may bring along, so a looping or huge
+#: playlist cannot run a plan forever.
+_COMPANION_LIMIT = 512
 #: Generated files bigger than this are refused (a target bug, not a config).
 _GENERATED_LIMIT = 64 * 1024 * 1024
 BACKUP_SUFFIX = ".romarr-backup"
@@ -261,14 +264,26 @@ def plan(target: Target, rows: list[dict], ctx: Context, *,
             if not add(Op("game", rel, str(src), src.stat().st_size, title=title)):
                 continue
             if src.suffix.lower() in SHEETS:
-                for name in _read_sheet(src):
-                    other = src.parent / name
-                    if not other.is_file() or other.is_symlink():
-                        result.warnings.append(f"{title}: {name} is named but missing")
-                        continue
-                    crel = target.companion_path(row, rel, name, ctx)
-                    if crel:
-                        add(Op("companion", crel, str(other), other.stat().st_size, title=title))
+                # A playlist names cue sheets, and each cue names its tracks:
+                # follow sheets inside sheets, relative to the game's folder.
+                queue = [(src, "")]
+                seen = {src.name.casefold()}
+                while queue and len(seen) <= _COMPANION_LIMIT:
+                    sheet, base = queue.pop(0)
+                    for found in _read_sheet(sheet):
+                        name = posixpath.normpath(posixpath.join(base, found))
+                        if name.startswith("../") or name == ".." or name.casefold() in seen:
+                            continue
+                        seen.add(name.casefold())
+                        other = src.parent / name
+                        if not other.is_file() or other.is_symlink():
+                            result.warnings.append(f"{title}: {name} is named but missing")
+                            continue
+                        crel = target.companion_path(row, rel, name, ctx)
+                        if crel:
+                            add(Op("companion", crel, str(other), other.stat().st_size, title=title))
+                        if other.suffix.lower() in SHEETS:
+                            queue.append((other, posixpath.dirname(name)))
         else:
             try:
                 rel = check_rel(rel)

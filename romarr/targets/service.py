@@ -9,6 +9,7 @@ and runs one send at a time in a background thread that the page polls.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -115,7 +116,10 @@ class SendTo:
         return folders
 
     def _context(self, target: Target, body: dict, destination: str = "") -> Context:
-        device_root = _s(body, "device_root") or target.default_root or destination
+        # A destination typed as ~/... is the server's own folder; expand it as
+        # check_destination does, so generated files name the real folder.
+        device_root = (_s(body, "device_root") or target.default_root
+                       or (os.path.expanduser(destination) if destination else ""))
         return Context(options=target.clean_options(body.get("options")),
                        device_root=device_root, path_style=target.device_path_style(device_root))
 

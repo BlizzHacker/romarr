@@ -20,6 +20,18 @@ ROMPATH_DEFAULT = "roms"
 _LINE = re.compile(r"^(\s*)(rompath)(\s+)(.*?)(\s*)$", re.IGNORECASE)
 
 
+def _cut_comment(value: str) -> tuple[str, str]:
+    """``value`` split at the first ``#`` outside quotes, as MAME reads it."""
+    inquotes = False
+    for index, char in enumerate(value):
+        if char == '"':
+            inquotes = not inquotes
+        elif char == "#" and not inquotes:
+            head = value[:index].rstrip()
+            return head, value[len(head):]
+    return value, ""
+
+
 def _split(value: str) -> list[str]:
     value = value.strip()
     if len(value) >= 2 and value[0] == value[-1] == '"':
@@ -44,11 +56,12 @@ def rompath_merge(existing: str, folder: str) -> str:
         match = _LINE.match(line)
         if not match or line.lstrip().startswith("#"):
             continue
-        parts = _split(match.group(4))
+        value, comment = _cut_comment(match.group(4))
+        parts = _split(value)
         if folder not in parts:
             parts.append(folder)
         gap = match.group(3) if match.group(3) else " "
-        lines[index] = f"{match.group(1)}{match.group(2)}{gap}{_join(parts)}"
+        lines[index] = f"{match.group(1)}{match.group(2)}{gap}{_join(parts)}{comment}"
         return newline.join(lines) + newline
     entry = f"rompath                   {_join([ROMPATH_DEFAULT, folder])}"
     if lines and lines[-1].strip():

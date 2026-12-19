@@ -7,7 +7,8 @@ MiSTer is an open-source FPGA project started by Sorgelig, with cores by many de
 ## What it sends
 
 - Games to `games/<core folder>/`, using the folder names the cores expect (`NES`, `SNES`, `GAMEBOY`, `GBA`, `MegaDrive`, `MegaCD`, `TGFX16`, `TGFX16-CD`, `PSX`, `Saturn`, `N64`, `NeoGeo` and the computer cores).
-- CD games (PSX, Saturn, Mega CD, TurboGrafx-16 CD, Neo Geo CD) get one folder per game, with every disc of a multi-disc game in the same folder so the core can swap them. Cue sheets bring their tracks.
+- CD games (PSX, Saturn, Mega CD, TurboGrafx-16 CD, Neo Geo CD) get a folder of their own. Every disc of a CHD or ISO game shares one folder, whether the disc is tagged `(Disc 2)` or `- Disc 2`. A cue sheet game keeps one folder per disc, because each disc's tracks are often named the same, and each cue brings its own tracks.
+- Neo Geo sets go to `games/NeoGeo/`. The core loads the sets that its `romsets.xml` lists: the file it ships with is for Darksoft sets, and MAME sets need decrypted ROMs and a `romsets.xml` of your own. ROMarr copies the sets as they are.
 - BIOS files renamed to what each core loads, for example the US PlayStation BIOS as `games/PSX/boot.rom` and the PC Engine System Card as `games/TGFX16-CD/cd_bios.rom`.
 - Battery saves from cartridge systems as `saves/<core folder>/<game>.sav` (SD card only).
 
