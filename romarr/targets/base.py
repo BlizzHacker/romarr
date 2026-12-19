@@ -255,8 +255,15 @@ class Target:
     #: and used for paths inside generated files when none is given.
     default_root: str = ""
 
-    def device_path_style(self, _root: str) -> str:
-        """Path style used for configuration consumed by the target device."""
+    def device_path_style(self, root: str) -> str:
+        """Path style used for configuration consumed by the target device.
+
+        A root with a Windows drive or share (``E:\\MAME``, ``\\\\pc\\games``)
+        is written in Windows style whatever the target's usual style, so a
+        program run on Windows gets paths it can open.
+        """
+        if root and not root.startswith("/") and PureWindowsPath(root).is_absolute():
+            return "windows"
         return self.path_style
     #: How the layout was checked, said plainly in the card and the README.
     verified: str = "Checked against the project's documentation, not on the device."

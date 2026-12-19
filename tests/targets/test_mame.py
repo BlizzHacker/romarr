@@ -21,6 +21,20 @@ def test_quoted_paths_with_spaces_stay_quoted():
     assert after == 'rompath "C:/My Roms;/srv/mame roms"\n'
 
 
+def test_an_inline_comment_stays_outside_the_list():
+    after = rompath_merge("rompath roms;D:\\Arcade # local sets\n", "E:/x")
+    assert after == "rompath roms;D:\\Arcade;E:/x # local sets\n"
+    quoted = rompath_merge('rompath "C:/Hash #1" # mine\n', "/y")
+    assert quoted == 'rompath "C:/Hash #1;/y" # mine\n'
+
+
+def test_a_windows_destination_gets_windows_paths():
+    target = get("mame")
+    ctx = Context(target.clean_options({}), "E:\\MAME", target.device_path_style("E:\\MAME"))
+    assert ctx.device_path("roms") == "E:\\MAME\\roms"
+    assert target.device_path_style("/home/me/.mame") == "posix"
+
+
 def test_a_missing_rompath_keeps_the_default_folder():
     assert rompath_merge("", "/x/roms") == "rompath                   roms;/x/roms\n"
     assert rompath_merge("homepath .\r\n", "/x/roms") == \
