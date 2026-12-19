@@ -624,6 +624,34 @@ def test_http_library_doctor_logs_scan_outcome(served, monkeypatch, caplog, repo
     assert "/example/private-library" not in message and KEY not in message
 
 
+def test_http_library_doctor_logs_partial_on_directory_read_error(served, monkeypatch, caplog):
+    """An unreadable directory changes logging, not the response or scan limit."""
+    from romarr import library_doctor
+
+    svc, url = served
+    library = Path(svc.library)
+    (library / "visible.nes").write_bytes(b"example")
+    expected = library_doctor.scan_library_health(library)
+    unreadable = str(library / "private-unreadable-folder")
+    real_walk = library_doctor.os.walk
+
+    def walk_with_error(root, *, onerror=None):
+        if Path(root) == library and onerror is not None:
+            onerror(PermissionError(13, "Permission denied", unreadable))
+        yield from real_walk(root, onerror=onerror)
+
+    monkeypatch.setattr(library_doctor.os, "walk", walk_with_error)
+    with caplog.at_level("INFO", logger="romarr.app"):
+        status, body, _headers = _call(url + "/api/v1/doctor/scan", key=KEY)
+    assert status == 200 and json.loads(body) == expected
+    assert expected["total_files"] == 1 and expected["truncated"] is False
+    records = [r for r in caplog.records if r.getMessage().startswith("Health Library Doctor scan ")]
+    assert len(records) == 1 and records[0].levelname == "WARNING"
+    message = records[0].getMessage()
+    assert message.startswith("Health Library Doctor scan partial (") and message.endswith(" ms)")
+    assert unreadable not in message and KEY not in message
+
+
 def test_http_fix_endpoint_statuses(served):
     _service, url = served
     assert _call(url + "/api/v1/health/fix", method="POST", body={}, key=KEY)[0] == 400

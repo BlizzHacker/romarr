@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from .revision_upgrades import normalize_base_title
@@ -156,7 +157,12 @@ def _parse_cue_tracks(cue_path: Path) -> list[str]:
     return tracks
 
 
-def scan_library_health(root: Path, *, max_files: int | None = None) -> dict:
+def scan_library_health(
+    root: Path,
+    *,
+    max_files: int | None = None,
+    on_walk_error: Callable[[OSError], None] | None = None,
+) -> dict:
     """Run a read-only Library Doctor health & storage audit on `root`."""
     base = Path(root)
     if not base.exists() or not base.is_dir():
@@ -182,7 +188,7 @@ def scan_library_health(root: Path, *, max_files: int | None = None) -> dict:
     # are never flagged as duplicates of each other.
     by_platform_title: dict[tuple[str, str], dict[str, tuple[str, int]]] = {}
 
-    for dirpath, _dirnames, filenames in os.walk(base):
+    for dirpath, _dirnames, filenames in os.walk(base, onerror=on_walk_error):
         cur_dir = Path(dirpath)
         rel_dir = cur_dir.relative_to(base)
         platform = rel_dir.parts[0].lower() if rel_dir.parts else "root"
