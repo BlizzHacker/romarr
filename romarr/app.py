@@ -4017,6 +4017,12 @@ class ROMarr:
                 # and a grab would only ever fail. Shown on the plugin's
                 # card instead.
                 continue
+            # The platform the plugin filed this row under (#740). Without
+            # it an "All platforms" search lost the badge that a one-platform
+            # search shows. Normalised to ROMarr's slug; an unknown code is
+            # left empty so inference falls back to the title.
+            reported = resolve(str(row.get("platform") or "")) if row.get("platform") else None
+            hint = reported.slug if reported is not None else ""
             is_minerva = plugin_slug == "minerva-archive"
             magnet = str(row.get("magnet") or "")
             file_path = str(extra.get("path") or "")
@@ -4035,6 +4041,7 @@ class ROMarr:
                     protocol="torrent",
                     indexer=f"hub:{plugin_slug}",
                     info_url=str(row.get("url") or ""),
+                platform_hint=hint,
                     torrent_file_path=file_path,
                     content_kind=collection_content_kind(file_path),
                     file_selection_required=True,
@@ -4053,6 +4060,7 @@ class ROMarr:
                     protocol="torrent",
                     indexer=f"hub:{plugin_slug or 'plugin'}",
                     info_url=str(row.get("url") or ""),
+                platform_hint=hint,
                 ))
                 continue
             out.append(Release(
@@ -4068,6 +4076,7 @@ class ROMarr:
                 protocol="hub",
                 indexer=f"hub:{row.get('plugin') or 'plugin'}",
                 info_url=str(row.get("url") or ""),
+                platform_hint=hint,
             ))
         return out
 
