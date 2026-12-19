@@ -37,11 +37,21 @@ jobs:
     timeout-minutes: 45
     env:
       ROMARR_APPLE_RC_ARTIFACTS: ${{ github.event_name == 'pull_request' && github.head_ref == 'integration/1.30.0' && github.event.pull_request.head.repo.full_name == github.repository }}
+      ROMARR_APPLE_RELEASE_PREFLIGHT: ${{ github.event_name == 'pull_request' && github.base_ref == 'main' && startsWith(github.head_ref, 'chore/prepare-romarr-') && github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: ${{ env.ROMARR_APPLE_RC_ARTIFACTS == 'true' && 2 || 1 }}
+          fetch-depth: ${{ (env.ROMARR_APPLE_RC_ARTIFACTS == 'true' || env.ROMARR_APPLE_RELEASE_PREFLIGHT == 'true') && 2 || 1 }}
+      - name: Verify release branch metadata
+        id: preflight
+        if: env.ROMARR_APPLE_RELEASE_PREFLIGHT == 'true'
+        env:
+          RELEASE_BRANCH: ${{ github.head_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_BRANCH" =~ ^chore/prepare-romarr-((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]
+          python3 scripts/release/release_cli.py resolve --tag "v${BASH_REMATCH[1]}" --root .
       - name: Show the toolchain
         run: |
           sw_vers
@@ -62,6 +72,19 @@ jobs:
         if: env.ROMARR_APPLE_RC_ARTIFACTS == 'true'
         with:
           name: ROMarr-1.30.0-Apple-unsigned
+          path: ${{ runner.temp }}/romarr-apple-unsigned/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain unsigned release simulator and Mac preflight bundles
+        if: env.ROMARR_APPLE_RELEASE_PREFLIGHT == 'true'
+        env:
+          ROMARR_APPLE_SOURCE_HEAD: ${{ github.event.pull_request.head.sha }}
+          VERSION: ${{ steps.preflight.outputs.version }}
+        run: scripts/apple/build.sh unsigned-simulator-artifacts "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.ROMARR_APPLE_RELEASE_PREFLIGHT == 'true'
+        with:
+          name: ROMarr-${{ steps.preflight.outputs.version }}-Apple-unsigned-preflight
           path: ${{ runner.temp }}/romarr-apple-unsigned/
           if-no-files-found: error
           retention-days: 7

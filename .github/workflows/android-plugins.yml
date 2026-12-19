@@ -254,6 +254,7 @@ jobs:
             docker rm -f romarr-android-arm64 >/dev/null 2>&1 || true
             docker run --detach --name romarr-android-arm64 --privileged \
               --device /dev/loop-control --device /dev/mapper/control \
+              --device /dev/mapper/control:/dev/device-mapper \
               --publish 127.0.0.1:5555:5555 \
               redroid/redroid@sha256:0d774872e66ba99306c3e21172b251485bbb794cfb8f8e754add99d3e75f050e \
               androidboot.use_memfd=true androidboot.redroid_gpu_mode=guest
