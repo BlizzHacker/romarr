@@ -549,7 +549,13 @@ class Rqbit:
         """Every torrent, shaped for the stall check: alive or not."""
         if not self.configured:
             return []
-        return _torrent_rows_active(self._rows(), self._qbit_state)
+        self._last_api_error = False
+        rows = self._rows()
+        if self._last_api_error:
+            # The stall check reads an exception as "unknown"; an empty or
+            # partial list would tell it the missing torrents are gone.
+            raise RuntimeError(self.detail or f"{self.name} could not be read")
+        return _torrent_rows_active(rows, self._qbit_state)
 
     def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
         """Per-infohash progress for the queue page, inside `deadline`."""

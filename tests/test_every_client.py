@@ -963,7 +963,7 @@ EXPECTED = {
                 "mdm_torrent", "tribler", "rqbit", "qnap", "easydebrid"},
     "usenet": {"sabnzbd", "nzbget", "nzbvortex", "usenetblackhole",
                "builtin_nzb"},
-    "direct": {"direct", "mdm_http"},
+    "direct": {"direct", "mdm_http", "jdownloader", "pyload", "gopeed"},
     "browser": {"browser"},
     "hoster": {"highway", "megadebrid"},
 }
