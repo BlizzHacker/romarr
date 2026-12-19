@@ -599,6 +599,35 @@ def test_http_report_needs_a_credential_and_answers_json(served):
     assert status == 200 and report["status"] in ("ok", "warning", "error")
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_http_revision_upgrades_logs_scan_outcome(served, monkeypatch, caplog, fail):
+    """Log the scan outcome and time without changing its HTTP response."""
+    from romarr import app
+
+    _service, url = served
+    payload = {"scanned": 1, "upgradeable_count": 1, "tier_breakdown": {"beta": 1},
+               "opportunities": [{"file_name": "example-library-private.sfc"}]}
+
+    def scan(_games):
+        if fail:
+            raise RuntimeError("synthetic revision scan error")
+        return payload
+
+    monkeypatch.setattr(app, "scan_upgrade_candidates", scan)
+    with caplog.at_level("INFO", logger="romarr.app"):
+        status, body, _ = _call(url + "/api/v1/upgrades/revisions", key=KEY)
+    assert status == (500 if fail else 200)
+    assert json.loads(body) == ({"error": "RuntimeError: synthetic revision scan error"} if fail else payload)
+    prefix = "Health Revision Upgrades scan "
+    records = [record for record in caplog.records if record.getMessage().startswith(prefix)]
+    assert len(records) == 1
+    assert records[0].levelname == ("WARNING" if fail else "INFO")
+    outcome = "failed" if fail else "completed"
+    message = records[0].getMessage()
+    assert message.startswith(f"{prefix}{outcome} (") and message.endswith(" ms)")
+    assert message.removeprefix(f"{prefix}{outcome} (").removesuffix(" ms)").isdecimal()
+
+
 def test_http_fix_endpoint_statuses(served):
     _service, url = served
     assert _call(url + "/api/v1/health/fix", method="POST", body={}, key=KEY)[0] == 400

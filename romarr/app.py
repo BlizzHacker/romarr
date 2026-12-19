@@ -18630,7 +18630,16 @@ def make_handler(service: ROMarr):
                     }
                     for g in ((getattr(service, "_library_cache", None) or (None,))[0] or [])
                 ]
-                return self._json(200, scan_upgrade_candidates(shelf_rows))
+                started = time.monotonic()
+                try:
+                    report = scan_upgrade_candidates(shelf_rows)
+                except Exception:
+                    log.warning("Health Revision Upgrades scan failed (%d ms)",
+                                int((time.monotonic() - started) * 1000))
+                    raise
+                log.info("Health Revision Upgrades scan completed (%d ms)",
+                         int((time.monotonic() - started) * 1000))
+                return self._json(200, report)
             if route.path == "/api/v1/upgrades/compare":
                 cur = (query.get("current") or [""])[0]
                 cand = (query.get("candidate") or [""])[0]
