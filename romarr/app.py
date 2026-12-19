@@ -18656,7 +18656,16 @@ def make_handler(service: ROMarr):
                                 max_files = parsed
                         except ValueError:
                             pass
-                return self._json(200, scan_library_health(Path(service.library), max_files=max_files))
+                started = time.monotonic()
+                report = scan_library_health(Path(service.library), max_files=max_files)
+                elapsed_ms = int((time.monotonic() - started) * 1000)
+                if report.get("ok") is not True:
+                    log.warning("Health Library Doctor scan unavailable (%d ms)", elapsed_ms)
+                elif report.get("truncated"):
+                    log.warning("Health Library Doctor scan partial (%d ms)", elapsed_ms)
+                else:
+                    log.info("Health Library Doctor scan completed (%d ms)", elapsed_ms)
+                return self._json(200, report)
             if route.path == "/api/v1/switch/updates":
                 return self._json(200, service.switch_updates((query.get("refresh") or [""])[0] == "1"))
             if route.path == "/api/v1/switch/gaps":

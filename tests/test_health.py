@@ -599,6 +599,31 @@ def test_http_report_needs_a_credential_and_answers_json(served):
     assert status == 200 and report["status"] in ("ok", "warning", "error")
 
 
+@pytest.mark.parametrize(("report", "outcome", "level"), [
+    ({"ok": True}, "completed", "INFO"),
+    ({"ok": True, "truncated": True}, "partial", "WARNING"),
+    ({"ok": False}, "unavailable", "WARNING"),
+])
+def test_http_library_doctor_logs_scan_outcome(served, monkeypatch, caplog, report, outcome, level):
+    """An explicit scan records its result, never the library data."""
+    from romarr import app
+
+    _service, url = served
+    payload = {**report, "root": "/example/private-library"}
+    monkeypatch.setattr(app, "scan_library_health", lambda *_args, **_kwargs: payload)
+    with caplog.at_level("INFO", logger="romarr.app"):
+        status, body, _headers = _call(url + "/api/v1/doctor/scan?max_files=3", key=KEY)
+    assert status == 200 and json.loads(body) == payload
+    records = [r for r in caplog.records if r.getMessage().startswith("Health Library Doctor scan ")]
+    assert len(records) == 1
+    record = records[0]
+    assert record.levelname == level
+    message = record.getMessage()
+    assert message.startswith(f"Health Library Doctor scan {outcome} (")
+    assert message.endswith(" ms)")
+    assert "/example/private-library" not in message and KEY not in message
+
+
 def test_http_fix_endpoint_statuses(served):
     _service, url = served
     assert _call(url + "/api/v1/health/fix", method="POST", body={}, key=KEY)[0] == 400
