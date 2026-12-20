@@ -22,6 +22,24 @@ Cooldowns are held in memory on each client. Restarting ROMarr or rebuilding
 clients after a configuration change resets them. A new unsaved Test creates a
 separate client. No credential or cooldown database is written to disk.
 
+## Grabs the indexer refuses
+
+ROMarr fetches an NZB itself before uploading it to SABnzbd. When the indexer
+answers that download with an HTTP error, or with a Newznab `<error>` document
+in place of the NZB, the grab fails at once: SABnzbd is not handed the URL,
+because it would only take the same answer back to the indexer. As in Sonarr
+and Radarr, every HTTP error status counts, including a 403 or 5xx from a proxy
+or firewall in front of the indexer. 404, 410 and Newznab error 300 mean the
+NZB is gone, and when failed downloads are blocklisted (the default) the
+release is blocklisted straight away like any release without a usable link.
+Anything else (a 429 or Newznab 500/501 for a used up limit, a rejected key, an
+outage) is the indexer's refusal and does not blocklist the release. When
+ROMarr cannot reach the URL at all, or gets a page that is neither an NZB nor a
+Newznab error, it still hands the URL to SABnzbd, which may have a route ROMarr
+lacks. NZBGet is always handed the URL. NZBVortex takes no URLs, so ROMarr
+fetches the NZB for it too, but an indexer error there fails the grab without
+telling a gone NZB from a refusal. Neither client reports a refusal.
+
 ## Feature inspiration and licensing
 
 The behavior was independently implemented for ROMarr after reviewing the

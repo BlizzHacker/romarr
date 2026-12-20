@@ -30,6 +30,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -39,7 +40,7 @@ import time
 import uuid
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote, urljoin, urlparse, urlsplit
@@ -89,6 +90,92 @@ class SabConfig:
 _MAX_NZB_UPLOAD_BYTES = 32 * 1024 * 1024
 
 
+@dataclass(frozen=True)
+class GrabRefusal:
+    """Why an indexer would not hand over a release's NZB.
+
+    The same split Sonarr and Radarr make in UsenetClientBase: a 404 or 410
+    means this release is no longer available, and any other HTTP error means
+    the indexer refused (a rate limit, a grab quota, an outage, a rejected
+    key), which says nothing about the release.
+    """
+
+    detail: str
+    unavailable: bool = False
+    #: Seconds the indexer asked for in Retry-After, or None when it said nothing usable.
+    retry_after: float | None = None
+
+
+class NzbDownloadRefused(Exception):
+    """The indexer answered the NZB download with an HTTP error status."""
+
+    def __init__(self, refusal: GrabRefusal):
+        """Carry the refusal; never the URL, which holds the indexer's API key."""
+        self.refusal = refusal
+        super().__init__(refusal.detail)
+
+
+def retry_after_seconds(response) -> float | None:
+    """Seconds from a Retry-After header in either legal form, bounded to a day.
+
+    Separate from `_retry_after`, which caps at minutes because its caller
+    sleeps on it; this value only times an indexer backoff.
+    """
+    header = str((getattr(response, "headers", {}) or {}).get("Retry-After", "") or "")
+    if not header or len(header) > 128:
+        return None
+    try:
+        if re.fullmatch(r"[0-9]+", header):
+            delay = int(header)
+        else:
+            when = parsedate_to_datetime(header)
+            if when.tzinfo is None:  # HTTP dates are GMT
+                when = when.replace(tzinfo=UTC)
+            delay = when.timestamp() - time.time()
+    except (ValueError, TypeError, OverflowError, AttributeError):
+        return None
+    if not math.isfinite(delay) or delay <= 0:
+        return None
+    return min(float(delay), 86400.0)
+
+
+def _refusal_for(response) -> GrabRefusal | None:
+    """Classify an HTTP error answer to an NZB download, None if it is not one."""
+    status = getattr(response, "status_code", None)
+    if not isinstance(status, int) or status < 400:
+        return None
+    if status in (404, 410):
+        return GrabRefusal(f"the NZB is no longer available on the indexer (HTTP {status})",
+                           unavailable=True)
+    reason = "grab limit reached" if status == 429 else "the indexer refused the NZB download"
+    return GrabRefusal(f"{reason} (HTTP {status})", retry_after=retry_after_seconds(response))
+
+
+#: Newznab error codes meaning the item itself is gone; every other code is
+#: the indexer refusing (credentials, account, request or download limits).
+_NEWZNAB_ITEM_GONE = frozenset({300})
+_NEWZNAB_ERROR = re.compile(rb"<error\b[^>]*\bcode\s*=\s*[\"']?(\d{1,4})", re.IGNORECASE)
+
+
+def _newznab_refusal(data: bytes, retry_after: float | None = None) -> GrabRefusal | None:
+    """A Newznab ``<error code="..."/>`` answered with HTTP 200 in place of an NZB.
+
+    Some indexers report a used up grab limit this way (code 501, or 500 for
+    the API limit) rather than with an HTTP status. Sonarr and Radarr reject
+    it as an invalid NZB instead of passing the URL on. ``retry_after`` is the
+    response's Retry-After, kept for a refusal as it is for an HTTP error.
+    """
+    match = _NEWZNAB_ERROR.search(data[:4096])
+    if match is None:
+        return None
+    code = int(match.group(1))
+    if code in _NEWZNAB_ITEM_GONE:
+        return GrabRefusal(f"the NZB is no longer available on the indexer (newznab error {code})",
+                           unavailable=True)
+    reason = "grab limit reached" if code in (500, 501) else "the indexer refused the NZB download"
+    return GrabRefusal(f"{reason} (newznab error {code})", retry_after=retry_after)
+
+
 def _fetch_nzb_for_upload(
     session,
     url: str,
@@ -104,6 +191,11 @@ def _fetch_nzb_for_upload(
     redirects to). Fetching the NZB in ROMarr and uploading it directly means
     only ROMarr needs access to Prowlarr and the indexer (#391). The URL
     carries the indexer API key, so it is never logged.
+
+    Returns None when the client should be handed the URL instead. Raises
+    NzbDownloadRefused when the indexer answered with an HTTP error or a
+    Newznab error document: the client would get the same answer, so handing
+    it the URL would only send it back to the indexer.
     """
     if urlsplit(str(url or "")).scheme.lower() not in ("http", "https"):
         return None
@@ -129,11 +221,25 @@ def _fetch_nzb_for_upload(
                 log.warning("%s: nzb exceeds the size limit; handing over the url", client_name)
                 return None
             chunks.append(chunk)
+    except requests.HTTPError as err:
+        response = getattr(err, "response", None)
+        refusal = _refusal_for(response)
+        if refusal is not None:
+            with suppress(Exception):
+                response.close()
+            log.warning("%s: %s", client_name, refusal.detail)
+            raise NzbDownloadRefused(refusal) from None
+        log.warning("could not fetch the nzb for %s: %s", client_name, err.__class__.__name__)
+        return None
     except (requests.RequestException, ValueError) as err:
         log.warning("could not fetch the nzb for %s: %s", client_name, err.__class__.__name__)
         return None
     data = b"".join(chunks)
     if b"<nzb" not in data[:4096].lower():
+        refusal = _newznab_refusal(data, retry_after_seconds(response))
+        if refusal is not None:
+            log.warning("%s: %s", client_name, refusal.detail)
+            raise NzbDownloadRefused(refusal)
         log.warning("%s: fetched document is not an nzb; handing over the url", client_name)
         return None
     return data
@@ -160,6 +266,11 @@ class SABnzbd:
     @property
     def last_job_id(self) -> str:
         return getattr(self._added, "job_id", "")
+
+    #: The GrabRefusal from the last `add` on this thread, or None.
+    @property
+    def last_refusal(self) -> GrabRefusal | None:
+        return getattr(self._added, "refusal", None)
 
     @property
     def configured(self) -> bool:
@@ -193,17 +304,26 @@ class SABnzbd:
     MAX_NZB_BYTES = _MAX_NZB_UPLOAD_BYTES
 
     def add(self, url: str, *, name: str = "") -> bool:
-        """Fetch the NZB and upload it via mode=addfile, falling back to mode=addurl (#391)."""
+        """Fetch the NZB and upload it via mode=addfile, falling back to mode=addurl (#391).
+
+        An NZB the indexer refused is never handed to SABnzbd as a URL: the
+        add fails and `last_refusal` says why.
+        """
         self._added.job_id = ""
+        self._added.refusal = None
         if not self.configured:
             return False
-        data = _fetch_nzb_for_upload(
-            self._session,
-            url,
-            timeout=self._config.timeout,
-            client_name="sabnzbd",
-            max_bytes=self.MAX_NZB_BYTES,
-        )
+        try:
+            data = _fetch_nzb_for_upload(
+                self._session,
+                url,
+                timeout=self._config.timeout,
+                client_name="sabnzbd",
+                max_bytes=self.MAX_NZB_BYTES,
+            )
+        except NzbDownloadRefused as refused:
+            self._added.refusal = refused.refusal
+            return False
         if data is not None:
             return self.add_nzb(data, name=name)
         params = {"name": url, "cat": self._config.category}

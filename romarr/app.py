@@ -111,6 +111,7 @@ from .titled import classify_tid, TitleDBIndex, build_index as build_titled_inde
 from .downloaders import (
     Transmission, Blackhole, CLIENT_TYPES, DebridClient, HubDownloader, NZBGet, NzbgetConfig, SABnzbd, SabConfig, SiteDownloader, build_client,
     TorBox, accepts_unverified_torrent, active_torrent_queue_hash, hand_off_with_id, match_queue_item, merge_secrets, pick_client, redact,
+    GrabRefusal,
 )
 from .indexers import INDEXER_TYPES, build_indexer, indexer_timeout, merge_indexer_secrets, redact_indexer
 from .indexers import Prowlarr, ProwlarrConfig, ProwlarrDownloadError, parse_prowlarr_indexer_ids
@@ -4636,6 +4637,7 @@ class ROMarr:
             return {"ok": False, "error": "the request was cancelled"}
         failure_detail = f"{client.name} rejected the release"
         release_fault = True
+        gone_nzb = False
         required_file = bool(getattr(pick, "file_selection_required", False))
         selected_file = str(getattr(pick, "torrent_file_path", "") or "")
         local_fetch = getattr(self.prowlarr, "is_prowlarr_download_url", None)
@@ -4712,6 +4714,13 @@ class ROMarr:
         else:
             ok, download_id = hand_off_with_id(client, pick.download_url,
                                                name=pick.title)
+            refusal = getattr(client, "last_refusal", None) if not ok else None
+            if isinstance(refusal, GrabRefusal):
+                # The indexer would not hand over the NZB. Only an NZB that is
+                # gone is the release's fault; a rate limit, quota or outage
+                # says nothing about the release, so it is not blocklisted.
+                failure_detail, release_fault = refusal.detail, refusal.unavailable
+                gone_nzb = refusal.unavailable
             if not ok and isinstance(client, TorBox):
                 release_fault = False
                 failure_detail = client.last_error or failure_detail
@@ -4739,6 +4748,15 @@ class ROMarr:
                                         if required_file and ok else {}),
                          retained_torrent_hash=(getattr(client, "last_retained_hash", "")
                                                 if required_file else ""))
+        if gone_nzb and self.store.settings.get("blocklist_failed_downloads", True):
+            # Blocked here rather than by the dead-download sweep, which would
+            # also search for a replacement straight away. The game is back on
+            # Wanted, and its backoff decides when to search again.
+            self.block_id(item.release_id, title=pick.title, indexer=item.indexer,
+                          size=item.size, reason=failure_detail, game=game,
+                          platform=platform_slug, download_client=item.download_client,
+                          manual=manual)
+            item.blocklisted = True
         if (ok and required_file and isinstance(client, QBittorrent)
                 and client.last_collection_created and item.download_client
                 and item.selected_file.get("hash")):
@@ -4775,6 +4793,10 @@ class ROMarr:
             self.store.note_failure(game, platform_slug, item.detail)
             self.store.record(Event(kind="failed", game=game, platform=platform_slug,
                                     release=pick.title, detail=item.detail))
+            if item.blocklisted:
+                self.store.record(Event(kind="ignored", game=game, platform=platform_slug,
+                                        release=pick.title, indexer=item.indexer,
+                                        detail=f"blocklisted -- {failure_detail}"))
             if external_request_id:
                 self.store.update_seerr_request(external_request_id,
                                                 error=item.detail, status="failed")
