@@ -40,6 +40,23 @@ lacks. NZBGet is always handed the URL. NZBVortex takes no URLs, so ROMarr
 fetches the NZB for it too, but an indexer error there fails the grab without
 telling a gone NZB from a refusal. Neither client reports a refusal.
 
+An indexer that refuses a grab is then left out of automatic grabs (requests,
+Wanted searches, RSS) for a while, on Sonarr and Radarr's schedule: one minute
+after the first refusal, then 5 minutes, 15, 30, 1 hour, 3, 6, 12 and 24 hours
+for each refusal after it, or for the `Retry-After` the indexer sent, up to 24
+hours; a later refusal without one does not cut that wait short. Sonarr reads
+`Retry-After` only from a 429 and does not back an indexer off for a Newznab
+error document; ROMarr does both, because an indexer that reports its limit
+that way is refusing all the same. A grab whose NZB ROMarr then fetches from
+that indexer steps it back down one level, even if the download client then
+rejects the upload, unless another grab was refused after that fetch began: as
+with the search cooldown, an older success cannot cancel a newer refusal. The
+indexer is still searched, and its results still show on the Search page, where
+a release chosen by hand is sent as usual; the diagnostic search (`GET
+/api/search`) picks the way a request would and lists the seconds left as
+`backing_off_seconds`. Like the search cooldown, this is held in memory and a
+restart clears it.
+
 ## Feature inspiration and licensing
 
 The behavior was independently implemented for ROMarr after reviewing the

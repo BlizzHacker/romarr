@@ -272,6 +272,11 @@ class SABnzbd:
     def last_refusal(self) -> GrabRefusal | None:
         return getattr(self._added, "refusal", None)
 
+    #: Whether the last `add` on this thread fetched the NZB itself (not addurl).
+    @property
+    def last_fetched_nzb(self) -> bool:
+        return getattr(self._added, "fetched", False)
+
     @property
     def configured(self) -> bool:
         return bool(self._config.base_url and self._config.api_key)
@@ -311,6 +316,7 @@ class SABnzbd:
         """
         self._added.job_id = ""
         self._added.refusal = None
+        self._added.fetched = False
         if not self.configured:
             return False
         try:
@@ -324,6 +330,7 @@ class SABnzbd:
         except NzbDownloadRefused as refused:
             self._added.refusal = refused.refusal
             return False
+        self._added.fetched = data is not None
         if data is not None:
             return self.add_nzb(data, name=name)
         params = {"name": url, "cat": self._config.category}

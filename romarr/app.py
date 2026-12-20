@@ -76,6 +76,7 @@ from .scene_feed import SceneFeed
 from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
 from .play_time import PlayTime
+from .indexer_status import IndexerStatus
 from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, ui_themes, update_retention
 from . import folder_covers, retro_metadata, retroachievements, scrape_media
 from . import save_sync  # noqa: F401 - game saves across devices
@@ -1230,6 +1231,8 @@ class ROMarr:
         # exists. Reserve a game during that gap, then let the queue row take
         # over after the handoff.
         self._automatic_grab_reservations: set[tuple[str, str]] = set()
+        # Indexers backing off after refusing a grab, left out of automatic picks.
+        self.indexer_status = IndexerStatus()
         self._dat_reload_lock = threading.Lock()
         # DAT readiness. A server loads its DATs after it starts listening
         # (see serve()); until then readers wait, so no import is verified
@@ -4002,7 +4005,8 @@ class ROMarr:
         profile = self.profile_for(platform)
         dat_entry = self._dat_entry_for(platform)
         aliases = self._title_aliases(game, platform)
-        pick = best_release(releases, game, platform,
+        # The pick a request would make: not from an indexer backing off.
+        pick = best_release(self.indexer_status.available(releases), game, platform,
                            profile=profile, blocklist=self.blocklist,
                            parts=asked, preferred_group=favoured,
                            dat_entry=dat_entry, aliases=aliases)
@@ -4024,6 +4028,10 @@ class ROMarr:
             row["found"] += 1
             if s > 0:
                 row["kept"] += 1
+        for name, row in by_indexer.items():
+            waiting = self.indexer_status.blocked_for(name)
+            if waiting:
+                row["backing_off_seconds"] = max(1, round(waiting))
 
         return {
             "game": game,
@@ -4378,14 +4386,21 @@ class ROMarr:
         keep = asked if parts is not None else None
 
         releases = self._search_releases(game, platform)
-        pick = best_release(releases, game, platform,
+        # Like Sonarr and Radarr, an indexer backing off after refusing a grab
+        # is not picked from until its backoff ends.
+        available = self.indexer_status.available(releases)
+        pick = best_release(available, game, platform,
                            profile=self.profile_for(platform), blocklist=self.blocklist,
                            parts=asked, preferred_group=self._preferred_group(game, platform),
                            dat_entry=self._dat_entry_for(platform),
                            aliases=self._title_aliases(game, platform))
         if pick is None:
-            item = QueueItem(game, platform.slug, "", 0, "failed",
-                             f"no usable release among {len(releases)} result(s)",
+            backing_off = len(releases) - len(available)
+            detail = f"no usable release among {len(releases)} result(s)"
+            if backing_off:
+                detail += (f" ({backing_off} from indexers backing off "
+                           "after refusing a grab)")
+            item = QueueItem(game, platform.slug, "", 0, "failed", detail,
                              external_request_id=external_request_id)
             self.store.enqueue_search_failure(item)
             self.store.want(game, platform.slug, parts=keep)
@@ -4638,6 +4653,7 @@ class ROMarr:
         failure_detail = f"{client.name} rejected the release"
         release_fault = True
         gone_nzb = False
+        fetch_started = None
         required_file = bool(getattr(pick, "file_selection_required", False))
         selected_file = str(getattr(pick, "torrent_file_path", "") or "")
         local_fetch = getattr(self.prowlarr, "is_prowlarr_download_url", None)
@@ -4712,6 +4728,7 @@ class ROMarr:
             if not ok:
                 failure_detail = client.last_error or failure_detail
         else:
+            fetch_started = self.indexer_status.now()
             ok, download_id = hand_off_with_id(client, pick.download_url,
                                                name=pick.title)
             refusal = getattr(client, "last_refusal", None) if not ok else None
@@ -4721,6 +4738,13 @@ class ROMarr:
                 # says nothing about the release, so it is not blocklisted.
                 failure_detail, release_fault = refusal.detail, refusal.unavailable
                 gone_nzb = refusal.unavailable
+                if not refusal.unavailable:
+                    backoff = self.indexer_status.record_failure(
+                        getattr(pick, "indexer", ""), refusal.retry_after)
+                    if backoff:
+                        log.warning("indexer %s refused a grab; leaving it out of "
+                                    "automatic grabs for %ds",
+                                    getattr(pick, "indexer", "") or "?", backoff)
             if not ok and isinstance(client, TorBox):
                 release_fault = False
                 failure_detail = client.last_error or failure_detail
@@ -4765,6 +4789,13 @@ class ROMarr:
             self.store.enqueue(item)
         if ok and required_file:
             self._remember_collection_owners()
+        if fetch_started is not None and getattr(client, "last_fetched_nzb", False) is True:
+            # Only an NZB ROMarr fetched itself shows the indexer is handing
+            # them out again; a URL passed on proves nothing. The fetch is
+            # what counts, so a download client that then rejects the upload
+            # does not keep the indexer backed off.
+            self.indexer_status.record_success(getattr(pick, "indexer", ""),
+                                               since=fetch_started)
         if ok:
             if external_request_id:
                 self.store.update_seerr_request(external_request_id,
@@ -14047,7 +14078,7 @@ class ROMarr:
             platform = resolve(item.platform)
             if platform is None:
                 continue
-            pick = best_release(releases, item.game, platform,
+            pick = best_release(self.indexer_status.available(releases), item.game, platform,
                                profile=self.profile_for(platform), blocklist=self.blocklist,
                                parts=(self._request_parts(item.game, platform, item.parts)
                                       if item.parts else None),
