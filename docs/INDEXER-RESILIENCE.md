@@ -57,6 +57,10 @@ a release chosen by hand is sent as usual; the diagnostic search (`GET
 `backing_off_seconds`. Like the search cooldown, this is held in memory and a
 restart clears it.
 
+A request whose NZB the indexer refused moves on to the next best release
+from the same search, from an indexer that is not backing off, up to three
+releases in all. A download client that rejects a release does not move on.
+
 ## Feature inspiration and licensing
 
 The behavior was independently implemented for ROMarr after reviewing the

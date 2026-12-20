@@ -4363,6 +4363,10 @@ class ROMarr:
         except ValueError:   # a hand-edited state file
             return DEFAULT_PARTS
 
+    #: Releases one request tries when the indexer refuses the NZB. Sonarr and
+    #: Radarr move on to the next release in the same pass; this bounds it.
+    MAX_GRAB_ATTEMPTS_PER_REQUEST = 3
+
     def request(self, game: str, platform_name: str, external_request_id: str = "",
                 parts=None) -> dict:
         """Request a game. If external_request_id is set, the row is tracked.
@@ -4433,8 +4437,36 @@ class ROMarr:
                                                 error=item.detail, status="failed")
             return {"ok": False, "error": item.detail}
 
-        return self.grab(pick, game, platform.slug,
-                          external_request_id=external_request_id, parts=asked)
+        tried = {release_id(pick)}
+        while True:
+            more = len(tried) < self.MAX_GRAB_ATTEMPTS_PER_REQUEST
+            result = self.grab(pick, game, platform.slug,
+                               external_request_id=external_request_id, parts=asked,
+                               next_on_refusal=more)
+            if result.get("ok") or not result.get("nzb_refused") or not more:
+                return result
+            # The indexer would not hand over the NZB: like Sonarr and Radarr,
+            # move on to the next best release from the same search. A
+            # refusing indexer is backing off now, so its releases drop out,
+            # and so do releases with no link, which could not be grabbed.
+            remaining = [r for r in self.indexer_status.available(releases)
+                         if release_id(r) not in tried and r.download_url]
+            pick = best_release(remaining, game, platform,
+                               profile=self.profile_for(platform), blocklist=self.blocklist,
+                               parts=asked, preferred_group=self._preferred_group(game, platform),
+                               dat_entry=self._dat_entry_for(platform),
+                               aliases=self._title_aliases(game, platform))
+            if pick is None:
+                # Settled once for the whole request, not once per refused
+                # release: refusals are the indexers' doing, and three of them
+                # must not push the game's next search back three steps.
+                detail = result.get("error", "")
+                self.store.note_failure(game, platform.slug, detail)
+                if external_request_id:
+                    self.store.update_seerr_request(external_request_id,
+                                                    error=detail, status="failed")
+                return result
+            tried.add(release_id(pick))
 
     def _reserve_automatic_grab(self, game: str, platform_slug: str):
         """Reserve one game's automatic handoff without holding the lock over
@@ -4545,17 +4577,21 @@ class ROMarr:
         return list(self.store.settings.get("retained_collection_owners", []))
 
     def grab(self, pick, game: str, platform_slug: str, *, manual: bool = False,
-             external_request_id: str = "", parts=None) -> dict:
+             external_request_id: str = "", parts=None,
+             next_on_refusal: bool = False) -> dict:
         # Serialize collection mutations through durable queue persistence.
         if getattr(pick, "file_selection_required", False):
             with self._collection_lock:
                 return self._grab_impl(pick, game, platform_slug, manual=manual,
-                                       external_request_id=external_request_id, parts=parts)
+                                       external_request_id=external_request_id, parts=parts,
+                                       next_on_refusal=next_on_refusal)
         return self._grab_impl(pick, game, platform_slug, manual=manual,
-                               external_request_id=external_request_id, parts=parts)
+                               external_request_id=external_request_id, parts=parts,
+                               next_on_refusal=next_on_refusal)
 
     def _grab_impl(self, pick, game: str, platform_slug: str, *, manual: bool = False,
-                   external_request_id: str = "", parts=None) -> dict:
+                   external_request_id: str = "", parts=None,
+                   next_on_refusal: bool = False) -> dict:
         """Hand one release to a download client and record what happened.
 
         Shared by the automatic path and the Search page, deliberately: a
@@ -4631,13 +4667,24 @@ class ROMarr:
                                                 error=item.detail, status="failed")
             return {"ok": False, "error": item.detail}
 
+        # Passed only when set: a plain grab calls _submit_grab as it always has.
+        extra = {"next_on_refusal": True} if next_on_refusal else {}
         if isinstance(client, (QBittorrent, Transmission)):
             with self._collection_source_lock:
-                return self._submit_grab(client, pick, game, platform_slug, manual, external_request_id, asked)
-        return self._submit_grab(client, pick, game, platform_slug, manual, external_request_id, asked)
+                return self._submit_grab(client, pick, game, platform_slug, manual, external_request_id, asked,
+                                         **extra)
+        return self._submit_grab(client, pick, game, platform_slug, manual, external_request_id, asked,
+                                 **extra)
 
-    def _submit_grab(self, client, pick, game, platform_slug, manual, external_request_id, asked=None):
-        """Submit to the selected client and persist the queue ownership."""
+    def _submit_grab(self, client, pick, game, platform_slug, manual, external_request_id, asked=None,
+                     *, next_on_refusal: bool = False):
+        """Submit to the selected client and persist the queue ownership.
+
+        ``next_on_refusal``: the caller tries another release when the indexer
+        refuses this one, and settles the game's failure itself if none is
+        left (see `request`), so a refusal here does not count a Wanted
+        attempt or fail the Seerr request.
+        """
         if (getattr(pick, "torrent_privacy_unknown", False)
                 and not accepts_unverified_torrent(client)):
             return {"ok": False, "error": "Torrent privacy is unknown for this download client."}
@@ -4653,6 +4700,7 @@ class ROMarr:
         failure_detail = f"{client.name} rejected the release"
         release_fault = True
         gone_nzb = False
+        nzb_refused = False
         fetch_started = None
         required_file = bool(getattr(pick, "file_selection_required", False))
         selected_file = str(getattr(pick, "torrent_file_path", "") or "")
@@ -4738,6 +4786,7 @@ class ROMarr:
                 # says nothing about the release, so it is not blocklisted.
                 failure_detail, release_fault = refusal.detail, refusal.unavailable
                 gone_nzb = refusal.unavailable
+                nzb_refused = True
                 if not refusal.unavailable:
                     backoff = self.indexer_status.record_failure(
                         getattr(pick, "indexer", ""), refusal.retry_after)
@@ -4820,20 +4869,24 @@ class ROMarr:
                                 getattr(pick, "indexer", ""), reasons,
                                 external_request_id=external_request_id))
         else:
+            settled_by_caller = next_on_refusal and nzb_refused
             self.store.want(game, platform_slug)
-            self.store.note_failure(game, platform_slug, item.detail)
+            if not settled_by_caller:
+                self.store.note_failure(game, platform_slug, item.detail)
             self.store.record(Event(kind="failed", game=game, platform=platform_slug,
                                     release=pick.title, detail=item.detail))
             if item.blocklisted:
                 self.store.record(Event(kind="ignored", game=game, platform=platform_slug,
                                         release=pick.title, indexer=item.indexer,
                                         detail=f"blocklisted -- {failure_detail}"))
-            if external_request_id:
+            if external_request_id and not settled_by_caller:
                 self.store.update_seerr_request(external_request_id,
                                                 error=item.detail, status="failed")
         result = {"ok": ok, "release": pick.title, "seeders": pick.seeders}
         if not ok:
             result["error"] = failure_detail
+            if nzb_refused:
+                result["nzb_refused"] = True
         return result
 
     def push_release(self, body) -> tuple[int, dict]:

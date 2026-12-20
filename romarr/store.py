@@ -1947,6 +1947,12 @@ class Store:
         ``dispatching`` state and receive an ``"active"`` result from
         ``cancel_seerr_request`` rather than a success, so the peer knows
         to retry once the release settles.
+
+        The request's queue rows so far are remembered, by release id and
+        time, as ``rows_before_handoff``: one request can hand off more than
+        once (a refused NZB falls through to the next release), and recovery
+        must not read an earlier attempt's row as this handoff's outcome, even
+        after the newest of them was removed from the queue.
         """
         with self._lock:
             items = self.settings.setdefault("integration_requests", [])
@@ -1955,9 +1961,12 @@ class Store:
                     continue
                 if item.get("status") == "cancelled":
                     return False
+                earlier = [q for q in self.queue
+                           if q.external_request_id == external_request_id]
                 item["status"] = "dispatching"
                 item["error"] = ""
                 item["updated_at"] = now_iso()
+                item["rows_before_handoff"] = [[q.release_id, q.at] for q in earlier]
                 break
             else:
                 return False
@@ -2035,8 +2044,11 @@ class Store:
             for item in items:
                 if item.get("status") != "dispatching":
                     continue
+                # Rows an earlier attempt left are not this handoff's outcome.
+                before = item.get("rows_before_handoff") or []
                 rows = [q for q in self.queue
-                        if q.external_request_id == item.get("id")]
+                        if q.external_request_id == item.get("id")
+                        and [q.release_id, q.at] not in before]
                 latest = rows[-1] if rows else None
                 if latest and latest.state == "grabbed":
                     item["status"], item["error"] = "downloading", ""
