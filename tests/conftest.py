@@ -22,6 +22,20 @@ def disable_background_github_update_checks():
         yield
 
 
+@pytest.fixture(scope="session", autouse=True)
+def unpaced_grabs():
+    """Grab without the two-second pause per host; tests of the pacing set it themselves.
+
+    Yields the interval as shipped, for the test of the default.
+    """
+    from romarr.app import ROMarr
+
+    shipped = ROMarr.GRAB_INTERVAL
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(ROMarr, "GRAB_INTERVAL", 0.0)
+        yield shipped
+
+
 _services: "weakref.WeakSet" = weakref.WeakSet()
 
 

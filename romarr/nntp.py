@@ -529,6 +529,23 @@ class BuiltinNzbClient:
     def last_error(self, value: str) -> None:
         self._added.error = str(value or "")
 
+    #: The GrabRefusal from the last `add` on this thread, or None: the
+    #: indexer's HTTP error or Newznab error document, as for SABnzbd.
+    @property
+    def last_refusal(self):
+        return getattr(self._added, "refusal", None)
+
+    #: Whether the last `add` on this thread fetched its NZB from a URL.
+    @property
+    def last_fetched_nzb(self) -> bool:
+        return getattr(self._added, "fetched", False)
+
+    def _refused(self, refusal) -> NntpError:
+        """Keep the indexer's refusal for the grab; the error to raise for it."""
+        self._added.refusal = refusal
+        log.warning("standalone usenet: %s", refusal.detail)
+        return NntpError(refusal.detail)
+
     @property
     def configured(self) -> bool:
         """Whether both NNTP host and destination save directory are configured."""
@@ -676,6 +693,8 @@ class BuiltinNzbClient:
         scheme = urlsplit(text).scheme.lower()
         if scheme not in ("http", "https"):
             raise NntpError(f"unsupported NZB source scheme: {scheme or 'none'}")
+        # Imported here: downloaders imports this module.
+        from .downloaders import _newznab_refusal, _refusal_for, retry_after_seconds
         current = text
         for _ in range(6):
             if not self._is_allowed_nzb_url(current):
@@ -700,8 +719,20 @@ class BuiltinNzbClient:
                     current = urljoin(current, location)
                     continue
                 if hasattr(resp, "raise_for_status"):
-                    resp.raise_for_status()
-                return self._read_bounded_nzb(resp)
+                    try:
+                        resp.raise_for_status()
+                    except requests.HTTPError as err:
+                        answer = getattr(err, "response", None)
+                        refusal = _refusal_for(resp if answer is None else answer)
+                        if refusal is not None:
+                            raise self._refused(refusal) from None
+                        raise
+                data = self._read_bounded_nzb(resp)
+                if b"<nzb" not in data[:4096].lower():
+                    refusal = _newznab_refusal(data, retry_after_seconds(resp))
+                    if refusal is not None:
+                        raise self._refused(refusal)
+                return data
             except requests.RequestException as err:
                 raise NntpError(f"could not fetch NZB: {err.__class__.__name__}") from err
             finally:
@@ -718,6 +749,8 @@ class BuiltinNzbClient:
     def add(self, url: str, *, save_path: str | None = None, name: str = "") -> bool:
         """Fetch and validate an NZB (inline XML or allowed indexer URL) and enqueue download."""
         del save_path
+        self._added.refusal = None
+        self._added.fetched = False
         if not self.configured:
             self.last_error = "Standalone Usenet client is not configured"
             return False
@@ -727,6 +760,7 @@ class BuiltinNzbClient:
         except NntpError as err:
             self.last_error = str(err)
             return False
+        self._added.fetched = not str(url or "").lstrip().startswith("<")
 
         token = secrets.token_hex(8)
         job_id = f"nzb-{token}"

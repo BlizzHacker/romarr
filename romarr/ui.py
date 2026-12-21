@@ -4253,8 +4253,12 @@ RENDER.search=async()=>{
         + d.timings.map(t=>`${esc(t.source)}: ${(t.ms/1000).toFixed(1)}s${t.ms>=4000?' ⚠ slow':''}`).join(', ')
         + `)`
       : '';
+    const backoffNote=(d.backing_off&&d.backing_off.length)
+      ? ' Left out while backing off: '+d.backing_off.map(b=>`${esc(b.indexer)} (${Math.ceil(b.seconds/60)} min)`).join(', ')+'.'
+      : '';
     if(!d.items.length){
       $('#s-out').innerHTML='<div class="panel-note"><b>No releases returned'+(timingNote?' ('+timingNote.trim()+')':'')+'.</b>'
+        +(backoffNote?'<p>'+backoffNote.trim()+'</p>':'')
         +'<p>No download was started. Check the search source first:</p>'
         +'<ol><li>Open <a href="#indexers">Indexers</a>, enable your source and use its <b>Test</b> button. '
         +'For Prowlarr, check the indexer there too.</li>'
@@ -4305,7 +4309,7 @@ RENDER.search=async()=>{
     </div>`:'';
     $('#s-out').innerHTML=`
       <p class="help"><b>${d.found}</b> releases, <b>${d.accepted}</b> of them
-        acceptable${timingNote}. ${rejectedRows.length?'Rejected rows are folded below so you see clean, ready-to-grab matches first.':''}</p>
+        acceptable${timingNote}.${backoffNote} ${rejectedRows.length?'Rejected rows are folded below so you see clean, ready-to-grab matches first.':''}</p>
       ${bestBanner}
       ${acceptedRows.length?`<table><thead><tr><th>Score</th><th>Release</th><th>Size</th>
         <th>Seeders</th><th>Indexer</th><th>Why</th><th></th></tr></thead><tbody>

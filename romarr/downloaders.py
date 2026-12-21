@@ -30,6 +30,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -37,9 +38,10 @@ import tempfile
 import threading
 import time
 import uuid
+import zlib
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import unquote, urljoin, urlparse, urlsplit
@@ -53,7 +55,7 @@ from .mdm import (
     MdmTorrentClient,
     MdmTorrentConfig,
 )
-from .nntp import BuiltinNzbClient, BuiltinNzbConfig
+from .nntp import BuiltinNzbClient, BuiltinNzbConfig, _origin_key
 
 log = logging.getLogger(__name__)
 
@@ -89,6 +91,158 @@ class SabConfig:
 _MAX_NZB_UPLOAD_BYTES = 32 * 1024 * 1024
 
 
+@dataclass(frozen=True)
+class GrabRefusal:
+    """Why an indexer would not hand over a release's NZB.
+
+    The same split Sonarr and Radarr make in UsenetClientBase: a 404 or 410
+    means this release is no longer available, and any other HTTP error means
+    the indexer refused (a rate limit, a grab quota, an outage, a rejected
+    key), which says nothing about the release.
+    """
+
+    detail: str
+    unavailable: bool = False
+    #: Seconds the indexer asked for in Retry-After, or None when it said nothing usable.
+    retry_after: float | None = None
+
+
+class NzbDownloadRefused(Exception):
+    """The indexer answered the NZB download with an HTTP error status."""
+
+    def __init__(self, refusal: GrabRefusal):
+        """Carry the refusal; never the URL, which holds the indexer's API key."""
+        self.refusal = refusal
+        super().__init__(refusal.detail)
+
+
+def retry_after_seconds(response) -> float | None:
+    """Seconds from a Retry-After header in either legal form, bounded to a day.
+
+    Separate from `_retry_after`, which caps at minutes because its caller
+    sleeps on it; this value only times an indexer backoff.
+    """
+    header = str((getattr(response, "headers", {}) or {}).get("Retry-After", "") or "")
+    if not header or len(header) > 128:
+        return None
+    try:
+        if re.fullmatch(r"[0-9]+", header):
+            delay = int(header)
+        else:
+            when = parsedate_to_datetime(header)
+            if when.tzinfo is None:  # HTTP dates are GMT
+                when = when.replace(tzinfo=UTC)
+            delay = when.timestamp() - time.time()
+    except (ValueError, TypeError, OverflowError, AttributeError):
+        return None
+    if not math.isfinite(delay) or delay <= 0:
+        return None
+    return min(float(delay), 86400.0)
+
+
+def _refusal_for(response) -> GrabRefusal | None:
+    """Classify an HTTP error answer to an NZB download, None if it is not one."""
+    status = getattr(response, "status_code", None)
+    if not isinstance(status, int) or status < 400:
+        return None
+    if status in (404, 410):
+        return GrabRefusal(f"the NZB is no longer available on the indexer (HTTP {status})",
+                           unavailable=True)
+    reason = "grab limit reached" if status == 429 else "the indexer refused the NZB download"
+    return GrabRefusal(f"{reason} (HTTP {status})", retry_after=retry_after_seconds(response))
+
+
+#: Newznab error codes meaning the item itself is gone; every other code is
+#: the indexer refusing (credentials, account, request or download limits).
+_NEWZNAB_ITEM_GONE = frozenset({300})
+_NEWZNAB_ERROR = re.compile(rb"<error\b[^>]*\bcode\s*=\s*[\"']?(\d{1,4})", re.IGNORECASE)
+
+
+def _newznab_refusal(data: bytes, retry_after: float | None = None) -> GrabRefusal | None:
+    """A Newznab ``<error code="..."/>`` answered with HTTP 200 in place of an NZB.
+
+    Some indexers report a used up grab limit this way (code 501, or 500 for
+    the API limit) rather than with an HTTP status. Sonarr and Radarr reject
+    it as an invalid NZB instead of passing the URL on. ``retry_after`` is the
+    response's Retry-After, kept for a refusal as it is for an HTTP error.
+    """
+    match = _NEWZNAB_ERROR.search(data[:4096])
+    if match is None:
+        return None
+    code = int(match.group(1))
+    if code in _NEWZNAB_ITEM_GONE:
+        return GrabRefusal(f"the NZB is no longer available on the indexer (newznab error {code})",
+                           unavailable=True)
+    reason = "grab limit reached" if code in (500, 501) else "the indexer refused the NZB download"
+    return GrabRefusal(f"{reason} (newznab error {code})", retry_after=retry_after)
+
+
+#: Members one gzipped NZB may hold; concatenated files have a handful.
+_MAX_GZIP_MEMBERS = 1000
+#: Input handed to the decompressor at a time, so that the bytes left over at
+#: the end of a member (copied by zlib) never exceed it.
+_GZIP_CHUNK = 64 * 1024
+_NON_ZERO = re.compile(rb"[^\0]")
+
+
+def _gunzip_bounded(data: bytes, limit: int) -> bytes:
+    """Every member of a gzip stream, at most ``limit`` bytes in all; b"" if it is corrupt.
+
+    A gzip file can hold several members one after another (concatenated
+    .gz files); a decompressor stops at the end of the first, so each next
+    member gets its own, under the one limit. More than `_MAX_GZIP_MEMBERS`
+    counts as corrupt: empty members add no output, so the size limit alone
+    would not bound the work.
+    """
+    out = bytearray()
+    view = memoryview(data)
+    pos = 0
+    for _ in range(_MAX_GZIP_MEMBERS):
+        # Zero padding after the last member is not another member.
+        start = _NON_ZERO.search(data, pos)
+        if start is None:
+            return bytes(out)
+        pos = start.start()
+        unpacker = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        while not unpacker.eof:
+            if pos >= len(data):
+                return b""                    # a member cut short
+            chunk = view[pos:pos + _GZIP_CHUNK]
+            try:
+                out += unpacker.decompress(chunk, limit - len(out))
+            except zlib.error:
+                return b""
+            if len(out) >= limit:
+                return bytes(out)             # at the limit: over it
+            pos += len(chunk) - len(unpacker.unused_data)
+    return bytes(out) if _NON_ZERO.search(data, pos) is None else b""
+
+
+#: Redirects followed for one NZB when each is checked (`redirect_allowed`).
+_MAX_NZB_REDIRECTS = 5
+
+
+def _get_checking_redirects(get_fn, url: str, *, timeout: float, allowed):
+    """GET ``url``, following a redirect only where ``allowed(target)`` says so.
+
+    Returns the final response, or None when a redirect goes somewhere not
+    allowed (or there are too many): the caller then hands over the URL.
+    """
+    current = url
+    for _ in range(_MAX_NZB_REDIRECTS + 1):
+        response = get_fn(current, timeout=timeout, stream=True, allow_redirects=False)
+        status = int(getattr(response, "status_code", 200) or 200)
+        location = str((getattr(response, "headers", None) or {}).get("Location") or "").strip()
+        if status not in (301, 302, 303, 307, 308) or not location:
+            return response
+        with suppress(Exception):
+            response.close()
+        current = urljoin(current, location)
+        if not allowed(current):
+            return None
+    return None
+
+
 def _fetch_nzb_for_upload(
     session,
     url: str,
@@ -96,6 +250,7 @@ def _fetch_nzb_for_upload(
     timeout: float,
     client_name: str,
     max_bytes: int = _MAX_NZB_UPLOAD_BYTES,
+    redirect_allowed=None,
 ) -> bytes | None:
     """Fetch an NZB over HTTP(S) so the download client receives bytes instead of a URL.
 
@@ -104,14 +259,34 @@ def _fetch_nzb_for_upload(
     redirects to). Fetching the NZB in ROMarr and uploading it directly means
     only ROMarr needs access to Prowlarr and the indexer (#391). The URL
     carries the indexer API key, so it is never logged.
+
+    ``redirect_allowed``, when given, is asked about every redirect before it
+    is followed; one it refuses hands the client the URL.
+
+    Returns None when the client should be handed the URL instead. Raises
+    NzbDownloadRefused when the indexer answered with an HTTP error or a
+    Newznab error document: the client would get the same answer, so handing
+    it the URL would only send it back to the indexer.
     """
-    if urlsplit(str(url or "")).scheme.lower() not in ("http", "https"):
+    try:
+        scheme = urlsplit(str(url or "")).scheme.lower()
+    except ValueError:            # malformed, such as an unclosed IPv6 bracket
+        return None
+    if scheme not in ("http", "https"):
         return None
     get_fn = getattr(session, "get", None)
     if not callable(get_fn):
         return None
     try:
-        response = get_fn(url, timeout=timeout, stream=True)
+        if redirect_allowed is None:
+            response = get_fn(url, timeout=timeout, stream=True)
+        else:
+            response = _get_checking_redirects(get_fn, url, timeout=timeout,
+                                               allowed=redirect_allowed)
+            if response is None:
+                log.warning("%s: the nzb link redirects outside the configured indexers; "
+                            "handing over the url", client_name)
+                return None
         response.raise_for_status()
         chunks: list[bytes] = []
         total = 0
@@ -129,11 +304,37 @@ def _fetch_nzb_for_upload(
                 log.warning("%s: nzb exceeds the size limit; handing over the url", client_name)
                 return None
             chunks.append(chunk)
+    except requests.HTTPError as err:
+        response = getattr(err, "response", None)
+        refusal = _refusal_for(response)
+        if refusal is not None:
+            with suppress(Exception):
+                response.close()
+            log.warning("%s: %s", client_name, refusal.detail)
+            raise NzbDownloadRefused(refusal) from None
+        log.warning("could not fetch the nzb for %s: %s", client_name, err.__class__.__name__)
+        return None
     except (requests.RequestException, ValueError) as err:
         log.warning("could not fetch the nzb for %s: %s", client_name, err.__class__.__name__)
         return None
     data = b"".join(chunks)
+    if data[:2] == b"\x1f\x8b":
+        # A gzipped NZB (.nzb.gz), unpacked within the same size limit.
+        unpacked = _gunzip_bounded(data, max_bytes + 1)
+        if len(unpacked) > max_bytes:
+            log.warning("%s: nzb exceeds the size limit; handing over the url", client_name)
+            return None
+        if not unpacked:
+            # Corrupt: its raw bytes are not read as an NZB, whatever they hold.
+            log.warning("%s: fetched gzip is corrupt; handing over the url", client_name)
+            return None
+        # An NZB, or a Newznab error document the check below reads.
+        data = unpacked
     if b"<nzb" not in data[:4096].lower():
+        refusal = _newznab_refusal(data, retry_after_seconds(response))
+        if refusal is not None:
+            log.warning("%s: %s", client_name, refusal.detail)
+            raise NzbDownloadRefused(refusal)
         log.warning("%s: fetched document is not an nzb; handing over the url", client_name)
         return None
     return data
@@ -160,6 +361,16 @@ class SABnzbd:
     @property
     def last_job_id(self) -> str:
         return getattr(self._added, "job_id", "")
+
+    #: The GrabRefusal from the last `add` on this thread, or None.
+    @property
+    def last_refusal(self) -> GrabRefusal | None:
+        return getattr(self._added, "refusal", None)
+
+    #: Whether the last `add` on this thread fetched the NZB itself (not addurl).
+    @property
+    def last_fetched_nzb(self) -> bool:
+        return getattr(self._added, "fetched", False)
 
     @property
     def configured(self) -> bool:
@@ -193,17 +404,28 @@ class SABnzbd:
     MAX_NZB_BYTES = _MAX_NZB_UPLOAD_BYTES
 
     def add(self, url: str, *, name: str = "") -> bool:
-        """Fetch the NZB and upload it via mode=addfile, falling back to mode=addurl (#391)."""
+        """Fetch the NZB and upload it via mode=addfile, falling back to mode=addurl (#391).
+
+        An NZB the indexer refused is never handed to SABnzbd as a URL: the
+        add fails and `last_refusal` says why.
+        """
         self._added.job_id = ""
+        self._added.refusal = None
+        self._added.fetched = False
         if not self.configured:
             return False
-        data = _fetch_nzb_for_upload(
-            self._session,
-            url,
-            timeout=self._config.timeout,
-            client_name="sabnzbd",
-            max_bytes=self.MAX_NZB_BYTES,
-        )
+        try:
+            data = _fetch_nzb_for_upload(
+                self._session,
+                url,
+                timeout=self._config.timeout,
+                client_name="sabnzbd",
+                max_bytes=self.MAX_NZB_BYTES,
+            )
+        except NzbDownloadRefused as refused:
+            self._added.refusal = refused.refusal
+            return False
+        self._added.fetched = data is not None
         if data is not None:
             return self.add_nzb(data, name=name)
         params = {"name": url, "cat": self._config.category}
@@ -380,6 +602,37 @@ class NZBGet:
     def __init__(self, config: NzbgetConfig, session: requests.Session | None = None):
         self._config = config
         self._session = session or requests.Session()
+        self._added = threading.local()
+        #: The configured Prowlarr and indexer URLs ROMarr may fetch NZBs from,
+        #: set by ROMarr as for the built-in NNTP client.
+        self.allowed_origins_provider = None
+
+    def _fetches(self, url: str) -> bool:
+        """Whether ROMarr fetches this NZB itself rather than handing NZBGet the URL.
+
+        Only from a configured Prowlarr or indexer origin: a link a search
+        result or a paste supplies is not requested from ROMarr's network, and
+        NZBGet fetches it from its own, as it always has.
+        """
+        target = _origin_key(url)
+        provider = self.allowed_origins_provider
+        if target is None or not callable(provider):
+            return False
+        try:
+            origins = list(provider() or ())
+        except Exception:  # noqa: BLE001 - no list means no fetch
+            return False
+        return any(_origin_key(str(origin)) == target for origin in origins)
+
+    #: The GrabRefusal from the last `add` on this thread, or None.
+    @property
+    def last_refusal(self) -> GrabRefusal | None:
+        return getattr(self._added, "refusal", None)
+
+    #: Whether the last `add` on this thread fetched the NZB itself (not by URL).
+    @property
+    def last_fetched_nzb(self) -> bool:
+        return getattr(self._added, "fetched", False)
 
     @property
     def configured(self) -> bool:
@@ -409,7 +662,31 @@ class NZBGet:
         return bool(self.configured and self._rpc("version"))
 
     def add(self, url: str, *, name: str = "") -> bool:
-        """Queue an NZB by URL; NZBGet fetches it."""
+        """Fetch the NZB and upload it, falling back to the URL, as SABnzbd does (#391).
+
+        Sonarr fetches the NZB itself for every usenet client, so the indexer's
+        answer is seen: an NZB the indexer refused is never handed to NZBGet
+        as a URL (it would only take the same answer back to the indexer), and
+        `last_refusal` says why. When ROMarr cannot reach the URL, or gets a
+        page that is not an NZB, NZBGet is handed the URL as before. So is a
+        link outside the configured Prowlarr and indexer origins (`_fetches`).
+        """
+        self._added.refusal = None
+        self._added.fetched = False
+        if not self.configured:
+            return False
+        if not self._fetches(url):
+            return self._append(url, name)
+        try:
+            data = _fetch_nzb_for_upload(self._session, url, timeout=self._config.timeout,
+                                         client_name="nzbget",
+                                         redirect_allowed=self._fetches)
+        except NzbDownloadRefused as refused:
+            self._added.refusal = refused.refusal
+            return False
+        self._added.fetched = data is not None
+        if data is not None:
+            return self.add_nzb(data, name=name)
         return self._append(url, name)
 
     def add_nzb(self, data: bytes, *, name: str = "") -> bool:
@@ -508,6 +785,17 @@ class NZBVortex:
         self._config = config
         self._session = session or requests.Session()
         self._sid = ""
+        self._added = threading.local()
+
+    #: The GrabRefusal from the last `add` on this thread, or None.
+    @property
+    def last_refusal(self) -> GrabRefusal | None:
+        return getattr(self._added, "refusal", None)
+
+    #: Whether the last `add` on this thread fetched the NZB (always, when it got one).
+    @property
+    def last_fetched_nzb(self) -> bool:
+        return getattr(self._added, "fetched", False)
 
     @property
     def configured(self) -> bool:
@@ -599,22 +887,26 @@ class NZBVortex:
     def add(self, url: str, *, name: str = "") -> bool:
         """Fetch the NZB and upload it. NZBVortex takes no URLs.
 
-        Every other usenet client here is handed the link and fetches it
-        itself; this one only accepts an upload, so ROMarr is the thing that
-        does the GET. That is the same server-side fetch the module header
-        describes, one hop further along.
+        The fetch is the one SABnzbd and NZBGet use (#391): an HTTP error or a
+        Newznab error document from the indexer fails the add with
+        `last_refusal`, so the grab backs the indexer off and tells a gone NZB
+        from a refusal. Anything else that is not an NZB fails the add too:
+        there is no URL to fall back to.
         """
+        self._added.refusal = None
+        self._added.fetched = False
         if not self.configured:
             return False
         try:
-            response = self._session.get(url, timeout=self._config.timeout)
-            response.raise_for_status()
-            payload = response.content
-        except requests.RequestException as err:
-            # Never the URL: Prowlarr's key is in it.
-            log.warning("could not fetch the nzb for nzbvortex: %s",
-                        err.__class__.__name__)
+            payload = _fetch_nzb_for_upload(self._session, url, timeout=self._config.timeout,
+                                            client_name="nzbvortex")
+        except NzbDownloadRefused as refused:
+            self._added.refusal = refused.refusal
             return False
+        if payload is None:
+            log.warning("nzbvortex: no nzb to upload")
+            return False
+        self._added.fetched = True
         filename = f"{name or 'romarr'}.nzb"
         params = {"priority": 0}
         if self._config.category:
@@ -4201,6 +4493,17 @@ class Blackhole:
         self._session = session or requests.Session()
         #: What reachable() last found out, for the status page.
         self.detail = ""
+        self._added = threading.local()
+
+    #: The GrabRefusal from the last `add` on this thread, or None (usenet mode).
+    @property
+    def last_refusal(self) -> GrabRefusal | None:
+        return getattr(self._added, "refusal", None)
+
+    #: Whether the last `add` on this thread fetched an NZB (usenet mode).
+    @property
+    def last_fetched_nzb(self) -> bool:
+        return getattr(self._added, "fetched", False)
 
     @property
     def protocol(self) -> str:
@@ -4241,6 +4544,8 @@ class Blackhole:
         return True
 
     def add(self, url: str, *, name: str = "") -> bool:
+        self._added.refusal = None
+        self._added.fetched = False
         if not self.configured:
             return False
         stem = _safe_stem(name) or _safe_stem(_basename_of(url)) or "romarr"
@@ -4250,6 +4555,21 @@ class Blackhole:
             if str(url or "").lower().startswith("magnet:"):
                 payload = url.encode("utf-8")
                 destination = folder / f"{stem}{self._config.magnet_extension}"
+            elif self.protocol == "usenet":
+                # The fetch SABnzbd, NZBGet and NZBVortex use: the indexer's
+                # refusal is reported, and only an NZB is written, never an
+                # error page the watching client would fail on.
+                try:
+                    payload = _fetch_nzb_for_upload(self._session, url,
+                                                    timeout=self._config.timeout,
+                                                    client_name="usenet blackhole")
+                except NzbDownloadRefused as refused:
+                    self._added.refusal = refused.refusal
+                    return False
+                if payload is None:
+                    return False
+                self._added.fetched = True
+                destination = folder / f"{stem}{self.extension}"
             else:
                 response = self._session.get(url, timeout=self._config.timeout)
                 response.raise_for_status()
