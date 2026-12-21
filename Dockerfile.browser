@@ -28,7 +28,11 @@ FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5
 # Enforce Ubuntu security patch floors for SQLite, glibc and shadow (USN-9867-1),
 # and for D-Bus if present. The final runtime inherits this verified base.
 # ROMarr starts through its own entrypoint. Remove the base image's unused Pebble manager.
+# ROMARR_PACKAGE_REFRESH changes daily in CI so the build cache cannot pin an
+# old `apt-get upgrade` layer forever.
+ARG ROMARR_PACKAGE_REFRESH=""
 RUN export DEBIAN_FRONTEND=noninteractive \
+ && echo "package refresh: ${ROMARR_PACKAGE_REFRESH:-local}" \
  && apt-get update \
  && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends \

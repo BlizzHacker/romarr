@@ -56,8 +56,22 @@ ARG TARGETARCH
 # innoextract (zlib licence) reads Inno Setup installers as data for the
 # opt-in FitGirl/DODI repack unpacker (romarr/repack_unpack.py). It never
 # runs an installer.
-RUN apk upgrade --no-cache \
- && apk add --no-cache su-exec tzdata libarchive-tools libseccomp git rclone fuse3 setpriv nodejs innoextract
+#
+# ROMARR_PACKAGE_REFRESH changes daily in CI. Without it the build cache keeps
+# this layer forever (its text never changes), so `apk upgrade` stops picking
+# up Alpine security fixes. The floors below fail the build rather than ship a
+# package with a known, fixed HIGH advisory (Trivy: busybox CVE-2026-38754,
+# CVE-2026-124747; sqlite-libs CVE-2026-119586).
+ARG ROMARR_PACKAGE_REFRESH=""
+RUN echo "package refresh: ${ROMARR_PACKAGE_REFRESH:-local}" \
+ && apk upgrade --no-cache \
+ && apk add --no-cache su-exec tzdata libarchive-tools libseccomp git rclone fuse3 setpriv nodejs innoextract \
+ && for floor in busybox=1.37.0-r35 busybox-binsh=1.37.0-r35 ssl_client=1.37.0-r35 sqlite-libs=3.54.1-r1; do \
+      pkg="${floor%%=*}"; min="${floor#*=}"; \
+      have="$(apk list --installed "$pkg" 2>/dev/null | sed -n "s/^$pkg-\([0-9][^ ]*\) .*/\1/p" | head -n 1)"; \
+      [ -z "$have" ] && continue; \
+      [ "$(apk version -t "$have" "$min")" != "<" ] || { echo "$pkg $have is below the security floor $min"; exit 1; }; \
+    done
 COPY --from=builder /opt/romarr/igir /opt/romarr/igir
 RUN ln -s /opt/romarr/igir/node_modules/.bin/igir /usr/local/bin/igir \
  && version="$(node -p 'require("/opt/romarr/igir/node_modules/igir/package.json").version')" \
