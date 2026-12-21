@@ -734,7 +734,9 @@ class NZBGet:
                 continue
             if str(row.get("Status", "")).upper().startswith("SUCCESS"):
                 path = row.get("DestDir") or ""
+                nzb_id = row.get("NZBID")
                 out.append({
+                    "id": str(nzb_id) if nzb_id not in (None, "") else "",
                     "name": row.get("NZBName", ""),
                     "content_path": path,
                     "save_path": path,

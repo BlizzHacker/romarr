@@ -73,3 +73,7 @@ def test_nzbget_records_last_job_id_for_queue_tracking():
     assert ok is True
     assert job_id == "42"
     assert client.last_job_id == "42"
+
+    resp.json.return_value = {"result": [{"NZBID": 42, "NZBName": "Renamed", "Status": "SUCCESS/ALL", "DestDir": "/dl/42"}]}
+    done = client.completed()
+    assert len(done) == 1 and done[0]["id"] == "42"
