@@ -1297,6 +1297,11 @@ class ROMarr:
         self._titled_lock = threading.RLock()
         self._switch_lock = threading.Lock()
         self._switch_cache = None
+        # Downloads that died in a row for each game, as (the Wanted entry
+        # they were counted on, count): a new entry, after an import or a
+        # removal, starts again. In memory: a restart only allows a few more
+        # immediate replacements.
+        self._dead_in_a_row: dict[tuple[str, str], tuple[object, int]] = {}
         # Coordinates provider writes, reloads and revision-bearing reads.
         self._metadata_lock = threading.RLock()
         # Each origin entry additionally binds the live cookie jar to profile
@@ -7469,6 +7474,10 @@ class ROMarr:
     #: indexer search, and twenty of them at once is how a tracker decides
     #: ROMarr is a scraper.
     MAX_REGRABS_PER_SWEEP = 3
+    #: Dead downloads in a row for one game that are replaced straight away.
+    #: Beyond this the Wanted backoff decides when to search again, so a game
+    #: whose every upload is gone stops costing a search and a grab per sweep.
+    MAX_IMMEDIATE_REPLACEMENTS = 2
 
     def retire_dead_downloads(self) -> dict:
         with self._collection_lock:
@@ -7526,7 +7535,7 @@ class ROMarr:
         perfectly good torrents.
         """
         if not self.store.settings.get("blocklist_failed_downloads", True):
-            return {"blocklisted": 0, "regrabbed": 0,
+            return {"blocklisted": 0, "regrabbed": 0, "deferred": 0,
                     "message": "failed download handling is off"}
 
         try:
@@ -7541,6 +7550,9 @@ class ROMarr:
                     for job in self._failed_jobs() if job.get("id")}
         now = datetime.now(timezone.utc)
         dead: list[QueueItem] = []
+        # Rows that died after a successful hand-off. A hand-off the client
+        # refused was already counted against Wanted when it was grabbed.
+        died_after_grab: set[int] = set()
         with self._lock:
             rows = list(self.queue)
         for row in rows:
@@ -7559,7 +7571,10 @@ class ROMarr:
                         row.failure_scope = str(failure["scope"])
                     row.detail = (f"{failure['client']} failed the download: "
                                   f"{failure['detail']}")
+                    died_after_grab.add(id(row))
                 if row.state in ("failed", "import-failed") and row.release_fault:
+                    if row.state == "import-failed":
+                        died_after_grab.add(id(row))
                     dead.append(row)
                     continue
                 if row.state == "grabbed" and stall_minutes > 0:
@@ -7603,11 +7618,16 @@ class ROMarr:
                 row.state = "failed"
                 row.release_fault = True
                 row.detail = f"stalled: no import after {int(age)} minutes"
+                died_after_grab.add(id(row))
                 dead.append(row)
 
         blocklisted = 0
         regrabbed = 0
-        retried: set[tuple[str, str]] = set()
+        deferred = 0
+        counted: set[tuple[str, str]] = set()
+        # Rows that may be replaced, with their reason; decided once every
+        # death in this sweep has been counted.
+        candidates: list[tuple[QueueItem, str]] = []
         for row in dead:
             reason = row.detail or f"download {row.state}"
             # A collection error without an exact file identity must never
@@ -7642,13 +7662,50 @@ class ROMarr:
             if getattr(row, "manual", False):
                 continue
             key = (row.game.lower(), row.platform)
+            # Back on the Wanted list first: the replacement search can fail
+            # too, and a request that has lost its dead download and never
+            # reached Wanted is one nothing will ever look for again. A
+            # download that died is a failed attempt, as a failed search is,
+            # so the Wanted backoff sees it; both happen for every dead row,
+            # including those past this sweep's replacement limit. Several
+            # rows of one game dying in one sweep are one death in a row. The
+            # count belongs to this Wanted entry: one created since the last
+            # death (the game imported, or was removed) starts it again.
+            wanted = self.store.want(row.game, row.platform)
+            if id(row) in died_after_grab:
+                self.store.note_failure(row.game, row.platform, reason)
+                if key not in counted:
+                    counted.add(key)
+                    entry, in_a_row = self._dead_in_a_row.get(key, (None, 0))
+                    if entry is not wanted:
+                        in_a_row = 0
+                    self._dead_in_a_row[key] = (wanted, in_a_row + 1)
+            candidates.append((row, reason))
+        retried: set[tuple[str, str]] = set()
+        waiting: set[tuple[str, str]] = set()
+        for row, reason in candidates:
+            key = (row.game.lower(), row.platform)
+            if (key not in retried and key not in waiting
+                    and self._replacement_waits_for_backoff(row.game, row.platform)):
+                # Past the limit the next search waits for the backoff
+                # instead of running now, whatever this sweep's replacement
+                # limit, so the backoff clock starts at this death.
+                waiting.add(key)
+                self.store.mark_searched(row.game, row.platform)
+                deferred += 1
+            if key in waiting:
+                # Every integration request on a deferred game is told, as it
+                # is when its search finds nothing: the later Wanted search
+                # does not carry request ids.
+                if row.external_request_id:
+                    self.store.update_seerr_request(
+                        row.external_request_id, status="failed",
+                        error=f"{reason}; the next search waits for the Wanted backoff",
+                        only_if_not_cancelled=True)
+                continue
             if key in retried or regrabbed >= self.MAX_REGRABS_PER_SWEEP:
                 continue
             retried.add(key)
-            # Back on the Wanted list first: the replacement search can fail
-            # too, and a request that has lost its dead download and never
-            # reached Wanted is one nothing will ever look for again.
-            self.store.want(row.game, row.platform)
             try:
                 if self._automatic_request(
                         row.game, row.platform,
@@ -7659,8 +7716,44 @@ class ROMarr:
         self.store.save()
         message = (f"retired {blocklisted} dead download(s), "
                    f"grabbed {regrabbed} replacement(s)")
+        if deferred:
+            message += f", {deferred} waiting out backoff"
         return {"blocklisted": blocklisted, "regrabbed": regrabbed,
-                "message": message}
+                "deferred": deferred, "message": message}
+
+    def _note_import_success(self, game: str, platform: str) -> None:
+        """A good import ends the game's run of dead downloads.
+
+        Even when the Wanted entry stays (an update imported while its DLC is
+        still wanted), the next death is a first death again, not one more in
+        the run that ended here.
+        """
+        self._dead_in_a_row.pop((str(game).lower(), platform), None)
+
+    def _wanted_item(self, game: str, platform: str):
+        """The Wanted item for a game, or None when it is not wanted."""
+        with self.store._lock:
+            return next((w for w in self.store.wanted
+                         if w.game.lower() == game.lower() and w.platform == platform), None)
+
+    def _replacement_waits_for_backoff(self, game: str, platform: str) -> bool:
+        """Whether a dead download's replacement is left to the Wanted search.
+
+        Only once more than MAX_IMMEDIATE_REPLACEMENTS of the game's downloads
+        died in a row, and only when the scheduled Wanted search will pick the
+        game up: the search is on and the Wanted item is monitored. Otherwise
+        it is replaced at once.
+        """
+        item = self._wanted_item(game, platform)
+        if item is None or not item.monitored:
+            return False
+        entry, in_a_row = self._dead_in_a_row.get((game.lower(), platform), (None, 0))
+        if entry is not item or in_a_row <= self.MAX_IMMEDIATE_REPLACEMENTS:
+            return False
+        try:
+            return float(self.store.settings.get("search_missing_interval_hours") or 0) > 0
+        except (TypeError, ValueError):
+            return False
 
     def _failed_jobs(self) -> list[dict]:
         """Jobs a download client reports it gave up on, tagged with its name.
@@ -17068,6 +17161,7 @@ class ROMarr:
                 queue_item.state = "imported" if all_ok else "import-failed"
                 if all_ok:
                     queue_item.imported_at = now_iso()
+                    self._note_import_success(queue_item.game, queue_item.platform)
                 if all_ok and dat_loaded:
                     notes = {_verification_note(o.verification).strip(" —")
                              for o in outcomes if o.ok} - {""}
