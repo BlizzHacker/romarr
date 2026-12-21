@@ -972,3 +972,40 @@ def test_a_lock_swapped_for_a_new_claim_before_the_rename_is_not_deleted(
     result = health.apply_fix(service, "release-update-lock", confirm=True)
     assert result["ok"] is False
     assert (lock / "run_id").read_text() == "brand-new-worker"
+
+
+@pytest.mark.parametrize("failure", ["stat", "cue"])
+def test_library_doctor_reports_skipped_files_to_the_error_callback(tmp_path, monkeypatch, failure):
+    """A file that cannot be stat'ed or a track list that cannot be read makes the scan partial."""
+    from romarr import library_doctor
+
+    root = tmp_path / "library"
+    (root / "psx").mkdir(parents=True)
+    cue = root / "psx" / "Example Game.cue"
+    cue.write_text('FILE "Example Game.bin" BINARY\n')
+    (root / "psx" / "Example Game.bin").write_bytes(b"x" * 16)
+    errors = []
+    if failure == "stat":
+        real_stat = library_doctor.Path.stat
+
+        def stat(self, *args, **kwargs):
+            if self.name == "Example Game.bin":
+                raise PermissionError(13, "Permission denied")
+            return real_stat(self, *args, **kwargs)
+
+        monkeypatch.setattr(library_doctor.Path, "stat", stat)
+    else:
+        real_read = library_doctor.Path.read_text
+
+        def read_text(self, *args, **kwargs):
+            if self.suffix == ".cue":
+                raise PermissionError(13, "Permission denied")
+            return real_read(self, *args, **kwargs)
+
+        monkeypatch.setattr(library_doctor.Path, "read_text", read_text)
+    library_doctor.scan_library_health(root, on_walk_error=errors.append)
+    assert errors and all(isinstance(e, OSError) for e in errors)
+    clean = []
+    monkeypatch.undo()
+    library_doctor.scan_library_health(root, on_walk_error=clean.append)
+    assert clean == []

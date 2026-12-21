@@ -102,11 +102,13 @@ def _doctor_dedup_key(fname: str) -> str:
     return f"{bt}#" + "#".join(extra_tags)
 
 
-def _parse_gdi_tracks(gdi_path: Path) -> list[str]:
+def _parse_gdi_tracks(gdi_path: Path, on_error: Callable[[OSError], None] | None = None) -> list[str]:
     tracks: list[str] = []
     try:
         lines = gdi_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
+    except OSError as exc:
+        if on_error is not None:
+            on_error(exc)
         return tracks
     for line in lines[1:]:
         m = _GDI_FILE_RE.match(line)
@@ -117,11 +119,13 @@ def _parse_gdi_tracks(gdi_path: Path) -> list[str]:
     return tracks
 
 
-def _parse_m3u_tracks(m3u_path: Path) -> list[str]:
+def _parse_m3u_tracks(m3u_path: Path, on_error: Callable[[OSError], None] | None = None) -> list[str]:
     tracks: list[str] = []
     try:
         lines = m3u_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
+    except OSError as exc:
+        if on_error is not None:
+            on_error(exc)
         return tracks
     for line in lines:
         s = line.strip()
@@ -142,11 +146,13 @@ _COMPRESSIBLE_DISC_EXTS: dict[str, tuple[str, float]] = {
 _MIN_COMPRESSIBLE_BYTES = 10 * 1024 * 1024  # 10 MiB threshold so tiny cartridge .bin files are skipped
 
 
-def _parse_cue_tracks(cue_path: Path) -> list[str]:
+def _parse_cue_tracks(cue_path: Path, on_error: Callable[[OSError], None] | None = None) -> list[str]:
     tracks: list[str] = []
     try:
         text = cue_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    except OSError as exc:
+        if on_error is not None:
+            on_error(exc)
         return tracks
     for line in text.splitlines():
         m = _CUE_FILE_RE.match(line)
@@ -163,7 +169,12 @@ def scan_library_health(
     max_files: int | None = None,
     on_walk_error: Callable[[OSError], None] | None = None,
 ) -> dict:
-    """Run a read-only Library Doctor health & storage audit on `root`."""
+    """Run a read-only Library Doctor health & storage audit on `root`.
+
+    `on_walk_error` hears about anything the scan had to skip: a directory it
+    could not list, a file it could not stat, or a .cue/.gdi/.m3u it could not
+    read. The report itself is unchanged; callers use it to log a partial scan.
+    """
     base = Path(root)
     if not base.exists() or not base.is_dir():
         return {
@@ -199,11 +210,11 @@ def scan_library_health(
             low_ext = Path(fname).suffix.lower()
             refs: list[str] = []
             if low_ext == ".cue":
-                refs = _parse_cue_tracks(cur_dir / fname)
+                refs = _parse_cue_tracks(cur_dir / fname, on_walk_error)
             elif low_ext == ".gdi":
-                refs = _parse_gdi_tracks(cur_dir / fname)
+                refs = _parse_gdi_tracks(cur_dir / fname, on_walk_error)
             elif low_ext == ".m3u":
-                refs = _parse_m3u_tracks(cur_dir / fname)
+                refs = _parse_m3u_tracks(cur_dir / fname, on_walk_error)
             for trk in refs:
                 try:
                     owned_tracks.add(os.path.normcase(str((cur_dir / trk).resolve())))
@@ -218,7 +229,9 @@ def scan_library_health(
             fpath = cur_dir / fname
             try:
                 st = fpath.stat()
-            except OSError:
+            except OSError as exc:
+                if on_walk_error is not None:
+                    on_walk_error(exc)
                 continue
             size = int(st.st_size)
             total_bytes += size
@@ -230,10 +243,16 @@ def scan_library_health(
                 continue
 
             if ext == ".cue":
-                missing = [
-                    trk for trk in _parse_cue_tracks(fpath)
-                    if not (cur_dir / trk).exists()
-                ]
+                missing = []
+                for trk in _parse_cue_tracks(fpath, on_walk_error):
+                    try:
+                        present = (cur_dir / trk).exists()
+                    except OSError as exc:  # e.g. EACCES on an unsearchable folder
+                        if on_walk_error is not None:
+                            on_walk_error(exc)
+                        continue
+                    if not present:
+                        missing.append(trk)
                 if missing:
                     broken_cues.append({"cue": rel, "missing_tracks": missing})
 
