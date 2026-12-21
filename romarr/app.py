@@ -5715,33 +5715,35 @@ class ROMarr:
 
         for path in found:
             try:
-                st = path.stat()
-                stamp = f"{path.resolve()}\0{st.st_size}\0{st.st_mtime_ns}"
-                # Handle ZIP archives containing DAT files
-                if path.suffix.lower() == ".zip":
-                    try:
-                        with zipfile.ZipFile(path, 'r') as zf:
-                            # Look for .dat or .xml files inside the zip
-                            dat_names = [n for n in zf.namelist()
-                                         if n.lower().endswith(('.dat', '.xml'))
-                                         and not n.startswith('__MACOSX/')
-                                         and not n.startswith('.')]
-                            for dat_name in dat_names:
-                                def read(zf=zf, dat_name=dat_name):
-                                    with zf.open(dat_name) as dat_file:
-                                        return dat_file.read().decode('utf-8', errors='replace')
-                                record = self._dat_record(cache_dir, used,
-                                                          f"{stamp}\0{dat_name}", read)
-                                keep(dat_from_record(record), dat_name, st.st_mtime_ns)
-                    except (zipfile.BadZipFile, OSError) as zip_err:
-                        log.warning("could not read zip %s: %s", path, zip_err)
-                        continue
-                else:
-                    # Regular .dat or .xml file
-                    record = self._dat_record(
-                        cache_dir, used, stamp,
-                        lambda path=path: path.read_text(encoding="utf-8", errors="replace"))
-                    keep(dat_from_record(record), path.name, st.st_mtime_ns)
+                # One open handle per file: the cache key, the content and the
+                # tie-break time all describe the same file, even if it is
+                # replaced while the reload runs.
+                with open(path, "rb") as handle:
+                    st = os.fstat(handle.fileno())
+                    stamp = f"{path.resolve()}\0{st.st_size}\0{st.st_mtime_ns}"
+                    if path.suffix.lower() == ".zip":
+                        # NoIntro distributes DATs inside ZIP archives.
+                        try:
+                            with zipfile.ZipFile(handle, "r") as zf:
+                                dat_names = [n for n in zf.namelist()
+                                             if n.lower().endswith((".dat", ".xml"))
+                                             and not n.startswith("__MACOSX/")
+                                             and not n.startswith(".")]
+                                for dat_name in dat_names:
+                                    def read(zf=zf, dat_name=dat_name):
+                                        with zf.open(dat_name) as dat_file:
+                                            return dat_file.read().decode("utf-8", errors="replace")
+                                    record = self._dat_record(cache_dir, used,
+                                                              f"{stamp}\0{dat_name}", read)
+                                    keep(dat_from_record(record), dat_name, st.st_mtime_ns)
+                        except (zipfile.BadZipFile, OSError) as zip_err:
+                            log.warning("could not read zip %s: %s", path, zip_err)
+                            continue
+                    else:
+                        record = self._dat_record(
+                            cache_dir, used, stamp,
+                            lambda handle=handle: handle.read().decode("utf-8", errors="replace"))
+                        keep(dat_from_record(record), path.name, st.st_mtime_ns)
             except (OSError, ValueError) as exc:
                 log.warning("could not read %s: %s", path, exc)
         # Entries for DATs that are gone or changed would only grow the cache.
