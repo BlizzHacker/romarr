@@ -624,6 +624,11 @@ class NZBGet:
             return False
         return any(_origin_key(str(origin)) == target for origin in origins)
 
+    #: The NZBID returned by the last successful `add` on this thread, or "".
+    @property
+    def last_job_id(self) -> str:
+        return getattr(self._added, "job_id", "")
+
     #: The GrabRefusal from the last `add` on this thread, or None.
     @property
     def last_refusal(self) -> GrabRefusal | None:
@@ -671,6 +676,7 @@ class NZBGet:
         page that is not an NZB, NZBGet is handed the URL as before. So is a
         link outside the configured Prowlarr and indexer origins (`_fetches`).
         """
+        self._added.job_id = ""
         self._added.refusal = None
         self._added.fetched = False
         if not self.configured:
@@ -710,10 +716,13 @@ class NZBGet:
             filename, content, self._config.category, 0,
             False, False, "", 0, "SCORE", [],
         ])
-        # A new-enough NZBGet returns the new id; anything falsy is a refusal.
-        if not result:
+        # A new-enough NZBGet returns a positive integer NZBID; 0, negative,
+        # or falsy values are refusals (legacy servers may return True).
+        is_int = isinstance(result, int) and not isinstance(result, bool)
+        if not result or (is_int and result <= 0):
             log.warning("nzbget rejected the nzb")
             return False
+        self._added.job_id = str(result) if is_int else ""
         return True
 
     def completed(self, timeout: float | None = None) -> list[dict]:
@@ -727,7 +736,9 @@ class NZBGet:
                 continue
             if str(row.get("Status", "")).upper().startswith("SUCCESS"):
                 path = row.get("DestDir") or ""
+                nzb_id = row.get("NZBID")
                 out.append({
+                    "id": str(nzb_id) if nzb_id not in (None, "") else "",
                     "name": row.get("NZBName", ""),
                     "content_path": path,
                     "save_path": path,

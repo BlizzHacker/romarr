@@ -1935,6 +1935,8 @@ class Store:
                     continue
                 if only_if_not_cancelled and item.get("status") == "cancelled":
                     return self.get_seerr_request(external_request_id)
+                # Any new status ends a wait for the Wanted backoff.
+                item.pop(self.WAITING_FOR_BACKOFF, None)
                 item["status"] = status
                 item["error"] = error
                 if assets is not None:
@@ -1950,6 +1952,50 @@ class Store:
                 break
         self.save()
         return self.get_seerr_request(external_request_id)
+
+    #: Key on an integration request whose dead download's replacement was
+    #: left to the Wanted backoff: ``{"game": ..., "platform": ...}``. The
+    #: next automatic grab for that game carries the request again.
+    WAITING_FOR_BACKOFF = "waiting_for_backoff"
+
+    def defer_seerr_request(self, external_request_id: str, game: str, platform: str,
+                            error: str) -> bool:
+        """Leave a request waiting for the game's Wanted backoff; True iff it now waits.
+
+        The request stays ``searching`` (the peer contract has no other
+        live status, and ``searching`` keeps cancel offered) with ``error``
+        saying why nothing happens yet, and remembers the game and platform
+        so the next automatic grab for them carries the request id, and that
+        grab's progress and import reach the request. A cancelled or
+        already available request is left as it is.
+        """
+        with self._lock:
+            for item in self.settings.setdefault("integration_requests", []):
+                if item.get("id") != external_request_id:
+                    continue
+                if item.get("status") in ("cancelled", "available"):
+                    return False
+                item["status"] = "searching"
+                item["error"] = error
+                item[self.WAITING_FOR_BACKOFF] = {"game": game, "platform": platform}
+                item["updated_at"] = now_iso()
+                break
+            else:
+                return False
+        self.save()
+        return True
+
+    def waiting_seerr_requests(self, game: str, platform: str) -> list[str]:
+        """Ids of requests waiting for this game's Wanted backoff, oldest first."""
+        with self._lock:
+            ids = []
+            for item in self.settings.get("integration_requests", []):
+                waiting = item.get(self.WAITING_FOR_BACKOFF)
+                if (isinstance(waiting, dict) and item.get("status") == "searching"
+                        and str(waiting.get("game", "")).lower() == game.lower()
+                        and str(waiting.get("platform", "")) == platform):
+                    ids.append(str(item.get("id", "")))
+            return [i for i in ids if i]
 
     def mark_seerr_dispatching(self, external_request_id: str) -> bool:
         """Claim the handoff slot so the peer's cancel cannot race the add.
@@ -1974,6 +2020,7 @@ class Store:
                     continue
                 if item.get("status") == "cancelled":
                     return False
+                item.pop(self.WAITING_FOR_BACKOFF, None)
                 earlier = [q for q in self.queue
                            if q.external_request_id == external_request_id]
                 item["status"] = "dispatching"
@@ -2028,6 +2075,7 @@ class Store:
                     return "active"
                 item["status"] = "cancelled"
                 item["error"] = ""
+                item.pop(self.WAITING_FOR_BACKOFF, None)
                 item["updated_at"] = now_iso()
                 break
             else:
@@ -2065,6 +2113,10 @@ class Store:
                 status = item.get("status")
                 if not (status == "dispatching"
                         or (status == "searching" and "rows_before_handoff" in item)):
+                    continue
+                if status == "searching" and item.get(self.WAITING_FOR_BACKOFF):
+                    # Waiting for the Wanted search, which survives the
+                    # restart and still answers this request.
                     continue
                 # Rows an earlier attempt left are not this handoff's outcome.
                 before = item.get("rows_before_handoff") or []

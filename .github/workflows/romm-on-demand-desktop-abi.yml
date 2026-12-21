@@ -1,0 +1,325 @@
+name: RomM On Demand desktop ABI (preview)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/romm-on-demand-local-play]
+    paths: ['.github/workflows/romm-on-demand-desktop-abi.yml']
+  pull_request:
+    paths:
+      - '.github/workflows/romm-on-demand-desktop-abi.yml'
+      - 'scripts/romm-on-demand-abi/**'
+
+permissions: {}
+
+jobs:
+  plan:
+    # Receipt runs build Windows only. Planning the matrix here means the
+    # macOS jobs are not created at all in that mode, instead of reporting a
+    # green job whose build step was skipped.
+    name: Plan native ABI matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      WINDOWS_RECEIPT: >-
+        ${{ github.repository == 'BlizzHacker/romarr' &&
+        github.repository_id == '1314859463' &&
+        github.actor_id == '272658442' &&
+        ((github.event_name == 'workflow_dispatch' &&
+        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/romm-on-demand-local-play')) ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/feat/romm-on-demand-local-play' &&
+        github.event.forced == false && github.event.deleted == false && github.event.created == false)) }}
+      EVENT_NAME: ${{ github.event_name }}
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          windows='{"runner":"windows-2022","triplet":"x64-windows","arch":"x64","native_arch":"X64"},{"runner":"windows-11-vs2026-arm","triplet":"arm64-windows","arch":"ARM64","native_arch":"Arm64"}'
+          macos='{"runner":"macos-15-intel","triplet":"x64-osx","arch":"x86_64","native_arch":"X64"},{"runner":"macos-15","triplet":"arm64-osx","arch":"arm64","native_arch":"Arm64"}'
+          if [ "$WINDOWS_RECEIPT" = "true" ]; then
+            run=true; include="$windows"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            # Pushes only ever produce receipts; anything else is not run.
+            run=false; include="$windows"
+          else
+            run=true; include="$windows,$macos"
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "matrix={\"include\":[$include]}" >> "$GITHUB_OUTPUT"
+
+  abi:
+    name: Native ABI smoke (${{ matrix.runner }})
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    env:
+      WINDOWS_RECEIPT: >-
+        ${{ github.repository == 'BlizzHacker/romarr' &&
+        github.repository_id == '1314859463' &&
+        github.actor_id == '272658442' &&
+        ((github.event_name == 'workflow_dispatch' &&
+        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/romm-on-demand-local-play')) ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/feat/romm-on-demand-local-play' &&
+        github.event.forced == false && github.event.deleted == false && github.event.created == false)) }}
+      ROMM_REF: d2967c60596eba4451b16b88ba9c0f2bf56d0b78
+      ROMM_SHA256: b572f7e25e4dce4e8b655a88ad386a446886097d4c5428ef81753a918c411efd
+      VCPKG_REF: 8d993c10174d856627d548c538e57c278c9e3018
+      VCPKG_BINARY_SOURCES: clear
+      VCPKG_MAX_CONCURRENCY: 2
+      TARGET_TRIPLET: ${{ matrix.triplet }}
+      TARGET_ARCH: ${{ matrix.arch }}
+      NATIVE_ARCH: ${{ matrix.native_arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build pinned upstream and verify the native ABI
+        if: >-
+          (github.event_name != 'push' && env.WINDOWS_RECEIPT != 'true') ||
+          (runner.os == 'Windows' && env.WINDOWS_RECEIPT == 'true')
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $actual = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+          if ($actual -cne $env:NATIVE_ARCH) { throw "Expected native $env:NATIVE_ARCH, got $actual" }
+
+          $root = Join-Path $env:RUNNER_TEMP 'romm-abi'
+          $source = Join-Path $root 'source'
+          $vcpkgDir = Join-Path $root 'vcpkg'
+          $prefix = Join-Path $root 'sdk'
+          $smoke = Join-Path $root 'smoke'
+          $state = Join-Path $root 'state'
+          New-Item -ItemType Directory -Path $root,$source,$state | Out-Null
+          $archive = Join-Path $root 'engine.tgz'
+          Invoke-WebRequest -Uri "https://codeload.github.com/joonboi/RomM-On-Demand/tar.gz/$env:ROMM_REF" -OutFile $archive
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash.ToLowerInvariant() -cne $env:ROMM_SHA256) {
+            throw 'Unexpected upstream source archive hash'
+          }
+          tar -xzf $archive -C $source --strip-components=1
+
+          git init --quiet $vcpkgDir
+          git -C $vcpkgDir fetch --depth 1 https://github.com/microsoft/vcpkg.git $env:VCPKG_REF
+          git -C $vcpkgDir checkout --detach FETCH_HEAD
+          if ((git -C $vcpkgDir rev-parse HEAD) -cne $env:VCPKG_REF) { throw 'Unexpected vcpkg commit' }
+          $platform = @()
+          if ($IsWindows) {
+            & (Join-Path $vcpkgDir 'bootstrap-vcpkg.bat') -disableMetrics
+            $vcpkg = Join-Path $vcpkgDir 'vcpkg.exe'
+            $curl = 'curl[core,ssl,sspi]'
+            $generator = if ($env:TARGET_ARCH -eq 'ARM64') { 'Visual Studio 18 2026' } else { 'Visual Studio 17 2022' }
+            $platform = @('-G',$generator,'-A',$env:TARGET_ARCH)
+          } else {
+            & (Join-Path $vcpkgDir 'bootstrap-vcpkg.sh') -disableMetrics
+            $vcpkg = Join-Path $vcpkgDir 'vcpkg'
+            $curl = 'curl[openssl]'
+            $platform = @('-G','Unix Makefiles',"-DCMAKE_OSX_ARCHITECTURES=$env:TARGET_ARCH",'-DCMAKE_OSX_DEPLOYMENT_TARGET=13.0')
+          }
+          $ports = @($curl,'sqlite3','openssl','nlohmann-json') | ForEach-Object { "${_}:$env:TARGET_TRIPLET" }
+          & $vcpkg install @ports
+          $toolchain = Join-Path $vcpkgDir 'scripts/buildsystems/vcpkg.cmake'
+          $common = @("-DCMAKE_TOOLCHAIN_FILE=$toolchain","-DVCPKG_TARGET_TRIPLET=$env:TARGET_TRIPLET",'-DCMAKE_BUILD_TYPE=Release')
+          $build = Join-Path $root 'build'
+          cmake -S $source -B $build @platform @common -DBUILD_SHARED_LIBS=ON -DROMM_BUILD_TESTS=OFF
+          cmake --build $build --config Release --parallel 2
+          cmake --install $build --config Release --prefix $prefix
+          cmake -S scripts/romm-on-demand-abi -B $smoke @platform @common "-DCMAKE_PREFIX_PATH=$prefix"
+          cmake --build $smoke --config Release --parallel 2
+          if ($IsWindows) {
+            $exeDir = Join-Path $smoke 'Release'
+            $dependencyDir = Join-Path $vcpkgDir "installed/$env:TARGET_TRIPLET/bin"
+            $dlls = @(Get-ChildItem -LiteralPath $dependencyDir,(Join-Path $prefix 'bin') -Filter '*.dll' -File)
+            if ($env:WINDOWS_RECEIPT -eq 'true') {
+              if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected ROMarr checkout' }
+              if ($dlls.Count -lt 1 -or $dlls.Count -gt 32 -or @($dlls | Group-Object Name | Where-Object Count -gt 1).Count) {
+                throw 'Unexpected or duplicate DLL inventory'
+              }
+            }
+            $dlls | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $exeDir }
+            $exe = Join-Path $exeDir 'romarr_romm_abi_smoke.exe'
+            $expectedMachine = if ($env:TARGET_ARCH -eq 'ARM64') { 0xAA64 } else { 0x8664 }
+            foreach ($binary in @($exe,(Join-Path $exeDir 'romm.dll'))) {
+              $data = [IO.File]::ReadAllBytes($binary)
+              $pe = [BitConverter]::ToInt32($data, 0x3C)
+              if ([BitConverter]::ToUInt32($data, $pe) -ne 0x4550 -or
+                  [BitConverter]::ToUInt16($data, $pe + 4) -ne $expectedMachine) {
+                throw "Unexpected PE architecture: $binary"
+              }
+            }
+            if ($env:WINDOWS_RECEIPT -ne 'true') { & $exe $state }
+          } else {
+            $exe = Join-Path $smoke 'romarr_romm_abi_smoke'
+            lipo $exe -verify_arch $env:TARGET_ARCH
+            $library = Get-ChildItem -Path (Join-Path $prefix 'lib') -File -Filter 'libromm*.dylib' | Select-Object -First 1
+            if (-not $library) { throw 'No installed dylib found' }
+            lipo $library.FullName -verify_arch $env:TARGET_ARCH
+            otool -L $exe
+            & $exe $state
+          }
+
+      - name: Inspect Windows binaries without loading them
+        if: runner.os == 'Windows' && env.WINDOWS_RECEIPT == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $root = Join-Path $env:RUNNER_TEMP 'romm-abi'
+          $prefix = Join-Path $root 'sdk'
+          $vcpkgDir = Join-Path $root 'vcpkg'
+          $stage = Join-Path $env:RUNNER_TEMP 'native-windows-output'
+          $exeDir = Join-Path $root 'smoke/Release'
+          $compilerFiles = @(Get-ChildItem -Path (Join-Path $root 'build/CMakeFiles/*/CMakeCCompiler.cmake') -File)
+          if ($compilerFiles.Count -ne 1) { throw 'Expected exactly one generated C compiler manifest' }
+          $config = Get-Content -Raw -LiteralPath $compilerFiles[0].FullName
+          if ($config -notmatch '(?m)^set\(CMAKE_C_COMPILER "([^"]+)"\)\r?$') { throw 'No pinned-build compiler path' }
+          $compiler = Get-Item -LiteralPath $Matches[1]
+          $dumpbin = Get-Item -LiteralPath (Join-Path $compiler.DirectoryName 'dumpbin.exe')
+          if ($compiler.Name -ine 'cl.exe') { throw 'Expected the selected MSVC toolchain' }
+
+          $header = Get-Content -Raw -LiteralPath (Join-Path $prefix 'include/romm/romm.h')
+          if ($header -notmatch '(?m)^\s*#\s*define\s+ROMM_ABI_VERSION\s+1[uU]?\s*$') { throw 'Expected installed RomM ABI header version 1' }
+          $symbols = @('romm_abi_version','romm_version_string','romm_engine_create','romm_engine_has_connection','romm_engine_destroy')
+          $machine = if ($env:TARGET_ARCH -eq 'ARM64') { 0xAA64 } else { 0x8664 }
+          $exe = Get-Item -LiteralPath (Join-Path $exeDir 'romarr_romm_abi_smoke.exe')
+          $dlls = @(Get-ChildItem -LiteralPath $exeDir -Filter '*.dll' -File)
+          if (@($dlls | Where-Object Name -ceq 'romm.dll').Count -ne 1) { throw 'Missing engine DLL' }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          $inventory = foreach ($file in @($dlls + $exe)) {
+            if ($file.Name -cnotmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}\.(dll|exe)$' -or
+                ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                $file.Length -lt 256 -or $file.Length -gt 64MB) { throw 'Unsafe artifact entry' }
+            $pe = [IO.File]::ReadAllBytes($file.FullName)
+            $offset = [BitConverter]::ToInt32($pe, 0x3c)
+            $flags = if ($offset -ge 0x40 -and $offset -le ($pe.Length - 26)) { [BitConverter]::ToUInt16($pe, $offset + 22) } else { 0 }
+            $isDll = $file.Extension -ceq '.dll'
+            if ([BitConverter]::ToUInt16($pe, 0) -ne 0x5a4d -or
+                ($flags -band 2) -eq 0 -or [BitConverter]::ToUInt32($pe, $offset) -ne 0x4550 -or
+                [BitConverter]::ToUInt16($pe, $offset + 4) -ne $machine -or
+                [BitConverter]::ToUInt16($pe, $offset + 24) -ne 0x20b -or
+                (($flags -band 0x2000) -ne 0) -ne $isDll) { throw "Wrong PE kind or machine: $($file.Name)" }
+            $imports = @( & $dumpbin.FullName /NOLOGO /DEPENDENTS $file.FullName | ForEach-Object {
+              if ($_ -match '^\s*([A-Za-z0-9._+-]+\.dll)\s*$') { $Matches[1].ToLowerInvariant() }
+            } | Sort-Object -Unique)
+            if ($file.Name -ceq $exe.Name -and 'romm.dll' -notin $imports) { throw 'Smoke client does not import the engine DLL' }
+            $exports = @()
+            if ($file.Name -ceq 'romm.dll') {
+              $exports = @( & $dumpbin.FullName /NOLOGO /EXPORTS $file.FullName | ForEach-Object {
+                if ($_ -match '^\s*\d+\s+[0-9A-F]+\s+[0-9A-F]+\s+(romm_\w+)\s*$') { $Matches[1] }
+              } | Sort-Object -Unique)
+              foreach ($symbol in $symbols) {
+                if ($symbol -cnotin $exports) { throw "Missing ABI export $symbol" }
+              }
+            }
+            if ($isDll) { Copy-Item -LiteralPath $file.FullName -Destination $stage }
+            [ordered]@{name=$file.Name; pe_machine=('0x{0:X4}' -f $machine);
+              size=$file.Length; sha256=(Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant();
+              imports=$imports; abi_exports=$exports; artifact_member=$isDll}
+          }
+          Copy-Item -LiteralPath (Join-Path $root 'source/LICENSE') -Destination (Join-Path $stage 'LICENSE.RomM-On-Demand')
+          $share = Join-Path $vcpkgDir "installed/$env:TARGET_TRIPLET/share"
+          foreach ($port in Get-ChildItem -LiteralPath $share -Directory) {
+            $license = Join-Path $port.FullName 'copyright'
+            if (Test-Path -LiteralPath $license -PathType Leaf) {
+              if ($port.Name -cnotmatch '^[a-z0-9-]{1,64}$') { throw 'Unexpected vcpkg port name' }
+              Copy-Item -LiteralPath $license -Destination (Join-Path $stage "LICENSE.vcpkg.$($port.Name).txt")
+            }
+          }
+          $tripletFile = Join-Path $vcpkgDir "triplets/$env:TARGET_TRIPLET.cmake"
+          $vcpkg = Join-Path $vcpkgDir 'vcpkg.exe'
+          $cmakeExe = (Get-Command cmake -CommandType Application).Source
+          $cache = Get-Content -Raw -LiteralPath (Join-Path $root 'build/CMakeCache.txt')
+          if ($cache -notmatch '(?m)^CMAKE_GENERATOR:INTERNAL=([^\r\n]+)\r?$') { throw 'Missing selected CMake generator' }
+          $generator = $Matches[1]
+          $receipt = [ordered]@{
+            schema=1; scope='build and static inspection only; runtime and trust not verified'
+            romarr_commit=$env:GITHUB_SHA; romm_commit=$env:ROMM_REF; romm_source_sha256=$env:ROMM_SHA256
+            vcpkg_commit=$env:VCPKG_REF; target_triplet=$env:TARGET_TRIPLET
+            triplet_sha256=(Get-FileHash -LiteralPath $tripletFile -Algorithm SHA256).Hash.ToLowerInvariant()
+            configuration='Release'; cmake_generator=$generator; upstream_version_expected='1.1.0'; header_abi=1
+            runner_image=$env:ImageOS; runner_image_version=$env:ImageVersion
+            cmake_version=(& $cmakeExe --version | Select-Object -First 1)
+            cmake_sha256=(Get-FileHash -LiteralPath $cmakeExe -Algorithm SHA256).Hash.ToLowerInvariant()
+            vcpkg_version=(& $vcpkg version | Select-Object -First 1)
+            vcpkg_sha256=(Get-FileHash -LiteralPath $vcpkg -Algorithm SHA256).Hash.ToLowerInvariant()
+            vcpkg_ports=@(& $vcpkg list)
+            msvc_version=$compiler.VersionInfo.FileVersion
+            msvc_sha256=(Get-FileHash -LiteralPath $compiler.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            dumpbin_version=$dumpbin.VersionInfo.FileVersion
+            binaries=@($inventory)
+          }
+          $utf8 = [Text.UTF8Encoding]::new($false)
+          [IO.File]::WriteAllText((Join-Path $stage 'BUILD-RECEIPT.json'), (($receipt | ConvertTo-Json -Depth 8) + [char]10), $utf8)
+          [string[]]$names = @(Get-ChildItem -LiteralPath $stage -File | ForEach-Object Name)
+          [Array]::Sort($names, [StringComparer]::Ordinal)
+          $lines = foreach ($name in $names) {
+            $digest = (Get-FileHash -LiteralPath (Join-Path $stage $name) -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$digest *$name"
+          }
+          [IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS'), (($lines -join [char]10) + [char]10), $utf8)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Windows' && env.WINDOWS_RECEIPT == 'true'
+        with:
+          name: native-windows-${{ matrix.native_arch }}-${{ github.sha }}
+          path: ${{ runner.temp }}/native-windows-output/
+          if-no-files-found: error
+          retention-days: 7
+
+  attest-windows:
+    if: >-
+      github.repository == 'BlizzHacker/romarr' &&
+      github.repository_id == '1314859463' &&
+      github.actor_id == '272658442' &&
+      ((github.event_name == 'workflow_dispatch' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/romm-on-demand-local-play')) ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/feat/romm-on-demand-local-play' &&
+      github.event.forced == false && github.event.deleted == false && github.event.created == false))
+    needs: abi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        arch: [X64, Arm64]
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: native-windows-${{ matrix.arch }}-${{ github.sha }}
+          path: native-output
+      - name: Verify inert artifact shape and digests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          cd native-output
+          shopt -s nullglob dotglob
+          entries=(*)
+          test "${#entries[@]}" -ge 4 && test "${#entries[@]}" -le 100
+          for name in BUILD-RECEIPT.json LICENSE.RomM-On-Demand SHA256SUMS romm.dll; do
+            test -f "$name" && test ! -L "$name"
+          done
+          for name in "${entries[@]}"; do
+            test -f "$name" && test ! -L "$name"
+            case "$name" in
+              SHA256SUMS) ;;
+              BUILD-RECEIPT.json|LICENSE.RomM-On-Demand) sha256sum --binary -- "$name" ;;
+              *) [[ "$name" =~ ^([a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}\.dll|LICENSE\.vcpkg\.[a-z0-9-]{1,64}\.txt)$ ]]
+                 sha256sum --binary -- "$name" ;;
+            esac
+          done > "$RUNNER_TEMP/recomputed-native-windows-sha256"
+          cmp "$RUNNER_TEMP/recomputed-native-windows-sha256" SHA256SUMS
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: native-output/*

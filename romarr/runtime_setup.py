@@ -779,6 +779,7 @@ class RuntimeSetupManager:
         dry_run: bool = False,
         allowed_roots: list[Path] | None = None,
         on_launch=None,
+        launch_env: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         """Launch a ROM file locally using its preconfigured emulator.
 
@@ -795,7 +796,8 @@ class RuntimeSetupManager:
         if dry_run:
             return {"ok": True, "launched": False, "dry_run": True, **info}
 
-        proc = subprocess.Popen(info["command"], cwd=info["cwd"], shell=False)
+        options = {"env": launch_env} if launch_env is not None else {}
+        proc = subprocess.Popen(info["command"], cwd=info["cwd"], shell=False, **options)
         if on_launch is not None:
             try:
                 on_launch(proc)

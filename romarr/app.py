@@ -4255,6 +4255,15 @@ class ROMarr:
                 platform_hint=hint,
                 ))
                 continue
+            raw_play = str(extra.get("play_url") or "").strip()
+            safe_play = ""
+            if raw_play:
+                try:
+                    parsed_play = urlparse(raw_play)
+                    if parsed_play.scheme == "https" and parsed_play.hostname:
+                        safe_play = parsed_play._replace(scheme="https").geturl()
+                except ValueError:
+                    safe_play = ""
             out.append(Release(
                 title=row["title"],
                 size=int(row.get("size_bytes") or 0),
@@ -4269,6 +4278,7 @@ class ROMarr:
                 indexer=f"hub:{row.get('plugin') or 'plugin'}",
                 info_url=str(row.get("url") or ""),
                 platform_hint=hint,
+                play_url=safe_play,
             ))
         return out
 
@@ -4655,15 +4665,46 @@ class ROMarr:
             self._automatic_grab_reservations.add(key)
         return key
 
+    #: Why an automatic grab skips a game waiting out its backoff.
+    DEFERRED_ERROR = "its downloads keep dying; waiting for the Wanted backoff"
+
+    def _deferred_until_backoff(self, game: str, platform_slug: str) -> bool:
+        """Whether automatic grabs for a game must wait for its Wanted backoff.
+
+        True after `retire_dead_downloads` left the game's replacement to the
+        Wanted search (`_replacement_waits_for_backoff`) and until that
+        search is due again. RSS, sets and replacements honour it; a grab
+        the user makes by hand does not ask.
+        """
+        if not self._replacement_waits_for_backoff(game, platform_slug):
+            return False
+        item = self._wanted_item(game, platform_slug)
+        return item is not None and not next_search_due(item.attempts, item.searched_at)
+
+    def _waiting_request_id(self, game: str, platform_slug: str) -> str:
+        """The oldest integration request waiting for this game's backoff, or ""."""
+        waiting = self.store.waiting_seerr_requests(game, platform_slug)
+        return waiting[0] if waiting else ""
+
     def _automatic_request(self, game: str, platform_name: str,
                            external_request_id: str = "") -> dict:
-        """Request a replacement from a background sweep at most once."""
+        """Request a replacement from a background sweep at most once.
+
+        A game waiting out its Wanted backoff after dead downloads is
+        skipped, and a request left waiting for that backoff rides along
+        when no other request id was given.
+        """
         if not self._automatic_downloads_allowed():
             return {"ok": False, "skipped": True, "automation_disabled": True,
                     "error": "Automatic downloads are off."}
         platform = resolve(platform_name)
         if platform is None:
             return self.request(game, platform_name, external_request_id)
+        if self._deferred_until_backoff(game, platform.slug):
+            return {"ok": False, "skipped": True, "deferred": True,
+                    "error": self.DEFERRED_ERROR}
+        external_request_id = (external_request_id
+                               or self._waiting_request_id(game, platform.slug))
         key = self._reserve_automatic_grab(game, platform.slug)
         if key is None:
             return {"ok": False, "skipped": True,
@@ -4678,16 +4719,25 @@ class ROMarr:
                 self._automatic_grab_reservations.discard(key)
 
     def _automatic_grab(self, pick, game: str, platform_slug: str) -> dict:
-        """Hand an RSS-selected release off only if no download is in flight."""
+        """Hand an RSS-selected release off only if no download is in flight.
+
+        Like `_automatic_request`, it skips a game waiting out its backoff
+        and carries a request left waiting for it.
+        """
         if not self._automatic_downloads_allowed():
             return {"ok": False, "skipped": True, "automation_disabled": True,
                     "error": "Automatic downloads are off."}
+        if self._deferred_until_backoff(game, platform_slug):
+            return {"ok": False, "skipped": True, "deferred": True,
+                    "error": self.DEFERRED_ERROR}
         key = self._reserve_automatic_grab(game, platform_slug)
         if key is None:
             return {"ok": False, "skipped": True,
                     "error": "a download is already in flight"}
         try:
-            result = self.grab(pick, game, platform_slug)
+            waiting_id = self._waiting_request_id(game, platform_slug)
+            result = (self.grab(pick, game, platform_slug, external_request_id=waiting_id)
+                      if waiting_id else self.grab(pick, game, platform_slug))
             result.pop("attempt_counted", None)
             return result
         finally:
@@ -5305,6 +5355,7 @@ class ROMarr:
                 # never carries a credential, so it is the one link the
                 # browser may have.
                 "info_url": getattr(r, "info_url", ""),
+                "play_url": getattr(r, "play_url", ""),
                 "torrent_file_path": getattr(r, "torrent_file_path", ""),
                 # Base game, update, DLC or a combined pack, where games have them.
                 "package": package_class(r, game, inferred),
@@ -7694,14 +7745,14 @@ class ROMarr:
                 self.store.mark_searched(row.game, row.platform)
                 deferred += 1
             if key in waiting:
-                # Every integration request on a deferred game is told, as it
-                # is when its search finds nothing: the later Wanted search
-                # does not carry request ids.
+                # Every integration request on a deferred game waits with it:
+                # the request remembers the game, and the next automatic grab
+                # for it (the Wanted search once the backoff ends) carries the
+                # request id, so that grab's progress and import reach it.
                 if row.external_request_id:
-                    self.store.update_seerr_request(
-                        row.external_request_id, status="failed",
-                        error=f"{reason}; the next search waits for the Wanted backoff",
-                        only_if_not_cancelled=True)
+                    self.store.defer_seerr_request(
+                        row.external_request_id, row.game, row.platform,
+                        f"{reason}; the next search waits for the Wanted backoff")
                 continue
             if key in retried or regrabbed >= self.MAX_REGRABS_PER_SWEEP:
                 continue
@@ -14559,10 +14610,15 @@ class ROMarr:
                     log.warning("repacks rss feed read failed: %s", err.__class__.__name__)
         if not sources:
             return "no indexer could be read"
-        grabbed_count = skipped_in_flight = 0
+        grabbed_count = skipped_in_flight = deferred = 0
         for item in wanted:
             platform = resolve(item.platform)
             if platform is None:
+                continue
+            if self._deferred_until_backoff(item.game, platform.slug):
+                # Its downloads keep dying: the Wanted search decides when
+                # to try again, not whichever feed lists it first.
+                deferred += 1
                 continue
             pick = best_release(self.indexer_status.available(releases), item.game, platform,
                                profile=self.profile_for(platform), blocklist=self.blocklist,
@@ -14574,12 +14630,16 @@ class ROMarr:
             if pick is None or not pick.download_url:
                 continue
             result = self._automatic_grab(pick, item.game, platform.slug)
-            if result.get("skipped"):
+            if result.get("deferred"):
+                deferred += 1
+            elif result.get("skipped"):
                 skipped_in_flight += 1
             elif result.get("ok"):
                 grabbed_count += 1
         suffix = (f", skipped {skipped_in_flight} already downloading"
                   if skipped_in_flight else "")
+        if deferred:
+            suffix += f", {deferred} waiting out backoff"
         return (f"{len(releases)} feed item(s) from {sources} source(s), "
                 f"grabbed {grabbed_count}{suffix}")
 
@@ -17210,6 +17270,15 @@ class ROMarr:
                                 queue_item.external_request_id,
                                 assets=imported_paths,
                                 status="available")
+                        if fulfils_base:
+                            # Other requests left waiting for this game's
+                            # backoff are answered by the same import.
+                            for waiting_id in self.store.waiting_seerr_requests(
+                                    queue_item.game, queue_item.platform):
+                                if waiting_id != queue_item.external_request_id:
+                                    self.store.update_seerr_request(
+                                        waiting_id, assets=imported_paths,
+                                        status="available")
                 pending = self._pending_parts(queue_item, platform)
                 for w in (list(self.store.wanted) if fulfils_base else []):
                     if w.platform != platform.slug:
@@ -17381,8 +17450,8 @@ def _session_cookie(token: str, seconds: int) -> str:
     `token` is what `Auth.issue_session` signed: base64url claims and a hex
     signature, so it never holds a separator or a line break. HttpOnly so a
     script cannot read it; SameSite=Strict so another site cannot ride it;
-    Path=/ so it covers the API. Not Secure: ROMarr is normally plain http
-    on a LAN, and a Secure cookie would simply never be stored there.
+    Path=/ so it covers the API. Plain LAN sessions are unchanged; the
+    TLS-only local-play login explicitly adds Secure to this value.
     """
     return (f"{SESSION_COOKIE}={token}; HttpOnly; SameSite=Strict; "
             f"Path=/; Max-Age={seconds}")
@@ -17594,6 +17663,46 @@ def make_handler(service: ROMarr):
 
         def _json(self, code: int, payload):
             self._send(code, json.dumps(payload).encode(), "application/json")
+
+        def _host_companion(self):
+            """Read or register the single bundled local companion; never launch it."""
+            from dataclasses import asdict
+            from . import host_companion
+
+            self.close_connection = True
+            from . import romm_on_demand_host as host
+
+            token = parse_cookies(self.headers.get("Cookie", "")).get(SESSION_COOKIE)
+            admin = (service.auth.enabled and service.auth.check_local_play_session(token)
+                     and service.account_inbox is None and service.sso is None
+                     and service.oidc is None and service.oidc_roles is None)
+            if not host.browser_allowed(
+                    connection=self.connection, server=self.server.server_address,
+                    peer=self.client_address[0], headers=self.headers,
+                    interactive_admin=admin, mutation=self.command == "POST"):
+                return self._account_payload(403, {"error": "Direct local administrator sign-in required"})
+            if urlparse(self.path).query:
+                return self._account_payload(400, {"error": "Unexpected companion query"})
+            action = "discover"
+            if self.command == "POST":
+                body, error = self._account_request_json()
+                if error:
+                    return self._account_payload(error[0], {"error": error[1]})
+                if set(body) != {"action"} or body["action"] not in ("install", "enable", "disable"):
+                    return self._account_payload(400, {"error": "Use install, enable, or disable"})
+                action = body["action"]
+            artifact = host_companion.read_shipped_artifact()
+            if artifact is None:
+                return self._account_payload(404, {"error": "Reviewed companion is not available"})
+            with host_companion._REGISTRY_LOCK:
+                try:
+                    result = host_companion.CompanionRegistry(service.store.path.parent).admin_action(
+                        role="admin", artifact=artifact, action=action)
+                except host_companion.CompanionUnavailable:
+                    return self._account_payload(409, {"error": "Reviewed companion is unavailable or not installed"})
+                except OSError:
+                    return self._account_payload(503, {"error": "Could not update local companion state"})
+            return self._account_payload(200, asdict(result))
 
         def _capability_items(self, *, live: bool = False) -> tuple:
             """The whole capability directory for this install (capabilities.build)."""
@@ -17925,11 +18034,12 @@ def make_handler(service: ROMarr):
                       "/api/v1/peer/saves",
                       "/api/v1/peer/netplay", "/api/v1/peer/netplay/invite")
 
-        def _send_session(self, token: str, payload: dict):
+        def _send_session(self, token: str, payload: dict, *, secure=False):
             """Answer with a session cookie set (login and first-run setup)."""
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
-            self.send_header("Set-Cookie", _session_cookie(token, service.auth.session_seconds))
+            self.send_header("Set-Cookie", _session_cookie(token, service.auth.session_seconds)
+                             + ("; Secure" if secure else ""))
             raw = json.dumps(payload).encode()
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
@@ -18682,6 +18792,8 @@ def make_handler(service: ROMarr):
                     (query.get("id") or [""])[0],
                     (query.get("source") or [""])[0],
                     (query.get("library_id") or [""])[0]))
+            if route.path == "/api/v1/systems/romm-on-demand":
+                return self._romm_on_demand()
             if route.path == "/api/v1/game/detail":
                 return self._json(200, service.game_detail(
                     (query.get("platform") or [""])[0],
@@ -18911,6 +19023,8 @@ def make_handler(service: ROMarr):
                     return self._send(200, to_csv(rows).encode(),
                                       "text/csv; charset=utf-8")
                 return self._json(200, {"items": rows})
+            if route.path == "/api/v1/hub/host-companion":
+                return self._host_companion()
             if route.path == "/api/v1/capabilities":
                 return self._json(200, self._capability_directory(query))
             if route.path == "/api/v1/hub/catalogue":
@@ -20444,6 +20558,7 @@ def make_handler(service: ROMarr):
                 "/api/v1/collection/source/start",
                 "/api/v1/collection/source/step",
                 "/api/v1/lancache/prefill",
+                "/api/v1/systems/romm-on-demand",
                 "/api/v1/hub/starter-pack",
                 "/api/v1/soundtracks/torrents/cancel",
                 "/api/v1/queue/clear",
@@ -20464,12 +20579,95 @@ def make_handler(service: ROMarr):
             )
             return any(path == p or path.startswith(p + "/") for p in prefixes)
 
+        def _romm_on_demand(self, *, launch=False):
+            from . import romm_on_demand as demand, romm_on_demand_host as host
+
+            def refuse(code, message):
+                self.close_connection = True
+                lengths = self.headers.get_all("Content-Length", [])
+                if launch and len(lengths) == 1 and re.fullmatch(r"[1-9][0-9]{0,3}", lengths[0]) \
+                        and int(lengths[0]) <= 2048 and not self.headers.get("Transfer-Encoding"):
+                    # Windows can reset a refusal if a small sent body is not read.
+                    self.connection.settimeout(1)
+                    self._drain()
+                return self._account_payload(code, {"error": message})
+
+            token = parse_cookies(self.headers.get("Cookie", "")).get(SESSION_COOKIE)
+            # Use only a local password session on the dedicated backend.
+            # Do not combine asserted SSO roles and an unrelated local cookie.
+            admin = (service.auth.enabled and service.auth.check_local_play_session(token)
+                     and service.account_inbox is None and service.sso is None
+                     and service.oidc is None)
+            if not host.browser_allowed(connection=self.connection, server=self.server.server_address,
+                                          peer=self.client_address[0], headers=self.headers,
+                                          interactive_admin=admin, mutation=launch):
+                return refuse(403, "Local browser sign-in required.")
+            if not service.downloads_allowed():
+                return refuse(403, "Downloads are disabled by this ROMarr build.")
+            from . import host_companion
+            settings = host.config(service._env)
+            if settings is None or not host_companion.on_demand_enabled(service.store.path.parent):
+                return refuse(404, "Local RomM-on-Demand is not enabled.")
+            if launch:
+                request, error = self._account_request_json()
+                if error:
+                    return self._account_payload(error[0], {"error": error[1]})
+            else:
+                query = parse_qs(urlparse(self.path).query)
+                request = {k: values[0] for k, values in query.items() if len(values) == 1}
+            job = request.pop("job_id", "") if not launch else ""
+            if ((job and not re.fullmatch(r"[A-Za-z0-9_-]{32}", job))
+                    or set(request) != {"game_id", "library_id"}
+                    or not all(isinstance(v, str) for v in request.values())):
+                return self._account_payload(400, {"error": "Choose one RomM library game."})
+            game = host.select_game(settings, service.game_libraries, service._library_cache[0] or [],
+                                    request["game_id"], request["library_id"])
+            platform = service._slug_of(game) if game is not None else ""
+            if game is None or platform not in demand.PLATFORMS:
+                return self._account_payload(404, {"error": "No supported game in the selected RomM library."})
+            state = service.__dict__.setdefault("_romm_on_demand_launch", host.Launch())
+            owner = (hashlib.sha256(token.encode()).digest(), request["library_id"], request["game_id"])
+            if not launch:
+                status = state.status(owner, job)
+                return (self._account_payload(200, status) if status is not None else
+                        self._account_payload(404, {"error": "Local play job not found."}))
+
+            def work():
+                if (not service.downloads_allowed()
+                        or not host_companion.on_demand_enabled(service.store.path.parent)):
+                    return 1
+                from . import discord_presence
+                runtime = service.runtime_manager()
+
+                def observe(proc):
+                    try:
+                        service.play_time.watch_native(game.name, platform, proc)
+                    finally:
+                        discord_presence.on_launch(service.store.settings, game.name, platform, proc)
+
+                return demand.play(
+                    runtime,
+                    lambda path, slug: demand.NativeEngine(settings["NATIVE_LIBRARY"], settings["NATIVE_SHA256"],
+                                                           path, slug),
+                    target=settings["SERVER"], username=settings["USERNAME"],
+                    password=host.read_password(settings["PASSWORD_FILE"]),
+                    platform=platform, rom_id=int(game.id), on_launch=observe)
+
+            job = state.submit(owner, work)
+            if not job:
+                return self._account_payload(409, {"error": "Another local play request is active."})
+            return self._account_payload(202, {"state": "active", "job_id": job})
+
         def _post(self):
             """Dispatch POST requests, coordinating configuration writes and reloads."""
             route = urlparse(self.path)
+            if route.path == "/api/v1/hub/host-companion":
+                return self._host_companion()
             query = parse_qs(route.query)
             if Handler._is_download_write_path(route.path) and not service.downloads_allowed():
                 return self._refuse_download_write()
+            if route.path == "/api/v1/systems/romm-on-demand":
+                return self._romm_on_demand(launch=True)
             if route.path in ("/api/v1/manualimport/upload/start",
                               "/api/v1/manualimport/upload/finish",
                               "/api/v1/manualimport/upload/discard"):
@@ -21622,8 +21820,19 @@ def make_handler(service: ROMarr):
                         return self._json(401, {"error": "unauthorised",
                                                 "detail": "two-factor code "
                                                           "required or wrong"})
-                token = service.auth.issue_session()
-                return self._send_session(token, {"ok": True})
+                from . import host_companion, romm_on_demand_host as on_demand
+                local_play = (not valid_key and service.auth.enabled
+                              and service.account_inbox is None and service.sso is None
+                              and service.oidc is None and service.oidc_roles is None
+                              and on_demand.browser_allowed(
+                                  connection=self.connection, server=self.server.server_address,
+                                    peer=self.client_address[0], headers=self.headers,
+                                    interactive_admin=True, mutation=True)
+                              and (on_demand.config(service._env) is not None
+                                   or (on_demand.direct_local_requested(service._env)
+                                       and host_companion.reviewed_package_available())))
+                token = service.auth.issue_session(local_play=local_play)
+                return self._send_session(token, {"ok": True}, secure=local_play)
             if route.path == "/api/v1/connection/test" and body.get("type"):
                 # The editor's Test button posts the form it is showing, which
                 # may not be saved yet. Answer for that connection -- not for
@@ -22817,6 +23026,7 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
         import ssl
         try:
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
             context.load_cert_chain(certfile=cert, keyfile=key or None)
             httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
             scheme = "https"

@@ -210,9 +210,9 @@ def test_an_unmonitored_game_is_still_replaced_at_once(tmp_path):
     assert out["regrabbed"] == 1 and out["deferred"] == 0
 
 
-def test_a_deferred_integration_request_is_reported_failed(tmp_path):
-    """The deferred search does not carry the request id, so the request is
-    not left at downloading; it fails as it does when its search finds nothing."""
+def test_a_deferred_integration_request_waits_for_the_backoff(tmp_path):
+    """The request is not left at downloading, and not failed either: it
+    waits, still cancellable, for the Wanted search that will answer it."""
     service, _ = _dying_game(tmp_path)
     assert service.store.claim_seerr_request(
         SeerrRequest("peer-1", "snes", game="Super Metroid", status="searching"))
@@ -222,8 +222,9 @@ def test_a_deferred_integration_request_is_reported_failed(tmp_path):
     assert _sweep_past_the_limit(service)["deferred"] == 1
 
     row = service.store.get_seerr_request("peer-1")
-    assert row.status == "failed"
+    assert row.status == "searching"
     assert "Wanted backoff" in row.error
+    assert service.store.waiting_seerr_requests("super metroid", "snes") == ["peer-1"]
 
 
 def test_deaths_past_the_sweep_replacement_limit_still_count(tmp_path):
@@ -361,7 +362,7 @@ def test_a_refused_hand_off_earlier_in_the_sweep_does_not_skip_the_deferral(tmp_
     assert len(client.added) == grabs
 
 
-def test_every_integration_request_on_a_deferred_game_is_reported_failed(tmp_path):
+def test_every_integration_request_on_a_deferred_game_waits(tmp_path):
     """Two dead downloads of one deferred game, each for its own request."""
     service, _ = _two_deaths_in(tmp_path)
     for request_id in ("peer-1", "peer-2"):
@@ -378,7 +379,8 @@ def test_every_integration_request_on_a_deferred_game_is_reported_failed(tmp_pat
     assert service.retire_dead_downloads()["deferred"] == 1
 
     for request_id in ("peer-1", "peer-2"):
-        assert service.store.get_seerr_request(request_id).status == "failed"
+        assert service.store.get_seerr_request(request_id).status == "searching"
+    assert service.store.waiting_seerr_requests("Super Metroid", "snes") == ["peer-1", "peer-2"]
 
 
 def test_an_import_that_keeps_the_wanted_entry_still_starts_the_count_again(tmp_path):
@@ -404,3 +406,168 @@ def test_the_import_path_ends_the_run_of_deaths():
     marker = 'queue_item.state = "imported" if all_ok else "import-failed"'
     block = source[source.index(marker):source.index(marker) + 400]
     assert "self._note_import_success(queue_item.game, queue_item.platform)" in block
+
+
+# -- #754 follow-ups: the deferred request is carried, and RSS waits too ------
+
+
+def _deferred_request(tmp_path):
+    """A game deferred past the limit with integration request peer-1 waiting on it."""
+    service, client = _dying_game(tmp_path)
+    assert service.store.claim_seerr_request(
+        SeerrRequest("peer-1", "snes", game="Super Metroid", status="searching"))
+    service.request("Super Metroid", "snes", external_request_id="peer-1")
+    assert _sweep_past_the_limit(service)["deferred"] == 1
+    return service, client
+
+
+def _backoff_over(service):
+    """Move the game's last search back far enough that its backoff has ended."""
+    item = wanted(service)
+    item.searched_at = (datetime.now(UTC) - timedelta(days=60)).isoformat(timespec="seconds")
+    assert next_search_due(item.attempts, item.searched_at)
+
+
+def test_the_wanted_search_carries_the_waiting_request(tmp_path):
+    """CodeRabbit on #754: the later search must report to the original request."""
+    service, client = _deferred_request(tmp_path)
+    grabs = len(client.added)
+    _backoff_over(service)
+
+    out = service.search_missing(auto=True)
+
+    assert out["grabbed"] == 1 and len(client.added) == grabs + 1
+    assert service.queue[-1].external_request_id == "peer-1"
+    row = service.store.get_seerr_request("peer-1")
+    assert row.status == "downloading" and row.error == ""
+    assert service.store.waiting_seerr_requests("Super Metroid", "snes") == []
+
+
+def test_the_rss_grab_after_the_backoff_carries_the_waiting_request(tmp_path):
+    service, _ = _deferred_request(tmp_path)
+    _backoff_over(service)
+
+    assert "grabbed 1" in service.rss_sync()
+
+    assert service.queue[-1].external_request_id == "peer-1"
+    assert service.store.get_seerr_request("peer-1").status == "downloading"
+
+
+def test_a_waiting_request_survives_a_restart(tmp_path):
+    """Startup recovery fails a request stuck between releases; one waiting for
+    the backoff is not stuck, because the Wanted search still answers it."""
+    _deferred_request(tmp_path)
+
+    again = svc(tmp_path)
+    again.store.recover_seerr_dispatches()
+
+    row = again.store.get_seerr_request("peer-1")
+    assert row.status == "searching" and "Wanted backoff" in row.error
+    assert again.store.waiting_seerr_requests("Super Metroid", "snes") == ["peer-1"]
+
+
+def test_a_waiting_request_can_be_cancelled_and_is_then_not_carried(tmp_path):
+    service, _ = _deferred_request(tmp_path)
+
+    assert service.store.cancel_seerr_request("peer-1") == "cancelled"
+
+    assert service.store.waiting_seerr_requests("Super Metroid", "snes") == []
+    _backoff_over(service)
+    service.search_missing(auto=True)
+    assert service.queue[-1].external_request_id == ""
+    assert service.store.get_seerr_request("peer-1").status == "cancelled"
+
+
+def test_a_cancelled_request_is_not_put_back_to_waiting(tmp_path):
+    service, _ = _dying_game(tmp_path)
+    assert service.store.claim_seerr_request(
+        SeerrRequest("peer-1", "snes", game="Super Metroid", status="searching"))
+    service.store.update_seerr_request("peer-1", status="cancelled")
+
+    assert service.store.defer_seerr_request("peer-1", "Super Metroid", "snes", "x") is False
+    assert service.store.get_seerr_request("peer-1").status == "cancelled"
+
+
+def test_an_import_answers_every_request_waiting_on_the_game(tmp_path, monkeypatch):
+    """The import that fulfils the game also answers requests still waiting on it."""
+    from romarr import app
+    from romarr.library import ImportResult
+
+    root = tmp_path / "library"
+    root.mkdir()
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"),
+                      "LIBRARY_KIND": "folder", "LIBRARY_PATH": str(root)})
+    service.store.put_item("libraries", {"type": "folder", "name": "Shelf", "enable": True,
+                                         "path": str(root), "is_default": True})
+    service.reload_libraries()
+    for request_id in ("carried", "also-waiting", "elsewhere"):
+        assert service.store.claim_seerr_request(
+            SeerrRequest(request_id, "gb", game="Game", status="searching"))
+    service.store.defer_seerr_request("also-waiting", "Game", "gb", "waiting")
+    service.store.defer_seerr_request("elsewhere", "Other Game", "gb", "waiting")
+    service.store.update_seerr_request("carried", status="downloading")
+    source = tmp_path / "download.gb"
+    source.write_bytes(b"payload")
+    service.queue.append(QueueItem("Game", "gb", "bundle", 1, "grabbed",
+                                   download_id="qbit-tag:job", external_request_id="carried"))
+
+    class Client:
+        """A client with one finished download."""
+
+        configured = True
+
+        def completed(self):
+            return [{"id": "qbit-tag:job", "name": "bundle", "content_path": str(source)}]
+
+    service.clients = [Client()]
+    (root / "game.gb").write_bytes(b"rom")
+    monkeypatch.setattr(app, "import_rom", lambda *a, **kw: [ImportResult(True, root / "game.gb")])
+    monkeypatch.setattr(service, "reconcile_platform", lambda *a: None)
+    monkeypatch.setattr(service.library_for("gb")[1], "rescan", lambda *a: None)
+
+    assert service.import_finished()[0]["ok"]
+
+    for request_id in ("carried", "also-waiting"):
+        row = service.store.get_seerr_request(request_id)
+        assert row.status == "available" and row.assets == [str(root / "game.gb")]
+    assert service.store.get_seerr_request("elsewhere").status == "searching"
+    assert service.store.waiting_seerr_requests("Game", "gb") == []
+
+
+def test_rss_does_not_grab_a_deferred_game_before_its_backoff(tmp_path):
+    """CodeRabbit on #754: RSS must not undo the deferral."""
+    service, client = _deferred_request(tmp_path)
+    grabs = len(client.added)
+
+    message = service.rss_sync()
+
+    assert len(client.added) == grabs
+    assert "grabbed 0" in message and "1 waiting out backoff" in message
+
+
+def test_automatic_paths_skip_a_deferred_game(tmp_path):
+    service, client = _deferred_request(tmp_path)
+    grabs = len(client.added)
+
+    assert service._automatic_request("Super Metroid", "snes")["deferred"] is True
+    pick = dead_posts(10)[-1]
+    assert service._automatic_grab(pick, "Super Metroid", "snes")["deferred"] is True
+    assert len(client.added) == grabs
+
+
+def test_the_scheduled_search_does_not_run_before_the_backoff(tmp_path):
+    service, client = _deferred_request(tmp_path)
+    grabs = len(client.added)
+
+    out = service.search_missing(auto=True)
+
+    assert out["searched"] == 0 and len(client.added) == grabs
+
+
+def test_a_manual_request_still_grabs_a_deferred_game(tmp_path):
+    """Only automatic grabs wait; the user asking again is consent."""
+    service, client = _deferred_request(tmp_path)
+    grabs = len(client.added)
+
+    assert service.request("Super Metroid", "snes")["ok"] is True
+    assert len(client.added) == grabs + 1
