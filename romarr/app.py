@@ -1053,7 +1053,13 @@ class ROMarr:
         self.grab_pacer.start(url)
         try:
             if callable(local_fetch) and local_fetch(url):
-                torrent = self.prowlarr.fetch_torrent(url)
+                since = self.indexer_status.now()
+                try:
+                    torrent = self.prowlarr.fetch_torrent(url)
+                except ProwlarrDownloadError as err:
+                    self._note_torrent_fetch(pick, since, err)
+                    raise
+                self._note_torrent_fetch(pick, since)
                 ok = (client.add(torrent, category=cat) if isinstance(torrent, str)
                       else client.add_torrent_file(torrent, category=cat))
             else:
@@ -4456,8 +4462,9 @@ class ROMarr:
         except ValueError:   # a hand-edited state file
             return DEFAULT_PARTS
 
-    #: Releases one request tries when the indexer refuses the NZB. Sonarr and
-    #: Radarr move on to the next release in the same pass; this bounds it.
+    #: Releases one request tries when the indexer refuses the NZB or torrent.
+    #: Sonarr and Radarr move on to the next release in the same pass; this
+    #: bounds it.
     MAX_GRAB_ATTEMPTS_PER_REQUEST = 3
 
     #: Seconds between two grabs from one host (GrabPacer), Sonarr's figure.
@@ -4547,14 +4554,14 @@ class ROMarr:
                                external_request_id=external_request_id, parts=asked,
                                next_on_refusal=more)
             counted = result.pop("attempt_counted", False)
-            if result.get("ok") or not result.get("nzb_refused") or not more:
-                if refusal and not result.get("ok") and not result.get("nzb_refused"):
+            if result.get("ok") or not result.get("indexer_refused") or not more:
+                if refusal and not result.get("ok") and not result.get("indexer_refused"):
                     self._settle_refusal(game, platform.slug, refusal, result,
                                          external_request_id, counted=counted)
                 return result
             refusal = result.get("error", "") or "the indexer refused the grab"
-            # The indexer would not hand over the NZB: like Sonarr and Radarr,
-            # move on to the next best release from the same search. A
+            # The indexer would not hand over the NZB or torrent: like Sonarr
+            # and Radarr, move on to the next best release from the same search. A
             # refusing indexer is backing off now, so its releases drop out,
             # and so do releases with no link, which could not be grabbed.
             remaining = [r for r in self.indexer_status.available(releases)
@@ -4854,7 +4861,7 @@ class ROMarr:
                                                 error=detail, status="failed",
                                                 only_if_not_cancelled=True)
         result = {"ok": False, "release": pick.title, "seeders": pick.seeders,
-                  "error": detail, "nzb_refused": True}
+                  "error": detail, "indexer_refused": True}
         if not next_on_refusal:
             result["attempt_counted"] = True
         return result
@@ -4892,7 +4899,7 @@ class ROMarr:
         failure_detail = f"{client.name} rejected the release"
         release_fault = True
         gone_nzb = False
-        nzb_refused = False
+        indexer_refused = False
         fetch_started = None
         required_file = bool(getattr(pick, "file_selection_required", False))
         selected_file = str(getattr(pick, "torrent_file_path", "") or "")
@@ -4932,13 +4939,19 @@ class ROMarr:
             # Prowlarr's authenticated URL is LAN-only and contains its API
             # key. Fetch it here, then upload only the .torrent bytes to the
             # download client; never give an external client that URL.
+            since = self.indexer_status.now()
             try:
                 torrent = self.prowlarr.fetch_torrent(pick.download_url)
             except ProwlarrDownloadError as err:
                 ok, download_id = False, ""
-                release_fault = False
                 failure_detail = str(err)
+                # Gone (404/410) is the release's fault and is blocklisted, as
+                # a gone NZB is, or every search would pick it again.
+                gone_nzb = release_fault = err.status in (404, 410)
+                # Refused, or gone: a request moves on to its next release.
+                indexer_refused = bool(self._note_torrent_fetch(pick, since, err)) or gone_nzb
             else:
+                self._note_torrent_fetch(pick, since)
                 # Prowlarr may answer a .torrent request with a terminal magnet
                 # redirect. Keep the safe local fetch path, then pass that URI
                 # to the client instead of treating it as torrent bytes.
@@ -4978,7 +4991,7 @@ class ROMarr:
                 # says nothing about the release, so it is not blocklisted.
                 failure_detail, release_fault = refusal.detail, refusal.unavailable
                 gone_nzb = refusal.unavailable
-                nzb_refused = True
+                indexer_refused = True
                 if not refusal.unavailable:
                     backoff = self.indexer_status.record_failure(
                         getattr(pick, "indexer", ""), refusal.retry_after)
@@ -5038,7 +5051,7 @@ class ROMarr:
             self.indexer_status.record_success(getattr(pick, "indexer", ""),
                                                since=fetch_started)
         # The caller trying the next release settles this refusal itself.
-        settled_by_caller = not ok and next_on_refusal and nzb_refused
+        settled_by_caller = not ok and next_on_refusal and indexer_refused
         if ok:
             if external_request_id:
                 self.store.update_seerr_request(external_request_id,
@@ -5078,8 +5091,8 @@ class ROMarr:
         result = {"ok": ok, "release": pick.title, "seeders": pick.seeders}
         if not ok:
             result["error"] = failure_detail
-            if nzb_refused:
-                result["nzb_refused"] = True
+            if indexer_refused:
+                result["indexer_refused"] = True
             if not settled_by_caller:
                 # Counted on Wanted here: `request` must not count it again.
                 result["attempt_counted"] = True
@@ -14301,6 +14314,32 @@ class ROMarr:
         blocked = {self.indexer_status.key(name) for name in self.indexer_status.blocked()}
         return [(getattr(i, "name", "indexer"), i) for i in getattr(self, "indexers", [])
                 if self.indexer_status.key(getattr(i, "name", "")) not in blocked]
+
+    def _note_torrent_fetch(self, pick, since: float, err=None) -> float:
+        """Count a .torrent fetched through Prowlarr for or against its indexer.
+
+        Prowlarr answers an indexer's failure with 500, and 429 with a
+        Retry-After for the indexer's own 429, while it has the indexer
+        disabled, or at its grab limit: those back the indexer off as a
+        refused NZB does. Its other answers are about ROMarr's request, not
+        the indexer: 400 a bad link, 401 or 403 a wrong API key, 404 and 410
+        a release or indexer that is gone. A failure to reach Prowlarr or a
+        bad file is not the indexer's either. A fetched torrent steps the
+        indexer down. Returns the backoff in seconds, 0 when the indexer was
+        not backed off.
+        """
+        indexer = getattr(pick, "indexer", "") or ""
+        if err is None:
+            self.indexer_status.record_success(indexer, since=since)
+            return 0.0
+        status = getattr(err, "status", None)
+        if not status or (status != 429 and status < 500):
+            return 0.0
+        backoff = self.indexer_status.record_failure(indexer, getattr(err, "retry_after", None))
+        if backoff:
+            log.warning("indexer %s refused a torrent download; leaving it out of "
+                        "automatic grabs for %ds", indexer or "?", backoff)
+        return backoff
 
     def _note_indexer_search(self, name: str, since: float,
                              err: BaseException | None = None) -> None:

@@ -644,7 +644,7 @@ def test_an_indexer_that_backed_off_during_the_wait_is_not_contacted(tmp_path):
     service.grab_pacer = Pacer()
     result = service.grab(pick, "Super Metroid", "snes")
 
-    assert result["ok"] is False and result["nzb_refused"] is True
+    assert result["ok"] is False and result["indexer_refused"] is True
     assert "backing off" in result["error"]
     assert indexers.fetches == []
     assert service.store.wanted[0].game == "Super Metroid"

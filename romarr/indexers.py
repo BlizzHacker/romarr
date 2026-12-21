@@ -169,7 +169,20 @@ def _raise_for_newznab_error(response) -> None:
 
 
 class ProwlarrDownloadError(ValueError):
-    """A Prowlarr torrent could not be fetched safely."""
+    """A Prowlarr torrent could not be fetched safely.
+
+    ``status`` is the HTTP error Prowlarr answered with, when that was the
+    reason, and ``retry_after`` its Retry-After in seconds: Prowlarr passes
+    on an indexer's refusal, and answers 429 itself while it has the indexer
+    disabled.
+    """
+
+    def __init__(self, message: str, *, status: int | None = None,
+                 retry_after: float | None = None):
+        """Keep the reason, and the HTTP answer when there was one."""
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
 
 
 def _close_response(response) -> None:
@@ -678,9 +691,12 @@ class Prowlarr:
                 current = urljoin(current, location)
                 continue
             if not response.ok:
+                from .downloaders import retry_after_seconds
+
                 _close_response(response)
                 raise ProwlarrDownloadError(
-                    f"Prowlarr torrent request failed with HTTP {response.status_code}")
+                    f"Prowlarr torrent request failed with HTTP {response.status_code}",
+                    status=response.status_code, retry_after=retry_after_seconds(response))
             length = (getattr(response, "headers", {}) or {}).get("Content-Length")
             if length:
                 try:

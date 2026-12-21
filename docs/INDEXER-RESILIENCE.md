@@ -41,6 +41,17 @@ lacks. NZBGet is always handed the URL. NZBVortex takes no URLs, so ROMarr
 fetches the NZB for it too, but an indexer error there fails the grab without
 telling a gone NZB from a refusal. Neither client reports a refusal.
 
+A .torrent ROMarr fetches through Prowlarr counts the same way. Prowlarr
+answers an indexer's failure with 500, and 429 with a `Retry-After` for the
+indexer's own 429, while it has the indexer disabled, or at its grab limit; any
+of those is the indexer refusing the grab, and a request moves on to its next
+release, as it does after a gone torrent (404 or 410), which is blocklisted
+like a gone NZB. Prowlarr's other answers (400 for a bad link, 401 or 403 for a
+wrong API key) are about ROMarr's request and are not held against the indexer,
+nor is a failure to reach Prowlarr or a file that is not a torrent. Torrents
+from a directly configured indexer are handed to the download client as links,
+so ROMarr does not see the answer.
+
 An indexer that refuses a grab is then left out of automatic grabs (requests,
 Wanted searches, RSS) for a while, on Sonarr and Radarr's schedule: one minute
 after the first refusal, then 5 minutes, 15, 30, 1 hour, 3, 6, 12 and 24 hours
