@@ -599,6 +599,58 @@ def test_http_report_needs_a_credential_and_answers_json(served):
     assert status == 200 and report["status"] in ("ok", "warning", "error")
 
 
+@pytest.mark.parametrize(("report", "outcome", "level"), [
+    ({"ok": True}, "completed", "INFO"),
+    ({"ok": True, "truncated": True}, "partial", "WARNING"),
+    ({"ok": False}, "unavailable", "WARNING"),
+])
+def test_http_library_doctor_logs_scan_outcome(served, monkeypatch, caplog, report, outcome, level):
+    """An explicit scan records its result, never the library data."""
+    from romarr import app
+
+    _service, url = served
+    payload = {**report, "root": "/example/private-library"}
+    monkeypatch.setattr(app, "scan_library_health", lambda *_args, **_kwargs: payload)
+    with caplog.at_level("INFO", logger="romarr.app"):
+        status, body, _headers = _call(url + "/api/v1/doctor/scan?max_files=3", key=KEY)
+    assert status == 200 and json.loads(body) == payload
+    records = [r for r in caplog.records if r.getMessage().startswith("Health Library Doctor scan ")]
+    assert len(records) == 1
+    record = records[0]
+    assert record.levelname == level
+    message = record.getMessage()
+    assert message.startswith(f"Health Library Doctor scan {outcome} (")
+    assert message.endswith(" ms)")
+    assert "/example/private-library" not in message and KEY not in message
+
+
+def test_http_library_doctor_logs_partial_on_directory_read_error(served, monkeypatch, caplog):
+    """An unreadable directory changes logging, not the response or scan limit."""
+    from romarr import library_doctor
+
+    svc, url = served
+    library = Path(svc.library)
+    (library / "visible.nes").write_bytes(b"example")
+    expected = library_doctor.scan_library_health(library)
+    unreadable = str(library / "private-unreadable-folder")
+    real_walk = library_doctor.os.walk
+
+    def walk_with_error(root, *, onerror=None):
+        if Path(root) == library and onerror is not None:
+            onerror(PermissionError(13, "Permission denied", unreadable))
+        yield from real_walk(root, onerror=onerror)
+
+    monkeypatch.setattr(library_doctor.os, "walk", walk_with_error)
+    with caplog.at_level("INFO", logger="romarr.app"):
+        status, body, _headers = _call(url + "/api/v1/doctor/scan", key=KEY)
+    assert status == 200 and json.loads(body) == expected
+    assert expected["total_files"] == 1 and expected["truncated"] is False
+    records = [r for r in caplog.records if r.getMessage().startswith("Health Library Doctor scan ")]
+    assert len(records) == 1 and records[0].levelname == "WARNING"
+    message = records[0].getMessage()
+    assert message.startswith("Health Library Doctor scan partial (") and message.endswith(" ms)")
+    assert unreadable not in message and KEY not in message
+
 @pytest.mark.parametrize("fail", [False, True])
 def test_http_revision_upgrades_logs_scan_outcome(served, monkeypatch, caplog, fail):
     """Log the scan outcome and time without changing its HTTP response."""
@@ -920,3 +972,40 @@ def test_a_lock_swapped_for_a_new_claim_before_the_rename_is_not_deleted(
     result = health.apply_fix(service, "release-update-lock", confirm=True)
     assert result["ok"] is False
     assert (lock / "run_id").read_text() == "brand-new-worker"
+
+
+@pytest.mark.parametrize("failure", ["stat", "cue"])
+def test_library_doctor_reports_skipped_files_to_the_error_callback(tmp_path, monkeypatch, failure):
+    """A file that cannot be stat'ed or a track list that cannot be read makes the scan partial."""
+    from romarr import library_doctor
+
+    root = tmp_path / "library"
+    (root / "psx").mkdir(parents=True)
+    cue = root / "psx" / "Example Game.cue"
+    cue.write_text('FILE "Example Game.bin" BINARY\n')
+    (root / "psx" / "Example Game.bin").write_bytes(b"x" * 16)
+    errors = []
+    if failure == "stat":
+        real_stat = library_doctor.Path.stat
+
+        def stat(self, *args, **kwargs):
+            if self.name == "Example Game.bin":
+                raise PermissionError(13, "Permission denied")
+            return real_stat(self, *args, **kwargs)
+
+        monkeypatch.setattr(library_doctor.Path, "stat", stat)
+    else:
+        real_read = library_doctor.Path.read_text
+
+        def read_text(self, *args, **kwargs):
+            if self.suffix == ".cue":
+                raise PermissionError(13, "Permission denied")
+            return real_read(self, *args, **kwargs)
+
+        monkeypatch.setattr(library_doctor.Path, "read_text", read_text)
+    library_doctor.scan_library_health(root, on_walk_error=errors.append)
+    assert errors and all(isinstance(e, OSError) for e in errors)
+    clean = []
+    monkeypatch.undo()
+    library_doctor.scan_library_health(root, on_walk_error=clean.append)
+    assert clean == []
