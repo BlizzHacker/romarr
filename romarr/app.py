@@ -300,6 +300,21 @@ def redact_query_credentials(value: str) -> str:
     return re.sub(r"([?&])([^=&?\s\"]+)=([^&\s\"]*)", redact, str(value))
 
 
+def loggable_search_error(err: BaseException) -> str:
+    """A failed search's exception for the log, without the request URL.
+
+    A requests error names the URL it failed on, and a Torznab or Newznab
+    indexer's URL carries its API key: only the error's kind and HTTP status
+    are kept. ROMarr's own rate-limit and Newznab errors carry no URL.
+    """
+    if isinstance(err, (IndexerBackoff, IndexerRefused)):
+        return str(err)
+    if isinstance(err, requests.RequestException):
+        status = getattr(getattr(err, "response", None), "status_code", None)
+        return type(err).__name__ + (f" (HTTP {status})" if isinstance(status, int) else "")
+    return redact_query_credentials(str(err))
+
+
 def category_for(env: dict[str, str], client: str) -> str:
     """The download category for one client, e.g. SABNZBD_CATEGORY.
 
@@ -4341,7 +4356,8 @@ class ROMarr:
                             self._note_indexer_search(label, since)
                     except Exception as err:
                         record_timing(label, int((time.monotonic() - t0) * 1000), 0)
-                        log.warning("%s search failed for %r: %s", label, term, err)
+                        log.warning("%s search failed for %r: %s", label, term,
+                                    loggable_search_error(err))
                         if source is not prowlarr and isinstance(err, requests.RequestException):
                             with timing_lock:
                                 first = label not in failed
@@ -5223,7 +5239,7 @@ class ROMarr:
                 releases = self._search_releases(game, platform)
                 timings = list(getattr(self, "_last_search_timings", []) or [])
         except Exception as err:
-            log.warning("interactive search failed for %r: %s", game, err)
+            log.warning("interactive search failed for %r: %s", game, loggable_search_error(err))
             return {"error": f"search failed: {type(err).__name__}",
                     "game": game, "platform": platform.slug if platform else None,
                     "items": []}

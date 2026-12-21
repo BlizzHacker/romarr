@@ -355,3 +355,34 @@ def test_a_newznab_error_backs_the_indexer_off_through_romarr(tmp_path):
     service._search_releases("Super Metroid", None)
 
     assert service.indexer_status.blocked_for("Direct") == 1200
+
+
+# --- what a failed search logs ----------------------------------------------------
+
+def test_a_failed_search_does_not_log_the_indexers_api_key(tmp_path, caplog):
+    """requests names the URL in its errors, and a Torznab URL carries the key."""
+
+    class Session:
+        def get(self, url, **kw):
+            raise requests.ConnectionError(f"Max retries exceeded with url: {url}")
+
+    service = _romarr(tmp_path)
+    service.indexers = [Torznab(TorznabConfig(name="Direct", base_url="http://indexer/api",
+                                              api_key="SECRETKEY"), session=Session())]
+
+    with caplog.at_level("WARNING"):
+        service._search_releases("Super Metroid", None)
+        service.candidates("Super Metroid", "snes")
+
+    assert "Direct search failed" in caplog.text
+    assert "SECRETKEY" not in caplog.text
+
+
+def test_an_http_error_is_logged_by_its_status():
+    from romarr.app import loggable_search_error
+
+    error = requests.HTTPError("503 Server Error for url: http://indexer/api?apikey=SECRETKEY",
+                               response=Reply(status=503))
+
+    assert loggable_search_error(error) == "HTTPError (HTTP 503)"
+    assert loggable_search_error(IndexerBackoff(60)) == "indexer rate limited; retry in 60 seconds"
