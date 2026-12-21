@@ -41,6 +41,24 @@ page link (for example a Rapidgator page), not only a ready file URL.
 The Deprecated API has **no password**. Never publish port 3128 to the
 internet. Keep it on your LAN or a Docker network that only ROMarr shares.
 
+### Docker (jlesage/jdownloader-2)
+
+The settings are stored in `/config/cfg/org.jdownloader.api.RemoteAPIConfig.json`.
+Edit that file only while JDownloader is stopped, because JDownloader rewrites
+it when it exits:
+
+```json
+{"deprecatedapienabled": true, "deprecatedapilocalhostonly": false, "deprecatedapiport": 3128}
+```
+
+On a brand-new `/config`, start the container once and let JDownloader
+download its update before you edit the file. The image's start script
+expects JDownloader's other settings files to exist once `/config/cfg` does.
+JDownloader opens port 3128 only after the restart that follows its first
+update, so restart the container once more if `jd/version` does not answer.
+Publish the port to your Docker network or LAN only, for example
+`-p 127.0.0.1:3128:3128`.
+
 ## ROMarr fields
 
 | Field | Meaning |
@@ -60,6 +78,15 @@ path, nothing else is needed. If they mount it at different paths, set:
 
 - **Remote Path**: the folder as JDownloader sees it, for example `/output`.
 - **Local Path**: the same folder as ROMarr sees it, for example `/downloads/jdownloader`.
+
+## Tested with
+
+Proved on 2026-12-21 against a real JDownloader 2 (core revision 48637, the
+`jlesage/jdownloader-2:latest` image), driven by ROMarr's own JDownloader
+client at commit 150a383: `jd/version` answers, a link is added as a package
+of ROMarr's own, the finished package's folder is reported, the downloaded
+file's SHA-256 matches the original, and removing the job takes the package
+out of JDownloader.
 
 ## Troubleshooting
 
