@@ -55,6 +55,44 @@ def test_library_rows_say_which_other_platforms_own_the_title(service):
     assert also[("EarthBound", "snes")] == []
 
 
+def test_titles_are_folded_once_per_library_not_once_per_page(service, monkeypatch):
+    """On a 100,000-game library this was most of every page request."""
+    service.library_view(platform="", limit=50)
+    folded = []
+    fold = ROMarr._title_key
+    monkeypatch.setattr(ROMarr, "_title_key",
+                        staticmethod(lambda value: folded.append(value) or fold(value)))
+    out = service.library_view(platform="", limit=1)
+    assert len(folded) <= 1, "only the row on the page"
+    assert out["items"][0]["also_on"] == ["nds"]
+
+
+def test_a_new_library_replaces_what_is_owned(service):
+    """A refresh that adds and drops games is seen by the next page."""
+    assert service._game_state("EarthBound", "snes") == "library"
+    service._publish_library([
+        Game("1", "Chrono Trigger", "Super Nintendo", platform_slug="snes"),
+        Game("5", "Chrono Trigger", "Game Boy Advance", platform_slug="gba"),
+    ], "", partial=False)
+    also = {g["platform_slug"]: g.get("also_on", [])
+            for g in service.library_view(limit=50)["items"]}
+    assert also == {"snes": ["gba"], "gba": ["snes"]}
+    assert service._game_state("EarthBound", "snes") == ""
+
+
+def test_identified_titles_count_only_where_they_are_asked_for(service):
+    """A folder game's provider title answers lookups, not the shelf's own names."""
+    service._library_cache = ([
+        Game("1", "ct-usa", "Super Nintendo", platform_slug="snes",
+             identified_title="Chrono Trigger"),
+        Game("2", "Chrono Trigger", "Nintendo DS", platform_slug="nds", origin="cloud"),
+    ], 0, "")
+    assert service._owned_keys() == {("ctusa", "snes")}
+    assert service._owned_keys(include_identified=True) == {
+        ("ctusa", "snes"), ("chronotrigger", "snes")}
+    assert service._owned_platforms_by_title() == {"ctusa": {"snes"}}
+
+
 def test_game_page_card_offers_only_platforms_the_game_is_not_on():
     node = shutil.which("node")
     if not node:
