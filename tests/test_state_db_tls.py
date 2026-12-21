@@ -34,9 +34,9 @@ def test_mysql_bad_options_are_refused(query):
         parse_url(f"mysql://u:p@db/romarr?{query}")
 
 
-def test_sqlite_refuses_options():
-    with pytest.raises(ValueError):
-        parse_url("sqlite:////config/romarr.db?sslmode=require")
+def test_sqlite_path_with_a_question_mark_is_still_a_path():
+    """SQLite takes no options: a '?' stays part of the file name, as before #752."""
+    assert parse_url("sqlite:////config/what?.db").path == "/config/what?.db"
 
 
 class _Cursor:

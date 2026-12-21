@@ -152,8 +152,8 @@ def parse_url(raw: str) -> DatabaseURL:
     if kind == "sqlite":
         # SQLAlchemy's convention: sqlite:///relative.db and
         # sqlite:////absolute/path.db (four slashes for an absolute path).
-        if parts.query:
-            raise ValueError("sqlite:// takes no options after '?'")
+        # The whole remainder is the path, as before: SQLite takes no TLS
+        # options, and a literal '?' in a file name keeps working.
         path = unquote(text.split("://", 1)[1])
         if path.startswith("/"):
             path = path[1:]
