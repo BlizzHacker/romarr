@@ -1201,8 +1201,24 @@ class Store:
         self.save()
         return item
 
+    def remove_queue_rows(self, unwanted) -> int:
+        """Drop every queue row `unwanted(row)` is true for; return how many went.
+
+        Read and replaced under one lock. Filtering a copy and handing it to
+        `set_queue` lost any row a grab added in between, and a finished
+        download with no row is never imported.
+        """
+        with self._lock:
+            kept = [row for row in self.queue if not unwanted(row)]
+            removed = len(self.queue) - len(kept)
+            if removed:
+                self.queue = kept
+        if removed:
+            self.save()
+        return removed
+
     def set_queue(self, items) -> None:
-        """Replace the whole queue -- what remove, retry and clear do."""
+        """Replace the whole queue. To drop rows, use `remove_queue_rows`."""
         with self._lock:
             self.queue = list(items)
         self.save()

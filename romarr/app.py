@@ -5849,9 +5849,8 @@ class ROMarr:
                     return {"ok": False, "error": str(exc)}
                 return {"ok": bool(ok), "message": "Retained torrent resumed. Retry the pending grab." if ok else "Downloader refused to resume"}
         if action == "remove":
-            with self._lock:
-                self.queue = [q for n, q in enumerate(self.queue)
-                              if n != index]
+            if not self.store.remove_queue_rows(lambda row: row is item):
+                return {"ok": False, "error": "no such queue item"}
             return {"ok": True, "removed": True}
         if action == "retry" and (item.import_intent or item.state in ("import-failed", "import-review")):
             item.state = "grabbed"
@@ -5860,9 +5859,9 @@ class ROMarr:
         if action == "retry":
             # Drop the stale row first so the retry's outcome is the only
             # one for this game, then run the same request a person would.
-            with self._lock:
-                self.queue = [q for n, q in enumerate(self.queue)
-                              if n != index]
+            # Already gone means another click or a sweep has dealt with it.
+            if not self.store.remove_queue_rows(lambda row: row is item):
+                return {"ok": False, "error": "no such queue item"}
             return self.request(item.game, item.platform)
         return {"ok": False, "error": f"unknown action {action!r}"}
 
@@ -5873,13 +5872,7 @@ class ROMarr:
         failures whose reason you have read, and removing them one by one is
         busywork.
         """
-        with self._lock:
-            before = len(self.queue)
-            if state:
-                self.queue = [q for q in self.queue if q.state != state]
-            else:
-                self.queue = []
-            removed = before - len(self.queue)
+        removed = self.store.remove_queue_rows(lambda row: not state or row.state == state)
         return {"ok": True, "removed": removed}
 
     def grab_candidate(self, release_id: str, platform_name: str = "") -> dict:
@@ -7560,11 +7553,7 @@ class ROMarr:
                 when = when.replace(tzinfo=timezone.utc)
             return when.timestamp() <= cutoff
 
-        with self._lock:
-            before = len(self.queue)
-            self.queue[:] = [q for q in self.queue if not (q.state == "imported" and old(q))]
-            removed = before - len(self.queue)
-        return removed
+        return self.store.remove_queue_rows(lambda row: row.state == "imported" and old(row))
 
     def _retire_dead_downloads(self) -> dict:
         """Blocklist downloads that died, then grab the next best release.
