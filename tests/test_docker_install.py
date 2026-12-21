@@ -366,7 +366,8 @@ def test_trivy_post_publish_scan_is_decided_per_image():
         assert push < body.index("      - name: Attest build provenance") < record < upload
         assert "DIGEST: ${{ steps.push.outputs.digest }}" in body[record:upload]
         assert f"name: published-{image}-${{{{ github.run_attempt }}}}" in body[upload:]
-        assert body[record:upload].count("if: github.event_name == 'push' && github.ref == 'refs/heads/main'") == 1
+        gate = "if: always() && steps.push.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        assert body[record:upload].count(gate) == 1 and body[upload:].count(gate) >= 1
     items = steps.split("\n      - ")
     decide = items[0]
     assert "id: published" in decide
