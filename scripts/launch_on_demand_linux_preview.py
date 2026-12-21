@@ -21,9 +21,9 @@ IDLE_TIMEOUT = 60.0
 class PreviewTLSServer(ThreadingHTTPServer):
     """Loopback HTTPS server whose TLS handshake runs in the worker thread.
 
-    Wrapping the listening socket would make accept() perform the handshake on
-    the serving thread, so one stalled client could block every other one.
-    Here accept() returns the plain socket and each worker does a bounded
+    The listening socket is wrapped with do_handshake_on_connect=False, so
+    accept() on the serving thread never waits on a client's handshake; one
+    stalled client cannot block the others. Each worker completes a bounded
     handshake before handing the connection to the request handler.
     """
 
@@ -31,26 +31,17 @@ class PreviewTLSServer(ThreadingHTTPServer):
 
     def __init__(self, address, handler, context: ssl.SSLContext):
         super().__init__(address, handler, bind_and_activate=False)
-        self.tls_context = context
+        self.socket = context.wrap_socket(
+            self.socket, server_side=True, do_handshake_on_connect=False)
 
     def finish_request(self, request, client_address):
-        request.settimeout(HANDSHAKE_TIMEOUT)
         try:
-            secured = self.tls_context.wrap_socket(
-                request, server_side=True, do_handshake_on_connect=False)
+            request.settimeout(HANDSHAKE_TIMEOUT)
+            request.do_handshake()
+            request.settimeout(IDLE_TIMEOUT)
         except (OSError, ssl.SSLError):
             return
-        try:
-            secured.do_handshake()
-            secured.settimeout(IDLE_TIMEOUT)
-            super().finish_request(secured, client_address)
-        except (OSError, ssl.SSLError):
-            pass
-        finally:
-            try:
-                secured.close()
-            except OSError:
-                pass
+        super().finish_request(request, client_address)
 
 
 def private_home(path: Path, *, create: bool = False) -> Path:
