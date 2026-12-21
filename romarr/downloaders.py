@@ -54,7 +54,7 @@ from .mdm import (
     MdmTorrentClient,
     MdmTorrentConfig,
 )
-from .nntp import BuiltinNzbClient, BuiltinNzbConfig
+from .nntp import BuiltinNzbClient, BuiltinNzbConfig, _origin_key
 
 log = logging.getLogger(__name__)
 
@@ -176,6 +176,31 @@ def _newznab_refusal(data: bytes, retry_after: float | None = None) -> GrabRefus
     return GrabRefusal(f"{reason} (newznab error {code})", retry_after=retry_after)
 
 
+#: Redirects followed for one NZB when each is checked (`redirect_allowed`).
+_MAX_NZB_REDIRECTS = 5
+
+
+def _get_checking_redirects(get_fn, url: str, *, timeout: float, allowed):
+    """GET ``url``, following a redirect only where ``allowed(target)`` says so.
+
+    Returns the final response, or None when a redirect goes somewhere not
+    allowed (or there are too many): the caller then hands over the URL.
+    """
+    current = url
+    for _ in range(_MAX_NZB_REDIRECTS + 1):
+        response = get_fn(current, timeout=timeout, stream=True, allow_redirects=False)
+        status = int(getattr(response, "status_code", 200) or 200)
+        location = str((getattr(response, "headers", None) or {}).get("Location") or "").strip()
+        if status not in (301, 302, 303, 307, 308) or not location:
+            return response
+        with suppress(Exception):
+            response.close()
+        current = urljoin(current, location)
+        if not allowed(current):
+            return None
+    return None
+
+
 def _fetch_nzb_for_upload(
     session,
     url: str,
@@ -183,6 +208,7 @@ def _fetch_nzb_for_upload(
     timeout: float,
     client_name: str,
     max_bytes: int = _MAX_NZB_UPLOAD_BYTES,
+    redirect_allowed=None,
 ) -> bytes | None:
     """Fetch an NZB over HTTP(S) so the download client receives bytes instead of a URL.
 
@@ -191,6 +217,9 @@ def _fetch_nzb_for_upload(
     redirects to). Fetching the NZB in ROMarr and uploading it directly means
     only ROMarr needs access to Prowlarr and the indexer (#391). The URL
     carries the indexer API key, so it is never logged.
+
+    ``redirect_allowed``, when given, is asked about every redirect before it
+    is followed; one it refuses hands the client the URL.
 
     Returns None when the client should be handed the URL instead. Raises
     NzbDownloadRefused when the indexer answered with an HTTP error or a
@@ -203,7 +232,15 @@ def _fetch_nzb_for_upload(
     if not callable(get_fn):
         return None
     try:
-        response = get_fn(url, timeout=timeout, stream=True)
+        if redirect_allowed is None:
+            response = get_fn(url, timeout=timeout, stream=True)
+        else:
+            response = _get_checking_redirects(get_fn, url, timeout=timeout,
+                                               allowed=redirect_allowed)
+            if response is None:
+                log.warning("%s: the nzb link redirects outside the configured indexers; "
+                            "handing over the url", client_name)
+                return None
         response.raise_for_status()
         chunks: list[bytes] = []
         total = 0
@@ -507,6 +544,37 @@ class NZBGet:
     def __init__(self, config: NzbgetConfig, session: requests.Session | None = None):
         self._config = config
         self._session = session or requests.Session()
+        self._added = threading.local()
+        #: The configured Prowlarr and indexer URLs ROMarr may fetch NZBs from,
+        #: set by ROMarr as for the built-in NNTP client.
+        self.allowed_origins_provider = None
+
+    def _fetches(self, url: str) -> bool:
+        """Whether ROMarr fetches this NZB itself rather than handing NZBGet the URL.
+
+        Only from a configured Prowlarr or indexer origin: a link a search
+        result or a paste supplies is not requested from ROMarr's network, and
+        NZBGet fetches it from its own, as it always has.
+        """
+        target = _origin_key(url)
+        provider = self.allowed_origins_provider
+        if target is None or not callable(provider):
+            return False
+        try:
+            origins = list(provider() or ())
+        except Exception:  # noqa: BLE001 - no list means no fetch
+            return False
+        return any(_origin_key(str(origin)) == target for origin in origins)
+
+    #: The GrabRefusal from the last `add` on this thread, or None.
+    @property
+    def last_refusal(self) -> GrabRefusal | None:
+        return getattr(self._added, "refusal", None)
+
+    #: Whether the last `add` on this thread fetched the NZB itself (not by URL).
+    @property
+    def last_fetched_nzb(self) -> bool:
+        return getattr(self._added, "fetched", False)
 
     @property
     def configured(self) -> bool:
@@ -536,7 +604,31 @@ class NZBGet:
         return bool(self.configured and self._rpc("version"))
 
     def add(self, url: str, *, name: str = "") -> bool:
-        """Queue an NZB by URL; NZBGet fetches it."""
+        """Fetch the NZB and upload it, falling back to the URL, as SABnzbd does (#391).
+
+        Sonarr fetches the NZB itself for every usenet client, so the indexer's
+        answer is seen: an NZB the indexer refused is never handed to NZBGet
+        as a URL (it would only take the same answer back to the indexer), and
+        `last_refusal` says why. When ROMarr cannot reach the URL, or gets a
+        page that is not an NZB, NZBGet is handed the URL as before. So is a
+        link outside the configured Prowlarr and indexer origins (`_fetches`).
+        """
+        self._added.refusal = None
+        self._added.fetched = False
+        if not self.configured:
+            return False
+        if not self._fetches(url):
+            return self._append(url, name)
+        try:
+            data = _fetch_nzb_for_upload(self._session, url, timeout=self._config.timeout,
+                                         client_name="nzbget",
+                                         redirect_allowed=self._fetches)
+        except NzbDownloadRefused as refused:
+            self._added.refusal = refused.refusal
+            return False
+        self._added.fetched = data is not None
+        if data is not None:
+            return self.add_nzb(data, name=name)
         return self._append(url, name)
 
     def add_nzb(self, data: bytes, *, name: str = "") -> bool:

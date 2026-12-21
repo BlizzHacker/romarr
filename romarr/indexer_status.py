@@ -4,8 +4,8 @@ An indexer that refuses an NZB or torrent download (an HTTP error such as a
 429 for a used up grab quota, or a Newznab error document) is left out of
 automatic grabs for a while, so the next pick goes to another indexer instead
 of into the same refusal, and out of searches and RSS (Prowlarr.search asks
-for the other indexers; ROMarr skips a directly configured one). Of the
-usenet clients only SABnzbd reports a refusal: NZBGet is handed the URL, and
+for the other indexers; ROMarr skips a directly configured one). SABnzbd and
+NZBGet grabs report a refusal (ROMarr fetches the NZB for them);
 NZBVortex's own fetch does not classify the indexer's answer. A .torrent
 ROMarr fetches through Prowlarr reports one too. The rules are the ones in
 Sonarr's ProviderStatusServiceBase and EscalationBackOff:
