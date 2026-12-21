@@ -106,6 +106,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           DOCKER_RUN_ID: ${{ github.event.workflow_run.id }}
+          DOCKER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           DOCKER_JOB: ${{ matrix.docker_job }}
         run: |
           set -euo pipefail
@@ -113,9 +114,10 @@ jobs:
             echo "scan=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          [[ "$DOCKER_RUN_ID" =~ ^[0-9]+$ ]]
-          # The latest attempt's jobs; docker.yml has three, well under a page.
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DOCKER_RUN_ID/jobs?per_page=100" > "$RUNNER_TEMP/docker-jobs.json"
+          [[ "$DOCKER_RUN_ID" =~ ^[0-9]+$ && "$DOCKER_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          # The jobs of the attempt that triggered this run, not of a later
+          # re-run; docker.yml has three jobs, well under a page.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DOCKER_RUN_ID/attempts/$DOCKER_RUN_ATTEMPT/jobs?per_page=100" > "$RUNNER_TEMP/docker-jobs.json"
           pushed=$(python3 - "$RUNNER_TEMP/docker-jobs.json" "$DOCKER_JOB" <<'PY'
           import json, sys
           jobs = json.load(open(sys.argv[1]))["jobs"]

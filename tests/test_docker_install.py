@@ -363,6 +363,8 @@ def test_trivy_post_publish_scan_is_decided_per_image():
         assert "      - name: Build and push\n" in body
     items = steps.split("\n      - ")
     assert "id: published" in items[0] and '"Build and push"' in items[0]
+    assert "/attempts/$DOCKER_RUN_ATTEMPT/jobs" in items[0]
+    assert "DOCKER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}" in items[0]
     assert len(items) == 4  # decide, checkout, scan, upload
     for item in items[1:]:
         assert "\n        if: steps.published.outputs.scan == 'true'\n" in item
