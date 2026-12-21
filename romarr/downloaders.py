@@ -716,11 +716,13 @@ class NZBGet:
             filename, content, self._config.category, 0,
             False, False, "", 0, "SCORE", [],
         ])
-        # A new-enough NZBGet returns the new id; anything falsy is a refusal.
-        if not result:
+        # A new-enough NZBGet returns a positive integer NZBID; 0, negative,
+        # or falsy values are refusals (legacy servers may return True).
+        is_int = isinstance(result, int) and not isinstance(result, bool)
+        if not result or (is_int and result <= 0):
             log.warning("nzbget rejected the nzb")
             return False
-        self._added.job_id = str(result) if isinstance(result, int) and not isinstance(result, bool) else ""
+        self._added.job_id = str(result) if is_int else ""
         return True
 
     def completed(self, timeout: float | None = None) -> list[dict]:

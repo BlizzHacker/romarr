@@ -4256,12 +4256,14 @@ class ROMarr:
                 ))
                 continue
             raw_play = str(extra.get("play_url") or "").strip()
-            parsed_play = urlparse(raw_play) if raw_play else None
-            safe_play = (
-                raw_play
-                if parsed_play is not None and parsed_play.scheme == "https" and bool(parsed_play.hostname)
-                else ""
-            )
+            safe_play = ""
+            if raw_play:
+                try:
+                    parsed_play = urlparse(raw_play)
+                    if parsed_play.scheme == "https" and parsed_play.hostname:
+                        safe_play = parsed_play._replace(scheme="https").geturl()
+                except ValueError:
+                    safe_play = ""
             out.append(Release(
                 title=row["title"],
                 size=int(row.get("size_bytes") or 0),
