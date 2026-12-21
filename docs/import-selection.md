@@ -25,12 +25,17 @@ newly discovered files. Imports with a saved selection retain the original
 download, including excluded members. This does not change torrent file priority
 or selectively download archive members.
 
-API clients can GET `/api/v1/queue/import-plan?index=0` for a read-only plan and
-POST `/api/v1/queue/import-plan` with `index`, `confirm: true`, the returned
+API clients can GET `/api/v1/queue/import-plan?id=<id>` for a read-only plan and
+POST `/api/v1/queue/import-plan` with `id`, `confirm: true`, the returned
 `token`, `mode` (`single` or `collection`) and `choices` entries containing
 `primary` and `role` (`base`, `update`, `dlc`, `additional-game`). The next import
-sweep uses exactly those game sets. Queue indices should be refreshed before
-submission; the source token is validated again at publication.
+sweep uses exactly those game sets. The source token is validated again at
+publication.
+
+`id` is the row's `id` in GET `/api/v1/queue`; it stays the same while other rows
+come and go. `POST /api/v1/queue/action` takes it too. Both still accept `index`,
+the row's position, from clients written before rows had ids. A position can name
+another row as soon as the queue changes, so prefer `id`.
 
 ## Switch packages targeting RomM
 

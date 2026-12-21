@@ -10361,16 +10361,16 @@ RENDER.queue=async()=>{
       <span class="help" style="margin:0">${(d.items||[]).length}${d.max_queue?' / '+d.max_queue:(typeof SETTINGS!=='undefined'&&SETTINGS&&SETTINGS.max_queue?' / '+SETTINGS.max_queue:'')} in flight</span>
     </div>`+(d.items.length?`<table><thead><tr><th>Game</th>
     <th>Platform</th><th>Release</th><th>Seeders</th><th>State</th><th></th></tr></thead><tbody>
-    ${d.items.map((i,n)=>`<tr><td>${esc(i.game)}</td><td>${esc(i.platform)}</td>
+    ${d.items.map(i=>`<tr><td>${esc(i.game)}</td><td>${esc(i.platform)}</td>
       <td>${esc(i.release||'—')}</td><td>${i.seeders||'—'}</td>
       <td><span class="pill ${esc(i.state)}">${esc(i.state)}</span>
       ${Number.isFinite(i.progress)?`<div class="help">${i.progress.toFixed(1)}% · ${i.eta===null?'ETA unknown':Math.ceil(i.eta/60)+' min left'} · ${(i.speed/1048576).toFixed(1)} MB/s</div>`:''}
       ${i.detail?`<div style="color:var(--dim);font-size:11.5px">${esc(i.detail)}</div>`:''}
       </td><td style="text-align:right"><div class="rowact">
-        ${['failed','import-failed'].includes(i.state)?`<button data-qretry="${n}">Retry</button>`:''}
-        ${i.can_preview_import?`<button data-qplan="${n}">Preview import</button>`:''}
-        ${i.selected_file?.hash||i.retained_torrent_hash?`<button data-qresume="${n}">Resume retained torrent</button>`:''}
-        <button data-qremove="${n}">Remove</button></div></td></tr>`).join('')}
+        ${['failed','import-failed'].includes(i.state)?`<button data-qretry="${esc(i.id)}">Retry</button>`:''}
+        ${i.can_preview_import?`<button data-qplan="${esc(i.id)}">Preview import</button>`:''}
+        ${i.selected_file?.hash||i.retained_torrent_hash?`<button data-qresume="${esc(i.id)}">Resume retained torrent</button>`:''}
+        <button data-qremove="${esc(i.id)}">Remove</button></div></td></tr>`).join('')}
       </tbody></table>`
     :'<div class="empty">Queue is empty. Requests in flight show up here.</div>');
 
@@ -10403,12 +10403,14 @@ RENDER.queue=async()=>{
       body:JSON.stringify({state:'imported'})});
     go('queue'); refreshCounts();
   };
-  const act=async(index,action)=>{
+  const act=async(b,id,action)=>{
+    // A second click would find the row already on its way and request it again.
+    b.disabled=true;
     clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
     RENDER._qVer=(RENDER._qVer||0)+1;
     const r=await j('/api/v1/queue/action',{method:'POST',
       headers:{'content-type':'application/json'},
-      body:JSON.stringify({index:Number(index),action})});
+      body:JSON.stringify({id,action})}).finally(()=>{b.disabled=false;});
     toast(r.error||r.message||(action==='retry'?(r.ok?'Grabbed':'Still no luck'):'Removed'));
     go('queue'); refreshCounts();
   };
@@ -10418,13 +10420,13 @@ RENDER.queue=async()=>{
     if(typeof pageVersion==='number') ++pageVersion;
     const previewVer=typeof pageVersion==='number'?pageVersion:0;
     const previewQVer=RENDER._qVer;
-    const index=Number(b.dataset.qplan);
-    const post=body=>j('/api/v1/queue/import-plan',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({index,...body})});
-    const data=await j('/api/v1/queue/import-plan?index='+index);
+    const id=b.dataset.qplan;
+    const post=body=>j('/api/v1/queue/import-plan',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id,...body})});
+    const data=await j('/api/v1/queue/import-plan?id='+encodeURIComponent(id));
     if((typeof activePage!=='undefined'&&activePage!=='queue')||(typeof pageVersion==='number'&&pageVersion!==previewVer)||(RENDER._qVer||0)!==previewQVer) return;
     if(data.error){toast(data.error);return;}
     const plan=data.preview;
-    const saved=d.items[index].import_intent||{};
+    const saved=d.items.find(i=>i.id===id)?.import_intent||{};
     const selected=new Map((saved.choices||[]).map(c=>[c.primary,c.role]));
     $('#page').innerHTML=`<h2>Choose what enters the library</h2><p>${esc(plan.note)}</p>
       <p class="help">Package identity is unverified. Confirm the base game and associate updates or DLC yourself. Companions are selected together. Sizes below describe these members, not the whole collection.</p>
@@ -10464,9 +10466,9 @@ RENDER.queue=async()=>{
     };
     document.querySelectorAll('[data-plan-check],[data-plan-role],#q-plan-mode,#q-plan-existing').forEach(c=>c.onchange=()=>{reviewGen++;$('#q-plan-review').innerHTML='';});
   });
-  document.querySelectorAll('[data-qresume]').forEach(b=>b.onclick=()=>act(b.dataset.qresume,'resume-retained'));
-  document.querySelectorAll('[data-qretry]').forEach(b=>b.onclick=()=>act(b.dataset.qretry,'retry'));
-  document.querySelectorAll('[data-qremove]').forEach(b=>b.onclick=()=>act(b.dataset.qremove,'remove'));
+  document.querySelectorAll('[data-qresume]').forEach(b=>b.onclick=()=>act(b,b.dataset.qresume,'resume-retained'));
+  document.querySelectorAll('[data-qretry]').forEach(b=>b.onclick=()=>act(b,b.dataset.qretry,'retry'));
+  document.querySelectorAll('[data-qremove]').forEach(b=>b.onclick=()=>act(b,b.dataset.qremove,'remove'));
   const snap=JSON.stringify(d.items||[]);
   if(typeof window!=='undefined'&&typeof activePage!=='undefined'&&(d.items||[]).some(i=>!['imported','failed'].includes(i.state))){
     let polling=false;
