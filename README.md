@@ -96,7 +96,7 @@ If you already run Radarr or Sonarr, you know the loop: add what you want, let i
 | Release scoring | A score per release, **with the reasons printed beside it**, so you can see why one outranked another |
 | Import and rename | Import **verified against No-Intro and Redump DATs**: verified, bad dump or unknown; renamed to the DAT name when it matches |
 | Plex / Jellyfin library | A plain folder, or RomM, Gaseous and Retrom; exports for ES-DE, RetroPie, Batocera, Steam Deck and Android handhelds |
-| Prowlarr, qBittorrent, SABnzbd, NZBGet | The same, plus built-in Usenet and direct downloads and sandboxed ROM Hub source plugins |
+| Prowlarr, qBittorrent, SABnzbd, NZBGet | The same, plus built-in Usenet and direct downloads, file-host links through [JDownloader 2](docs/clients/jdownloader.md) or [pyLoad-ng](docs/clients/pyload.md), direct file links through [Gopeed](docs/clients/gopeed.md), and sandboxed ROM Hub source plugins |
 | Collections | DAT set comparison with 1G1R: what a set has that your library is missing, with staged downloads from a set torrent |
 
 ROMarr is not the only *arr for games, and the others are good at different things: [Questarr](https://github.com/Doezer/Questarr) for PC game discovery and backlogs, [Gamarr](https://github.com/gamarr-app/Gamarr) for Radarr-style tracking of PC and console versions, updates and DLC, and [RetroArr](https://github.com/RiDDiX/RetroArr) for a library with in-browser emulation. Choose ROMarr when you want each file checked against a known-good dump, set-completion reports, and RomM or emulator-frontend libraries.

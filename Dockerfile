@@ -28,11 +28,11 @@ COPY locks/browser-build.txt /tmp/rom-hub-build.txt
 RUN python -m venv /tmp/rom-hub-build \
  && /tmp/rom-hub-build/bin/python -m pip install --isolated --no-cache-dir \
       --index-url https://pypi.org/simple --only-binary=:all: --require-hashes -r /tmp/rom-hub-build.txt
-ADD --checksum=sha256:3e783a5d43b946113b1e87a5494622cf44dd5c463df1f420b1635ef41b27a8fd https://codeload.github.com/BlizzHacker/rom-hub/tar.gz/985ddf50373dc42fcab578ee2792537f02333814 /tmp/rom-hub.tar.gz
+ADD --checksum=sha256:0626ac99e5b1b71b7f7bdeb726b134b6a4510100fcc04ed0513b9e840d206f0e https://codeload.github.com/BlizzHacker/rom-hub/tar.gz/4846b5a39be6be34d2dab554986166a98a407527 /tmp/rom-hub.tar.gz
 RUN --network=none /tmp/rom-hub-build/bin/python -m pip wheel --isolated \
       --no-cache-dir --no-index --no-deps --no-build-isolation \
       --wheel-dir /tmp/rom-hub-wheel /tmp/rom-hub.tar.gz \
- && wheel=/tmp/rom-hub-wheel/rom_hub-0.1.0-py3-none-any.whl \
+ && wheel=/tmp/rom-hub-wheel/rom_hub-0.1.0rc1-py3-none-any.whl \
  && printf '%s --hash=sha256:%s\n' "$wheel" "$(sha256sum "$wheel" | cut -d ' ' -f 1)" > /tmp/rom-hub-local.txt \
  && python -m pip install --isolated --no-cache-dir --prefix=/install \
       --no-index --no-deps --only-binary=:all: --require-hashes -r /tmp/rom-hub-local.txt

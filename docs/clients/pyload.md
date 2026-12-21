@@ -23,8 +23,10 @@ link, not only a ready file URL.
 
 1. In pyLoad, keep **Settings -> General -> Create folder for each package**
    on (it is on by default). ROMarr imports from that folder.
-2. Newer pyLoad builds: create an API key in pyLoad's web interface. It starts
-   with `pl_`.
+2. Current pyLoad-ng builds, including the linuxserver/pyload-ng image, need
+   an API key: create one in pyLoad's web interface while signed in as an
+   admin user. It starts with `pl_`. These builds turn away a username and
+   password on the API (HTTP 401, "Invalid API credentials").
 3. In ROMarr: **Settings -> Download Clients -> Add -> pyLoad-ng**. Enter the
    host and port (8000 by default) and either the API key, or a username and
    password for older builds. Save. The status dot turns green when
@@ -58,12 +60,23 @@ Current pyLoad builds allow 100 API calls a minute. ROMarr reuses one queue
 listing for 10 seconds and waits as long as pyLoad's `Retry-After` asks when
 it answers HTTP 429.
 
+## Tested with
+
+Proved on 2026-12-21 against a real pyLoad-ng 0.5.0b3.dev102 (the
+`lscr.io/linuxserver/pyload-ng:latest` image), driven by ROMarr's own pyLoad
+client at commit 150a383: the API key is accepted and a wrong key is refused,
+a link is added, the package is listed as ROMarr's until it finishes, the
+finished folder is reported, the downloaded file's SHA-256 matches the
+original, and removing the job takes it out of pyLoad. A failure pyLoad gives
+up on is reported with pyLoad's own reason and is not blamed on the release.
+
 ## Troubleshooting
 
 | Symptom | Cause | Fix |
 |---|---|---|
 | Status: "pyLoad refused the API key" | The key is wrong or was revoked. | Create a new key in pyLoad and paste it. Keys start with `pl_`. |
 | Status: "refused the username and password" | Wrong login, or a newer build that only takes API keys. | Check the login, or use an API key. |
+| A grab fails with "Refusing to download from Server-Side host" | pyLoad will not download from a private-network address (a LAN host or another container). Links from public file hosts are not affected. | Use another client for files served from your own network, or change pyLoad's own setting if you accept that risk. |
 | Status: "has no get_server_version call (HTTP 404)" | This is not pyLoad-ng 0.5 (for example the old 0.4 line), or the URL Base is wrong. | Use pyLoad-ng, and set the URL Base if pyLoad sits behind a path. |
 | Status: "answered with a web page instead of JSON" | The address points at a login page or a reverse proxy page. | Check the host, port and URL Base. |
 | Finished downloads are not imported, and the status says it cannot tell where a package was saved | "Create folder for each package" was off when the package was added, and the package has more than one file. | Turn the setting on. ROMarr will not guess which loose files belong to a package. |
