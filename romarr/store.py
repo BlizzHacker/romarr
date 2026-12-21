@@ -693,6 +693,11 @@ class Store:
         self.wanted: list[WantedItem] = []
         self.queue: list[QueueItem] = []
         self._switch_compression: dict[str, SwitchCompressionJob] = {}
+        # Each indexer's backoff (romarr.indexer_status), kept so a restart
+        # does not send the next grab straight back to an indexer that asked
+        # ROMarr to wait. Not a setting: never shown or changed through the
+        # config API.
+        self.indexer_backoff: dict[str, Any] = {}
         self.load()
 
     # -- persistence -------------------------------------------------------
@@ -839,6 +844,7 @@ class Store:
             wanted = _rows(raw.get("wanted"), WantedItem)
             queue = _rows(raw.get("queue"), QueueItem)
             switch = {job.source: job for job in _rows(raw.get("switch_compression"), SwitchCompressionJob)}
+            backoff = raw.get("indexer_backoff")
             if migrate or seed_db:
                 try:
                     stored = json.dumps(self.state_crypto.seal(text)) if migrate else text
@@ -851,6 +857,7 @@ class Store:
                     log.warning("Copied validated state into the database; the original file is retained.")
             self.settings, self.events, self.wanted, self.queue = settings, events, wanted, queue
             self._switch_compression = switch
+            self.indexer_backoff = backoff if isinstance(backoff, dict) else {}
 
     def save(self, *, raise_on_error: bool = False) -> None:
         """Write a snapshot atomically while holding the Store lock."""
@@ -862,6 +869,8 @@ class Store:
                 "queue": [asdict(q) for q in self.queue],
                 "switch_compression": [asdict(j) for j in self._switch_compression.values()],
             }
+            if self.indexer_backoff:
+                payload["indexer_backoff"] = self.indexer_backoff
             try:
                 document = (json.dumps(self.state_crypto.seal(json.dumps(payload, indent=1)))
                             if self.state_crypto is not None else payload)

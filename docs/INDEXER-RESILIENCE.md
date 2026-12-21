@@ -18,9 +18,10 @@ after the pause resets that fallback. Concurrent responses preserve the longest
 pause; an older successful response cannot cancel a newer 429. Torrent grabbing
 keeps its existing streaming, size and origin protections independently.
 
-Cooldowns are held in memory on each client. Restarting ROMarr or rebuilding
-clients after a configuration change resets them. A new unsaved Test creates a
-separate client. No credential or cooldown database is written to disk.
+These 429 cooldowns are held in memory on each client. Restarting ROMarr or
+rebuilding clients after a configuration change resets them. A new unsaved Test
+creates a separate client. The indexer backoffs below are a separate record,
+saved with ROMarr's state so a restart does not forget them.
 
 ## Grabs the indexer refuses
 
@@ -54,8 +55,10 @@ with the search cooldown, an older success cannot cancel a newer refusal. The
 indexer is still searched, and its results still show on the Search page, where
 a release chosen by hand is sent as usual; the diagnostic search (`GET
 /api/search`) picks the way a request would and lists the seconds left as
-`backing_off_seconds`. Like the search cooldown, this is held in memory and a
-restart clears it.
+`backing_off_seconds`. Unlike the search cooldown, this is saved with ROMarr's
+state (the state file, or the database row when `ROMARR_DATABASE_URL` is set),
+so a restart does not send the next grab straight back to an indexer that asked
+ROMarr to wait; a saved wait is never trusted for longer than 24 hours.
 
 A request whose NZB the indexer refused moves on to the next best release
 from the same search, from an indexer that is not backing off, up to three

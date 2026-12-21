@@ -337,3 +337,99 @@ def test_search_picks_like_a_request_and_reports_the_backoff(tmp_path):
     assert found["best"]["indexer"] == "Other Indexer"
     assert 55 < found["indexers"]["Busy Indexer"]["backing_off_seconds"] <= PERIODS[1]
     assert "backing_off_seconds" not in found["indexers"]["Other Indexer"]
+
+
+# --- across a restart -------------------------------------------------------------
+
+class _Wall:
+    """A wall clock the test moves by hand, separate from the monotonic one."""
+
+    def __init__(self):
+        self.now = 1_800_000_000.0
+
+    def __call__(self):
+        return self.now
+
+
+def test_a_snapshot_restores_the_level_and_the_time_left():
+    status, _ = _status()
+    wall = _Wall()
+    status._wall = wall
+    status.record_failure("Busy")
+    status.record_failure("Busy")  # level 2: five minutes
+    saved = status.snapshot()
+
+    # A new process: another monotonic origin, thirty seconds later.
+    restored, later = _status()
+    later.now = 50.0
+    wall.now += 30
+    restored._wall = wall
+    restored.restore(saved)
+
+    assert restored.blocked_for("Busy") == PERIODS[2] - 30
+    assert restored.record_failure("Busy") == PERIODS[3]
+
+
+def test_an_expired_backoff_keeps_its_level_but_not_its_wait():
+    status, _ = _status()
+    status.restore({"busy": {"level": 3, "until": 0}})
+    assert status.blocked_for("Busy") == 0
+    assert status.record_failure("Busy") == PERIODS[4]
+
+
+def test_a_saved_state_is_never_trusted_beyond_the_longest_backoff():
+    status, _ = _status()
+    wall = _Wall()
+    status._wall = wall
+    status.restore({
+        "far": {"level": 99, "until": wall.now + 10 * 86400},
+        "bad": {"level": "x", "until": 5},
+        "nan": {"level": 1, "until": "nan"},
+        "": {"level": 1, "until": wall.now + 60},
+        "x" * 201: {"level": 1, "until": wall.now + 60},
+        "list": [1, 2],
+    })
+    assert status.blocked_for("far") == PERIODS[-1]
+    assert status.snapshot().keys() == {"far"}
+    assert status.snapshot()["far"]["level"] == len(PERIODS) - 1
+    status.restore(["not", "a", "dict"])
+
+
+def test_a_backoff_survives_a_restart(tmp_path):
+    indexers = _Indexers(429, headers={"Retry-After": "3600"})
+    service = _service(tmp_path, indexers)
+    service.prowlarr = _FakeProwlarr([_release("Busy Indexer", 1)])
+    assert service.request("Super Metroid", "snes")["ok"] is False
+
+    restarted = _service(tmp_path, indexers)
+
+    assert 3500 < restarted.indexer_status.blocked_for("Busy Indexer") <= 3600
+    assert restarted.request("Super Metroid", "snes")["ok"] is True
+    assert indexers.fetches == [1, 2]
+
+
+def test_what_restore_skipped_is_not_saved_back(tmp_path):
+    """A malformed saved entry is dropped at startup, not carried into the next save."""
+    import json
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"indexer_backoff": {
+        "busy indexer": {"name": "Busy Indexer", "level": 2, "until": 2e12},
+        "junk": "not a row", "x" * 500: {"level": 1, "until": 2e12}}}))
+
+    service = _service(tmp_path, _Indexers(200))
+
+    assert service.store.indexer_backoff.keys() == {"busy indexer"}
+    service.store.save()
+    assert json.loads(path.read_text())["indexer_backoff"].keys() == {"busy indexer"}
+
+
+def test_a_recovered_indexer_is_dropped_from_the_saved_state(tmp_path):
+    service = _service(tmp_path, _Indexers(200))
+    service.indexer_status.record_failure("Busy Indexer")
+    assert "busy indexer" in service.store.indexer_backoff
+
+    service.indexer_status.record_success("Busy Indexer")
+
+    assert service.store.indexer_backoff == {}
+    assert "indexer_backoff" not in (tmp_path / "s.json").read_text()
+    assert "indexer_backoff" not in service.store.settings

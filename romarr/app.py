@@ -1232,7 +1232,8 @@ class ROMarr:
         # over after the handoff.
         self._automatic_grab_reservations: set[tuple[str, str]] = set()
         # Indexers backing off after refusing a grab, left out of automatic picks.
-        self.indexer_status = IndexerStatus()
+        # Restored from the saved state once the Store is loaded, below.
+        self.indexer_status = IndexerStatus(on_change=self._save_indexer_backoff)
         self._dat_reload_lock = threading.Lock()
         # DAT readiness. A server loads its DATs after it starts listening
         # (see serve()); until then readers wait, so no import is verified
@@ -1270,6 +1271,10 @@ class ROMarr:
         # lost everything you had asked for, which is the difference between a
         # tool and a demo.
         self.store = Store(e.get("ROMARR_DATA", "/opt/romarr/romarr.json"), env=e)
+        self.indexer_status.restore(self.store.indexer_backoff)
+        # Only what restore accepted is kept, so the next save writes back
+        # nothing it skipped.
+        self.store.indexer_backoff = self.indexer_status.snapshot()
         try:
             self.configure_shared_cache()
         except Exception:  # noqa: BLE001 - a bad Redis address must not stop startup
@@ -14081,6 +14086,19 @@ class ROMarr:
         return {"searched": searched, "grabbed": grabbed_count,
                 "skipped": skipped, "skipped_in_flight": skipped_in_flight,
                 "message": message}
+
+    def _save_indexer_backoff(self) -> None:
+        """Save the indexer backoffs with the rest of the state (IndexerStatus.on_change).
+
+        Snapshot and write under the Store lock, so two refusals saved at
+        once cannot leave the older snapshot on disk.
+        """
+        store = getattr(self, "store", None)
+        if store is None:
+            return
+        with store._lock:
+            store.indexer_backoff = self.indexer_status.snapshot()
+            store.save()
 
     def rss_sync(self) -> str:
         """Watch what is new instead of asking again for everything.

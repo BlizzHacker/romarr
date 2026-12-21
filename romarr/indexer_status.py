@@ -24,13 +24,20 @@ What counts as a refusal goes a little further than Sonarr: it takes
 Retry-After only from a 429 and does not count a Newznab error document
 against the indexer, while ROMarr does both.
 
-Sonarr keeps this in its database and so also has a start-up grace period;
-here the state is kept in memory, keyed by the indexer's name as Prowlarr
-reports it, and a restart simply clears it.
+The state is keyed by the indexer's name as Prowlarr reports it, and saved
+with ROMarr's state (``snapshot``/``restore``), as Sonarr keeps it in its
+database: a restart does not send the next grab straight back to an indexer
+that asked ROMarr to wait. Times are saved as wall-clock and turned back into
+the monotonic clock on load, never longer than the longest backoff. Sonarr's
+start-up grace period is left out: it shortens backoffs for connection
+failures while the network comes up, and every refusal here is an answer the
+indexer actually sent.
 """
 
 from __future__ import annotations
 
+import logging
+import math
 import threading
 import time
 
@@ -38,13 +45,24 @@ import time
 PERIODS = (0, 60, 5 * 60, 15 * 60, 30 * 60, 60 * 60,
            3 * 60 * 60, 6 * 60 * 60, 12 * 60 * 60, 24 * 60 * 60)
 
+#: How many indexers a saved snapshot may restore; more is not a real install.
+MAX_TRACKED = 1000
+
+log = logging.getLogger(__name__)
+
 
 class IndexerStatus:
     """Per-indexer escalation level and the time its backoff ends."""
 
-    def __init__(self, clock=time.monotonic):
-        """Start with every indexer available; ``clock`` is injectable for tests."""
+    def __init__(self, clock=time.monotonic, wall=time.time, on_change=None):
+        """Start with every indexer available.
+
+        ``clock`` and ``wall`` are injectable for tests. ``on_change`` is
+        called, outside the lock, after every change worth saving.
+        """
         self._clock = clock
+        self._wall = wall
+        self._on_change = on_change
         self._lock = threading.Lock()
         self._status: dict[str, tuple[int, float]] = {}
         # When each indexer last refused, so a success observed before that
@@ -77,7 +95,8 @@ class IndexerStatus:
             backoff = max(asked, until - now)
             self._status[key] = (level, now + backoff)
             self._refused_at[key] = now
-            return backoff
+        self._changed()
+        return backoff
 
     def now(self) -> float:
         """The current reading of this tracker's clock, to pass to ``record_success``."""
@@ -96,8 +115,54 @@ class IndexerStatus:
             if since is not None and self._refused_at.get(key, float("-inf")) >= since:
                 return
             level, _ = self._status.get(key, (0, 0.0))
-            if level:
-                self._status[key] = (level - 1, 0.0)
+            if not level:
+                return
+            self._status[key] = (level - 1, 0.0)
+        self._changed()
+
+    def _changed(self) -> None:
+        """Tell the owner the state changed; a failure to save never breaks a grab."""
+        if self._on_change is None:
+            return
+        try:
+            self._on_change()
+        except Exception as err:  # noqa: BLE001 - saving is best effort
+            log.warning("could not save indexer backoff: %s", err.__class__.__name__)
+
+    def snapshot(self) -> dict[str, dict[str, float]]:
+        """Every indexer with a level or a backoff, ``until`` as a Unix time (0: none)."""
+        with self._lock:
+            now, wall = self._clock(), self._wall()
+            out = {}
+            for key, (level, until) in self._status.items():
+                left = max(0.0, until - now)
+                if level or left:
+                    out[key] = {"level": level, "until": round(wall + left, 3) if left else 0}
+            return out
+
+    def restore(self, saved) -> None:
+        """Load a ``snapshot``; anything malformed is skipped, not trusted."""
+        if not isinstance(saved, dict):
+            return
+        with self._lock:
+            now, wall = self._clock(), self._wall()
+            for name, row in list(saved.items())[:MAX_TRACKED]:
+                key = self._key(name) if isinstance(name, str) else ""
+                if not key or len(key) > 200 or not isinstance(row, dict):
+                    continue
+                try:
+                    level = int(row.get("level") or 0)
+                    until = float(row.get("until") or 0)
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if not math.isfinite(until):
+                    continue
+                level = min(max(level, 0), len(PERIODS) - 1)
+                # A clock set back, or a hand-edited file, never holds an
+                # indexer back longer than the longest backoff.
+                left = min(max(0.0, until - wall), float(PERIODS[-1]))
+                if level or left:
+                    self._status[key] = (level, now + left)
 
     def blocked_for(self, indexer: str) -> float:
         """Seconds left on ``indexer``'s backoff, 0 when it is available."""
