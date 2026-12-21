@@ -4331,7 +4331,9 @@ RENDER.search=async()=>{
         <td>${r.seeders}</td>
         <td style="color:var(--dim)">${esc(r.indexer||'—')}</td>
         <td style="color:var(--dim);font-size:12px">${r.reasons.map(esc).join('<br>')}</td>
-        <td><div class="rowact">${r.grabbable
+        <td><div class="rowact">${r.play_url&&String(r.play_url).startsWith('https://')
+          ? `<a class="mini accent" href="${esc(r.play_url)}" target="_blank" rel="noopener noreferrer" title="Play instantly in browser">▶ Play Now</a>`
+          : ''}${r.grabbable
           ? `<button data-grab="${esc(r.id)}" data-plat="${esc(r.platform||'')}">Grab</button>`
           : `<span style="color:var(--dim);font-size:12px">${esc(r.grab_refusal||'no link')}</span>`}</div></td>
         </tr>`;
@@ -4347,7 +4349,10 @@ RENDER.search=async()=>{
           <div style="font-weight:650;margin-top:6px;overflow-wrap:anywhere">${esc(best.title)}</div>
           <div class="help" style="margin:4px 0 0">${(best.reasons||[]).slice(0,3).map(esc).join(' · ')}</div>
         </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+        ${best.play_url&&String(best.play_url).startsWith('https://')?`<a class="btn ghost" href="${esc(best.play_url)}" target="_blank" rel="noopener noreferrer">▶ Play Now</a>`:''}
         ${best.grabbable?`<button class="btn" data-grab="${esc(best.id)}" data-plat="${esc(best.platform||'')}">Grab Best Match</button>`:''}
+        </div>
       </div>
     </div>`:'';
     $('#s-out').innerHTML=`
