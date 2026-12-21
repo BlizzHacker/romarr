@@ -1,0 +1,5 @@
+# MariaDB/MySQL driver for ROMARR_DATABASE_URL=mariadb://... or mysql://... (#752).
+# PyMySQL is pure Python, so it ships on every image platform, armv7 included.
+# Its optional extras (rsa, ed25519 auth) are not installed. Hash checked
+# against PyPI's published digest.
+pymysql==1.2.4 --hash=sha256:e169bed906168fffd0088925f45b3df024c2775c6fd128da0df773d47c458840

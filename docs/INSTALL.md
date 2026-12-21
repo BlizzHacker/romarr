@@ -1182,8 +1182,19 @@ ROMarr keeps its settings and state in `romarr.json` by default. To keep them in
 | Database | Example | Driver to install |
 | --- | --- | --- |
 | SQLite | `sqlite:////data/romarr.db` (four slashes for an absolute path) | none |
-| PostgreSQL | `postgresql://romarr:password@db:5432/romarr` | `pip install psycopg` |
+| PostgreSQL | `postgresql://romarr:password@db:5432/romarr` | `pip install "psycopg[binary]"` |
 | MariaDB or MySQL | `mariadb://romarr:password@db:3306/romarr` | `pip install pymysql` |
+
+The Docker images already include both drivers, so there is nothing to install there. The one exception is PostgreSQL on 32-bit ARM (`linux/arm/v7`), where psycopg publishes no binary driver; use SQLite or MariaDB on those devices. Also on `linux/arm/v7`: MySQL 8's default `caching_sha2_password` login needs either TLS or the `cryptography` package, which that image cannot include. Use MariaDB, connect with `ssl-mode=REQUIRED` or stricter, or give the ROMarr user `mysql_native_password`.
+
+**TLS to the database.** Add the database client's own TLS options after `?` in the URL:
+
+| Database | Options | Example |
+| --- | --- | --- |
+| PostgreSQL | `sslmode` (`disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full`), `sslrootcert`, `sslcert`, `sslkey` | `postgresql://romarr:password@db:5432/romarr?sslmode=verify-full&sslrootcert=/certs/ca.pem` |
+| MariaDB or MySQL | `ssl-mode` (`DISABLED`, `PREFERRED`, `REQUIRED`, `VERIFY_CA`, `VERIFY_IDENTITY`), `ssl-ca`, `ssl-cert`, `ssl-key` | `mariadb://romarr:password@db:3306/romarr?ssl-mode=VERIFY_IDENTITY&ssl-ca=/certs/ca.pem` |
+
+Without options, ROMarr uses TLS when the server offers it but does not check the server's certificate. On any network you don't fully trust, use `verify-full` or `VERIFY_IDENTITY`. With `REQUIRED` or stricter, ROMarr refuses to start if the session isn't encrypted. For MariaDB/MySQL, `ssl-ca` on its own means `VERIFY_CA`, as in the mysql client. Misspelt or unknown options stop start-up instead of being ignored.
 
 On the first start ROMarr copies `romarr.json` into the database and keeps the file as a backup. To go back, remove the variable; the file then holds the state from before the move. The Status line under Settings, General shows which store is in use, never with the password.
 

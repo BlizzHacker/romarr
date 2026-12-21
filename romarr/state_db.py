@@ -19,6 +19,21 @@ is replaced inside one transaction. The database drivers are optional extras,
 never runtime requirements, and a URL whose driver is missing stops start-up
 with the fix rather than quietly falling back to a file nobody expects.
 
+TLS to a database server is set with the client's own options in the URL's
+query string (#752):
+
+- PostgreSQL takes libpq's ``sslmode`` (``disable``, ``allow``, ``prefer``,
+  ``require``, ``verify-ca``, ``verify-full``) with ``sslrootcert``,
+  ``sslcert`` and ``sslkey``, e.g.
+  ``postgresql://u:p@db/romarr?sslmode=verify-full&sslrootcert=/certs/ca.pem``.
+- MySQL/MariaDB take the mysql client's ``ssl-mode`` (``DISABLED``,
+  ``PREFERRED``, ``REQUIRED``, ``VERIFY_CA``, ``VERIFY_IDENTITY``) with
+  ``ssl-ca``, ``ssl-cert`` and ``ssl-key``. ``REQUIRED`` and stricter refuse a
+  connection the server did not encrypt.
+
+Without options the drivers' defaults apply: TLS when the server offers it,
+unverified. Unknown options are refused so a typo cannot silently weaken TLS.
+
 The URL can carry a password. It is never logged; `describe` shows the kind,
 host and database name only.
 """
@@ -32,7 +47,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from .store import StateUnreadable
 
@@ -68,9 +83,58 @@ class DatabaseURL:
     password: str = ""
     name: str = ""
     path: str = ""
+    # Validated TLS options from the query string, as (name, value) pairs with
+    # canonical names: sslmode/sslrootcert/sslcert/sslkey for PostgreSQL,
+    # ssl_mode/ssl_ca/ssl_cert/ssl_key for MySQL/MariaDB.
+    options: tuple = ()
+
+    def option(self, name: str, default: str = "") -> str:
+        return dict(self.options).get(name, default)
 
     def __repr__(self) -> str:  # never print the password
         return f"DatabaseURL({describe(self)!r})"
+
+
+_PG_SSLMODES = ("disable", "allow", "prefer", "require", "verify-ca", "verify-full")
+_MYSQL_SSL_MODES = ("DISABLED", "PREFERRED", "REQUIRED", "VERIFY_CA", "VERIFY_IDENTITY")
+_OPTION_NAMES = {
+    "postgresql": {"sslmode": "sslmode", "sslrootcert": "sslrootcert",
+                   "sslcert": "sslcert", "sslkey": "sslkey"},
+    "mysql": {"ssl-mode": "ssl_mode", "ssl_mode": "ssl_mode", "ssl-ca": "ssl_ca",
+              "ssl_ca": "ssl_ca", "ssl-cert": "ssl_cert", "ssl_cert": "ssl_cert",
+              "ssl-key": "ssl_key", "ssl_key": "ssl_key"},
+}
+
+
+def _parse_options(kind: str, query: str) -> tuple:
+    """Validate a URL's TLS options; refuse anything unknown or misspelt."""
+    allowed = _OPTION_NAMES[kind]
+    seen: dict[str, str] = {}
+    for raw_name, value in parse_qsl(query, keep_blank_values=True, strict_parsing=False):
+        name = allowed.get(raw_name.strip().lower())
+        if name is None:
+            known = ", ".join(sorted(k for k in allowed if "_" not in k))
+            raise ValueError(f"unsupported database URL option {raw_name!r}: use {known}")
+        value = value.strip()
+        if name in seen:
+            raise ValueError(f"database URL option {raw_name!r} is given twice")
+        if name == "sslmode":
+            value = value.lower()
+            if value not in _PG_SSLMODES:
+                raise ValueError(f"sslmode must be one of {', '.join(_PG_SSLMODES)}")
+        elif name == "ssl_mode":
+            value = value.upper().replace("-", "_")
+            if value not in _MYSQL_SSL_MODES:
+                raise ValueError(f"ssl-mode must be one of {', '.join(_MYSQL_SSL_MODES)}")
+        elif not value:
+            raise ValueError(f"database URL option {raw_name!r} needs a file path")
+        seen[name] = value
+    if kind == "mysql" and {"ssl_ca", "ssl_cert", "ssl_key"} & set(seen):
+        # As in the mysql client: a CA file alone means VERIFY_CA.
+        mode = seen.setdefault("ssl_mode", "VERIFY_CA" if "ssl_ca" in seen else "REQUIRED")
+        if mode in ("DISABLED", "PREFERRED"):
+            raise ValueError("ssl-ca, ssl-cert and ssl-key need ssl-mode=REQUIRED or stricter")
+    return tuple(sorted(seen.items()))
 
 
 def parse_url(raw: str) -> DatabaseURL:
@@ -88,6 +152,8 @@ def parse_url(raw: str) -> DatabaseURL:
     if kind == "sqlite":
         # SQLAlchemy's convention: sqlite:///relative.db and
         # sqlite:////absolute/path.db (four slashes for an absolute path).
+        # The whole remainder is the path, as before: SQLite takes no TLS
+        # options, and a literal '?' in a file name keeps working.
         path = unquote(text.split("://", 1)[1])
         if path.startswith("/"):
             path = path[1:]
@@ -105,7 +171,8 @@ def parse_url(raw: str) -> DatabaseURL:
         raise ValueError(f"database port is not a number: {err}") from None
     return DatabaseURL(kind=kind, host=parts.hostname, port=port,
                        user=unquote(parts.username or ""),
-                       password=unquote(parts.password or ""), name=name)
+                       password=unquote(parts.password or ""), name=name,
+                       options=_parse_options(kind, parts.query))
 
 
 def describe(url: DatabaseURL | None) -> str:
@@ -138,6 +205,59 @@ def describe_kind(kind: str) -> str:
     return {"postgresql": "PostgreSQL", "mysql": "MySQL/MariaDB"}.get(kind, "SQLite")
 
 
+def _mysql_tls_kwargs(url: DatabaseURL, module_name: str) -> dict:
+    """Driver arguments for a MySQL/MariaDB URL's ssl-mode and files."""
+    mode = url.option("ssl_mode", "PREFERRED")
+    ca, cert, key = url.option("ssl_ca"), url.option("ssl_cert"), url.option("ssl_key")
+    if mode == "DISABLED":
+        return {"ssl_disabled": True} if module_name == "pymysql" else {"ssl_mode": "DISABLED"}
+    if mode == "PREFERRED":
+        return {}
+    if module_name != "pymysql":
+        # mysqlclient implements the mysql client's ssl_mode itself.
+        files = {k: v for k, v in (("ca", ca), ("cert", cert), ("key", key)) if v}
+        out = {"ssl_mode": mode}
+        if files:
+            out["ssl"] = files
+        return out
+    if mode == "VERIFY_IDENTITY":
+        # Python's default context: certificate and host name both checked.
+        # (PyMySQL's own dict would drop the host-name check without a CA file.)
+        import ssl as _ssl
+
+        ctx = _ssl.create_default_context(cafile=ca or None)
+        if cert:
+            ctx.load_cert_chain(cert, keyfile=key or None)
+        return {"ssl": ctx}
+    # REQUIRED (encrypt) and VERIFY_CA (encrypt and check the certificate
+    # chain) map onto PyMySQL's own options, which also make it refuse a
+    # server that offers no TLS.
+    options: dict = {"verify_mode": mode == "VERIFY_CA", "check_hostname": False}
+    for name, value in (("ca", ca), ("cert", cert), ("key", key)):
+        if value:
+            options[name] = value
+    return {"ssl": options}
+
+
+def _require_mysql_tls(con, url: DatabaseURL) -> None:
+    """Refuse a MySQL/MariaDB session that is not encrypted."""
+    cipher = ""
+    try:
+        cur = con.cursor()
+        cur.execute("SHOW SESSION STATUS LIKE 'Ssl_cipher'")
+        row = cur.fetchone()
+        cipher = str(row[1] if row and len(row) > 1 else "").strip()
+    except Exception:  # noqa: BLE001 - treat an unreadable status as unencrypted
+        cipher = ""
+    if not cipher:
+        try:
+            con.close()
+        finally:
+            raise DatabaseUnavailable(
+                f"{describe(url)} did not encrypt the connection, but the URL "
+                f"asks for ssl-mode={url.option('ssl_mode')}") from None
+
+
 class StateDatabase:
     """One JSON document, stored and replaced as a single database row."""
 
@@ -164,17 +284,27 @@ class StateDatabase:
                           "password": url.password or None, "connect_timeout": 10}
                 if url.port:
                     kwargs["port"] = url.port
+                # libpq keywords, passed as given: libpq itself enforces them.
+                kwargs.update(dict(url.options))
                 return module.connect(**{k: v for k, v in kwargs.items() if v is not None})
             kwargs = {"host": url.host, "user": url.user, "password": url.password,
                       "database" if module_name == "pymysql" else "db": url.name,
                       "connect_timeout": 10, "charset": "utf8mb4"}
             if url.port:
                 kwargs["port"] = url.port
-            return module.connect(**kwargs)
+            kwargs.update(_mysql_tls_kwargs(url, module_name))
+            con = module.connect(**kwargs)
+        except DatabaseUnavailable:
+            raise
         except Exception as err:  # noqa: BLE001 - driver errors have no common base
             # The driver's message can echo the DSN; keep only its class name.
             raise DatabaseUnavailable(
                 f"could not connect to {describe(url)}: {type(err).__name__}") from None
+        if url.option("ssl_mode", "PREFERRED") not in ("PREFERRED", "DISABLED"):
+            # PyMySQL goes on in plaintext when the server offers no TLS, so a
+            # required mode is checked on the live session, not trusted.
+            _require_mysql_tls(con, url)
+        return con
 
     def _ensure_table(self) -> None:
         body_type = "LONGTEXT" if self.url.kind == "mysql" else "TEXT"
