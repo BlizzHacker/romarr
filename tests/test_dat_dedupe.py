@@ -192,3 +192,26 @@ def test_higher_version_still_wins_over_a_newer_file(tmp_path):
 
     service.reload_dats(str(root))
     assert "Higher" in service.dats.dats[0].games
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n", "\r"])
+def test_clrmamepro_dat_loads_with_any_line_ending(tmp_path, newline):
+    """Old-Mac CR-only DATs still load after reading through one open handle."""
+    service = _service(tmp_path)
+    root = tmp_path / "dats"
+    root.mkdir()
+    text = newline.join([
+        "clrmamepro (",
+        '\tname "Line Ending System"',
+        '\tversion "2026"',
+        ")",
+        "",
+        "game (",
+        '\tname "Some Game"',
+        '\trom ( name "Some Game.bin" size 1 crc 0000abcd )',
+        ")",
+        "",
+    ])
+    (root / "system.dat").write_bytes(text.encode("utf-8"))
+    assert service.reload_dats(str(root))["loaded"] == 1
+    assert "Some Game" in service.dats.dats[0].games

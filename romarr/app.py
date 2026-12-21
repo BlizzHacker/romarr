@@ -339,6 +339,21 @@ _DAT_SKIP_DIRS = frozenset({
 })
 
 
+def _read_text_handle(handle) -> str:
+    """Read an open binary file as text with universal newlines.
+
+    Same result as ``Path.read_text`` (CR-only ClrMamePro DATs become LF), but
+    from the handle that was already stat'ed, which stays open for the caller.
+    """
+    import io
+
+    wrapper = io.TextIOWrapper(handle, encoding="utf-8", errors="replace", newline=None)
+    try:
+        return wrapper.read()
+    finally:
+        wrapper.detach()
+
+
 def _dat_version_key(version: str) -> tuple:
     """Order numeric version components numerically, including dotted dates."""
     return tuple((0, int(part)) if part.isdigit() else (1, part.casefold())
@@ -5742,7 +5757,7 @@ class ROMarr:
                     else:
                         record = self._dat_record(
                             cache_dir, used, stamp,
-                            lambda handle=handle: handle.read().decode("utf-8", errors="replace"))
+                            lambda handle=handle: _read_text_handle(handle))
                         keep(dat_from_record(record), path.name, st.st_mtime_ns)
             except (OSError, ValueError) as exc:
                 log.warning("could not read %s: %s", path, exc)
