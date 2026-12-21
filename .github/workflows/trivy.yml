@@ -13,10 +13,16 @@ name: trivy-image
 #                              unfixed Debian advisory is not something a
 #                              maintainer can act on. Never fails the run: the
 #                              published image already exists.
-#   pull request               Only when a Dockerfile, the entrypoint or
-#                              requirements change. Builds the amd64 image the
-#                              same way docker.yml does and fails on a CRITICAL
-#                              vulnerability that has a fix available.
+#   pull request               Only when a Dockerfile, docker/, a lock file or
+#                              requirements change. Builds each image platform
+#                              the same way docker.yml does (including the
+#                              daily package refresh stamp) and fails on a
+#                              CRITICAL vulnerability that has a fix available.
+#
+# After a docker run on main, each image is scanned only if that image's own
+# "Build and push" step succeeded, read from the docker run's jobs. One image
+# failing (a security floor in the Alpine build, say) no longer skips the scan
+# of the other image that did publish.
 #
 # Trivy runs from its official container image, pinned by digest, rather than
 # through a third-party action. This is not a required status check.
@@ -31,11 +37,13 @@ on:
     workflows: [docker]
     types: [completed]
     branches: [main]
+  # Every input of the image build: a change to a hash-pinned lock alone (for
+  # example locks/postgres-runtime.txt) is scanned before it is published.
   pull_request:
     paths:
-      - "Dockerfile"
-      - "Dockerfile.browser"
-      - "docker/entrypoint.sh"
+      - "Dockerfile*"
+      - "docker/**"
+      - "locks/**"
       - "requirements*.txt"
       - ".github/workflows/trivy.yml"
   workflow_dispatch:
@@ -67,15 +75,18 @@ env:
 jobs:
   published:
     name: scan published image (${{ matrix.name }})
+    # A docker run that failed overall may still have published one of the two
+    # images; the first step below decides per image.
     if: >-
       github.event_name != 'pull_request'
       && (github.event_name != 'workflow_run'
-          || (github.event.workflow_run.conclusion == 'success'
+          || (github.event.workflow_run.conclusion != 'skipped'
               && github.event.workflow_run.event == 'push'
               && github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
+      actions: read # the triggering docker run's job and step results
       contents: read
       security-events: write
     strategy:
@@ -84,14 +95,48 @@ jobs:
         include:
           - name: standard
             suffix: ""
+            docker_job: image
           - name: browser
             suffix: "-browser"
+            docker_job: image-browser
     steps:
+      - name: Did docker.yml publish this image?
+        id: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          DOCKER_RUN_ID: ${{ github.event.workflow_run.id }}
+          DOCKER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          DOCKER_JOB: ${{ matrix.docker_job }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != workflow_run ]]; then
+            echo "scan=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$DOCKER_RUN_ID" =~ ^[0-9]+$ && "$DOCKER_RUN_ATTEMPT" =~ ^[0-9]+$ ]]
+          # The jobs of the attempt that triggered this run, not of a later
+          # re-run; docker.yml has three jobs, well under a page.
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DOCKER_RUN_ID/attempts/$DOCKER_RUN_ATTEMPT/jobs?per_page=100" > "$RUNNER_TEMP/docker-jobs.json"
+          pushed=$(python3 - "$RUNNER_TEMP/docker-jobs.json" "$DOCKER_JOB" <<'PY'
+          import json, sys
+          jobs = json.load(open(sys.argv[1]))["jobs"]
+          steps = [step for job in jobs if job["name"] == sys.argv[2] for step in job.get("steps") or []]
+          print("true" if any(s["name"] == "Build and push" and s.get("conclusion") == "success" for s in steps) else "false")
+          PY
+          )
+          echo "scan=$pushed" >> "$GITHUB_OUTPUT"
+          if [[ "$pushed" != true ]]; then
+            echo "docker run $DOCKER_RUN_ID did not publish the $DOCKER_JOB image; nothing new to scan." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.published.outputs.scan == 'true'
         with:
           persist-credentials: false
 
       - name: Scan
+        if: steps.published.outputs.scan == 'true'
         env:
           IMAGE: ghcr.io/blizzhacker/romarr:${{ inputs.tag || 'nightly' }}${{ matrix.suffix }}
         run: |
@@ -129,6 +174,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: steps.published.outputs.scan == 'true'
         with:
           sarif_file: ${{ runner.temp }}/trivy/trivy.sarif
           category: trivy-image-${{ matrix.name }}
@@ -185,6 +231,11 @@ jobs:
         with:
           platforms: arm64,arm
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # The same daily stamp docker.yml passes, so the scanned OS package layer
+      # is the one the next publish would ship rather than a stale cached one.
+      - name: Package refresh stamp
+        id: package_refresh
+        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
 
       # Build precisely one platform per runner. Read the existing main cache;
       # neither the image nor cache nor any SARIF is published from this job.
@@ -199,6 +250,7 @@ jobs:
           tags: romarr:scan
           build-args: |
             ROMARR_WITH_DISCORD=1
+            ROMARR_PACKAGE_REFRESH=${{ steps.package_refresh.outputs.day }}
           cache-from: ${{ matrix.scope == '' && 'type=gha' || format('type=gha,scope={0}', matrix.scope) }}
           provenance: false
 

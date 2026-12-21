@@ -14,7 +14,7 @@ For how to report a vulnerability and what ROMarr protects at run time, see
 | CodeQL (Python, Actions, C#, JavaScript, Java/Kotlin, Ruby) | every push and pull request to `main`, weekly | No (not a required check) | Security tab → Code scanning |
 | [OpenSSF Scorecard](../.github/workflows/scorecard.yml) | push to `main`, weekly, branch-protection changes | No | Security tab; published at scorecard.dev |
 | [OSV-Scanner](../.github/workflows/osv-scanner.yml) | pull requests that change a dependency manifest | No | Fails only on vulnerabilities the change introduces |
-| [Trivy image scan](../.github/workflows/trivy.yml) | weekly, every release, pull requests that change a Dockerfile | Only a fixable CRITICAL on a Dockerfile pull request, and it is not a required check | Job summary; fixable HIGH and CRITICAL in Code scanning |
+| [Trivy image scan](../.github/workflows/trivy.yml) | weekly, every release, after each nightly publish (per image that published), pull requests that change a Dockerfile, docker/, a lock file or requirements | Only a fixable CRITICAL on a Dockerfile pull request, and it is not a required check | Job summary; fixable HIGH and CRITICAL in Code scanning |
 | Dependabot security updates | continuous | No | Pull requests |
 | [Dependabot version updates](../.github/dependabot.yml) | weekly, grouped, capped | No | Pull requests |
 | GitHub secret scanning with push protection | every push | Blocks the push | Security tab → Secret scanning |
