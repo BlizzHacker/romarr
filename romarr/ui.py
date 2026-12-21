@@ -4335,7 +4335,9 @@ RENDER.search=async()=>{
           ? `<a class="mini accent" href="${esc(r.play_url)}" target="_blank" rel="noopener noreferrer" title="Play instantly in browser">▶ Play Now</a>`
           : ''}${r.grabbable
           ? `<button data-grab="${esc(r.id)}" data-plat="${esc(r.platform||'')}">Grab</button>`
-          : `<span style="color:var(--dim);font-size:12px">${esc(r.grab_refusal||'no link')}</span>`}</div></td>
+          : (r.protocol==='browser'&&r.info_url&&/^https:\/\//i.test(String(r.info_url))
+            ? `<a class="mini accent" href="${esc(r.info_url)}" target="_blank" rel="noopener noreferrer" title="Requires your browser session on this site">Open Download ↗</a>`
+            : `<span style="color:var(--dim);font-size:12px">${esc(r.grab_refusal||'no link')}</span>`)}</div></td>
         </tr>`;
     const bestBanner=best?`<div class="best-match">
       <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">

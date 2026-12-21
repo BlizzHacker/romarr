@@ -4150,7 +4150,8 @@ class ROMarr:
                 and pick_client("torrent", self.clients) is not None)
 
     def _hub_releases(self, game: str, platform=None, *,
-                      only: str | tuple[str, ...] | None = None) -> list:
+                      only: str | tuple[str, ...] | None = None,
+                      include_browser: bool = False) -> list:
         """Turn ROM Hub search rows into releases for the shared grab flow.
 
         Magnet rows from ordinary torrent plugins use the configured torrent
@@ -4205,9 +4206,34 @@ class ROMarr:
             extra = row.get("extra") if isinstance(row.get("extra"), dict) else {}
             if str(extra.get("downloadable") or "") == "browser":
                 # Arcade Punks and The ROM Depot: the download needs the
-                # member's own browser session, so the Hub cannot fetch it
-                # and a grab would only ever fail. Shown on the plugin's
-                # card instead.
+                # member's own browser session, so automated grabs skip them.
+                # Interactive Search surfaces them with an "Open Download" link.
+                if not include_browser:
+                    continue
+                raw_info = str(row.get("url") or "").strip()
+                safe_info = ""
+                if raw_info:
+                    try:
+                        parsed_info = urlparse(raw_info)
+                        if parsed_info.scheme == "https" and parsed_info.hostname:
+                            safe_info = parsed_info._replace(scheme="https").geturl()
+                    except ValueError:
+                        safe_info = ""
+                if not safe_info:
+                    continue
+                reported_b = resolve(str(row.get("platform") or "")) if row.get("platform") else None
+                hint_b = reported_b.slug if reported_b is not None else ""
+                out.append(Release(
+                    title=row["title"],
+                    size=int(row.get("size_bytes") or 0),
+                    seeders=0,
+                    categories=(1000,),
+                    download_url="",
+                    protocol="browser",
+                    indexer=f"hub:{plugin_slug or 'plugin'}",
+                    info_url=safe_info,
+                    platform_hint=hint_b,
+                ))
                 continue
             # The platform the plugin filed this row under (#740). Without
             # it an "All platforms" search lost the badge that a one-platform
@@ -4282,7 +4308,7 @@ class ROMarr:
             ))
         return out
 
-    def _search_releases(self, game: str, platform) -> list:
+    def _search_releases(self, game: str, platform, *, include_browser: bool = False) -> list:
         """Find releases for a game, favouring recall over a tidy query.
 
         ``platform`` may be None (a search with no platform chosen): then only
@@ -4384,7 +4410,7 @@ class ROMarr:
         def timed_hub():
             t0 = time.monotonic()
             try:
-                found = list(self._hub_releases(game, platform) or [])
+                found = list(self._hub_releases(game, platform, include_browser=include_browser) or [])
             except Exception:
                 record_timing("rom-hub", int((time.monotonic() - t0) * 1000), 0)
                 raise
@@ -5295,13 +5321,13 @@ class ROMarr:
                 timings.append({"source": "prowlarr", "ms": int((time.monotonic() - t0) * 1000),
                                 "found": len(p_rel)})
                 t1 = time.monotonic()
-                h_rel = list(self._hub_releases(game, None) or [])
+                h_rel = list(self._hub_releases(game, None, include_browser=True) or [])
                 timings.append({"source": "rom-hub", "ms": int((time.monotonic() - t1) * 1000),
                                 "found": len(h_rel)})
                 timings.sort(key=lambda x: -x["ms"])
                 releases = p_rel + h_rel
             else:
-                releases = self._search_releases(game, platform)
+                releases = self._search_releases(game, platform, include_browser=True)
                 timings = list(getattr(self, "_last_search_timings", []) or [])
         except Exception as err:
             log.warning("interactive search failed for %r: %s", game, loggable_search_error(err))
@@ -5367,7 +5393,10 @@ class ROMarr:
                 "reasons": verdict.why() + (["Fallback download protocol"]
                                              if verdict.accepted and fallback_rank else []),
                 "grabbable": bool(r.download_url) and not collection_content_refusal(r),
-                "grab_refusal": collection_content_refusal(r),
+                "grab_refusal": (
+                    collection_content_refusal(r)
+                    or ("Open in browser" if r.protocol == "browser" else "")
+                ),
             })
 
         with self._lock:
