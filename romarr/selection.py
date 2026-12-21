@@ -500,6 +500,9 @@ class Release:
     # A pasted magnet or torrent URL has no trusted tracker-privacy
     # provenance. This is distinct from both known-public and known-private.
     torrent_privacy_unknown: bool = False
+    # Safe https:// browser instant-play URL offered by a StreamProvider plugin
+    # (for example Vimm.net's hosted EmulatorJS player page).
+    play_url: str = ""
 
 
 def collection_content_kind(path: str) -> str:

@@ -624,6 +624,11 @@ class NZBGet:
             return False
         return any(_origin_key(str(origin)) == target for origin in origins)
 
+    #: The NZBID returned by the last successful `add` on this thread, or "".
+    @property
+    def last_job_id(self) -> str:
+        return getattr(self._added, "job_id", "")
+
     #: The GrabRefusal from the last `add` on this thread, or None.
     @property
     def last_refusal(self) -> GrabRefusal | None:
@@ -671,6 +676,7 @@ class NZBGet:
         page that is not an NZB, NZBGet is handed the URL as before. So is a
         link outside the configured Prowlarr and indexer origins (`_fetches`).
         """
+        self._added.job_id = ""
         self._added.refusal = None
         self._added.fetched = False
         if not self.configured:
@@ -714,6 +720,7 @@ class NZBGet:
         if not result:
             log.warning("nzbget rejected the nzb")
             return False
+        self._added.job_id = str(result) if isinstance(result, int) and not isinstance(result, bool) else ""
         return True
 
     def completed(self, timeout: float | None = None) -> list[dict]:

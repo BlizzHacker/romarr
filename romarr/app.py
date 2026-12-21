@@ -4255,6 +4255,8 @@ class ROMarr:
                 platform_hint=hint,
                 ))
                 continue
+            raw_play = str(extra.get("play_url") or "").strip()
+            safe_play = raw_play if raw_play.startswith("https://") else ""
             out.append(Release(
                 title=row["title"],
                 size=int(row.get("size_bytes") or 0),
@@ -4269,6 +4271,7 @@ class ROMarr:
                 indexer=f"hub:{row.get('plugin') or 'plugin'}",
                 info_url=str(row.get("url") or ""),
                 platform_hint=hint,
+                play_url=safe_play,
             ))
         return out
 
@@ -5345,6 +5348,7 @@ class ROMarr:
                 # never carries a credential, so it is the one link the
                 # browser may have.
                 "info_url": getattr(r, "info_url", ""),
+                "play_url": getattr(r, "play_url", ""),
                 "torrent_file_path": getattr(r, "torrent_file_path", ""),
                 # Base game, update, DLC or a combined pack, where games have them.
                 "package": package_class(r, game, inferred),
