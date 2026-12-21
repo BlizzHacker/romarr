@@ -4655,15 +4655,46 @@ class ROMarr:
             self._automatic_grab_reservations.add(key)
         return key
 
+    #: Why an automatic grab skips a game waiting out its backoff.
+    DEFERRED_ERROR = "its downloads keep dying; waiting for the Wanted backoff"
+
+    def _deferred_until_backoff(self, game: str, platform_slug: str) -> bool:
+        """Whether automatic grabs for a game must wait for its Wanted backoff.
+
+        True after `retire_dead_downloads` left the game's replacement to the
+        Wanted search (`_replacement_waits_for_backoff`) and until that
+        search is due again. RSS, sets and replacements honour it; a grab
+        the user makes by hand does not ask.
+        """
+        if not self._replacement_waits_for_backoff(game, platform_slug):
+            return False
+        item = self._wanted_item(game, platform_slug)
+        return item is not None and not next_search_due(item.attempts, item.searched_at)
+
+    def _waiting_request_id(self, game: str, platform_slug: str) -> str:
+        """The oldest integration request waiting for this game's backoff, or ""."""
+        waiting = self.store.waiting_seerr_requests(game, platform_slug)
+        return waiting[0] if waiting else ""
+
     def _automatic_request(self, game: str, platform_name: str,
                            external_request_id: str = "") -> dict:
-        """Request a replacement from a background sweep at most once."""
+        """Request a replacement from a background sweep at most once.
+
+        A game waiting out its Wanted backoff after dead downloads is
+        skipped, and a request left waiting for that backoff rides along
+        when no other request id was given.
+        """
         if not self._automatic_downloads_allowed():
             return {"ok": False, "skipped": True, "automation_disabled": True,
                     "error": "Automatic downloads are off."}
         platform = resolve(platform_name)
         if platform is None:
             return self.request(game, platform_name, external_request_id)
+        if self._deferred_until_backoff(game, platform.slug):
+            return {"ok": False, "skipped": True, "deferred": True,
+                    "error": self.DEFERRED_ERROR}
+        external_request_id = (external_request_id
+                               or self._waiting_request_id(game, platform.slug))
         key = self._reserve_automatic_grab(game, platform.slug)
         if key is None:
             return {"ok": False, "skipped": True,
@@ -4678,16 +4709,25 @@ class ROMarr:
                 self._automatic_grab_reservations.discard(key)
 
     def _automatic_grab(self, pick, game: str, platform_slug: str) -> dict:
-        """Hand an RSS-selected release off only if no download is in flight."""
+        """Hand an RSS-selected release off only if no download is in flight.
+
+        Like `_automatic_request`, it skips a game waiting out its backoff
+        and carries a request left waiting for it.
+        """
         if not self._automatic_downloads_allowed():
             return {"ok": False, "skipped": True, "automation_disabled": True,
                     "error": "Automatic downloads are off."}
+        if self._deferred_until_backoff(game, platform_slug):
+            return {"ok": False, "skipped": True, "deferred": True,
+                    "error": self.DEFERRED_ERROR}
         key = self._reserve_automatic_grab(game, platform_slug)
         if key is None:
             return {"ok": False, "skipped": True,
                     "error": "a download is already in flight"}
         try:
-            result = self.grab(pick, game, platform_slug)
+            waiting_id = self._waiting_request_id(game, platform_slug)
+            result = (self.grab(pick, game, platform_slug, external_request_id=waiting_id)
+                      if waiting_id else self.grab(pick, game, platform_slug))
             result.pop("attempt_counted", None)
             return result
         finally:
@@ -7694,14 +7734,14 @@ class ROMarr:
                 self.store.mark_searched(row.game, row.platform)
                 deferred += 1
             if key in waiting:
-                # Every integration request on a deferred game is told, as it
-                # is when its search finds nothing: the later Wanted search
-                # does not carry request ids.
+                # Every integration request on a deferred game waits with it:
+                # the request remembers the game, and the next automatic grab
+                # for it (the Wanted search once the backoff ends) carries the
+                # request id, so that grab's progress and import reach it.
                 if row.external_request_id:
-                    self.store.update_seerr_request(
-                        row.external_request_id, status="failed",
-                        error=f"{reason}; the next search waits for the Wanted backoff",
-                        only_if_not_cancelled=True)
+                    self.store.defer_seerr_request(
+                        row.external_request_id, row.game, row.platform,
+                        f"{reason}; the next search waits for the Wanted backoff")
                 continue
             if key in retried or regrabbed >= self.MAX_REGRABS_PER_SWEEP:
                 continue
@@ -14559,10 +14599,15 @@ class ROMarr:
                     log.warning("repacks rss feed read failed: %s", err.__class__.__name__)
         if not sources:
             return "no indexer could be read"
-        grabbed_count = skipped_in_flight = 0
+        grabbed_count = skipped_in_flight = deferred = 0
         for item in wanted:
             platform = resolve(item.platform)
             if platform is None:
+                continue
+            if self._deferred_until_backoff(item.game, platform.slug):
+                # Its downloads keep dying: the Wanted search decides when
+                # to try again, not whichever feed lists it first.
+                deferred += 1
                 continue
             pick = best_release(self.indexer_status.available(releases), item.game, platform,
                                profile=self.profile_for(platform), blocklist=self.blocklist,
@@ -14574,12 +14619,16 @@ class ROMarr:
             if pick is None or not pick.download_url:
                 continue
             result = self._automatic_grab(pick, item.game, platform.slug)
-            if result.get("skipped"):
+            if result.get("deferred"):
+                deferred += 1
+            elif result.get("skipped"):
                 skipped_in_flight += 1
             elif result.get("ok"):
                 grabbed_count += 1
         suffix = (f", skipped {skipped_in_flight} already downloading"
                   if skipped_in_flight else "")
+        if deferred:
+            suffix += f", {deferred} waiting out backoff"
         return (f"{len(releases)} feed item(s) from {sources} source(s), "
                 f"grabbed {grabbed_count}{suffix}")
 
@@ -17210,6 +17259,15 @@ class ROMarr:
                                 queue_item.external_request_id,
                                 assets=imported_paths,
                                 status="available")
+                        if fulfils_base:
+                            # Other requests left waiting for this game's
+                            # backoff are answered by the same import.
+                            for waiting_id in self.store.waiting_seerr_requests(
+                                    queue_item.game, queue_item.platform):
+                                if waiting_id != queue_item.external_request_id:
+                                    self.store.update_seerr_request(
+                                        waiting_id, assets=imported_paths,
+                                        status="available")
                 pending = self._pending_parts(queue_item, platform)
                 for w in (list(self.store.wanted) if fulfils_base else []):
                     if w.platform != platform.slug:
