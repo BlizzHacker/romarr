@@ -753,12 +753,18 @@ def _prepare_core(text: str) -> str:
     return _strip_articles(stripped)
 
 
+_RELEASE_NUMBER_PREFIX_RE = re.compile(r"^\s*\d{1,5}\s+-\s+")
+
+
 def _prefix_is_platform(core: str, r_tokens: list[str], start: int) -> bool:
     """Whether tokens before `start` represent a platform prefix rather than game text."""
     if start == 0:
         return True
     prefix = tuple(r_tokens[:start])
     if prefix in _PLATFORM_PREFIX_TUPLES:
+        return True
+    # No-Intro / set-list numbering: "1456 - Game (Germany)".
+    if len(prefix) == 1 and _RELEASE_NUMBER_PREFIX_RE.match(core):
         return True
     # Also accept an explicit separator (`Platform - Game` or `Platform: Game`)
     # when the left side resolves to a non-generic platform name.
