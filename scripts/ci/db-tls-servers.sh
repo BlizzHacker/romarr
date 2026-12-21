@@ -10,7 +10,7 @@
 #                                 TLS, then wait until all six accept logins
 #
 # Everything is generated in the job and thrown away with the runner: the keys
-# and the database password are test values, never real credentials. Images are
+# and the database passwords are test values, never real credentials. Images are
 # pinned by digest. Ports are fixed (see the workflow's env).
 set -euo pipefail
 
@@ -85,7 +85,7 @@ start_mariadb() {
     set -- --skip-ssl
   fi
   docker run -d --name "$container" -p "127.0.0.1:$port:3306" "${args[@]}" \
-    -e MARIADB_RANDOM_ROOT_PASSWORD=1 -e MARIADB_DATABASE="$DB_NAME" \
+    -e MARIADB_ROOT_PASSWORD="$DB_ROOT_PASSWORD" -e MARIADB_DATABASE="$DB_NAME" \
     -e MARIADB_USER="$DB_USER" -e MARIADB_PASSWORD="$DB_PASSWORD" \
     --health-cmd "healthcheck.sh --connect --innodb_initialized" --health-interval 2s \
     "$MARIADB_IMAGE" "$@" >/dev/null
@@ -129,7 +129,9 @@ wait_healthy() {
 
 start() {
   local dir="$1"
-  : "${DB_NAME:?}" "${DB_USER:?}" "${DB_PASSWORD:?}"
+  # DB_ROOT_PASSWORD is the caller's (masked) value: MariaDB's own random
+  # root password would be printed into the container log.
+  : "${DB_NAME:?}" "${DB_USER:?}" "${DB_PASSWORD:?}" "${DB_ROOT_PASSWORD:?}"
   : "${MARIADB_TLS_PORT:?}" "${MARIADB_WRONGHOST_PORT:?}" "${MARIADB_PLAIN_PORT:?}"
   : "${POSTGRES_TLS_PORT:?}" "${POSTGRES_WRONGHOST_PORT:?}" "${POSTGRES_PLAIN_PORT:?}"
   local good wrong

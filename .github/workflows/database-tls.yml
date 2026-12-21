@@ -37,13 +37,14 @@ concurrency:
   group: database-tls-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   tls:
     name: MariaDB and PostgreSQL TLS refusals
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     timeout-minutes: 15
     env:
       ROMARR_TEST_DB_NAME: romarr
@@ -67,12 +68,15 @@ jobs:
       - name: Install pytest and the image's database drivers
         run: "python -m pip install --only-binary=:all: --require-hashes -r locks/db-tls-ci.txt -r locks/postgres-runtime.txt -r locks/mysql-runtime.txt"
 
-      - name: Generate a throwaway password and certificates
+      - name: Generate throwaway passwords and certificates
         run: |
           set -euo pipefail
           password=$(openssl rand -hex 24)
+          root_password=$(openssl rand -hex 24)
           echo "::add-mask::$password"
+          echo "::add-mask::$root_password"
           echo "ROMARR_TEST_DB_PASSWORD=$password" >> "$GITHUB_ENV"
+          echo "DB_ROOT_PASSWORD=$root_password" >> "$GITHUB_ENV"
           echo "ROMARR_TEST_DB_TLS_DIR=$RUNNER_TEMP/db-tls" >> "$GITHUB_ENV"
           scripts/ci/db-tls-servers.sh certs "$RUNNER_TEMP/db-tls"
 
