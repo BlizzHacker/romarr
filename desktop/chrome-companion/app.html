@@ -27,6 +27,7 @@
 
       <div class="side-foot">
         <div id="side-status" class="help">Zero-server standalone mode</div>
+        <div id="side-operation-status" class="help" role="status"></div>
       </div>
     </aside>
 
@@ -53,8 +54,8 @@
         </div>
 
         <div class="toolbar">
-          <input id="lib-q" type="search" placeholder="Filter local library by title, platform, or filename…">
-          <select id="lib-plat-filter"><option value="">All platforms</option></select>
+          <input id="lib-q" aria-label="Filter local library" type="search" placeholder="Filter local library by title, platform, or filename…">
+          <select id="lib-plat-filter" aria-label="Filter by platform"><option value="">All platforms</option></select>
           <button id="btn-hash-visible" class="btn ghost sm" type="button" disabled>Hash Visible (SHA-1)</button>
         </div>
 
@@ -90,9 +91,9 @@
         </header>
 
         <div class="toolbar">
-          <select id="tab-select" style="flex:1"></select>
-          <button id="btn-scan-tab" class="btn" type="button">Scan Selected Tab</button>
-          <select id="app-crawl-max">
+          <select id="tab-select" aria-label="Browser tab to scan" style="flex:1"></select>
+          <button id="btn-scan-tab" class="btn" type="button" disabled>Scan Selected Tab</button>
+          <select id="app-crawl-max" aria-label="Maximum pages to crawl">
             <option value="5">Crawl 5 pages</option>
             <option value="10" selected>Crawl 10 pages</option>
             <option value="25">Crawl 25 pages</option>
@@ -101,15 +102,15 @@
         </div>
 
         <div class="toolbar">
-          <input id="crawl-q" type="search" placeholder="Filter detected links…">
-          <select id="crawl-cat">
+          <input id="crawl-q" aria-label="Filter detected links" type="search" placeholder="Filter detected links…">
+          <select id="crawl-cat" aria-label="Filter by link category">
             <option value="all">All categories</option>
             <option value="archive">Archives &amp; ROMs</option>
             <option value="torrent">Torrents &amp; Magnets</option>
             <option value="nzb">NZB</option>
             <option value="media">Media</option>
           </select>
-          <input id="crawl-plat" type="text" placeholder="Platform override (e.g. gba, ps5)" style="width:200px">
+          <input id="crawl-plat" aria-label="Platform override" type="text" placeholder="Platform override (e.g. gba, ps5)" style="width:200px">
           <button id="btn-app-dl-all" class="btn ghost sm" type="button">Download All</button>
           <button id="btn-app-copy-all" class="btn ghost sm" type="button">Copy All URLs</button>
         </div>

@@ -110,7 +110,8 @@ def extract_mode_for_chd(path: str | Path) -> str:
 def _hash_file_sha1(path: Path) -> str:
     import hashlib
 
-    h = hashlib.sha1()
+    # Legacy DAT identification, not authentication or integrity enforcement.
+    h = hashlib.sha1(usedforsecurity=False)
     with path.open("rb") as fh:
         while True:
             chunk = fh.read(1024 * 1024)

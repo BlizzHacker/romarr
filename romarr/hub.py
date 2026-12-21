@@ -2190,7 +2190,7 @@ def _is_archive_rom_target(cfg: dict) -> bool:
                     return True
 
     import re as _re
-    _dat_token_re = _re.compile(r"(?:^|[^a-z0-9])(mame|fbneo|finalburn|neo\s*geo|neogeo|arcade)(?:$|[^a-z0-9])")
+    _dat_token_re = _re.compile(r"(?:^|[^a-z0-9])(mame|fbneo|finalburn|neo\s*geo|arcade)(?:$|[^a-z0-9])")
     for d in cfg.get("dat_dirs") or []:
         raw = str(d).strip()
         if not raw:

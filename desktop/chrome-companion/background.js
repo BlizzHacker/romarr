@@ -18,7 +18,10 @@ async function getServerProfile() {
 }
 
 async function saveServerProfile(profile) {
-  const cleanUrl = (profile.url || '').trim().replace(/\/+$/, '');
+  const rawUrl = (profile.url || '').trim();
+  let urlEnd = rawUrl.length;
+  while (urlEnd > 0 && rawUrl[urlEnd - 1] === '/') urlEnd -= 1;
+  const cleanUrl = rawUrl.slice(0, urlEnd);
   const clean = {
     url: cleanUrl,
     apiKey: (profile.apiKey || '').trim(),
@@ -240,16 +243,24 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     }
     if (msg.type === 'scanTab') {
       try {
+        const expectedUrl = msg.expectedUrl;
+        if (typeof expectedUrl !== 'string' || !/^https?:\/\//i.test(expectedUrl)) {
+          return sendResponse({ ok: false, error: 'Refresh tabs and select a page before scanning.' });
+        }
+        const tabId = Number(msg.tabId);
+        const tab = await chrome.tabs.get(tabId);
+        if (tab.url !== expectedUrl) return sendResponse({ ok: false, error: 'Tab changed; refresh tabs before scanning.' });
         const results = await chrome.scripting.executeScript({
-          target: { tabId: Number(msg.tabId) },
-          func: () => ({
+          target: { tabId },
+          args: [expectedUrl],
+          func: (url) => window.location.href === url ? {
             html: document.documentElement ? document.documentElement.outerHTML : '',
             title: document.title || '',
             url: window.location.href
-          })
+          } : null
         });
         const snap = results && results[0] && results[0].result;
-        if (!snap) return sendResponse({ ok: false, error: 'Could not read tab DOM.' });
+        if (!snap || snap.url !== expectedUrl) return sendResponse({ ok: false, error: 'Tab changed or could not be read; refresh tabs before scanning.' });
         const parsed = ROMarrScanner.extractFromHtml(snap.html, snap.url, snap.title);
         return sendResponse({ ok: true, ...parsed });
       } catch (err) {
@@ -269,6 +280,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return sendResponse({ ok: true });
     }
     return sendResponse({ ok: false, error: `Unknown type: ${msg.type}` });
-  })();
+  })().catch(() => sendResponse({ ok: false, error: 'ROMarr companion request failed.' }));
   return true;
 });

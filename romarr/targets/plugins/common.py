@@ -47,13 +47,27 @@ def group_by_folder(placed: list[Placed]) -> dict[str, list[Placed]]:
     return dict(sorted(out.items()))
 
 
-_TAGS = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]")
+_TAG_DELIMITERS = re.compile(r"[\[\]()]")
 
 
 def clean_title(name: str) -> str:
     """A title without No-Intro tags: ``Zelda (USA) (Rev 1)`` -> ``Zelda``."""
-    text = _TAGS.sub("", str(name or "")).strip()
-    return text or str(name or "").strip()
+    raw = str(name or "")
+    pieces = []
+    start = 0
+    opening = None
+    for match in _TAG_DELIMITERS.finditer(raw):
+        if match[0] in "([":
+            if opening is None:
+                opening = match.start()
+        elif opening is not None:
+            while opening > start and raw[opening - 1].isspace():
+                opening -= 1
+            pieces.append(raw[start:opening])
+            start = match.end()
+            opening = None
+    pieces.append(raw[start:])
+    return "".join(pieces).strip() or raw.strip()
 
 
 def alpha_bucket(title: str) -> str:

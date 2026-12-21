@@ -17,7 +17,7 @@ import re
 from ..base import BiosFile, Context, Generated, Option, Placed, Target, join, safe_component
 
 ROMPATH_DEFAULT = "roms"
-_LINE = re.compile(r"^(\s*)(rompath)(\s+)(.*?)(\s*)$", re.IGNORECASE)
+_LINE = re.compile(r"^(\s*)(rompath)(\s+)", re.IGNORECASE)
 
 
 def _cut_comment(value: str) -> tuple[str, str]:
@@ -56,7 +56,7 @@ def rompath_merge(existing: str, folder: str) -> str:
         match = _LINE.match(line)
         if not match or line.lstrip().startswith("#"):
             continue
-        value, comment = _cut_comment(match.group(4))
+        value, comment = _cut_comment(line[match.end():].rstrip())
         parts = _split(value)
         if folder not in parts:
             parts.append(folder)
