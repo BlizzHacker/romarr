@@ -659,7 +659,6 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/systems/readiness": ("GET", "Report play-readiness, emulator choices, BIOS status and configured directories for all systems."),
     "/api/v1/systems/setup": ("POST", "One-click install and preconfigure an emulator and quality preset for a system."),
     "/api/v1/systems/preset": ("POST", "Apply or update an out-of-the-box emulator configuration preset for a system."),
-    "/api/v1/systems/romm-on-demand": ("GET", "Check a local-only RomM cache-and-play action for a selected library game."),
     "/api/v1/systems/launch": ("POST", "Launch a local ROM file with its preconfigured emulator."),
     "/api/v1/systems/directories": ("POST", "Save custom BIOS, saves and emulator directories."),
     "/api/v1/systems/autofind": ("POST", "Scan configured and common OS folders to auto-discover emulators and BIOS files."),
@@ -726,6 +725,9 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
 #: presence in a public contract would imply support they do not have.
 UNDOCUMENTED: set[str] = {
     "/api/v1/hub/host-companion",  # Prototype browser route; direct loopback HTTPS only.
+    # Browser-only preview: a local-play session cookie over loopback HTTPS;
+    # API keys and Authorization headers are refused, so it is no API contract.
+    "/api/v1/systems/romm-on-demand",
 }
 
 
@@ -847,8 +849,6 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
         (account_roles.KEYS, "DELETE", "Revoke a personal key by ID."),
     ):
         paths[route].update(_operation(route, method, summary))
-    paths["/api/v1/systems/romm-on-demand"].update(_operation(
-        "/api/v1/systems/romm-on-demand", "POST", "Queue one enabled local RomM game for cache and play."))
     paths["/api/v1/game/manual"].update(_operation(
         "/api/v1/game/manual", "POST",
         "Attach or clear a manual for a game: {platform,id,library_id?,source?,kind:local|link|archive|clear,name?,url?,identifier?}."))

@@ -14,6 +14,44 @@ import stat
 import sys
 from http.server import ThreadingHTTPServer
 
+HANDSHAKE_TIMEOUT = 10.0
+IDLE_TIMEOUT = 60.0
+
+
+class PreviewTLSServer(ThreadingHTTPServer):
+    """Loopback HTTPS server whose TLS handshake runs in the worker thread.
+
+    Wrapping the listening socket would make accept() perform the handshake on
+    the serving thread, so one stalled client could block every other one.
+    Here accept() returns the plain socket and each worker does a bounded
+    handshake before handing the connection to the request handler.
+    """
+
+    daemon_threads = True
+
+    def __init__(self, address, handler, context: ssl.SSLContext):
+        super().__init__(address, handler, bind_and_activate=False)
+        self.tls_context = context
+
+    def finish_request(self, request, client_address):
+        request.settimeout(HANDSHAKE_TIMEOUT)
+        try:
+            secured = self.tls_context.wrap_socket(
+                request, server_side=True, do_handshake_on_connect=False)
+        except (OSError, ssl.SSLError):
+            return
+        try:
+            secured.do_handshake()
+            secured.settimeout(IDLE_TIMEOUT)
+            super().finish_request(secured, client_address)
+        except (OSError, ssl.SSLError):
+            pass
+        finally:
+            try:
+                secured.close()
+            except OSError:
+                pass
+
 
 def private_home(path: Path, *, create: bool = False) -> Path:
     if not path.is_absolute() or path != path.resolve():
@@ -107,16 +145,18 @@ def main() -> None:
         if not stat.S_ISREG(key.st_mode) or key.st_uid != os.geteuid() or key.st_mode & 0o077:
             raise ValueError("TLS key must be an owner-only regular file")
         context = preview_tls_context(args.tls_cert, args.tls_key)
-        state = private_home(args.state, create=args.initialize)
-        data = state / "preview.json"
-        marker = state / ".romarr-on-demand-private-preview"
         if args.initialize:
+            # Ask for the password before creating the state directory, so a
+            # mistyped password leaves nothing behind and --initialize can be retried.
             if not sys.stdin.isatty():
                 raise ValueError("Initialize in a terminal to enter an owner password without echo")
             password = getpass("Preview owner password: ")
             if len(password) < 12 or password != getpass("Confirm preview owner password: "):
                 raise ValueError("Use a matching password of at least 12 characters")
-        else:
+        state = private_home(args.state, create=args.initialize)
+        data = state / "preview.json"
+        marker = state / ".romarr-on-demand-private-preview"
+        if not args.initialize:
             if not marker.is_file() or marker.is_symlink() or not data.is_file() or data.is_symlink():
                 raise ValueError("A previously initialized preview state is required")
             password = ""
@@ -156,9 +196,8 @@ def main() -> None:
         parser.exit(1, "The preview owner account is not initialized\n")
     if args.initialize:
         marker.touch(mode=0o600, exist_ok=False)
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(service), bind_and_activate=False)
+    server = PreviewTLSServer(("127.0.0.1", args.port), make_handler(service), context)
     try:
-        server.socket = context.wrap_socket(server.socket, server_side=True)
         server.server_bind()
         server.server_activate()
         def stop(signum, frame):

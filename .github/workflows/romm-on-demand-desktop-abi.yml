@@ -13,28 +13,52 @@ on:
 permissions: {}
 
 jobs:
+  plan:
+    # Receipt runs build Windows only. Planning the matrix here means the
+    # macOS jobs are not created at all in that mode, instead of reporting a
+    # green job whose build step was skipped.
+    name: Plan native ABI matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    env:
+      WINDOWS_RECEIPT: >-
+        ${{ github.repository == 'BlizzHacker/romarr' &&
+        github.repository_id == '1314859463' &&
+        github.actor_id == '272658442' &&
+        ((github.event_name == 'workflow_dispatch' &&
+        (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/romm-on-demand-local-play')) ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/feat/romm-on-demand-local-play' &&
+        github.event.forced == false && github.event.deleted == false && github.event.created == false)) }}
+      EVENT_NAME: ${{ github.event_name }}
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          windows='{"runner":"windows-2022","triplet":"x64-windows","arch":"x64","native_arch":"X64"},{"runner":"windows-11-vs2026-arm","triplet":"arm64-windows","arch":"ARM64","native_arch":"Arm64"}'
+          macos='{"runner":"macos-15-intel","triplet":"x64-osx","arch":"x86_64","native_arch":"X64"},{"runner":"macos-15","triplet":"arm64-osx","arch":"arm64","native_arch":"Arm64"}'
+          if [ "$WINDOWS_RECEIPT" = "true" ]; then
+            run=true; include="$windows"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            # Pushes only ever produce receipts; anything else is not run.
+            run=false; include="$windows"
+          else
+            run=true; include="$windows,$macos"
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "matrix={\"include\":[$include]}" >> "$GITHUB_OUTPUT"
+
   abi:
     name: Native ABI smoke (${{ matrix.runner }})
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - runner: windows-2022
-            triplet: x64-windows
-            arch: x64
-            native_arch: X64
-          - runner: windows-11-vs2026-arm
-            triplet: arm64-windows
-            arch: ARM64
-            native_arch: Arm64
-          - runner: macos-15-intel
-            triplet: x64-osx
-            arch: x86_64
-            native_arch: X64
-          - runner: macos-15
-            triplet: arm64-osx
-            arch: arm64
-            native_arch: Arm64
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 75
     permissions:

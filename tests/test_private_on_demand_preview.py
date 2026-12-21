@@ -183,3 +183,80 @@ def test_preview_tls_uses_hardened_server_context_and_requires_tls_1_2(launcher,
     context = launcher.preview_tls_context(Path("cert.pem"), Path("key.pem"))
     assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
     assert seen == [(Path("cert.pem"), Path("key.pem"))]
+
+
+@LINUX
+def test_rejected_password_leaves_no_preview_state(launcher, monkeypatch, tmp_path):
+    key, cert, state = (tmp_path / name for name in ("tls.key", "tls.pem", "preview-state"))
+    key.write_bytes(b"key")
+    cert.write_bytes(b"cert")
+    key.chmod(0o600)
+    monkeypatch.setattr(launcher.os, "geteuid", lambda: 65534)
+    monkeypatch.setattr(launcher.os, "umask", lambda _mode: None)
+    monkeypatch.setattr(launcher, "preview_tls_context", lambda *_a: object())
+    monkeypatch.setattr(launcher.sys.stdin, "isatty", lambda: False, raising=False)
+    real_lstat = Path.lstat
+
+    def local_owner(path, *args, **kwargs):
+        value = real_lstat(path, *args, **kwargs)
+        if path == key:
+            return SimpleNamespace(st_uid=65534, st_mode=value.st_mode)
+        return value
+
+    monkeypatch.setattr(Path, "lstat", local_owner)
+    monkeypatch.setattr(sys, "argv", ["preview", "--enable-companion-preview", "--initialize",
+                                     "--state", str(state), "--tls-cert", str(cert), "--tls-key", str(key)])
+    with pytest.raises(SystemExit) as fail:
+        launcher.main()
+    assert fail.value.code == 1
+    assert not state.exists(), "a failed --initialize must be retryable"
+
+
+def test_stalled_tls_client_does_not_block_other_clients(launcher, monkeypatch, tmp_path):
+    import http.client
+    import shutil
+    import socket
+    import threading
+    import time
+    from http.server import BaseHTTPRequestHandler
+
+    if not shutil.which("openssl"):
+        pytest.skip("OpenSSL CLI is required for a disposable loopback certificate")
+    cert, key = tmp_path / "loopback.crt", tmp_path / "loopback.key"
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key),
+                    "-out", str(cert), "-days", "1", "-subj", "/CN=127.0.0.1",
+                    "-addext", "subjectAltName=IP:127.0.0.1"], check=True, capture_output=True)
+    context = launcher.preview_tls_context(cert, key)
+    monkeypatch.setattr(launcher, "HANDSHAKE_TIMEOUT", 1.0)
+
+    class Hello(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *_a):
+            pass
+
+    server = launcher.PreviewTLSServer(("127.0.0.1", 0), Hello, context)
+    server.server_bind()
+    server.server_activate()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    stalled = socket.create_connection(("127.0.0.1", port))  # never sends a ClientHello
+    try:
+        client = ssl.create_default_context(cafile=str(cert))
+        started = time.monotonic()
+        conn = http.client.HTTPSConnection("127.0.0.1", port, timeout=5, context=client)
+        conn.request("GET", "/")
+        assert conn.getresponse().read() == b"ok"
+        conn.close()
+        assert time.monotonic() - started < 1.0, "a stalled handshake must not delay other clients"
+        stalled.settimeout(3)
+        assert stalled.recv(1) == b"", "the stalled handshake is closed once it times out"
+    finally:
+        stalled.close()
+        server.shutdown()
+        server.server_close()

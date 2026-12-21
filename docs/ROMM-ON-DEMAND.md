@@ -8,6 +8,14 @@ Native code, launch permission and credentials stay outside ROM Hub workers. Thi
 
 ## Enable Play on this computer
 
+Before these steps, the ROM Hub companion must be installed and enabled. Check
+the approved-build prerequisites in the
+[RomM-On-Demand host companion guide](ROM-HUB-HOST-COMPANION.md), then follow its
+[local owner flow](ROM-HUB-HOST-COMPANION.md#local-owner-flow): **Install**
+records the reviewed descriptor and **Enable** records your consent. Until both
+are done, the **On-Demand: Download & Play** action stays unavailable, whatever
+the variables below say.
+
 1. Configure an emulator on the Linux computer that will play the game.
 2. Use a dedicated ROMarr backend bound to 127.0.0.1, not a LAN or all-interface
    address. Do not publish this instance through a reverse proxy, tunnel,

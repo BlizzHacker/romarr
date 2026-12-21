@@ -12,6 +12,12 @@ The earlier Linux integration run used the moving upstream main revision
 evidence, not proof that the tag works across every target. Run the Linux
 integration at the same v1.1.0 tag before claiming cross-platform proof.
 
+A manual `workflow_dispatch` receipt run is build-only: the macOS jobs are
+skipped, and the Windows jobs build the library and C client without running
+the lifecycle check. Such a receipt records that the pinned tag still builds;
+it is not lifecycle proof. Lifecycle evidence comes only from the pull
+request smoke path, where every matrix job runs the offline lifecycle.
+
 A green job proves only native link/load and the offline lifecycle, not
 a ROMarr package install, store approval, authenticated range reads,
 an emulator handoff, streaming, or gameplay. This workflow does not

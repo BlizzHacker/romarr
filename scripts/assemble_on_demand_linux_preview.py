@@ -152,6 +152,9 @@ def stage(native: Path, hub: Path, out: Path, packaging_rev: str) -> None:
         (package / "SOURCE-PROVENANCE.txt").write_text(provenance_receipt(packaging_rev), encoding="ascii")
         out.mkdir(mode=0o700)
         copytree(package, out, dirs_exist_ok=True)
+        # copytree copies the source directory's mode onto `out` (0755 under
+        # umask 022); keep the bundle private whatever the builder's umask.
+        out.chmod(0o700)
 
 
 if __name__ == "__main__":

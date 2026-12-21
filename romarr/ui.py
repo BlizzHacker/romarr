@@ -2935,7 +2935,7 @@ RENDER.hub=async()=>{
         const path='/api/v1/hub/host-companion';
         const response=await fetch(path,{credentials:'same-origin',cache:'no-store'}).catch(()=>null);
         const offer=response?.ok?await response.json().catch(()=>null):null;
-        if(current() && renderToken===companionRenderToken && offer?.adapter_id==='romm-on-demand' && ['available','installed','enabled'].includes(offer.status)){
+        if(current() && showingCatalogue && renderToken===companionRenderToken && offer?.adapter_id==='romm-on-demand' && ['available','installed','enabled'].includes(offer.status)){
           const item=document.createElement('section');
           item.className='card';
           item.innerHTML='<h3>RomM-On-Demand</h3><p role="status"></p>';
@@ -8838,14 +8838,14 @@ RENDER.capabilities=async()=>{
 };
 
 RENDER.ecosystem=async()=>{
-  const route=ROUTE_SPEC;
+  const route=ROUTE_SPEC, version=pageVersion, page=activePage;
   const [d,igir,companion]=await Promise.all([
     j('/api/v1/ecosystem').catch(()=>({categories:{}})),
     j('/api/v1/hub/igir').catch(()=>({})),
     localDemandOrigin()?fetch('/api/v1/hub/host-companion',{credentials:'same-origin',cache:'no-store'})
       .then(r=>r.ok?r.json():null).catch(()=>null):null
   ]);
-  if(ROUTE_SPEC!==route)return;
+  if(ROUTE_SPEC!==route||pageVersion!==version||activePage!==page)return;
   const demandEnabled=companion?.adapter_id==='romm-on-demand'&&companion.status==='enabled';
   const cats=d.categories||{};
   let activeTab='all';
