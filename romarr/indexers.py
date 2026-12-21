@@ -353,6 +353,20 @@ class ProwlarrConfig:
 class Prowlarr:
     """Minimal Prowlarr client: search, and grab server-side."""
 
+    #: The IndexerStatus (romarr.indexer_status) whose backed-off indexers a
+    #: search leaves out, set by ROMarr. None asks every configured indexer.
+    indexer_status = None
+
+    #: Seconds the list of Prowlarr's indexers is reused while one is left out
+    #: of a search limited to configured indexer ids (names rarely change).
+    CATALOG_TTL = 300
+    #: The same for a search of all of Prowlarr's indexers, which the list
+    #: replaces while one is left out: short, so an indexer added or enabled
+    #: in Prowlarr is searched within seconds.
+    CATALOG_TTL_ALL = 10
+    #: Seconds before a failed read of that list is tried again.
+    CATALOG_RETRY = 60
+
     def __init__(self, config: ProwlarrConfig, session: requests.Session | None = None):
         """Initialize Prowlarr client with optional shared HTTP session."""
         self._config = config
@@ -361,6 +375,12 @@ class Prowlarr:
         self._requests = _IndexerRequests()
         self._privacy: dict[int, bool] | None = None
         self._privacy_lock = Lock()
+        # Shared, not copied, by the per-search copies ROMarr makes.
+        self._catalog: dict = {"at": None, "rows": None}
+        self._catalog_lock = Lock()
+        #: Indexers the last search on this copy left out, name -> seconds of
+        #: backoff left. ROMarr reports these, not every indexer backing off.
+        self.left_out: dict[str, float] = {}
 
     def _url(self, path: str, **params) -> str:
         base = self._config.base_url.rstrip("/")
@@ -406,6 +426,7 @@ class Prowlarr:
         what it finds is only kept by the scorer when the title proves it is
         a ROM (selection.other_has_rom_evidence).
         """
+        self.left_out = {}
         if not self._config.base_url:
             return []
         # One after the other, deliberately. Run concurrently (tried in #259)
@@ -425,8 +446,75 @@ class Prowlarr:
         privacy = self._private_ids()
         return [self._to_release(row, privacy) for row in rows]
 
+    def _indexer_catalog(self, max_age: float | None = None) -> list[tuple[int, str, bool]] | None:
+        """Prowlarr's indexers as (id, name, enabled), or None when it cannot say.
+
+        A list older than ``max_age`` seconds (CATALOG_TTL by default) is read
+        again; a failed read is not retried for CATALOG_RETRY seconds.
+        """
+        with self._catalog_lock:
+            at = self._catalog["at"]
+            age = None if at is None else time.monotonic() - at
+            if age is not None and self._catalog["rows"] is None and age < self.CATALOG_TTL:
+                return None
+            if age is not None and age < (self.CATALOG_TTL if max_age is None else max_age):
+                return self._catalog["rows"]
+            try:
+                response = self._requests.get(
+                    self._session, f"{self._config.base_url.rstrip('/')}/api/v1/indexer",
+                    headers={"X-Api-Key": self._config.api_key},
+                    timeout=self._config.timeout)
+                response.raise_for_status()
+                rows = [(int(row["id"]), str(row.get("name") or ""), bool(row.get("enable", True)))
+                        for row in response.json()
+                        if isinstance(row, dict) and row.get("id") is not None]
+            except (requests.RequestException, ValueError, TypeError) as err:
+                log.warning("could not list prowlarr's indexers: %s", err.__class__.__name__)
+                # Not asked again for a minute: every search would otherwise
+                # wait on it again, one behind another.
+                self._catalog.update(at=time.monotonic() - self.CATALOG_TTL + self.CATALOG_RETRY,
+                                     rows=None)
+                return None
+            self._catalog.update(at=time.monotonic(), rows=rows)
+            return rows
+
+    def _search_indexer_ids(self) -> list[int] | None:
+        """The indexerIds to search: None for all, [] when every one is backing off.
+
+        An indexer backing off (romarr.indexer_status) is left out, as Sonarr
+        leaves a blocked indexer out of its searches. Prowlarr does not know:
+        it redirects usenet downloads, so it never sees the indexer refuse a
+        grab. With nothing backing off, or no list of indexers to work from,
+        the search is the one it always was.
+        """
+        configured = list(self._config.indexer_ids) or None
+        status = self.indexer_status
+        blocked = status.blocked() if status is not None else {}
+        if not blocked:
+            return configured
+        # With no ids configured the list stands in for Prowlarr's own "all",
+        # so it must be current: a stale one would miss a new indexer.
+        catalog = self._indexer_catalog(None if configured is not None else self.CATALOG_TTL_ALL)
+        if catalog is None:
+            return configured
+        waits = {status.key(name): waiting for name, waiting in blocked.items()}
+        names = {indexer_id: name for indexer_id, name, _ in catalog}
+        candidates = (configured if configured is not None
+                      else [indexer_id for indexer_id, _, enabled in catalog if enabled])
+        allowed = [indexer_id for indexer_id in candidates
+                   if status.key(names.get(indexer_id, "")) not in waits]
+        if len(allowed) == len(candidates):
+            return configured
+        # Both of a search's queries add to what it left out (search resets it).
+        self.left_out = {**self.left_out,
+                         **{names[indexer_id]: waits[status.key(names[indexer_id])]
+                            for indexer_id in candidates if indexer_id not in allowed}}
+        return allowed
+
     def _search_rows(self, term: str, categories, limit: int) -> list[dict]:
-        indexer_ids = list(self._config.indexer_ids) if self._config.indexer_ids else None
+        indexer_ids = self._search_indexer_ids()
+        if indexer_ids == []:
+            return []
         url = self._url("search", query=term, categories=list(categories),
                         indexerIds=indexer_ids, type="search", limit=limit)
         response = self._requests.get(self._session,

@@ -51,14 +51,26 @@ error document; ROMarr does both, because an indexer that reports its limit
 that way is refusing all the same. A grab whose NZB ROMarr then fetches from
 that indexer steps it back down one level, even if the download client then
 rejects the upload, unless another grab was refused after that fetch began: as
-with the search cooldown, an older success cannot cancel a newer refusal. The
-indexer is still searched, and its results still show on the Search page, where
-a release chosen by hand is sent as usual; the diagnostic search (`GET
-/api/search`) picks the way a request would and lists the seconds left as
-`backing_off_seconds`. Unlike the search cooldown, this is saved with ROMarr's
-state (the state file, or the database row when `ROMARR_DATABASE_URL` is set),
-so a restart does not send the next grab straight back to an indexer that asked
-ROMarr to wait; a saved wait is never trusted for longer than 24 hours.
+with the search cooldown, an older success cannot cancel a newer refusal.
+
+While it backs off it is also left out of searches, interactive and automatic,
+and of RSS, as in Sonarr: ROMarr asks Prowlarr for its other indexers by
+`indexerIds` (Prowlarr cannot do this itself, because it redirects usenet
+downloads and never sees an indexer refuse one), and does not ask a directly
+configured indexer at all. The Search page names the indexers it left out and
+how long each still waits, the diagnostic search (`GET /api/search`) lists them
+with `backing_off_seconds`, and a release already on the page and chosen by
+hand is still sent. These name what that search left out, not every indexer
+backing off at the time. With nothing backing off, or when Prowlarr cannot list
+its indexers, the search is the one it always was. Without indexer ids
+configured, the list of Prowlarr's indexers stands in for its "all indexers"
+while one is left out, so it is read again after ten seconds: an indexer added
+or enabled in Prowlarr is searched within seconds.
+
+Unlike the search cooldown, this is saved with ROMarr's state (the state file,
+or the database row when `ROMARR_DATABASE_URL` is set), so a restart does not
+send the next grab straight back to an indexer that asked ROMarr to wait; a
+saved wait is never trusted for longer than 24 hours.
 
 A request whose NZB the indexer refused moves on to the next best release
 from the same search, from an indexer that is not backing off, up to three

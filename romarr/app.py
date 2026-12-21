@@ -188,6 +188,10 @@ LIST_SYNC_FIELDS = ("owned_snapshot", "unmatched", "last_sync", "_epic_saved")
 
 log = logging.getLogger(__name__)
 
+#: Per thread, what the last release search on it left out (see
+#: ROMarr._left_out_of_search): searches run on several threads at once.
+_SEARCH_REPORT = threading.local()
+
 #: How long a refused upload's body is waited on before the connection is dropped.
 REFUSAL_DRAIN_SECONDS = 5.0
 
@@ -1234,6 +1238,7 @@ class ROMarr:
         # Indexers backing off after refusing a grab, left out of automatic picks.
         # Restored from the saved state once the Store is loaded, below.
         self.indexer_status = IndexerStatus(on_change=self._save_indexer_backoff)
+        self.prowlarr.indexer_status = self.indexer_status
         self._dat_reload_lock = threading.Lock()
         # DAT readiness. A server loads its DATs after it starts listening
         # (see serve()); until then readers wait, so no import is verified
@@ -3277,6 +3282,8 @@ class ROMarr:
             else:
                 self.prowlarr = Prowlarr(ProwlarrConfig(base_url="", api_key=""))
                 self.store.settings["_prowlarr_url"] = ""
+            # Its searches leave out the indexers backing off.
+            self.prowlarr.indexer_status = getattr(self, "indexer_status", None)
 
             # Directly-configured Torznab and Newznab indexers. These were
             # storable, editable and testable but never searched, so an operator
@@ -4037,6 +4044,13 @@ class ROMarr:
             waiting = self.indexer_status.blocked_for(name)
             if waiting:
                 row["backing_off_seconds"] = max(1, round(waiting))
+        # Indexers this search left out altogether while they back off.
+        for row in self._left_out_of_search():
+            name = row["indexer"]
+            if not any(self.indexer_status.key(seen) == self.indexer_status.key(name)
+                       for seen in by_indexer):
+                by_indexer[name] = {"found": 0, "kept": 0,
+                                    "backing_off_seconds": row["seconds"]}
 
         return {
             "game": game,
@@ -4236,10 +4250,24 @@ class ROMarr:
         # an outage worth abandoning the search for.
         prowlarr = self.prowlarr
         sources: list[tuple[str, object]] = [("prowlarr", prowlarr)]
-        sources += [(getattr(i, "name", "indexer"), i)
-                    for i in getattr(self, "indexers", [])]
+        searchable = self._searchable_indexers()
+        sources += searchable
         timing_lock = threading.Lock()
         by_source: dict[str, dict] = {}
+        # Indexers this search did not ask because they were backing off,
+        # name -> seconds left: what the search reports as left out.
+        left_out: dict[str, float] = {}
+        _SEARCH_REPORT.left_out = []
+
+        def note_left_out(names: dict) -> None:
+            with timing_lock:
+                for name, waiting in names.items():
+                    left_out[name] = max(left_out.get(name, 0.0), float(waiting))
+
+        asked = {id(client) for _, client in searchable}
+        note_left_out({getattr(i, "name", "indexer"):
+                       self.indexer_status.blocked_for(getattr(i, "name", ""))
+                       for i in getattr(self, "indexers", []) if id(i) not in asked})
 
         def record_timing(label: str, elapsed_ms: int, count: int) -> None:
             with timing_lock:
@@ -4261,7 +4289,11 @@ class ROMarr:
                             client._session = sessions.enter_context(requests.Session())
                         if isinstance(client, Prowlarr) and source is prowlarr:
                             client._privacy = privacy
-                        found = list(client.search(term) or [])
+                        try:
+                            found = list(client.search(term) or [])
+                        finally:
+                            if isinstance(client, Prowlarr):
+                                note_left_out(getattr(client, "left_out", None) or {})
                         releases.extend(found)
                         record_timing(label, int((time.monotonic() - t0) * 1000), len(found))
                     except Exception as err:
@@ -4318,7 +4350,20 @@ class ROMarr:
                     seen.add(key)
                     merged.append(release)
         self._last_search_timings = sorted(by_source.values(), key=lambda x: -x["ms"])
+        _SEARCH_REPORT.left_out = [{"indexer": name, "seconds": max(1, round(waiting))}
+                                   for name, waiting in sorted(left_out.items(),
+                                                               key=lambda pair: -pair[1])]
         return merged
+
+    @staticmethod
+    def _left_out_of_search() -> list[dict]:
+        """The indexers the last search on this thread left out while they back off.
+
+        What that search did, not the backoffs now: an indexer whose backoff
+        ended mid-search was still left out, and one asked before it started
+        backing off was not.
+        """
+        return list(getattr(_SEARCH_REPORT, "left_out", None) or [])
 
     def _preferred_group(self, game: str, platform) -> str:
         """The release group the Wanted entry for this game favours, or ""."""
@@ -4409,6 +4454,12 @@ class ROMarr:
             if backing_off:
                 detail += (f" ({backing_off} from indexers backing off "
                            "after refusing a grab)")
+            elif waiting := self._left_out_of_search():
+                # Left out of the search itself: say so, or "0 results" reads
+                # as nothing being out there.
+                detail += "; left out while backing off: " + ", ".join(
+                    f"{row['indexer']} ({max(1, round(row['seconds'] / 60))} min)"
+                    for row in waiting[:3]) + (" and more" if len(waiting) > 3 else "")
             item = QueueItem(game, platform.slug, "", 0, "failed", detail,
                              external_request_id=external_request_id)
             self.store.enqueue_search_failure(item)
@@ -4992,7 +5043,19 @@ class ROMarr:
         try:
             if platform is None and not self.indexers:
                 t0 = time.monotonic()
-                p_rel = list(self.prowlarr.search(game) or [])
+                _SEARCH_REPORT.left_out = []
+                # A copy, as _search_releases uses, so what it left out is
+                # this search's; the privacy cache stays on the shared client.
+                client = self.prowlarr
+                if isinstance(client, Prowlarr):
+                    privacy = client._private_ids()
+                    client = copy(client)
+                    client._privacy = privacy
+                p_rel = list(client.search(game) or [])
+                _SEARCH_REPORT.left_out = [
+                    {"indexer": name, "seconds": max(1, round(waiting))}
+                    for name, waiting in sorted((getattr(client, "left_out", None) or {}).items(),
+                                                key=lambda pair: -pair[1])]
                 timings.append({"source": "prowlarr", "ms": int((time.monotonic() - t0) * 1000),
                                 "found": len(p_rel)})
                 t1 = time.monotonic()
@@ -5085,6 +5148,8 @@ class ROMarr:
             "accepted": sum(1 for i in items if i["accepted"]),
             "elapsed_ms": elapsed_ms,
             "timings": timings,
+            # Left out of this search while they back off.
+            "backing_off": self._left_out_of_search(),
             "items": items,
         }
 
@@ -14087,6 +14152,18 @@ class ROMarr:
                 "skipped": skipped, "skipped_in_flight": skipped_in_flight,
                 "message": message}
 
+    def _searchable_indexers(self) -> list[tuple[str, object]]:
+        """Directly configured indexers, less any backing off, as (name, client)."""
+        blocked = {self.indexer_status.key(name) for name in self.indexer_status.blocked()}
+        return [(getattr(i, "name", "indexer"), i) for i in getattr(self, "indexers", [])
+                if self.indexer_status.key(getattr(i, "name", "")) not in blocked]
+
+    def backing_off(self) -> list[dict]:
+        """The indexers searches and automatic grabs leave out now, longest wait first."""
+        return [{"indexer": name, "seconds": max(1, round(waiting))}
+                for name, waiting in sorted(self.indexer_status.blocked().items(),
+                                            key=lambda pair: -pair[1])]
+
     def _save_indexer_backoff(self) -> None:
         """Save the indexer backoffs with the rest of the state (IndexerStatus.on_change).
 
@@ -14121,9 +14198,12 @@ class ROMarr:
         candidates: list[tuple[str, object]] = []
         if self.prowlarr._config.base_url:
             candidates.append(("prowlarr", self.prowlarr))
-        candidates += [(getattr(i, "name", "indexer"), i)
-                       for i in getattr(self, "indexers", [])]
+        candidates += self._searchable_indexers()
         for label, source in candidates:
+            # Checked again per feed, as a search does: an indexer can start
+            # backing off while an earlier feed is read.
+            if source is not self.prowlarr and self.indexer_status.blocked_for(label):
+                continue
             try:
                 releases += source.search("", limit=100)
                 sources += 1

@@ -3,7 +3,8 @@
 An indexer that refuses an NZB download (an HTTP error such as a 429 for a
 used up grab quota, or a Newznab error document) is left out of automatic
 grabs for a while, so the next pick goes to another indexer instead of into
-the same refusal. Only grabs sent to SABnzbd can report a refusal: NZBGet is
+the same refusal, and out of searches and RSS (Prowlarr.search asks for the
+other indexers; ROMarr skips a directly configured one). Only grabs sent to SABnzbd can report a refusal: NZBGet is
 handed the URL, and NZBVortex's own fetch does not classify the indexer's
 answer. The rules are the ones in Sonarr's
 ProviderStatusServiceBase and EscalationBackOff:
@@ -68,11 +69,16 @@ class IndexerStatus:
         # When each indexer last refused, so a success observed before that
         # refusal cannot undo it.
         self._refused_at: dict[str, float] = {}
+        # Each indexer's name as last reported, for display.
+        self._names: dict[str, str] = {}
 
     @staticmethod
     def _key(indexer: str) -> str:
         """The name an indexer is tracked under (Prowlarr's name, case folded)."""
         return (indexer or "").strip().casefold()
+
+    #: The same, for callers matching names against ``blocked()``.
+    key = _key
 
     def record_failure(self, indexer: str, retry_after: float | None = None) -> float:
         """Back ``indexer`` off; returns the backoff in seconds (0 for an unnamed indexer)."""
@@ -95,6 +101,7 @@ class IndexerStatus:
             backoff = max(asked, until - now)
             self._status[key] = (level, now + backoff)
             self._refused_at[key] = now
+            self._names[key] = indexer.strip()
         self._changed()
         return backoff
 
@@ -137,7 +144,8 @@ class IndexerStatus:
             for key, (level, until) in self._status.items():
                 left = max(0.0, until - now)
                 if level or left:
-                    out[key] = {"level": level, "until": round(wall + left, 3) if left else 0}
+                    out[key] = {"name": self._names.get(key, key), "level": level,
+                                "until": round(wall + left, 3) if left else 0}
             return out
 
     def restore(self, saved) -> None:
@@ -163,6 +171,15 @@ class IndexerStatus:
                 left = min(max(0.0, until - wall), float(PERIODS[-1]))
                 if level or left:
                     self._status[key] = (level, now + left)
+                    shown = row.get("name")
+                    self._names[key] = shown.strip()[:200] if isinstance(shown, str) and shown.strip() else key
+
+    def blocked(self) -> dict[str, float]:
+        """Every indexer backing off now, by name, with the seconds left."""
+        with self._lock:
+            now = self._clock()
+            return {self._names.get(key, key): until - now
+                    for key, (_, until) in self._status.items() if until > now}
 
     def blocked_for(self, indexer: str) -> float:
         """Seconds left on ``indexer``'s backoff, 0 when it is available."""
