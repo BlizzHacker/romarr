@@ -27,6 +27,7 @@ import logging
 import os
 import re
 import threading
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -192,6 +193,25 @@ class HashIndex:
             self._by_game = {k: v for k, v in self._by_game.items()
                              if k[0] != slug}
             return len(gone)
+
+    def replace_platform(self, platform: str, entries: Iterable[Entry]) -> None:
+        """Persist a complete audit, or keep the previous in-memory index intact."""
+        slug = str(platform or "").lower()
+        with self._lock:
+            previous = self._by_sha1, self._by_physical, self._by_game
+            self._by_sha1 = self._by_sha1.copy()
+            self._by_physical = self._by_physical.copy()
+            self._by_game = self._by_game.copy()
+            try:
+                self.clear_platform(slug)
+                for entry in entries:
+                    if entry.platform.lower() != slug:
+                        raise ValueError("audit entry belongs to another platform")
+                    self.add(**asdict(entry))
+                self.save(strict=True)
+            except BaseException:
+                self._by_sha1, self._by_physical, self._by_game = previous
+                raise
 
     # -- asking --------------------------------------------------------------
 

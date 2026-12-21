@@ -66,3 +66,23 @@ def test_saves_go_to_the_sd_card_saves_folder_only(tmp_path):
 
 def test_arcade_is_not_claimed():
     assert "arcade" not in get("mister").platforms()
+
+
+def test_discs_named_with_a_dash_share_a_folder(tmp_path):
+    rows = _rows(tmp_path, ("psx", "Game - Disc 1.chd"), ("psx", "Game - Disc 2.chd"))
+    rels = sorted(op.rel for op in _plan(tmp_path, rows).ops if op.kind == "game")
+    assert rels == ["games/PSX/Game/Game - Disc 1.chd", "games/PSX/Game/Game - Disc 2.chd"]
+
+
+def test_each_cue_disc_keeps_its_own_tracks(tmp_path):
+    rows = []
+    for disc in (1, 2):
+        folder = tmp_path / f"d{disc}"
+        folder.mkdir()
+        cue = folder / f"Game (Disc {disc}).cue"
+        cue.write_text('FILE "Track 01.bin" BINARY\n  TRACK 01 MODE2/2352\n')
+        (folder / "Track 01.bin").write_bytes(bytes([disc]))
+        rows.append({"title": "Game", "platform": "psx", "filename": cue.name, "path": str(cue)})
+    rels = sorted(op.rel for op in _plan(tmp_path, rows).ops)
+    assert "games/PSX/Game (Disc 1)/Track 01.bin" in rels
+    assert "games/PSX/Game (Disc 2)/Track 01.bin" in rels

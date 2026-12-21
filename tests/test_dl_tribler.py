@@ -173,7 +173,9 @@ def test_429_backs_off_for_retry_after():
     c, s = client(lambda m, u, k: Reply(None, status=429,
                                         headers={"Retry-After": "60"}))
     assert c.completed() == []
-    assert c.active_downloads() == []
+    # A failed read is "unknown" to the stall check, never "gone".
+    with pytest.raises(RuntimeError):
+        c.active_downloads()
     assert len(s.calls) == 1
     assert "wait" in c.detail
 
@@ -185,7 +187,8 @@ def test_timeouts_never_raise_out():
     assert c.completed(timeout=1) == []
     assert c._last_api_error is True
     assert c.progress(deadline=None) == {}
-    assert c.active_downloads() == []
+    with pytest.raises(RuntimeError):  # unknown to the stall check
+        c.active_downloads()
     assert c.remove_download(DONE) is False
 
 

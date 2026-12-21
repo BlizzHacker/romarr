@@ -21,4 +21,8 @@ Each plugin puts games from ROMarr onto one emulator, frontend or device. They a
 
 | Plugin | Sends | Guide |
 |---|---|---|
+| Flycast | Dreamcast games in their own folders, Dreamcast BIOS, content folder in emu.cfg | [Guide](FLYCAST.md) |
+| Hatari | Atari ST disks, TOS image, floppy folder in hatari.cfg | [Guide](HATARI.md) |
 | MAME | Arcade and Neo Geo sets, Neo Geo BIOS, rompath in mame.ini | [Guide](MAME.md) |
+| openMSX | MSX and MSX2 games, MSX system ROMs | [Guide](OPENMSX.md) |
+| xemu | Original Xbox games, MCPX and flash ROMs, games folder in xemu.toml | [Guide](XEMU.md) |

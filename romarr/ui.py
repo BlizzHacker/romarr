@@ -3839,7 +3839,8 @@ RENDER.library=async()=>{
     const platformOptions=(d.platforms||[]).map(x=>({value:x.platform,count:x.count}));
     if(activePlatform&&!platformOptions.some(x=>x.value===activePlatform))
       platformOptions.push({value:activePlatform});
-    platformOptions.sort((a,b)=>a.value.localeCompare(b.value));
+    const platformOrder=new Intl.Collator(undefined,{sensitivity:'base',numeric:true});
+    platformOptions.sort((a,b)=>platformOrder.compare(a.value,b.value));
     return libraryScanHelp(d)+banner+`<div class="library-platform-choice">${sel('platform','All platforms',platformOptions)}</div>
     <div class="row library-platforms" aria-label="Popular platforms" style="flex-wrap:wrap;gap:6px;margin-bottom:10px">
       <button class="btn ${LIB.platform?'ghost':''}" data-plat=""
@@ -4076,6 +4077,11 @@ function shelfEditor(g, meta){
     <div class="field"><label>Notes</label>
       <textarea data-f="notes" rows="4"
         style="width:100%;resize:vertical">${esc(meta.notes||'')}</textarea></div>
+    <div class="field"><label for="sh-titles">Additional titles</label>
+      <textarea data-f="additional_titles" id="sh-titles" rows="2" maxlength="2100"
+        style="width:100%;resize:vertical">${esc((meta.additional_titles||[]).join('\n'))}</textarea>
+      <p class="help">One per line. Other names this game is released under, such as a localized title. Searches and release matching try them too.</p>
+      ${((meta.identity||{}).alternative_titles||[]).length?`<p class="help" data-no-i18n>${esc(((meta.identity||{}).alternative_titles||[]).slice(0,8).map(a=>a.name+(a.region?' ('+a.region+')':'')).join(' · '))}</p>`:''}</div>
     <details id="sh-nfo"><summary>Release notes (NFO)</summary>
       <p class="help" id="sh-nfo-status">Open to read a same-name NFO beside this local game.</p>
       <pre id="sh-nfo-text" style="white-space:pre;overflow:auto;max-height:360px"></pre></details>
@@ -4107,7 +4113,8 @@ function shelfEditor(g, meta){
     const r=await j('/api/v1/game/meta',{method:'POST',
       headers:{'content-type':'application/json'},
       body:JSON.stringify({platform:g.platform||'',game:g.name,
-        status:f.status,rating:Number(f.rating)||0,notes:f.notes})});
+        status:f.status,rating:Number(f.rating)||0,notes:f.notes,
+        additional_titles:String(f.additional_titles||'').split('\n').map(t=>t.trim()).filter(Boolean)})});
     closeModal();
     toast(r.error?r.error:'Saved'); if(!r.error) go('library');
   };
@@ -9212,7 +9219,17 @@ RENDER.stats=async()=>{
       <p class="help stats-full-help">Find bad dumps and exact duplicates. To check files inside 7z or RAR archives, you need bsdtar.</p>
       <div class="row stats-controls stats-action-row">
         <select id="au-plat" aria-label="Audit platform" disabled><option value="" disabled selected hidden>Loading platforms…</option></select>
-        <button class="btn ghost" id="au-go" disabled>Audit</button></div>
+        <button class="btn ghost" id="au-go" disabled>Audit</button>
+        <button class="btn ghost" id="au-add" disabled>Add to Batch</button>
+        <button class="btn ghost" id="au-start-batch" hidden>Start Batch</button>
+        <button class="btn ghost" id="au-clear-batch" hidden>Clear Selection</button>
+        <button class="btn ghost" id="au-clear-pending" hidden>Stop After Current</button></div>
+      <div id="au-parallel-option" hidden>
+        <label><input id="au-parallel-iso" type="checkbox"> Two readers for loose PS2 ISOs (experimental)</label>
+        <p class="help">Single-platform audits only. May be slower on shared or spinning drives.</p>
+      </div>
+      <p class="help" id="au-selection" role="status" hidden></p>
+      <ul id="au-batch-status" aria-label="Audit batch status" aria-live="polite" hidden></ul>
       <p class="help" id="au-platform-note" role="status" hidden></p>
       <div id="au-out" class="stats-maintenance-results"></div>
       <div id="au-quarantine"></div>
@@ -9259,6 +9276,11 @@ RENDER.stats=async()=>{
   });
   const auditPlatform=$('#au-plat'), auditButton=$('#au-go'), platformNote=$('#au-platform-note');
   let auditRunning=false,auditStarting=false,loadingAuditPlatforms=false,quarantineBusy=false;
+  const auditSelection=new Map(), auditAdd=$('#au-add'), batchStart=$('#au-start-batch');
+  const batchClear=$('#au-clear-batch'), pendingClear=$('#au-clear-pending');
+  const batchStatus=$('#au-batch-status'), batchSelection=$('#au-selection');
+  const parallelOption=$('#au-parallel-option'), parallelIso=$('#au-parallel-iso');
+  let auditPending=false, pendingBusy=false;
   const maintenanceRequest=async(url,options,timeout,requireSuccess=false)=>{
     const controller=new AbortController();
     const deadline=setTimeout(()=>controller.abort(),timeout);
@@ -9270,7 +9292,26 @@ RENDER.stats=async()=>{
       clearTimeout(deadline);
     }
   };
-  const syncAuditButton=()=>{auditButton.disabled=auditPlatform.disabled||!auditPlatform.value||auditRunning||auditStarting||quarantineBusy;};
+  const syncAuditButton=()=>{
+    const busy=auditRunning||auditStarting||quarantineBusy||pendingBusy;
+    auditButton.disabled=auditPlatform.disabled||!auditPlatform.value||busy;
+    parallelOption.hidden=auditPlatform.value!=='ps2';
+    parallelIso.disabled=auditButton.disabled||parallelOption.hidden;
+    if(parallelOption.hidden)parallelIso.checked=false;
+    auditAdd.disabled=auditButton.disabled||auditSelection.has(auditPlatform.value)||auditSelection.size>=20;
+    batchStart.hidden=batchClear.hidden=batchSelection.hidden=!auditSelection.size;
+    batchStart.disabled=batchClear.disabled=busy;
+    pendingClear.hidden=!auditPending;
+    pendingClear.disabled=pendingBusy||auditStarting;
+    batchSelection.textContent=auditSelection.size
+      ?'Selected (one at a time): '+[...auditSelection.values()].join(', '):'';
+  };
+  auditAdd.onclick=()=>{
+    if(auditAdd.disabled)return;
+    auditSelection.set(auditPlatform.value,auditPlatform.selectedOptions[0].textContent);
+    syncAuditButton();
+  };
+  batchClear.onclick=()=>{auditSelection.clear();syncAuditButton();};
   auditPlatform.addEventListener('change',()=>{
     if(auditPlatform.value)statsInputs.set('au-plat',auditPlatform.value);
     syncAuditButton();
@@ -9414,7 +9455,7 @@ RENDER.stats=async()=>{
       const data=response?.ok?await response.json().catch(()=>null):null;
       clearTimeout(deadline);
       if(!current()||token!==generation)return;
-      if(data&&(!data.error||['failed','stale'].includes(data.status))){
+      if(data&&(!data.error||['failed','stale','partial'].includes(data.status))){
         notice.hidden=true;
         paint(data);
         if(isRunning(data))timer=setTimeout(()=>refresh(token),2000);
@@ -9566,7 +9607,16 @@ RENDER.stats=async()=>{
       clearAuditSelection();
       ++auditRevision;
     }
-    auditRunning=a?.status==='running';
+    const batch=Array.isArray(a?.batch)?a.batch:[];
+    auditPending=batch.some(row=>row.status==='queued');
+    auditRunning=a?.status==='running'||auditPending;
+    const stateNames={queued:'Queued',running:'Auditing',done:'Complete',
+      partial:'Incomplete',failed:'Failed',cancelled:'Not started'};
+    batchStatus.hidden=!batch.length;
+    const markup=batch.map(row=>'<li>'+esc(maintenanceTitle(row.platform))+' · '
+      +esc(stateNames[row.status]||row.status)
+      +(row.reason?' · '+esc(row.reason):'')+'</li>').join('');
+    if(batchStatus.innerHTML!==markup)batchStatus.innerHTML=markup;
     syncAuditButton();
     if(!a||!a.status||a.status==='never run'){out.replaceChildren();return;}
     if(a.status==='failed'||a.status==='stale'){
@@ -9574,7 +9624,15 @@ RENDER.stats=async()=>{
       return;
     }
     const platform=esc(maintenanceTitle(a.platform));
-    if(auditRunning){
+    if(a.status==='partial'){
+      const coverage=a.total?' · '+num(a.scanned??0)+' of '+num(a.total)+' files checked':'';
+      out.innerHTML='<div class="stats-maintenance-head stats-audit-heading"><h4>'+platform+'</h4>'
+        +'<span class="stats-maintenance-status warn" role="status">Incomplete'+coverage+'</span></div>'
+        +'<p class="help warn">'+esc(a.error||'Some files could not be checked.')
+        +' The previous hash index was kept. Run Audit again before quarantining files.</p>';
+      return;
+    }
+    if(auditRunning && a.status==='running'){
       const prog=a.total?`${num(a.scanned??0)} of ${num(a.total)} files`:`${num(a.scanned??0)} scanned`;
       const cur=a.current?` · ${esc(a.current)}`:'';
       out.innerHTML='<div class="stats-maintenance-head stats-audit-heading"><h4>'+platform+'</h4><span class="stats-maintenance-status" role="status">'
@@ -9677,11 +9735,22 @@ RENDER.stats=async()=>{
     if(next)next.onclick=()=>{auditDuplicateOffset=Math.min(allDupes.length-1,auditDuplicateOffset+pageSize);paintAudit(a);};
   };
   refreshQuarantine();
-  const auditWatch=watchMaintenance('/api/v1/audit',$('#au-out'),paintAudit,a=>a.status==='running');
+  const auditWatch=watchMaintenance('/api/v1/audit',$('#au-out'),paintAudit,
+    a=>a.status==='running'||a.batch?.some(row=>row.status==='queued'));
   auditWatch.refresh();
-  auditButton.onclick=async()=>{
-    const platform=auditPlatform.value;
-    if(!platform||auditButton.disabled)return;
+  pendingClear.onclick=async()=>{
+    if(pendingClear.disabled||!auditPending)return;
+    pendingBusy=true;
+    syncAuditButton();
+    auditWatch.stop();
+    const result=await maintenanceRequest('/api/v1/audit',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify({action:'clear_pending'})},15000);
+    if(!current())return;
+    pendingBusy=false;
+    if(!result||result.error)toast(result?.error||'Could not confirm that the pending audits were stopped.');
+    auditWatch.refresh();
+  };
+  const startAudit=async(payload)=>{
     auditStarting=true;
     ++auditRevision;
     clearAuditSelection();
@@ -9690,7 +9759,7 @@ RENDER.stats=async()=>{
     auditWatch.stop();
     const a=await maintenanceRequest('/api/v1/audit',{method:'POST',
       headers:{'content-type':'application/json'},
-      body:JSON.stringify({platform})},15000);
+      body:JSON.stringify(payload)},15000);
     if(!current())return;
     auditStarting=false;
     if(!a||a.error){
@@ -9699,8 +9768,20 @@ RENDER.stats=async()=>{
       auditWatch.refresh();
       return;
     }
+    if(payload.platforms)auditSelection.clear();
     paintAudit(a);
-    if(a.status==='running')auditWatch.refresh();
+    if(auditRunning)auditWatch.refresh();
+  };
+  auditButton.onclick=()=>{
+    const platform=auditPlatform.value;
+    if(!platform||auditButton.disabled)return;
+    const payload={platform};
+    if(platform==='ps2'&&parallelIso.checked&&!parallelIso.disabled)payload.parallel_iso=true;
+    startAudit(payload);
+  };
+  batchStart.onclick=()=>{
+    if(batchStart.disabled||!auditSelection.size)return;
+    startAudit({platforms:[...auditSelection.keys()]});
   };
 
   const rnOut=$('#rn-out'), rnJournals=$('#rn-journals');

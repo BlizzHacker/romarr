@@ -14,7 +14,7 @@ Sets must already suit the MAME version you run: ROMarr copies them as they are 
 
 ## Set it up
 
-1. Use MAME's folder as the **destination** (the folder with `mame.exe` on Windows, or `~/.mame` on Linux and macOS).
+1. Use MAME's folder as the **destination** (the folder with `mame.exe` on Windows, or `/home/<you>/.mame` on Linux and `/Users/<you>/.mame` on macOS; `~/.mame` also works).
 2. If MAME sees that folder under another path, set **Path on the device** so `rompath` is right.
 3. Untick **Write mame.ini** if you'd rather add the folder to `rompath` yourself.
 4. Send, then start MAME: the games appear in its list.

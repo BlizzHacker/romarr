@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: build.sh test|unsigned|unsigned-artifacts VERSION
+# Usage: build.sh test|unsigned|unsigned-artifacts VERSION|unsigned-simulator-artifacts VERSION
 #   test      run the unit tests on the Mac
 #   unsigned  build the iPhone/iPad and Mac apps for release without signing
 # Needs no Apple account. Run scripts/apple/generate.sh first.
@@ -20,7 +20,7 @@ case "${1:-}" in
         -destination "${spec#*|}" -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO build
     done
     ;;
-  unsigned-artifacts)
+  unsigned-artifacts|unsigned-simulator-artifacts)
     version=${2:-}
     run=${GITHUB_RUN_NUMBER:-}
     attempt=${GITHUB_RUN_ATTEMPT:-}
@@ -37,9 +37,16 @@ case "${1:-}" in
     output=${RUNNER_TEMP:?}/romarr-apple-unsigned
     derived="$derived-artifacts"
     mkdir "$output"
-    for spec in 'iOS|generic/platform=iOS|iphoneos' 'macOS|generic/platform=macOS|macosx'; do
+    ios_spec='iOS|generic/platform=iOS|iphoneos'
+    if [[ $1 == unsigned-simulator-artifacts ]]; then
+      ios_spec='iOS-simulator|generic/platform=iOS Simulator|iphonesimulator'
+    fi
+    platforms=
+    for spec in "$ios_spec" 'macOS|generic/platform=macOS|macosx'; do
       IFS='|' read -r platform destination sdk <<< "$spec"
-      xcodebuild -project ROMarr.xcodeproj -scheme "ROMarr-$platform" -configuration Release \
+      platforms="${platforms:+$platforms }$platform"
+      scheme="ROMarr-${platform%-simulator}"
+      xcodebuild -project ROMarr.xcodeproj -scheme "$scheme" -configuration Release \
         -destination "$destination" -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO \
         "MARKETING_VERSION=$version" "CURRENT_PROJECT_VERSION=$build" build
       app="$derived/Build/Products/Release-$sdk/ROMarr.app"
@@ -58,13 +65,13 @@ case "${1:-}" in
     (
       cd "$output"
       shasum -a 256 -- ./*.zip > SHA256SUMS.txt
-      printf 'source_head=%s\nchecked_out_commit=%s\nversion=%s\nbuild=%s\nbundle=org.romarr.app\nplatforms=iOS macOS\nsigned=false\nuploaded=false\n' \
-        "$source" "$commit" "$version" "$build" > BUILD-PROOF.txt
+      printf 'source_head=%s\nchecked_out_commit=%s\nversion=%s\nbuild=%s\nbundle=org.romarr.app\nplatforms=%s\nsigned=false\nuploaded=false\n' \
+        "$source" "$commit" "$version" "$build" "$platforms" > BUILD-PROOF.txt
       xcodebuild -version >> BUILD-PROOF.txt
     )
     ;;
   *)
-    echo "usage: $0 test|unsigned|unsigned-artifacts VERSION" >&2
+    echo "usage: $0 test|unsigned|unsigned-artifacts VERSION|unsigned-simulator-artifacts VERSION" >&2
     exit 2
     ;;
 esac

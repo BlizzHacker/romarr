@@ -6105,6 +6105,71 @@ def _torrent_rows_progress(rows: list[dict], state_fn) -> dict[str, dict]:
             for row in rows}
 
 
+def _remote_join(directory: str, leaf: str) -> str:
+    """Join a folder on a download client's host with one more component.
+
+    The folder belongs to the machine the client runs on, which need not be
+    the one ROMarr runs on, so neither os.path nor pathlib can be asked which
+    separator it uses. A path written with backslashes and no forward slashes
+    is a Windows one; anything else is joined with "/".
+    """
+    raw = str(directory or "")
+    separator = "\\" if ("\\" in raw and "/" not in raw) else "/"
+    base = raw.rstrip("/\\")
+    if not base:
+        return (raw[:1] + leaf) if raw else leaf
+    return base + separator + leaf
+
+
+def _remote_absolute(path: str) -> bool:
+    """Absolute on either OS: /x, \\x or C:\\x."""
+    return path.startswith(("/", "\\")) or bool(re.match(r"^[A-Za-z]:[\\/]", path))
+
+
+def _remote_path_ok(path) -> bool:
+    """An absolute path with no `..` and no NUL, on either OS.
+
+    A client's reported folder is handed to the importer as a place to read
+    from. A relative or climbing path there is a bug or a lie, and either way
+    not somewhere to go looking.
+    """
+    if not isinstance(path, str) or not path or "\x00" in path:
+        return False
+    if ".." in path.replace("\\", "/").split("/"):
+        return False
+    return _remote_absolute(path)
+
+
+def _checkbox(value, default: bool) -> bool:
+    """A stored checkbox, whether it was saved as a bool or as text."""
+    if value is None or value == "":
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def _count(value) -> int:
+    """A non-negative int from whatever a client sent (-1 means unknown)."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return max(number, 0)
+
+
+_SERVICE_LINK = re.compile(r"(?:https?|ftp)://\S+", re.I)
+
+
+def _service_text(text) -> str:
+    """Text from a client made safe to show: links cut, length bounded.
+
+    A hoster link can carry a session or premium token, so none is shown or
+    logged.
+    """
+    return _SERVICE_LINK.sub("<link>", str(text or "")).strip()[:200]
+
+
 # --------------------------------------------------- clients in own modules --
 #
 # Newer clients live in their own `dl_<kind>.py` module, each exporting its
@@ -6112,11 +6177,12 @@ def _torrent_rows_progress(rows: list[dict], state_fn) -> dict[str, dict]:
 # after everything they import from this module exists, so `CLIENT_TYPES`,
 # `build_client`, `redact` and `merge_secrets` see them like any other row.
 from . import (  # noqa: E402
-    dl_easydebrid, dl_highway, dl_megadebrid, dl_qnap, dl_rqbit, dl_tribler,
+    dl_easydebrid, dl_gopeed, dl_highway, dl_jdownloader, dl_megadebrid, dl_pyload,
+    dl_qnap, dl_rqbit, dl_tribler,
 )
 
 _MODULE_BUILDERS: dict = {}
-for _module in (dl_tribler, dl_rqbit, dl_qnap,
+for _module in (dl_tribler, dl_rqbit, dl_qnap, dl_jdownloader, dl_pyload, dl_gopeed,
                 dl_easydebrid, dl_highway, dl_megadebrid):
     for _kind, _spec in _module.CLIENT_TYPES.items():
         if _kind in CLIENT_TYPES:

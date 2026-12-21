@@ -197,12 +197,15 @@ def test_a_refused_token_keeps_the_job_waiting(tmp_path):
     assert [r["id"] for r in client.active_downloads()] == [f"megadebrid:{key_of(LINK)}"]
 
 
-def test_an_answer_without_a_download_link_is_a_refusal(tmp_path):
-    client, _ = mega(tmp_path, service(get_link=lambda kw: Reply({
-        "response_code": "ok", "debridLink": "", "filename": "x.zip"})))
-    assert client.add(LINK)
-    assert client.completed() == []
-    assert client.active_downloads() == []
+def test_an_answer_without_a_download_link_keeps_the_job(tmp_path):
+    # "ok" with no link, or no envelope at all, says nothing about the link:
+    # the job stays active and the read counts as unknown, never a refusal.
+    for answer in ({"response_code": "ok", "debridLink": "", "filename": "x.zip"}, {}):
+        client, _ = mega(tmp_path, service(get_link=lambda kw, a=answer: Reply(a)))
+        assert client.add(LINK)
+        assert client.completed() == []
+        assert client._last_api_error
+        assert [r["id"] for r in client.active_downloads()] == [f"megadebrid:{key_of(LINK)}"]
 
 
 def test_reachable_uses_the_token_and_one_history_row(tmp_path):

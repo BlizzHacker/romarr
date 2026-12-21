@@ -1,0 +1,129 @@
+name: Linux release package preflight
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/server-release-preflight.yml
+      - desktop/android/app/build.gradle
+      - desktop/windows/ROMarr.Desktop.csproj
+
+permissions: {}
+
+jobs:
+  container:
+    permissions:
+      contents: read
+    if: github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'chore/prepare-romarr-')
+    name: Linux package and recipe preflight (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: amd64, runner: ubuntu-24.04}
+          - {arch: arm64, runner: ubuntu-24.04-arm}
+    env:
+      RELEASE_BRANCH: ${{ github.head_ref }}
+      PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Validate version and revision
+        id: meta
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_BRANCH" =~ ^chore/prepare-romarr-((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))$ ]]
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor "$PR_HEAD" "$GITHUB_SHA"
+          python3 scripts/release/release_cli.py resolve --tag "v${BASH_REMATCH[1]}" --root .
+      - name: Build and smoke-test a local Linux image
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          dist="$RUNNER_TEMP/romarr-linux-package"
+          mkdir "$dist"
+          image="romarr-candidate:$GITHUB_SHA"
+          docker build --platform "linux/$ARCH" -t "$image" \
+            --build-arg ROMARR_WITH_DISCORD=1 \
+            --build-arg "ROMARR_VERSION=$VERSION" \
+            --build-arg ROMARR_BUILD_KIND=development \
+            --build-arg "ROMARR_SOURCE_REF=$GITHUB_REF" \
+            --build-arg "ROMARR_SOURCE_REVISION=$GITHUB_SHA" \
+            --build-arg "ROMARR_SOURCE_REPOSITORY=$GITHUB_REPOSITORY" \
+            --build-arg "ROMARR_SOURCE_COMMITTED_AT=$(git show -s --format=%cI HEAD)" .
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "linux/$ARCH"
+          # Use only the container loopback. No runner port or network is needed.
+          docker run -d --network none --name romarr-candidate-smoke "$image"
+          trap 'docker rm -f romarr-candidate-smoke >/dev/null' EXIT
+          if ! docker exec -i romarr-candidate-smoke python - <<'PY'
+          import http.client
+          import json
+          import time
+
+          deadline = time.monotonic() + 60
+          while time.monotonic() < deadline:
+              client = http.client.HTTPConnection("127.0.0.1", 6868, timeout=2)
+              try:
+                  client.request("GET", "/api/health")
+                  response = client.getresponse()
+                  if response.status != 200 or json.load(response).get("ok") is not True:
+                      raise ValueError("unexpected health response")
+                  break
+              except (OSError, http.client.HTTPException, ValueError, AttributeError):
+                  time.sleep(1)
+              finally:
+                  client.close()
+          else:
+              raise SystemExit("ROMarr did not become healthy over container loopback")
+          PY
+          then
+            docker inspect --format '{{.State.Status}} (exit {{.State.ExitCode}})' romarr-candidate-smoke
+            exit 1
+          fi
+          docker exec -e "EXPECTED_VERSION=$VERSION" -e "EXPECTED_SOURCE=$GITHUB_SHA" romarr-candidate-smoke python -c \
+            'import os; from romarr import _version, _build_info; assert _version.__version__ == os.environ["EXPECTED_VERSION"]; assert _build_info.romarr_source_revision == os.environ["EXPECTED_SOURCE"]'
+          docker save "$image" | gzip -n > "$dist/ROMarr-$VERSION-linux-$ARCH-candidate-image.tar.gz"
+          image_id=$(docker image inspect --format '{{.Id}}' "$image")
+          printf 'source_head=%s\nchecked_out_commit=%s\nversion=%s\nplatform=linux/%s\nimage=%s\nimage_id=%s\npublished=false\n' \
+            "$PR_HEAD" "$GITHUB_SHA" "$VERSION" "$ARCH" "$image" "$image_id" > "$dist/BUILD-PROOF.txt"
+          (cd "$dist" && sha256sum -- ./*.tar.gz > SHA256SUMS.txt)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ROMarr-Linux-${{ matrix.arch }}-candidate-image
+          path: ${{ runner.temp }}/romarr-linux-package/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Check Helm and NAS recipes without a published image or deployment
+        if: matrix.arch == 'amd64'
+        env:
+          HELM_VERSION: v4.3.3
+          HELM_SHA256: 6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/romarr-recipes"
+          mkdir "$work"
+          curl --proto '=https' --proto-redir '=https' --fail --silent --show-error --location \
+            --output "$work/helm.tgz" "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          printf '%s  %s\n' "$HELM_SHA256" "$work/helm.tgz" | sha256sum -c -
+          tar -xzf "$work/helm.tgz" -C "$work" linux-amd64/helm
+          helm="$work/linux-amd64/helm"
+          chart=packaging/helm/romarr
+          "$helm" lint "$chart"
+          "$helm" template romarr "$chart" --set-string image.repository=romarr-candidate \
+            --set-string "image.tag=$GITHUB_SHA" > "$work/helm-local-candidate.yaml"
+          grep -F "romarr-candidate:$GITHUB_SHA" "$work/helm-local-candidate.yaml" >/dev/null
+          for file in packaging/synology/container-manager/docker-compose.yml \
+                      packaging/qnap/container-station/docker-compose.yml \
+                      packaging/asustor/portainer/docker-compose.yml \
+                      packaging/terramaster/docker-compose.yml \
+                      packaging/ugreen/docker-compose.yml \
+                      packaging/openmediavault/docker-compose.yml; do
+            ROMARR_CONFIG=/tmp/c ROMARR_ROMS=/tmp/r ROMARR_DOWNLOADS=/tmp/d \
+              docker compose -f "$file" config -q
+          done
+          printf 'Helm rendered against the local candidate image; six NAS Compose files parsed. No registry, Kubernetes, hardware or vendor package was used.\n' >> "$GITHUB_STEP_SUMMARY"

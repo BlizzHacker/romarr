@@ -252,6 +252,16 @@ def test_browser_image_preserves_a_client_only_venv_and_sqlite_fix():
     assert not re.search(r"^(?!\s*#).*playwright\s+install(?:\s|$)", browser, re.M)
 
 
+def test_browser_runtime_blocks_unpatched_shadow_packages():
+    """The shared final-image base rejects old Ubuntu shadow packages."""
+    browser = (ROOT / "Dockerfile.browser").read_text(encoding="utf-8")
+    base = browser.split(" AS browser-base\n", 1)[1].split("\nFROM browser-base AS browser-dependencies", 1)[0]
+    floor = "1:4.17.4-2ubuntu3.2"  # Ubuntu USN-9867-1 (26.04)
+    for package in ("passwd", "login.defs"):
+        guard = f"""dpkg --compare-versions "$(dpkg-query -W -f='${{Version}}' {package})" ge {floor}"""
+        assert base.index("apt-get upgrade -y") < base.index(guard) < base.index("rm -rf /var/lib/apt/lists/*")
+
+
 def test_pull_request_image_reports_unfixed_findings_without_changing_the_gate():
     """Every relevant image platform is scanned locally without publishing."""
     workflow = (ROOT / ".github" / "workflows" / "trivy.yml").read_text(encoding="utf-8")

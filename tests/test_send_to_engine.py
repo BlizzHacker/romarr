@@ -357,3 +357,26 @@ def test_targets_can_read_a_game_header(tmp_path):
     plan = engine.plan(ById(), [row], Context({}), include=("games",))
     assert plan.ops[0].rel == "NES/RMGE01/a.nes"
     assert "_header" not in row
+
+
+def test_a_playlist_brings_its_cues_and_their_tracks(tmp_path):
+    from romarr.targets import engine as eng
+    from romarr.targets.base import Context, Target
+
+    class Flat(Target):
+        slug = "flat-m3u"
+        name = "Flat"
+        folders = {"psx": "psx"}
+
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    (lib / "Game.m3u").write_text("Game (Disc 1).cue\nGame (Disc 2).cue\nGame.m3u\n")
+    for disc in (1, 2):
+        (lib / f"Game (Disc {disc}).cue").write_text(f'FILE "Game (Disc {disc}).bin" BINARY\n')
+        (lib / f"Game (Disc {disc}).bin").write_bytes(b"x")
+    row = {"title": "Game", "platform": "psx", "filename": "Game.m3u", "path": str(lib / "Game.m3u")}
+    target = Flat()
+    plan = eng.plan(target, [row], Context(target.clean_options({})), include=("games",))
+    assert sorted(op.rel for op in plan.ops) == [
+        "psx/Game (Disc 1).bin", "psx/Game (Disc 1).cue",
+        "psx/Game (Disc 2).bin", "psx/Game (Disc 2).cue", "psx/Game.m3u"]
