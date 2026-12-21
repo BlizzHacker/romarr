@@ -32,7 +32,7 @@ ADD --checksum=sha256:0626ac99e5b1b71b7f7bdeb726b134b6a4510100fcc04ed0513b9e840d
 RUN --network=none /tmp/rom-hub-build/bin/python -m pip wheel --isolated \
       --no-cache-dir --no-index --no-deps --no-build-isolation \
       --wheel-dir /tmp/rom-hub-wheel /tmp/rom-hub.tar.gz \
- && wheel=/tmp/rom-hub-wheel/rom_hub-0.1.0-py3-none-any.whl \
+ && wheel=/tmp/rom-hub-wheel/rom_hub-0.1.0rc1-py3-none-any.whl \
  && printf '%s --hash=sha256:%s\n' "$wheel" "$(sha256sum "$wheel" | cut -d ' ' -f 1)" > /tmp/rom-hub-local.txt \
  && python -m pip install --isolated --no-cache-dir --prefix=/install \
       --no-index --no-deps --only-binary=:all: --require-hashes -r /tmp/rom-hub-local.txt
