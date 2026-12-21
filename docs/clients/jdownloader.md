@@ -59,9 +59,11 @@ update, so restart the container once more if `jd/version` does not answer.
 The Deprecated API has no password, so never expose port 3128 beyond the
 machines that need it:
 
-- ROMarr on the same host: `-p 127.0.0.1:3128:3128`, URL `http://127.0.0.1:3128`.
+- ROMarr on the same host: `-p 127.0.0.1:3128:3128`; in ROMarr enter Host
+  `127.0.0.1` and Port `3128`.
 - ROMarr in Docker too: put both containers on one Docker network, do not
-  publish the port, and use `http://jdownloader-2:3128` (the container name).
+  publish the port, and enter the container name as Host (`jdownloader-2`) and
+  Port `3128`.
 - ROMarr on another machine: bind to the Docker host's LAN address
   (`-p 192.168.1.10:3128:3128`) and firewall the port to ROMarr's host only.
 

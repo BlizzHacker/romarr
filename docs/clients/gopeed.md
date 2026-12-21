@@ -39,15 +39,16 @@ authentication username and password are required when API token is enabled".
 The API answers on port 9999.
 
 Keep the values in an env file so the shell never expands them (a `$` in a
-password stays a `$`), and make the file readable only by you:
+password stays a `$`). `umask 077` creates the file readable only by you; for an
+existing file, run `chmod 600 gopeed.env` before you write secrets into it:
 
 ```sh
-cat > gopeed.env <<'ENV'
+(umask 077 && cat > gopeed.env <<'ENV'
 GOPEED_APITOKEN=replace-with-your-token
 GOPEED_USERNAME=replace-with-a-user-name
 GOPEED_PASSWORD=replace-with-a-password
 ENV
-chmod 600 gopeed.env
+)
 docker run -d --name gopeed --env-file gopeed.env -p 127.0.0.1:9999:9999 \
   -v /path/to/storage:/app/storage -v /path/to/downloads:/root/Downloads \
   liwei2633/gopeed
@@ -55,8 +56,9 @@ docker run -d --name gopeed --env-file gopeed.env -p 127.0.0.1:9999:9999 \
 
 ROMarr sends the token in an `X-Api-Token` header over plain HTTP, so keep the
 API off untrusted networks. `-p 127.0.0.1:9999:9999` serves only ROMarr on the
-same host. When ROMarr runs in Docker too, put both containers on one Docker
-network, drop `-p`, and use `http://gopeed:9999` as the URL. For ROMarr on
+same host (Host `127.0.0.1`, Port `9999`). When ROMarr runs in Docker too, put
+both containers on one Docker network, drop `-p`, and enter Host `gopeed` and
+Port `9999`. For ROMarr on
 another machine, put an HTTPS reverse proxy in front of Gopeed, or bind the port
 to a LAN address and firewall it to ROMarr's host.
 
