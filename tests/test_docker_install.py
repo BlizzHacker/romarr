@@ -362,7 +362,8 @@ def test_trivy_post_publish_scan_is_decided_per_image():
         push = body.index("      - name: Build and push\n        id: push\n")
         record = body.index("      - name: Record the published digest for the Trivy scan\n")
         upload = body.index("      - name: Upload the published digest\n")
-        assert push < record < upload < body.index("      - name: Sign the image and check the signature")
+        # After signing and attestation, so an upload failure cannot skip them.
+        assert push < body.index("      - name: Attest build provenance") < record < upload
         assert "DIGEST: ${{ steps.push.outputs.digest }}" in body[record:upload]
         assert f"name: published-{image}-${{{{ github.run_attempt }}}}" in body[upload:]
         assert body[record:upload].count("if: github.event_name == 'push' && github.ref == 'refs/heads/main'") == 1
