@@ -1,0 +1,7 @@
+# PostgreSQL driver for ROMARR_DATABASE_URL=postgresql://... (#752).
+# psycopg 3 with its self-contained binary libpq. Wheels exist for Linux amd64
+# and arm64 only: CPython 3.15 musllinux (Alpine image) and CPython 3.14
+# manylinux (browser image). Hashes checked against PyPI's published digests.
+# On Python >= 3.13 psycopg has no other runtime dependencies on Linux.
+psycopg==3.3.10 --hash=sha256:a0c6910e905c0bf28ece8a5c6374ecacdb21c32938dc376090add4b59b433440
+psycopg-binary==3.3.10 --hash=sha256:3c7927d2790f22c86e81087ba35a6ded7b39ef48a6c37754b06760c7ac46132e --hash=sha256:e0a65da830937d6b162dcdc1e4dc1fe33ba036e1ba28a35f08270b10f4042bb2 --hash=sha256:0ab32f513244d792440112e7b3b43e75de9acfb04cd2c2b6e590aaafe6530e92 --hash=sha256:e5760c06f67e009734b6c60dfe715ca5bc00779d9b9720cb272011de1837bed3

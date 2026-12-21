@@ -1182,8 +1182,10 @@ ROMarr keeps its settings and state in `romarr.json` by default. To keep them in
 | Database | Example | Driver to install |
 | --- | --- | --- |
 | SQLite | `sqlite:////data/romarr.db` (four slashes for an absolute path) | none |
-| PostgreSQL | `postgresql://romarr:password@db:5432/romarr` | `pip install psycopg` |
+| PostgreSQL | `postgresql://romarr:password@db:5432/romarr` | `pip install "psycopg[binary]"` |
 | MariaDB or MySQL | `mariadb://romarr:password@db:3306/romarr` | `pip install pymysql` |
+
+The Docker images already include both drivers, so there is nothing to install there. The one exception is PostgreSQL on 32-bit ARM (`linux/arm/v7`), where psycopg publishes no binary driver; use SQLite or MariaDB on those devices.
 
 On the first start ROMarr copies `romarr.json` into the database and keeps the file as a backup. To go back, remove the variable; the file then holds the state from before the move. The Status line under Settings, General shows which store is in use, never with the password.
 

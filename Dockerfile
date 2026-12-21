@@ -12,11 +12,13 @@ RUN npm ci --prefix /opt/romarr/igir --omit=dev --ignore-scripts --engine-strict
 # Select the complete runtime lock. Discord remains optional and unavailable on armv7.
 ARG TARGETARCH
 ARG ROMARR_WITH_DISCORD=0
-COPY locks/alpine-runtime.txt locks/alpine-discord.txt locks/oidc-runtime.txt /tmp/
+# Database drivers (#752): PyMySQL everywhere; psycopg's binary wheel has no
+# armv7 build, so PostgreSQL is amd64/arm64 only.
+COPY locks/alpine-runtime.txt locks/alpine-discord.txt locks/oidc-runtime.txt locks/postgres-runtime.txt locks/mysql-runtime.txt /tmp/
 RUN lock=/tmp/alpine-runtime.txt \
  && if [ "$ROMARR_WITH_DISCORD" = "1" ] && [ "$TARGETARCH" != "arm" ]; then lock=/tmp/alpine-discord.txt; fi \
- && set -- -r "$lock" \
- && if [ "$TARGETARCH" != "arm" ]; then set -- "$@" -r /tmp/oidc-runtime.txt; fi \
+ && set -- -r "$lock" -r /tmp/mysql-runtime.txt \
+ && if [ "$TARGETARCH" != "arm" ]; then set -- "$@" -r /tmp/oidc-runtime.txt -r /tmp/postgres-runtime.txt; fi \
  && python -m pip install --isolated --no-cache-dir --index-url https://pypi.org/simple \
       --prefix=/install --only-binary=:all: --require-hashes "$@"
 
@@ -114,6 +116,9 @@ RUN set -eu; \
 COPY --from=builder /install /usr/local
 # Alpine arm/v7 has no compatible wheels and fails closed for asymmetric OIDC.
 RUN if [ "$TARGETARCH" != "arm" ]; then python -c 'from cryptography.hazmat.primitives.asymmetric import rsa, ec'; fi
+# Prove the database drivers load (psycopg must use its bundled binary libpq).
+RUN python -c 'import pymysql' \
+ && if [ "$TARGETARCH" != "arm" ]; then python -c 'import psycopg; assert psycopg.pq.__impl__ == "binary", psycopg.pq.__impl__'; fi
 
 # Remove base-image pip/ensurepip/setuptools/wheel from the runtime stage:
 # builder already installed every runtime wheel into /usr/local, and pip's
