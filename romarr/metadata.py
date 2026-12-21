@@ -32,6 +32,7 @@ import logging
 import re
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -64,6 +65,10 @@ class GameInfo:
     #: to believe the wrong cover.
     matched_by: str = ""
     source_url: str = ""
+    #: Other names the provider lists for the game (#744): IGDB's
+    #: `alternative_names` and `game_localizations`, as `{"name", "region"}`
+    #: dicts. Searched and matched as aliases; the region is "" when unknown.
+    alternative_titles: tuple[dict, ...] = ()
 
     @property
     def found(self) -> bool:
@@ -530,8 +535,61 @@ def _igdb_shelf_row(row: dict) -> dict:
 #: each platform the game exists on.
 IGDB_CATALOG_FIELDS = (
     "fields id,name,summary,first_release_date,total_rating,cover.url,"
-    "platforms.id,platforms.name,genres.name;"
+    "platforms.id,platforms.name,genres.name,"
+    "alternative_names.name,game_localizations.name,game_localizations.region.name;"
 )
+
+#: The IGDB fields that carry a game's other names (#744). `alternative_names`
+#: are aliases and abbreviations; `game_localizations` are regional titles
+#: (Pokemon Black Version is "Pokemon Schwarze Edition" in Europe).
+IGDB_ALT_TITLE_FIELDS = ("alternative_names.name,game_localizations.name,"
+                         "game_localizations.region.name")
+
+#: IGDB's numbered regions, for an answer that did not expand `region`.
+_IGDB_REGION_IDS = {1: "Europe", 2: "North America", 3: "Australia",
+                    4: "New Zealand", 5: "Japan", 6: "China", 7: "Asia",
+                    8: "Worldwide", 9: "Korea", 10: "Brazil"}
+
+#: How many other names are kept per game. IGDB lists dozens for a few
+#: famous games; matching and searching need a handful.
+IGDB_ALT_TITLE_LIMIT = 24
+
+
+def igdb_alternative_titles(row: dict) -> list[dict]:
+    """A game's other names from one IGDB row, as `[{"name", "region"}]`.
+
+    Localized titles come first (they carry a region a search can prefer),
+    then alternative names. Deduplicated case-insensitively, the row's own
+    name dropped, capped at `IGDB_ALT_TITLE_LIMIT`. Malformed entries are
+    skipped rather than failing the lookup.
+    """
+    own = str(row.get("name") or "").strip().casefold()
+    seen = {own} if own else set()
+    out: list[dict] = []
+
+    def add(name, region="") -> None:
+        text = " ".join(str(name or "").split())[:200]
+        key = text.casefold()
+        if not text or key in seen or len(out) >= IGDB_ALT_TITLE_LIMIT:
+            return
+        seen.add(key)
+        out.append({"name": text, "region": str(region or "")[:60]})
+
+    for loc in row.get("game_localizations") or []:
+        if not isinstance(loc, dict):
+            continue
+        region = loc.get("region")
+        if isinstance(region, dict):
+            region = region.get("name") or ""
+        elif isinstance(region, int) and not isinstance(region, bool):
+            region = _IGDB_REGION_IDS.get(region, "")
+        else:
+            region = ""
+        add(loc.get("name"), region)
+    for alt in row.get("alternative_names") or []:
+        if isinstance(alt, dict):
+            add(alt.get("name"))
+    return out
 
 
 def igdb_catalog_config(providers: list[dict]) -> dict | None:
@@ -561,7 +619,44 @@ def igdb_catalog_row(row: dict) -> dict:
                             for p in platforms if p.get("id") and p.get("name")],
         "genres": [str(g.get("name") or "")
                    for g in (row.get("genres") or []) if g.get("name")],
+        "alternativeTitles": igdb_alternative_titles(row),
     }
+
+
+def _igdb_title_key(text: str) -> str:
+    """A title folded for an equality test: case, accents and punctuation off."""
+    folded = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode("ascii")
+    return " ".join(re.findall(r"[a-z0-9]+", folded.lower()))
+
+
+def igdb_alternative_titles_for(cfg: dict, title: str) -> list[dict]:
+    """The other names IGDB lists for the game called exactly `title` (#744).
+
+    One search for main games. Only a row whose own name, or one of its
+    other names, equals `title` (ignoring case, accents and punctuation)
+    counts: a near match is a different game, and its names would make
+    search and matching accept the wrong releases. When `title` was one of
+    the other names, the row's own name is returned among them. [] when
+    nothing matches exactly.
+    """
+    key = _igdb_title_key(title)
+    if not key:
+        return []
+    escaped = str(title).replace("\\", "\\\\").replace('"', '\\"')
+    rows = igdb_query(cfg, "games",
+                      f'search "{escaped}"; fields id,name,{IGDB_ALT_TITLE_FIELDS};'
+                      f' where {IGDB_MAIN_GAMES}; limit 10;')
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        names = igdb_alternative_titles(row)
+        if _igdb_title_key(row.get("name")) == key:
+            return names
+        if any(_igdb_title_key(n["name"]) == key for n in names):
+            own = str(row.get("name") or "").strip()
+            rest = [n for n in names if _igdb_title_key(n["name"]) != key]
+            return ([{"name": own, "region": ""}] if own else []) + rest
+    return []
 
 
 def igdb_catalog_platforms(cfg: dict) -> list[dict]:
@@ -649,7 +744,8 @@ def _igdb(cfg: dict, term: str, context: dict | None = None) -> GameInfo:
     rows = igdb_query(cfg, "games",
                       f'search "{term}"; fields name,summary,'
                       f'first_release_date,rating,genres.name,cover.url,'
-                      f'platforms.name,release_dates.date,release_dates.platform.name;'
+                      f'platforms.name,release_dates.date,release_dates.platform.name,'
+                      f'{IGDB_ALT_TITLE_FIELDS};'
                       f' limit {IGDB_IDENTIFY_ROWS if slug else 1};')
     if not rows:
         return GameInfo()
@@ -675,6 +771,7 @@ def _igdb(cfg: dict, term: str, context: dict | None = None) -> GameInfo:
                      if g.get("name")),
         cover_url=igdb_cover((row.get("cover") or {}).get("url") or ""),
         source="IGDB",
+        alternative_titles=tuple(igdb_alternative_titles(row)),
     )
 
 

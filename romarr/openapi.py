@@ -421,7 +421,10 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/stats": ("GET", "What this install has done: events, imports by "
                              "platform, grabs by indexer, shelf totals."),
     "/api/v1/game/meta": ("GET", "The shelf: status, rating and notes, for "
-                                 "one game (?platform=&game=) or all."),
+                                 "one game (?platform=&game=) or all. POST "
+                                 "{platform, game} with any of status, rating, notes, "
+                                 "preferred_version or additional_titles (other names "
+                                 "searched and matched as aliases, #744) to change them."),
     "/api/v1/game/roulette": ("GET", "Backlog roulette: one shelf game at "
                                      "random (?status=shelved[,playing]&platform=)."),
     "/api/v1/lists/offers": ("GET", "Current, announced, and previously observed free-to-keep offers, with dates and official store links."),
