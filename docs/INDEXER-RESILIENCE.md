@@ -48,7 +48,9 @@ the grab, as there is no URL to fall back to. A gzipped NZB is unpacked,
 every member of it (up to 1000), within the same size limit; a corrupt one is
 not an NZB.
 The standalone Usenet client fetches the NZB itself, from the indexers it is
-allowed to reach, and reports the indexer's answer the same way.
+allowed to reach, and reports the indexer's answer the same way. So does the
+Usenet Blackhole, which writes only an NZB into its folder, never an error
+page.
 
 A .torrent ROMarr fetches through Prowlarr counts the same way. Prowlarr
 answers an indexer's failure with 500, and 429 with a `Retry-After` for the

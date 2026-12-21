@@ -863,10 +863,10 @@ def test_every_debrid_service_keeps_its_own_ledger():
 
 # --- the blackholes --------------------------------------------------------
 
-def blackhole(tmp_path, mode="torrent", **kw):
+def blackhole(tmp_path, mode="torrent", body=b"d8:announce", **kw):
     drop = tmp_path / "drop"
     watch = tmp_path / "watch"
-    session = Router(lambda *a: Reply(content=b"d8:announce", text="x"))
+    session = Router(lambda *a: Reply(content=body, text="x"))
     return Blackhole(BlackholeConfig(
         drop_path=str(drop), watch_path=str(watch), mode=mode, **kw),
         session=session), drop, watch
@@ -882,11 +882,12 @@ def test_torrent_blackhole_writes_the_release_name(tmp_path):
 
 
 def test_usenet_blackhole_writes_an_nzb(tmp_path):
-    client, drop, _ = blackhole(tmp_path, mode="usenet")
+    nzb = b'<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"></nzb>'
+    client, drop, _ = blackhole(tmp_path, mode="usenet", body=nzb)
     assert client.protocol == "usenet"
     assert client.name == "Usenet Blackhole"
     assert client.add("https://indexer/get?id=99", name="Super Metroid")
-    assert (drop / "Super Metroid.nzb").exists()
+    assert (drop / "Super Metroid.nzb").read_bytes() == nzb
 
 
 def test_blackhole_writes_a_magnet_as_its_own_file(tmp_path):

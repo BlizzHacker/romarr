@@ -4493,6 +4493,17 @@ class Blackhole:
         self._session = session or requests.Session()
         #: What reachable() last found out, for the status page.
         self.detail = ""
+        self._added = threading.local()
+
+    #: The GrabRefusal from the last `add` on this thread, or None (usenet mode).
+    @property
+    def last_refusal(self) -> GrabRefusal | None:
+        return getattr(self._added, "refusal", None)
+
+    #: Whether the last `add` on this thread fetched an NZB (usenet mode).
+    @property
+    def last_fetched_nzb(self) -> bool:
+        return getattr(self._added, "fetched", False)
 
     @property
     def protocol(self) -> str:
@@ -4533,6 +4544,8 @@ class Blackhole:
         return True
 
     def add(self, url: str, *, name: str = "") -> bool:
+        self._added.refusal = None
+        self._added.fetched = False
         if not self.configured:
             return False
         stem = _safe_stem(name) or _safe_stem(_basename_of(url)) or "romarr"
@@ -4542,6 +4555,21 @@ class Blackhole:
             if str(url or "").lower().startswith("magnet:"):
                 payload = url.encode("utf-8")
                 destination = folder / f"{stem}{self._config.magnet_extension}"
+            elif self.protocol == "usenet":
+                # The fetch SABnzbd, NZBGet and NZBVortex use: the indexer's
+                # refusal is reported, and only an NZB is written, never an
+                # error page the watching client would fail on.
+                try:
+                    payload = _fetch_nzb_for_upload(self._session, url,
+                                                    timeout=self._config.timeout,
+                                                    client_name="usenet blackhole")
+                except NzbDownloadRefused as refused:
+                    self._added.refusal = refused.refusal
+                    return False
+                if payload is None:
+                    return False
+                self._added.fetched = True
+                destination = folder / f"{stem}{self.extension}"
             else:
                 response = self._session.get(url, timeout=self._config.timeout)
                 response.raise_for_status()

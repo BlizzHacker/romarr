@@ -19,7 +19,14 @@ import pytest
 import requests
 
 from romarr.app import ROMarr
-from romarr.downloaders import NZBGet, NzbgetConfig, NZBVortex, NzbVortexConfig
+from romarr.downloaders import (
+    Blackhole,
+    BlackholeConfig,
+    NZBGet,
+    NzbgetConfig,
+    NZBVortex,
+    NzbVortexConfig,
+)
 from romarr.indexer_status import PERIODS
 from romarr.nntp import BuiltinNzbClient, BuiltinNzbConfig
 from romarr.selection import Release
@@ -434,3 +441,50 @@ def test_a_refusal_through_the_nntp_client_backs_the_indexer_off(tmp_path):
 
     assert session.fetched == [LINK, other]
     assert service.indexer_status.blocked_for("Busy Indexer") == PERIODS[1]
+
+
+# --- the usenet blackhole ---------------------------------------------------------
+
+def _blackhole(tmp_path, answers):
+    """A usenet blackhole whose session is the indexer."""
+    session = _Indexer(answers)
+    client = Blackhole(BlackholeConfig(drop_path=str(tmp_path / "drop"),
+                                       watch_path=str(tmp_path / "watch"), mode="usenet"),
+                       session=session)
+    return client, tmp_path / "drop"
+
+
+def test_the_usenet_blackhole_reports_a_refusal_and_writes_nothing(tmp_path):
+    client, drop = _blackhole(tmp_path, {LINK: Reply(status=429, headers={"Retry-After": "60"})})
+
+    assert client.add(LINK, name="Super Metroid") is False
+
+    assert client.last_refusal.retry_after == 60
+    assert not drop.exists() or not list(drop.iterdir())
+
+
+def test_the_usenet_blackhole_does_not_write_a_newznab_error_as_an_nzb(tmp_path):
+    client, drop = _blackhole(tmp_path, {LINK: Reply(content=b'<error code="501" description="limit"/>')})
+
+    assert client.add(LINK, name="Super Metroid") is False
+
+    assert "501" in client.last_refusal.detail
+    assert not (drop / "Super Metroid.nzb").exists()
+
+
+def test_the_usenet_blackhole_does_not_write_a_page_that_is_not_an_nzb(tmp_path):
+    client, drop = _blackhole(tmp_path, {LINK: Reply(content=b"<html>log in</html>")})
+
+    assert client.add(LINK, name="Super Metroid") is False
+
+    assert client.last_refusal is None
+    assert not (drop / "Super Metroid.nzb").exists()
+
+
+def test_the_usenet_blackhole_writes_the_nzb_it_fetched(tmp_path):
+    client, drop = _blackhole(tmp_path, {LINK: Reply(content=NZB)})
+
+    assert client.add(LINK, name="Super Metroid") is True
+
+    assert client.last_fetched_nzb is True
+    assert (drop / "Super Metroid.nzb").read_bytes() == NZB
