@@ -12184,7 +12184,8 @@ RENDER.general=async()=>{
     wireLancachePrefill();
     j('/api/v1/system/storage').then(st=>{const n=$('#g-storage');if(n)n.textContent=
       'State: '+(st.state||'')+' · Cache: '+((st.cache||{}).backend||'memory')
-      +((st.cache||{}).error?' ('+st.cache.error+')':'');}).catch(()=>{});
+      +((st.cache||{}).error?' ('+st.cache.error+')':'')
+      +(st.taken_over?' · Not saving: another ROMarr has taken over this database.':'');}).catch(()=>{});
     $('#g-key').onclick=async()=>{
       const d=await j('/api/v1/system/apikey').catch(()=>({}));
       $('#g-keyout').textContent=d.api_key||'could not read it';

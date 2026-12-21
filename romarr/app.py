@@ -1685,7 +1685,9 @@ class ROMarr:
         self._switch_reconcile_offset = 0
         self._switch_reconcile_thread: threading.Thread | None = None
         self.play_time = PlayTime(self.play_journal, self._play_time_enabled)
-        self.scheduler = Scheduler()
+        # An instance another ROMarr has replaced works from rows that are no
+        # longer current and cannot save what it does.
+        self.scheduler = Scheduler(paused=self.store.replaced)
 
         def download_job(action):
             def run():
@@ -3604,7 +3606,9 @@ class ROMarr:
                 "recommended_library_kind": "folder" if profile == "lite" else "romm"}
 
     def _automatic_downloads_allowed(self) -> bool:
-        return self.effective_install_profile()["automatic_downloads"]
+        # Nor from a job that was already running when another ROMarr took over.
+        return (self.effective_install_profile()["automatic_downloads"]
+                and not getattr(self.store, "taken_over", False))
 
     def setup_status(self) -> dict:
         """A quick setup checklist, without probing services or returning secrets."""
@@ -13464,6 +13468,7 @@ class ROMarr:
         database = getattr(self.store, "database", None)
         return {"state": state_db.describe(database.url if database is not None else None),
                 "state_env": state_db.ENV_VAR,
+                "taken_over": bool(getattr(self.store, "taken_over", False)),
                 "cache": shared_cache.shared().status()}
 
     def stats_summary(self) -> dict:
@@ -22985,7 +22990,8 @@ def _mdm_status() -> dict:
     return mdm_plugin.status()
 
 
-def serve(port: int = 6868, env: dict[str, str] | None = None):
+def _start(port: int, env: dict[str, str] | None):
+    """Build the service and bind its port: everything that can stop a start."""
     service = ROMarr(env, defer_dats=True)
     # Reconcile integration rows that were mid-dispatch when the server
     # died: if the external platform still wants them, reset to searching
@@ -23013,6 +23019,17 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
         )
     ThreadingHTTPServer.request_queue_size = 256
     httpd = ThreadingHTTPServer((host, port), make_handler(service))
+    return service, httpd, host, bind_env
+
+
+def serve(port: int = 6868, env: dict[str, str] | None = None):
+    """Run ROMarr until it is told to stop."""
+    from .state_db import StateDatabase
+    try:
+        service, httpd, host, bind_env = _start(port, env)
+    except BaseException:
+        StateDatabase.start_failed()
+        raise
 
     # Native HTTPS, for installs with no reverse proxy in front. Both
     # variables or neither: half a cert is a typo, and refusing to boot over

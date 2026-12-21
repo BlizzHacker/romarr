@@ -416,7 +416,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/stats/summary": ("GET", "The counts the stats card and the friend leaderboard show: games, completed, playing, hours logged, platforms (#582)."),
     "/api/v1/stats/card.svg": ("GET", "A shareable stats card as an SVG download; theme=dark or light (#582)."),
     "/api/v1/leaderboard": ("GET", "This server and each confirmed friend, ranked by sort (completed, hours, games, playing, platforms). Friends that do not share are listed without numbers (#585)."),
-    "/api/v1/system/storage": ("GET", "Where ROMarr keeps its state (romarr.json, SQLite, PostgreSQL or MySQL/MariaDB, never with credentials) and whether the shared Redis cache answers (#579, #583)."),
+    "/api/v1/system/storage": ("GET", "Where ROMarr keeps its state (romarr.json, SQLite, PostgreSQL or MySQL/MariaDB, never with credentials) and whether the shared Redis cache answers (#579, #583). taken_over is true when another ROMarr has claimed the state database, so this one no longer saves."),
     "/api/v1/game/art.svg": ("GET", "One game's artwork at a frontend's size as SVG: layout grid, wide, hero or square, built from the stored cover (#584)."),
     "/api/v1/stats": ("GET", "What this install has done: events, imports by "
                              "platform, grabs by indexer, shelf totals."),

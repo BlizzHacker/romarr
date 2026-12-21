@@ -698,6 +698,8 @@ class Store:
         # ROMarr to wait. Not a setting: never shown or changed through the
         # config API.
         self.indexer_backoff: dict[str, Any] = {}
+        # Another ROMarr has claimed the database since: nothing is saved.
+        self.taken_over = False
         self.load()
 
     # -- persistence -------------------------------------------------------
@@ -714,6 +716,49 @@ class Store:
                 f"the state database could not be read ({type(err).__name__}); "
                 "starting from defaults would overwrite it. Fix the database "
                 "connection and start ROMarr again.") from None
+
+    def _claim_database(self, text: str | None, *, seed: bool) -> bool:
+        """Take over as the instance that writes here, now `text` is known good.
+
+        Never sooner: an instance that cannot read the state (a wrong key, a
+        damaged document) must not stop the one that is using it. With `seed`,
+        `text` came from the state file and fills a database that holds
+        nothing. False when the previous owner saved after `text` was read.
+        """
+        try:
+            stored = self.database.claim(text if seed else None)
+        except Exception as err:  # noqa: BLE001 - drivers share no base class
+            raise StateUnreadable(
+                f"the state database could not be claimed ({type(err).__name__}). "
+                "Check that its user may write to it and start ROMarr again.") from None
+        return stored == text
+
+    def _note_taken_over(self) -> None:
+        """Remember, and say once, that another ROMarr owns the database."""
+        if not self.taken_over:
+            from .state_db import describe
+            log.error("Another ROMarr started with the same state database, %s. This one no longer "
+                      "saves anything and has stopped its scheduled work. Stop one of them, or give "
+                      "each its own database.", describe(self.database.url))
+        self.taken_over = True
+
+    def replaced(self) -> bool:
+        """Ask the database whether another ROMarr has taken it over.
+
+        A database that does not answer changes nothing: that is an outage,
+        not a new owner.
+        """
+        if self.database is not None:
+            try:
+                owned = self.database.owned()
+            except Exception as err:  # noqa: BLE001 - drivers share no base class
+                log.debug("could not check who owns the state database: %s", type(err).__name__)
+                return self.taken_over
+            if owned:
+                self.taken_over = False
+            else:
+                self._note_taken_over()
+        return self.taken_over
 
     def _file_text(self) -> str | None:
         """Read state without adopting a symlink, hardlink or special file in protected mode."""
@@ -743,11 +788,16 @@ class Store:
     def _write_state(self, document: str | dict, *, sync: bool = False) -> None:
         """Replace persisted state atomically; never stage plaintext when protected."""
         if self.database is not None:
+            from .state_db import DatabaseTakenOver
             try:
                 text = json.dumps(document, indent=1) if isinstance(document, dict) else document
                 self.database.write(text)
+            except DatabaseTakenOver:
+                self._note_taken_over()
+                raise OSError("another ROMarr has taken over the state database") from None
             except Exception as err:  # noqa: BLE001 - drivers share no base class
                 raise OSError(f"state database write failed: {type(err).__name__}") from None
+            self.taken_over = False
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".romarr-", suffix=".tmp")
@@ -804,12 +854,19 @@ class Store:
                 "start ROMarr again."
             ) from None
         if text is None:
+            if self.database is not None and not self._claim_database(None, seed=False):
+                self.load()
             return
         try:
             raw = json.loads(text)
         except json.JSONDecodeError as err:
             if self.state_crypto is not None or text.lstrip().startswith('["romarr-state-'):
                 raise StateUnreadable("Stored ROMarr state is damaged; restore an intact backup.") from None
+            if self.database is not None:
+                raise StateUnreadable(
+                    f"The state in {self.path if seed_db else 'the state database'} is not valid JSON "
+                    f"({err}). Starting from defaults would overwrite it. Restore an intact copy and "
+                    "start ROMarr again.") from None
             # Preserve the existing recovery behaviour for legacy plaintext installations.
             log.warning("could not read %s (%s); starting from defaults", self.path, err)
             return
@@ -836,6 +893,12 @@ class Store:
         if not isinstance(raw, dict) or (self.state_crypto is not None
                                         and not isinstance(raw.get("settings"), dict)):
             raise StateUnreadable("Stored ROMarr state does not have a valid settings document.")
+        if self.database is not None:
+            if not self._claim_database(text, seed=seed_db):
+                self.load()
+                return
+            if seed_db:
+                log.warning("Copied validated state into the database; the original file is retained.")
         with self._lock:
             settings = {**copy.deepcopy(DEFAULT_SETTINGS), **(raw.get("settings") or {})}
             for key in normalize_legacy_update_toggles(settings):
@@ -845,16 +908,12 @@ class Store:
             queue = _rows(raw.get("queue"), QueueItem)
             switch = {job.source: job for job in _rows(raw.get("switch_compression"), SwitchCompressionJob)}
             backoff = raw.get("indexer_backoff")
-            if migrate or seed_db:
+            if migrate:
                 try:
-                    stored = json.dumps(self.state_crypto.seal(text)) if migrate else text
-                    self._write_state(stored, sync=migrate)
+                    self._write_state(json.dumps(self.state_crypto.seal(text)), sync=True)
                 except (OSError, StateCryptoError):
                     raise StateUnreadable("State conversion could not be committed; check storage before starting ROMarr again.") from None
-                if migrate:
-                    log.warning("Encrypted the local state file. Secure or retire older plaintext backups separately.")
-                else:
-                    log.warning("Copied validated state into the database; the original file is retained.")
+                log.warning("Encrypted the local state file. Secure or retire older plaintext backups separately.")
             self.settings, self.events, self.wanted, self.queue = settings, events, wanted, queue
             self._switch_compression = switch
             self.indexer_backoff = backoff if isinstance(backoff, dict) else {}

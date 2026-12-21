@@ -1198,6 +1198,8 @@ Without options, ROMarr uses TLS when the server offers it but does not check th
 
 On the first start ROMarr copies `romarr.json` into the database and keeps the file as a backup. To go back, remove the variable; the file then holds the state from before the move. The Status line under Settings, General shows which store is in use, never with the password.
 
+**One ROMarr per database.** Each instance keeps the whole state in memory, so two on one database would overwrite each other. The one started last owns it. An earlier one that is still running stops its scheduled work and can no longer save; it logs an error and says so on the Status line. Stop it, or give it its own database. An update that overlaps the old and new container for a moment is fine: the new one takes over, and if it fails to start it hands the database back. If a new instance is killed outright while starting (`kill -9`, out of memory) it cannot hand anything back: restart the one you want to keep. ROMarr 1.30.2 and older do not check, so stop those before starting another instance.
+
 ## Share a cache between instances
 
 Several ROMarr instances can share lookups, such as time-to-beat answers, through Redis or Valkey. Set **Redis address** (for example `redis://redis:6379/0`, or `rediss://` for TLS) and an optional password under Settings, General. If Redis stops answering, ROMarr carries on with its in-memory cache and tries Redis again after 30 seconds.
