@@ -7362,6 +7362,15 @@ class ROMarr:
         return {"blocklisted": blocklisted, "regrabbed": regrabbed,
                 "deferred": deferred, "message": message}
 
+    def _note_import_success(self, game: str, platform: str) -> None:
+        """A good import ends the game's run of dead downloads.
+
+        Even when the Wanted entry stays (an update imported while its DLC is
+        still wanted), the next death is a first death again, not one more in
+        the run that ended here.
+        """
+        self._dead_in_a_row.pop((str(game).lower(), platform), None)
+
     def _wanted_item(self, game: str, platform: str):
         """The Wanted item for a game, or None when it is not wanted."""
         with self.store._lock:
@@ -16706,6 +16715,7 @@ class ROMarr:
                 queue_item.state = "imported" if all_ok else "import-failed"
                 if all_ok:
                     queue_item.imported_at = now_iso()
+                    self._note_import_success(queue_item.game, queue_item.platform)
                 if all_ok and dat_loaded:
                     notes = {_verification_note(o.verification).strip(" —")
                              for o in outcomes if o.ok} - {""}

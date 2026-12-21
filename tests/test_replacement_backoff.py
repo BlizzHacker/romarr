@@ -379,3 +379,28 @@ def test_every_integration_request_on_a_deferred_game_is_reported_failed(tmp_pat
 
     for request_id in ("peer-1", "peer-2"):
         assert service.store.get_seerr_request(request_id).status == "failed"
+
+
+def test_an_import_that_keeps_the_wanted_entry_still_starts_the_count_again(tmp_path):
+    """An update imported while its DLC stays wanted ends the run of deaths too."""
+    service, _ = _dying_game(tmp_path)
+    service.request("Super Metroid", "snes")
+    for _ in range(ROMarr.MAX_IMMEDIATE_REPLACEMENTS):
+        service.retire_dead_downloads()
+    entry = wanted(service)
+    service._note_import_success("Super Metroid", "snes")
+    assert wanted(service) is entry  # the Wanted entry was not replaced
+
+    out = service.retire_dead_downloads()
+
+    assert out["regrabbed"] == 1 and out["deferred"] == 0
+
+
+def test_the_import_path_ends_the_run_of_deaths():
+    """The one place a queue item becomes imported also resets the count."""
+    import inspect
+
+    source = inspect.getsource(ROMarr)
+    marker = 'queue_item.state = "imported" if all_ok else "import-failed"'
+    block = source[source.index(marker):source.index(marker) + 400]
+    assert "self._note_import_success(queue_item.game, queue_item.platform)" in block
