@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import ssl
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -63,9 +64,15 @@ def _port(name: str) -> int:
 
 
 def _url(scheme: str, port: int, query: str, *, password: str | None = None) -> str:
-    """A database URL for a test server; the default password is the right one."""
-    secret = _ENV["DB_PASSWORD"] if password is None else password
-    return f"{scheme}://{_ENV['DB_USER']}:{secret}@{HOST}:{port}/{_ENV['DB_NAME']}?{query}"
+    """A database URL for a test server; the default password is the right one.
+
+    User, password and database name are percent-encoded (``safe=""``), so a
+    local run with a password holding ``#``, ``/``, ``?`` or ``%`` still tests
+    TLS rather than URL parsing.
+    """
+    secret = quote(_ENV["DB_PASSWORD"] if password is None else password, safe="")
+    user, name = quote(_ENV["DB_USER"], safe=""), quote(_ENV["DB_NAME"], safe="")
+    return f"{scheme}://{user}:{secret}@{HOST}:{port}/{name}?{query}"
 
 
 def _refused(url: str) -> BaseException:
