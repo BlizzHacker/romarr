@@ -129,6 +129,11 @@ def _parse_options(kind: str, query: str) -> tuple:
         elif not value:
             raise ValueError(f"database URL option {raw_name!r} needs a file path")
         seen[name] = value
+    if kind == "mysql" and {"ssl_ca", "ssl_cert", "ssl_key"} & set(seen):
+        # As in the mysql client: a CA file alone means VERIFY_CA.
+        mode = seen.setdefault("ssl_mode", "VERIFY_CA" if "ssl_ca" in seen else "REQUIRED")
+        if mode in ("DISABLED", "PREFERRED"):
+            raise ValueError("ssl-ca, ssl-cert and ssl-key need ssl-mode=REQUIRED or stricter")
     return tuple(sorted(seen.items()))
 
 
@@ -206,7 +211,7 @@ def _mysql_tls_kwargs(url: DatabaseURL, module_name: str) -> dict:
     ca, cert, key = url.option("ssl_ca"), url.option("ssl_cert"), url.option("ssl_key")
     if mode == "DISABLED":
         return {"ssl_disabled": True} if module_name == "pymysql" else {"ssl_mode": "DISABLED"}
-    if mode == "PREFERRED" and not (ca or cert or key):
+    if mode == "PREFERRED":
         return {}
     if module_name != "pymysql":
         # mysqlclient implements the mysql client's ssl_mode itself.
@@ -215,20 +220,23 @@ def _mysql_tls_kwargs(url: DatabaseURL, module_name: str) -> dict:
         if files:
             out["ssl"] = files
         return out
-    import ssl as _ssl
+    if mode == "VERIFY_IDENTITY":
+        # Python's default context: certificate and host name both checked.
+        # (PyMySQL's own dict would drop the host-name check without a CA file.)
+        import ssl as _ssl
 
-    # Build the context here: PyMySQL turns host-name checks off when no CA
-    # file is given, which would quietly weaken VERIFY_IDENTITY.
-    ctx = _ssl.create_default_context(cafile=ca or None)
-    if mode in ("PREFERRED", "REQUIRED"):
-        ctx.check_hostname = False
-        ctx.verify_mode = _ssl.CERT_NONE
-    else:
-        ctx.check_hostname = mode == "VERIFY_IDENTITY"
-        ctx.verify_mode = _ssl.CERT_REQUIRED
-    if cert:
-        ctx.load_cert_chain(cert, keyfile=key or None)
-    return {"ssl": ctx}
+        ctx = _ssl.create_default_context(cafile=ca or None)
+        if cert:
+            ctx.load_cert_chain(cert, keyfile=key or None)
+        return {"ssl": ctx}
+    # REQUIRED (encrypt) and VERIFY_CA (encrypt and check the certificate
+    # chain) map onto PyMySQL's own options, which also make it refuse a
+    # server that offers no TLS.
+    options: dict = {"verify_mode": mode == "VERIFY_CA", "check_hostname": False}
+    for name, value in (("ca", ca), ("cert", cert), ("key", key)):
+        if value:
+            options[name] = value
+    return {"ssl": options}
 
 
 def _require_mysql_tls(con, url: DatabaseURL) -> None:

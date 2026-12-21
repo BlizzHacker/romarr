@@ -109,20 +109,36 @@ def test_mysql_disabled(monkeypatch):
     assert calls[0]["ssl_disabled"] is True
 
 
-@pytest.mark.parametrize("mode,verify,hostname", [
-    ("REQUIRED", ssl.CERT_NONE, False),
-    ("VERIFY_CA", ssl.CERT_REQUIRED, False),
-    ("VERIFY_IDENTITY", ssl.CERT_REQUIRED, True),
-])
-def test_mysql_required_modes_build_a_context_and_accept_an_encrypted_session(monkeypatch, mode, verify, hostname):
+def test_mysql_required_uses_pymysqls_own_tls_options(monkeypatch):
     calls, con = _fake_driver(monkeypatch, "pymysql", cipher="TLS_AES_256_GCM_SHA384")
-    StateDatabase(parse_url(f"mariadb://u:p@db/romarr?ssl-mode={mode}"))
+    StateDatabase(parse_url("mariadb://u:p@db/romarr?ssl-mode=REQUIRED"))
+    assert calls[0]["ssl"] == {"verify_mode": False, "check_hostname": False}
+    assert any("Ssl_cipher" in q for q in con.sql) and any("CREATE TABLE" in q for q in con.sql)
+
+
+def test_mysql_verify_ca_checks_the_chain(monkeypatch):
+    calls, _ = _fake_driver(monkeypatch, "pymysql", cipher="TLS_AES_256_GCM_SHA384")
+    StateDatabase(parse_url("mariadb://u:p@db/romarr?ssl-mode=VERIFY_CA&ssl-ca=/c/ca.pem"))
+    assert calls[0]["ssl"] == {"verify_mode": True, "check_hostname": False, "ca": "/c/ca.pem"}
+
+
+def test_mysql_verify_identity_uses_a_fully_verifying_context(monkeypatch):
+    calls, con = _fake_driver(monkeypatch, "pymysql", cipher="TLS_AES_256_GCM_SHA384")
+    StateDatabase(parse_url("mariadb://u:p@db/romarr?ssl-mode=VERIFY_IDENTITY"))
     ctx = calls[0]["ssl"]
     assert isinstance(ctx, ssl.SSLContext)
-    assert ctx.verify_mode == verify and ctx.check_hostname is hostname
-    # The encryption check ran and the table was then created on that session.
-    assert any("Ssl_cipher" in q for q in con.sql)
+    assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname is True
     assert any("CREATE TABLE" in q for q in con.sql)
+
+
+def test_mysql_ca_file_alone_means_verify_ca():
+    assert parse_url("mysql://u:p@db/romarr?ssl-ca=/c/ca.pem").option("ssl_mode") == "VERIFY_CA"
+
+
+@pytest.mark.parametrize("mode", ["DISABLED", "PREFERRED"])
+def test_mysql_files_with_a_weak_mode_are_refused(mode):
+    with pytest.raises(ValueError):
+        parse_url(f"mysql://u:p@db/romarr?ssl-mode={mode}&ssl-ca=/c/ca.pem")
 
 
 def test_mysql_required_mode_refuses_a_plaintext_session(monkeypatch):
