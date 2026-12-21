@@ -38,6 +38,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zlib
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timezone
@@ -176,6 +177,47 @@ def _newznab_refusal(data: bytes, retry_after: float | None = None) -> GrabRefus
     return GrabRefusal(f"{reason} (newznab error {code})", retry_after=retry_after)
 
 
+#: Members one gzipped NZB may hold; concatenated files have a handful.
+_MAX_GZIP_MEMBERS = 1000
+#: Input handed to the decompressor at a time, so that the bytes left over at
+#: the end of a member (copied by zlib) never exceed it.
+_GZIP_CHUNK = 64 * 1024
+_NON_ZERO = re.compile(rb"[^\0]")
+
+
+def _gunzip_bounded(data: bytes, limit: int) -> bytes:
+    """Every member of a gzip stream, at most ``limit`` bytes in all; b"" if it is corrupt.
+
+    A gzip file can hold several members one after another (concatenated
+    .gz files); a decompressor stops at the end of the first, so each next
+    member gets its own, under the one limit. More than `_MAX_GZIP_MEMBERS`
+    counts as corrupt: empty members add no output, so the size limit alone
+    would not bound the work.
+    """
+    out = bytearray()
+    view = memoryview(data)
+    pos = 0
+    for _ in range(_MAX_GZIP_MEMBERS):
+        # Zero padding after the last member is not another member.
+        start = _NON_ZERO.search(data, pos)
+        if start is None:
+            return bytes(out)
+        pos = start.start()
+        unpacker = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        while not unpacker.eof:
+            if pos >= len(data):
+                return b""                    # a member cut short
+            chunk = view[pos:pos + _GZIP_CHUNK]
+            try:
+                out += unpacker.decompress(chunk, limit - len(out))
+            except zlib.error:
+                return b""
+            if len(out) >= limit:
+                return bytes(out)             # at the limit: over it
+            pos += len(chunk) - len(unpacker.unused_data)
+    return bytes(out) if _NON_ZERO.search(data, pos) is None else b""
+
+
 #: Redirects followed for one NZB when each is checked (`redirect_allowed`).
 _MAX_NZB_REDIRECTS = 5
 
@@ -226,7 +268,11 @@ def _fetch_nzb_for_upload(
     Newznab error document: the client would get the same answer, so handing
     it the URL would only send it back to the indexer.
     """
-    if urlsplit(str(url or "")).scheme.lower() not in ("http", "https"):
+    try:
+        scheme = urlsplit(str(url or "")).scheme.lower()
+    except ValueError:            # malformed, such as an unclosed IPv6 bracket
+        return None
+    if scheme not in ("http", "https"):
         return None
     get_fn = getattr(session, "get", None)
     if not callable(get_fn):
@@ -272,6 +318,18 @@ def _fetch_nzb_for_upload(
         log.warning("could not fetch the nzb for %s: %s", client_name, err.__class__.__name__)
         return None
     data = b"".join(chunks)
+    if data[:2] == b"\x1f\x8b":
+        # A gzipped NZB (.nzb.gz), unpacked within the same size limit.
+        unpacked = _gunzip_bounded(data, max_bytes + 1)
+        if len(unpacked) > max_bytes:
+            log.warning("%s: nzb exceeds the size limit; handing over the url", client_name)
+            return None
+        if not unpacked:
+            # Corrupt: its raw bytes are not read as an NZB, whatever they hold.
+            log.warning("%s: fetched gzip is corrupt; handing over the url", client_name)
+            return None
+        # An NZB, or a Newznab error document the check below reads.
+        data = unpacked
     if b"<nzb" not in data[:4096].lower():
         refusal = _newznab_refusal(data, retry_after_seconds(response))
         if refusal is not None:
@@ -727,6 +785,17 @@ class NZBVortex:
         self._config = config
         self._session = session or requests.Session()
         self._sid = ""
+        self._added = threading.local()
+
+    #: The GrabRefusal from the last `add` on this thread, or None.
+    @property
+    def last_refusal(self) -> GrabRefusal | None:
+        return getattr(self._added, "refusal", None)
+
+    #: Whether the last `add` on this thread fetched the NZB (always, when it got one).
+    @property
+    def last_fetched_nzb(self) -> bool:
+        return getattr(self._added, "fetched", False)
 
     @property
     def configured(self) -> bool:
@@ -818,22 +887,26 @@ class NZBVortex:
     def add(self, url: str, *, name: str = "") -> bool:
         """Fetch the NZB and upload it. NZBVortex takes no URLs.
 
-        Every other usenet client here is handed the link and fetches it
-        itself; this one only accepts an upload, so ROMarr is the thing that
-        does the GET. That is the same server-side fetch the module header
-        describes, one hop further along.
+        The fetch is the one SABnzbd and NZBGet use (#391): an HTTP error or a
+        Newznab error document from the indexer fails the add with
+        `last_refusal`, so the grab backs the indexer off and tells a gone NZB
+        from a refusal. Anything else that is not an NZB fails the add too:
+        there is no URL to fall back to.
         """
+        self._added.refusal = None
+        self._added.fetched = False
         if not self.configured:
             return False
         try:
-            response = self._session.get(url, timeout=self._config.timeout)
-            response.raise_for_status()
-            payload = response.content
-        except requests.RequestException as err:
-            # Never the URL: Prowlarr's key is in it.
-            log.warning("could not fetch the nzb for nzbvortex: %s",
-                        err.__class__.__name__)
+            payload = _fetch_nzb_for_upload(self._session, url, timeout=self._config.timeout,
+                                            client_name="nzbvortex")
+        except NzbDownloadRefused as refused:
+            self._added.refusal = refused.refusal
             return False
+        if payload is None:
+            log.warning("nzbvortex: no nzb to upload")
+            return False
+        self._added.fetched = True
         filename = f"{name or 'romarr'}.nzb"
         params = {"priority": 0}
         if self._config.category:

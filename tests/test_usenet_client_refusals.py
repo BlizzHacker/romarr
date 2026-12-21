@@ -11,13 +11,15 @@ from __future__ import annotations
 
 import base64
 import itertools
+import zlib
+from unittest.mock import patch
 from urllib.parse import urljoin
 
 import pytest
 import requests
 
 from romarr.app import ROMarr
-from romarr.downloaders import NZBGet, NzbgetConfig
+from romarr.downloaders import NZBGet, NzbgetConfig, NZBVortex, NzbVortexConfig
 from romarr.indexer_status import PERIODS
 from romarr.selection import Release
 from tests._dl_fakes import Reply
@@ -211,3 +213,144 @@ def test_a_refusal_through_nzbget_backs_the_indexer_off_and_falls_through(tmp_pa
     assert service.indexer_status.blocked_for("Busy Indexer") == 600
     assert service.indexer_status.blocked_for("Other Indexer") == 0
     assert service.indexer_status.record_failure("Other Indexer") == PERIODS[1]
+
+
+# --- NZBVortex ------------------------------------------------------------------
+
+def _nzbvortex(answers):
+    """NZBVortex whose daemon calls are recorded; the session is the indexer."""
+    session = _Indexer(answers)
+    client = NZBVortex(NzbVortexConfig(base_url="https://vortex:4321", api_key="KEY"), session)
+    uploads: list[dict] = []
+
+    def call(path, *, params=None, files=None, **kw):
+        uploads.append({"path": path, "files": files})
+        return {"add_uuid": "u1"}
+
+    client._call = call
+    return client, uploads
+
+
+def test_nzbvortex_reports_a_refusal():
+    client, uploads = _nzbvortex({LINK: Reply(status=429, headers={"Retry-After": "300"})})
+
+    assert client.add(LINK, name="Super Metroid") is False
+
+    assert client.last_refusal.retry_after == 300
+    assert client.last_refusal.unavailable is False
+    assert uploads == []
+
+
+def test_nzbvortex_reports_a_gone_nzb():
+    client, _ = _nzbvortex({LINK: Reply(status=410)})
+
+    assert client.add(LINK) is False
+    assert client.last_refusal.unavailable is True
+
+
+def test_nzbvortex_does_not_upload_a_page_that_is_not_an_nzb():
+    client, uploads = _nzbvortex({LINK: Reply(content=b"<html>log in</html>")})
+
+    assert client.add(LINK) is False
+    assert client.last_refusal is None
+    assert uploads == []
+
+
+def test_nzbvortex_uploads_the_nzb_it_fetched():
+    client, uploads = _nzbvortex({LINK: Reply(content=NZB)})
+
+    assert client.add(LINK, name="Super Metroid") is True
+
+    assert client.last_fetched_nzb is True
+    assert uploads[0]["files"]["name"][1] == NZB
+
+
+# --- a gzipped NZB ----------------------------------------------------------------
+
+def test_a_gzipped_nzb_is_unpacked_and_uploaded():
+    """NZBVortex uploaded whatever came back; a .nzb.gz must still reach it."""
+    import gzip
+
+    client, uploads = _nzbvortex({LINK: Reply(content=gzip.compress(NZB))})
+
+    assert client.add(LINK) is True
+    assert uploads[0]["files"]["name"][1] == NZB
+
+
+def test_every_member_of_a_gzipped_nzb_is_unpacked():
+    """Concatenated .gz members are one file: the NZB is uploaded whole."""
+    import gzip
+
+    half = len(NZB) // 2
+    body = gzip.compress(NZB[:half]) + gzip.compress(NZB[half:])
+    client, uploads = _nzbvortex({LINK: Reply(content=body)})
+
+    assert client.add(LINK) is True
+    assert uploads[0]["files"]["name"][1] == NZB
+
+
+def test_a_gzipped_nzb_with_a_broken_member_is_not_uploaded_in_part():
+    import gzip
+
+    body = gzip.compress(NZB) + gzip.compress(NZB)[:-8]
+    client, uploads = _nzbvortex({LINK: Reply(content=body)})
+
+    assert client.add(LINK) is False
+    assert uploads == []
+
+
+def test_a_corrupt_gzip_holding_an_nzb_marker_is_not_uploaded():
+    """Stored (uncompressed) gzip shows "<nzb" in its raw bytes; corrupt, it is not an NZB."""
+    import gzip
+
+    body = gzip.compress(NZB, compresslevel=0) + gzip.compress(NZB)[:-8]
+    assert b"<nzb" in body[:4096]
+    client, uploads = _nzbvortex({LINK: Reply(content=body)})
+
+    assert client.add(LINK) is False
+    assert uploads == []
+
+
+def test_a_gzip_of_many_empty_members_is_not_unpacked_member_by_member():
+    """Empty members add no output, so the size limit alone would not bound the work."""
+    import gzip
+
+    from romarr.downloaders import _MAX_GZIP_MEMBERS, _gunzip_bounded
+
+    empty = gzip.compress(b"")
+    assert _gunzip_bounded(empty * (_MAX_GZIP_MEMBERS - 1) + gzip.compress(NZB), 10**6) == NZB
+    calls = []
+    real = zlib.decompressobj
+    with patch("romarr.downloaders.zlib.decompressobj",
+               side_effect=lambda *a: calls.append(a) or real(*a)):
+        assert _gunzip_bounded(empty * 80_000 + gzip.compress(NZB), 10**6) == b""
+    assert len(calls) == _MAX_GZIP_MEMBERS
+
+
+def test_a_malformed_link_fails_the_nzbvortex_add_instead_of_raising():
+    client, uploads = _nzbvortex({})
+
+    assert client.add("http://[unclosed/getnzb") is False
+    assert uploads == []
+
+
+def test_a_gzipped_newznab_error_is_a_refusal():
+    import gzip
+
+    error = b'<?xml version="1.0"?><error code="501" description="Download limit"/>'
+    client, uploads = _nzbvortex({LINK: Reply(content=gzip.compress(error))})
+
+    assert client.add(LINK) is False
+    assert "501" in client.last_refusal.detail
+    assert uploads == []
+
+
+def test_a_gzipped_nzb_over_the_size_limit_is_not_unpacked():
+    """A small download must not unpack past the limit (a gzip bomb)."""
+    import gzip
+
+    big = NZB + b" " * (33 * 1024 * 1024)
+    client, uploads = _nzbvortex({LINK: Reply(content=gzip.compress(big))})
+
+    assert client.add(LINK) is False
+    assert uploads == []

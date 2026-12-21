@@ -39,9 +39,14 @@ ROMarr cannot reach the URL at all, or gets a page that is neither an NZB nor a
 Newznab error, it still hands the URL to SABnzbd, which may have a route ROMarr
 lacks. NZBGet is treated the same way, as Sonarr treats every usenet client:
 ROMarr fetches the NZB and uploads it, and hands NZBGet the URL only when it
-cannot reach it or gets a page that is not an NZB. NZBVortex takes no URLs, so
-ROMarr fetches the NZB for it too, but an indexer error there fails the grab
-without telling a gone NZB from a refusal, and does not report one.
+cannot reach it or gets a page that is not an NZB. ROMarr fetches it only from
+a configured Prowlarr or indexer origin, and follows a redirect only to one of
+those, as the built-in Usenet client does; NZBGet fetches any other link
+itself, from its own network, as it did before. NZBVortex takes no URLs:
+ROMarr fetches the NZB for it the same way, and a page that is not an NZB fails
+the grab, as there is no URL to fall back to. A gzipped NZB is unpacked,
+every member of it (up to 1000), within the same size limit; a corrupt one is
+not an NZB.
 
 A .torrent ROMarr fetches through Prowlarr counts the same way. Prowlarr
 answers an indexer's failure with 500, and 429 with a `Retry-After` for the
