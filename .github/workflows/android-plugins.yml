@@ -64,7 +64,7 @@ jobs:
           printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
       - name: Restore Chaquopy target archives
         id: chaquopy-cache
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/chaquopy-targets
           key: chaquopy-targets-${{ steps.chaquopy-key.outputs.key }}
@@ -72,7 +72,7 @@ jobs:
         run: scripts/build-android-wheels.sh --prepare-targets "$RUNNER_TEMP/chaquopy-targets"
       - name: Save verified Chaquopy target archives
         if: steps.chaquopy-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/chaquopy-targets
           key: chaquopy-targets-${{ steps.chaquopy-key.outputs.key }}
