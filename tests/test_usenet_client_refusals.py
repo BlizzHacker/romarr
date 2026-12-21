@@ -21,6 +21,7 @@ import requests
 from romarr.app import ROMarr
 from romarr.downloaders import NZBGet, NzbgetConfig, NZBVortex, NzbVortexConfig
 from romarr.indexer_status import PERIODS
+from romarr.nntp import BuiltinNzbClient, BuiltinNzbConfig
 from romarr.selection import Release
 from tests._dl_fakes import Reply
 
@@ -354,3 +355,82 @@ def test_a_gzipped_nzb_over_the_size_limit_is_not_unpacked():
 
     assert client.add(LINK) is False
     assert uploads == []
+
+
+# --- the standalone NNTP client ---------------------------------------------------
+
+VALID_NZB = (b'<nzb><file subject=\'"OK.sfc" yEnc\'><segments>'
+             b'<segment bytes="4" number="1">m1@t</segment></segments></file></nzb>')
+
+
+def _nntp(tmp_path, answers):
+    """The built-in client, allowed to fetch from the indexer; jobs never start."""
+    session = _Indexer(answers)
+    client = BuiltinNzbClient(
+        BuiltinNzbConfig(host="news.local", port=119, use_ssl=False, save_path=str(tmp_path / "dl")),
+        session=session, allowed_origins=("https://indexer.example",))
+    client._pool.submit = lambda *a, **kw: None
+    return client, session
+
+
+def test_the_nntp_client_reports_a_refusal(tmp_path):
+    client, _ = _nntp(tmp_path, {LINK: Reply(status=429, headers={"Retry-After": "120"})})
+
+    assert client.add(LINK, name="Super Metroid") is False
+
+    assert client.last_refusal.retry_after == 120
+    assert client.last_refusal.unavailable is False
+    assert "429" in client.last_error
+
+
+def test_the_nntp_client_reports_a_gone_nzb(tmp_path):
+    client, _ = _nntp(tmp_path, {LINK: Reply(status=404)})
+
+    assert client.add(LINK) is False
+    assert client.last_refusal.unavailable is True
+
+
+def test_the_nntp_client_reports_a_newznab_error_document(tmp_path):
+    client, _ = _nntp(tmp_path, {LINK: Reply(content=b'<error code="500" description="limit"/>')})
+
+    assert client.add(LINK) is False
+    assert "500" in client.last_refusal.detail
+
+
+def test_the_nntp_client_says_it_fetched_the_nzb(tmp_path):
+    client, _ = _nntp(tmp_path, {LINK: Reply(content=VALID_NZB)})
+
+    assert client.add(LINK, name="Super Metroid") is True
+    assert client.last_fetched_nzb is True
+    assert client.last_refusal is None
+
+    assert client.add_nzb(VALID_NZB, name="Super Metroid") is True
+    assert client.last_fetched_nzb is False
+
+
+def test_the_nntp_clients_own_faults_are_not_refusals(tmp_path):
+    """A link outside the allowed origins never reached an indexer."""
+    client, session = _nntp(tmp_path, {})
+
+    assert client.add("https://elsewhere.example/x.nzb") is False
+
+    assert client.last_refusal is None
+    assert session.fetched == []
+
+
+def test_a_refusal_through_the_nntp_client_backs_the_indexer_off(tmp_path):
+    other = "https://indexer.example/getnzb/2?apikey=SECRET"
+    client, session = _nntp(tmp_path, {LINK: Reply(status=503), other: Reply(content=VALID_NZB)})
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json")})
+    service.indexer_status._clock = lambda: 1000.0
+    releases = [Release("Super Metroid (USA).smc", 3_000_000, 0, (1030,), LINK, "usenet",
+                        indexer="Busy Indexer"),
+                Release("Super Metroid (USA).smc", 3_000_000, 0, (1030,), other, "usenet",
+                        indexer="Other Indexer")]
+    service.prowlarr.search = lambda *a, **kw: list(releases)
+    service.clients = [client]
+
+    assert service.request("Super Metroid", "snes")["ok"] is True
+
+    assert session.fetched == [LINK, other]
+    assert service.indexer_status.blocked_for("Busy Indexer") == PERIODS[1]
