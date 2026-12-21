@@ -275,11 +275,21 @@ def test_nzbget_add_nzb_sends_base64_content():
     assert category == "romarr"
 
 
-def test_nzbget_add_by_url_is_unchanged():
-    session = FakeSession(posts=[FakeResponse(payload={"result": 8})])
+def test_nzbget_is_handed_the_url_when_romarr_cannot_fetch_it():
+    """NZBGet's add fetches the NZB first (#391); unreachable, it falls back to the URL."""
+    class Unreachable(FakeResponse):
+        """The indexer cannot be reached from ROMarr."""
+
+        def raise_for_status(self):
+            import requests
+            raise requests.ConnectionError()
+
+    session = FakeSession(gets={"https://indexer.example/get/1": Unreachable()},
+                          posts=[FakeResponse(payload={"result": 8})])
     client = NZBGet(NzbgetConfig(base_url="http://nzbget:6789"), session)
     assert client.add("https://indexer.example/get/1", name="X")
-    assert session.calls[0][2]["json"]["params"][1] == "https://indexer.example/get/1"
+    post = next(call for call in session.calls if call[0] == "POST")
+    assert post[2]["json"]["params"][1] == "https://indexer.example/get/1"
 
 
 def test_sabnzbd_add_nzb_uploads_the_file():

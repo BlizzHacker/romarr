@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .platforms import by_slug
+from .platforms import by_slug, resolve
 
 log = logging.getLogger(__name__)
 
@@ -693,6 +693,11 @@ class Store:
         self.wanted: list[WantedItem] = []
         self.queue: list[QueueItem] = []
         self._switch_compression: dict[str, SwitchCompressionJob] = {}
+        # Each indexer's backoff (romarr.indexer_status), kept so a restart
+        # does not send the next grab straight back to an indexer that asked
+        # ROMarr to wait. Not a setting: never shown or changed through the
+        # config API.
+        self.indexer_backoff: dict[str, Any] = {}
         self.load()
 
     # -- persistence -------------------------------------------------------
@@ -839,6 +844,7 @@ class Store:
             wanted = _rows(raw.get("wanted"), WantedItem)
             queue = _rows(raw.get("queue"), QueueItem)
             switch = {job.source: job for job in _rows(raw.get("switch_compression"), SwitchCompressionJob)}
+            backoff = raw.get("indexer_backoff")
             if migrate or seed_db:
                 try:
                     stored = json.dumps(self.state_crypto.seal(text)) if migrate else text
@@ -851,6 +857,7 @@ class Store:
                     log.warning("Copied validated state into the database; the original file is retained.")
             self.settings, self.events, self.wanted, self.queue = settings, events, wanted, queue
             self._switch_compression = switch
+            self.indexer_backoff = backoff if isinstance(backoff, dict) else {}
 
     def save(self, *, raise_on_error: bool = False) -> None:
         """Write a snapshot atomically while holding the Store lock."""
@@ -862,6 +869,8 @@ class Store:
                 "queue": [asdict(q) for q in self.queue],
                 "switch_compression": [asdict(j) for j in self._switch_compression.values()],
             }
+            if self.indexer_backoff:
+                payload["indexer_backoff"] = self.indexer_backoff
             try:
                 document = (json.dumps(self.state_crypto.seal(json.dumps(payload, indent=1)))
                             if self.state_crypto is not None else payload)
@@ -1130,12 +1139,16 @@ class Store:
 
     def note_failure(self, game: str, platform: str, reason: str) -> None:
         with self._lock:
-            for item in self.wanted:
-                if item.game.lower() == game.lower() and item.platform == platform:
-                    item.attempts += 1
-                    item.last_error = reason
-                    break
+            self._count_wanted_attempt(game, platform, reason)
         self.save()
+
+    def _count_wanted_attempt(self, game: str, platform: str, reason: str) -> None:
+        """Count one failed attempt on the game's Wanted entry; the caller holds the lock."""
+        for item in self.wanted:
+            if item.game.lower() == game.lower() and item.platform == platform:
+                item.attempts += 1
+                item.last_error = reason
+                break
 
     def mark_searched(self, game: str, platform: str) -> None:
         """Stamp when an automatic search ran, whatever it found.
@@ -1947,6 +1960,12 @@ class Store:
         ``dispatching`` state and receive an ``"active"`` result from
         ``cancel_seerr_request`` rather than a success, so the peer knows
         to retry once the release settles.
+
+        The request's queue rows so far are remembered, by release id and
+        time, as ``rows_before_handoff``: one request can hand off more than
+        once (a refused NZB falls through to the next release), and recovery
+        must not read an earlier attempt's row as this handoff's outcome, even
+        after the newest of them was removed from the queue.
         """
         with self._lock:
             items = self.settings.setdefault("integration_requests", [])
@@ -1955,9 +1974,12 @@ class Store:
                     continue
                 if item.get("status") == "cancelled":
                     return False
+                earlier = [q for q in self.queue
+                           if q.external_request_id == external_request_id]
                 item["status"] = "dispatching"
                 item["error"] = ""
                 item["updated_at"] = now_iso()
+                item["rows_before_handoff"] = [[q.release_id, q.at] for q in earlier]
                 break
             else:
                 return False
@@ -2027,16 +2049,28 @@ class Store:
         * no row / no signal     -> ``failed`` with the handoff-restart
                                      error so the peer can confirm and retry.
 
+        A ``searching`` row that was dispatched before (it has
+        ``rows_before_handoff``) is between a refused release and the next:
+        nothing resumes it after a restart. It fails with its refused
+        attempt's detail, or with "nothing was handed off" when that attempt
+        left no queue row, and the refusal counts one Wanted attempt, as
+        `request` would have counted it.
+
         Called once at startup, before the request handler begins serving.
         """
         changed = False
         with self._lock:
             items = self.settings.get("integration_requests", [])
             for item in items:
-                if item.get("status") != "dispatching":
+                status = item.get("status")
+                if not (status == "dispatching"
+                        or (status == "searching" and "rows_before_handoff" in item)):
                     continue
+                # Rows an earlier attempt left are not this handoff's outcome.
+                before = item.get("rows_before_handoff") or []
                 rows = [q for q in self.queue
-                        if q.external_request_id == item.get("id")]
+                        if q.external_request_id == item.get("id")
+                        and [q.release_id, q.at] not in before]
                 latest = rows[-1] if rows else None
                 if latest and latest.state == "grabbed":
                     item["status"], item["error"] = "downloading", ""
@@ -2045,11 +2079,22 @@ class Store:
                 elif latest and latest.state in ("failed", "import-failed"):
                     item["status"] = "failed"
                     item["error"] = latest.detail or "ROMarr could not complete the request."
+                elif status == "searching":
+                    # Between releases: nothing of this attempt reached a client.
+                    item["status"] = "failed"
+                    item["error"] = ("ROMarr restarted before trying the next release; "
+                                     "nothing was handed off.")
                 else:
                     item["status"] = "failed"
                     item["error"] = (
                         "The server restarted during download handoff. "
                         "Check the download client's queue and history before retrying.")
+                if status == "searching":
+                    # The refusal `request` would have counted on Wanted.
+                    platform = resolve(str(item.get("platform") or ""))
+                    if platform is not None:
+                        self._count_wanted_attempt(str(item.get("game") or ""), platform.slug,
+                                                   item["error"])
                 item["updated_at"] = now_iso()
                 changed = True
         if changed:
