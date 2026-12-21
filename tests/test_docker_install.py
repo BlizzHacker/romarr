@@ -354,11 +354,14 @@ def test_trivy_post_publish_scan_is_decided_per_image():
     head, steps = job.split("\n    steps:\n", 1)
     assert "conclusion == 'success'" not in head
     assert re.search(r"^    permissions:\n      actions: read", head, re.M)
-    rows = re.findall(r'^          - name: (\S+)\n            suffix: "([^"]*)"\n            artifact: (\S+)$', head, re.M)
-    assert rows == [("standard", "", "published-standard"), ("browser", "-browser", "published-browser")]
+    rows = re.findall(r'^          - name: (\S+)\n            suffix: "([^"]*)"\n            artifact: (\S+)\n            docker_job: (\S+)$',
+                      head, re.M)
+    assert rows == [("standard", "", "published-standard", "image"),
+                    ("browser", "-browser", "published-browser", "image-browser")]
     docker = _workflow("docker.yml")
     for docker_job, image in (("image", "standard"), ("image-browser", "browser")):
         body = _job(docker, docker_job)
+        assert not body.startswith("    name:")  # the jobs API reports the job id
         push = body.index("      - name: Build and push\n        id: push\n")
         record = body.index("      - name: Record the published digest for the Trivy scan\n")
         upload = body.index("      - name: Upload the published digest\n")
@@ -374,6 +377,9 @@ def test_trivy_post_publish_scan_is_decided_per_image():
     assert "DOCKER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}" in decide
     assert 'name="$ARTIFACT-$DOCKER_RUN_ATTEMPT"' in decide
     assert "/actions/runs/$DOCKER_RUN_ID/artifacts?name=$name" in decide
+    # A pushed image whose digest upload failed is still scanned (by tag).
+    assert "/attempts/$DOCKER_RUN_ATTEMPT/jobs" in decide and '"Build and push"' in decide
+    assert decide.index("/attempts/$DOCKER_RUN_ATTEMPT/jobs") > decide.index('if [[ -z "$id" ]]')
     assert 'image=ghcr.io/blizzhacker/romarr@%s' in decide and "^sha256:[0-9a-f]{64}$" in decide
     assert len(items) == 4  # decide, checkout, scan, upload
     for item in items[1:]:

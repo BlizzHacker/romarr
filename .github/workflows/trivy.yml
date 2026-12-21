@@ -98,9 +98,11 @@ jobs:
           - name: standard
             suffix: ""
             artifact: published-standard
+            docker_job: image
           - name: browser
             suffix: "-browser"
             artifact: published-browser
+            docker_job: image-browser
     steps:
       - name: Did docker.yml publish this image, and as which digest?
         id: published
@@ -111,6 +113,7 @@ jobs:
           DOCKER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           DOCKER_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           ARTIFACT: ${{ matrix.artifact }}
+          DOCKER_JOB: ${{ matrix.docker_job }}
           TAG_IMAGE: ghcr.io/blizzhacker/romarr:${{ inputs.tag || 'nightly' }}${{ matrix.suffix }}
         run: |
           set -euo pipefail
@@ -135,6 +138,16 @@ jobs:
           fi
           id=$(python3 -c 'import json, sys; ids = [a["id"] for a in json.load(open(sys.argv[1]))["artifacts"] if a["name"] == sys.argv[2] and not a["expired"]]; print(ids[0] if ids else "")' "$RUNNER_TEMP/artifacts.json" "$name")
           if [[ -z "$id" ]]; then
+            # No artifact: either the image was not pushed, or it was and the
+            # upload after it failed. Tell them apart from that attempt's own
+            # "Build and push" step.
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$DOCKER_RUN_ID/attempts/$DOCKER_RUN_ATTEMPT/jobs?per_page=100" > "$RUNNER_TEMP/docker-jobs.json"
+            pushed=$(python3 -c 'import json, sys; jobs = json.load(open(sys.argv[1]))["jobs"]; print(any(s["name"] == "Build and push" and s.get("conclusion") == "success" for j in jobs if j["name"] == sys.argv[2] for s in j.get("steps") or []))' "$RUNNER_TEMP/docker-jobs.json" "$DOCKER_JOB")
+            if [[ "$pushed" == True ]]; then
+              echo "::warning::docker run $DOCKER_RUN_ID pushed the $DOCKER_JOB image but recorded no digest; scanning $TAG_IMAGE, which a later push may have moved"
+              printf 'scan=true\nimage=%s\n' "$TAG_IMAGE" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             echo "scan=false" >> "$GITHUB_OUTPUT"
             echo "docker run $DOCKER_RUN_ID (attempt $DOCKER_RUN_ATTEMPT) did not publish the ${ARTIFACT#published-} image; nothing new to scan." >> "$GITHUB_STEP_SUMMARY"
             exit 0
