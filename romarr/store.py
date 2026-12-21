@@ -1213,11 +1213,14 @@ class Store:
         return f"{platform}/{game.strip().lower()}"
 
     def set_game_meta(self, platform: str, game: str, *, status=None,
-                      rating=None, notes=None, preferred_version=None) -> dict:
+                      rating=None, notes=None, preferred_version=None,
+                      additional_titles=None) -> dict:
         """Update the fields that were sent and leave the rest alone.
 
-        `None` means "not in this request"; empty string (or 0) means
-        "clear it". A record with nothing left in it is removed entirely so
+        `None` means "not in this request"; empty string (or 0, or an empty
+        list) means "clear it". `additional_titles` is the operator's own
+        list of other names for the game (#744), already validated by the
+        caller; search and release matching try them as aliases. A record with nothing left in it is removed entirely so
         the file does not fill with empty husks of games somebody once rated.
         """
         key = self._meta_key(platform, game)
@@ -1250,9 +1253,15 @@ class Store:
                 if any(len(v) > 4096 for v in pick.values()):
                     raise ValueError("preferred_version values are at most 4096 characters")
                 row["preferred_version"] = pick if pick["id"] else {}
+            if additional_titles is not None:
+                if not isinstance(additional_titles, list) or not all(
+                        isinstance(t, str) for t in additional_titles):
+                    raise ValueError("additional_titles is a list of strings")
+                row["additional_titles"] = [t for t in additional_titles if t.strip()]
             fields = {k: v for k, v in row.items()
-                      if k in ("status", "rating", "notes", "identity", "preferred_version")
-                      and v not in ("", 0, None, {})}
+                      if k in ("status", "rating", "notes", "identity", "preferred_version",
+                               "additional_titles")
+                      and v not in ("", 0, None, {}, [])}
             if fields:
                 row = {**fields, "game": game, "platform": platform}
                 table[key] = row
@@ -1282,6 +1291,11 @@ class Store:
                 current = row.get("identity") or {}
                 merged = {**current, **{k: v for k, v in merged.items()
                                        if v and not current.get(k)}}
+            elif not merged.get("alternative_titles"):
+                # A provider without other names keeps those already learned (#744).
+                kept = (row.get("identity") or {}).get("alternative_titles")
+                if kept:
+                    merged["alternative_titles"] = kept
             row.update({"identity": merged, "game": row.get("game") or game,
                         "platform": row.get("platform") or platform})
             table[key] = row
@@ -1306,6 +1320,11 @@ class Store:
                     break
             else:
                 name, merged = title, dict(identity)
+                # Keep alternative titles a wanted game already learned (#744).
+                extras = ((table.get(self._meta_key(platform, name)) or {})
+                          .get("identity") or {}).get("alternative_titles")
+                if extras and not merged.get("alternative_titles"):
+                    merged["alternative_titles"] = extras
             key = self._meta_key(platform, name)
             row = dict(table.get(key) or {})
             row.update({"identity": merged, "game": row.get("game") or name,
@@ -1335,9 +1354,14 @@ class Store:
                 key = self._meta_key(platform, game)
                 row = dict(table.get(key) or {})
                 current = dict(row.get("identity") or {})
-                if current.get("cover_url") or (current and not url):
+                # An identity holding only extras (the alternative titles a
+                # wanted game learned, #744) is not a lookup answer yet: the
+                # looked-up identity fills it and the extras are kept.
+                named = bool(current.get("title") or current.get("cover_url"))
+                if current.get("cover_url") or (named and not url):
                     continue
-                row["identity"] = {**current, "cover_url": url} if current else dict(identity)
+                row["identity"] = ({**current, "cover_url": url} if named
+                                   else {**current, **identity})
                 row.setdefault("game", game)
                 row.setdefault("platform", platform)
                 table[key] = row

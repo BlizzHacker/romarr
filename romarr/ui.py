@@ -4034,6 +4034,11 @@ function shelfEditor(g, meta){
     <div class="field"><label>Notes</label>
       <textarea data-f="notes" rows="4"
         style="width:100%;resize:vertical">${esc(meta.notes||'')}</textarea></div>
+    <div class="field"><label for="sh-titles">Additional titles</label>
+      <textarea data-f="additional_titles" id="sh-titles" rows="2" maxlength="2100"
+        style="width:100%;resize:vertical">${esc((meta.additional_titles||[]).join('\n'))}</textarea>
+      <p class="help">One per line. Other names this game is released under, such as a localized title. Searches and release matching try them too.</p>
+      ${((meta.identity||{}).alternative_titles||[]).length?`<p class="help" data-no-i18n>${esc(((meta.identity||{}).alternative_titles||[]).slice(0,8).map(a=>a.name+(a.region?' ('+a.region+')':'')).join(' · '))}</p>`:''}</div>
     <details id="sh-nfo"><summary>Release notes (NFO)</summary>
       <p class="help" id="sh-nfo-status">Open to read a same-name NFO beside this local game.</p>
       <pre id="sh-nfo-text" style="white-space:pre;overflow:auto;max-height:360px"></pre></details>
@@ -4065,7 +4070,8 @@ function shelfEditor(g, meta){
     const r=await j('/api/v1/game/meta',{method:'POST',
       headers:{'content-type':'application/json'},
       body:JSON.stringify({platform:g.platform||'',game:g.name,
-        status:f.status,rating:Number(f.rating)||0,notes:f.notes})});
+        status:f.status,rating:Number(f.rating)||0,notes:f.notes,
+        additional_titles:String(f.additional_titles||'').split('\n').map(t=>t.trim()).filter(Boolean)})});
     closeModal();
     toast(r.error?r.error:'Saved'); if(!r.error) go('library');
   };

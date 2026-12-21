@@ -151,6 +151,11 @@ jobs:
       - name: Read the source commit date
         id: source
         uses: ./.github/actions/source-commit-date
+      # A new value each day rebuilds the OS package layer (see the Dockerfiles),
+      # so security updates reach the image even when nothing else changed.
+      - name: Package refresh stamp
+        id: package_refresh
+        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
 
       # armv7 has no musl wheel for charset-normalizer, so that leg compiles
       # under emulation. It is the slow one; the others are native-speed.
@@ -218,6 +223,7 @@ jobs:
             ROMARR_SOURCE_REVISION=${{ github.sha }}
             ROMARR_SOURCE_REPOSITORY=${{ github.repository }}
             ROMARR_SOURCE_COMMITTED_AT=${{ steps.source.outputs.committed_at }}
+            ROMARR_PACKAGE_REFRESH=${{ steps.package_refresh.outputs.day }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           provenance: false
@@ -361,6 +367,7 @@ jobs:
             ROMARR_SOURCE_REVISION=${{ github.sha }}
             ROMARR_SOURCE_REPOSITORY=${{ github.repository }}
             ROMARR_SOURCE_COMMITTED_AT=${{ steps.source.outputs.committed_at }}
+            ROMARR_PACKAGE_REFRESH=${{ steps.package_refresh.outputs.day }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           # Provenance attestations add manifest entries that several self-host
@@ -418,6 +425,11 @@ jobs:
       - name: Read the source commit date
         id: source
         uses: ./.github/actions/source-commit-date
+      # A new value each day rebuilds the OS package layer (see the Dockerfiles),
+      # so security updates reach the image even when nothing else changed.
+      - name: Package refresh stamp
+        id: package_refresh
+        run: echo "day=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -464,6 +476,7 @@ jobs:
             ROMARR_SOURCE_REVISION=${{ github.sha }}
             ROMARR_SOURCE_REPOSITORY=${{ github.repository }}
             ROMARR_SOURCE_COMMITTED_AT=${{ steps.source.outputs.committed_at }}
+            ROMARR_PACKAGE_REFRESH=${{ steps.package_refresh.outputs.day }}
           cache-from: type=gha,scope=browser
           cache-to: type=gha,scope=browser,mode=max
           provenance: false
@@ -511,6 +524,7 @@ jobs:
             ROMARR_SOURCE_REVISION=${{ github.sha }}
             ROMARR_SOURCE_REPOSITORY=${{ github.repository }}
             ROMARR_SOURCE_COMMITTED_AT=${{ steps.source.outputs.committed_at }}
+            ROMARR_PACKAGE_REFRESH=${{ steps.package_refresh.outputs.day }}
           cache-from: type=gha,scope=browser
           cache-to: type=gha,scope=browser,mode=max
           provenance: false
