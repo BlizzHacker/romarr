@@ -56,8 +56,14 @@ download its update before you edit the file. The image's start script
 expects JDownloader's other settings files to exist once `/config/cfg` does.
 JDownloader opens port 3128 only after the restart that follows its first
 update, so restart the container once more if `jd/version` does not answer.
-Publish the port to your Docker network or LAN only, for example
-`-p 127.0.0.1:3128:3128`.
+The Deprecated API has no password, so never expose port 3128 beyond the
+machines that need it:
+
+- ROMarr on the same host: `-p 127.0.0.1:3128:3128`, URL `http://127.0.0.1:3128`.
+- ROMarr in Docker too: put both containers on one Docker network, do not
+  publish the port, and use `http://jdownloader-2:3128` (the container name).
+- ROMarr on another machine: bind to the Docker host's LAN address
+  (`-p 192.168.1.10:3128:3128`) and firewall the port to ROMarr's host only.
 
 ## ROMarr fields
 

@@ -38,12 +38,27 @@ token is set, the image also requires a web login, `GOPEED_USERNAME` and
 authentication username and password are required when API token is enabled".
 The API answers on port 9999.
 
+Keep the values in an env file so the shell never expands them (a `$` in a
+password stays a `$`), and make the file readable only by you:
+
 ```sh
-docker run -d --name gopeed -p 9999:9999 \
-  -e GOPEED_APITOKEN=<token> -e GOPEED_USERNAME=<user> -e GOPEED_PASSWORD=<password> \
+cat > gopeed.env <<'ENV'
+GOPEED_APITOKEN=replace-with-your-token
+GOPEED_USERNAME=replace-with-a-user-name
+GOPEED_PASSWORD=replace-with-a-password
+ENV
+chmod 600 gopeed.env
+docker run -d --name gopeed --env-file gopeed.env -p 127.0.0.1:9999:9999 \
   -v /path/to/storage:/app/storage -v /path/to/downloads:/root/Downloads \
   liwei2633/gopeed
 ```
+
+ROMarr sends the token in an `X-Api-Token` header over plain HTTP, so keep the
+API off untrusted networks. `-p 127.0.0.1:9999:9999` serves only ROMarr on the
+same host. When ROMarr runs in Docker too, put both containers on one Docker
+network, drop `-p`, and use `http://gopeed:9999` as the URL. For ROMarr on
+another machine, put an HTTPS reverse proxy in front of Gopeed, or bind the port
+to a LAN address and firewall it to ROMarr's host.
 
 Set ROMarr's Download Directory to a folder under `/root/Downloads`, for
 example `/root/Downloads/romarr`.
