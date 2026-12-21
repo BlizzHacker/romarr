@@ -21,18 +21,13 @@ IDLE_TIMEOUT = 60.0
 class PreviewTLSServer(ThreadingHTTPServer):
     """Loopback HTTPS server whose TLS handshake runs in the worker thread.
 
-    The listening socket is wrapped with do_handshake_on_connect=False, so
+    Wrap the listening socket with do_handshake_on_connect=False, so
     accept() on the serving thread never waits on a client's handshake; one
     stalled client cannot block the others. Each worker completes a bounded
     handshake before handing the connection to the request handler.
     """
 
     daemon_threads = True
-
-    def __init__(self, address, handler, context: ssl.SSLContext):
-        super().__init__(address, handler, bind_and_activate=False)
-        self.socket = context.wrap_socket(
-            self.socket, server_side=True, do_handshake_on_connect=False)
 
     def finish_request(self, request, client_address):
         try:
@@ -187,8 +182,9 @@ def main() -> None:
         parser.exit(1, "The preview owner account is not initialized\n")
     if args.initialize:
         marker.touch(mode=0o600, exist_ok=False)
-    server = PreviewTLSServer(("127.0.0.1", args.port), make_handler(service), context)
+    server = PreviewTLSServer(("127.0.0.1", args.port), make_handler(service), bind_and_activate=False)
     try:
+        server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
         server.server_bind()
         server.server_activate()
         def stop(signum, frame):

@@ -239,7 +239,8 @@ def test_stalled_tls_client_does_not_block_other_clients(launcher, monkeypatch, 
         def log_message(self, *_a):
             pass
 
-    server = launcher.PreviewTLSServer(("127.0.0.1", 0), Hello, context)
+    server = launcher.PreviewTLSServer(("127.0.0.1", 0), Hello, bind_and_activate=False)
+    server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     server.server_bind()
     server.server_activate()
     thread = threading.Thread(target=server.serve_forever, daemon=True)
