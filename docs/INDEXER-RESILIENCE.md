@@ -67,6 +67,23 @@ configured, the list of Prowlarr's indexers stands in for its "all indexers"
 while one is left out, so it is read again after ten seconds: an indexer added
 or enabled in Prowlarr is searched within seconds.
 
+A directly configured indexer's own searches count too, as Sonarr counts them:
+a 429, or a Newznab error document in place of results (a used up API limit, a
+bad key), waits for its `Retry-After`, and one without a `Retry-After` climbs a
+step like another HTTP error or a timeout; any other HTTP error waits for its
+`Retry-After` when it sends one; a connection that never opened waits without
+climbing; a search that works steps it back down, unless what the indexer last
+refused was a grab: an indexer at its grab limit still answers searches, so
+only a grab it hands over lifts that, even if searches on it failed after it.
+Sonarr keeps one status for both. The terms of one search (the title, with the
+platform, and the game's other titles) count as one: once one has failed on an
+indexer, the terms not yet sent are not sent to it. A fault in ROMarr itself,
+such as a feed it cannot parse, is not held against the indexer. Searches
+through Prowlarr are not counted this way: Prowlarr backs off its own indexers
+when their searches fail. Backoffs are kept by indexer name, as Prowlarr names
+its indexers, so give each directly configured indexer its own name: two that
+share one share a backoff.
+
 Unlike the search cooldown, this is saved with ROMarr's state (the state file,
 or the database row when `ROMARR_DATABASE_URL` is set), so a restart does not
 send the next grab straight back to an indexer that asked ROMarr to wait; a

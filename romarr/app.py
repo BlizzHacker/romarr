@@ -113,9 +113,17 @@ from .downloaders import (
     Transmission, Blackhole, CLIENT_TYPES, DebridClient, HubDownloader, NZBGet, NzbgetConfig, SABnzbd, SabConfig, SiteDownloader, build_client,
     TorBox, accepts_unverified_torrent, active_torrent_queue_hash, hand_off_with_id, match_queue_item, merge_secrets, pick_client, redact,
     GrabRefusal,
+    retry_after_seconds,
 )
 from .indexers import INDEXER_TYPES, build_indexer, indexer_timeout, merge_indexer_secrets, redact_indexer
-from .indexers import Prowlarr, ProwlarrConfig, ProwlarrDownloadError, parse_prowlarr_indexer_ids
+from .indexers import (
+    IndexerBackoff,
+    IndexerRefused,
+    Prowlarr,
+    ProwlarrConfig,
+    ProwlarrDownloadError,
+    parse_prowlarr_indexer_ids,
+)
 from .library import _custom_platform_folder, import_rom, map_remote_path, mapped_download_members, platform_dir
 from .selective_import import selected_import_path
 from .collections import is_translation
@@ -4254,6 +4262,11 @@ class ROMarr:
         sources += searchable
         timing_lock = threading.Lock()
         by_source: dict[str, dict] = {}
+        # Direct indexers that refused or failed during this search. Its
+        # terms (title, platform, other titles) run at once: no later term is
+        # sent to an indexer an earlier one just failed on, and one search
+        # counts against it once.
+        failed: set[str] = set()
         # Indexers this search did not ask because they were backing off,
         # name -> seconds left: what the search reports as left out.
         left_out: dict[str, float] = {}
@@ -4280,8 +4293,18 @@ class ROMarr:
             releases = []
             with ExitStack() as sessions:
                 for label, source in sources:
+                    if source is not prowlarr:
+                        with timing_lock:
+                            held = label in failed
+                        if held:
+                            continue
+                        waiting = self.indexer_status.blocked_for(label)
+                        if waiting:
+                            note_left_out({label: waiting})
+                            continue
                     client = source
                     t0 = time.monotonic()
+                    since = self.indexer_status.now()
                     try:
                         if isinstance(source, Prowlarr) or getattr(source, "_owns_session", False):
                             client = copy(source)
@@ -4296,9 +4319,17 @@ class ROMarr:
                                 note_left_out(getattr(client, "left_out", None) or {})
                         releases.extend(found)
                         record_timing(label, int((time.monotonic() - t0) * 1000), len(found))
+                        if source is not prowlarr:
+                            self._note_indexer_search(label, since)
                     except Exception as err:
                         record_timing(label, int((time.monotonic() - t0) * 1000), 0)
                         log.warning("%s search failed for %r: %s", label, term, err)
+                        if source is not prowlarr and isinstance(err, requests.RequestException):
+                            with timing_lock:
+                                first = label not in failed
+                                failed.add(label)
+                            if first:
+                                self._note_indexer_search(label, since, err)
             return releases
 
         def timed_hub():
@@ -14158,6 +14189,34 @@ class ROMarr:
         return [(getattr(i, "name", "indexer"), i) for i in getattr(self, "indexers", [])
                 if self.indexer_status.key(getattr(i, "name", "")) not in blocked]
 
+    def _note_indexer_search(self, name: str, since: float,
+                             err: BaseException | None = None) -> None:
+        """Count a directly configured indexer's search for or against it, as Sonarr does.
+
+        A 429 or a Newznab error document waits for its Retry-After, and one
+        without a Retry-After climbs a step like another HTTP error or a
+        timeout; a connection that never opened waits without climbing. A
+        working search steps the indexer down. A search ROMarr's own 429
+        cooldown held back never reached the indexer and is not counted, nor
+        is a fault in ROMarr itself (a parser error). Searches through
+        Prowlarr are not counted here: Prowlarr backs off its own indexers
+        when their searches fail.
+        """
+        status = self.indexer_status
+        if err is None:
+            status.record_success(name, since=since, kind="search")
+        elif isinstance(err, IndexerBackoff):
+            if err.sent:
+                status.record_failure(name, err.retry_after if err.asked else None, kind="search")
+        elif isinstance(err, IndexerRefused):
+            status.record_failure(name, err.retry_after, kind="search")
+        elif isinstance(err, requests.ConnectionError):
+            status.record_failure(name, escalate=False, kind="search")
+        elif isinstance(err, requests.RequestException):
+            # An HTTP error's own Retry-After is honoured, as for a grab.
+            status.record_failure(name, retry_after_seconds(getattr(err, "response", None)),
+                                  kind="search")
+
     def backing_off(self) -> list[dict]:
         """The indexers searches and automatic grabs leave out now, longest wait first."""
         return [{"indexer": name, "seconds": max(1, round(waiting))}
@@ -14204,12 +14263,17 @@ class ROMarr:
             # backing off while an earlier feed is read.
             if source is not self.prowlarr and self.indexer_status.blocked_for(label):
                 continue
+            since = self.indexer_status.now()
             try:
                 releases += source.search("", limit=100)
                 sources += 1
+                if source is not self.prowlarr:
+                    self._note_indexer_search(label, since)
             except Exception as err:
                 log.warning("%s feed read failed: %s", label,
                             err.__class__.__name__)
+                if source is not self.prowlarr:
+                    self._note_indexer_search(label, since, err)
         # Automatic FitGirl & DODI Repacks RSS subscription: when the `repacks`
         # plugin is installed/enabled and a PC (`win`) title is monitored, poll
         # its subscribed RSS feeds (`fitgirl-repacks.site/feed/` and

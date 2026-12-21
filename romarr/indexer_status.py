@@ -20,6 +20,12 @@ ProviderStatusServiceBase and EscalationBackOff:
   unless the indexer refused another grab after that fetch began.
 * A gone NZB (404, 410, Newznab 300) is the release's problem, not the
   indexer's, and is not counted here.
+* A directly configured indexer's searches count the same way
+  (ROMarr._note_indexer_search), and a connection that never opened waits
+  without climbing (``escalate=False``), as Sonarr's connection failure does.
+  A working search does not lift a refused grab, though: Sonarr keeps one
+  status for both, which lets an indexer at its grab limit, still answering
+  searches, sit on the first step for ever.
 
 What counts as a refusal goes a little further than Sonarr: it takes
 Retry-After only from a 429 and does not count a Newznab error document
@@ -71,6 +77,8 @@ class IndexerStatus:
         self._refused_at: dict[str, float] = {}
         # Each indexer's name as last reported, for display.
         self._names: dict[str, str] = {}
+        # Whether each indexer's last refusal was a grab or a search.
+        self._refused_by: dict[str, str] = {}
 
     @staticmethod
     def _key(indexer: str) -> str:
@@ -80,8 +88,14 @@ class IndexerStatus:
     #: The same, for callers matching names against ``blocked()``.
     key = _key
 
-    def record_failure(self, indexer: str, retry_after: float | None = None) -> float:
-        """Back ``indexer`` off; returns the backoff in seconds (0 for an unnamed indexer)."""
+    def record_failure(self, indexer: str, retry_after: float | None = None, *,
+                       escalate: bool = True, kind: str = "grab") -> float:
+        """Back ``indexer`` off; returns the backoff in seconds (0 for an unnamed indexer).
+
+        ``escalate=False`` is Sonarr's connection failure: a connection that
+        never opened does not climb the ladder, though it still waits.
+        ``kind`` is what was refused, "grab" or "search" (see record_success).
+        """
         key = self._key(indexer)
         if not key:
             return 0.0
@@ -89,7 +103,7 @@ class IndexerStatus:
             now = self._clock()
             level, until = self._status.get(key, (0, 0.0))
             exact = retry_after is not None and retry_after > 0
-            escalate = not exact
+            escalate = escalate and not exact
             if level == 0:
                 level, escalate = 1, False
             if escalate:
@@ -102,6 +116,12 @@ class IndexerStatus:
             self._status[key] = (level, now + backoff)
             self._refused_at[key] = now
             self._names[key] = indexer.strip()
+            if kind == "search":
+                # A refused grab stays on record until a grab succeeds: a
+                # search failing after it must not let working searches lift it.
+                self._refused_by.setdefault(key, "search")
+            else:
+                self._refused_by[key] = "grab"
         self._changed()
         return backoff
 
@@ -109,22 +129,34 @@ class IndexerStatus:
         """The current reading of this tracker's clock, to pass to ``record_success``."""
         return self._clock()
 
-    def record_success(self, indexer: str, since: float | None = None) -> None:
+    def record_success(self, indexer: str, since: float | None = None, *,
+                       kind: str = "grab") -> None:
         """Step ``indexer`` down one level and lift its backoff.
 
         ``since`` is when the successful fetch began (from ``now()``). A
         refusal recorded after it, or at the same clock reading, is newer than
         the success and stands: two grabs can overlap, and the older one
         finishing last must not lift the newer one's backoff.
+
+        A working search (``kind="search"``) does not lift a refused grab, nor
+        a search refusal that followed one, until a grab succeeds: an indexer
+        at its grab limit still answers searches, and letting those step it
+        down would keep it on the first rung, one refused grab a minute.
+        Sonarr keeps one status for both.
         """
         key = self._key(indexer)
         with self._lock:
             if since is not None and self._refused_at.get(key, float("-inf")) >= since:
                 return
+            if kind == "search" and self._refused_by.get(key, "grab") == "grab":
+                return
             level, _ = self._status.get(key, (0, 0.0))
             if not level:
                 return
             self._status[key] = (level - 1, 0.0)
+            if kind != "search":
+                # A grab went through: the refused grab is behind it.
+                self._refused_by.pop(key, None)
         self._changed()
 
     def _changed(self) -> None:
@@ -145,7 +177,8 @@ class IndexerStatus:
                 left = max(0.0, until - now)
                 if level or left:
                     out[key] = {"name": self._names.get(key, key), "level": level,
-                                "until": round(wall + left, 3) if left else 0}
+                                "until": round(wall + left, 3) if left else 0,
+                                "by": self._refused_by.get(key, "grab")}
             return out
 
     def restore(self, saved) -> None:
@@ -173,6 +206,7 @@ class IndexerStatus:
                     self._status[key] = (level, now + left)
                     shown = row.get("name")
                     self._names[key] = shown.strip()[:200] if isinstance(shown, str) and shown.strip() else key
+                    self._refused_by[key] = "search" if row.get("by") == "search" else "grab"
 
     def blocked(self) -> dict[str, float]:
         """Every indexer backing off now, by name, with the seconds left."""

@@ -54,9 +54,13 @@ MAX_BENCODE_DEPTH = 64
 class IndexerBackoff(requests.RequestException):
     """A shared indexer asked this client to pause further requests."""
 
-    def __init__(self, retry_after: int):
+    def __init__(self, retry_after: int, *, asked: bool = True, sent: bool = True):
         """Expose a safe retry delay without retaining credential-bearing URLs."""
         self.retry_after = retry_after
+        #: Whether the indexer's own Retry-After set the wait, not ROMarr's fallback.
+        self.asked = asked
+        #: Whether the request reached the indexer; False when the cooldown held it back.
+        self.sent = sent
         super().__init__(f"indexer rate limited; retry in {retry_after} seconds")
 
 
@@ -82,8 +86,8 @@ class _IndexerRequests:
         self._generation = 0
 
     @staticmethod
-    def _delay(response, failures: int) -> float:
-        """Read Retry-After without trusting unbounded or malformed headers."""
+    def _asked_delay(response) -> float | None:
+        """The response's own Retry-After in seconds, or None when it has no usable one."""
         header = str((getattr(response, "headers", {}) or {}).get("Retry-After", ""))
         if len(header) <= 128:
             try:
@@ -94,6 +98,14 @@ class _IndexerRequests:
                     return min(float(delay), 86400.0)
             except (ValueError, TypeError, OverflowError, AttributeError):
                 pass
+        return None
+
+    @classmethod
+    def _delay(cls, response, failures: int) -> float:
+        """Read Retry-After without trusting unbounded or malformed headers."""
+        asked = cls._asked_delay(response)
+        if asked is not None:
+            return asked
         return float(min(30 * (2 ** min(failures - 1, 5)), 900))
 
     def get(self, session, url: str, **kwargs):
@@ -101,7 +113,7 @@ class _IndexerRequests:
         with self._lock:
             remaining = self._until - time.monotonic()
             if remaining > 0:
-                raise IndexerBackoff(max(1, math.ceil(remaining)))
+                raise IndexerBackoff(max(1, math.ceil(remaining)), sent=False)
             generation = self._generation
         response = session.get(url, **kwargs)
         if getattr(response, "status_code", None) == 429:
@@ -111,13 +123,49 @@ class _IndexerRequests:
                 delay = self._delay(response, self._failures)
                 self._until = max(self._until, time.monotonic() + delay)
                 remaining = max(1, math.ceil(self._until - time.monotonic()))
+            asked = self._asked_delay(response) is not None
             _close_response(response)
-            raise IndexerBackoff(remaining)
+            raise IndexerBackoff(remaining, asked=asked)
         with self._lock:
             # An older successful request cannot undo a newer rate-limit signal.
             if generation == self._generation and getattr(response, "ok", False):
                 self._failures = 0
         return response
+
+
+class IndexerRefused(requests.RequestException):
+    """An indexer answered a search with a Newznab error document.
+
+    Newznab reports a used up API limit (500), a download limit (501) or a
+    bad key (100-199) this way, often with HTTP 200, and an empty-looking
+    answer is not an empty search. ``retry_after`` is the response's
+    Retry-After in seconds, or None.
+    """
+
+    def __init__(self, code: int, retry_after: float | None = None):
+        """Keep the Newznab code and Retry-After, never the request URL."""
+        self.code = code
+        self.retry_after = retry_after
+        super().__init__(f"the indexer refused the search (newznab error {code})")
+
+
+def _raise_for_newznab_error(response) -> None:
+    """Raise IndexerRefused when a search body is a Newznab ``<error>`` document."""
+    import xml.etree.ElementTree as ET
+
+    from .downloaders import retry_after_seconds
+
+    try:
+        root = ET.fromstring(response.text)
+    except ET.ParseError:
+        return
+    if root.tag.rsplit("}", 1)[-1].lower() != "error":
+        return
+    try:
+        code = int(root.get("code") or 0)
+    except ValueError:
+        code = 0
+    raise IndexerRefused(code, retry_after_seconds(response))
 
 
 class ProwlarrDownloadError(ValueError):
@@ -806,17 +854,22 @@ class Torznab:
     def name(self) -> str:
         return self._config.name
 
-    def _get(self, **params) -> str:
+    def _response(self, **params):
         base = self._config.base_url.rstrip("/")
         query = urlencode({**params, "apikey": self._config.api_key}, doseq=True)
         response = self._requests.get(self._session, f"{base}?{query}", timeout=self._config.timeout)
         response.raise_for_status()
-        return response.text
+        return response
+
+    def _get(self, **params) -> str:
+        return self._response(**params).text
 
     def search(self, term: str, *, limit: int = 100) -> list[Release]:
-        body = self._get(t="search", q=term, limit=limit,
-                         cat=",".join(str(c) for c in self._config.categories))
-        return self.parse(body)
+        """Search the indexer; a Newznab error document raises IndexerRefused."""
+        response = self._response(t="search", q=term, limit=limit,
+                                  cat=",".join(str(c) for c in self._config.categories))
+        _raise_for_newznab_error(response)
+        return self.parse(response.text)
 
     def caps(self) -> bool:
         """Whether the indexer answers a capabilities query.
