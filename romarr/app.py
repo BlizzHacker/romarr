@@ -4564,46 +4564,56 @@ class ROMarr:
 
         tried = {release_id(pick)}
         refusal = ""        # an earlier release's refusal, settled by this loop
-        while True:
-            more = len(tried) < self.MAX_GRAB_ATTEMPTS_PER_REQUEST
-            result = self.grab(pick, game, platform.slug,
-                               external_request_id=external_request_id, parts=asked,
-                               next_on_refusal=more)
-            counted = result.pop("attempt_counted", False)
-            if result.get("ok") or not result.get("indexer_refused") or not more:
-                if refusal and not result.get("ok") and not result.get("indexer_refused"):
-                    self._settle_refusal(game, platform.slug, refusal, result,
-                                         external_request_id, counted=counted)
-                return result
-            refusal = result.get("error", "") or "the indexer refused the grab"
-            # The indexer would not hand over the NZB or torrent: like Sonarr
-            # and Radarr, move on to the next best release from the same search. A
-            # refusing indexer is backing off now, so its releases drop out,
-            # and so do releases with no link, which could not be grabbed.
-            remaining = [r for r in self.indexer_status.available(releases)
-                         if release_id(r) not in tried and r.download_url]
-            pick = best_release(remaining, game, platform,
-                               profile=self.profile_for(platform), blocklist=self.blocklist,
-                               parts=asked, preferred_group=self._preferred_group(game, platform),
-                               dat_entry=self._dat_entry_for(platform),
-                               aliases=self._title_aliases(game, platform))
-            if pick is None:
-                # Settled once for the whole request, not once per refused
-                # release: refusals are the indexers' doing, and three of them
-                # must not push the game's next search back three steps.
-                detail = result.get("error", "")
-                self.store.note_failure(game, platform.slug, detail)
+        # A refused release puts the game on Wanted before this loop tries the
+        # next one: hold the game as an automatic sweep does, so a sweep does
+        # not grab it meanwhile. None when a sweep already holds it, as
+        # `_automatic_request` does when it calls this.
+        held = self._reserve_automatic_grab(game, platform.slug)
+        try:
+            while True:
+                more = len(tried) < self.MAX_GRAB_ATTEMPTS_PER_REQUEST
+                result = self.grab(pick, game, platform.slug,
+                                   external_request_id=external_request_id, parts=asked,
+                                   next_on_refusal=more)
+                counted = result.pop("attempt_counted", False)
+                if result.get("ok") or not result.get("indexer_refused") or not more:
+                    if refusal and not result.get("ok") and not result.get("indexer_refused"):
+                        self._settle_refusal(game, platform.slug, refusal, result,
+                                             external_request_id, counted=counted)
+                    return result
+                refusal = result.get("error", "") or "the indexer refused the grab"
+                # The indexer would not hand over the NZB or torrent: like Sonarr
+                # and Radarr, move on to the next best release from the same search. A
+                # refusing indexer is backing off now, so its releases drop out,
+                # and so do releases with no link, which could not be grabbed.
+                remaining = [r for r in self.indexer_status.available(releases)
+                             if release_id(r) not in tried and r.download_url]
+                pick = best_release(remaining, game, platform,
+                                   profile=self.profile_for(platform), blocklist=self.blocklist,
+                                   parts=asked, preferred_group=self._preferred_group(game, platform),
+                                   dat_entry=self._dat_entry_for(platform),
+                                   aliases=self._title_aliases(game, platform))
+                if pick is None:
+                    # Settled once for the whole request, not once per refused
+                    # release: refusals are the indexers' doing, and three of them
+                    # must not push the game's next search back three steps.
+                    detail = result.get("error", "")
+                    self.store.note_failure(game, platform.slug, detail)
+                    if external_request_id:
+                        self.store.update_seerr_request(external_request_id,
+                                                        error=detail, status="failed",
+                                                        only_if_not_cancelled=True)
+                    return result
                 if external_request_id:
-                    self.store.update_seerr_request(external_request_id,
-                                                    error=detail, status="failed",
+                    # The refused hand-off is over: until the next one claims it,
+                    # the peer can cancel the request again.
+                    self.store.update_seerr_request(external_request_id, status="searching",
                                                     only_if_not_cancelled=True)
-                return result
-            if external_request_id:
-                # The refused hand-off is over: until the next one claims it,
-                # the peer can cancel the request again.
-                self.store.update_seerr_request(external_request_id, status="searching",
-                                                only_if_not_cancelled=True)
-            tried.add(release_id(pick))
+                tried.add(release_id(pick))
+        finally:
+            if held is not None:
+                with self._lock:
+                    self._automatic_grab_reservations.discard(held)
 
     def _settle_refusal(self, game: str, platform_slug: str, refusal: str, result: dict,
                         external_request_id: str, *, counted: bool) -> None:

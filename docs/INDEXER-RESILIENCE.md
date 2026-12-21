@@ -128,6 +128,8 @@ saved wait is never trusted for longer than 24 hours.
 A request whose NZB the indexer refused moves on to the next best release
 from the same search, from an indexer that is not backing off, up to three
 releases in all. A download client that rejects a release does not move on.
+While it tries them the request holds the game, as an RSS pass or Wanted sweep
+does, so a sweep does not grab the game the refusal just put on Wanted.
 
 ## Feature inspiration and licensing
 

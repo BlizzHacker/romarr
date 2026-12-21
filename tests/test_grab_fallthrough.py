@@ -101,6 +101,34 @@ def test_the_next_release_may_name_the_game_by_another_title(tmp_path):
     assert indexers.fetches == [1, 2]
 
 
+def test_a_sweep_does_not_grab_the_game_while_the_request_tries_its_next_release(tmp_path):
+    """The refusal puts the game on Wanted; the request still owns it meanwhile."""
+    indexers = _Indexers({1: 429})
+    service = _service(tmp_path, indexers)
+    service._automatic_downloads_allowed = lambda: True
+    sweeps = []
+
+    class Pacer:
+        calls = 0
+
+        def wait(self, url):
+            Pacer.calls += 1
+            if Pacer.calls == 2:                  # between the two releases
+                sweeps.append(service._automatic_grab(_release(2), "Super Metroid", "snes"))
+            return 0.0
+
+        def start(self, url):
+            return 0.0
+
+    service.grab_pacer = Pacer()
+
+    assert service.request("Super Metroid", "snes")["ok"] is True
+    assert sweeps and sweeps[0].get("skipped") is True
+    assert indexers.fetches == [1, 2]
+    # Released afterwards: the finished request holds nothing back.
+    assert service._automatic_grab_reservations == set()
+
+
 def test_a_gone_nzb_falls_through_to_the_next_release(tmp_path):
     indexers = _Indexers({1: 404})
     service = _service(tmp_path, indexers)
