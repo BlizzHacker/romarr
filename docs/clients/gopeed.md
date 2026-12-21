@@ -59,8 +59,10 @@ API off untrusted networks. `-p 127.0.0.1:9999:9999` serves only ROMarr on the
 same host (Host `127.0.0.1`, Port `9999`). When ROMarr runs in Docker too, put
 both containers on one Docker network, drop `-p`, and enter Host `gopeed` and
 Port `9999`. For ROMarr on
-another machine, put an HTTPS reverse proxy in front of Gopeed, or bind the port
-to a LAN address and firewall it to ROMarr's host.
+another machine, put an HTTPS reverse proxy in front of Gopeed and turn on
+**Use SSL** in ROMarr (with the proxy's port, and its path in URL Base if it
+serves Gopeed under one), or bind the port to a LAN address and firewall it to
+ROMarr's host.
 
 Set ROMarr's Download Directory to a folder under `/root/Downloads`, for
 example `/root/Downloads/romarr`.
@@ -71,7 +73,9 @@ example `/root/Downloads/romarr`.
 |---|---|
 | Name | Label shown in ROMarr. |
 | Enable | Turn the row off without deleting it. |
-| Host / Port | Where Gopeed's API listens. |
+| Host / Port | Where Gopeed's API listens. Enter the host name alone, such as `gopeed`, and the port separately. |
+| Use SSL | Connect over HTTPS. Turn it on when an HTTPS reverse proxy fronts Gopeed. Off by default. |
+| URL Base | A path prefix, for a reverse proxy that serves Gopeed under one. |
 | API Token | The token from Gopeed's settings, sent as the `X-Api-Token` header. Stored as a secret. |
 | Download Directory | A folder **as Gopeed sees it**. Each release gets its own subfolder in here. |
 | Take file-host links | Off by default. See above. |
