@@ -8,6 +8,8 @@ indexer had a copy it would have handed over.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from romarr.app import ROMarr
 from romarr.downloaders import SabConfig, SABnzbd
 from romarr.platforms import resolve
@@ -162,6 +164,201 @@ def test_refusals_that_use_up_the_fall_through_count_one_wanted_attempt(tmp_path
     assert _attempts(service) == 1
     assert statuses.count("failed") == 1
     assert service.store.get_seerr_request("peer-1").status == "failed"
+
+
+def test_a_request_can_be_cancelled_while_its_next_release_waits(tmp_path):
+    """After a refusal the hand-off is over: a cancel during the next wait stands."""
+    indexers = _Indexers({1: 429})
+    service = _service(tmp_path, indexers)
+    assert service.store.claim_seerr_request(
+        SeerrRequest("peer-1", "snes", game="Super Metroid", status="searching"))
+    answers = []
+
+    class Pacer:
+        def wait(self, url):
+            if indexers.fetches:                  # the second release's wait
+                answers.append(service.store.cancel_seerr_request("peer-1"))
+            return 0.0
+
+        def start(self, url):
+            return 0.0
+
+    service.grab_pacer = Pacer()
+
+    result = service.request("Super Metroid", "snes", external_request_id="peer-1")
+
+    assert answers == ["cancelled"]
+    assert result == {"ok": False, "error": "the request was cancelled"}
+    assert indexers.fetches == [1]
+    assert service.store.get_seerr_request("peer-1").status == "cancelled"
+    # The refusal still counts, so the Wanted sweep does not search straight away.
+    assert _attempts(service) == 1
+
+
+def test_the_refusal_counts_even_when_another_request_counts_the_game_meanwhile(tmp_path):
+    """The attempt is settled from this request's own outcome, not a shared counter."""
+    indexers = _Indexers({1: 429})
+    service = _service(tmp_path, indexers)
+    assert service.store.claim_seerr_request(
+        SeerrRequest("peer-1", "snes", game="Super Metroid", status="searching"))
+
+    class Pacer:
+        def wait(self, url):
+            if indexers.fetches:                  # the second release's wait
+                service.store.note_failure("Super Metroid", "snes", "another request")
+                service.store.cancel_seerr_request("peer-1")
+            return 0.0
+
+        def start(self, url):
+            return 0.0
+
+    service.grab_pacer = Pacer()
+
+    service.request("Super Metroid", "snes", external_request_id="peer-1")
+
+    assert _attempts(service) == 2
+
+
+def test_a_restart_between_releases_settles_the_request(tmp_path):
+    """Nothing resumes a request between a refused release and the next after a restart."""
+    indexers = _Indexers({1: 429})
+    service = _service(tmp_path, indexers)
+    assert service.store.claim_seerr_request(
+        SeerrRequest("peer-1", "snes", game="Super Metroid", status="searching"))
+
+    class Stopped(Exception):
+        """The process stopping during the next release's wait."""
+
+    class Pacer:
+        def wait(self, url):
+            if indexers.fetches:
+                raise Stopped
+            return 0.0
+
+        def start(self, url):
+            return 0.0
+
+    service.grab_pacer = Pacer()
+    try:
+        service.request("Super Metroid", "snes", external_request_id="peer-1")
+    except Stopped:
+        pass
+    assert service.store.get_seerr_request("peer-1").status == "searching"
+
+    restarted = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json")})
+    restarted.store.recover_seerr_dispatches()
+
+    request = restarted.store.get_seerr_request("peer-1")
+    assert request.status == "failed" and "429" in request.error
+    assert next(w.attempts for w in restarted.store.wanted if w.game == "Super Metroid") == 1
+
+
+def test_a_restart_after_a_release_held_back_says_nothing_was_handed_off(tmp_path):
+    """Held at the hand-off, the first release wrote no queue row: no hand-off to check."""
+    indexers = _Indexers({})
+    service = _service(tmp_path, indexers)
+    assert service.store.claim_seerr_request(
+        SeerrRequest("peer-1", "snes", game="Super Metroid", status="searching"))
+
+    class Stopped(Exception):
+        """The process stopping during the next release's wait."""
+
+    calls = []
+
+    class Pacer:
+        def wait(self, url):
+            calls.append(url)
+            if len(calls) == 2:
+                raise Stopped
+            return 0.0
+
+        def start(self, url):
+            if len(calls) == 1:                   # its indexer started backing off
+                service.indexer_status.record_failure("Indexer 1", retry_after=600)
+            return 0.0
+
+    service.grab_pacer = Pacer()
+    try:
+        service.request("Super Metroid", "snes", external_request_id="peer-1")
+    except Stopped:
+        pass
+    assert indexers.fetches == []
+
+    restarted = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json")})
+    restarted.store.recover_seerr_dispatches()
+
+    request = restarted.store.get_seerr_request("peer-1")
+    assert request.status == "failed" and "nothing was handed off" in request.error
+    assert restarted.store.cancel_seerr_request("peer-1") != "confirmation"
+    assert next(w.attempts for w in restarted.store.wanted if w.game == "Super Metroid") == 1
+
+
+def test_a_request_never_handed_off_is_left_for_the_peer(tmp_path):
+    """Only a row dispatched before is settled; a plain searching row is as it was."""
+    service = _service(tmp_path, _Indexers({}))
+    assert service.store.claim_seerr_request(
+        SeerrRequest("peer-1", "snes", game="Super Metroid", status="searching"))
+
+    service.store.recover_seerr_dispatches()
+
+    assert service.store.get_seerr_request("peer-1").status == "searching"
+
+
+def test_a_cancel_stands_when_the_next_release_has_no_download_client(tmp_path, monkeypatch):
+    """The next pick is a torrent and only SABnzbd is set up: its failure must not undo the cancel."""
+    import romarr.app as app_module
+
+    monkeypatch.setattr(app_module, "best_release", lambda releases, *a, **kw: (
+        next((r for r in releases if r.protocol == "usenet"), releases[0] if releases else None)))
+    indexers = _Indexers({1: 429})
+    service = _service(tmp_path, indexers)
+    torrent = replace(_release(2), protocol="torrent", seeders=1,
+                      download_url="http://prowlarr:9696/2/download.torrent")
+    service.prowlarr = _FakeProwlarr([_release(1), torrent])
+    assert service.store.claim_seerr_request(
+        SeerrRequest("peer-1", "snes", game="Super Metroid", status="searching"))
+    answers = []
+
+    class Pacer:
+        def wait(self, url):
+            if indexers.fetches:                  # the torrent's wait
+                answers.append(service.store.cancel_seerr_request("peer-1"))
+            return 0.0
+
+        def start(self, url):
+            return 0.0
+
+    service.grab_pacer = Pacer()
+
+    assert service.request("Super Metroid", "snes", external_request_id="peer-1")["ok"] is False
+
+    assert answers == ["cancelled"]
+    assert service.store.get_seerr_request("peer-1").status == "cancelled"
+    assert _attempts(service) == 1                # counted once, by the failed torrent
+
+
+def test_a_request_whose_next_release_stops_before_the_hand_off_fails(tmp_path):
+    """Nothing else would settle it: the refusal counts and the request is failed."""
+    indexers = _Indexers({1: 429})
+    service = _service(tmp_path, indexers)
+    assert service.store.claim_seerr_request(
+        SeerrRequest("peer-1", "snes", game="Super Metroid", status="searching"))
+    grab = service.grab
+    calls = []
+
+    def grabbing(pick, *a, **kw):
+        calls.append(pick)
+        if len(calls) == 1:
+            return grab(pick, *a, **kw)
+        return {"ok": False, "error": "stopped before the hand-off"}
+
+    service.grab = grabbing
+
+    assert service.request("Super Metroid", "snes", external_request_id="peer-1")["ok"] is False
+
+    request = service.store.get_seerr_request("peer-1")
+    assert (request.status, request.error) == ("failed", "stopped before the hand-off")
+    assert _attempts(service) == 1
 
 
 def test_refusals_with_no_release_left_count_one_wanted_attempt(tmp_path):

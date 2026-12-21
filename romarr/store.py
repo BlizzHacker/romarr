@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from .platforms import by_slug
+from .platforms import by_slug, resolve
 
 log = logging.getLogger(__name__)
 
@@ -1139,12 +1139,16 @@ class Store:
 
     def note_failure(self, game: str, platform: str, reason: str) -> None:
         with self._lock:
-            for item in self.wanted:
-                if item.game.lower() == game.lower() and item.platform == platform:
-                    item.attempts += 1
-                    item.last_error = reason
-                    break
+            self._count_wanted_attempt(game, platform, reason)
         self.save()
+
+    def _count_wanted_attempt(self, game: str, platform: str, reason: str) -> None:
+        """Count one failed attempt on the game's Wanted entry; the caller holds the lock."""
+        for item in self.wanted:
+            if item.game.lower() == game.lower() and item.platform == platform:
+                item.attempts += 1
+                item.last_error = reason
+                break
 
     def mark_searched(self, game: str, platform: str) -> None:
         """Stamp when an automatic search ran, whatever it found.
@@ -2045,13 +2049,22 @@ class Store:
         * no row / no signal     -> ``failed`` with the handoff-restart
                                      error so the peer can confirm and retry.
 
+        A ``searching`` row that was dispatched before (it has
+        ``rows_before_handoff``) is between a refused release and the next:
+        nothing resumes it after a restart. It fails with its refused
+        attempt's detail, or with "nothing was handed off" when that attempt
+        left no queue row, and the refusal counts one Wanted attempt, as
+        `request` would have counted it.
+
         Called once at startup, before the request handler begins serving.
         """
         changed = False
         with self._lock:
             items = self.settings.get("integration_requests", [])
             for item in items:
-                if item.get("status") != "dispatching":
+                status = item.get("status")
+                if not (status == "dispatching"
+                        or (status == "searching" and "rows_before_handoff" in item)):
                     continue
                 # Rows an earlier attempt left are not this handoff's outcome.
                 before = item.get("rows_before_handoff") or []
@@ -2066,11 +2079,22 @@ class Store:
                 elif latest and latest.state in ("failed", "import-failed"):
                     item["status"] = "failed"
                     item["error"] = latest.detail or "ROMarr could not complete the request."
+                elif status == "searching":
+                    # Between releases: nothing of this attempt reached a client.
+                    item["status"] = "failed"
+                    item["error"] = ("ROMarr restarted before trying the next release; "
+                                     "nothing was handed off.")
                 else:
                     item["status"] = "failed"
                     item["error"] = (
                         "The server restarted during download handoff. "
                         "Check the download client's queue and history before retrying.")
+                if status == "searching":
+                    # The refusal `request` would have counted on Wanted.
+                    platform = resolve(str(item.get("platform") or ""))
+                    if platform is not None:
+                        self._count_wanted_attempt(str(item.get("game") or ""), platform.slug,
+                                                   item["error"])
                 item["updated_at"] = now_iso()
                 changed = True
         if changed:

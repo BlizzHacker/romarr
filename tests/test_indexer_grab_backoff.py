@@ -9,14 +9,20 @@ by test_indexer_backoff.py.
 
 from __future__ import annotations
 
+import threading
+import time
+from dataclasses import replace
+from unittest.mock import Mock
+
 import pytest
 import requests
 
 from romarr.app import ROMarr
-from romarr.downloaders import SabConfig, SABnzbd
-from romarr.indexer_status import PERIODS, IndexerStatus
+from romarr.downloaders import SabConfig, SABnzbd, Transmission, TransmissionConfig
+from romarr.indexer_status import PERIODS, GrabPacer, IndexerStatus
 from romarr.platforms import resolve
 from romarr.selection import Release, best_release
+from romarr.store import SeerrRequest
 from tests._dl_fakes import Reply
 
 
@@ -433,3 +439,365 @@ def test_a_recovered_indexer_is_dropped_from_the_saved_state(tmp_path):
     assert service.store.indexer_backoff == {}
     assert "indexer_backoff" not in (tmp_path / "s.json").read_text()
     assert "indexer_backoff" not in service.store.settings
+
+
+# --- pacing -------------------------------------------------------------------------
+
+class _Sleeps:
+    """A sleep that only moves the test clock, remembering each wait."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.waits: list[float] = []
+
+    def __call__(self, seconds):
+        self.waits.append(seconds)
+        self.clock.now += seconds
+
+
+def _pacer():
+    """A two-second GrabPacer on a hand-moved clock."""
+    clock = _Clock()
+    sleeps = _Sleeps(clock)
+    return GrabPacer(2.0, clock=clock, sleep=sleeps), clock, sleeps
+
+
+def test_grabs_from_one_host_are_two_seconds_apart():
+    pacer, _, sleeps = _pacer()
+    for _ in range(3):
+        pacer.wait("http://prowlarr:9696/1/download?apikey=SECRET")
+    assert sleeps.waits == [2.0, 2.0]
+
+
+def test_another_host_does_not_wait():
+    pacer, _, sleeps = _pacer()
+    pacer.wait("http://prowlarr:9696/1/download")
+    pacer.wait("https://indexer.example/getnzb/2")
+    assert sleeps.waits == []
+
+
+def test_a_grab_after_the_interval_does_not_wait():
+    pacer, clock, sleeps = _pacer()
+    pacer.wait("http://prowlarr:9696/1/download")
+    clock.now += 5
+    pacer.wait("http://prowlarr:9696/2/download")
+    assert sleeps.waits == []
+
+
+@pytest.mark.parametrize("link", ["magnet:?xt=urn:btih:abc", "", "not a url", "file:///x.nzb"])
+def test_a_link_that_reaches_no_host_is_not_paced(link):
+    pacer, _, sleeps = _pacer()
+    pacer.wait(link)
+    pacer.wait(link)
+    assert sleeps.waits == []
+
+
+def test_a_request_falling_through_waits_between_its_grabs(tmp_path):
+    service = _service(tmp_path, _Indexers(429))
+    pacer, _, sleeps = _pacer()
+    service.grab_pacer = pacer
+
+    assert service.request("Super Metroid", "snes")["ok"] is True
+
+    # Both copies are behind the one Prowlarr host: the second grab waited.
+    assert sleeps.waits == [2.0]
+
+
+def test_a_grab_waits_before_taking_the_collection_lock(tmp_path):
+    """A file-selection grab waiting its turn must not hold up other collection grabs."""
+    service = _service(tmp_path, _Indexers(200))
+    held: list[bool] = []
+
+    def sleep(seconds):
+        def probe():
+            got = service._collection_lock.acquire(timeout=0)
+            if got:
+                service._collection_lock.release()
+            held.append(not got)
+        other = threading.Thread(target=probe)
+        other.start()
+        other.join()
+
+    service.grab_pacer = GrabPacer(2.0, clock=lambda: 0.0, sleep=sleep)
+    pick = replace(_release("Busy Indexer", 1), file_selection_required=True)
+    service.grab_pacer.wait(pick.download_url)          # the slot is taken
+
+    service.grab(pick, "Super Metroid", "snes")
+
+    assert held == [False]
+
+
+def test_a_soundtrack_torrent_grab_is_paced_too(tmp_path):
+    service = _service(tmp_path, _Indexers(200))
+    pacer, _, sleeps = _pacer()
+    service.grab_pacer = pacer
+    client = Transmission(TransmissionConfig("http://transmission:9091"))
+    client._rpc_version = 17
+    client._call = Mock(return_value={"result": "success", "arguments": {}})
+    service.clients = [client]
+    pick = replace(_release("Busy Indexer", 1), protocol="torrent")
+    service._soundtrack_target = lambda game_id: ({"id": 7, "library_scope": ""}, None)
+    service._snd_torrents = {"7": {"r1": pick}}
+    pacer.wait(pick.download_url)                       # a grab just went to that host
+    steps = []
+    lock = service._collection_source_lock
+
+    class Recorded:
+        """The source lock, noting when it is taken."""
+
+        def __enter__(self):
+            steps.append("lock")
+            return lock.__enter__()
+
+        def __exit__(self, *exc):
+            return lock.__exit__(*exc)
+
+    service._collection_source_lock = Recorded()
+    wait = pacer.wait
+    pacer.wait = lambda url: steps.append("wait") or wait(url)
+
+    service.soundtrack_torrent_grab("7", "r1")
+
+    assert sleeps.waits == [2.0]
+    # Waited before the lock, so other hosts' torrent grabs are not held up.
+    assert steps == ["wait", "lock"]
+
+
+def test_a_soundtrack_torrent_fetch_counts_for_the_next_grabs_hand_off(tmp_path):
+    """Both paths keep one book of fetch starts, so a grab after it still waits."""
+    service = _service(tmp_path, _Indexers(200))
+    pacer, _, sleeps = _pacer()
+    service.grab_pacer = pacer
+    client = Transmission(TransmissionConfig("http://transmission:9091"))
+    client._rpc_version = 17
+    client._call = Mock(return_value={"result": "success", "arguments": {}})
+    service.clients = [client]
+    pick = replace(_release("Busy Indexer", 1), protocol="torrent")
+    service._soundtrack_target = lambda game_id: ({"id": 7, "library_scope": ""}, None)
+    service._snd_torrents = {"7": {"r1": pick}}
+
+    service._soundtrack_torrent_grab("7", "r1")
+    assert sleeps.waits == []                     # the first grab to that host
+
+    assert pacer.start(pick.download_url) == 2.0
+
+
+def test_romarr_paces_grabs_two_seconds_apart_by_default(tmp_path, monkeypatch, unpaced_grabs):
+    """The default as shipped; the session fixture zeroes it for every other test."""
+    assert unpaced_grabs == 2.0
+    monkeypatch.setattr(ROMarr, "GRAB_INTERVAL", unpaced_grabs)
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json")})
+    assert service.grab_pacer.interval == 2.0
+
+
+def test_a_grab_that_waited_its_turn_does_not_wait_again_at_the_host():
+    pacer, clock, sleeps = _pacer()
+    link = "http://prowlarr:9696/1/download"
+    pacer.wait(link)
+    pacer.start(link)
+    clock.now += 0.5
+    pacer.wait(link)                      # waits 1.5 s for its slot
+    pacer.start(link)                     # and is at the host on time
+
+    assert sleeps.waits == [1.5]
+
+
+def test_grabs_held_up_together_still_reach_the_host_apart():
+    """Two grabs that waited their slots, then queued behind a lock, are spaced at the host."""
+    pacer, clock, sleeps = _pacer()
+    link = "http://prowlarr:9696/1/download"
+    pacer.wait(link)
+    pacer.wait(link)                      # slot at 2 s
+    clock.now = 5.0                       # both held up behind a lock until 5 s
+    pacer.start(link)
+    pacer.start(link)
+
+    assert sleeps.waits == [2.0, 2.0]
+
+
+def test_a_grab_is_paced_at_the_hand_off_after_the_lock(tmp_path):
+    service = _service(tmp_path, _Indexers(200))
+    started: list[str] = []
+    service.grab_pacer = Mock(wait=Mock(return_value=0.0),
+                              start=Mock(side_effect=lambda url: started.append(url) or 0.0))
+    pick = _release("Busy Indexer", 1)
+
+    assert service.grab(pick, "Super Metroid", "snes")["ok"] is True
+
+    assert started == [pick.download_url]
+
+
+def test_an_indexer_that_backed_off_during_the_wait_is_not_contacted(tmp_path):
+    """Another grab was refused while this one waited for its slot."""
+    indexers = _Indexers(200)
+    service = _service(tmp_path, indexers)
+    pick = _release("Busy Indexer", 1)
+
+    class Pacer:
+        def wait(self, url):
+            service.indexer_status.record_failure("Busy Indexer", retry_after=600)
+            return 2.0
+
+        def start(self, url):
+            return 0.0
+
+    service.grab_pacer = Pacer()
+    result = service.grab(pick, "Super Metroid", "snes")
+
+    assert result["ok"] is False and result["nzb_refused"] is True
+    assert "backing off" in result["error"]
+    assert indexers.fetches == []
+    assert service.store.wanted[0].game == "Super Metroid"
+
+
+def test_a_request_moves_on_when_its_pick_started_backing_off_during_the_wait(tmp_path):
+    indexers = _Indexers(200)
+    service = _service(tmp_path, indexers)
+    refused = []
+
+    class Pacer:
+        def wait(self, url):
+            if not refused:
+                refused.append(url)
+                service.indexer_status.record_failure("Busy Indexer", retry_after=600)
+            return 0.0
+
+        def start(self, url):
+            return 0.0
+
+    service.grab_pacer = Pacer()
+
+    assert service.request("Super Metroid", "snes")["ok"] is True
+    assert indexers.fetches == [2]
+
+
+def _backing_off_during_the_wait(service, *names, then=None):
+    """A pacer during whose wait the named indexers start backing off."""
+    class Pacer:
+        def wait(self, url):
+            for name in names:
+                service.indexer_status.record_failure(name, retry_after=600)
+            if then is not None:
+                then()
+            return 0.0
+
+        def start(self, url):
+            return 0.0
+
+    return Pacer()
+
+
+def test_a_request_left_with_no_release_by_the_backoff_is_on_wanted(tmp_path):
+    """Every pick started backing off during the wait: the game is still put on Wanted."""
+    indexers = _Indexers(200)
+    service = _service(tmp_path, indexers)
+    service.grab_pacer = _backing_off_during_the_wait(service, "Busy Indexer", "Other Indexer")
+
+    result = service.request("Super Metroid", "snes")
+
+    assert result["ok"] is False and "backing off" in result["error"]
+    assert indexers.fetches == []
+    assert [w.game for w in service.store.wanted] == ["Super Metroid"]
+
+
+def test_a_request_cancelled_during_the_wait_stays_cancelled(tmp_path):
+    """The peer cancelled and the indexer started backing off while the grab waited."""
+    indexers = _Indexers(200)
+    service = _service(tmp_path, indexers)
+    assert service.store.claim_seerr_request(
+        SeerrRequest("peer-1", "snes", game="Super Metroid", status="searching"))
+    service.grab_pacer = _backing_off_during_the_wait(
+        service, "Busy Indexer", "Other Indexer",
+        then=lambda: service.store.cancel_seerr_request("peer-1"))
+
+    result = service.request("Super Metroid", "snes", external_request_id="peer-1")
+
+    assert result == {"ok": False, "error": "the request was cancelled"}
+    assert indexers.fetches == []
+    assert service.store.get_seerr_request("peer-1").status == "cancelled"
+
+
+def test_the_hand_off_is_paced_and_rechecked_after_the_dispatch_claim(tmp_path):
+    """The claim waits on the store; nothing that does may come between the check and the fetch."""
+    indexers = _Indexers(200)
+    service = _service(tmp_path, indexers)
+    assert service.store.claim_seerr_request(
+        SeerrRequest("peer-1", "snes", game="Super Metroid", status="searching"))
+    steps = []
+    claim = service.store.mark_seerr_dispatching
+
+    def claiming(request_id):
+        steps.append("claim")
+        # Another grab is refused while this one waits on the store lock.
+        service.indexer_status.record_failure("Busy Indexer", retry_after=600)
+        return claim(request_id)
+
+    service.store.mark_seerr_dispatching = claiming
+    service.grab_pacer = Mock(wait=Mock(return_value=0.0),
+                              start=Mock(side_effect=lambda url: steps.append("start") or 0.0))
+
+    result = service.grab(_release("Busy Indexer", 1), "Super Metroid", "snes",
+                          external_request_id="peer-1")
+
+    assert steps == ["claim", "start"]
+    assert result["ok"] is False and "backing off" in result["error"]
+    assert indexers.fetches == []
+
+
+def test_integration_grabs_held_up_on_the_store_still_reach_the_host_apart(tmp_path):
+    """Two requests' grabs wait on the store together; at the host they are still spaced.
+
+    Real time on a short interval: each grab is held in its dispatch claim
+    until both are there, and a while after, as a busy store would hold them.
+    """
+    indexers = _Indexers(200)
+    service = _service(tmp_path, indexers)
+    service.grab_pacer = GrabPacer(0.2)
+    games = ("Super Metroid", "Mega Man X")
+    for n, game in enumerate(games, 1):
+        assert service.store.claim_seerr_request(
+            SeerrRequest(f"peer-{n}", "snes", game=game, status="searching"))
+    arrived, released = [], threading.Event()
+    claim = service.store.mark_seerr_dispatching
+
+    def held(request_id):
+        arrived.append(request_id)
+        assert released.wait(5)
+        return claim(request_id)
+
+    service.store.mark_seerr_dispatching = held
+    fetched = []
+    get = indexers.get
+
+    def timed(url, **kw):
+        if not url.startswith("http://sab"):
+            fetched.append(time.monotonic())
+        return get(url, **kw)
+
+    indexers.get = timed
+    results = []
+    threads = [threading.Thread(target=lambda n=n, game=game: results.append(service.grab(
+        _release("Other Indexer", 2, title=f"{game} (USA).smc"), game, "snes",
+        external_request_id=f"peer-{n}"))) for n, game in enumerate(games, 1)]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + 5
+    while len(arrived) < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.3)                       # the store stays busy a while longer
+    released.set()
+    for thread in threads:
+        thread.join(5)
+
+    assert [r["ok"] for r in results] == [True, True]
+    assert len(fetched) == 2 and fetched[1] - fetched[0] >= 0.15
+
+
+def test_a_grab_chosen_by_hand_is_sent_to_an_indexer_backing_off(tmp_path):
+    indexers = _Indexers(200)
+    service = _service(tmp_path, indexers)
+    service.indexer_status.record_failure("Busy Indexer", retry_after=600)
+
+    assert service.grab(_release("Busy Indexer", 1), "Super Metroid", "snes",
+                        manual=True)["ok"] is True
+    assert indexers.fetches == [1]

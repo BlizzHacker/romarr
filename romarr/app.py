@@ -76,7 +76,7 @@ from .scene_feed import SceneFeed
 from .time_to_beat import TimeToBeat
 from .play_journal import MAX_IMAGE_BYTES as SCREENSHOT_MAX_BYTES
 from .play_time import PlayTime
-from .indexer_status import IndexerStatus
+from .indexer_status import GrabPacer, IndexerStatus
 from . import discover_saved, gamevault, i18n, lancache, nexus_mods, release_classifier, ui_themes, update_retention
 from . import folder_covers, retro_metadata, retroachievements, scrape_media
 from . import save_sync  # noqa: F401 - game saves across devices
@@ -1021,14 +1021,23 @@ class ROMarr:
 
     def soundtrack_torrent_grab(self, game_id: str, release_id: str) -> dict:
         """Keep torrent handoff and its watch atomic with source acquisition."""
+        # Paced before the lock, as `grab` is: a wait must not hold up the
+        # torrent grabs for other hosts that need the same lock.
+        url = getattr(self._soundtrack_pick(game_id, release_id), "download_url", "")
+        if url:
+            self.grab_pacer.wait(url)
         with self._collection_source_lock:
             return self._soundtrack_torrent_grab(game_id, release_id)
+
+    def _soundtrack_pick(self, game_id: str, release_id: str):
+        """The soundtrack search result a grab names, or None once it has expired."""
+        with self._lock:
+            return (self.__dict__.get("_snd_torrents", {}).get(str(game_id)) or {}).get(release_id)
 
     def _soundtrack_torrent_grab(self, game_id: str, release_id: str) -> dict:
         """Hand a picked torrent to its client and persist a separate soundtrack watch."""
         game, _ = self._soundtrack_target(game_id)
-        with self._lock:
-            pick = (self.__dict__.get("_snd_torrents", {}).get(str(game_id)) or {}).get(release_id)
+        pick = self._soundtrack_pick(game_id, release_id)
         if pick is None:
             return {"ok": False, "error": "that search has expired -- run it again"}
         if not pick.download_url:
@@ -1041,6 +1050,7 @@ class ROMarr:
         url = pick.download_url
         local_fetch = getattr(self.prowlarr, "is_prowlarr_download_url", None)
         cat = self.SOUNDTRACK_CATEGORY
+        self.grab_pacer.start(url)
         try:
             if callable(local_fetch) and local_fetch(url):
                 torrent = self.prowlarr.fetch_torrent(url)
@@ -1247,6 +1257,8 @@ class ROMarr:
         # Restored from the saved state once the Store is loaded, below.
         self.indexer_status = IndexerStatus(on_change=self._save_indexer_backoff)
         self.prowlarr.indexer_status = self.indexer_status
+        # One grab every GRAB_INTERVAL seconds per host, as Sonarr paces them.
+        self.grab_pacer = GrabPacer(self.GRAB_INTERVAL)
         self._dat_reload_lock = threading.Lock()
         # DAT readiness. A server loads its DATs after it starts listening
         # (see serve()); until then readers wait, so no import is verified
@@ -4448,6 +4460,9 @@ class ROMarr:
     #: Radarr move on to the next release in the same pass; this bounds it.
     MAX_GRAB_ATTEMPTS_PER_REQUEST = 3
 
+    #: Seconds between two grabs from one host (GrabPacer), Sonarr's figure.
+    GRAB_INTERVAL = 2.0
+
     def request(self, game: str, platform_name: str, external_request_id: str = "",
                 parts=None) -> dict:
         """Request a game. If external_request_id is set, the row is tracked.
@@ -4525,13 +4540,19 @@ class ROMarr:
             return {"ok": False, "error": item.detail}
 
         tried = {release_id(pick)}
+        refusal = ""        # an earlier release's refusal, settled by this loop
         while True:
             more = len(tried) < self.MAX_GRAB_ATTEMPTS_PER_REQUEST
             result = self.grab(pick, game, platform.slug,
                                external_request_id=external_request_id, parts=asked,
                                next_on_refusal=more)
+            counted = result.pop("attempt_counted", False)
             if result.get("ok") or not result.get("nzb_refused") or not more:
+                if refusal and not result.get("ok") and not result.get("nzb_refused"):
+                    self._settle_refusal(game, platform.slug, refusal, result,
+                                         external_request_id, counted=counted)
                 return result
+            refusal = result.get("error", "") or "the indexer refused the grab"
             # The indexer would not hand over the NZB: like Sonarr and Radarr,
             # move on to the next best release from the same search. A
             # refusing indexer is backing off now, so its releases drop out,
@@ -4551,9 +4572,35 @@ class ROMarr:
                 self.store.note_failure(game, platform.slug, detail)
                 if external_request_id:
                     self.store.update_seerr_request(external_request_id,
-                                                    error=detail, status="failed")
+                                                    error=detail, status="failed",
+                                                    only_if_not_cancelled=True)
                 return result
+            if external_request_id:
+                # The refused hand-off is over: until the next one claims it,
+                # the peer can cancel the request again.
+                self.store.update_seerr_request(external_request_id, status="searching",
+                                                only_if_not_cancelled=True)
             tried.add(release_id(pick))
+
+    def _settle_refusal(self, game: str, platform_slug: str, refusal: str, result: dict,
+                        external_request_id: str, *, counted: bool) -> None:
+        """Settle a refusal `request` deferred, when the next release ended it otherwise.
+
+        The refused release put the game on Wanted and left the attempt for
+        `request` to count. A next release that failed counted it already
+        (``counted``: its result said ``attempt_counted``); one that went no
+        further (the peer cancelled, or it stopped before the hand-off) did
+        not, and without it the Wanted sweep would search again straight away.
+        A request still marked as searching then fails.
+        """
+        if not counted:
+            self.store.note_failure(game, platform_slug, refusal)
+        if external_request_id:
+            current = self.store.get_seerr_request(external_request_id)
+            if current is not None and current.status == "searching":
+                self.store.update_seerr_request(external_request_id,
+                                                error=result.get("error", "") or refusal,
+                                                status="failed", only_if_not_cancelled=True)
 
     def _reserve_automatic_grab(self, game: str, platform_slug: str):
         """Reserve one game's automatic handoff without holding the lock over
@@ -4602,7 +4649,9 @@ class ROMarr:
             return {"ok": False, "skipped": True,
                     "error": "a download is already in flight"}
         try:
-            return self.grab(pick, game, platform_slug)
+            result = self.grab(pick, game, platform_slug)
+            result.pop("attempt_counted", None)
+            return result
         finally:
             with self._lock:
                 self._automatic_grab_reservations.discard(key)
@@ -4666,6 +4715,11 @@ class ROMarr:
     def grab(self, pick, game: str, platform_slug: str, *, manual: bool = False,
              external_request_id: str = "", parts=None,
              next_on_refusal: bool = False) -> dict:
+        # Paced before any lock is taken: waiting must not hold up anything
+        # else. _start_grab holds the interval again at the hand-off.
+        pacer = getattr(self, "grab_pacer", None)
+        if pacer is not None:
+            pacer.wait(getattr(pick, "download_url", ""))
         # Serialize collection mutations through durable queue persistence.
         if getattr(pick, "file_selection_required", False):
             with self._collection_lock:
@@ -4750,27 +4804,72 @@ class ROMarr:
             self.store.record(Event(kind="failed", game=game, platform=platform_slug,
                                     release=pick.title, detail=item.detail))
             if external_request_id:
+                # A request falling through can be cancelled before this.
                 self.store.update_seerr_request(external_request_id,
-                                                error=item.detail, status="failed")
-            return {"ok": False, "error": item.detail}
+                                                error=item.detail, status="failed",
+                                                only_if_not_cancelled=True)
+            return {"ok": False, "error": item.detail, "attempt_counted": True}
 
         # Passed only when set: a plain grab calls _submit_grab as it always has.
         extra = {"next_on_refusal": True} if next_on_refusal else {}
         if isinstance(client, (QBittorrent, Transmission)):
             with self._collection_source_lock:
-                return self._submit_grab(client, pick, game, platform_slug, manual, external_request_id, asked,
-                                         **extra)
+                return self._submit_grab(client, pick, game, platform_slug, manual,
+                                         external_request_id, asked, **extra)
         return self._submit_grab(client, pick, game, platform_slug, manual, external_request_id, asked,
                                  **extra)
 
+    def _start_grab(self, pick, game: str, platform_slug: str, *, manual: bool,
+                    external_request_id: str, next_on_refusal: bool) -> dict | None:
+        """Pace the hand-off and recheck the indexer; None to go ahead.
+
+        ``grab`` waited for the host's slot before taking any lock. Here, at
+        the request itself, the interval is held again (only a grab held up
+        since then waits), and an automatic grab whose indexer started backing
+        off meanwhile is not sent: it gets the result a refusal would, without
+        contacting the indexer. A grab chosen by hand is sent regardless.
+        `_submit_grab` calls this after the request's dispatch claim, so
+        nothing that waits on the store comes between it and the fetch.
+        """
+        pacer = getattr(self, "grab_pacer", None)
+        if pacer is not None:
+            pacer.start(getattr(pick, "download_url", ""))
+        status = getattr(self, "indexer_status", None)
+        indexer = getattr(pick, "indexer", "") or ""
+        waiting = status.blocked_for(indexer) if status is not None and not manual else 0
+        if not waiting:
+            return None
+        detail = (f"{indexer} is backing off ({max(1, round(waiting / 60))} min); "
+                  "the release was not requested")
+        # On Wanted either way, as after any failed hand-off.
+        self.store.want(game, platform_slug)
+        if not next_on_refusal:
+            # Settled here as a refusal is; a caller trying the next release
+            # settles it once itself.
+            self.store.note_failure(game, platform_slug, detail)
+            self.store.record(Event(kind="failed", game=game, platform=platform_slug,
+                                    release=pick.title, detail=detail))
+            if external_request_id:
+                self.store.update_seerr_request(external_request_id,
+                                                error=detail, status="failed",
+                                                only_if_not_cancelled=True)
+        result = {"ok": False, "release": pick.title, "seeders": pick.seeders,
+                  "error": detail, "nzb_refused": True}
+        if not next_on_refusal:
+            result["attempt_counted"] = True
+        return result
+
     def _submit_grab(self, client, pick, game, platform_slug, manual, external_request_id, asked=None,
-                     *, next_on_refusal: bool = False):
+                     *, next_on_refusal: bool = False, paced: bool = True):
         """Submit to the selected client and persist the queue ownership.
 
         ``next_on_refusal``: the caller tries another release when the indexer
         refuses this one, and settles the game's failure itself if none is
         left (see `request`), so a refusal here does not count a Wanted
         attempt or fail the Seerr request.
+
+        ``paced``: held to the host's interval and rechecked for a backoff
+        (`_start_grab`) just before the fetch, as every grab through `grab` is.
         """
         if (getattr(pick, "torrent_privacy_unknown", False)
                 and not accepts_unverified_torrent(client)):
@@ -4784,6 +4883,12 @@ class ROMarr:
         if (external_request_id
                 and not self.store.mark_seerr_dispatching(external_request_id)):
             return {"ok": False, "error": "the request was cancelled"}
+        if paced:
+            held = self._start_grab(pick, game, platform_slug, manual=manual,
+                                    external_request_id=external_request_id,
+                                    next_on_refusal=next_on_refusal)
+            if held is not None:
+                return held
         failure_detail = f"{client.name} rejected the release"
         release_fault = True
         gone_nzb = False
@@ -4932,6 +5037,8 @@ class ROMarr:
             # does not keep the indexer backed off.
             self.indexer_status.record_success(getattr(pick, "indexer", ""),
                                                since=fetch_started)
+        # The caller trying the next release settles this refusal itself.
+        settled_by_caller = not ok and next_on_refusal and nzb_refused
         if ok:
             if external_request_id:
                 self.store.update_seerr_request(external_request_id,
@@ -4956,7 +5063,6 @@ class ROMarr:
                                 getattr(pick, "indexer", ""), reasons,
                                 external_request_id=external_request_id))
         else:
-            settled_by_caller = next_on_refusal and nzb_refused
             self.store.want(game, platform_slug)
             if not settled_by_caller:
                 self.store.note_failure(game, platform_slug, item.detail)
@@ -4974,6 +5080,9 @@ class ROMarr:
             result["error"] = failure_detail
             if nzb_refused:
                 result["nzb_refused"] = True
+            if not settled_by_caller:
+                # Counted on Wanted here: `request` must not count it again.
+                result["attempt_counted"] = True
         return result
 
     def push_release(self, body) -> tuple[int, dict]:
@@ -4992,6 +5101,7 @@ class ROMarr:
         if platform is None:
             return 400, {"ok": False, "error": f"unknown platform: {push.platform!r}"}
         result = self.grab(push.release(), push.game, platform.slug, manual=True)
+        result.pop("attempt_counted", None)
         out = {**result, "title": push.title, "game": push.game,
                "protocol": push.protocol, "platform": platform.slug}
         return (200 if result.get("ok") else 400), out
@@ -5037,7 +5147,8 @@ class ROMarr:
         pick = Release(title=label, size=0, seeders=0, categories=(1000,),
                        download_url=link.url, protocol=lane.protocol,
                        indexer=f"arcade-punks:{link.kind}")
-        result = self._submit_grab(lane, pick, game, platform.slug, True, "", None)
+        result = self._submit_grab(lane, pick, game, platform.slug, True, "", None, paced=False)
+        result.pop("attempt_counted", None)
         if not result.get("ok") and lane.last_error:
             result["error"] = lane.last_error
         return {**out, **result, "queued": bool(result.get("ok")),
@@ -5700,7 +5811,9 @@ class ROMarr:
                 "error": ("could not determine which platform this release "
                           "belongs to -- choose a platform and grab again"),
             }
-        return self.grab(release, game, resolved.slug, manual=True)
+        result = self.grab(release, game, resolved.slug, manual=True)
+        result.pop("attempt_counted", None)
+        return result
 
     def download_clients(self) -> list[dict]:
         """Every client, what it speaks, and whether it answers.

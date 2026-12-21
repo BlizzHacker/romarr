@@ -47,6 +47,7 @@ import logging
 import math
 import threading
 import time
+from urllib.parse import urlsplit
 
 #: Seconds an indexer is backed off at each escalation level (Sonarr's EscalationBackOff).
 PERIODS = (0, 60, 5 * 60, 15 * 60, 30 * 60, 60 * 60,
@@ -228,3 +229,67 @@ class IndexerStatus:
         if not blocked:
             return list(releases)
         return [r for r in releases if getattr(r, "indexer", "") not in blocked]
+
+
+class GrabPacer:
+    """At most one grab every ``interval`` seconds per host, as Sonarr paces them.
+
+    Sonarr's DownloadService waits before every grab whose link is not a
+    magnet (RateLimitService.WaitAndPulse, two seconds per host), so a burst
+    of grabs -- an RSS pass, a Wanted sweep, a request falling through to its
+    next release -- reaches an indexer, or the Prowlarr in front of it, one
+    at a time. Each caller takes the next free slot under the lock and waits
+    for it outside the lock, so concurrent grabs queue in order.
+    """
+
+    def __init__(self, interval: float = 2.0, clock=time.monotonic, sleep=time.sleep):
+        """``clock`` and ``sleep`` are injectable for tests."""
+        self.interval = interval
+        self._clock = clock
+        self._sleep = sleep
+        self._lock = threading.Lock()
+        self._next: dict[str, float] = {}
+        self._started: dict[str, float] = {}
+
+    def _host(self, url: str) -> str:
+        """The host a link reaches, or "" for one that is not paced."""
+        try:
+            parts = urlsplit(str(url or ""))
+        except ValueError:
+            return ""
+        host = (parts.hostname or "").lower()
+        if parts.scheme.lower() not in ("http", "https") or not host or self.interval <= 0:
+            return ""
+        return host
+
+    def _take(self, book: dict[str, float], host: str) -> float:
+        """Reserve ``host``'s next slot in ``book`` and wait for it; the seconds waited."""
+        with self._lock:
+            now = self._clock()
+            slot = max(now, book.get(host, now))
+            book[host] = slot + self.interval
+            # Hosts whose slots have all passed need no memory.
+            for done in [h for h, at in book.items() if at <= now]:
+                del book[done]
+        delay = slot - now
+        if delay > 0:
+            self._sleep(delay)
+        return max(0.0, delay)
+
+    def wait(self, url: str) -> float:
+        """Wait for this host's next slot; returns the seconds waited.
+
+        Called before a grab takes any lock, so waiting holds nothing up.
+        """
+        host = self._host(url)
+        return self._take(self._next, host) if host else 0.0
+
+    def start(self, url: str) -> float:
+        """Called as the grab reaches the host; returns the seconds waited.
+
+        After ``wait``, this waits only when the grab was held up between the
+        two (two grabs queued behind the same lock reach the host together),
+        so the interval holds where it matters, at the request itself.
+        """
+        host = self._host(url)
+        return self._take(self._started, host) if host else 0.0

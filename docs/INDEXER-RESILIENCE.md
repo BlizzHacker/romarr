@@ -84,6 +84,20 @@ when their searches fail. Backoffs are kept by indexer name, as Prowlarr names
 its indexers, so give each directly configured indexer its own name: two that
 share one share a backoff.
 
+Grabs are paced as Sonarr paces them: at most one every two seconds per host,
+for every grab whose link is not a magnet, so an RSS pass, a Wanted sweep or a
+request falling through to its next release reaches an indexer one grab at a
+time. Links through Prowlarr all share its host, so they are paced together.
+The wait happens before the download client is contacted and holds no lock;
+the interval is held again as the grab reaches the host (after a request's
+dispatch claim, right before the fetch), which waits only for a grab held up
+since, so two grabs that queued behind the same lock do not reach the host
+together. An automatic grab whose indexer started backing off while it waited
+is not sent: it ends as a refused one would, and a request moves on to its
+next release; between releases the peer can still cancel it, and a restart
+there fails it, the refusal still counted on Wanted. A grab chosen by hand is
+sent regardless.
+
 Unlike the search cooldown, this is saved with ROMarr's state (the state file,
 or the database row when `ROMARR_DATABASE_URL` is set), so a restart does not
 send the next grab straight back to an indexer that asked ROMarr to wait; a
