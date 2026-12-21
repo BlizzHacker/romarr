@@ -139,7 +139,8 @@ from .notify import (ON_BAD_DUMP, ON_FAILURE, Message, Notifier,
 from .profiles import Blocklist, ReleaseProfile, release_id, scoped_path
 from .upgrade import MANUAL_EXTENSIONS, is_upgrade, normalise_tag, scan as scan_directory
 from .metadata import (Metadata, calendar as metadata_calendar,
-                       igdb_catalog_config, igdb_catalog_platforms, igdb_catalog_search)
+                       igdb_alternative_titles_for, igdb_catalog_config,
+                       igdb_catalog_platforms, igdb_catalog_search)
 from .metadata import discover as metadata_discover
 from .metadata import browse_platform as metadata_browse_platform
 from .metadata import lookup_key as metadata_lookup_key, rawg_platforms
@@ -163,8 +164,8 @@ LIST_SECRETS = ("api_key", "openxbl_key", "npsso", "itchio_key",
                 "epic_code", "epic_refresh", "ea_token",
                 "battlenet_cookie", "battlenet_json", "humble_cookie")
 from .scheduler import RetryJobSoon, Scheduler, next_search_due
-from .selection import (Release, best_release, clean_group_name, infer_platform,
-                        judge, protocol_rank, score,
+from .selection import (Release, best_release, clean_aliases, clean_group_name,
+                        infer_platform, judge, protocol_rank, score,
                         collection_content_kind, collection_content_refusal,
                         is_xbox360_add_on, package_class)
 from .game_packages import (BASE, DEFAULT_PARTS, GAME_FOLDER_LIBRARIES, PACKAGE_PLATFORMS, PARTS,
@@ -558,8 +559,105 @@ def _identity_row(info) -> dict:
         "developer": info.developer, "screenshot_url": info.screenshot_url,
         "marquee_url": info.marquee_url,
         "source": info.source, "source_url": info.source_url, "matched_by": info.matched_by,
+        "alternative_titles": _clean_alternative_titles(
+            getattr(info, "alternative_titles", ()) or ()),
         "identified_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
+
+
+#: Most provider-listed other names kept on one stored identity (#744).
+_ALT_TITLE_CAP = 24
+
+#: Most manual "Additional titles" one game can carry, and their length.
+ADDITIONAL_TITLES_MAX = 10
+ADDITIONAL_TITLE_CHARS = 200
+
+#: Most alias titles a search adds beyond the title itself (#744). Every term
+#: is one more query to every indexer, so the fan-out stays small.
+ALIAS_SEARCH_TERMS = 4
+
+
+def _clean_alternative_titles(raw) -> list[dict]:
+    """Provider-listed other names as `[{"name", "region"}]`, for storage.
+
+    Accepts dicts with `name`/`region` or bare strings, drops blanks and
+    case-insensitive duplicates, caps text and count. Always JSON-ready.
+    """
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in raw if isinstance(raw, (list, tuple)) else ():
+        if isinstance(item, str):
+            name, region = item, ""
+        elif isinstance(item, dict):
+            name, region = item.get("name"), item.get("region")
+        else:
+            continue
+        if not isinstance(name, str):
+            continue
+        name = " ".join(name.split())[:200]
+        if not name or name.casefold() in seen:
+            continue
+        seen.add(name.casefold())
+        out.append({"name": name,
+                    "region": region.strip()[:60] if isinstance(region, str) else ""})
+        if len(out) >= _ALT_TITLE_CAP:
+            break
+    return out
+
+
+def clean_additional_titles(raw) -> list[str]:
+    """The manual "Additional titles" of a game, validated (#744).
+
+    A list of strings, or one string with one title per line or separated
+    by `;`. Raises ValueError for anything else or for too many / too long.
+    """
+    if isinstance(raw, str):
+        raw = [part for line in raw.splitlines() for part in line.split(";")]
+    if not isinstance(raw, list) or not all(isinstance(t, str) for t in raw):
+        raise ValueError("additional_titles is a list of strings")
+    out: list[str] = []
+    for title in raw:
+        title = " ".join(title.split())
+        if not title:
+            continue
+        if len(title) > ADDITIONAL_TITLE_CHARS:
+            raise ValueError(f"each additional title is at most {ADDITIONAL_TITLE_CHARS} characters")
+        if title.casefold() not in {t.casefold() for t in out}:
+            out.append(title)
+    if len(out) > ADDITIONAL_TITLES_MAX:
+        raise ValueError(f"at most {ADDITIONAL_TITLES_MAX} additional titles")
+    return out
+
+
+#: IGDB region names as the `preferred_regions` setting spells them.
+_REGION_ALIASES = {"north america": "usa", "worldwide": "world"}
+
+
+def order_alias_titles(manual, provider, preferred_regions=()) -> list[str]:
+    """A game's alias titles in the order they are worth trying (#744).
+
+    Manual titles first (the operator said so), then provider-listed
+    localized titles whose region is in `preferred_regions` (in that
+    order), then every other provider title. Deduplicated case-insensitively.
+    """
+    wanted = [str(r).strip().casefold() for r in preferred_regions or () if str(r).strip()]
+
+    def rank(item: dict) -> int:
+        region = str(item.get("region") or "").strip().casefold()
+        region = _REGION_ALIASES.get(region, region)
+        return wanted.index(region) if region in wanted else len(wanted)
+
+    rows = _clean_alternative_titles(provider)
+    ordered = [*(m for m in manual or () if isinstance(m, str)),
+               *(row["name"] for row in sorted(rows, key=rank))]
+    out: list[str] = []
+    seen: set[str] = set()
+    for title in ordered:
+        title = " ".join(title.split())
+        if title and title.casefold() not in seen:
+            seen.add(title.casefold())
+            out.append(title)
+    return out
 
 
 def _requested_for(queue_item) -> str:
@@ -604,6 +702,9 @@ def _catalog_identity(raw) -> dict:
     if isinstance(genres, list):
         out["genres"] = [g.strip()[:60] for g in genres
                          if isinstance(g, str) and g.strip()][:20]
+    alternatives = _clean_alternative_titles(raw.get("alternative_titles"))
+    if alternatives:
+        out["alternative_titles"] = alternatives
     rating = raw.get("rating")
     # Discover normalizes its providers to 0..5, while identities use 0..10.
     if isinstance(rating, (int, float)) and not isinstance(rating, bool) and 0 <= rating <= 5:
@@ -3884,13 +3985,15 @@ class ROMarr:
         favoured = self._preferred_group(game, platform)
         profile = self.profile_for(platform)
         dat_entry = self._dat_entry_for(platform)
+        aliases = self._title_aliases(game, platform)
         pick = best_release(releases, game, platform,
                            profile=profile, blocklist=self.blocklist,
                            parts=asked, preferred_group=favoured,
-                           dat_entry=dat_entry)
+                           dat_entry=dat_entry, aliases=aliases)
         scored = sorted(
             ((score(r, game, platform, profile=profile, parts=asked,
-                    preferred_group=favoured, dat_entry=dat_entry), r)
+                    preferred_group=favoured, dat_entry=dat_entry,
+                    aliases=aliases), r)
              for r in releases),
             key=lambda pair: (pair[0] <= 0, protocol_rank(pair[1], profile), -pair[0]))
         # Which indexers actually contributed, and how many of their results
@@ -4162,6 +4265,16 @@ class ROMarr:
             searches = [pool.submit(search_term, game), hub_search]
             if platform is not None:
                 searches.insert(1, pool.submit(search_term, f"{game} {platform.name}"))
+            # The game's other titles (#744): a German-only dump is named
+            # "Pokemon - Schwarze Edition", which no query for "Pokemon Black
+            # Version" finds. Bare titles only, at most ALIAS_SEARCH_TERMS, so
+            # one game never multiplies into a dozen queries per indexer.
+            extra = 0
+            for alias in clean_aliases(game, self._title_aliases(game, platform)):
+                if extra >= ALIAS_SEARCH_TERMS:
+                    break
+                extra += 1
+                searches.insert(-1, pool.submit(search_term, alias))
         seen: set[tuple[str, str]] = set()
         merged = []
         for search in searches:
@@ -4183,6 +4296,28 @@ class ROMarr:
         if platform is None:
             return ""
         return self.store.preferred_group(game, platform.slug)
+
+    def _title_aliases(self, game: str, platform) -> list[str]:
+        """The game's other titles, for searching and matching (#744).
+
+        The operator's "Additional titles" first, then the provider-listed
+        alternative and localized names stored on its identity, localized
+        titles in a `preferred_regions` region ahead of the rest. Empty with
+        no platform (nothing is stored per game without one) or when the
+        store cannot be read: aliases widen a search, they never fail one.
+        """
+        if platform is None or not game:
+            return []
+        try:
+            meta = self.store.game_meta(platform.slug, game) or {}
+            identity = meta.get("identity") if isinstance(meta.get("identity"), dict) else {}
+            regions = self.store.settings.get("preferred_regions") or ()
+            return order_alias_titles(meta.get("additional_titles") or [],
+                                      identity.get("alternative_titles") or [],
+                                      regions if isinstance(regions, (list, tuple)) else ())
+        except Exception:                          # noqa: BLE001 - enhancement only
+            log.debug("alias titles for %r could not be read", game, exc_info=True)
+            return []
 
     def _request_parts(self, game: str, platform, parts=None):
         """What a request wants (base, update, DLC) on a package platform; None elsewhere.
@@ -4230,7 +4365,8 @@ class ROMarr:
         pick = best_release(releases, game, platform,
                            profile=self.profile_for(platform), blocklist=self.blocklist,
                            parts=asked, preferred_group=self._preferred_group(game, platform),
-                           dat_entry=self._dat_entry_for(platform))
+                           dat_entry=self._dat_entry_for(platform),
+                           aliases=self._title_aliases(game, platform))
         if pick is None:
             item = QueueItem(game, platform.slug, "", 0, "failed",
                              f"no usable release among {len(releases)} result(s)",
@@ -4612,7 +4748,8 @@ class ROMarr:
                                 profile=self.profile_for(platform_slug), parts=asked,
                                 preferred_group=self.store.preferred_group(
                                     game, platform_slug),
-                                dat_entry=self._dat_entry_for(resolve(platform_slug))).why()
+                                dat_entry=self._dat_entry_for(resolve(platform_slug)),
+                                aliases=self._title_aliases(game, resolve(platform_slug))).why()
             except Exception:
                 reasons = ()
             self.notify(grabbed(pick.title, platform_slug,
@@ -4751,6 +4888,7 @@ class ROMarr:
         judged = []
         parts_for = {}   # one Wanted lookup per platform, not per release
         group_for = {}
+        aliases_for = {}
         for r in releases:
             inferred = platform or infer_platform(r)
             plat_prof = self.profile_for(inferred)
@@ -4758,11 +4896,13 @@ class ROMarr:
             if slug not in parts_for:
                 parts_for[slug] = self._request_parts(game, inferred)
                 group_for[slug] = self._preferred_group(game, inferred)
+                aliases_for[slug] = self._title_aliases(game, inferred)
             judged.append((judge(r, game, inferred,
                                  profile=plat_prof, blocklist=self.blocklist,
                                  parts=parts_for[slug],
                                  preferred_group=group_for[slug],
-                                 dat_entry=self._dat_entry_for(inferred)), r,
+                                 dat_entry=self._dat_entry_for(inferred),
+                                 aliases=aliases_for[slug]), r,
                            protocol_rank(r, plat_prof)))
         want_kind = release_classifier.wanted_kind(game)
         judged.sort(key=lambda row: (not row[0].accepted, row[2], -row[0].points,
@@ -6324,6 +6464,7 @@ class ROMarr:
                           "cover": row.get("coverUrl") or "",
                           "summary": row.get("summary") or "",
                           "genres": row.get("genres") or [],
+                          "alternative_titles": row.get("alternativeTitles") or [],
                           "options": options})
         return {"configured": True, "items": items}
 
@@ -6353,12 +6494,54 @@ class ROMarr:
         known = _catalog_identity(identity)
         if known:
             self.store.set_game_identity(platform.slug, game, known, fill_only=True)
+        if not known.get("alternative_titles"):
+            self._learn_alternative_titles(game, platform.slug)
         self.store.record(Event(kind="wanted", game=game, platform=platform.slug,
                                 detail="added to Wanted" + ("" if monitored else " (unmonitored)")))
         result = {"ok": True, "state": "monitored" if monitored else "unmonitored"}
         if search:
             result["search"] = self.request(game, platform.slug)
         return result
+
+    def _learn_alternative_titles(self, game: str, slug: str, *, wait: bool = False) -> None:
+        """Ask IGDB, in the background, for a newly wanted game's other names (#744).
+
+        Stored on the game's identity (`alternative_titles`, fill-only) so
+        search and matching can use localized titles. Skipped without IGDB
+        credentials or when the identity already lists them. Runs on the
+        single identify worker, behind IGDB's own rate gate, so adding games
+        never waits on IGDB. A failure only means no aliases.
+        """
+        try:
+            cfg = igdb_catalog_config(self.store.list_items("metadata_providers"))
+        except Exception:                          # noqa: BLE001 - enhancement only
+            cfg = None
+        if cfg is None:
+            return
+        identity = (self.store.game_meta(slug, game) or {}).get("identity") or {}
+        if isinstance(identity, dict) and identity.get("alternative_titles"):
+            return
+
+        def job():
+            try:
+                titles = _clean_alternative_titles(igdb_alternative_titles_for(cfg, game))
+                if titles:
+                    self.store.set_game_identity(slug, game, {"alternative_titles": titles},
+                                                 fill_only=True)
+            except Exception:                      # noqa: BLE001 - enhancement only
+                log.debug("alternative titles for %r could not be fetched", game, exc_info=True)
+
+        with self._lock:
+            pool = getattr(self, "_identify_pool", None)
+            if pool is None:
+                pool = self._identify_pool = ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="romarr-identify")
+        try:
+            future = pool.submit(job)
+        except RuntimeError:                       # interpreter shutting down
+            return
+        if wait:
+            future.result(timeout=30)
 
     def game_detail(self, platform_slug: str, game_id: str = "", title: str = "",
                     source: str = "", library_id: str = "") -> dict:
@@ -13816,7 +13999,8 @@ class ROMarr:
                                parts=(self._request_parts(item.game, platform, item.parts)
                                       if item.parts else None),
                                preferred_group=item.preferred_group or "",
-                               dat_entry=self._dat_entry_for(platform))
+                               dat_entry=self._dat_entry_for(platform),
+                               aliases=self._title_aliases(item.game, platform))
             if pick is None or not pick.download_url:
                 continue
             result = self._automatic_grab(pick, item.game, platform.slug)
@@ -20627,12 +20811,15 @@ def make_handler(service: ROMarr):
                 if not platform or not game:
                     return self._json(400, {"error": "platform and game are required"})
                 try:
+                    titles = body.get("additional_titles")
                     meta = service.store.set_game_meta(
                         platform, game,
                         status=body.get("status"),
                         rating=body.get("rating"),
                         notes=body.get("notes"),
-                        preferred_version=body.get("preferred_version"))
+                        preferred_version=body.get("preferred_version"),
+                        additional_titles=(None if titles is None
+                                           else clean_additional_titles(titles)))
                 except ValueError as exc:
                     return self._json(400, {"error": str(exc)})
                 return self._json(200, meta)

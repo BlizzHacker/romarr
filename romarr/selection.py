@@ -845,6 +845,106 @@ def title_matches(release_title: str, wanted: str) -> bool:
     return stripped != release_title and bool(stripped.strip()) and _title_matches_raw(stripped, wanted)
 
 
+#: Most alias titles (#744) one judgement weighs. A game's manual and
+#: provider-listed other names together rarely pass a handful; the cap keeps a
+#: provider that lists dozens from turning every release into dozens of
+#: title comparisons.
+MAX_ALIAS_TITLES = 16
+
+#: An alias needs at least this many letters/digits to be weighed. IGDB lists
+#: abbreviations ("SMB", "FF") that would otherwise name far too much.
+_MIN_ALIAS_CHARS = 4
+
+
+def clean_aliases(wanted: str, aliases=None) -> tuple[str, ...]:
+    """The alias titles worth matching against, in order (#744).
+
+    Accepts strings or `{"name": ...}` dicts. Drops blanks, duplicates
+    (compared on normalised tokens), the wanted title itself, and aliases
+    with fewer than `_MIN_ALIAS_CHARS` letters/digits. At most
+    `MAX_ALIAS_TITLES` are kept.
+    """
+    if not aliases:
+        return ()
+    if isinstance(aliases, (str, dict)):
+        aliases = (aliases,)
+    seen = {_normalise(_prepare_core(wanted or ""))}
+    out: list[str] = []
+    for alias in aliases:
+        name = alias.get("name") if isinstance(alias, dict) else alias
+        if not isinstance(name, str):
+            continue
+        name = " ".join(name.split())[:200]
+        key = _normalise(_prepare_core(name))
+        if not key or key in seen or len(key.replace(" ", "")) < _MIN_ALIAS_CHARS:
+            continue
+        seen.add(key)
+        out.append(name)
+        if len(out) >= MAX_ALIAS_TITLES:
+            break
+    return tuple(out)
+
+
+def matched_title(release_title: str, wanted: str, aliases=None, *,
+                  packaged: bool = False) -> str:
+    """Which requested title a release names: `wanted`, an alias, or "".
+
+    The wanted title is always tried first, so adding aliases never changes
+    the reading of a release that already matched. Each alias goes through
+    the same `title_matches` rules (sequel numbers, crossovers, subtitles),
+    so an alias widens *which name* is accepted, never *how loosely*.
+    """
+    if title_matches(release_title, wanted) or (
+            packaged and _package_title_matches(release_title, wanted)):
+        return wanted
+    for title in clean_aliases(wanted, aliases):
+        if (title_matches(release_title, title) or (
+                packaged and _package_title_matches(release_title, title))) \
+                and _alias_tail_has_no_sequel(release_title, title):
+            return title
+    return ""
+
+
+#: Words after which a number is a revision, disc or part, not a sequel.
+_ALIAS_NUMBER_QUALIFIERS = frozenset({"rev", "v", "ver", "disc", "disk",
+                                      "cd", "dvd", "part", "side", "vol", "volume"})
+
+
+def _alias_tail_has_no_sequel(release_title: str, alias: str) -> bool:
+    """Whether some reading of the release names `alias` with no sequel after it.
+
+    The base matcher tolerates unseparated words after the title, which is
+    right for the canonical name and too loose for a provider's short alias:
+    IGDB lists "Pokemon Black" for Pokemon Black Version, and that must not
+    accept "Pokemon Black Version 2". So for an alias match, a sequel number
+    (2-19, 0, 64, x, or a folded Roman numeral) anywhere in the unbracketed
+    title after the alias rejects it -- unless it follows a revision/disc
+    word ("Rev 2", "Disc 2").
+    """
+    a_tokens = _canonical_tokens(_normalise(_prepare_core(alias)).split())
+    if not a_tokens:
+        return False
+    readings = [release_title]
+    stripped = _RELEASE_NUMBER_PREFIX_RE.sub("", release_title, count=1)
+    if stripped != release_title and stripped.strip():
+        readings.append(stripped)
+    n = len(a_tokens)
+    for reading in readings:
+        core = _prepare_core(reading)
+        folded = unicodedata.normalize("NFKD", core).encode("ascii", "ignore").decode("ascii")
+        r_tokens = _canonical_tokens(_ALPHA_NUM_TOKEN_RE.findall(folded.lower()))
+        for start in range(len(r_tokens) - n + 1):
+            if r_tokens[start:start + n] != a_tokens:
+                continue
+            tail = r_tokens[start + n:]
+            if not any(tok in _SEQUEL_NEXT_TOKENS
+                       and not (i and tail[i - 1] in _ALIAS_NUMBER_QUALIFIERS
+                                and tok not in ("x", "64"))
+                       for i, tok in enumerate(tail)):
+                return True
+    return False
+
+
 def _title_matches_raw(release_title: str, wanted: str) -> bool:
     """Whether a release plausibly IS the requested game.
 
@@ -1048,7 +1148,7 @@ def _is_dat_entry(title: str, dat_entry, platform: Platform | None = None) -> bo
 def judge(release: Release, wanted: str,
           platform: Platform | None = None, *,
           profile=None, blocklist=None, parts=None,
-          preferred_group: str = "", dat_entry=None) -> Judgement:
+          preferred_group: str = "", dat_entry=None, aliases=None) -> Judgement:
     """Rank a release and record why. Higher is better; negative means no.
 
     `profile` and `blocklist` are operator policy and are applied before any
@@ -1070,6 +1170,11 @@ def judge(release: Release, wanted: str,
     naming another system: No-Intro files re-release dumps under the
     original console with a trailing "(Switch)" or "(Wii U Virtual
     Console)", and the DAT is the authority imports verify against (#506).
+
+    `aliases` are the game's other titles (#744): manual "Additional titles"
+    and provider-listed localized names. A release naming one of them passes
+    the title gate, and the rest of the judgement then reads the release
+    against the title it named. See `matched_title`.
     """
     content_refusal = collection_content_refusal(release)
     if content_refusal:
@@ -1092,9 +1197,12 @@ def judge(release: Release, wanted: str,
         if all(4000 <= c < 5000 for c in release.categories):
             return Judgement(-300, verdict="a PC release (PC categories)")
     packaged = platform is not None and platform.slug in PACKAGE_PLATFORMS
-    if not (title_matches(release.title, wanted)
-            or (packaged and _package_title_matches(release.title, wanted))):
+    named = matched_title(release.title, wanted, aliases, packaged=packaged)
+    if not named:
         return Judgement(-500, verdict=f"title does not match {wanted!r}")
+    # The release names an alias: every later rule (demo, foreign markers,
+    # package parts) reads it against that alias, the title it actually uses.
+    wanted = named
     demo = demo_refusal(release.title, wanted)
     if demo:
         return Judgement(-1000, verdict=demo)
@@ -1586,11 +1694,11 @@ def _size_floor(platform: Platform) -> int:
 
 def score(release: Release, wanted: str, platform: Platform | None = None,
           *, profile=None, blocklist=None, parts=None, preferred_group: str = "",
-          dat_entry=None) -> int:
+          dat_entry=None, aliases=None) -> int:
     """Rank a release. Higher is better; negative means "do not take this"."""
     return judge(release, wanted, platform, profile=profile, blocklist=blocklist,
                  parts=parts, preferred_group=preferred_group,
-                 dat_entry=dat_entry).points
+                 dat_entry=dat_entry, aliases=aliases).points
 
 
 def explain(release: Release, wanted: str,
@@ -1620,12 +1728,17 @@ def protocol_rank(release: Release, profile) -> int:
 def best_release(releases: list[Release], wanted: str,
                  platform: Platform | None = None, *,
                  profile=None, blocklist=None, parts=None,
-                 preferred_group: str = "", dat_entry=None) -> Release | None:
-    """The highest-scoring usable release, or None if nothing qualifies."""
+                 preferred_group: str = "", dat_entry=None,
+                 aliases=None) -> Release | None:
+    """The highest-scoring usable release, or None if nothing qualifies.
+
+    `aliases` are the game's other titles; see `judge`.
+    """
+    aliases = clean_aliases(wanted, aliases)
     ranked = [(judge(r, wanted, platform, profile=profile,
                      blocklist=blocklist, parts=parts,
                      preferred_group=preferred_group,
-                     dat_entry=dat_entry).points, r) for r in releases]
+                     dat_entry=dat_entry, aliases=aliases).points, r) for r in releases]
     ranked = [(s, r) for s, r in ranked if s > 0]
     if not ranked:
         return None
