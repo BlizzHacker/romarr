@@ -753,6 +753,9 @@ def _prepare_core(text: str) -> str:
     return _strip_articles(stripped)
 
 
+_RELEASE_NUMBER_PREFIX_RE = re.compile(r"^\s*\d{1,5}\s+-\s+")
+
+
 def _prefix_is_platform(core: str, r_tokens: list[str], start: int) -> bool:
     """Whether tokens before `start` represent a platform prefix rather than game text."""
     if start == 0:
@@ -829,6 +832,20 @@ def _trailing_subtitle_is_allowed(folded_core: str, spans: list[re.Match[str]], 
 
 
 def title_matches(release_title: str, wanted: str) -> bool:
+    """Whether a release plausibly IS the requested game.
+
+    Tries the release title as written first. If that fails and the title
+    starts with a set-list number (``1456 - Game (Germany)``), it tries again
+    with the number removed, so titles like ``1942 - The Battle of Midway``
+    keep their raw reading and the number cannot shift other rules.
+    """
+    if _title_matches_raw(release_title, wanted):
+        return True
+    stripped = _RELEASE_NUMBER_PREFIX_RE.sub("", release_title, count=1)
+    return stripped != release_title and bool(stripped.strip()) and _title_matches_raw(stripped, wanted)
+
+
+def _title_matches_raw(release_title: str, wanted: str) -> bool:
     """Whether a release plausibly IS the requested game.
 
     Compares contiguous token sequences after stripping known file extensions,
