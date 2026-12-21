@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from romarr.openapi import DESCRIPTIONS, UNDOCUMENTED, served_routes, spec
 
 
@@ -69,3 +71,11 @@ def test_lxc_channel_check_documents_no_build_conflict():
     schema = response["content"]["application/json"]["schema"]
     assert set(schema["required"]) == {"ok", "error"}
     assert schema["properties"]["code"]["enum"] == ["no_channel_build"]
+
+
+@pytest.mark.parametrize("route", ["/api/v1/hub/host-companion", "/api/v1/systems/romm-on-demand"])
+def test_local_companion_is_not_an_openapi_client_contract(route):
+    # Both need a local-play session cookie over loopback HTTPS and refuse API
+    # keys and Authorization headers, so they must not inherit ApiKey/Bearer.
+    assert route in served_routes() and route in UNDOCUMENTED
+    assert route not in spec()["paths"]

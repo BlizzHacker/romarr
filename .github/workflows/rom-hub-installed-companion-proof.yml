@@ -1,0 +1,55 @@
+name: ROM Hub installed companion SDK proof
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/rom-hub-installed-companion-proof.yml'
+      - 'scripts/stage_host_companion.py'
+      - 'scripts/stage_published_host_companion.py'
+      - 'scripts/check_installed_host_companion_sdk.py'
+
+permissions: {}
+
+jobs:
+  installed-sdk-proof:
+    # Validation only. Do not give arbitrary fork code the attestation reader.
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository &&
+            github.event.pull_request.head.ref == 'feat/romm-on-demand-local-play' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Verify public ROM Hub RC provenance and stage the inert descriptor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/rom-hub-installed-proof"
+          mkdir -p "$root/assets" "$root/staged/romarr"
+          cp romarr/host_companion.py "$root/staged/romarr/"
+          gh release download v0.1.0-rc.1 -R BlizzHacker/rom-hub -D "$root/assets" \
+            -p rom_hub-0.1.0rc1-py3-none-any.whl -p rom_hub-0.1.0rc1.tar.gz -p SHA256SUMS.txt
+          python scripts/stage_published_host_companion.py "$root/assets" "$root/staged/romarr"
+      - name: Check an offline clean SDK install without importing ROM Hub
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/rom-hub-installed-proof"
+          wheel="$root/assets/rom_hub-0.1.0rc1-py3-none-any.whl"
+          python -m venv "$root/venv"
+          "$root/venv/bin/python" -m pip --isolated install --no-index --no-deps --no-compile "$wheel"
+          "$root/venv/bin/python" -I scripts/check_installed_host_companion_sdk.py "$wheel"
+          {
+            echo '## ROM Hub installed SDK proof'
+            echo 'Clean installed SDK matches the attested reviewed public RC.'
+            echo 'Build-only receipt: no app launch, production pin, native library, signing or release.'
+          } >> "$GITHUB_STEP_SUMMARY"

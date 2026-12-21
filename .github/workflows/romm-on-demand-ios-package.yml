@@ -1,0 +1,28 @@
+name: RomM On Demand iPhone and iPad package smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'scripts/apple/romm_on_demand_package_smoke.sh'
+      - '.github/workflows/romm-on-demand-ios-package.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ios-abi-package:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Package unsigned ROMarr with the locked iOS ABI
+        run: bash scripts/apple/romm_on_demand_package_smoke.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ROMarr-iPhone-iPad-unsigned-ABI-smoke
+          path: ${{ runner.temp }}/romarr-ios-demand-proof/
+          if-no-files-found: error
+          retention-days: 7
