@@ -5692,12 +5692,26 @@ class ROMarr:
         cache_dir = self._dat_cache_dir()
         used: set = set()
 
-        def keep(parsed, label: str) -> None:
+        newest_by_name: dict = {}
+
+        def keep(parsed, label: str, mtime_ns: int = 0) -> None:
+            """Keep the highest version of each named DAT.
+
+            On a version tie the most recently modified file wins, so a DAT
+            re-downloaded with different options (BIOS, no flags) replaces the
+            old copy instead of losing to whichever file the walk found first.
+            """
             if parsed.games:
                 key = parsed.name.casefold() or label.casefold()
                 previous = loaded_by_name.get(key)
-                if previous is None or _dat_version_key(parsed.version) > _dat_version_key(previous.version):
+                if previous is None:
+                    better = True
+                else:
+                    new_v, old_v = _dat_version_key(parsed.version), _dat_version_key(previous.version)
+                    better = new_v > old_v or (new_v == old_v and mtime_ns > newest_by_name.get(key, 0))
+                if better:
                     loaded_by_name[key] = parsed
+                    newest_by_name[key] = mtime_ns
 
         for path in found:
             try:
@@ -5718,7 +5732,7 @@ class ROMarr:
                                         return dat_file.read().decode('utf-8', errors='replace')
                                 record = self._dat_record(cache_dir, used,
                                                           f"{stamp}\0{dat_name}", read)
-                                keep(dat_from_record(record), dat_name)
+                                keep(dat_from_record(record), dat_name, st.st_mtime_ns)
                     except (zipfile.BadZipFile, OSError) as zip_err:
                         log.warning("could not read zip %s: %s", path, zip_err)
                         continue
@@ -5727,7 +5741,7 @@ class ROMarr:
                     record = self._dat_record(
                         cache_dir, used, stamp,
                         lambda path=path: path.read_text(encoding="utf-8", errors="replace"))
-                    keep(dat_from_record(record), path.name)
+                    keep(dat_from_record(record), path.name, st.st_mtime_ns)
             except (OSError, ValueError) as exc:
                 log.warning("could not read %s: %s", path, exc)
         # Entries for DATs that are gone or changed would only grow the cache.

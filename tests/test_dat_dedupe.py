@@ -154,3 +154,41 @@ def test_numeric_versions_select_newest_across_loose_and_zip_dats(
     selected = service.dats.dats[0]
     assert selected.version == new_version
     assert set(selected.games) == {"Current"}
+
+
+@pytest.mark.parametrize("newer_name", ["a-new.dat", "z-new.dat"])
+def test_same_version_copy_prefers_the_newest_file(tmp_path, newer_name):
+    """A DAT re-downloaded with other options (same name and version) replaces the old copy."""
+    import os
+
+    service = _service(tmp_path)
+    root = tmp_path / "dats"
+    root.mkdir()
+    old_name = "z-old.dat" if newer_name == "a-new.dat" else "a-old.dat"
+    old = root / old_name
+    old.write_text(_xml("2026", "WithBios", "aa"))
+    os.utime(old, ns=(1_000_000_000, 1_000_000_000))
+    new = root / newer_name
+    new.write_text(_xml("2026", "NoBios", "bb"))
+    os.utime(new, ns=(2_000_000_000, 2_000_000_000))
+
+    assert service.reload_dats(str(root))["loaded"] == 1
+    games = service.dats.dats[0].games
+    assert "NoBios" in games and "WithBios" not in games
+
+
+def test_higher_version_still_wins_over_a_newer_file(tmp_path):
+    import os
+
+    service = _service(tmp_path)
+    root = tmp_path / "dats"
+    root.mkdir()
+    high = root / "high.dat"
+    high.write_text(_xml("2026", "Higher", "aa"))
+    os.utime(high, ns=(1_000_000_000, 1_000_000_000))
+    low = root / "low.dat"
+    low.write_text(_xml("2025", "Lower", "bb"))
+    os.utime(low, ns=(2_000_000_000, 2_000_000_000))
+
+    service.reload_dats(str(root))
+    assert "Higher" in service.dats.dats[0].games
