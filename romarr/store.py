@@ -876,7 +876,7 @@ class Store:
         if self.database is None:
             return
         with self._lock:
-            self._stopping = True
+            self._stopping = self.database.stopping = True
             try:
                 if self.tables is not None:
                     self._to_database(lambda: self.tables.last_save(self))

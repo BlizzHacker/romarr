@@ -54,15 +54,42 @@ def _storable(text: str) -> bool:
     return True
 
 
+#: What a key that is a digest starts with.
+_DIGEST = "sha256:"
+
+
 def key_for(text: str) -> str:
     """`text` as a primary key that means the same to every database.
 
     Almost always `text` itself. What a database would cut short, refuse, or
     take for another key (MariaDB ignores trailing spaces) becomes a digest.
+    So does what looks like one, so two texts never have the same key.
     """
-    if 0 < len(text) <= KEY_LENGTH and text == text.strip() and _storable(text):
+    if (0 < len(text) <= KEY_LENGTH and text == text.strip() and _storable(text)
+            and not text.startswith(_DIGEST)):
         return text
-    return "sha256:" + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    return _DIGEST + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+#: In a row that goes by a name: the name, when it cannot be the key as it is.
+#: And the row itself, when it has a field called like one of these.
+_NAME, _ROW = "~name", "~row"
+
+
+def named(name: str, fields: dict, *, say: bool = False) -> tuple[str, dict]:
+    """The key and fields that `fields` is stored under; with `say`, always with its name."""
+    key = key_for(name)
+    if _NAME in fields or _ROW in fields:
+        return key, {_NAME: name, _ROW: fields}
+    return key, {**fields, _NAME: name} if say or key != name else fields
+
+
+def unnamed(key: str, fields: dict) -> tuple[str, dict]:
+    """The name and fields `named` was given."""
+    if _ROW in fields:
+        return fields[_NAME], fields[_ROW]
+    return fields.get(_NAME, key), {
+        field: value for field, value in fields.items() if field != _NAME}
 
 
 def _parse_time(value: Any) -> datetime | None:

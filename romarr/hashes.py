@@ -376,6 +376,7 @@ class HashIndex:
             return
         self._certain = True
         self._changed.clear()
+        self._file.changed()
 
     def _write_rows(self, tx) -> tuple[int, int]:
         """Bring the table up to date; its new revision, and the last position in it."""

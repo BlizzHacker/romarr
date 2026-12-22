@@ -271,7 +271,9 @@ class SqliteTables:
         def alone(tx):
             self._file.touch(tx)
             return work(self._rows(tx))
-        return reach(lambda: self.database.run(alone))
+        result = reach(lambda: self.database.run(alone))
+        self._file.changed()
+        return result
 
     def exists(self) -> bool:
         """Whether anything was ever kept here. Creates nothing."""
@@ -287,10 +289,10 @@ class SqliteTables:
 
     def open(self) -> None:
         """With a database: move the file in, unless that was done. Raises when it cannot be."""
-        if self._ready or self.database is None:
+        if self.database is None or self._ready and not self._file.turned_up():
             return
         with self._opening:
-            if self._ready:
+            if self._ready and not self._file.turned_up():
                 return
             try:
                 self._settle()

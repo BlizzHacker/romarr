@@ -54,7 +54,16 @@ from .store import (
     _rows,
     title_key,
 )
-from .tables import Changes, Column, MirrorGroup, Table, WrittenSince, key_for
+from .tables import (
+    Changes,
+    Column,
+    MirrorGroup,
+    Table,
+    WrittenSince,
+    key_for,
+    named,
+    unnamed,
+)
 
 log = logging.getLogger(__name__)
 
@@ -144,9 +153,6 @@ MAPS: dict[str, Table] = {
         "cover_lookups", Column("checked", "real"), Column("term"), Column("revision", "int"),
         key_is_field=False),
 }
-#: In a by-name row: the name, when it cannot be the key as it is. And the row
-#: itself, when it has a field called that.
-_NAME, _ROW = "~name", "~row"
 
 STATE_TABLES = (SETTINGS, *LISTS.values(), *MAPS.values(), HISTORY, QUEUE, WANTED, SWITCH_JOBS,
                 INDEXER_STATUS)
@@ -585,15 +591,9 @@ def _list_rows(table: Table, rows: list[dict]) -> Iterable:
 def _named_rows(rows: dict[str, dict]) -> Iterable:
     """Rows that are looked up by name, with the name as the key."""
     for name, row in rows.items():
-        key = key_for(name)
-        if _NAME in row or _ROW in row:
-            row = {_NAME: name, _ROW: row}
-        elif key != name:
-            row = {**row, _NAME: name}
-        yield key, row, None
+        yield *named(name, row), None
 
 
 def _by_name(rows: list[tuple[str, dict]]) -> dict[str, dict]:
     """What `_named_rows` was given."""
-    return {fields.get(_NAME, key): fields.get(_ROW) or {
-        field: value for field, value in fields.items() if field != _NAME} for key, fields in rows}
+    return dict(unnamed(key, fields) for key, fields in rows)
