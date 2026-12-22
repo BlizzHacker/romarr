@@ -4931,7 +4931,12 @@ class ROMarr:
         if pacer is not None:
             pacer.start(getattr(pick, "download_url", ""))
         if not manual and self.store.replaced():
-            # Nothing is recorded: the state is the other instance's now.
+            # Nothing is recorded: the state is the other instance's now. Only
+            # memory says the request waits again, for when that one fails to
+            # start and gives the database back.
+            if external_request_id:
+                self.store.update_seerr_request(external_request_id, status="searching",
+                                                only_if_not_cancelled=True)
             return {"ok": False, "release": pick.title, "seeders": pick.seeders,
                     "error": "Another ROMarr has taken over the state database; "
                              "the release was not requested."}

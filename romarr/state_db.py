@@ -286,6 +286,7 @@ class StateDatabase:
         self._param = "?" if url.kind == "sqlite" else "%s"
         # What this instance signs the owner row with, once it has claimed.
         self._signature = ""
+        self._claimed = False
         self._ensure_table()
 
     # -- connection ---------------------------------------------------------
@@ -453,7 +454,9 @@ class StateDatabase:
         def take(cur):
             self._add_owner_row(cur)
             signers = self._signers(cur)
-            if self._signature not in signers:
+            # Gone from the list after a claim that stood: a later instance
+            # has started and forgotten this one. It stays the owner.
+            if self._signature not in signers and not self._claimed:
                 signers.append(self._signature)
                 self._put(cur, OWNER_ID, " ".join(signers))
             text = self._get(cur, ROW_ID)
@@ -466,7 +469,9 @@ class StateDatabase:
         while True:
             attempt += 1
             try:
-                return self._transaction(take)
+                text = self._transaction(take)
+                self._claimed = True
+                return text
             except Exception as err:
                 # Two claims adding the row at once can block each other on
                 # MariaDB. The server ends one and asks for it to be run again.

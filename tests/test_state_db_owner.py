@@ -24,7 +24,7 @@ from romarr.app import ROMarr, serve
 from romarr.downloaders import SabConfig, SABnzbd
 from romarr.selection import Release
 from romarr.state_db import ENV_VAR, StateDatabase, parse_url
-from romarr.store import StateUnreadable, Store
+from romarr.store import SeerrRequest, StateUnreadable, Store
 
 
 @pytest.fixture
@@ -218,6 +218,16 @@ def test_a_failed_start_does_not_disturb_one_that_succeeded(start):
     assert newest.replaced() is False
 
 
+def test_claiming_again_never_takes_the_database_from_a_later_instance(url):
+    """A start that has to read again claims twice; another may have started in between."""
+    first, later = StateDatabase(parse_url(url)), StateDatabase(parse_url(url))
+    first.claim()
+    later.claim()
+    StateDatabase.start_finished()
+    first.claim()
+    assert later.owned() and not first.owned()
+
+
 def test_nothing_is_given_back_once_it_is_running(start):
     """An error long after the start must not wake the version it replaced."""
     first = start("a")
@@ -278,6 +288,8 @@ def test_a_takeover_while_a_grab_waits_stops_the_hand_off(tmp_path, url, start, 
     pick = Release(title="Super Metroid (USA)", size=3_000_000, seeders=0, categories=(1030,),
                    download_url="http://indexer.example/1.nzb", indexer="Busy Indexer",
                    protocol="usenet")
+    service.store.put_seerr_request(SeerrRequest(
+        external_request_id="r1", platform="snes", game="Super Metroid", status="searching"))
     taken = []
 
     def take_over():
@@ -290,7 +302,7 @@ def test_a_takeover_while_a_grab_waits_stops_the_hand_off(tmp_path, url, start, 
 
     if during == "search":
         monkeypatch.setattr(service, "_search_releases", search)
-        out = service._automatic_request("Super Metroid", "snes")
+        out = service._automatic_request("Super Metroid", "snes", "r1")
     else:
         monkeypatch.setattr(service.grab_pacer, "wait", lambda _url: take_over())
         out = service._automatic_grab(pick, "Super Metroid", "snes")
@@ -298,6 +310,7 @@ def test_a_takeover_while_a_grab_waits_stops_the_hand_off(tmp_path, url, start, 
     assert "taken over" in out["error"]
     client.add.assert_not_called()
     assert service.queue == []
+    assert service.store.get_seerr_request("r1").status == "searching", "it can still be sent"
 
 
 def test_a_first_move_never_replaces_what_another_instance_has_saved(start, url, tmp_path):
