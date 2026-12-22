@@ -22,6 +22,7 @@ import time
 import xml.etree.ElementTree as ET
 import zlib
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -529,6 +530,11 @@ class BuiltinNzbClient:
     def last_error(self, value: str) -> None:
         self._added.error = str(value or "")
 
+    @property
+    def unrecorded(self) -> str:
+        """Why the last `add` on this thread could not note its job, or "". Not the release's fault."""
+        return self._ledger.unrecorded
+
     #: The GrabRefusal from the last `add` on this thread, or None: the
     #: indexer's HTTP error or Newznab error document, as for SABnzbd.
     @property
@@ -751,6 +757,7 @@ class BuiltinNzbClient:
         del save_path
         self._added.refusal = None
         self._added.fetched = False
+        self._ledger.unrecorded = ""
         if not self.configured:
             self.last_error = "Standalone Usenet client is not configured"
             return False
@@ -769,7 +776,7 @@ class BuiltinNzbClient:
         job_dir.mkdir(parents=True, exist_ok=True)
         total_bytes = sum(seg.size for nf in nzb_files for seg in nf.segments)
 
-        self._ledger.upsert(job_id, {
+        if not self._ledger.record(job_id, {
             "name": name or safe_title,
             "status": "queued",
             "job_dir": str(job_dir),
@@ -780,7 +787,12 @@ class BuiltinNzbClient:
             "error": "",
             "release_fault": False,
             "created_at": time.time(),
-        })
+        }):
+            # Nothing would ever report or import a job that is in no list.
+            self.last_error = self._ledger.unrecorded
+            with suppress(OSError):
+                job_dir.rmdir()
+            return False
         self.last_job_id = job_id
         self.last_error = ""
         ctrl = register_job_control(self._ledger.path, job_id)

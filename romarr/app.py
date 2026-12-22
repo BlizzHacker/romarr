@@ -5101,6 +5101,10 @@ class ROMarr:
             if not ok and isinstance(client, TorBox):
                 release_fault = False
                 failure_detail = client.last_error or failure_detail
+            unrecorded = getattr(client, "unrecorded", "") if not ok else ""
+            if unrecorded and isinstance(unrecorded, str):
+                # ROMarr's own job list was in the way, not the release.
+                release_fault, failure_detail = False, unrecorded
             if not ok and type(client) is Transmission and pick.download_url.lower().startswith("magnet:"):
                 from .retained_collection import magnet_hash
                 try:

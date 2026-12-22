@@ -33,6 +33,7 @@ import threading
 import time
 import zipfile
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, quote, urljoin, urlsplit
@@ -459,6 +460,30 @@ def install_mdm(
 # ------------------------------------------------------------------ ledgers --
 
 
+class LedgerUnreadable(OSError):
+    """A job list is there and cannot be read, so its jobs are not known."""
+
+
+def read_ledger(path: Path, kind: type):
+    """The job list at `path`: a `kind` (list or dict), empty when there is no file yet.
+
+    Any other failure raises. Taken for an empty list, a file that is damaged
+    or on a share that is away for a moment would be replaced by the next job,
+    and downloads that are waiting would look dead.
+    """
+    try:
+        jobs = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return kind()
+    except OSError as err:
+        raise LedgerUnreadable(f"{path.name} could not be read ({type(err).__name__})") from None
+    except ValueError:
+        jobs = None     # The error's text could quote a link, and with it a key.
+    if not isinstance(jobs, kind):
+        raise LedgerUnreadable(f"{path.name} is damaged; restore it, or move it away to start a new one")
+    return jobs
+
+
 _LEDGER_LOCKS: dict[str, threading.RLock] = {}
 _LEDGER_LOCKS_GUARD = threading.Lock()
 _JOB_CONTROLS: dict[tuple[str, str], "_JobControl"] = {}
@@ -539,14 +564,48 @@ class _MdmLedger:
         key = _ledger_key(path)
         with _LEDGER_LOCKS_GUARD:
             self._lock = _LEDGER_LOCKS.setdefault(key, threading.RLock())
+        self._told = threading.local()
+
+    @property
+    def unrecorded(self) -> str:
+        """Why this thread's last `record` failed, or ""."""
+        return getattr(self._told, "why", "")
+
+    @unrecorded.setter
+    def unrecorded(self, why: str) -> None:
+        self._told.why = why
+
+    def record(self, job_id: str, fields: dict) -> bool:
+        """`upsert` a new job. False, with the reason in `unrecorded`, when it cannot be."""
+        self.unrecorded = ""
+        try:
+            self.upsert(job_id, fields)
+        except OSError as err:
+            self.unrecorded = f"the job could not be recorded: {err}"
+            log.warning("%s", self.unrecorded)
+        return not self.unrecorded
+
+    def ready(self) -> bool:
+        """Whether a job could be recorded now. If not, `unrecorded` says why."""
+        self.unrecorded = ""
+        try:
+            self.rows()
+        except LedgerUnreadable as err:
+            self.unrecorded = f"the job could not be recorded: {err}"
+            log.warning("%s", self.unrecorded)
+        return not self.unrecorded
 
     def _read_unlocked(self) -> dict[str, dict]:
+        return {str(k): v for k, v in read_ledger(self.path, dict).items() if isinstance(v, dict)}
+
+    def _find_unlocked(self, job_id: str) -> dict[str, dict]:
+        """The jobs, to look one up. None are found in a list that cannot be read, and
+        none is then written: a download that is running must not fail for it."""
         try:
-            raw = self.path.read_text(encoding="utf-8")
-            data = json.loads(raw)
-        except (OSError, ValueError):
+            return self._read_unlocked()
+        except LedgerUnreadable as err:
+            log.warning("%s; %s was left as it is", err, job_id)
             return {}
-        return {str(k): v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
 
     def _write_unlocked(self, data: dict[str, dict]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -576,7 +635,7 @@ class _MdmLedger:
     def update(self, job_id: str, fields: dict) -> dict | None:
         """Update an existing job row; return None without recreating it if removed."""
         with self._lock:
-            data = self._read_unlocked()
+            data = self._find_unlocked(job_id)
             if job_id not in data:
                 return None
             data[job_id].update(fields)
@@ -586,18 +645,19 @@ class _MdmLedger:
 
     def get(self, job_id: str) -> dict | None:
         with self._lock:
-            row = self._read_unlocked().get(job_id)
+            row = self._find_unlocked(job_id).get(job_id)
             return dict(row) if row is not None else None
 
     def remove(self, job_id: str) -> dict | None:
         with self._lock:
-            data = self._read_unlocked()
+            data = self._find_unlocked(job_id)
             removed = data.pop(job_id, None)
             if removed is not None:
                 self._write_unlocked(data)
             return dict(removed) if removed is not None else None
 
     def rows(self) -> list[dict]:
+        """Every job. Raises `LedgerUnreadable` rather than report none."""
         with self._lock:
             return [dict(v) for v in self._read_unlocked().values()]
 
@@ -1136,6 +1196,20 @@ class _MdmBaseClient:
         err_msg = (proc.stderr or proc.stdout or "").strip()
         raise MdmError(err_msg or f"MDM CLI exited with code {proc.returncode}")
 
+    @property
+    def unrecorded(self) -> str:
+        """Why the last `add` on this thread could not note its job, or "". Not the release's fault."""
+        return self._ledger.unrecorded
+
+    def _not_recorded(self, job_dir: str, staged: str = "") -> bool:
+        """Refuse a job that is in no list: nothing would ever report or import it."""
+        self.last_error = self._ledger.unrecorded
+        with suppress(OSError):
+            Path(job_dir).rmdir()
+        if staged:
+            Path(staged).unlink(missing_ok=True)
+        return False
+
     def _register_job(self, job_id: str) -> _JobControl:
         return register_job_control(self._ledger.path, job_id)
 
@@ -1365,7 +1439,7 @@ class MdmTorrentClient(_MdmBaseClient):
         safe_title = _safe_name(name or torrent_hash or tag, fallback=f"torrent-{tag}")
         job_dir = str(Path(self._save_path) / f"{safe_title}-{tag[:6]}")
         Path(job_dir).mkdir(parents=True, exist_ok=True)
-        self._ledger.upsert(job_id, {
+        if not self._ledger.record(job_id, {
             "tag": tag,
             "name": name or safe_title,
             "status": "queued",
@@ -1379,7 +1453,8 @@ class MdmTorrentClient(_MdmBaseClient):
             "error": "",
             "release_fault": False,
             "created_at": time.time(),
-        })
+        }):
+            return self._not_recorded(job_dir, torrent_file_path)
         self.last_job_id = job_id
         self.last_error = ""
         ctrl = self._register_job(job_id)
@@ -1448,11 +1523,15 @@ class MdmTorrentClient(_MdmBaseClient):
         torrent_hash: str = "",
         torrent_name: str = "",
     ) -> str:
-        """Create a persistent tracking id for a remote-mode torrent (even when pending)."""
+        """Create a persistent tracking id for a remote-mode torrent (even when pending).
+
+        "" when MDM gave no id of its own and the one made here could not be
+        recorded: nothing would ever find that torrent again.
+        """
         clean_rid = str(remote_id or "").strip()
         tag = secrets.token_hex(8)
         job_id = f"mdm-remote:{clean_rid}" if clean_rid else f"{TAG_PREFIX}{tag}"
-        self._ledger.upsert(job_id, {
+        recorded = self._ledger.record(job_id, {
             "mode": "remote",
             "tag": "" if clean_rid else tag,
             "remote_id": clean_rid,
@@ -1462,10 +1541,16 @@ class MdmTorrentClient(_MdmBaseClient):
             "status": "pending",
             "created_at": time.time(),
         })
-        return job_id
+        return job_id if recorded or clean_rid else ""
+
+    def _untracked(self) -> bool:
+        """Refuse a torrent MDM has taken but ROMarr could not record."""
+        self.last_error = f"MDM accepted the torrent, but {self._ledger.unrecorded}"
+        return False
 
     def add(self, url: str, *, save_path: str | None = None, name: str = "") -> bool:
         del save_path
+        self._ledger.unrecorded = ""
         if not self.configured:
             self.last_error = self._remote.rejected_reason or "Standalone MDM Torrent client is not configured"
             return False
@@ -1474,6 +1559,9 @@ class MdmTorrentClient(_MdmBaseClient):
             self.last_error = "missing torrent URL or magnet"
             return False
         if self._mode == "remote":
+            if not self._ledger.ready():
+                self.last_error = self._ledger.unrecorded
+                return False
             ok, job_id, err = self._remote.add_url(raw, category=self._category, start=True)
             if ok:
                 thash = magnet_hash(raw) if raw.lower().startswith("magnet:") else ""
@@ -1487,6 +1575,8 @@ class MdmTorrentClient(_MdmBaseClient):
                     self.last_job_id = self._record_remote_job(
                         remote_id="", name=name, torrent_hash=thash, torrent_name=tname,
                     )
+                    if not self.last_job_id:
+                        return self._untracked()
                 else:
                     self.last_job_id = ""
             else:
@@ -1503,6 +1593,7 @@ class MdmTorrentClient(_MdmBaseClient):
         return False
 
     def add_torrent_file(self, torrent_bytes: bytes, *, name: str = "") -> bool:
+        self._ledger.unrecorded = ""
         if not self.configured:
             self.last_error = self._remote.rejected_reason or "Standalone MDM Torrent client is not configured"
             return False
@@ -1511,6 +1602,9 @@ class MdmTorrentClient(_MdmBaseClient):
             self.last_error = "uploaded payload is not a valid .torrent file"
             return False
         if self._mode == "remote":
+            if not self._ledger.ready():
+                self.last_error = self._ledger.unrecorded
+                return False
             info_hash, torrent_name = _extract_torrent_metadata(raw)
             ok, job_id, err = self._remote.add_torrent(raw, category=self._category, start=True)
             if ok:
@@ -1520,6 +1614,8 @@ class MdmTorrentClient(_MdmBaseClient):
                     torrent_hash=info_hash,
                     torrent_name=torrent_name,
                 )
+                if not self.last_job_id:
+                    return self._untracked()
             else:
                 self.last_job_id = ""
             self.last_error = err
@@ -1822,6 +1918,7 @@ class MdmDirectClient(_MdmBaseClient):
 
     def add(self, url: str, *, save_path: str | None = None, name: str = "", headers: dict[str, str] | None = None) -> bool:
         del save_path
+        self._ledger.unrecorded = ""
         if not self.configured:
             self.last_error = self._remote.rejected_reason or "Standalone MDM Direct client is not configured"
             return False
@@ -1842,7 +1939,7 @@ class MdmDirectClient(_MdmBaseClient):
         safe_title = _safe_name(name or tag, fallback=f"direct-{tag}")
         job_dir = str(Path(self._save_path) / f"{safe_title}-{tag[:6]}")
         Path(job_dir).mkdir(parents=True, exist_ok=True)
-        self._ledger.upsert(job_id, {
+        if not self._ledger.record(job_id, {
             "tag": tag,
             "name": name or safe_title,
             "status": "queued",
@@ -1852,7 +1949,8 @@ class MdmDirectClient(_MdmBaseClient):
             "error": "",
             "release_fault": False,
             "created_at": time.time(),
-        })
+        }):
+            return self._not_recorded(job_dir)
         self.last_job_id = job_id
         self.last_error = ""
         ctrl = self._register_job(job_id)

@@ -50,10 +50,12 @@ from urllib.robotparser import RobotFileParser
 import requests
 
 from .mdm import (
+    LedgerUnreadable,
     MdmDirectClient,
     MdmDirectConfig,
     MdmTorrentClient,
     MdmTorrentConfig,
+    read_ledger,
 )
 from .nntp import BuiltinNzbClient, BuiltinNzbConfig, _origin_key
 
@@ -4843,6 +4845,12 @@ class _LedgerClient:
 
     LEDGER = ""
     _LEDGER_LABEL = "download"
+    _told = threading.local()
+
+    @property
+    def unrecorded(self) -> str:
+        """Why the last `add` on this thread could not note its job, or "". Not the release's fault."""
+        return getattr(self._told, "why", "")
 
     def _ledger_path(self) -> Path:
         return Path(self._config.save_path) / self.LEDGER
@@ -4857,13 +4865,8 @@ class _LedgerClient:
             return _LEDGER_LOCKS.setdefault(key, threading.Lock())
 
     def _read(self) -> list[dict]:
-        try:
-            rows = json.loads(self._ledger_path().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return []
-        if not isinstance(rows, list):
-            return []
-        return [r for r in rows if isinstance(r, dict)]
+        """Every job. Raises `LedgerUnreadable` rather than report none."""
+        return [r for r in read_ledger(self._ledger_path(), list) if isinstance(r, dict)]
 
     def _write(self, rows: list[dict]) -> bool:
         """Replace the ledger atomically. False (and a warning) if it failed."""
@@ -4882,19 +4885,27 @@ class _LedgerClient:
     def _append_job(self, url: str, row: dict) -> bool:
         """Record a job unless the same URL is already queued or done.
 
-        Returns False when the ledger could not be written, so the grab fails
-        where the operator can see it instead of leaving a queue row with no
-        job behind it (#510).
+        Returns False when the ledger could not be read or written, so the
+        grab fails where the operator can see it instead of leaving a queue row
+        with no job behind it (#510), or a ledger with no other jobs in it.
         """
         with self._ledger_lock():
-            rows = self._read()
+            try:
+                rows = self._read()
+            except LedgerUnreadable as err:
+                self._told.why = f"the job could not be recorded: {err}"
+                log.warning("%s", self._told.why)
+                return False
             if any(r.get("url") == url and r.get("state") in ("pending", "done")
                    for r in rows):
                 # Already queued or already here: the caller got what it asked for.
                 return True
             row.setdefault("id", uuid.uuid4().hex)
             rows.append(row)
-            return self._write(rows)
+            if self._write(rows):
+                return True
+            self._told.why = f"the job could not be recorded: {self.LEDGER} could not be written"
+            return False
 
     def active_downloads(self) -> list[dict]:
         """Jobs still waiting their turn or being fetched, as active downloads.
@@ -5098,6 +5109,7 @@ class SiteDownloader(_LedgerClient):
         here, so an operator finds out at grab time rather than discovering a
         queue row that quietly never moves.
         """
+        self._told.why = ""
         if not self.configured:
             return False
         if not str(url or "").lower().startswith(("http://", "https://")):
@@ -5393,6 +5405,7 @@ class HubDownloader(_LedgerClient):
     def add(self, url: str, *, save_path: str | None = None,
             name: str = "") -> bool:
         """Record a hub job. The plugin fetch happens in the next sweep."""
+        self._told.why = ""
         if not self.configured:
             return False
         if not str(url or "").startswith("hub://"):
