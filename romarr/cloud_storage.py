@@ -38,14 +38,7 @@ import requests
 from . import cloud_native as native
 from .cloud_rclone import AUTH_PORT, REMOTE_NAME, Authorizer, Rclone, RcloneError, fuse_available
 from .downloaders import SECRET_PLACEHOLDER
-try:
-    from .premium_hosts import HostAccountError, OneFichier, Rapidgator
-except ImportError:  # stripped from App Store bundle until rom-hub-hosters is installed
-    class HostAccountError(RuntimeError):
-        """Fallback when the optional premium hosters plugin is not installed."""
-
-    OneFichier = None  # type: ignore[assignment]
-    Rapidgator = None  # type: ignore[assignment]
+from .premium_hosts import HostAccountError, OneFichier, Rapidgator
 
 log = logging.getLogger(__name__)
 

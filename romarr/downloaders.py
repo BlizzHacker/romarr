@@ -49,46 +49,15 @@ from urllib.robotparser import RobotFileParser
 
 import requests
 
-try:
-    from .mdm import (
-        LedgerUnreadable,
-        MdmDirectClient,
-        MdmDirectConfig,
-        MdmTorrentClient,
-        MdmTorrentConfig,
-        read_ledger,
-    )
-except ImportError:  # stripped from App Store bundle until rom-hub-mdm is installed
-    class LedgerUnreadable(OSError):
-        """Fallback when the optional MDM engine is not bundled."""
-
-    MdmDirectClient = None  # type: ignore[assignment]
-    MdmDirectConfig = None  # type: ignore[assignment]
-    MdmTorrentClient = None  # type: ignore[assignment]
-    MdmTorrentConfig = None  # type: ignore[assignment]
-
-    def read_ledger(*args, **kwargs):  # type: ignore[misc]
-        return []
-
-try:
-    from .nntp import BuiltinNzbClient, BuiltinNzbConfig, _origin_key
-except ImportError:  # stripped from App Store bundle until rom-hub-usenet is installed
-    BuiltinNzbClient = None  # type: ignore[assignment]
-    BuiltinNzbConfig = None  # type: ignore[assignment]
-
-    def _origin_key(url: str) -> tuple[str, str, int] | None:
-        try:
-            parts = urlsplit(str(url or "").strip())
-        except ValueError:
-            return None
-        scheme = parts.scheme.lower()
-        if scheme not in ("http", "https") or not parts.hostname:
-            return None
-        try:
-            port = parts.port or (443 if scheme == "https" else 80)
-        except ValueError:
-            return None
-        return (scheme, parts.hostname.lower(), port)
+from .mdm import (
+    LedgerUnreadable,
+    MdmDirectClient,
+    MdmDirectConfig,
+    MdmTorrentClient,
+    MdmTorrentConfig,
+    read_ledger,
+)
+from .nntp import BuiltinNzbClient, BuiltinNzbConfig, _origin_key
 
 log = logging.getLogger(__name__)
 
@@ -6556,17 +6525,26 @@ _MODULE_BUILDERS: dict = {}
 
 
 def refresh_client_modules(*, env=None) -> list[str]:
-    """Load/reload modular `dl_*.py` download client adapters (plugin-first)."""
+    """Load/reload modular `dl_*.py` download client adapters and remove stale ones."""
     from . import downloader_plugins
 
     loaded_kinds: list[str] = []
+    next_builders: dict = {}
+    next_specs: dict = {}
     for _module in downloader_plugins.load_client_modules(env=env):
         for _kind, _spec in _module.CLIENT_TYPES.items():
             if _kind in CLIENT_TYPES and _kind not in _MODULE_BUILDERS:
                 raise RuntimeError(f"download client kind {_kind!r} is defined twice")
-            CLIENT_TYPES[_kind] = _spec
-            _MODULE_BUILDERS[_kind] = _module.build
+            next_specs[_kind] = _spec
+            next_builders[_kind] = _module.build
             loaded_kinds.append(_kind)
+    for stale_kind in list(_MODULE_BUILDERS.keys()):
+        if stale_kind not in next_builders:
+            CLIENT_TYPES.pop(stale_kind, None)
+            _MODULE_BUILDERS.pop(stale_kind, None)
+    for _kind, _spec in next_specs.items():
+        CLIENT_TYPES[_kind] = _spec
+        _MODULE_BUILDERS[_kind] = next_builders[_kind]
     return loaded_kinds
 
 

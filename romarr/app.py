@@ -93,11 +93,7 @@ from . import hub  # ROM Hub bridge -- the Cartridge plugin layer
 from . import health, support_bundle  # Health page, redacted support bundle
 from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it)
 from .discord_bot import DiscordBot
-from . import clamav, scanners, nup
-try:
-    from . import mdm
-except ImportError:  # stripped from App Store bundle until rom-hub-mdm is installed
-    mdm = None  # type: ignore[assignment]
+from . import clamav, scanners, nup, mdm
 from . import downloader_plugins
 from . import repack_unpack
 from . import builtin_plugins  # add-on connections switch on here

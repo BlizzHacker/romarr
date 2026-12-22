@@ -1517,9 +1517,9 @@ def has_download_plugin() -> bool:
         from .downloader_plugins import DOWNLOADER_PLUGIN_SLUGS
         downloader_slugs = frozenset(DOWNLOADER_PLUGIN_SLUGS)
         return any(
-            plugin.enabled is True
+            getattr(plugin, "enabled", False) is True
             and (
-                plugin.slug in downloader_slugs
+                getattr(plugin, "slug", "") in downloader_slugs
                 or bool({"importer", "torrent"} & plugin.manifest.capabilities.keys())
             )
             for plugin in healthy.values()

@@ -31,13 +31,7 @@ from typing import Mapping
 from urllib.parse import urlsplit
 
 from . import hub, preinstalled_plugins
-try:
-    from .mdm import MDM_CATEGORIES, _is_loopback_host
-except ImportError:  # stripped from App Store bundle until rom-hub-mdm is installed
-    MDM_CATEGORIES = ()
-
-    def _is_loopback_host(host: str) -> bool:
-        return str(host or "").strip().lower() in ("localhost", "127.0.0.1", "::1")
+from .mdm import MDM_CATEGORIES, _is_loopback_host
 
 log = logging.getLogger(__name__)
 

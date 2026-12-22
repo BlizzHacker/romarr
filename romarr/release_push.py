@@ -17,11 +17,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import hydra
-try:
-    from . import hosters
-except ImportError:  # stripped from App Store bundle until rom-hub-hosters is installed
-    hosters = None  # type: ignore[assignment]
+from . import hosters, hydra
 from .selection import Release
 
 #: Allowed explicit `protocol` overrides on `POST /api/v1/release/push`.

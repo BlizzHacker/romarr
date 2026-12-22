@@ -1,36 +1,27 @@
-"""Plugin-first loader for ROMarr's modular download engines.
+"""Plugin-gated loader for ROMarr's modular download client adapters.
 
-All standalone download adapters (``dl_*.py``), Usenet NNTP (``nntp.py``),
-file hosters & debrid (``hosters.py``, ``premium_hosts.py``), and Mister
-Download Manager (``mdm.py``) are published as standalone ROM Hub plugins
-(``downloaders``, ``hosters``, ``usenet``, ``mdm``).
+All modular download client adapters (``dl_*.py``) are tracked alongside the
+standalone ROM Hub plugins (``downloaders``, ``hosters``, ``usenet``, ``mdm``).
+ROM Hub plugins execute inside the sandboxed plugin boundary — ROMarr never
+uses ``exec_module`` to run plugin source inside the server interpreter.
 
-Resolution order:
-1. If the user has installed and enabled the corresponding ROM Hub plugin
-   under ``hub.HOME / "plugins"``, its module is loaded directly so plugin
-   updates take effect immediately on every platform — including iOS/macOS
-   App Store builds where built-in downloader engines are physically excluded
-   from the application bundle.
-2. Otherwise, when not running in App Store mode and the in-tree fallback
-   module exists on disk, ROMarr falls back to ``romarr.<module_name>``.
-3. When absent (for example on a stripped App Store bundle before the user
-   installs a downloader plugin), callers receive ``None`` and degrade cleanly.
+On Apple App Store builds (``ROMARR_APP_STORE_MODE=1`` or
+``ROMARR_APPLE_STANDALONE=1``), ``dl_*.py`` adapters are physically excluded
+from the application payload by ``scripts/apple/prepare_python.sh`` and never
+registered unless a downloader plugin is enabled.
 """
 
 from __future__ import annotations
 
-import importlib
-import importlib.util
 import logging
 import os
-import sys
 from pathlib import Path
 from types import ModuleType
 from typing import Mapping
 
 log = logging.getLogger(__name__)
 
-#: ROM Hub plugin slugs that provide download client / acquisition engines.
+#: ROM Hub plugin slugs that represent download / acquisition engines.
 DOWNLOADER_PLUGIN_SLUGS: tuple[str, ...] = (
     "downloaders",
     "hosters",
@@ -38,7 +29,7 @@ DOWNLOADER_PLUGIN_SLUGS: tuple[str, ...] = (
     "mdm",
 )
 
-#: Adapter module names loaded dynamically into downloaders.CLIENT_TYPES.
+#: Modular download client adapter names loaded dynamically into downloaders.CLIENT_TYPES.
 CLIENT_MODULE_NAMES: tuple[str, ...] = (
     "dl_tribler",
     "dl_rqbit",
@@ -51,22 +42,8 @@ CLIENT_MODULE_NAMES: tuple[str, ...] = (
     "dl_megadebrid",
 )
 
-#: Built-in downloader engine files excluded from App Store bundles.
-APPLE_EXCLUDED_MODULES: tuple[str, ...] = (
-    *CLIENT_MODULE_NAMES,
-    "nntp",
-    "hosters",
-    "premium_hosts",
-    "mdm",
-    "arcade_punks",
-)
-
-_PLUGIN_PACKAGES: dict[str, str] = {
-    "downloaders": "rom_hub_downloaders",
-    "hosters": "rom_hub_hosters",
-    "usenet": "rom_hub_usenet",
-    "mdm": "rom_hub_mdm",
-}
+#: Modular downloader adapter files excluded from Apple App Store bundles.
+APPLE_EXCLUDED_MODULES: tuple[str, ...] = CLIENT_MODULE_NAMES
 
 
 def is_app_store_build(env: Mapping[str, str] | None = None) -> bool:
@@ -78,46 +55,23 @@ def is_app_store_build(env: Mapping[str, str] | None = None) -> bool:
     return False
 
 
-def _enabled_plugin_root(slug: str) -> Path | None:
-    """Return the installed root directory of an enabled ROM Hub plugin, or None."""
+def _enabled_downloader_plugins() -> set[str]:
+    """Return slugs of installed and enabled ROM Hub downloader plugins."""
     try:
         from . import hub
         _, registry = hub._import()
         healthy, _ = hub._inspect_registry(registry)
-        plugin = healthy.get(slug)
-        if plugin is None or plugin.enabled is not True:
-            return None
-        root = getattr(plugin, "root", None) or getattr(plugin, "path", None)
-        if root is None:
-            candidate = Path(hub.HOME) / "plugins" / slug
-            return candidate if candidate.is_dir() else None
-        p = Path(root)
-        return p if p.is_dir() else None
+        allowed = frozenset(DOWNLOADER_PLUGIN_SLUGS)
+        return {
+            slug for slug, plugin in healthy.items()
+            if slug in allowed and getattr(plugin, "enabled", False) is True
+        }
     except Exception:
-        return None
-
-
-def _load_file_as_module(module_file: Path, qualified_name: str, *, package: str = "romarr") -> ModuleType | None:
-    """Load a Python source file as a module inside ``package``."""
-    if not module_file.is_file():
-        return None
-    try:
-        spec = importlib.util.spec_from_file_location(qualified_name, str(module_file))
-        if spec is None or spec.loader is None:
-            return None
-        mod = importlib.util.module_from_spec(spec)
-        mod.__package__ = package
-        sys.modules[qualified_name] = mod
-        spec.loader.exec_module(mod)
-        return mod
-    except Exception as exc:
-        sys.modules.pop(qualified_name, None)
-        log.warning("failed loading downloader plugin module %s from %s: %s", qualified_name, module_file, exc)
-        return None
+        return set()
 
 
 def _import_builtin_module(module_name: str) -> ModuleType | None:
-    """Import an optional in-tree fallback module (explicit branches keep static reachability clear)."""
+    """Import an optional in-tree adapter module (explicit branches preserve static reachability)."""
     try:
         if module_name == "dl_easydebrid":
             from . import dl_easydebrid as mod
@@ -146,42 +100,22 @@ def _import_builtin_module(module_name: str) -> ModuleType | None:
         if module_name == "dl_tribler":
             from . import dl_tribler as mod
             return mod
-        return importlib.import_module(f"romarr.{module_name}")
+        return None
     except ImportError:
         return None
 
 
-def load_optional_module(
-    module_name: str,
-    *,
-    plugin_slug: str = "downloaders",
-    allow_builtin_fallback: bool = True,
-    env: Mapping[str, str] | None = None,
-) -> ModuleType | None:
-    """Load a downloader module from an installed ROM Hub plugin first, then optional in-tree fallback."""
-    plugin_root = _enabled_plugin_root(plugin_slug)
-    if plugin_root is not None:
-        pkg_dir = _PLUGIN_PACKAGES.get(plugin_slug, f"rom_hub_{plugin_slug.replace('-', '_')}")
-        for candidate in (
-            plugin_root / pkg_dir / f"{module_name}.py",
-            plugin_root / f"{module_name}.py",
-        ):
-            mod = _load_file_as_module(candidate, f"romarr._plugin_{plugin_slug}_{module_name}")
-            if mod is not None:
-                return mod
-
-    if not allow_builtin_fallback:
-        return None
-    if is_app_store_build(env) and module_name in CLIENT_MODULE_NAMES:
-        return None
-    return _import_builtin_module(module_name)
-
-
 def load_client_modules(*, env: Mapping[str, str] | None = None) -> list[ModuleType]:
-    """Load all available ``dl_*.py`` client adapter modules (plugin-first)."""
+    """Load available ``dl_*.py`` client adapter modules.
+
+    In App Store mode without an enabled ``downloaders`` plugin, returns ``[]``.
+    Never executes arbitrary plugin files inside the server interpreter.
+    """
+    if is_app_store_build(env) and "downloaders" not in _enabled_downloader_plugins():
+        return []
     modules: list[ModuleType] = []
     for name in CLIENT_MODULE_NAMES:
-        mod = load_optional_module(name, plugin_slug="downloaders", env=env)
+        mod = _import_builtin_module(name)
         if mod is not None and hasattr(mod, "CLIENT_TYPES") and callable(getattr(mod, "build", None)):
             modules.append(mod)
     return modules
@@ -189,13 +123,9 @@ def load_client_modules(*, env: Mapping[str, str] | None = None) -> list[ModuleT
 
 def status(*, env: Mapping[str, str] | None = None) -> dict:
     """Report downloader plugin installation state for UI and API callers."""
-    installed: list[str] = []
-    missing: list[str] = []
-    for slug in DOWNLOADER_PLUGIN_SLUGS:
-        if _enabled_plugin_root(slug) is not None:
-            installed.append(slug)
-        else:
-            missing.append(slug)
+    enabled = _enabled_downloader_plugins()
+    installed = [slug for slug in DOWNLOADER_PLUGIN_SLUGS if slug in enabled]
+    missing = [slug for slug in DOWNLOADER_PLUGIN_SLUGS if slug not in enabled]
     romarr_dir = Path(__file__).resolve().parent
     builtin_engines_present = any((romarr_dir / f"{m}.py").is_file() for m in CLIENT_MODULE_NAMES)
     return {
