@@ -1,6 +1,6 @@
 # Switch inventory and release preferences
 
-The Switch Updates & DLC page reads tagged local filenames in the effective routed Switch and Switch 2 platform folders. It never imports, extracts, attaches, deletes or acquires files. Supported extensions are `.nsp`, `.nsz`, `.xci`, `.xcz` and `.nup`. A single bracketed 16-digit title ID is required; `[v65536]` supplies an optional numeric version. File contents are not validated by this report.
+The Switch Updates & DLC page reads tagged local filenames in the effective routed Switch and Switch 2 platform folders. It never imports, extracts, attaches, deletes or acquires files. Supported extensions are `.nsp`, `.nsz`, `.xci`, `.xcz` and `.nup`. A single bracketed 16-digit title ID is required, except for a file in `<Game> [<base title ID>]/update/`, which is taken for that game's update. `[v65536]`, `[65536]` or `v65536` supplies an optional numeric version. File contents are not validated by this report.
 
 Loose files and game subfolders are grouped by application family. TitleDB version histories identify known update gaps. Missing/malformed version tags remain unknown. Switch 2 does not borrow Switch 1 version histories. DLC entries are known regional catalogue gaps, **not an exhaustive list**: the optional `TITLED_NAMES=1` regional catalogue improves names and coverage but is large. Ignoring one DLC only changes tracking preferences; its underlying inventory facts remain intact. Resume tracking restores the gap.
 
