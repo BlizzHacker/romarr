@@ -4313,7 +4313,7 @@ class ROMarr:
             ))
         return out
 
-    def _search_releases(self, game: str, platform, *, include_browser: bool = False) -> list:
+    def _search_releases(self, game: str, platform) -> list:
         """Find releases for a game, favouring recall over a tidy query.
 
         ``platform`` may be None (a search with no platform chosen): then only
@@ -4412,6 +4412,8 @@ class ROMarr:
                                 self._note_indexer_search(label, since, err)
             return releases
 
+        include_browser = bool(getattr(_SEARCH_REPORT, "include_browser", False))
+
         def timed_hub():
             t0 = time.monotonic()
             try:
@@ -4447,7 +4449,7 @@ class ROMarr:
                     break
                 extra += 1
                 searches.insert(-1, pool.submit(search_term, alias))
-        seen: set[tuple[str, str]] = set()
+        seen: set[tuple[str, str, str]] = set()
         merged = []
         for search in searches:
             try:
@@ -4456,7 +4458,11 @@ class ROMarr:
                 log.warning("release search task failed: %r", err)
                 continue
             for release in releases:
-                key = (release.title, release.download_url)
+                key = (
+                    (release.title, release.info_url, release.indexer)
+                    if release.protocol == "browser" and not release.download_url
+                    else (release.title, release.download_url, "")
+                )
                 if key not in seen:
                     seen.add(key)
                     merged.append(release)
@@ -5349,7 +5355,11 @@ class ROMarr:
                 timings.sort(key=lambda x: -x["ms"])
                 releases = p_rel + h_rel
             else:
-                releases = self._search_releases(game, platform, include_browser=True)
+                _SEARCH_REPORT.include_browser = True
+                try:
+                    releases = self._search_releases(game, platform)
+                finally:
+                    _SEARCH_REPORT.include_browser = False
                 timings = list(getattr(self, "_last_search_timings", []) or [])
         except Exception as err:
             log.warning("interactive search failed for %r: %s", game, loggable_search_error(err))
