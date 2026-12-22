@@ -907,5 +907,20 @@
   "Downloader Plugins": "Downloader Plugins",
   "Install or update modular downloader packs from ROM Hub, then add any supported client in one click.": "Install or update modular downloader packs from ROM Hub, then add any supported client in one click.",
   "Open Plugin Hub": "Open Plugin Hub",
-  "Test All": "Test All"
+  "Test All": "Test All",
+  "ROMarr could not do that.": "ROMarr could not do that.",
+  "Monitoring paused": "Monitoring paused",
+  "Monitoring resumed": "Monitoring resumed",
+  "Failed downloads cleared": "Failed downloads cleared",
+  "Imported downloads cleared": "Imported downloads cleared",
+  "Transfer cancelled": "Transfer cancelled",
+  "Transfer queued again": "Transfer queued again",
+  "Unblocked": "Unblocked",
+  "Set paused": "Set paused",
+  "Set resumed": "Set resumed",
+  "Set removed": "Set removed",
+  "Next titles requested": "Next titles requested",
+  "Invite updated": "Invite updated",
+  "Invite deleted": "Invite deleted",
+  "Reply saved": "Reply saved"
 }
