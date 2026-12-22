@@ -1,6 +1,6 @@
 # Find games, build a wishlist and monitor releases
 
-Open **Games → Add New**. Enter a title and choose **Find games** to search your configured IGDB catalogue. Select a platform on a result to see its game page. If IGDB is not configured, you can still enter an exact title and choose a platform yourself.
+Open **Games → Add New**. Enter a title and choose **Find games** to search your configured IGDB catalogue. Select a platform on a result to see its game page. **Back to search** on that page returns you to the same results. If IGDB is not configured, you can still enter an exact title and choose a platform yourself.
 
 - **Save to wishlist** remembers the game without searching or downloading it. Scheduled searches and RSS checks skip wishlist games.
 - **Monitor and search now** starts a search using your existing sources and download clients. The page shows **Searching indexers…** until the search finishes, which can take a while with many or slow indexers. If no suitable release is available, the game remains monitored for future checks.

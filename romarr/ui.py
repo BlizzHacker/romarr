@@ -4193,6 +4193,10 @@ function shelfEditor(g, meta){
   };
 }
 
+// The Find games search a game page was opened from, so leaving that page can
+// put it back: {q, platform, d, scroll, spec, shown}. `spec` is the game's
+// route and `shown` the page version it last rendered as.
+let ADD_SEARCH=null;
 RENDER.add=async()=>{
   const version=pageVersion;
   const current=()=>version===pageVersion&&activePage==='add';
@@ -4252,21 +4256,42 @@ RENDER.add=async()=>{
     toast(r.ok?'Saved to wishlist; automatic searches are off':r.error||'Could not save');refreshCounts();
   };
   let catalogRequest=0;
+  const lookupURL=(q,platform)=>'/api/v1/lookup?q='+encodeURIComponent(q)+'&platform='+encodeURIComponent(platform);
+  const drawCatalog=(d,q,platform)=>{
+    const out=$('#g-out');
+    out.innerHTML=(d.items||[]).map((g,i)=>`<div class="card"><h3>${esc(g.title)} ${g.year?esc(g.year):''}</h3><p class="help">${esc(g.summary||'')}</p><div class="row">${g.options.map(o=>`<button class="btn ghost" data-catalog="${i}" data-platform="${esc(o.slug)}">${esc(o.name)}${o.state?' · '+esc(o.state):''}</button>`).join('')}</div></div>`).join('')||'<p class="help">No matching games. Try a shorter title or add the exact title yourself.</p>';
+    out.querySelectorAll('[data-catalog]').forEach(b=>b.onclick=()=>{
+      const spec=gameHref(b.dataset.platform,'',d.items[Number(b.dataset.catalog)].title).slice(1);
+      ADD_SEARCH={q,platform,d,scroll:window.scrollY,spec};
+      window.scrollTo(0,0);
+      go(spec);
+    });
+  };
   $('#g-catalog').onclick=async()=>{
     const q=$('#g-name').value.trim(),platform=$('#g-plat').value;
     if(q.length<2){toast('Enter at least two characters');return;}
     const request=++catalogRequest, out=$('#g-out');
     out.textContent='Finding games…';
-    const d=await j('/api/v1/lookup?q='+encodeURIComponent(q)+'&platform='+encodeURIComponent(platform)).catch(()=>({error:'Game search failed'}));
+    const d=await j(lookupURL(q,platform)).catch(()=>({error:'Game search failed'}));
     if(!current()||request!==catalogRequest)return;
     if(d.configured===false){out.innerHTML='<p class="help">Connect IGDB in <a href="#metadata">Metadata</a> to find games by name. You can still enter an exact title and request it or save it to your wishlist.</p>';return;}
     if(d.error){out.textContent=d.error;return;}
-    out.innerHTML=(d.items||[]).map((g,i)=>`<div class="card"><h3>${esc(g.title)} ${g.year?esc(g.year):''}</h3><p class="help">${esc(g.summary||'')}</p><div class="row">${g.options.map(o=>`<button class="btn ghost" data-catalog="${i}" data-platform="${esc(o.slug)}">${esc(o.name)}${o.state?' · '+esc(o.state):''}</button>`).join('')}</div></div>`).join('')||'<p class="help">No matching games. Try a shorter title or add the exact title yourself.</p>';
-    out.querySelectorAll('[data-catalog]').forEach(b=>b.onclick=()=>{
-      const g=d.items[Number(b.dataset.catalog)];
-      go(gameHref(b.dataset.platform,'',g.title).slice(1));
-    });
+    drawCatalog(d,q,platform);
   };
+  // Coming straight back from a game this search opened, by the button or the
+  // browser's Back: show the same results at the same place, then refresh them
+  // so a game just added says so.
+  const back=ADD_SEARCH;
+  if(back&&back.shown===version-1){
+    $('#g-name').value=back.q;
+    $('#g-plat').value=back.platform;
+    $('#g-plat').dispatchEvent(new Event('change'));
+    drawCatalog(back.d,back.q,back.platform);
+    window.scrollTo(0,back.scroll);
+    const request=++catalogRequest;
+    const d=await j(lookupURL(back.q,back.platform)).catch(()=>null);
+    if(current()&&request===catalogRequest&&d?.items?.length)drawCatalog(d,back.q,back.platform);
+  }
 };
 
 // The offline classifier's read of a release, shown only when it is sure
@@ -4857,6 +4882,9 @@ const localDemandOrigin=()=>location.hostname==='127.0.0.1'&&location.protocol==
 RENDER.game=async()=>{
   const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;
   const current=()=>version===pageVersion&&activePage==='game';
+  const searched=ADD_SEARCH?.spec===ROUTE_SPEC;
+  if(searched)ADD_SEARCH.shown=version;
+  const back=searched?'<div class="row" style="margin-bottom:12px"><a class="btn ghost" id="game-back" href="#add">Back to search</a></div>':'';
   // Opening another version while a default is saving must not read the old one.
   if(GAME_PREF_SAVE)await GAME_PREF_SAVE.catch(()=>null);
   if(!current())return;
@@ -4870,14 +4898,14 @@ RENDER.game=async()=>{
   const d=await j('/api/v1/game/detail?'+query).catch(()=>null);
   if(!current())return;
   if(!d||(!d.title&&!d.recovery)){
-    $('#page').innerHTML=`<div class="card"><h2>Game unavailable</h2><p class="help">${esc(d?.error||'ROMarr could not load this game.')}</p>
+    $('#page').innerHTML=back+`<div class="card"><h2>Game unavailable</h2><p class="help">${esc(d?.error||'ROMarr could not load this game.')}</p>
       <div class="row"><button class="btn ghost" id="game-retry">Try again</button><a class="btn ghost" href="#library">Browse games</a></div></div>`;
     $('#game-retry').onclick=()=>go(ROUTE_SPEC);
     return;
   }
   const explicitLibrary=Boolean(!isTitle||libraryId||source);
   if(d.recovery&&explicitLibrary){
-    $('#page').innerHTML=gameRecoveryCard(d)+gameVersionsCard(d);
+    $('#page').innerHTML=back+gameRecoveryCard(d)+gameVersionsCard(d);
     $('#game-retry').onclick=()=>go(ROUTE_SPEC);
     wireVersionActions(d,current);
     return;
@@ -4887,7 +4915,7 @@ RENDER.game=async()=>{
   const cover=gameDetailURL(it.cover||d.identity?.cover_url,true);
   const details=[d.platform_name,it.year,...(it.genres||[])].filter(Boolean).map(esc).join(' · ');
   const offlineNote=(!explicitLibrary&&d.recovery&&Array.isArray(d.recovery.offline)&&d.recovery.offline.length)?d.recovery.message:'';
-  $('#page').innerHTML=`<div class="card"><h2>${esc(label)}</h2><p class="help">${details}</p>
+  $('#page').innerHTML=back+`<div class="card"><h2>${esc(label)}</h2><p class="help">${details}</p>
     ${cover?`<img src="${esc(cover)}" alt="${esc(label)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
