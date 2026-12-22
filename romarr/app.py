@@ -4197,6 +4197,12 @@ class ROMarr:
             log.warning("rom hub search warning: %s", err)
             if not rows:
                 return []
+        if only is None and not hub_enabled:
+            rows = [
+                row for row in rows
+                if str(row.get("plugin") or "") in ready_without_hub
+                or str((row.get("extra") if isinstance(row.get("extra"), dict) else {}).get("downloadable") or "") == "browser"
+            ]
         # Magnet-bearing rows get their plugin's `torrent` capability run
         # over them first -- host-gated, tracker-augmented. One grouped pass,
         # never one subprocess per row; see hub.resolve_torrents.
