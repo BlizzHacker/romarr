@@ -275,14 +275,16 @@ def _make_pinned_adapter(pinned_addresses: list) -> HTTPAdapter:
     def _dial_pinned(conn):
         last = None
         for family, kind, protocol, _, address in pinned_addresses:
-            sock = socket.socket(family, kind, protocol)
+            sock = None
             try:
+                sock = socket.socket(family, kind, protocol)
                 sock.settimeout(conn.timeout)
                 sock.connect(address)
                 return sock
             except OSError as exc:
                 last = exc
-                sock.close()
+                if sock is not None:
+                    sock.close()
         raise OSError("Pinned redirect target connection failed") from last
 
     class _PinnedHTTPConnection(HTTPConnection):
