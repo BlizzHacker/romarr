@@ -18,10 +18,16 @@ on:
       - "romarr/store.py"
       - "romarr/tables.py"
       - "romarr/state_tables.py"
+      - "romarr/moved_files.py"
+      - "romarr/file_tables.py"
+      - "romarr/hashes.py"
+      - "romarr/reconcile_hashes.py"
       - "tests/test_state_db_tls*.py"
       - "tests/_databases.py"
       - "tests/test_tables.py"
       - "tests/test_state_tables.py"
+      - "tests/test_moved_files.py"
+      - "tests/test_file_tables.py"
       - "scripts/ci/db-tls-servers.sh"
       - "locks/postgres-runtime.txt"
       - "locks/mysql-runtime.txt"
@@ -33,10 +39,16 @@ on:
       - "romarr/store.py"
       - "romarr/tables.py"
       - "romarr/state_tables.py"
+      - "romarr/moved_files.py"
+      - "romarr/file_tables.py"
+      - "romarr/hashes.py"
+      - "romarr/reconcile_hashes.py"
       - "tests/test_state_db_tls*.py"
       - "tests/_databases.py"
       - "tests/test_tables.py"
       - "tests/test_state_tables.py"
+      - "tests/test_moved_files.py"
+      - "tests/test_file_tables.py"
       - "scripts/ci/db-tls-servers.sh"
       - "locks/postgres-runtime.txt"
       - "locks/mysql-runtime.txt"
@@ -123,7 +135,7 @@ jobs:
           set -euo pipefail
           login="$ROMARR_TEST_DB_USER:$ROMARR_TEST_DB_PASSWORD@localhost"
           export ROMARR_TEST_DATABASE_URLS="postgresql://$login:$ROMARR_TEST_POSTGRES_PLAIN_PORT/$ROMARR_TEST_DB_NAME mariadb://$login:$ROMARR_TEST_MARIADB_PLAIN_PORT/$ROMARR_TEST_DB_NAME"
-          python -m pytest -q -p no:cacheprovider --noconftest -rs tests/test_tables.py tests/test_state_tables.py
+          python -m pytest -q -p no:cacheprovider --noconftest -rs tests/test_tables.py tests/test_state_tables.py tests/test_moved_files.py tests/test_file_tables.py
 
       - name: Server logs
         if: ${{ !cancelled() }}

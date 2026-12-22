@@ -21,6 +21,12 @@ With it, the state is in tables, laid out much like Radarr's and Sonarr's. ROMar
 | `romarr_switch_jobs` | Switch conversion under way |
 | `romarr_settings` | setting, by name |
 | `romarr_state` | bookkeeping: which ROMarr owns the database, and the copy described under "Going back" |
+| `romarr_file_hashes` | game file with a known hash, for netplay and duplicates |
+| `romarr_reconcile_hashes` | library file that need not be read again to compare it with the DATs |
+| `romarr_netplay_invites` | netplay invite, with its answers |
+| `romarr_save_sync` | save, and the version both sides last agreed on |
+| `romarr_chats` | person's conversation with the Chat Agent |
+| `romarr_handheld_presets` | Handheld Sync preset. Its password stays in `handheld/secrets.json` |
 
 - What is searched, or useful in `psql`, has its own column. The rest of a row is JSON in `extra`. A value its column cannot hold exactly is in `extra` too, and is the one that counts.
 - `game_key` is the title as ROMarr compares it, without punctuation, case or accents. Search by it rather than by `game`.
@@ -30,9 +36,11 @@ With it, the state is in tables, laid out much like Radarr's and Sonarr's. ROMar
 
 Change things in ROMarr, not in the tables. It reads them only when it starts, and does not notice an edit made while it runs: the edit is overwritten when that row next changes, and otherwise appears after a restart.
 
-**Encrypted state.** With `ROMARR_ENCRYPT_STATE` the whole state stays one sealed document in `romarr_state`, and there are no other tables. ROMarr does not encrypt a database that is already in use.
+**Other files.** The last six tables hold what is otherwise in files next to `romarr.json`: `romarr-hashes.json`, `reconcile-hashes.json`, `netplay_invites.json`, `save-sync/ledger.json`, `chat/` and `handheld/presets/`. Each file is copied in at the first start and written again on an orderly stop, by the rules below. One that is damaged is left as it is, the log names it, and only the feature it belongs to stops working until you restore it or move it away. The two files of hashes can be made again, so there ROMarr goes on without it: run an audit to fill `romarr_file_hashes`. `romarr_reconcile_hashes` is only a cache, and you may empty it; the next reconcile then reads the whole platform again.
 
-**PostgreSQL encoding.** The tables need a database whose encoding is UTF-8, which is the usual default. In another one, such as `LATIN1`, the state stays one document as in earlier versions, and the log says so.
+**Encrypted state.** With `ROMARR_ENCRYPT_STATE` the whole state stays one sealed document in `romarr_state`, and there are no other tables. The other files stay files. ROMarr does not encrypt a database that is already in use.
+
+**PostgreSQL encoding.** The tables need a database whose encoding is UTF-8, which is the usual default. In another one, such as `LATIN1`, the state stays one document as in earlier versions, the other files stay files, and the log says so.
 
 ## Updating
 
@@ -44,9 +52,11 @@ The database user needs permission to create tables and indexes.
 
 Stop ROMarr with `docker stop` or your service manager, and start the older version. On an orderly stop ROMarr leaves a copy of its state where versions before the tables look for it, so it goes on from there. History older than the newest 2,000 events waits in the table. After `kill -9` or a power cut, that copy is from the last orderly stop.
 
-When you update again, ROMarr sees that the older version has been used since, and copies its state in again. What the tables held before is written to a `romarr.json.database-…` file beside `romarr.json`.
+When you update again, ROMarr sees that the older version has been used since, and copies its state in again. What the tables held before is written to a `romarr.json.database-…` file beside `romarr.json`. For the other files that goes one by one: a file changed since the last stop is copied in again, and if the table had something newer, that is kept beside it as `<file>.database-<time>`.
 
-On MariaDB and MySQL that copy must fit in `max_allowed_packet` (often 16 MB, room for tens of thousands of queue rows). If it does not, the log says so when ROMarr stops, and the older version refuses to start instead of going back in time. Raise the limit, then start and stop the newer version once.
+On MariaDB and MySQL the copy of the state must fit in `max_allowed_packet` (often 16 MB, room for tens of thousands of queue rows). If it does not, the log says so when ROMarr stops, and the older version refuses to start instead of going back in time. Raise the limit, then start and stop the newer version once.
+
+`reconcile-hashes.json` gets 50,000 files at most, as an older version reads no more. The table has no limit.
 
 An older version that does know the tables refuses to start on a database that a newer one has extended, and says so.
 
@@ -56,7 +66,7 @@ An older version that does know the tables refuses to start on a database that a
 docker exec romarr python -m romarr export /config/export
 ```
 
-This writes the files ROMarr uses without a database, and changes nothing. Stop ROMarr first if you want them to be exact. Then move the files next to your old `romarr.json` (keep that one somewhere else) and start ROMarr without `ROMARR_DATABASE_URL`.
+This writes the files ROMarr uses without a database, in the folders they belong in, and changes nothing. Stop ROMarr first if you want them to be exact. Then move the files next to your old `romarr.json` (keep that one somewhere else) and start ROMarr without `ROMARR_DATABASE_URL`.
 
 ## Backups
 

@@ -34,6 +34,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .file_tables import FILE_TABLES, exported
 from .state_db import (
     ENV_VAR,
     ROW_ID,
@@ -163,6 +164,7 @@ def _create(*tables: Table) -> Callable:
 #: MariaDB cannot undo DDL, so a step must be safe to run again after a crash.
 SCHEMA: dict[int, Callable] = {
     1: _create(*STATE_TABLES),
+    2: _create(*FILE_TABLES),
 }
 
 
@@ -449,7 +451,7 @@ def _state_file(database: StateDatabase) -> Iterable[tuple[str, str]]:
 
 
 #: What `write_files` calls, each giving file names and their text.
-EXPORTS: list[Callable[[StateDatabase], Iterable[tuple[str, str]]]] = [_state_file]
+EXPORTS: list[Callable[[StateDatabase], Iterable[tuple[str, str]]]] = [_state_file, exported]
 
 
 def _write_file(path: Path, text: str) -> str:

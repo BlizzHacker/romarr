@@ -1622,10 +1622,15 @@ class ROMarr:
         from .hashes import HashIndex
         self.hashes = HashIndex(
             Path(e.get("ROMARR_DATA", "/opt/romarr/romarr.json"))
-            .with_name("romarr-hashes.json"))
+            .with_name("romarr-hashes.json"),
+            self.store.tables and self.store.tables.database)
         self.hashes.load()
         from .netplay_invites import NetplayInviteStore
-        self.netplay_invites = NetplayInviteStore(Path(self.store.path).parent / "netplay_invites.json")
+        self.netplay_invites = NetplayInviteStore(
+            Path(self.store.path).parent / "netplay_invites.json",
+            self.store.tables and self.store.tables.database)
+        if self.store.tables is not None:
+            self._open_file_tables()
         if len(self.hashes):
             log.info("hash index: %d dump(s) known to netplay", len(self.hashes))
 
@@ -2092,6 +2097,35 @@ class ROMarr:
         """
         self._refresh_now.wait(seconds)
         self._refresh_now.clear()
+
+    #: The other files that are in the database when there is one: what save
+    #: sync agreed on, conversations, handheld presets and reconcile hashes.
+    save_ledger = chat_files = preset_files = _reconcile_table = None
+
+    def _open_file_tables(self) -> None:
+        """Move the small files beside the state into its database (file_tables.py).
+
+        One that cannot be moved now is tried again whenever it is needed, and
+        until then only the feature it belongs to fails.
+        """
+        from .file_tables import chats_shelf, ledger_shelf, presets_shelf
+        from .moved_files import reach
+        from .reconcile_hashes import ReconcileHashes
+        folder, database = Path(self.store.path).parent, self.store.tables.database
+        self.save_ledger = ledger_shelf(database, folder / "save-sync" / "ledger.json")
+        self.chat_files = chats_shelf(database, folder / "chat")
+        self.preset_files = presets_shelf(database, folder / "handheld" / "presets")
+        self._reconcile_table = ReconcileHashes(database, folder / "reconcile-hashes.json")
+        for file in (self.save_ledger, self.chat_files, self.preset_files, self._reconcile_table):
+            try:
+                reach(file.move_in)
+            except (OSError, ValueError) as err:
+                log.warning("%s could not be copied into the database and is left as it is: %s",
+                            file.path.name, err)
+        # The largest last: whatever stops ROMarr may not wait for long.
+        self.store.tables.files += [
+            self.netplay_invites, self.save_ledger, self.chat_files, self.preset_files,
+            self._reconcile_table, self.hashes]
 
     def close(self) -> None:
         """Stop this service's background threads.
@@ -8872,12 +8906,13 @@ class ROMarr:
                     with suppress(OSError):
                         tmp.unlink(missing_ok=True)
 
-    def _reconcile_file_hashes(self, path: Path, platform) -> tuple[dict, ...]:
+    def _reconcile_file_hashes(self, path: Path, platform, walk=None) -> tuple[dict, ...]:
         """Return streamed DAT hashes for every member of ``path``.
 
         Caches computed hash dicts by ``(path, archive_is_the_rom, size,
         mtime_ns, ctime_ns)`` so repeated reconciles skip rehashing unchanged
         library files while still re-evaluating ``self.dats`` on DAT reloads.
+        With a database the cache is its table, through ``walk``.
         """
         from .library import _source_for
 
@@ -8886,13 +8921,17 @@ class ROMarr:
         sig = (st.st_size, st.st_mtime_ns, st.st_ctime_ns)
         cache_key = (str(path), archive_as_rom, *sig)
 
-        cache, lock = self._reconcile_cache()
-
-        with lock:
-            cached = cache.get(cache_key)
+        if walk is not None:
+            cached = walk.get(cache_key)
             if cached is not None:
-                cache.move_to_end(cache_key)
                 return cached
+        else:
+            cache, lock = self._reconcile_cache()
+            with lock:
+                cached = cache.get(cache_key)
+                if cached is not None:
+                    cache.move_to_end(cache_key)
+                    return cached
 
         source = _source_for(path, platform)
         computed: list[dict] = []
@@ -8908,6 +8947,9 @@ class ROMarr:
 
         st_after = path.stat()
         if complete and (st_after.st_size, st_after.st_mtime_ns, st_after.st_ctime_ns) == sig:
+            if walk is not None:
+                walk.put(cache_key, result)
+                return result
             with lock:
                 cache[cache_key] = result
                 cache.move_to_end(cache_key)
@@ -8946,13 +8988,7 @@ class ROMarr:
             return {"ok": True, "platform": platform_slug, "verified": 0,
                     "dropped": [], "count": 0, "skipped": "nothing wanted on this platform"}
 
-        verified_titles: set[str] = set()
-        for cfg, _ in self.game_libraries:
-            folder = platform_dir(self.library_root(cfg), platform_slug,
-                                  layout=self.library_layout(cfg),
-                                  platform_folders=self.platform_folders(cfg))
-            if not folder.is_dir():
-                continue
+        def files(folder: Path):
             for path in folder.rglob("*"):
                 if not path.is_file():
                     continue
@@ -8961,8 +8997,23 @@ class ROMarr:
                     # A private unpack or conversion stage is not the library:
                     # a file in one that never imported must not fulfil Wanted.
                     continue
+                yield path
+
+        verified_titles: set[str] = set()
+        for cfg, _ in self.game_libraries:
+            folder = platform_dir(self.library_root(cfg), platform_slug,
+                                  layout=self.library_layout(cfg),
+                                  platform_folders=self.platform_folders(cfg))
+            if not folder.is_dir():
+                continue
+            paths, known = files(folder), ()
+            if self._reconcile_table is not None:
+                walk = self._reconcile_table.walk(
+                    folder, archive=bool(getattr(platform, "archive_is_the_rom", False)))
+                paths, known = walk.files(paths), (walk,)
+            for path in paths:
                 try:
-                    for hashes in self._reconcile_file_hashes(path, platform):
+                    for hashes in self._reconcile_file_hashes(path, platform, *known):
                         match = self.dats.lookup(**hashes)
                         if match.status == _VERIFIED and match.game:
                             verified_titles.add(match.game)
@@ -12789,7 +12840,7 @@ class ROMarr:
             return {"ok": False, "notes": notes,
                     "error": "Choose a linked ROMarr, RomM or a shared folder to sync with."}
         folders = self.save_folders()
-        ledger = Ledger(Path(self.store.path).parent / "save-sync" / "ledger.json")
+        ledger = Ledger(Path(self.store.path).parent / "save-sync" / "ledger.json", self.save_ledger)
         summary = merge_reports(sync_once(folders, remote, ledger) for remote in remotes)
         summary["notes"] = notes
         settings["save_sync_last"] = summary
