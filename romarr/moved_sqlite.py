@@ -246,13 +246,25 @@ class SqliteTables:
 
     # -- use -------------------------------------------------------------------
 
-    def query(self, work: Callable[[Rows], Any]) -> Any:
-        """Run `work(rows)`, which only reads, and return what it returns."""
+    def query(self, work: Callable[[Rows], Any], *, snapshot: bool = False) -> Any:
+        """Run `work(rows)`, which only reads, and return what it returns.
+
+        With `snapshot`, everything it reads is from one moment.
+        """
         if self.database is None:
             with contextlib.closing(self._connect()) as con:
-                return work(Rows(Transaction(con.cursor(), "sqlite"), "", in_file=True))
+                tx = Transaction(con.cursor(), "sqlite")
+                if snapshot:
+                    tx.cursor.execute("BEGIN")
+                return work(Rows(tx, "", in_file=True))
         reach(self.open)
-        return reach(lambda: self.database.query(lambda tx: work(self._rows(tx))))
+
+        def read(tx):
+            # The others do that by themselves.
+            if snapshot and tx.kind == "postgresql":
+                tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            return work(self._rows(tx))
+        return reach(lambda: self.database.query(read))
 
     def run(self, work: Callable[[Rows], Any]) -> Any:
         """Run `work(rows)` in one transaction, alone, and return what it returns.
@@ -296,8 +308,9 @@ class SqliteTables:
                 return
             try:
                 self._settle()
-                self._file.move_in()
-                if self._opened:
+                moved = self._file.move_in()
+                # Not for a late file that is not used: what is under way goes on.
+                if self._opened and (moved or not self._ready):
                     self.database.run(self._begin)
             except Exception as err:
                 # Every use tries again; say it once. A driver's message can hold the

@@ -354,17 +354,18 @@ class Inbox:
         order = 'ORDER BY "created_at" DESC, "id" DESC LIMIT '
 
         def read(rows):
-            # The reviews first: a request deleted between the two is then
-            # left out, instead of listed as if nobody had reviewed it.
-            reviews = rows.find(REVIEWS)
             if username is None:
                 found = rows.find(REQUESTS, tail=f"{order}{self.MAX_REQUESTS}")
+                reviews = rows.find(REVIEWS)
             else:
                 where, params = self._of(username)
                 found = rows.find(REQUESTS, where, params, f"{order}{self.MAX_PER_ACCOUNT}")
+                marks = ", ".join("?" * len(found))
+                reviews = (rows.find(REVIEWS, f'"request_id" IN ({marks})', [row["id"] for row in found])
+                           if found else [])
             return found, {review["request_id"]: review for review in reviews}
 
-        found, reviews = self._inbox.query(read)
+        found, reviews = self._inbox.query(read, snapshot=True)
         listing = []
         for row in found:
             review = reviews.get(row["id"], {})

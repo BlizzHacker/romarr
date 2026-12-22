@@ -764,6 +764,34 @@ def test_a_file_that_turns_up_is_used_at_once(lab, tmp_path):
     assert records._journal_count("42") == 2
 
 
+def test_a_late_file_that_cannot_be_read_is_tried_again(lab, tmp_path):
+    away = tmp_path / "romarr-soundtracks-a.db"
+    filled(SoundtrackRecords(away))
+    records = lab.records()
+    assert records._journal("42") == []
+    path = lab.folder / away.name
+    path.write_bytes(b"not a database" * 100)
+    for _ in range(2):
+        with pytest.raises(OSError):
+            records._journal("42")
+    path.write_bytes(away.read_bytes())
+    assert records._journal_count("42") == 2
+
+
+def test_a_late_file_that_is_not_used_stops_no_merge(lab, tmp_path):
+    away = tmp_path / "romarr-soundtracks-a.db"
+    filled(SoundtrackRecords(away))
+    records = lab.records()
+    assert records._merges() == []
+    records._add_merge("43", "42", "Mega Man X", "Super Metroid", {})
+    path = lab.folder / away.name
+    path.write_bytes(away.read_bytes())
+    age(path, HOUR)
+    records._journal("42")
+    [merge] = records._records.query(lambda rows: rows.find(soundtrack_records.MERGES))
+    assert merge["state"] == "merging"
+
+
 def test_a_change_while_romarr_stops_is_in_the_file(lab):
     """The thread that watches a soundtrack torrent may outlast the last write."""
     records = lab.records()
@@ -775,22 +803,33 @@ def test_a_change_while_romarr_stops_is_in_the_file(lab):
 
 
 @pytest.mark.parametrize("who", [None, "alice"])
-def test_a_request_deleted_while_the_inbox_is_read_is_not_pending(inbox, monkeypatch, who):
+def test_the_inbox_is_read_as_it_was_at_one_moment(inbox, monkeypatch, who):
+    """A request reviewed or deleted meanwhile is listed as it was, and never in between."""
     if inbox._inbox.database is not None and inbox._inbox.database.url.kind == "sqlite":
         pytest.skip("only one transaction at a time")
-    one = inbox.add("alice", "Super Metroid", "snes")
+    one, two = (inbox.add("alice", title, "snes") for title in ("Super Metroid", "Mega Man X"))
     inbox.review(one["id"], "approved", "owner")
     find, reads = moved_sqlite.Rows.find, []
 
-    def and_delete(self, *args, **more):
+    def meanwhile():
+        inbox.review(two["id"], "approved", "owner")
+        inbox.remove(one["id"])
+
+    other = threading.Thread(target=meanwhile)
+
+    def and_change(self, *args, **more):
         found = find(self, *args, **more)
-        reads.append(1)
-        if len(reads) == 1:
-            inbox.remove(one["id"])
+        if threading.current_thread() is not other and not reads:
+            reads.append(1)
+            other.start()
+            other.join(0.5)          # SQLite makes it wait until this has been read
         return found
 
-    monkeypatch.setattr(moved_sqlite.Rows, "find", and_delete)
-    assert [row["status"] for row in inbox.list(who)] in ([], ["approved"])
+    monkeypatch.setattr(moved_sqlite.Rows, "find", and_change)
+    listed = {row["title"]: row["status"] for row in inbox.list(who)}
+    other.join()
+    assert listed == {"Super Metroid": "approved", "Mega Man X": "pending"}
+    assert {row["title"]: row["status"] for row in inbox.list(who)} == {"Mega Man X": "approved"}
 
 
 def test_a_name_that_looks_like_a_digest_is_another_account(inbox):
@@ -798,7 +837,6 @@ def test_a_name_that_looks_like_a_digest_is_another_account(inbox):
     inbox.add(long, "Super Metroid", "snes")
     inbox.add(key_for(long), "Mega Man X", "snes")
     assert [row["title"] for row in inbox.list(long)] == ["Super Metroid"]
-    assert key_for(key_for(long)) != key_for(long)
 
 
 def test_a_late_file_is_kept_when_the_tables_have_been_used(lab, tmp_path):

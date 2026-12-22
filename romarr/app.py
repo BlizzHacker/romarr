@@ -8770,7 +8770,8 @@ class ROMarr:
             return None
 
         verdicts: dict[str, str] = {}
-        for event in self.store.events:
+        # A copy: an import may finish meanwhile, and move the others up.
+        for event in tuple(self.store.events):
             if (event.kind != "imported" or not event.game
                     or (slug and event.platform != slug)):
                 continue

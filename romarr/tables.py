@@ -54,21 +54,15 @@ def _storable(text: str) -> bool:
     return True
 
 
-#: What a key that is a digest starts with.
-_DIGEST = "sha256:"
-
-
 def key_for(text: str) -> str:
     """`text` as a primary key that means the same to every database.
 
     Almost always `text` itself. What a database would cut short, refuse, or
     take for another key (MariaDB ignores trailing spaces) becomes a digest.
-    So does what looks like one, so two texts never have the same key.
     """
-    if (0 < len(text) <= KEY_LENGTH and text == text.strip() and _storable(text)
-            and not text.startswith(_DIGEST)):
+    if 0 < len(text) <= KEY_LENGTH and text == text.strip() and _storable(text):
         return text
-    return _DIGEST + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+    return "sha256:" + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 #: In a row that goes by a name: the row itself, when it has a field called like
@@ -450,9 +444,9 @@ class MirrorGroup:
         self.certain = True
         return {name: [(key, fields) for key, fields, _ in rows] for name, rows in found.items()}
 
-    def stored(self, tx) -> dict[str, Any]:
+    def stored(self, tx, *, lock: bool = False) -> dict[str, Any]:
         """The marker as the database has it; empty when it has none."""
-        row = tx.document(self.name)
+        row = tx.document(self.name, lock=lock)
         return json.loads(row[0]) if row else {}
 
     def changes(self, rows: dict[str, Iterable[Row]], kind: str) -> dict[str, Changes]:
@@ -463,13 +457,16 @@ class MirrorGroup:
     def write(self, tx, changes: dict[str, Changes], **marker: Any) -> dict[str, Any]:
         """Send `changes`, inside the caller's transaction; the new marker, for `saved`."""
         self.certain = False
-        if self.stored(tx).get("revision") != self.marker.get("revision"):
+        # Locked, and what is in it now is kept: an orderly stop notes there
+        # which file it wrote, without a new revision.
+        now = self.stored(tx, lock=True)
+        if now.get("revision") != self.marker.get("revision"):
             raise WrittenSince(self.name)
         for name, change in changes.items():
             table = self.mirrors[name].table
             table.remove(tx, change.remove)
             table.put(tx, change.put)
-        after = {**self.marker, **marker, "revision": self.marker.get("revision", 0) + 1}
+        after = {**now, **marker, "revision": now.get("revision", 0) + 1}
         tx.put_document(self.name, json.dumps(after))
         return after
 

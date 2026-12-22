@@ -118,13 +118,13 @@ class MovedFile:
             marker = tx.document(self.name)
             state = json.loads(marker[0]) if marker else None
             digest = _digest(self.path)
-            self._absent = not digest and state is None
+            absent = not digest and state is None
             if not digest or state and digest == state.get("digest", ""):
-                return False
+                return False, absent
             if state and self.path.stat().st_mtime <= marker[1]:
                 log.warning("%s is not what the database was filled from, but older than what the "
                             "database holds now, so it is not used.", self.path.name)
-                return False
+                return False, absent
             if state is None:
                 self._copy_in(tx, self.path)
             else:
@@ -139,9 +139,10 @@ class MovedFile:
                 log.warning("%s was used without the database since, and is copied in again. What "
                             "the database held is in %s.", self.path.name, kept.name)
             self._mark(tx, digest, (state or {}).get("revision", 0) + 1)
-            return True
+            return True, absent
 
-        moved = self.database.run(move)
+        # Only now that it is committed: `turned_up` is asked by other threads.
+        moved, self._absent = self.database.run(move)
         self._moved = not self._absent
         return moved
 
@@ -153,7 +154,8 @@ class MovedFile:
         file that is neither what was copied in nor what was left is kept.
         """
         def write(tx):
-            marker = tx.document(self.name)
+            # Locked: a thread still at work may write the file again meanwhile.
+            marker = tx.document(self.name, lock=True)
             if marker is None:
                 return
             state = json.loads(marker[0])
@@ -374,7 +376,7 @@ class FolderShelf:
         def write(tx):
             state = self._state(tx, lock=True)
             self._put(tx, {name: fields})
-            self._mark(tx, state["digests"], {*state["ahead"], name}, state["damaged"])
+            self._mark(tx, state["digests"], {*state["ahead"], name}, {*state["damaged"]} - {name})
 
         self._path(name)
         self.move_in()
@@ -387,7 +389,7 @@ class FolderShelf:
             state = self._state(tx, lock=True)
             self._table.remove(tx, [key_for(name)])
             # The digest stays: a file that could not be deleted is not new.
-            self._mark(tx, state["digests"], {*state["ahead"]} - {name}, state["damaged"])
+            self._mark(tx, state["digests"], {*state["ahead"]} - {name}, {*state["damaged"]} - {name})
 
         path = self._path(name)
         self.move_in()
@@ -520,7 +522,7 @@ class FolderShelf:
     def leave(self) -> None:
         """Make the folder hold what the table holds, on an orderly stop."""
         def write(tx):
-            before, after = self._state(tx)["digests"], {}
+            before, after = self._state(tx, lock=True)["digests"], {}
             rows = self._select(tx)
             for name, fields in rows.items():
                 if name in self._damaged:

@@ -470,6 +470,49 @@ def test_a_file_with_fields_like_the_tables_own_keeps_its_name(folder, tmp_path,
     assert first.get("a/one") == content
 
 
+def test_a_replaced_file_stays_replaced_after_a_crash(folder, tmp_path):
+    path = write(tmp_path, "a/one", "{broken")
+    first = folder()
+    first.put("a/one", {"title": "New"})             # and no orderly stop
+    os.utime(path, (time.time() - 60,) * 2)
+    assert folder().get("a/one") == {"title": "New"}
+
+
+def test_a_late_change_does_not_take_its_own_file_for_another(shelf, tmp_path):
+    first = shelf()
+    first.load()
+    first.save([("a", {"title": "One"})])
+    first.database.stopping = True
+    first.leave()
+    first.save([("a", {"title": "Late"})])
+    assert "Late" in first.path.read_text(encoding="utf-8")
+    assert not list(first.path.parent.glob("*.replaced-*"))
+
+
+def test_two_threads_that_write_the_file_leave_the_newer_one(shelf, database_url, monkeypatch):  # noqa: F811
+    """The first has read the rows when the other changes them and writes the file too."""
+    if database_url.startswith("sqlite"):
+        pytest.skip("only one transaction at a time")
+    first = shelf()
+    first.load()
+    first.save([("a", {"title": "One"})])
+    first.database.stopping = True
+    copy_out, started = first.file._copy_out, []
+    other = threading.Thread(target=first.save, args=([("a", {"title": "Late"})],))
+
+    def slowly(tx, path):
+        copy_out(tx, path)
+        if not started:
+            started.append(1)
+            other.start()
+            other.join(1)
+
+    monkeypatch.setattr(first.file, "_copy_out", slowly)
+    first.leave()
+    other.join()
+    assert "Late" in first.path.read_text(encoding="utf-8")
+
+
 def test_a_change_to_a_folder_after_its_last_write_is_on_disk(folder, tmp_path):
     first = folder()
     first.put("a/one", {"title": "One"})
