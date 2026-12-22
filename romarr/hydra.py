@@ -320,6 +320,16 @@ class HydraSourceConfig:
     timeout: int = 60
 
 
+_HYDRA_BROWSER_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    ),
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+
 class HydraSource:
     """One Hydra source URL, searched like an indexer."""
 
@@ -344,6 +354,11 @@ class HydraSource:
         response = self._session.get(
             url, timeout=self._config.timeout, stream=True,
             headers={"User-Agent": "ROMarr", "Accept": "application/json"})
+        if getattr(response, "status_code", None) == 403:
+            response.close()
+            response = self._session.get(
+                url, timeout=self._config.timeout, stream=True,
+                headers=dict(_HYDRA_BROWSER_HEADERS))
         try:
             response.raise_for_status()
             declared = int(response.headers.get("Content-Length") or 0)
@@ -594,9 +609,16 @@ def library_sources(*, query: str = "", session=None, timeout: int = 30) -> list
         http = session or requests
         rows, page = [], 1
         while page <= 20:
-            response = http.get(LIBRARY_API, params={"page": page, "limit": 100},
-                                timeout=timeout, headers={"User-Agent": "ROMarr"})
-            response.raise_for_status()
+            try:
+                response = http.get(LIBRARY_API, params={"page": page, "limit": 100},
+                                    timeout=timeout, headers={"User-Agent": "ROMarr"})
+                if getattr(response, "status_code", None) == 403:
+                    response = http.get(LIBRARY_API, params={"page": page, "limit": 100},
+                                        timeout=timeout, headers=dict(_HYDRA_BROWSER_HEADERS))
+                response.raise_for_status()
+            except requests.RequestException as err:
+                raise SourceError(explain_request_error(
+                    err, LIBRARY_API, timeout)) from None
             body = response.json()
             for item in body.get("sources") or []:
                 url = str(item.get("url") or "").strip()

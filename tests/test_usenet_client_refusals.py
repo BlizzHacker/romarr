@@ -108,15 +108,15 @@ def test_nzbget_does_not_follow_a_redirect_into_a_private_network(target):
     assert client.last_fetched_nzb is False
 
 
-def test_nzbget_is_handed_a_link_that_redirects_off_the_configured_origins():
-    """As the built-in Usenet client: ROMarr follows redirects only within them."""
+def test_nzbget_follows_a_redirect_to_a_public_upstream_indexer():
+    """Issue #769: Prowlarr redirects to a public upstream indexer; ROMarr fetches and uploads bytes."""
     public = "https://93.184.215.14/getnzb/1?apikey=SECRET"
     client, session = _nzbget({LINK: _redirect(public), public: Reply(content=NZB)})
 
     assert client.add(LINK) is True
 
-    assert session.fetched == [LINK]
-    assert session.appends[0][1] == LINK
+    assert session.fetched == [LINK, public]
+    assert client.last_fetched_nzb is True
 
 
 def test_nzbget_follows_a_redirect_to_another_configured_origin():
