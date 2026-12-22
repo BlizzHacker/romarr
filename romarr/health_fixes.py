@@ -81,11 +81,14 @@ def create_backup(service, _arg: str = "") -> dict:
     """Save the current state without including any separate encryption key."""
     source = Path(service.store.path)
     encrypted = getattr(service.store, "state_crypto", None) is not None
+    # In a database, `romarr.json` is only what was there before the move.
+    in_database = not encrypted and getattr(service.store, "database", None) is not None
     try:
-        snapshot = service.store.encrypted_snapshot() if encrypted else None
+        snapshot = (service.store.encrypted_snapshot() if encrypted else
+                    service.store.document_text() if in_database else None)
     except (OSError, StateUnreadable):
         return refusal("The encrypted state could not be read or authenticated; no backup was made.")
-    if not (snapshot if encrypted else source.is_file()):
+    if not (snapshot or source.is_file()) or (encrypted and not snapshot):
         return refusal("There is no persisted state yet, so there is nothing to back up.")
     target_dir = backup_dir(service)
     tmp = None
@@ -94,7 +97,7 @@ def create_backup(service, _arg: str = "") -> dict:
         os.chmod(target_dir, 0o700)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
         target = target_dir / f"romarr-{stamp}.json.bak"
-        if encrypted:
+        if snapshot:
             fd, tmp = tempfile.mkstemp(dir=target_dir, prefix=".backup-")
             with os.fdopen(fd, "w", encoding="utf-8") as out:
                 out.write(snapshot)

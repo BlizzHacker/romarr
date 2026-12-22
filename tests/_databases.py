@@ -29,6 +29,11 @@ def database_url(request, tmp_path):
     return request.param
 
 
+def has_mode(path, mode: int) -> bool:
+    """Whether a file has these permissions. Windows has none to look at."""
+    return os.name == "nt" or path.stat().st_mode & 0o777 == mode
+
+
 def connect(url: str) -> StateDatabase:
     """Open a database that `database_url` gave."""
     return StateDatabase(parse_url(url))

@@ -182,7 +182,7 @@ from .selection import (Release, best_release, clean_aliases, clean_group_name,
 from .game_packages import (BASE, DEFAULT_PARTS, GAME_FOLDER_LIBRARIES, PACKAGE_PLATFORMS, PARTS,
                             describe_parts, imported_role, normalise_parts)
 from . import portal_player, portal_socket
-from .store import Event, QueueItem, SeerrRequest, Store, SwitchCompressionJob, now_iso
+from .store import Event, QueueItem, SeerrRequest, Store, SwitchCompressionJob, now_iso, title_key
 from .ui import favicon_svg as ui_favicon_svg
 from .ui import web_manifest, service_worker, app_icon
 from .ui import page as ui_page
@@ -2832,7 +2832,8 @@ class ROMarr:
     def patch_variants(self, game) -> list[dict]:
         if game is None:
             return []
-        return [{**info, "at": event["at"]} for event in self.store.history(2000, "patched")
+        return [{**info, "at": event["at"]} for event in self.store.history(
+                    2000, "patched", patch_base=str(game.id))
                 if (info := event.get("patch") or {})
                 and info.get("base_id") == str(game.id)
                 and (info.get("library_id") == game.library_id if game.library_id else
@@ -6736,20 +6737,7 @@ class ROMarr:
 
     # -- wanted ---------------------------------------------------------------
 
-    @staticmethod
-    def _title_key(value) -> str:
-        """Compare titles across punctuation and Latin accents, never across scripts.
-
-        Pokémon and Pokemon are one game; ガ and カ are different words, so
-        only Latin letters lose their combining marks.
-        """
-        folded = []
-        for char in unicodedata.normalize("NFKC", str(value or "")).casefold():
-            if char.isascii() or not unicodedata.name(char, "").startswith("LATIN"):
-                folded.append(char)
-            else:
-                folded.append(unicodedata.normalize("NFKD", char)[0])
-        return "".join(c for c in folded if c.isalnum())
+    _title_key = staticmethod(title_key)
 
     @staticmethod
     def _is_local(game) -> bool:
@@ -7196,8 +7184,7 @@ class ROMarr:
                        if w.platform == slug and self._title_key(w.game) == key), None)
         queue = [asdict(q) for q in self.store.queue
                  if q.platform == slug and self._title_key(q.game) == key]
-        history = [e for e in self.store.history(500)
-                   if e.get("platform") == slug and self._title_key(e.get("game")) == key][:25]
+        history = self.store.history(25, platform=slug, title=name) if slug and key else []
         recovery = (None if row is not None else
                     self._game_recovery(on_platform, title_key, game_id, source, library_id))
         link_notice = ""
@@ -8729,17 +8716,17 @@ class ROMarr:
             return None
 
         verdicts: dict[str, str] = {}
-        for event in self.store.events:
-            if (event.kind != "imported" or not event.game
-                    or (slug and event.platform != slug)):
+        # Oldest first: the last import of a game decides.
+        for event in reversed(self.store.history(Store.HISTORY_LIMIT, "imported", platform=slug)):
+            if not event["game"]:
                 continue
-            detail = (event.detail or "").lower()
+            detail = (event["detail"] or "").lower()
             # "— unverified: not in any loaded DAT" (#505) contains "verified";
             # it is an unknown dump, never a verified one.
             if "verified" in detail and "unverified" not in detail:
-                verdicts[name_key(event.game)] = PRESENT_VERIFIED
+                verdicts[name_key(event["game"])] = PRESENT_VERIFIED
             elif "bad-dump" in detail or "bad dump" in detail:
-                verdicts[name_key(event.game)] = PRESENT_BAD
+                verdicts[name_key(event["game"])] = PRESENT_BAD
 
         present: dict[str, str] = {}
 
@@ -13549,12 +13536,13 @@ class ROMarr:
         """
         from collections import Counter
 
-        events = list(self.store.events)
-        by_kind = Counter(e.kind for e in events)
-        imported_by_platform = Counter(
-            e.platform for e in events if e.kind == "imported" and e.platform)
-        grabbed_by_indexer = Counter(
-            e.indexer for e in events if e.kind == "grabbed" and e.indexer)
+        by_kind, imported_by_platform, grabbed_by_indexer = Counter(), Counter(), Counter()
+        for kind, platform, indexer, count in self.store.history_counts():
+            by_kind[kind] += count
+            if kind == "imported" and platform:
+                imported_by_platform[platform] += count
+            if kind == "grabbed" and indexer:
+                grabbed_by_indexer[indexer] += count
         meta = self.store.all_game_meta()
         ratings = [int(m["rating"]) for m in meta if m.get("rating")]
         statuses = Counter(m["status"] for m in meta if m.get("status"))
@@ -23230,3 +23218,4 @@ def _serve(port: int, env: dict[str, str] | None):
             advertisement.close()
         service.discord_bot.stop()
         httpd.server_close()
+        service.store.close()

@@ -55,18 +55,18 @@ def test_failed_database_config_write_returns_503_and_rolls_back(tmp_path, monke
 
     try:
         with monkeypatch.context() as broken:
-            broken.setattr(service.store.database, "write", down)
+            broken.setattr(service.store.database, "run", down)
             result = requests.put(endpoint, headers=headers, timeout=5,
                                   json={"list_sync_interval_hours": 19})
             assert result.status_code == 503
             assert "state database" in result.json()["error"]
         assert service.store.settings["list_sync_interval_hours"] != 19
-        current = json.loads(service.store.database.read())
-        assert current["settings"]["list_sync_interval_hours"] != 19
+        stored = service.store.tables.load
+        assert stored(1)["settings"]["list_sync_interval_hours"] != 19
         saved = requests.put(endpoint, headers=headers, timeout=5,
                              json={"list_sync_interval_hours": 19})
         assert saved.status_code == 200
-        assert json.loads(service.store.database.read())["settings"]["list_sync_interval_hours"] == 19
+        assert stored(1)["settings"]["list_sync_interval_hours"] == 19
     finally:
         server.shutdown()
         thread.join(timeout=5)

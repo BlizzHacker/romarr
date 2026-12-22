@@ -121,7 +121,7 @@ there fails it, the refusal still counted on Wanted. A grab chosen by hand is
 sent regardless.
 
 Unlike the search cooldown, this is saved with ROMarr's state (the state file,
-or the database row when `ROMARR_DATABASE_URL` is set), so a restart does not
+or the `romarr_indexer_status` table when `ROMARR_DATABASE_URL` is set), so a restart does not
 send the next grab straight back to an indexer that asked ROMarr to wait; a
 saved wait is never trusted for longer than 24 hours.
 
