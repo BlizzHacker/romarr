@@ -1760,10 +1760,14 @@ def publish_staged(staged: Path, destination: Path, overwrite: bool) -> None:
                 raise OSError(error, os.strerror(error), str(destination))
 
 
+#: How the reason starts when a file is where an import would write.
+ALREADY_THERE = "already in the library"
+
+
 def _existing_destination(destination: Path) -> str:
     if destination.is_file() and destination.stat().st_size == 0:
         return "existing zero-byte destination needs inspection; refusing to overwrite"
-    return "already in the library; reconcile existing files before retrying"
+    return f"{ALREADY_THERE}; reconcile existing files before retrying"
 
 
 def import_rom(download: Path, platform: Platform, library_root: Path, *,

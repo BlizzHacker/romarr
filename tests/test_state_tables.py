@@ -51,7 +51,7 @@ def filled(store: Store) -> Store:
     store.note_failure("Super Metroid", "snes", "no usable release")
     store.enqueue(QueueItem("Super Metroid", "snes", "Super Metroid (USA)", 5, "grabbed",
                             download_id="SABnzbd_nzo_1", selected_file={"hash": "aa", "index": 3}))
-    store.enqueue(QueueItem("Mega Man X", "snes", "", 0, "failed", "no usable release"))
+    store.enqueue(QueueItem("Mega Man X", "snes", "", 0, "failed", "no usable release", download_complete=True))
     store.record(Event("grabbed", "Super Metroid", "snes", "Super Metroid (USA)", indexer="Busy Indexer"))
     store.record(Event("patched", "Mega Man X", "snes", patch={"base_id": "42", "source": "local"}))
     store.put_item("indexers", {"name": "Prowlarr", "type": "prowlarr", "url": "http://prowlarr:9696",

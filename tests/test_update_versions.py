@@ -4,6 +4,9 @@ from __future__ import annotations
 import pytest
 
 from romarr import update_versions as uv
+from romarr.platforms import by_slug
+from romarr.profiles import Blocklist, ReleaseProfile
+from romarr.selection import Release, best_release, judge, newest_first
 
 GAME = "Space Hunter"
 
@@ -184,3 +187,160 @@ def test_two_copies_of_a_game_both_have_to_have_the_update():
     assert not uv.OwnedUpdates(lambda: have).refusal(uv.from_key("title:131072"))
     have.updates[OTHER] = [uv.from_key("title:196608")]
     assert uv.OwnedUpdates(lambda: have).refusal(uv.from_key("title:131072"))
+
+
+# -- ranking ---------------------------------------------------------------
+
+def rel(title, *, seeders=0, size=300_000_000, protocol="usenet", cats=(1000,), indexer="Test"):
+    return Release(title=title, size=size, seeders=seeders, categories=cats,
+                   download_url="http://indexer.invalid/" + title.replace(" ", "_"),
+                   protocol=protocol, indexer=indexer)
+
+
+OFFERED = [
+    "Space Hunter Update v1.0.2 NSW-GROUP",
+    "Space Hunter Update v1.0.10 NSW-GROUP",
+    "Space Hunter Update v1.0.3 NSW-GROUP",
+    "Space Hunter NSW-GROUP",
+    "Space Hunter DLC NSW-GROUP",
+]
+
+
+def order(titles, parts, **kw):
+    """The titles in the order they would be picked."""
+    left, picked = [rel(t, size=300_000_000 + n) for n, t in enumerate(titles)], []
+    while (best := best_release(left, GAME, by_slug("switch"), parts=parts, **kw)) is not None:
+        picked.append(best.title)
+        left.remove(best)
+    return picked
+
+
+def test_the_newest_update_is_picked_first():
+    """The older one used to win for being smaller."""
+    assert order(OFFERED, ("update",)) == [
+        "Space Hunter Update v1.0.10 NSW-GROUP",
+        "Space Hunter Update v1.0.3 NSW-GROUP",
+        "Space Hunter Update v1.0.2 NSW-GROUP",
+    ]
+
+
+@pytest.mark.parametrize("titles,parts", [
+    # The game is asked for too.
+    (["Space Hunter + Update v1.0.2 NSW-GROUP", "Space Hunter + Update v1.0.3 NSW-GROUP"],
+     ("base", "update")),
+    # The order of the versions is not certain.
+    (["Space Hunter Update v1.09 NSW-GROUP", "Space Hunter Update v1.1 NSW-GROUP"], ("update",)),
+    # Another region's update is for another title.
+    (["Space Hunter Update v1.0.2 (USA) NSW-GROUP", "Space Hunter Update v1.0.3 (Japan) NSW-GROUP"],
+     ("update",)),
+    # A number that is not the update's.
+    (["Space Hunter Update v1.0.3 NSW-GROUP", "Space Hunter Update NSW (FW v18.0.1)-GROUP"],
+     ("update",)),
+])
+def test_everything_else_is_left_to_the_score(titles, parts):
+    assert order(titles, parts) == titles
+
+
+@pytest.mark.parametrize("other", ["Space Hunter Tactics Update v9.0 NSW-GROUP",
+                                   "Space Hunter Update v9.0 (Europe) NSW-GROUP"])
+def test_a_release_between_two_versions_passes_neither(other):
+    """The newer version takes the older one's place; the rest stay where they were."""
+    offered = [rel("Space Hunter Update v1.0.2 (USA) NSW-GROUP", seeders=30, protocol="torrent"),
+               rel("Space Hunter Update v1.0.3 (USA) NSW-GROUP", seeders=1, protocol="torrent"),
+               rel(other, seeders=5, protocol="torrent")]
+    best = best_release(offered, GAME, by_slug("switch"), parts=("update",))
+    assert best.title == offered[1].title
+
+
+def test_an_update_without_a_version_keeps_its_place():
+    """It used to pass both versions for having none newer than itself."""
+    offered = [rel("Space Hunter Update v1.0.2 NSW-GROUP", seeders=20, protocol="torrent"),
+               rel("Space Hunter Update NSW-GROUP", seeders=2, protocol="torrent"),
+               rel("Space Hunter Update v1.0.3 NSW-GROUP", seeders=1, protocol="torrent")]
+    ordered, older = newest_first(offered, GAME, by_slug("switch"), parts=("update",))
+    assert ordered == [offered[2], offered[1], offered[0]] and older == {id(offered[0])}
+
+
+def test_only_a_certainly_newer_version_takes_a_place():
+    offered = [rel(f"Space Hunter Update v{v} NSW-GROUP") for v in ("1.9", "1.10", "1.8")]
+    ordered, older = newest_first(offered, GAME, by_slug("switch"), parts=("update",))
+    assert ordered == offered and older == {id(offered[2])}
+
+
+def test_more_of_what_was_asked_for_beats_a_newer_update():
+    titles = ["Space Hunter DLC NSW-GROUP", "Space Hunter Update v1.0.4 NSW-GROUP",
+              "Space Hunter Update v1.0.2 + DLC NSW-GROUP", "Space Hunter Update v1.0.3 + DLC NSW-GROUP"]
+    assert order(titles, ("update", "dlc"))[:2] == [titles[3], titles[2]]
+
+
+def test_the_preferred_group_beats_a_newer_update_from_another():
+    titles = ["Space Hunter Update v1.0.2 NSW-OURS", "Space Hunter Update v1.0.3 NSW-GROUP",
+              "Space Hunter Update v1.0.1 NSW-OURS"]
+    assert order(titles, ("update",), preferred_group="OURS") == [
+        titles[0], titles[2], titles[1]]
+
+
+def test_a_newer_update_that_brings_the_game_again_does_not_outrank():
+    titles = ["Space Hunter Update v1.0.2 NSW-GROUP", "Space Hunter + Update v1.0.3 NSW-GROUP"]
+    assert order(titles, ("update",)) == titles
+
+
+def test_the_preferred_protocol_still_comes_first():
+    offered = [rel("Space Hunter Update v1.0.2 NSW-GROUP"),
+               rel("Space Hunter Update v1.0.3 NSW-GROUP", seeders=30, protocol="torrent")]
+    ranks = {"usenet": offered[0], "torrent": offered[1]}
+    for protocol, expected in ranks.items():
+        profile = ReleaseProfile(preferred_protocol=protocol)
+        assert best_release(offered, GAME, by_slug("switch"), parts=("update",),
+                            profile=profile) is expected
+
+
+def test_an_update_for_another_title_id_does_not_outrank():
+    titles = ["Space Hunter Update [0100ABCD12340800][v65536] NSW",
+              "Space Hunter Update [0100FFFF00000800][v131072] NSW"]
+    assert order(titles, ("update",)) == titles
+
+
+def test_pc_updates_are_not_ranked_by_version():
+    """A PC patch often needs the ones before it."""
+    offered = [rel("Space.Hunter.Update.v1.0.2-GROUP", cats=(4050,), size=300),
+               rel("Space.Hunter.Update.v1.0.3-GROUP", cats=(4050,), size=200)]
+    assert newest_first(offered, GAME, by_slug("win"), parts=("update",)) == (offered, set())
+
+
+def test_a_blocked_newest_falls_back_to_the_next():
+    blocked = Blocklist()
+    blocked.add(rel(OFFERED[1], size=300_000_001))
+    assert order(OFFERED, ("update",), blocklist=blocked)[0] == "Space Hunter Update v1.0.3 NSW-GROUP"
+
+
+def test_an_owned_update_is_refused_and_says_why():
+    have = owned(["dotted:1.0.2"])
+    verdict = judge(rel(OFFERED[0]), GAME, by_slug("switch"), parts=("update",), owned=have)
+    assert not verdict.accepted
+    assert "v1.0.2 is not newer than v1.0.2" in " ".join(verdict.why())
+    assert OFFERED[0] not in order(OFFERED[:3], ("update",), owned=have)
+
+
+def test_a_release_naming_another_title_id_is_refused():
+    title = "Space Hunter [0100FFFF00000800][v196608] (NSW).nsp"
+    assert judge(rel(title), GAME, by_slug("switch"), parts=("update",)).accepted
+    assert not judge(rel(title), GAME, by_slug("switch"), parts=("update",), owned=owned()).accepted
+
+
+def test_a_release_naming_two_serials_is_for_either():
+    assert uv.offered_family("Space Hunter Update v1.05 [CUSA00001] [CUSA00002] PS4", "ps4") == ""
+    assert uv.offered_family("Space Hunter Update v1.05 [CUSA00001] PS4", "ps4") == "CUSA00001"
+
+
+def test_a_pack_with_dlc_still_missing_is_not_refused_for_its_update():
+    have = owned(["dotted:1.0.2"])
+    pack = rel("Space Hunter Update v1.0.2 + DLC NSW-GROUP")
+    assert judge(pack, GAME, by_slug("switch"), parts=("update", "dlc"), owned=have).accepted
+
+
+def test_the_library_is_not_read_when_no_update_matches():
+    def load():
+        raise AssertionError("read the library for nothing")
+    assert best_release([rel("Mega Man X Update v1.0 NSW-GROUP")], GAME, by_slug("switch"),
+                        parts=("update",), owned=uv.OwnedUpdates(load)) is None

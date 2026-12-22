@@ -192,6 +192,8 @@ class QueueItem:
     # not, and blocklisting a release because the operator has not set up a
     # client yet would punish the release for somebody else's mistake.
     release_fault: bool = False
+    # The download itself completed; what it holds is of no use here.
+    download_complete: bool = False
     # Set once this row's release has been blocklisted, so the sweep that
     # retires dead downloads never does it twice.
     blocklisted: bool = False
@@ -1275,12 +1277,13 @@ class Store:
     # -- wanted ------------------------------------------------------------
 
     def want(self, game: str, platform: str, monitored: bool = True,
-             parts=None, *, durable: bool = False) -> WantedItem:
+             parts=None, *, parts_if_new=None, durable: bool = False) -> WantedItem:
         """Add to Wanted, or return the existing entry.
 
         Requesting the same game twice is a retry, not a second entry.
         `parts` (validated by the caller) replaces the package parts the entry
         wants; None leaves them as they are. The game alone is stored empty.
+        `parts_if_new` is what an entry that does not exist yet asks for.
         Durable callers roll back the change if it cannot be saved.
         """
         stored = None if parts is None else ([] if tuple(parts) == ("base",) else list(parts))
@@ -1292,9 +1295,11 @@ class Store:
                     self.save(raise_on_error=True)
                 return item
             previous_parts = item.parts if item is not None else None
+            if stored is None:
+                stored = list(parts_if_new or [])
             if item is None:
                 item = WantedItem(game=game, platform=platform, monitored=monitored,
-                                  parts=stored or [])
+                                  parts=stored)
                 self.wanted.append(item)
             else:
                 item.parts = stored
@@ -1310,6 +1315,11 @@ class Store:
                 return item
         self.save()
         return item
+
+    def wants(self, game: str, platform: str) -> bool:
+        """Whether a game is on Wanted for a platform."""
+        with self._lock:
+            return any(w.game.lower() == game.lower() and w.platform == platform for w in self.wanted)
 
     def settle_parts(self, game: str, platform: str, missing, monitored: bool = True) -> None:
         """Leave exactly the `missing` package parts of a game on Wanted, in one change.

@@ -42,6 +42,74 @@ How requests use this:
   ROM Hub source. Package words alone never make a release usable. PC keeps
   its own category rules, because PC releases rarely name their platform.
 
+## Updates you already have
+
+A request for the update without the game asks for something newer than what
+is here. This applies to Switch, Switch 2, PlayStation 4, PlayStation 5,
+PS Vita, 3DS, Wii U and Xbox 360, where an update holds everything the ones
+before it did. PS3 updates and PC patches often have to be installed one after
+the other, so there nothing is refused for being older.
+
+**In a search**, an update that is certainly no newer than the one in the
+library is refused, and so is one that names another title ID than the game
+you have. The Search page shows the reason when the game is on Wanted for its
+update. When several versions of the same update are on offer, the newest
+takes the place of the best one, even with fewer seeders. "The same" means
+the same name, regions, title ID, parts and protocol, and from your preferred
+group or not. The score decides everything else, so a pack that covers more of
+what you asked for, or the group you prefer, still wins.
+
+**After a download**, its packages are judged by what they are rather than by
+the release's name. A loose Switch NSP or NSZ and a PS4 PKG are read; other
+formats go by their file name, and one that says too little goes on as before:
+a PS5, Vita or 3DS package without a title ID in its name goes to review.
+A download that holds only an update or DLC is not imported when it brings
+nothing: its update is not newer, it is for another title ID (usually another
+region's edition), or the same file is already filed. What happens then:
+
+- Failed download handling blocklists the release with that reason and looks
+  for another. The entry stays: remove it under **Blocklist** if you want that
+  release after all, for example after deleting the update it was compared
+  with.
+- With that handling off, or when the download also holds files ROMarr does
+  not know or a newer version under a file name already in use, it waits in
+  Queue for you. While it waits, the game is not searched for. Turning failed
+  download handling back on reaches rows that already wait after a restart.
+- When another download already answered the request, the row just ends.
+- A complete torrent stays in its client while **Keep completed downloads for
+  seeding after import** is on.
+
+Rows that were already waiting for review when ROMarr is updated are settled
+the same way. A release you pick by hand on the Search page is never dropped,
+so that is the way to install an older update on purpose. A PS4 backport is
+not judged by its version either.
+
+### Which versions are compared
+
+| Written as | Where | Compared with |
+|---|---|---|
+| `[v131072]`, `[131072]`, `v131072` | Switch; `[v1040]` on 3DS and Wii U | the same kind of number |
+| `v1.0.2`, `4.04c`, `v01.05`, `A0105-V0100` | release titles and file names; PS4 packages | other dotted versions |
+| `Title Update 5`, `TU5` | Xbox 360 | other title updates |
+
+Versions of different kinds say nothing about each other, and nor do numbers
+that sort differently as decimals and as counters (`1.9` and `1.10`, `1.09`
+and `1.1`). ROMarr treats those as unknown, never as older. A title states a
+version only when every number in it is accounted for: with a range
+(`v1.0.2-v1.0.5`), a hotfix or build number, a firmware version, a date or a
+file size in it, it states none.
+
+A Switch release is usually named after the version the game shows
+(`Update v1.0.2`), and its file after the one the console counts
+(`v131072`). Nothing public links the two. So an old Switch update whose title
+gives only the first kind is found out after its download, once for each
+uploader's copy; the Wanted backoff applies from the third in a row.
+
+The library's version comes from the file name or, for Switch and PS4
+packages, from the package. A game is found by its name or one of its
+additional titles, in the library its platform is filed into. A game file with
+the update merged into it is not counted as having that update.
+
 ## Import
 
 RomM files a multi-file game as one folder and reads each file's category
@@ -75,7 +143,8 @@ so do Switch, Switch 2 and 3DS packages whose title IDs all belong to one
 game. A Switch package whose name states another title ID or part than its
 contents goes to review. So does an update or DLC whose name states no title ID when it
 would land loose in the platform folder: under a scene name, nobody could tell
-later what it is.
+later what it is. A download whose file is already in the library waits in
+Queue too, instead of being fetched again.
 
 Everything else follows the existing review rules in Queue. The roles you
 choose there decide the folders, and Queue shows the resulting destination
