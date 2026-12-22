@@ -893,12 +893,6 @@ class Store:
         if not isinstance(raw, dict) or (self.state_crypto is not None
                                         and not isinstance(raw.get("settings"), dict)):
             raise StateUnreadable("Stored ROMarr state does not have a valid settings document.")
-        if self.database is not None:
-            if not self._claim_database(text, seed=seed_db):
-                self.load()
-                return
-            if seed_db:
-                log.warning("Copied validated state into the database; the original file is retained.")
         with self._lock:
             settings = {**copy.deepcopy(DEFAULT_SETTINGS), **(raw.get("settings") or {})}
             for key in normalize_legacy_update_toggles(settings):
@@ -908,6 +902,14 @@ class Store:
             queue = _rows(raw.get("queue"), QueueItem)
             switch = {job.source: job for job in _rows(raw.get("switch_compression"), SwitchCompressionJob)}
             backoff = raw.get("indexer_backoff")
+            if self.database is not None:
+                # Only now that every row has been read: state that cannot be
+                # used must not be copied in or stop the instance using it.
+                if not self._claim_database(text, seed=seed_db):
+                    self.load()
+                    return
+                if seed_db:
+                    log.warning("Copied validated state into the database; the original file is retained.")
             if migrate:
                 try:
                     self._write_state(json.dumps(self.state_crypto.seal(text)), sync=True)

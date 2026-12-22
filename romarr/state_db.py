@@ -36,10 +36,11 @@ unverified. Unknown options are refused so a typo cannot silently weaken TLS.
 
 One ROMarr writes to a database at a time. Each keeps the whole document in
 memory, so two of them would each overwrite what the other saved. The one that
-started last owns the database: it signs a second row, ``owner``, and every
+claimed it last owns the database: it signs a second row, ``owner``, and every
 write checks that signature in its own transaction. An earlier instance is
-refused from then on, and says so. There is no lease to expire, so a crash
-never locks anyone out, and versions that do not know the row ignore it.
+refused from then on, and says so. There is no lease to expire, so a restart
+after a crash is never locked out, and versions that do not know the row
+ignore it.
 
 The URL can carry a password. It is never logged; `describe` shows the kind,
 host and database name only.
@@ -283,10 +284,8 @@ class StateDatabase:
         self._lock = threading.Lock()
         self._connect_override = connect
         self._param = "?" if url.kind == "sqlite" else "%s"
-        # This instance's signature once it has claimed the database, and the
-        # one it replaced.
-        self._owner = ""
-        self._previous_owner = ""
+        # What this instance signs the owner row with, once it has claimed.
+        self._signature = ""
         self._ensure_table()
 
     # -- connection ---------------------------------------------------------
@@ -379,41 +378,84 @@ class StateDatabase:
 
     CLAIM_ATTEMPTS = 6
 
-    #: The database this process has claimed; one process runs one ROMarr.
-    _claimed: StateDatabase | None = None
+    #: The database this process has claimed and is still starting on; one
+    #: process runs one ROMarr.
+    _starting: StateDatabase | None = None
+
+    @classmethod
+    def start_finished(cls) -> None:
+        """ROMarr is about to serve: it no longer gives the database back."""
+        cls._end_start("settle", StateDatabase._settle)
 
     @classmethod
     def start_failed(cls) -> None:
-        """Hand the database back when ROMarr claimed it and then could not start.
+        """Give the database back when ROMarr claimed it and then could not start.
 
         Otherwise an update that fails to start would leave the version still
-        running unable to save.
+        running unable to save. Does nothing once the start has finished.
         """
-        database, cls._claimed = cls._claimed, None
+        cls._end_start("give back", StateDatabase._withdraw)
+
+    @classmethod
+    def _end_start(cls, what: str, change) -> None:
+        database, cls._starting = cls._starting, None
         if database is None:
             return
         try:
-            database.hand_back()
-        except Exception as err:  # noqa: BLE001 - the start-up error matters more
-            log.warning("could not hand %s back: %s", describe(database.url), type(err).__name__)
+            database._transaction(lambda cur: change(database, cur))
+        except Exception as err:  # noqa: BLE001 - it must not hide or cause a start-up error
+            log.warning("could not %s %s: %s", what, describe(database.url), type(err).__name__)
+
+    # The owner row lists the signatures of the instances that claimed the
+    # database, oldest first; the last one owns it. An instance that fails to
+    # start takes out its own, wherever it is, so whichever is left last owns
+    # the database again, however many starts overlapped.
+
+    def _signers(self, cur) -> list[str]:
+        """The owner row's signatures, holding the row until the transaction ends."""
+        return (self._get(cur, OWNER_ID, lock=True) or "").split()
+
+    def _settle(self, cur) -> None:
+        """Forget the instances this one replaced: it is running now."""
+        signers = self._signers(cur)
+        if self._signature in signers:
+            self._put(cur, OWNER_ID, " ".join(signers[signers.index(self._signature):]))
+
+    def _withdraw(self, cur) -> None:
+        """Take this instance's signature out. Its own later writes are refused."""
+        self._put(cur, OWNER_ID, " ".join(s for s in self._signers(cur) if s != self._signature))
+
+    def _add_owner_row(self, cur) -> None:
+        """Add an unsigned owner row unless there is one.
+
+        Two first claims then wait for each other on it. With no row to hold,
+        each would miss the other's signature.
+        """
+        p = self._param
+        insert, otherwise = (("INSERT IGNORE", "") if self.url.kind == "mysql"
+                             else ("INSERT", " ON CONFLICT (id) DO NOTHING"))
+        cur.execute(f"{insert} INTO {TABLE} (id, body, updated_at) "
+                    f"VALUES ({p}, {p}, {p}){otherwise}", (OWNER_ID, "", time.time()))
 
     def claim(self, seed: str | None = None) -> str | None:
         """Become the instance that may write here; return the stored document.
 
         A write under way in the previous owner finishes first, so what comes
         back is the last thing it saved. `seed` is stored, in the same
-        transaction, only where nothing has been saved yet.
+        transaction, only where nothing has been saved yet. Claiming again
+        only reads, so a later claim by another instance stands.
         """
-        owner = uuid.uuid4().hex
         # Known before the commit, not after it: when the connection drops
-        # while committing, the claim may stand and must still be handed back.
-        StateDatabase._claimed = self
+        # while committing, the claim may stand and must still be given back.
+        self._signature = self._signature or uuid.uuid4().hex
+        StateDatabase._starting = self
 
         def take(cur):
-            current = self._get(cur, OWNER_ID, lock=True) or ""
-            if not self._owner or current != self._owner:
-                self._previous_owner, self._owner = current, owner
-                self._put(cur, OWNER_ID, owner)
+            self._add_owner_row(cur)
+            signers = self._signers(cur)
+            if self._signature not in signers:
+                signers.append(self._signature)
+                self._put(cur, OWNER_ID, " ".join(signers))
             text = self._get(cur, ROW_ID)
             if text is None and seed is not None:
                 self._put(cur, ROW_ID, seed)
@@ -426,9 +468,8 @@ class StateDatabase:
             try:
                 return self._transaction(take)
             except Exception as err:
-                # Before the row exists MariaDB locks the gap it would go in,
-                # and two first claims can block each other. The server ends
-                # one of them and asks for it to be run again.
+                # Two claims adding the row at once can block each other on
+                # MariaDB. The server ends one and asks for it to be run again.
                 deadlock = self.url.kind == "mysql" and err.args[:1] == (MYSQL_DEADLOCK,)
                 if not deadlock or attempt == self.CLAIM_ATTEMPTS:
                     raise
@@ -439,22 +480,10 @@ class StateDatabase:
         with self._lock:
             con = self._connect()
             try:
-                return self._get(con.cursor(), OWNER_ID) == self._owner
+                signers = (self._get(con.cursor(), OWNER_ID) or "").split()
             finally:
                 con.close()
-
-    def hand_back(self) -> None:
-        """Undo `claim` for an instance that never got as far as running.
-
-        This instance keeps its old signature, so a thread of it that is still
-        going is refused like any other earlier owner.
-        """
-        def give(cur):
-            if self._get(cur, OWNER_ID, lock=True) == self._owner:
-                self._put(cur, OWNER_ID, self._previous_owner)
-
-        if self._owner and self._previous_owner:
-            self._transaction(give)
+        return signers[-1:] == [self._signature]
 
     def write(self, text: str) -> None:
         """Replace the stored document in one transaction.
@@ -463,7 +492,7 @@ class StateDatabase:
         claimed the database this one had claimed.
         """
         def replace(cur):
-            if self._owner and self._get(cur, OWNER_ID, lock=True) != self._owner:
+            if self._signature and self._signers(cur)[-1:] != [self._signature]:
                 raise DatabaseTakenOver(describe(self.url))
             self._put(cur, ROW_ID, text)
 

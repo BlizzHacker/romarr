@@ -70,7 +70,7 @@ def test_what_the_earlier_instance_saved_during_the_start_is_kept(start, url, tm
     claim = late.claim
 
     def saved_just_before(seed=None):
-        if not late._owner:
+        if not late._signature:
             first.want("Mega Man X", "snes")
         return claim(seed)
 
@@ -136,7 +136,7 @@ def test_only_a_deadlock_is_tried_again(url, monkeypatch, kind, code, claimed):
     else:
         with pytest.raises(RuntimeError):
             db.claim()
-    monkeypatch.setattr(StateDatabase, "_claimed", None)
+    monkeypatch.setattr(StateDatabase, "_starting", None)
 
 
 def test_a_claim_whose_answer_was_lost_is_still_handed_back(start, url, tmp_path):
@@ -186,6 +186,83 @@ def test_a_failed_start_that_had_to_reload_hands_back_to_the_right_instance(star
     assert stored_games(url) == ["Super Metroid", "Mega Man X", "Space Hunter"]
 
 
+def test_overlapping_failed_starts_leave_the_running_instance_in_charge(start, url):
+    """B and C both claim, then both fail, in either order."""
+    for order in ((0, 1), (1, 0)):
+        running = start("a")
+        StateDatabase.start_finished()
+        failing = []
+        for name in ("b", "c"):
+            start(name)
+            failing.append(StateDatabase._starting)
+        for which in order:
+            StateDatabase._starting = failing[which]
+            StateDatabase.start_failed()
+        assert running.replaced() is False
+        running.want(f"Game {order}", "snes")
+        assert f"Game {order}" in stored_games(url)
+
+
+def test_a_failed_start_does_not_disturb_one_that_succeeded(start):
+    start("a")
+    StateDatabase.start_finished()
+    start("b")
+    failing = StateDatabase._starting
+    newest = start("c")
+    StateDatabase.start_finished()
+    StateDatabase._starting = failing
+    StateDatabase.start_failed()
+    assert newest.replaced() is False
+
+
+def test_nothing_is_given_back_once_it_is_running(start):
+    """An error long after the start must not wake the version it replaced."""
+    first = start("a")
+    second = start("b")
+    StateDatabase.start_finished()
+    StateDatabase.start_failed()
+    assert first.replaced() is True and second.replaced() is False
+
+
+@pytest.mark.parametrize("fails", ["load_dats_in_background", "discord"])
+def test_a_failure_after_the_port_is_bound_still_gives_it_back(start, url, tmp_path, monkeypatch, fails):
+    running = start("a")
+    StateDatabase.start_finished()
+
+    def refuse(*args, **kwargs):
+        raise RuntimeError("can't start new thread")
+
+    if fails == "discord":
+        monkeypatch.setattr("romarr.discord_bot.DiscordBot.start", refuse)
+    else:
+        monkeypatch.setattr(ROMarr, "load_dats_in_background", refuse)
+    with pytest.raises(RuntimeError):
+        serve(port=0, env={ENV_VAR: url, "ROMARR_DATA": str(tmp_path / "b" / "romarr.json"),
+                           "ROMARR_HOST": "127.0.0.1", "LIBRARY_PATH": str(tmp_path)})
+    assert running.replaced() is False
+
+
+def test_unusable_rows_are_never_copied_into_an_empty_database(url, tmp_path):
+    """Repairing the file has to be enough to start."""
+    path = tmp_path / "romarr.json"
+    path.write_text('{"settings": {}, "wanted": [{}]}', encoding="utf-8")
+    with pytest.raises(TypeError):
+        Store(path, StateDatabase(parse_url(url)))
+    assert StateDatabase(parse_url(url)).read() is None
+    path.write_text('{"settings": {}, "wanted": [{"game": "Super Metroid", "platform": "snes"}]}',
+                    encoding="utf-8")
+    assert [w.game for w in Store(path, StateDatabase(parse_url(url))).wanted] == ["Super Metroid"]
+
+
+def test_a_job_already_running_does_not_hand_off_after_a_takeover(tmp_path, url, start):
+    service = ROMarr(env={ENV_VAR: url, "ROMARR_DATA": str(tmp_path / "a" / "romarr.json"),
+                          "LIBRARY_PATH": str(tmp_path)})
+    service.scheduler.stop()
+    start("b")
+    assert service.store.taken_over is False, "nothing has told it yet"
+    assert not service._automatic_downloads_allowed()
+
+
 def test_a_first_move_never_replaces_what_another_instance_has_saved(start, url, tmp_path):
     """Both find the database empty; the one that saves first keeps its state."""
     Store(tmp_path / "old.json", None).want("Super Metroid", "snes")
@@ -233,19 +310,20 @@ def test_a_replaced_instance_stops_its_scheduled_work_and_says_why(tmp_path, url
     ran = []
     service.scheduler._jobs.clear()
     service.scheduler.add("Job", "A job", lambda: 1, lambda: ran.append(1))
-    service.scheduler._pass()
+    job = service.scheduler._jobs[0]
+    service.scheduler._run_scheduled(job)
     assert ran == [1]
     assert service._automatic_downloads_allowed()
     assert service.storage_status()["taken_over"] is False
-    newer = start("b")
-    service.scheduler._jobs[0]._last_started = None
-    service.scheduler._pass()
+    start("b")
+    job._last_started = None
+    service.scheduler._run_scheduled(job)
     assert ran == [1], "it noticed before doing anything, not after a save failed"
     assert not service._automatic_downloads_allowed()
     assert service.storage_status()["taken_over"] is True
     # The newer one could not start after all.
-    newer.database.hand_back()
-    service.scheduler._pass()
+    StateDatabase.start_failed()
+    service.scheduler._run_scheduled(job)
     assert ran == [1, 1]
     assert service._automatic_downloads_allowed()
 
@@ -264,7 +342,8 @@ def test_the_status_line_says_it_is_not_saving():
     call = ui.JS[start:ui.JS.index(".catch(()=>{});", start) + len(".catch(()=>{});")]
     script = """
 const assert = require('assert');
-const line = {}, $ = () => line;
+const line = {}, $ = () => line, activePage = 'general', opVer = 1;
+let pageVersion = 1;
 let taken = true;
 const j = async () => ({state: 'PostgreSQL (db/romarr)', taken_over: taken, cache: {backend: 'memory'}});
 const show = async () => { """ + call + """ await new Promise(r => setTimeout(r, 5)); return line.textContent; };
@@ -272,6 +351,8 @@ const show = async () => { """ + call + """ await new Promise(r => setTimeout(r,
   assert((await show()).includes('Not saving'));
   taken = false;
   assert(!(await show()).includes('Not saving'));
+  taken = true; pageVersion = 2;
+  assert(!(await show()).includes('Not saving'), 'an answer for a page since left is dropped');
 })().catch(err => { console.error(err); process.exit(1); });
 """
     res = subprocess.run([node, "-"], input=script, encoding="utf-8", capture_output=True, timeout=15, check=False)

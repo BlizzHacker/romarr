@@ -104,7 +104,11 @@ def _round_trip(url: str) -> None:
 
 
 def _one_writer(url: str) -> None:
-    """Two instances on one database: the later one owns it, whole and alone."""
+    """Several instances on one database: the last to claim it owns it, whole and alone."""
+    def leave(database):
+        StateDatabase._starting = database
+        StateDatabase.start_failed()
+
     first, second = StateDatabase(parse_url(url)), StateDatabase(parse_url(url))
     first.claim()
     first.write('{"by": "first"}')
@@ -113,18 +117,19 @@ def _one_writer(url: str) -> None:
         first.write('{"by": "first, late"}')
     second.write('{"by": "second"}')
     assert first.read() == '{"by": "second"}'
-    second.hand_back()
+    leave(second)
     with pytest.raises(DatabaseTakenOver):
         second.write('{"by": "second, late"}')
     first.write('{"by": "first again"}')
     assert second.read() == '{"by": "first again"}'
 
-    # First claims at the same moment, on a database no version has signed yet.
+    # Several first claims at once, on a database nobody has signed: none of
+    # the signatures may be lost, so when the others leave the rest still owns it.
     failures = []
 
-    def claim_first():
+    def claim_first(database):
         try:
-            StateDatabase(parse_url(url)).claim()
+            database.claim()
         except Exception as err:  # noqa: BLE001 - reported by the assertion below
             failures.append(err)
 
@@ -133,14 +138,17 @@ def _one_writer(url: str) -> None:
         con.cursor().execute("DELETE FROM romarr_state WHERE id = 'owner'")
         con.commit()
         con.close()
-        starting = [threading.Thread(target=claim_first) for _ in range(4)]
-        for thread in starting:
+        starting = [StateDatabase(parse_url(url)) for _ in range(4)]
+        threads = [threading.Thread(target=claim_first, args=(db,)) for db in starting]
+        for thread in threads:
             thread.start()
-        for thread in starting:
+        for thread in threads:
             thread.join(30)
-    assert not failures, repr(failures)
-    first = StateDatabase(parse_url(url))
-    first.claim()
+        assert not failures, repr(failures)
+        for database in starting[1:]:
+            leave(database)
+        assert starting[0].owned()
+    first = starting[0]
 
     # Writers racing a claim: whatever the new owner was shown is what stays.
     stop = threading.Event()

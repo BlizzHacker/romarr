@@ -12182,7 +12182,8 @@ RENDER.general=async()=>{
       }
     };
     wireLancachePrefill();
-    j('/api/v1/system/storage').then(st=>{const n=$('#g-storage');if(n)n.textContent=
+    j('/api/v1/system/storage').then(st=>{const n=$('#g-storage');
+      if(n&&activePage==='general'&&pageVersion===opVer)n.textContent=
       'State: '+(st.state||'')+' · Cache: '+((st.cache||{}).backend||'memory')
       +((st.cache||{}).error?' ('+st.cache.error+')':'')
       +(st.taken_over?' · Not saving: another ROMarr has taken over this database.':'');}).catch(()=>{});

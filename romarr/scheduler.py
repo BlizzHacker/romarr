@@ -83,7 +83,7 @@ class Scheduler:
     MAX_DELAYED_RETRIES = 3
 
     def __init__(self, paused=lambda: False):
-        #: Asked before each pass; while it is true no job starts by itself.
+        #: Asked before each job that is due; while true none starts by itself.
         self._paused = paused
         self._jobs: list[Job] = []
         self._stop = threading.Event()
@@ -113,20 +113,14 @@ class Scheduler:
         # search storm during startup is how a slow Prowlarr makes ROMarr
         # look hung.
         while not self._stop.wait(self.TICK):
-            self._pass()
-
-    def _pass(self) -> None:
-        """Run every job that is due, unless scheduled work is paused."""
-        if self._paused():
-            return
-        for job in self._jobs:
-            self._run_scheduled(job)
+            for job in self._jobs:
+                self._run_scheduled(job)
 
     def _run_scheduled(self, job: Job) -> None:
         if not job._run_lock.acquire(blocking=False):
             return
         try:
-            if self._due(job):
+            if self._due(job) and not self._paused():
                 self._run(job)
         finally:
             job._run_lock.release()
