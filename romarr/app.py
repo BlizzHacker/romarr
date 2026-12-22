@@ -4169,6 +4169,7 @@ class ROMarr:
         Non-torrent plugin rows keep their hub download URL and are fetched
         through ROM Hub's bounded FetchPlan lane.
         """
+        include_browser = bool(include_browser or getattr(_SEARCH_REPORT, "include_browser", False))
         hub_enabled = self._hub_enabled()
         ready_without_hub: set[str] = set()
         if only is None and not hub_enabled:
@@ -4436,16 +4437,16 @@ class ROMarr:
 
         def timed_hub():
             t0 = time.monotonic()
+            prev = getattr(_SEARCH_REPORT, "include_browser", False)
+            if include_browser:
+                _SEARCH_REPORT.include_browser = True
             try:
-                raw_hub = (
-                    self._hub_releases(game, platform, include_browser=True)
-                    if include_browser
-                    else self._hub_releases(game, platform)
-                )
-                found = list(raw_hub or [])
+                found = list(self._hub_releases(game, platform) or [])
             except Exception:
                 record_timing("rom-hub", int((time.monotonic() - t0) * 1000), 0)
                 raise
+            finally:
+                _SEARCH_REPORT.include_browser = prev
             record_timing("rom-hub", int((time.monotonic() - t0) * 1000), len(found))
             return found
 
@@ -5380,7 +5381,11 @@ class ROMarr:
                 timings.append({"source": "prowlarr", "ms": int((time.monotonic() - t0) * 1000),
                                 "found": len(p_rel)})
                 t1 = time.monotonic()
-                h_rel = list(self._hub_releases(game, None, include_browser=True) or [])
+                _SEARCH_REPORT.include_browser = True
+                try:
+                    h_rel = list(self._hub_releases(game, None) or [])
+                finally:
+                    _SEARCH_REPORT.include_browser = False
                 timings.append({"source": "rom-hub", "ms": int((time.monotonic() - t1) * 1000),
                                 "found": len(h_rel)})
                 timings.sort(key=lambda x: -x["ms"])
