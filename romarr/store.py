@@ -574,6 +574,20 @@ class SwitchCompressionJob:
     library_id: str = ""
 
 
+def _with_queue_ids(raw: Any) -> Any:
+    """Stored queue rows, each with an id.
+
+    One written before rows had ids gets the same id every time the same file
+    is read, so it holds across a restart without writing at start-up.
+    """
+    if not isinstance(raw, list):
+        return raw
+    return [{**row, "id": uuid.uuid5(uuid.NAMESPACE_OID, json.dumps(
+                [at, *(str(row.get(k)) for k in ("game", "platform", "release", "at"))])).hex}
+            if isinstance(row, dict) and not row.get("id") else row
+            for at, row in enumerate(raw)]
+
+
 class Store:
     """Everything ROMarr remembers."""
 
@@ -851,7 +865,7 @@ class Store:
                 log.warning("Invalid stored setting %s; disabled it", key)
             events = _rows(raw.get("events"), Event)
             wanted = _rows(raw.get("wanted"), WantedItem)
-            queue = _rows(raw.get("queue"), QueueItem)
+            queue = _rows(_with_queue_ids(raw.get("queue")), QueueItem)
             switch = {job.source: job for job in _rows(raw.get("switch_compression"), SwitchCompressionJob)}
             backoff = raw.get("indexer_backoff")
             if migrate or seed_db:

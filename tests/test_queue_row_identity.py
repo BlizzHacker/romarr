@@ -64,22 +64,39 @@ def test_a_grab_recorded_while_rows_are_removed_keeps_its_row(tmp_path, monkeypa
     assert len(games) == 2, "the row it was asked to remove is gone"
 
 
+def before_removal(monkeypatch, store, happens):
+    """Do something after an action has picked its row and before it removes it."""
+    remove = store.remove_queue_rows
+
+    def interrupted(unwanted):
+        monkeypatch.setattr(store, "remove_queue_rows", remove)
+        happens()
+        return remove(unwanted)
+
+    monkeypatch.setattr(store, "remove_queue_rows", interrupted)
+
+
 def test_a_row_already_removed_is_not_requested_again(tmp_path, monkeypatch):
     """Retry on a row something else just dealt with does not request it twice."""
     s = svc(tmp_path)
-    s.queue = [QueueItem("Super Metroid", "snes", "", 0, "failed")]
-    lock = s.store._lock = WatchedLock()
-    asked, answers = [], []
+    s.queue = [failed("Super Metroid")]
+    asked = []
     monkeypatch.setattr(s, "request", lambda game, platform: asked.append(game) or {"ok": True})
-    retry = threading.Thread(target=lambda: answers.append(s.queue_action(0, "retry")))
-    with lock:
-        retry.start()
-        assert lock.reached.wait(10)
-        s.store.queue = []
-    retry.join(10)
-    assert not retry.is_alive()
+    before_removal(monkeypatch, s.store, lambda: s.store.set_queue([]))
+    assert s.queue_action(0, "retry") == {"ok": False, "error": "no such queue item"}
     assert asked == []
-    assert answers == [{"ok": False, "error": "no such queue item"}]
+
+
+@pytest.mark.parametrize("action", ["remove", "retry"])
+def test_an_action_still_lands_when_its_search_fails_again_first(tmp_path, monkeypatch, action):
+    """The newer failure is another object with the same id: the same row to the user."""
+    s = svc(tmp_path)
+    monkeypatch.setattr(s, "request", lambda game, platform: {"ok": True})
+    row = s.store.enqueue_search_failure(failed("Super Metroid"))
+    before_removal(monkeypatch, s.store,
+                   lambda: s.store.enqueue_search_failure(failed("Super Metroid")))
+    assert s.queue_action(-1, action, row.id)["ok"]
+    assert s.queue == []
 
 
 def failed(game):
@@ -163,6 +180,9 @@ def test_a_state_file_from_before_ids_loads_whole_and_keeps_them(tmp_path):
     updated = Store(path, None)
     ids = [row.id for row in updated.queue]
     assert all(ids) and len(set(ids)) == 2
+    # A restart before anything is saved: an open page's ids still hold.
+    assert [row.id for row in Store(path, None).queue] == ids
+    assert json.loads(path.read_text(encoding="utf-8")) == raw, "loading writes nothing"
     assert [{k: v for k, v in row.items() if k != "id"}
             for row in updated.queue_rows()] == raw["queue"]
     updated.save()

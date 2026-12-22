@@ -5853,7 +5853,7 @@ class ROMarr:
                     return {"ok": False, "error": str(exc)}
                 return {"ok": bool(ok), "message": "Retained torrent resumed. Retry the pending grab." if ok else "Downloader refused to resume"}
         if action == "remove":
-            if not self.store.remove_queue_rows(lambda row: row is item):
+            if not self.store.remove_queue_rows(lambda row: row.id == item.id):
                 return {"ok": False, "error": "no such queue item"}
             return {"ok": True, "removed": True}
         if action == "retry" and (item.import_intent or item.state in ("import-failed", "import-review")):
@@ -5864,7 +5864,7 @@ class ROMarr:
             # Drop the stale row first so the retry's outcome is the only
             # one for this game, then run the same request a person would.
             # Already gone means another click or a sweep has dealt with it.
-            if not self.store.remove_queue_rows(lambda row: row is item):
+            if not self.store.remove_queue_rows(lambda row: row.id == item.id):
                 return {"ok": False, "error": "no such queue item"}
             return self.request(item.game, item.platform)
         return {"ok": False, "error": f"unknown action {action!r}"}
