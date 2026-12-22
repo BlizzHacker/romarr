@@ -344,10 +344,10 @@ class Inbox:
         self._inbox.leave()
 
     def _of(self, username):
-        """The condition for one account's rows, and its value."""
+        """The condition for one account's rows, and its bound parameters."""
         if self._inbox.database is None:
-            return '"username" = ?', username
-        return '"account" = ?', key_for(username)
+            return '"username" = ?', (username,)
+        return '"account" = ? AND "username" = ?', (key_for(username), username)
 
     def list(self, username):
         """Return pending and reviewed inbox rows visible to the caller."""
@@ -358,8 +358,8 @@ class Inbox:
                 found = rows.find(REQUESTS, tail=f"{order}{self.MAX_REQUESTS}")
                 reviews = rows.find(REVIEWS)
             else:
-                where, account = self._of(username)
-                found = rows.find(REQUESTS, where, (account,), f"{order}{self.MAX_PER_ACCOUNT}")
+                where, params = self._of(username)
+                found = rows.find(REQUESTS, where, params, f"{order}{self.MAX_PER_ACCOUNT}")
                 marks = ", ".join("?" * len(found))
                 reviews = (rows.find(REVIEWS, f'"request_id" IN ({marks})', [row["id"] for row in found])
                            if found else [])
@@ -393,10 +393,10 @@ class Inbox:
         """File a request; None when it is a duplicate or the inbox is full."""
         item = {"id": uuid.uuid4().hex, "title": title, "platform": platform,
                 "created_at": datetime.now(timezone.utc).isoformat(), "status": "pending"}
-        where, account = self._of(username)
+        where, params = self._of(username)
 
         def file(rows):
-            mine = rows.find(REQUESTS, where, (account,), columns=("title", "platform"))
+            mine = rows.find(REQUESTS, where, params, columns=("title", "platform"))
             if ({"title": title, "platform": platform} in mine or len(mine) >= self.MAX_PER_ACCOUNT
                     or rows.count(REQUESTS) >= self.MAX_REQUESTS):
                 return False
@@ -420,9 +420,9 @@ class Inbox:
             return self._inbox.query(lambda rows: rows.find(
                 ACCOUNT_KEYS, live, values, f"{order} LIMIT 500",
                 columns=("id", "expires_at", "username", "role")))
-        where, account = self._of(username)
+        where, params = self._of(username)
         return self._inbox.query(lambda rows: rows.find(
-            ACCOUNT_KEYS, f"{where} AND {live}", (account, *values), order, columns=("id", "expires_at")))
+            ACCOUNT_KEYS, f"{where} AND {live}", (*params, *values), order, columns=("id", "expires_at")))
 
     def create_key(self, username, role, policy):
         """Return the generated value once and retain only its digest."""
@@ -430,11 +430,11 @@ class Inbox:
         now = int(time.time())
         key = {"id": uuid.uuid4().hex, "digest": hashlib.sha256(raw.encode()).hexdigest(),
                "username": username, "role": role, "policy": policy, "expires_at": now + KEY_MAX_AGE}
-        where, account = self._of(username)
+        where, params = self._of(username)
 
         def issue(rows):
             rows.remove(ACCOUNT_KEYS, '"expires_at" <= ?', (now,))
-            if rows.count(ACCOUNT_KEYS, f'{where} AND "policy" = ?', (account, policy)) >= self.MAX_KEYS:
+            if rows.count(ACCOUNT_KEYS, f'{where} AND "policy" = ?', (*params, policy)) >= self.MAX_KEYS:
                 return False
             rows.add(ACCOUNT_KEYS, key)
             return True
@@ -458,17 +458,17 @@ class Inbox:
         """Remove an owned key, or let the installation owner revoke any key."""
         if username is None:
             return bool(self._inbox.run(lambda rows: rows.drop(ACCOUNT_KEYS, key_id)))
-        where, account = self._of(username)
+        where, params = self._of(username)
         return bool(self._inbox.run(lambda rows: rows.remove(
-            ACCOUNT_KEYS, f'"id" = ? AND {where}', (key_id, account))))
+            ACCOUNT_KEYS, f'"id" = ? AND {where}', (key_id, *params))))
 
     def remove_outdated_keys(self, username, role, policy):
         """Revoke older key grants after a fresh OIDC account check."""
-        where, account = self._of(username)
+        where, params = self._of(username)
 
         def revoke(rows):
             # Compared here, so a role no column could hold is not a match.
-            for key in rows.find(ACCOUNT_KEYS, where, (account,), columns=("id", "role", "policy")):
+            for key in rows.find(ACCOUNT_KEYS, where, params, columns=("id", "role", "policy")):
                 if (key["role"], key["policy"]) != (role, policy):
                     rows.drop(ACCOUNT_KEYS, key["id"])
         self._inbox.run(revoke)
