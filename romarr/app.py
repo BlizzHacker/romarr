@@ -6685,7 +6685,10 @@ class ROMarr:
                 if title := getattr(game, "identified_title", ""):
                     identified.add((self._title_key(title), slug))
             index = (frozenset(named), frozenset(named | identified), platforms)
-            self._owned_index_cache = (games, index)
+            # A refresh may have replaced this library, and a newer request
+            # cached the new one's index, while this one waited for the lock.
+            if games is self._library_cache[0]:
+                self._owned_index_cache = (games, index)
             return index
 
     def _owned_keys(self, *, include_identified: bool = False) -> frozenset:

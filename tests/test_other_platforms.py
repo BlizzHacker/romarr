@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import threading
 
 import pytest
 
@@ -78,6 +79,27 @@ def test_a_new_library_replaces_what_is_owned(service):
             for g in service.library_view(limit=50)["items"]}
     assert also == {"snes": ["gba"], "gba": ["snes"]}
     assert service._game_state("EarthBound", "snes") == ""
+
+
+def test_a_request_for_the_replaced_library_leaves_the_new_index_alone(service):
+    """It read the old library, then waited while the new one was indexed."""
+    old = service._library_cache
+
+    class Refreshed:
+        """The lock, taken only after a refresh and a request for the new library."""
+        def __enter__(self):
+            service._library_cache = ([Game("9", "EarthBound", "Super Nintendo", platform_slug="snes")], 0, "")
+            service._OWNED_INDEX_LOCK = threading.Lock()
+            service._owned_index()
+
+        def __exit__(self, *exc):
+            return False
+
+    service._OWNED_INDEX_LOCK = Refreshed()
+    named, _, _ = service._owned_index()
+    assert ("chronotrigger", "snes") in named, "still answers for the library it was asked about"
+    assert old[0] is not service._library_cache[0]
+    assert service._owned_index_cache[0] is service._library_cache[0]
 
 
 def test_identified_titles_count_only_where_they_are_asked_for(service):
