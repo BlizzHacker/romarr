@@ -83,6 +83,21 @@ For a source that uses HTTPS, grant the hostname. See
 [ROM Hub's network grant rules](https://github.com/BlizzHacker/rom-hub/blob/master/CONTRIBUTING.md#operator-run-servers).
 
 
+## Tested with this release
+
+On **2026-12-21** every official catalogue plugin was installed and run through ROMarr's own plugin calls, inside a ROMarr Docker image built from this release's source with ROM Hub 0.1.0rc1 (rom-hub 4846b5a, the version this release ships), with a scratch config. Earlier runs on the 150a383 image checked each plugin's previous pin and its latest tagged release.
+
+- **Install and health:** all 40 plugins install from the tags this release's catalogue pins and report healthy. Every plugin runs inside the ROM Hub seccomp sandbox.
+- **Search:** archive-org, aminet, game-manuals, gamebanana, github-games, homebrew, if-archive, libretro-content, moddb, modrinth, nexusmods, scummvm-freeware, strategywiki, thunderstore and youtube-tutorials return real results. itch-io and universal-db answer from their smaller catalogues: free itch.io games only, and the Universal-DB homebrew list.
+- **Metadata, cores, firmware and assets:** discover-discords, gamesgames, libretro-database, libretro-thumbnails and recomplauncher fill metadata for real games. emulators, igir, compressatorium, exo2romm and libretro-cores list cores; open-bios lists firmware; libretro-overlays and retroarch-autoconfig list assets.
+- **Refuses with its reason, by design:** archive-org, hasheous and itch-io need an identifier or hash in the game record. libretro-cheats asks you to narrow it to a system. ludusavi covers PC games only.
+- **Blocked by the site:** GameFAQs answered searches in two runs, then started refusing the test machine with HTTP 403. The plugin says so and suggests configuring FlareSolverr.
+- **Needs an account key:** CurseForge needs a free CurseForge Core API key (or the host's FlareSolverr), because curseforge.com refuses automated requests. Demozoo needs a Demozoo API key, and RetroAchievements needs a web API key.
+- **Nexus Mods searches one game at a time.** Put the game's Nexus domain in front of the query (`skyrimspecialedition:SkyUI`), or set the plugin's `game_domain`. The default is Diablo II: Resurrected.
+- **Fixed in this release:** game-communities 1.0.0 crashed on every metadata lookup. The catalogue now pins 1.1.0, which works. game-trailers 1.0.0 has the same crash; its fixed release is waiting on a correctly numbered plugin tag.
+
+The download clients added in this release (JDownloader 2, pyLoad-ng and Gopeed) were tested against real instances, driven by ROMarr's own client code at commit 150a383; that code is unchanged in this release. See each client's page under [clients](clients/).
+
 ## Examples in the catalogue
 
 These entries and their tagged source repositories were checked on **2026-10-24**. They are also present in the catalogue pinned by ROMarr's Docker build. This confirms that the plugins are available to install; each upstream service can still be unavailable, change its API, or restrict individual files.
@@ -144,7 +159,7 @@ Install Git using your operating system's package manager. Then install the host
 ```bash
 # Proxmox installation path; change it for your own source checkout.
 /opt/romarr/.venv/bin/python -m pip install \
-  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"
+  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/4846b5a39be6be34d2dab554986166a98a407527.tar.gz"
 ```
 
 **Upgrading an existing install:** every Hub revision reports version 0.1.0, so pip says
@@ -153,7 +168,7 @@ restart ROMarr so it loads the new module:
 
 ```bash
 /opt/romarr/.venv/bin/python -m pip install --force-reinstall --no-deps \
-  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"
+  "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/4846b5a39be6be34d2dab554986166a98a407527.tar.gz"
 ```
 
 For a checkout using `.venv`, use `.venv/bin/python` instead. Installing into system Python or another virtual environment will not make the package available to ROMarr. Refresh the Plugins page after installing; restart ROMarr after a package upgrade if it has already loaded an older module.
@@ -161,13 +176,13 @@ For a checkout using `.venv`, use `.venv/bin/python` instead. Installing into sy
 For the advanced [Windows source helper](INSTALL.md#windows-source-install), run from the repository directory:
 
 ```powershell
-.\.venv-windows\Scripts\python.exe -m pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"
+.\.venv-windows\Scripts\python.exe -m pip install "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/4846b5a39be6be34d2dab554986166a98a407527.tar.gz"
 ```
 
 To upgrade an existing Windows install, add `--force-reinstall --no-deps`, then restart ROMarr:
 
 ```powershell
-.\.venv-windows\Scripts\python.exe -m pip install --force-reinstall --no-deps "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/985ddf50373dc42fcab578ee2792537f02333814.tar.gz"
+.\.venv-windows\Scripts\python.exe -m pip install --force-reinstall --no-deps "rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/4846b5a39be6be34d2dab554986166a98a407527.tar.gz"
 ```
 
 Use your chosen virtual-environment path if you changed `-VenvDirectory`. Git must be on `PATH` when installing plugin repositories. The Hub page reports the lack of Linux sandbox support on Windows; do not assume it is confined there.

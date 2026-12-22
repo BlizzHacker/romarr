@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
 import sys
 import urllib.parse
 import zipfile
@@ -148,3 +150,21 @@ def test_store_publish_workflow_guards_prereleases_and_uses_pinned_shas():
     assert "git diff --cached --quiet" in wf
     assert "release_cli.py release-info" in wf
     assert "njocldebnlelmbaolckbcagpjmlmeemg" in wf
+
+
+def test_cws_main_dry_run_and_missing_secrets_do_not_publish(tmp_path, monkeypatch):
+    def unexpected_upload(*args, **kwargs):
+        pytest.fail("No upload or publication is permitted")
+    monkeypatch.setattr(cws, "fetch_access_token", unexpected_upload)
+    for key in ("CWS_PUBLISHER_ID", "CWS_CLIENT_ID", "CWS_CLIENT_SECRET", "CWS_REFRESH_TOKEN"):
+        monkeypatch.delenv(key, raising=False)
+    for flags in (["--dry-run"], []):
+        output = tmp_path / "cws.zip"
+        assert cws.main(["--output", str(output), "--version", "1.30.0", *flags]) is None
+        assert output.is_file()
+
+def test_cws_cli_dry_run_exits_successfully(tmp_path):
+    env = {key: value for key, value in os.environ.items() if not key.startswith("CWS_")}
+    output = tmp_path / "cli.zip"
+    result = subprocess.run([sys.executable, cws.__file__, "--dry-run", "--output", str(output)], env=env, check=True, capture_output=True, text=True)
+    assert result.returncode == 0 and output.is_file()

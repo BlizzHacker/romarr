@@ -38,8 +38,8 @@ Turning the plugin off hides the type and pauses saved Email (SMTP) connections 
 
 | Key | Type | Required | Meaning |
 |---|---|---|---|
-| `server` | text | yes | SMTP Server: The mail server as host:port, e.g. smtp.gmail.com:587. Without a port ROMarr uses 587 (starttls), 465 (ssl) or 25 (plain). Your mail provider lists it under SMTP or outgoing mail. |
-| `mode` | text | no | Security: starttls (the default, port 587), ssl (port 465), or plain: no encryption, only for a relay on your own network that needs no login. |
+| `server` | text | yes | SMTP Server: The mail server as host:port, e.g. smtp.gmail.com:587. Without a port ROMarr uses 587 (starttls), 465 (ssl) or 25 (plain/prefer_tls). Your mail provider lists it under SMTP or outgoing mail. |
+| `mode` | text | no | Security: starttls (default, port 587) or ssl (port 465) require encryption. For a trusted relay without login, prefer_tls (port 25) upgrades when offered; plain disables encryption. Without TLS, addresses and message contents can be read on the network. |
 | `user` | text | no | Username: Optional. The login for the mail server, usually your full email address. Empty sends without logging in. |
 | `password` | secret | no | Password: The mail account's password. Gmail and Outlook need an app password (Google Account > Security > App passwords) rather than your normal one. |
 | `from` | text | yes | From: The sender, e.g. ROMarr <romarr@example.com>. Many servers only accept the address you log in with. |
@@ -56,7 +56,10 @@ Security modes:
 
 - `starttls` (the default, usually port 587) upgrades the connection to TLS before logging in, and stops if the server cannot;
 - `ssl` (usually port 465) is TLS from the first byte;
-- `plain` is unencrypted, for a relay on your own network. ROMarr will not send a password over it.
+- `prefer_tls` (usually port 25) attempts STARTTLS when offered. It permits unauthenticated plaintext only when the server does not advertise STARTTLS, logs a warning, and never retries in plaintext after a failed upgrade. An active attacker could remove the STARTTLS advertisement, so use required TLS for confidential mail;
+- `plain` preserves explicitly configured unencrypted relay delivery, with a warning. Neither relay mode permits credentials. Existing configurations are unchanged.
+
+Before downgrading to a ROMarr version that does not support `prefer_tls`, change each saved connection using that mode to a supported, secure mode (prefer required `starttls` or `ssl`), test the connection, and save it. Older versions reject the new mode instead of silently downgrading encryption.
 
 Certificates are always checked. Line breaks in the subject, sender or recipients are refused, so nothing can smuggle extra headers into the mail.
 

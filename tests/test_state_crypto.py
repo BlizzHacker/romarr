@@ -134,7 +134,7 @@ def test_real_sqlite_uses_ciphertext_and_does_not_migrate_plain_database(protect
     s = Store(path, env=config)
     s.restore_settings(OLD["settings"])
     with sqlite3.connect(fresh) as connection:
-        row = connection.execute("SELECT body FROM romarr_state").fetchone()[0]
+        row = connection.execute("SELECT body FROM romarr_state WHERE id = 'state'").fetchone()[0]
     assert json.loads(row)[0] == state_crypto.STATE_MARKER
     assert API not in row and NESTED not in row and NESTED.encode() not in fresh.read_bytes()
     assert Store(path, env=config).settings["_api_key"] == API

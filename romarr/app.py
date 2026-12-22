@@ -1685,7 +1685,9 @@ class ROMarr:
         self._switch_reconcile_offset = 0
         self._switch_reconcile_thread: threading.Thread | None = None
         self.play_time = PlayTime(self.play_journal, self._play_time_enabled)
-        self.scheduler = Scheduler()
+        # An instance another ROMarr has replaced works from rows that are no
+        # longer current and cannot save what it does.
+        self.scheduler = Scheduler(paused=self.store.replaced)
 
         def download_job(action):
             def run():
@@ -3604,7 +3606,10 @@ class ROMarr:
                 "recommended_library_kind": "folder" if profile == "lite" else "romm"}
 
     def _automatic_downloads_allowed(self) -> bool:
-        return self.effective_install_profile()["automatic_downloads"]
+        # Asked again at each hand-off: another ROMarr may have taken over
+        # since the job that is asking began.
+        return (self.effective_install_profile()["automatic_downloads"]
+                and not self.store.replaced())
 
     def setup_status(self) -> dict:
         """A quick setup checklist, without probing services or returning secrets."""
@@ -4943,11 +4948,24 @@ class ROMarr:
         off meanwhile is not sent: it gets the result a refusal would, without
         contacting the indexer. A grab chosen by hand is sent regardless.
         `_submit_grab` calls this after the request's dispatch claim, so
-        nothing that waits on the store comes between it and the fetch.
+        only the ownership check comes between it and the fetch.
+
+        That check is last because the search and the pacing can both outlast
+        a takeover, and a replaced ROMarr could not record the download.
         """
         pacer = getattr(self, "grab_pacer", None)
         if pacer is not None:
             pacer.start(getattr(pick, "download_url", ""))
+        if not manual and self.store.replaced():
+            # Nothing is recorded: the state is the other instance's now. Only
+            # memory says the request waits again, for when that one fails to
+            # start and gives the database back.
+            if external_request_id:
+                self.store.update_seerr_request(external_request_id, status="searching",
+                                                only_if_not_cancelled=True)
+            return {"ok": False, "release": pick.title, "seeders": pick.seeders,
+                    "error": "Another ROMarr has taken over the state database; "
+                             "the release was not requested."}
         status = getattr(self, "indexer_status", None)
         indexer = getattr(pick, "indexer", "") or ""
         waiting = status.blocked_for(indexer) if status is not None and not manual else 0
@@ -5109,6 +5127,10 @@ class ROMarr:
             if not ok and isinstance(client, TorBox):
                 release_fault = False
                 failure_detail = client.last_error or failure_detail
+            unrecorded = getattr(client, "unrecorded", "") if not ok else ""
+            if unrecorded and isinstance(unrecorded, str):
+                # ROMarr's own job list was in the way, not the release.
+                release_fault, failure_detail = False, unrecorded
             if not ok and type(client) is Transmission and pick.download_url.lower().startswith("magnet:"):
                 from .retained_collection import magnet_hash
                 try:
@@ -5736,8 +5758,11 @@ class ROMarr:
         from .queue_progress import annotate
         return annotate(self, rows)
 
-    def queue_import_plan(self, index: int, body: dict) -> dict:
-        """Build or confirm an interactive import plan for one queued release."""
+    def queue_import_plan(self, index: int, body: dict, row_id: str = "") -> dict:
+        """Build or confirm an interactive import plan for one queued release.
+
+        `row_id` names the row; `index` is for callers that only know its position.
+        """
         from .import_intent import preview_import, choose_import, queue_identity
         from .romm_bundle import decorate_preview, route_selection
         from .library import MissingArchiveTool
@@ -5745,10 +5770,10 @@ class ROMarr:
         import zipfile
         import subprocess
         with self._lock:
-            items = list(self.queue)
-            if not 0 <= index < len(items):
+            item = self.store.queue_row(row_id, index)
+            if item is None:
                 return {"error": "no such queue item"}
-            item = items[index]
+            items = list(self.queue)
             if item.state == "imported":
                 return {"error": "this item has already imported"}
             ownership = self._retained_owners_readonly(items)
@@ -5852,8 +5877,10 @@ class ROMarr:
         except (OSError, ValueError, RuntimeError, TypeError, MissingArchiveTool, RequestException, zipfile.BadZipFile, subprocess.SubprocessError) as exc:
             return {"error": str(exc)}
 
-    def queue_action(self, index: int, action: str) -> dict:
+    def queue_action(self, index: int, action: str, row_id: str = "") -> dict:
         """Act on one queue row: retry it, or forget it.
+
+        `row_id` names the row; `index` is for callers that only know its position.
 
         The queue was a read-only list -- a download could sit "failed" with
         its reason shown and no way to do anything about it but edit the
@@ -5861,10 +5888,9 @@ class ROMarr:
         remove forgets a row that is done with (imported, or a failure you
         have read).
         """
-        with self._lock:
-            if not 0 <= index < len(self.queue):
-                return {"ok": False, "error": "no such queue item"}
-            item = self.queue[index]
+        item = self.store.queue_row(row_id, index)
+        if item is None:
+            return {"ok": False, "error": "no such queue item"}
         if action == "resume-retained":
             with self._collection_lock:
                 client = next((c for c in self.clients if isinstance(c, QBittorrent)
@@ -5878,20 +5904,30 @@ class ROMarr:
                     return {"ok": False, "error": str(exc)}
                 return {"ok": bool(ok), "message": "Retained torrent resumed. Retry the pending grab." if ok else "Downloader refused to resume"}
         if action == "remove":
-            with self._lock:
-                self.queue = [q for n, q in enumerate(self.queue)
-                              if n != index]
+            if not self.store.remove_queue_rows(lambda row: row.id == item.id):
+                return {"ok": False, "error": "no such queue item"}
             return {"ok": True, "removed": True}
         if action == "retry" and (item.import_intent or item.state in ("import-failed", "import-review")):
-            item.state = "grabbed"
-            self.store.save()
+            with self.store._lock:
+                # The row now under this id; it may have been removed since.
+                item = self.store.queue_row(item.id)
+                if item is None:
+                    return {"ok": False, "error": "no such queue item"}
+                item.state = "grabbed"
+                self.store.save()
             return {"ok": True, "import_retry": True}
         if action == "retry":
+            # What `request` refuses outright leaves no new row, so it is
+            # refused here while the old one is still there.
+            if not self.downloads_allowed():
+                return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
+            if resolve(item.platform) is None:
+                return {"ok": False, "error": f"unknown platform: {item.platform!r}"}
             # Drop the stale row first so the retry's outcome is the only
             # one for this game, then run the same request a person would.
-            with self._lock:
-                self.queue = [q for n, q in enumerate(self.queue)
-                              if n != index]
+            # Already gone means another click or a sweep has dealt with it.
+            if not self.store.remove_queue_rows(lambda row: row.id == item.id):
+                return {"ok": False, "error": "no such queue item"}
             return self.request(item.game, item.platform)
         return {"ok": False, "error": f"unknown action {action!r}"}
 
@@ -5902,13 +5938,7 @@ class ROMarr:
         failures whose reason you have read, and removing them one by one is
         busywork.
         """
-        with self._lock:
-            before = len(self.queue)
-            if state:
-                self.queue = [q for q in self.queue if q.state != state]
-            else:
-                self.queue = []
-            removed = before - len(self.queue)
+        removed = self.store.remove_queue_rows(lambda row: not state or row.state == state)
         return {"ok": True, "removed": removed}
 
     def grab_candidate(self, release_id: str, platform_name: str = "") -> dict:
@@ -6685,12 +6715,45 @@ class ROMarr:
         plat = resolve(raw)
         return plat.slug if plat is not None else raw
 
-    def _owned_keys(self, *, include_identified: bool = False) -> set:
-        library, _, _ = self._library_cache
-        return {(self._title_key(name), self._slug_of(g).casefold())
-                for g in (library or []) if self._is_local(g)
-                for name in (g.name, getattr(g, "identified_title", "") if include_identified else "")
-                if name}
+    def _owned_index(self) -> tuple[frozenset, frozenset, dict[str, set[str]]]:
+        """What the local library holds, looked up by title key.
+
+        (title key, slug) pairs by shelf name; the same with identified titles
+        added; and title key -> slugs by shelf name. Worked out once per
+        published library, as `_disc_sets` is: folding every title was nearly
+        all of a page request on a large library. Callers share the result and
+        must not change it.
+        """
+        games = self._library_cache[0]
+        cached = getattr(self, "_owned_index_cache", None)
+        if cached is not None and cached[0] is games:
+            return cached[1]
+        with self._OWNED_INDEX_LOCK:
+            cached = getattr(self, "_owned_index_cache", None)
+            if cached is not None and cached[0] is games:
+                return cached[1]
+            named, identified, platforms = set(), set(), {}
+            for game in games or ():
+                if not self._is_local(game):
+                    continue
+                slug = self._slug_of(game).casefold()
+                if game.name:
+                    key = self._title_key(game.name)
+                    named.add((key, slug))
+                    platforms.setdefault(key, set()).add(slug)
+                if title := getattr(game, "identified_title", ""):
+                    identified.add((self._title_key(title), slug))
+            index = (frozenset(named), frozenset(named | identified), platforms)
+            # A refresh may have replaced this library, and a newer request
+            # cached the new one's index, while this one waited for the lock.
+            if games is self._library_cache[0]:
+                self._owned_index_cache = (games, index)
+            return index
+
+    def _owned_keys(self, *, include_identified: bool = False) -> frozenset:
+        """(title key, slug) of every local game, optionally by identified title too."""
+        named, with_identified, _ = self._owned_index()
+        return with_identified if include_identified else named
 
     def _igdb_platform_ids(self, cfg: dict, slug: str, *, strict: bool = False) -> list[int]:
         """IGDB platform ids whose names resolve to this ROMarr platform.
@@ -6855,10 +6918,7 @@ class ROMarr:
 
     def _owned_platforms_by_title(self) -> dict[str, set[str]]:
         """Title key -> every platform slug the local library holds it on."""
-        out: dict[str, set[str]] = {}
-        for key, slug in self._owned_keys():
-            out.setdefault(key, set()).add(slug)
-        return out
+        return self._owned_index()[2]
 
     def other_platforms(self, title: str, slug: str) -> list[dict]:
         """Where else this game stands: owned, downloading or wanted elsewhere.
@@ -6888,7 +6948,7 @@ class ROMarr:
                         "state": state})
         return out
 
-    def _game_state(self, title: str, slug: str, known: set | None = None) -> str:
+    def _game_state(self, title: str, slug: str, known: frozenset | None = None) -> str:
         """library | downloading | monitored | unmonitored | '' for one game."""
         key = self._title_key(title)
         if known is None:
@@ -7589,11 +7649,7 @@ class ROMarr:
                 when = when.replace(tzinfo=timezone.utc)
             return when.timestamp() <= cutoff
 
-        with self._lock:
-            before = len(self.queue)
-            self.queue[:] = [q for q in self.queue if not (q.state == "imported" and old(q))]
-            removed = before - len(self.queue)
-        return removed
+        return self.store.remove_queue_rows(lambda row: row.state == "imported" and old(row))
 
     def _retire_dead_downloads(self) -> dict:
         """Blocklist downloads that died, then grab the next best release.
@@ -10565,6 +10621,8 @@ class ROMarr:
     #: Builds the multi-disc sets of one library snapshot at a time, so two
     #: page requests after a publish never both group the whole library.
     _DISC_SETS_LOCK = threading.Lock()
+    #: The same, for the owned-title index.
+    _OWNED_INDEX_LOCK = threading.Lock()
 
     def _publish_library(self, shelf: list, error: str, *,
                          partial: bool) -> None:
@@ -13493,6 +13551,7 @@ class ROMarr:
         database = getattr(self.store, "database", None)
         return {"state": state_db.describe(database.url if database is not None else None),
                 "state_env": state_db.ENV_VAR,
+                "taken_over": self.store.replaced(),
                 "cache": shared_cache.shared().status()}
 
     def stats_summary(self) -> dict:
@@ -18790,7 +18849,9 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/queue/import-plan":
                 if not service.downloads_allowed():
                     return self._downloads_blocked_error()
-                return self._json(200, service.queue_import_plan(int((query.get("index") or ["-1"])[0]), {}))
+                row_id = (query.get("id") or [""])[0]
+                index = -1 if row_id else int((query.get("index") or ["-1"])[0])
+                return self._json(200, service.queue_import_plan(index, {}, row_id))
             if route.path == "/api/v1/lookup":
                 term = (query.get("q") or [""])[0].strip()
                 if not term or len(term) > 200:
@@ -21612,10 +21673,14 @@ def make_handler(service: ROMarr):
                     parallel_iso=body.get("parallel_iso", False),
                 ))
             if route.path == "/api/v1/queue/import-plan":
-                return self._json(200, service.queue_import_plan(int(body.get("index", -1)), body))
+                row_id = str(body.get("id") or "")
+                index = -1 if row_id else int(body.get("index", -1))
+                return self._json(200, service.queue_import_plan(index, body, row_id))
             if route.path == "/api/v1/queue/action":
+                row_id = str(body.get("id") or "")
+                index = -1 if row_id else int(body.get("index", -1))
                 return self._json(200, service.queue_action(
-                    int(body.get("index", -1)), str(body.get("action") or "")))
+                    index, str(body.get("action") or ""), row_id))
             if route.path == "/api/v1/queue/clear":
                 return self._json(200, service.clear_queue(
                     str(body.get("state") or "")))
@@ -23015,6 +23080,18 @@ def _mdm_status() -> dict:
 
 
 def serve(port: int = 6868, env: dict[str, str] | None = None):
+    """Run ROMarr until it is told to stop."""
+    from .state_db import StateDatabase
+    try:
+        _serve(port, env)
+    except BaseException:
+        StateDatabase.start_failed()
+        raise
+
+
+def _serve(port: int, env: dict[str, str] | None):
+    """Start up and serve; `serve` undoes a start that fails."""
+    from .state_db import StateDatabase
     service = ROMarr(env, defer_dats=True)
     # Reconcile integration rows that were mid-dispatch when the server
     # died: if the external platform still wants them, reset to searching
@@ -23088,6 +23165,7 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
                 authenticated=service.auth.enabled and service.claimed,
                 tls_requested=bool(cert or key))
         service.discord_bot.start()
+        StateDatabase.start_finished()
         httpd.serve_forever()
     finally:
         if advertisement is not None:

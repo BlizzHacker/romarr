@@ -233,3 +233,76 @@ def test_missing_fields_and_bad_values_are_named():
 def test_a_down_server_does_not_raise():
     assert not SEND(cfg(9), GRAB)
     assert "could not reach the mail server" in notify._last.reason
+
+
+def test_default_smtp_security_never_falls_back_to_plaintext():
+    """Verify that the default SMTP security mode rejects plaintext delivery when STARTTLS is unavailable."""
+    with RawServer(script=SMTPPlayer()) as srv:
+        assert not SEND(cfg(srv.port, mode=""), GRAB)
+        dialogue = srv.wait()
+    assert "does not offer STARTTLS" in notify._last.reason
+    assert b"auth" not in commands(dialogue) and b"mail from" not in commands(dialogue)
+
+
+def test_plain_relay_warns_without_exposing_message_details(caplog):
+    """Verify that plaintext relay delivery logs a warning without exposing message content or recipient details."""
+    with RawServer(script=SMTPPlayer()) as srv:
+        assert SEND(cfg(srv.port), GRAB)
+        srv.wait()
+    assert "unencrypted relay delivery" in caplog.text
+    assert GRAB.title not in caplog.text
+    assert "a@example.com" not in caplog.text
+
+
+def test_prefer_tls_preserves_relays_without_starttls(caplog):
+    """Verify that prefer_tls mode allows plaintext relay when STARTTLS is unavailable, while logging a warning."""
+    with RawServer(script=SMTPPlayer()) as srv:
+        assert SEND(cfg(srv.port, mode="prefer_tls"), GRAB)
+        said = commands(srv.wait())
+    assert b"mail from" in said and b"auth" not in said
+    assert "unencrypted relay delivery" in caplog.text
+
+
+def test_prefer_tls_does_not_send_credentials():
+    """Verify that prefer_tls mode rejects sending credentials without an encrypted connection."""
+    assert not SEND(cfg(9, mode="prefer_tls", user="u@example.com", password="secret"), GRAB)
+    assert "use starttls or ssl" in notify._last.reason
+
+
+def test_prefer_tls_never_downgrades_after_failed_upgrade(caplog):
+    """Verify that prefer_tls mode does not downgrade to plaintext after a failed STARTTLS upgrade."""
+    with RawServer(script=SMTPPlayer(starttls=True)) as srv:
+        assert not SEND(cfg(srv.port, mode="prefer_tls"), GRAB)
+        said = commands(srv.wait())
+    assert b"starttls" in said and b"mail from" not in said and b"auth" not in said
+    assert "TLS with the mail server failed" in notify._last.reason
+    assert "unencrypted relay delivery" not in caplog.text
+
+
+def test_prefer_tls_uses_verified_tls_context_before_mail(monkeypatch, caplog):
+    """Verify that prefer_tls mode uses a verified TLS context before sending mail."""
+    import ssl
+    calls = []
+    original_send = smtplib.SMTP.send_message
+
+    def mock_upgrade(self, *, context):
+        """Mock STARTTLS upgrade to verify TLS context configuration."""
+        assert context.check_hostname
+        assert context.verify_mode == ssl.CERT_REQUIRED
+        assert context.minimum_version >= ssl.TLSVersion.TLSv1_2
+        calls.append("tls")
+
+    def checked_send(self, *args, **kwargs):
+        """Mock send_message to verify TLS upgrade occurs before mail transmission."""
+        assert calls == ["tls"]
+        calls.append("mail")
+        return original_send(self, *args, **kwargs)
+
+    monkeypatch.setattr(smtplib.SMTP, "starttls", mock_upgrade)
+    monkeypatch.setattr(smtplib.SMTP, "send_message", checked_send)
+    with RawServer(script=SMTPPlayer(extensions=(b"STARTTLS",))) as srv:
+        assert SEND(cfg(srv.port, mode="prefer_tls"), GRAB)
+        said = commands(srv.wait())
+    assert b"quit" in said
+    assert calls == ["tls", "mail"]
+    assert "unencrypted relay delivery" not in caplog.text

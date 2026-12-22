@@ -768,7 +768,7 @@ public sealed class MainWindow : Form
         }
         finally
         {
-            fixtureLifetime.Cancel();
+            await fixtureLifetime.CancelAsync();
             using var shutdownDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             try { await worker.WaitAsync(shutdownDeadline.Token); }
             catch (OperationCanceledException) when (shutdownDeadline.IsCancellationRequested)

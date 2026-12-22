@@ -8,9 +8,9 @@ IOS_URL="https://github.com/beeware/Python-Apple-support/releases/download/${PY_
 IOS_SHA256="f1d27dc103e12726381d23e564dca490ebd5ded1ef3d207dce8cdd2deff1dbb7"
 MAC_URL="https://github.com/beeware/Python-Apple-support/releases/download/${PY_TAG}/Python-3.13-macOS-support.b19.tar.gz"
 MAC_SHA256="46b5089960774ade0d027a6be2c6357af2fd3fc9946ffbe66bf68bb252c7fb38"
-ROM_HUB_COMMIT="985ddf50373dc42fcab578ee2792537f02333814"
+ROM_HUB_COMMIT="4846b5a39be6be34d2dab554986166a98a407527"
 ROM_HUB_URL="https://codeload.github.com/BlizzHacker/rom-hub/tar.gz/${ROM_HUB_COMMIT}"
-ROM_HUB_SHA256="3e783a5d43b946113b1e87a5494622cf44dd5c463df1f420b1635ef41b27a8fd"
+ROM_HUB_SHA256="0626ac99e5b1b71b7f7bdeb726b134b6a4510100fcc04ed0513b9e840d206f0e"
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 gen="$root/desktop/apple/Generated"
@@ -20,8 +20,8 @@ mkdir -p "$cache" "$gen/Vendor/iOS" "$gen/Vendor/macOS"
 fetch_support() {
   local label="$1" url="$2" expected="$3" dest="$4"
   local archive="$cache/${label}.tar.gz"
-  if [ ! -d "$dest/Python.xcframework" ]; then
-    if [ ! -f "$archive" ]; then
+  if [[ ! -d "$dest/Python.xcframework" ]]; then
+    if [[ ! -f "$archive" ]]; then
       echo "Downloading Python 3.13 ${label} support..."
       curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 30 -o "$archive" "$url"
     fi
@@ -31,7 +31,7 @@ fetch_support() {
     mkdir -p "$dest"
     tar -xzf "$archive" -C "$dest"
   fi
-  if [ ! -d "$dest/Python.xcframework" ]; then
+  if [[ ! -d "$dest/Python.xcframework" ]]; then
     echo "::error::Python.xcframework missing in ${dest}" >&2
     exit 1
   fi
@@ -64,7 +64,7 @@ CHARSET_NORMALIZER_USE_MYPYC=0 python3 -m pip install --isolated --no-cache-dir 
 
 # Bundle checksum-verified ROM Hub (pure Python) so standalone iOS/macOS has full plugin & hub support
 rom_hub_archive="$cache/rom-hub-${ROM_HUB_COMMIT}.tar.gz"
-if [ ! -f "$rom_hub_archive" ]; then
+if [[ ! -f "$rom_hub_archive" ]]; then
   curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 30 -o "$rom_hub_archive" "$ROM_HUB_URL"
 fi
 echo "${ROM_HUB_SHA256}  ${rom_hub_archive}" | shasum -a 256 -c - > /dev/null \
@@ -74,7 +74,7 @@ rm -rf "$rom_hub_stage"
 mkdir -p "$rom_hub_stage"
 tar -xzf "$rom_hub_archive" -C "$rom_hub_stage"
 rom_hub_pkg=$(find "$rom_hub_stage" -maxdepth 3 -type d -name 'rom_hub' | head -n 1)
-if [ -n "$rom_hub_pkg" ]; then
+if [[ -n "$rom_hub_pkg" ]]; then
   rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' \
     "$rom_hub_pkg/" "$app_dir/site-packages/rom_hub/"
 fi

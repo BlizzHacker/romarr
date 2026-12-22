@@ -53,7 +53,7 @@ Open **Settings → Download Clients** or the Setup Guide’s Downloads step. Ch
 | Direct file link | **Direct HTTP** or **Standalone Direct HTTP (MDM)** client |
 | Browser-controlled download | **Headless Browser**, which needs additional setup in the [feature reference](FEATURES.md#browser-downloads) |
 
-The client must match the release protocol. Adding qBittorrent does not enable Usenet or ROM Hub downloads. MDM options need the engine installed from **Download Clients**. Built-in Usenet needs your provider’s NNTP server and login.
+The client must match the release protocol. Adding qBittorrent does not enable Usenet or ROM Hub downloads. For direct links and file-host pages (Rapidgator and similar), add [JDownloader 2](clients/jdownloader.md) or [pyLoad-ng](clients/pyload.md); [Gopeed](clients/gopeed.md) takes plain file URLs. MDM options need the engine installed from **Download Clients**. Built-in Usenet needs your provider’s NNTP server and login.
 
 Usenet also needs a search source: a **Newznab indexer** finds NZB listings, your **provider** supplies the articles, and the **client** downloads them. You can use Usenet without a torrent indexer. Follow the [one-search Usenet guide](USENET.md) to connect these parts and distinguish empty search results from a failed download.
 

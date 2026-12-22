@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import threading
 
 import pytest
 
@@ -53,6 +54,65 @@ def test_library_rows_say_which_other_platforms_own_the_title(service):
     assert also[("Chrono Trigger", "snes")] == ["nds"]
     assert also[("Chrono Trigger", "nds")] == ["snes"]
     assert also[("EarthBound", "snes")] == []
+
+
+def test_titles_are_folded_once_per_library_not_once_per_page(service, monkeypatch):
+    """On a 100,000-game library this was most of every page request."""
+    service.library_view(platform="", limit=50)
+    folded = []
+    fold = ROMarr._title_key
+    monkeypatch.setattr(ROMarr, "_title_key",
+                        staticmethod(lambda value: folded.append(value) or fold(value)))
+    out = service.library_view(platform="", limit=1)
+    assert len(folded) <= 1, "only the row on the page"
+    assert out["items"][0]["also_on"] == ["nds"]
+
+
+def test_a_new_library_replaces_what_is_owned(service):
+    """A refresh that adds and drops games is seen by the next page."""
+    assert service._game_state("EarthBound", "snes") == "library"
+    service._publish_library([
+        Game("1", "Chrono Trigger", "Super Nintendo", platform_slug="snes"),
+        Game("5", "Chrono Trigger", "Game Boy Advance", platform_slug="gba"),
+    ], "", partial=False)
+    also = {g["platform_slug"]: g.get("also_on", [])
+            for g in service.library_view(limit=50)["items"]}
+    assert also == {"snes": ["gba"], "gba": ["snes"]}
+    assert service._game_state("EarthBound", "snes") == ""
+
+
+def test_a_request_for_the_replaced_library_leaves_the_new_index_alone(service):
+    """It read the old library, then waited while the new one was indexed."""
+    old = service._library_cache
+
+    class Refreshed:
+        """The lock, taken only after a refresh and a request for the new library."""
+        def __enter__(self):
+            service._library_cache = ([Game("9", "EarthBound", "Super Nintendo", platform_slug="snes")], 0, "")
+            service._OWNED_INDEX_LOCK = threading.Lock()
+            service._owned_index()
+
+        def __exit__(self, *exc):
+            return False
+
+    service._OWNED_INDEX_LOCK = Refreshed()
+    named, _, _ = service._owned_index()
+    assert ("chronotrigger", "snes") in named, "still answers for the library it was asked about"
+    assert old[0] is not service._library_cache[0]
+    assert service._owned_index_cache[0] is service._library_cache[0]
+
+
+def test_identified_titles_count_only_where_they_are_asked_for(service):
+    """A folder game's provider title answers lookups, not the shelf's own names."""
+    service._library_cache = ([
+        Game("1", "ct-usa", "Super Nintendo", platform_slug="snes",
+             identified_title="Chrono Trigger"),
+        Game("2", "Chrono Trigger", "Nintendo DS", platform_slug="nds", origin="cloud"),
+    ], 0, "")
+    assert service._owned_keys() == {("ctusa", "snes")}
+    assert service._owned_keys(include_identified=True) == {
+        ("ctusa", "snes"), ("chronotrigger", "snes")}
+    assert service._owned_platforms_by_title() == {"ctusa": {"snes"}}
 
 
 def test_game_page_card_offers_only_platforms_the_game_is_not_on():

@@ -80,7 +80,7 @@ fi
 out="$(mkdir -p "${1:-$root/desktop/android/wheels}" && cd "${1:-$root/desktop/android/wheels}" && pwd)"
 python="${ROMARR_BUILD_PYTHON:-python3}"
 ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
-[ -n "$ndk" ] && [ -d "$ndk/toolchains/llvm/prebuilt" ] || {
+[[ -n "$ndk" && -d "$ndk/toolchains/llvm/prebuilt" ]] || {
   echo "Set ANDROID_NDK_HOME to an Android NDK (r26 or newer)." >&2; exit 1; }
 host="$(ls "$ndk/toolchains/llvm/prebuilt" | head -n1)"
 bin="$ndk/toolchains/llvm/prebuilt/$host/bin"

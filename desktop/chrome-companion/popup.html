@@ -29,8 +29,8 @@
 
   <main id="tab-links" class="panel">
     <div class="row">
-      <input id="filter-q" type="search" placeholder="Filter links by filename or platform…">
-      <select id="platform-override" title="Platform for Send to ROMarr">
+      <input id="filter-q" aria-label="Filter page links" type="search" placeholder="Filter links by filename or platform…">
+      <select id="platform-override" aria-label="Platform for Send to ROMarr" title="Platform for Send to ROMarr">
         <option value="">Auto platform</option>
         <option value="nes">NES</option>
         <option value="snes">SNES</option>
@@ -72,7 +72,7 @@
 
     <div class="crawl-bar">
       <button id="btn-crawl" class="btn sm" type="button">Crawl Same-Origin Links</button>
-      <select id="crawl-max" title="Max subpages to crawl">
+      <select id="crawl-max" aria-label="Maximum pages to crawl" title="Max subpages to crawl">
         <option value="5">5 pages</option>
         <option value="10" selected>10 pages</option>
         <option value="25">25 pages</option>

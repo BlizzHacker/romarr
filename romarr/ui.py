@@ -4765,6 +4765,21 @@ function wireGamePatches(d,current){
     finally{if(current())controls.forEach(control=>control.disabled=false);}
   };
 }
+// Add a game to Wanted from its page. A search waits on every indexer, so the
+// buttons lock and `status` shows progress until the answer arrives.
+async function addWanted(body,buttons,status,current){
+  buttons.forEach(button=>button.disabled=true);
+  if(body.search)status.innerHTML='<span class="update-check-icon" data-state="checking" aria-hidden="true" style="display:inline-block;vertical-align:-2px;margin-right:6px"></span><span class="help">Searching indexers…</span>';
+  const result=await j('/api/v1/wanted/add',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify(body)}).catch(()=>({ok:false,error:body.search?
+      'ROMarr did not answer. The search may still be running.':'Could not save'}));
+  refreshCounts();if(!current())return;
+  const message=result.ok?(result.search?.ok?'Download started':body.search?'No release yet; monitoring is on':'Saved to wishlist'):result.error||'Could not save';
+  toast(message);
+  if(result.ok){go(ROUTE_SPEC);return;}
+  status.textContent=message;
+  buttons.forEach(button=>button.disabled=false);
+}
 const localDemandOrigin=()=>location.hostname==='127.0.0.1'&&location.protocol==='https:';
 RENDER.game=async()=>{
   const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;
@@ -4816,7 +4831,8 @@ RENDER.game=async()=>{
       <span class="help" role="status"></span></span>
     ${!d.in_library?'<button class="btn" id="game-add">Monitor and search now</button><button class="btn ghost" id="game-wish">Save to wishlist</button>':''}
     ${w?`<button class="btn ghost" id="game-monitor" aria-pressed="${w.monitored}">${w.monitored?'Pause monitoring':'Resume monitoring'}</button>`:''}
-    <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
+    <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button>
+    ${!d.in_library?'<span class="help" role="status" id="game-add-status"></span>':''}</div>
     <p class="help">${esc(it.summary||d.identity?.summary||'')}</p>
     ${metadataCredit(d.identity)}</div>
     ${d.tag_id?`<section class="card" id="game-tags" aria-labelledby="game-tags-title">
@@ -4920,12 +4936,8 @@ RENDER.game=async()=>{
   if(romm){const url=gameDetailURL(d.romm_url);if(url)romm.href=url;else romm.remove();}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
   $('#game-search').onclick=()=>{go('search');$('#s-name').value=d.title;$('#s-plat').value=d.platform;$('#s-plat').dispatchEvent(new Event('change'));$('#s-go').click();};
-  const save=async(monitored,search)=>{
-    const r=await j('/api/v1/wanted/add',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({game:d.title,platform:d.platform,monitored,search})});
-    refreshCounts();if(!current())return;
-    toast(r.ok?(r.search?.ok?'Download started':search?'No release yet; monitoring is on':'Saved to wishlist'):r.error||'Could not save');
-    go(ROUTE_SPEC);
-  };
+  const save=(monitored,search)=>addWanted({game:d.title,platform:d.platform,monitored,search},
+    [$('#game-add'),$('#game-wish')],$('#game-add-status'),current);
   $('#game-add')?.addEventListener('click',()=>save(true,true));
   $('#game-wish')?.addEventListener('click',()=>save(false,false));
   $('#game-monitor')?.addEventListener('click',async()=>{
@@ -4950,17 +4962,15 @@ function gameOtherPlatformsCard(d){
       <label class="help" for="game-other-plat" style="margin:0">Add on</label>
       <select id="game-other-plat">${choices.map(p=>`<option value="${esc(p.slug)}">${esc(p.name)}</option>`).join('')}</select>
       <button class="btn ghost" id="game-other-add">Monitor and search</button>
-      <button class="btn ghost" id="game-other-wish">Save to wishlist</button></div>`:''}</div>`;
+      <button class="btn ghost" id="game-other-wish">Save to wishlist</button>
+      <span class="help" role="status" id="game-other-status"></span></div>`:''}</div>`;
 }
 function wireOtherPlatforms(d,current){
-  const add=async(monitored,search)=>{
-    const platform=$('#game-other-plat')?.value;
+  const add=(monitored,search)=>{
+    const select=$('#game-other-plat'), platform=select?.value;
     if(!platform)return;
-    const r=await j('/api/v1/wanted/add',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({game:d.title,platform,monitored,search})}).catch(()=>({ok:false}));
-    refreshCounts();if(!current())return;
-    toast(r.ok?(r.search?.ok?'Download started':search?'No release yet; monitoring is on':'Saved to wishlist'):r.error||'Could not save');
-    if(r.ok)go(ROUTE_SPEC);
+    return addWanted({game:d.title,platform,monitored,search},
+      [select,$('#game-other-add'),$('#game-other-wish')],$('#game-other-status'),current);
   };
   $('#game-other-add')?.addEventListener('click',()=>add(true,true));
   $('#game-other-wish')?.addEventListener('click',()=>add(false,false));
@@ -10363,16 +10373,16 @@ RENDER.queue=async()=>{
       <span class="help" style="margin:0">${(d.items||[]).length}${d.max_queue?' / '+d.max_queue:(typeof SETTINGS!=='undefined'&&SETTINGS&&SETTINGS.max_queue?' / '+SETTINGS.max_queue:'')} in flight</span>
     </div>`+(d.items.length?`<table><thead><tr><th>Game</th>
     <th>Platform</th><th>Release</th><th>Seeders</th><th>State</th><th></th></tr></thead><tbody>
-    ${d.items.map((i,n)=>`<tr><td>${esc(i.game)}</td><td>${esc(i.platform)}</td>
+    ${d.items.map(i=>`<tr><td>${esc(i.game)}</td><td>${esc(i.platform)}</td>
       <td>${esc(i.release||'—')}</td><td>${i.seeders||'—'}</td>
       <td><span class="pill ${esc(i.state)}">${esc(i.state)}</span>
       ${Number.isFinite(i.progress)?`<div class="help">${i.progress.toFixed(1)}% · ${i.eta===null?'ETA unknown':Math.ceil(i.eta/60)+' min left'} · ${(i.speed/1048576).toFixed(1)} MB/s</div>`:''}
       ${i.detail?`<div style="color:var(--dim);font-size:11.5px">${esc(i.detail)}</div>`:''}
       </td><td style="text-align:right"><div class="rowact">
-        ${['failed','import-failed'].includes(i.state)?`<button data-qretry="${n}">Retry</button>`:''}
-        ${i.can_preview_import?`<button data-qplan="${n}">Preview import</button>`:''}
-        ${i.selected_file?.hash||i.retained_torrent_hash?`<button data-qresume="${n}">Resume retained torrent</button>`:''}
-        <button data-qremove="${n}">Remove</button></div></td></tr>`).join('')}
+        ${['failed','import-failed'].includes(i.state)?`<button data-qretry="${esc(i.id)}">Retry</button>`:''}
+        ${i.can_preview_import?`<button data-qplan="${esc(i.id)}">Preview import</button>`:''}
+        ${i.selected_file?.hash||i.retained_torrent_hash?`<button data-qresume="${esc(i.id)}">Resume retained torrent</button>`:''}
+        <button data-qremove="${esc(i.id)}">Remove</button></div></td></tr>`).join('')}
       </tbody></table>`
     :'<div class="empty">Queue is empty. Requests in flight show up here.</div>');
 
@@ -10405,12 +10415,14 @@ RENDER.queue=async()=>{
       body:JSON.stringify({state:'imported'})});
     go('queue'); refreshCounts();
   };
-  const act=async(index,action)=>{
+  const act=async(b,id,action)=>{
+    // A second click would find the row already on its way and request it again.
+    b.disabled=true;
     clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
     RENDER._qVer=(RENDER._qVer||0)+1;
     const r=await j('/api/v1/queue/action',{method:'POST',
       headers:{'content-type':'application/json'},
-      body:JSON.stringify({index:Number(index),action})});
+      body:JSON.stringify({id,action})}).finally(()=>{b.disabled=false;});
     toast(r.error||r.message||(action==='retry'?(r.ok?'Grabbed':'Still no luck'):'Removed'));
     go('queue'); refreshCounts();
   };
@@ -10420,13 +10432,13 @@ RENDER.queue=async()=>{
     if(typeof pageVersion==='number') ++pageVersion;
     const previewVer=typeof pageVersion==='number'?pageVersion:0;
     const previewQVer=RENDER._qVer;
-    const index=Number(b.dataset.qplan);
-    const post=body=>j('/api/v1/queue/import-plan',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({index,...body})});
-    const data=await j('/api/v1/queue/import-plan?index='+index);
+    const id=b.dataset.qplan;
+    const post=body=>j('/api/v1/queue/import-plan',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id,...body})});
+    const data=await j('/api/v1/queue/import-plan?id='+encodeURIComponent(id));
     if((typeof activePage!=='undefined'&&activePage!=='queue')||(typeof pageVersion==='number'&&pageVersion!==previewVer)||(RENDER._qVer||0)!==previewQVer) return;
     if(data.error){toast(data.error);return;}
     const plan=data.preview;
-    const saved=d.items[index].import_intent||{};
+    const saved=d.items.find(i=>i.id===id)?.import_intent||{};
     const selected=new Map((saved.choices||[]).map(c=>[c.primary,c.role]));
     $('#page').innerHTML=`<h2>Choose what enters the library</h2><p>${esc(plan.note)}</p>
       <p class="help">Package identity is unverified. Confirm the base game and associate updates or DLC yourself. Companions are selected together. Sizes below describe these members, not the whole collection.</p>
@@ -10466,9 +10478,9 @@ RENDER.queue=async()=>{
     };
     document.querySelectorAll('[data-plan-check],[data-plan-role],#q-plan-mode,#q-plan-existing').forEach(c=>c.onchange=()=>{reviewGen++;$('#q-plan-review').innerHTML='';});
   });
-  document.querySelectorAll('[data-qresume]').forEach(b=>b.onclick=()=>act(b.dataset.qresume,'resume-retained'));
-  document.querySelectorAll('[data-qretry]').forEach(b=>b.onclick=()=>act(b.dataset.qretry,'retry'));
-  document.querySelectorAll('[data-qremove]').forEach(b=>b.onclick=()=>act(b.dataset.qremove,'remove'));
+  document.querySelectorAll('[data-qresume]').forEach(b=>b.onclick=()=>act(b,b.dataset.qresume,'resume-retained'));
+  document.querySelectorAll('[data-qretry]').forEach(b=>b.onclick=()=>act(b,b.dataset.qretry,'retry'));
+  document.querySelectorAll('[data-qremove]').forEach(b=>b.onclick=()=>act(b,b.dataset.qremove,'remove'));
   const snap=JSON.stringify(d.items||[]);
   if(typeof window!=='undefined'&&typeof activePage!=='undefined'&&(d.items||[]).some(i=>!['imported','failed'].includes(i.state))){
     let polling=false;
@@ -12184,9 +12196,11 @@ RENDER.general=async()=>{
       }
     };
     wireLancachePrefill();
-    j('/api/v1/system/storage').then(st=>{const n=$('#g-storage');if(n)n.textContent=
+    j('/api/v1/system/storage').then(st=>{const n=$('#g-storage');
+      if(n&&activePage==='general'&&pageVersion===opVer)n.textContent=
       'State: '+(st.state||'')+' · Cache: '+((st.cache||{}).backend||'memory')
-      +((st.cache||{}).error?' ('+st.cache.error+')':'');}).catch(()=>{});
+      +((st.cache||{}).error?' ('+st.cache.error+')':'')
+      +(st.taken_over?' · Not saving: another ROMarr has taken over this database.':'');}).catch(()=>{});
     $('#g-key').onclick=async()=>{
       const d=await j('/api/v1/system/apikey').catch(()=>({}));
       $('#g-keyout').textContent=d.api_key||'could not read it';

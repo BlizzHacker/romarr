@@ -431,6 +431,11 @@ class ArcadePunksLane:
         return getattr(self._state, "error", "")
 
     @property
+    def unrecorded(self) -> str:
+        """Why the client could not note the job in its own list, or "". Not the release's fault."""
+        return getattr(self._state, "unrecorded", "")
+
+    @property
     def romarr_id(self) -> str:
         return getattr(self._state, "client_id", "")
 
@@ -476,6 +481,7 @@ class ArcadePunksLane:
         """Hand the link to its client; False with `last_error` when it cannot."""
         self._state.job_id = ""
         self._state.error = ""
+        self._state.unrecorded = ""
         self._state.client_id = ""
         self._state.client_name = ""
         try:
@@ -496,7 +502,8 @@ class ArcadePunksLane:
             return self._fail(f"{getattr(client, 'name', 'the client')} failed: "
                               f"{err.__class__.__name__}")
         if not ok:
-            detail = str(getattr(client, "last_error", "") or "")
+            self._state.unrecorded = str(getattr(client, "unrecorded", "") or "")
+            detail = self._state.unrecorded or str(getattr(client, "last_error", "") or "")
             return self._fail(detail or f"{getattr(client, 'name', 'the client')} rejected the link")
         self._state.job_id = str(getattr(client, "last_job_id", "") or "")
         self._state.client_id = str(getattr(client, "romarr_id", "") or "")

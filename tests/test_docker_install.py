@@ -348,29 +348,45 @@ def test_trivy_pull_request_scan_matches_the_published_build_inputs():
 
 
 def test_trivy_post_publish_scan_is_decided_per_image():
-    """One image failing to publish does not skip the scan of the other one."""
+    """Each image is scanned by the digest its own docker job published, or skipped."""
     trivy = _workflow("trivy.yml")
     job = _job(trivy, "published")
     head, steps = job.split("\n    steps:\n", 1)
     assert "conclusion == 'success'" not in head
     assert re.search(r"^    permissions:\n      actions: read", head, re.M)
-    rows = re.findall(r'^          - name: (\S+)\n            suffix: "[^"]*"\n            docker_job: (\S+)$', head, re.M)
-    assert dict(rows) == {"standard": "image", "browser": "image-browser"}
+    rows = re.findall(r'^          - name: (\S+)\n            suffix: "([^"]*)"\n            artifact: (\S+)\n            docker_job: (\S+)$',
+                      head, re.M)
+    assert rows == [("standard", "", "published-standard", "image"),
+                    ("browser", "-browser", "published-browser", "image-browser")]
     docker = _workflow("docker.yml")
-    for docker_job in ("image", "image-browser"):
+    for docker_job, image in (("image", "standard"), ("image-browser", "browser")):
         body = _job(docker, docker_job)
         assert not body.startswith("    name:")  # the jobs API reports the job id
-        assert "      - name: Build and push\n" in body
+        push = body.index("      - name: Build and push\n        id: push\n")
+        record = body.index("      - name: Record the published digest for the Trivy scan\n")
+        upload = body.index("      - name: Upload the published digest\n")
+        # After signing and attestation, so an upload failure cannot skip them.
+        assert push < body.index("      - name: Attest build provenance") < record < upload
+        assert "DIGEST: ${{ steps.push.outputs.digest }}" in body[record:upload]
+        assert f"name: published-{image}-${{{{ github.run_attempt }}}}" in body[upload:]
+        gate = "if: always() && steps.push.outcome == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        assert body[record:upload].count(gate) == 1 and body[upload:].count(gate) >= 1
     items = steps.split("\n      - ")
-    assert "id: published" in items[0] and '"Build and push"' in items[0]
-    assert "/attempts/$DOCKER_RUN_ATTEMPT/jobs" in items[0]
-    assert "DOCKER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}" in items[0]
+    decide = items[0]
+    assert "id: published" in decide
+    assert "DOCKER_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}" in decide
+    assert 'name="$ARTIFACT-$DOCKER_RUN_ATTEMPT"' in decide
+    assert "/actions/runs/$DOCKER_RUN_ID/artifacts?name=$name" in decide
+    # A pushed image whose digest upload failed is still scanned (by tag).
+    assert "/attempts/$DOCKER_RUN_ATTEMPT/jobs" in decide and '"Build and push"' in decide
+    assert decide.index("/attempts/$DOCKER_RUN_ATTEMPT/jobs") > decide.index('if [[ -z "$id" ]]')
+    assert 'image=ghcr.io/blizzhacker/romarr@%s' in decide and "^sha256:[0-9a-f]{64}$" in decide
     assert len(items) == 4  # decide, checkout, scan, upload
     for item in items[1:]:
         assert "\n        if: steps.published.outputs.scan == 'true'\n" in item
+    assert "IMAGE: ${{ steps.published.outputs.image }}" in items[2]
     caller = _job(_workflow("release-supply-chain.yml"), "scan")
     assert re.search(r"^    permissions:\n      actions: read", caller, re.M)
-
 
 def test_browser_dependency_locks_only_allow_verified_wheels():
     """Prevent accidental restoration of network resolution or source installs."""

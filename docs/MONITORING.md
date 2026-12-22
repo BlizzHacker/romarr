@@ -3,7 +3,7 @@
 Open **Games → Add New**. Enter a title and choose **Find games** to search your configured IGDB catalogue. Select a platform on a result to see its game page. If IGDB is not configured, you can still enter an exact title and choose a platform yourself.
 
 - **Save to wishlist** remembers the game without searching or downloading it. Scheduled searches and RSS checks skip wishlist games.
-- **Monitor and search now** starts a search using your existing sources and download clients. If no suitable release is available, the game remains monitored for future checks.
+- **Monitor and search now** starts a search using your existing sources and download clients. The page shows **Searching indexers…** until the search finishes, which can take a while with many or slow indexers. If no suitable release is available, the game remains monitored for future checks.
 - **Pause monitoring** keeps the entry and its history while stopping automatic searches. **Resume monitoring** includes it in future checks again.
 
 In **Wanted → Missing**, use All, Monitored or Wishlist to find your entries. The monitoring button changes one game at a time. Search All searches monitored entries; it leaves wishlist entries alone.
