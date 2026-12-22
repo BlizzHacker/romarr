@@ -4437,7 +4437,12 @@ class ROMarr:
         def timed_hub():
             t0 = time.monotonic()
             try:
-                found = list(self._hub_releases(game, platform, include_browser=include_browser) or [])
+                raw_hub = (
+                    self._hub_releases(game, platform, include_browser=True)
+                    if include_browser
+                    else self._hub_releases(game, platform)
+                )
+                found = list(raw_hub or [])
             except Exception:
                 record_timing("rom-hub", int((time.monotonic() - t0) * 1000), 0)
                 raise
