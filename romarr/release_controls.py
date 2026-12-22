@@ -446,6 +446,8 @@ def apply_pr(service, body):
             except subprocess.CalledProcessError as exc:
                 raise ValueError("This PR diverges from your build. Use a separate preview build; local commits were preserved") from exc
             if service.store.database is not None:
+                if getattr(service.store, "state_crypto", None) is not None:
+                    raise ValueError("Encrypted database state cannot be backed up automatically for a preview; export it first")
                 # The file is only what was there before the move.
                 raw = service.store.document_text().encode()
             else:
