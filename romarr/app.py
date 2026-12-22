@@ -4922,11 +4922,19 @@ class ROMarr:
         off meanwhile is not sent: it gets the result a refusal would, without
         contacting the indexer. A grab chosen by hand is sent regardless.
         `_submit_grab` calls this after the request's dispatch claim, so
-        nothing that waits on the store comes between it and the fetch.
+        only the ownership check comes between it and the fetch.
+
+        That check is last because the search and the pacing can both outlast
+        a takeover, and a replaced ROMarr could not record the download.
         """
         pacer = getattr(self, "grab_pacer", None)
         if pacer is not None:
             pacer.start(getattr(pick, "download_url", ""))
+        if not manual and self.store.replaced():
+            # Nothing is recorded: the state is the other instance's now.
+            return {"ok": False, "release": pick.title, "seeders": pick.seeders,
+                    "error": "Another ROMarr has taken over the state database; "
+                             "the release was not requested."}
         status = getattr(self, "indexer_status", None)
         indexer = getattr(pick, "indexer", "") or ""
         waiting = status.blocked_for(indexer) if status is not None and not manual else 0

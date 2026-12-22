@@ -15,11 +15,14 @@ import socket
 import sqlite3
 import subprocess
 from dataclasses import replace
+from unittest.mock import Mock
 
 import pytest
 
 from romarr import ui
 from romarr.app import ROMarr, serve
+from romarr.downloaders import SabConfig, SABnzbd
+from romarr.selection import Release
 from romarr.state_db import ENV_VAR, StateDatabase, parse_url
 from romarr.store import StateUnreadable, Store
 
@@ -261,6 +264,40 @@ def test_a_job_already_running_does_not_hand_off_after_a_takeover(tmp_path, url,
     start("b")
     assert service.store.taken_over is False, "nothing has told it yet"
     assert not service._automatic_downloads_allowed()
+
+
+@pytest.mark.parametrize("during", ["search", "pacing"])
+def test_a_takeover_while_a_grab_waits_stops_the_hand_off(tmp_path, url, start, monkeypatch, during):
+    service = ROMarr(env={ENV_VAR: url, "ROMARR_DATA": str(tmp_path / "a" / "romarr.json"),
+                          "LIBRARY_PATH": str(tmp_path)})
+    service.scheduler.stop()
+    monkeypatch.setattr(service, "downloads_allowed", lambda: True)
+    client = SABnzbd(SabConfig("http://sab:8080", "k"))
+    client.add = Mock(return_value=True)
+    service.clients = [client]
+    pick = Release(title="Super Metroid (USA)", size=3_000_000, seeders=0, categories=(1030,),
+                   download_url="http://indexer.example/1.nzb", indexer="Busy Indexer",
+                   protocol="usenet")
+    taken = []
+
+    def take_over():
+        if not taken:
+            taken.append(start("b"))
+
+    def search(*_args, **_kwargs):
+        take_over()
+        return [pick]
+
+    if during == "search":
+        monkeypatch.setattr(service, "_search_releases", search)
+        out = service._automatic_request("Super Metroid", "snes")
+    else:
+        monkeypatch.setattr(service.grab_pacer, "wait", lambda _url: take_over())
+        out = service._automatic_grab(pick, "Super Metroid", "snes")
+    assert taken and not out["ok"]
+    assert "taken over" in out["error"]
+    client.add.assert_not_called()
+    assert service.queue == []
 
 
 def test_a_first_move_never_replaces_what_another_instance_has_saved(start, url, tmp_path):
