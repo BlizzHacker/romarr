@@ -57,6 +57,7 @@ def test_nzbget_still_blocks_redirect_to_private_metadata_ip():
     assert client._redirect_allowed("http://192.168.1.228:9696/other") is True
     assert client._redirect_allowed("http://169.254.169.254/latest/meta-data/") is False
     assert client._redirect_allowed("http://127.0.0.1:8080/secret") is False
+    assert client._redirect_allowed("http://[64:ff9b::a00:1]/internal") is False
 
 
 def test_hydra_retries_with_browser_headers_on_403():

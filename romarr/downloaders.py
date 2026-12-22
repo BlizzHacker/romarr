@@ -229,6 +229,21 @@ def _gunzip_bounded(data: bytes, limit: int) -> bytes:
 _MAX_NZB_REDIRECTS = 5
 
 
+_NAT64_PREFIX = ipaddress.IPv6Network("64:ff9b::/96")
+
+
+def _is_public_ip(raw: str) -> bool:
+    """True only when ``raw`` is a globally-routable IP (rejecting NAT64/mapped private IPv4)."""
+    addr = ipaddress.ip_address(raw)
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return addr.ipv4_mapped.is_global
+        if addr in _NAT64_PREFIX:
+            embedded = ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
+            return embedded.is_global
+    return addr.is_global
+
+
 def _resolve_public_addresses(url: str) -> list | None:
     """Resolve ``url`` once and return stream addresses only if every IP is global."""
     try:
@@ -239,7 +254,7 @@ def _resolve_public_addresses(url: str) -> list | None:
         port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
         try:
             addr = ipaddress.ip_address(host)
-            if not addr.is_global:
+            if not _is_public_ip(host):
                 return None
             family = socket.AF_INET6 if addr.version == 6 else socket.AF_INET
             sockaddr = (str(addr), port, 0, 0) if addr.version == 6 else (str(addr), port)
@@ -248,7 +263,7 @@ def _resolve_public_addresses(url: str) -> list | None:
             infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
             if not infos:
                 return None
-            if not all(ipaddress.ip_address(info[4][0]).is_global for info in infos):
+            if not all(_is_public_ip(info[4][0]) for info in infos):
                 return None
             return list(infos)
     except (ValueError, OSError):
@@ -313,6 +328,9 @@ def _get_checking_redirects(get_fn, url: str, *, timeout: float, allowed,
         if pinned_addrs and use_pinned_session:
             pinned_session = requests.Session()
             pinned_session.trust_env = False
+            ca_bundle = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("CURL_CA_BUNDLE")
+            if ca_bundle:
+                pinned_session.verify = ca_bundle
             adapter = _make_pinned_adapter(pinned_addrs)
             pinned_session.mount("http://", adapter)
             pinned_session.mount("https://", adapter)
