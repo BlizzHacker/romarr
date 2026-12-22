@@ -11416,7 +11416,7 @@ RENDER.clients=async()=>{
       name:'Usenet (NNTP / NZB)',
       desc:'Pure-Python built-in NNTP/NZB engine plus NZBGet and SABnzbd.',
       repo:'https://git.moveweight.com/BlizzHacker/rom-hub-usenet',
-      quick:[['nzbget','+ NZBGet'],['sabnzbd','+ SABnzbd'],['nntp','+ Built-in NNTP']],
+      quick:[['nzbget','+ NZBGet'],['sabnzbd','+ SABnzbd'],['builtin_nzb','+ Built-in NNTP']],
     },
     {
       slug:'mdm',
@@ -11529,9 +11529,13 @@ RENDER.clients=async()=>{
   wireInlineConfig('download-handling-settings');
   $('#c-add').onclick=()=>addItem('downloadclient');
   const testAllBtn=$('#c-refresh-test');
-  if(testAllBtn) testAllBtn.onclick=()=>{
+  if(testAllBtn) testAllBtn.onclick=async()=>{
     testAllBtn.disabled=true; testAllBtn.textContent='Testing…';
-    if(isCurrentClients()) RENDER.clients();
+    try{
+      if(isCurrentClients()) await RENDER.clients();
+    }catch(_){
+      testAllBtn.disabled=false; testAllBtn.textContent='Test All';
+    }
   };
   document.querySelectorAll('.dl-quick-add').forEach(btn=>{
     btn.onclick=()=>editItem('downloadclient',{type:btn.dataset.type},()=>{
@@ -11543,7 +11547,7 @@ RENDER.clients=async()=>{
       const orig=btn.textContent;
       btn.disabled=true; btn.textContent='Installing…';
       try{
-        const ir=await j('/api/v1/hub/install',{method:'POST',headers:{'content-type':'application/json'},
+        const ir=await j('/api/v1/hub/source/install',{method:'POST',headers:{'content-type':'application/json'},
           body:JSON.stringify({url:btn.dataset.repo})});
         if(ir&&ir.ok){
           toast('Installed '+btn.dataset.slug+' plugin');
