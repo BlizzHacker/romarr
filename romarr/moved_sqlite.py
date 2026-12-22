@@ -87,7 +87,10 @@ class FileTable:
         found = {name: self._types[name].from_db(value)
                  for name, value in zip(names, values, strict=True)}
         if extra is not None:
-            found.update((name, _unpacked(value)) for name, value in json.loads(extra).items()
+            parsed = json.loads(extra)
+            if isinstance(parsed.get("~no-key"), dict):
+                parsed = parsed["~no-key"]
+            found.update((name, _unpacked(value)) for name, value in parsed.items()
                          if name in found or names is self.columns)
         return found
 
@@ -430,7 +433,7 @@ def _packed(value: Any) -> Any:
 
 
 def _unpacked(value: Any) -> Any:
-    return bytes.fromhex(value[_BYTES]) if isinstance(value, dict) else value
+    return bytes.fromhex(value[_BYTES]) if isinstance(value, dict) and _BYTES in value else value
 
 
 def _comparable(rows: list[dict]) -> list[str]:
