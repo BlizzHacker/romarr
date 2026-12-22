@@ -53,9 +53,20 @@ app_dir="$gen/python-app"
 rm -rf "$app_dir"
 mkdir -p "$app_dir/site-packages"
 
+# Exclude standalone downloader engines from the Apple App Store bundle so iOS/macOS
+# ships with zero built-in downloaders (users can still install downloader plugins via ROM Hub).
 rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' \
+  --exclude 'dl_*.py' --exclude 'nntp.py' --exclude 'hosters.py' \
+  --exclude 'premium_hosts.py' --exclude 'mdm.py' --exclude 'arcade_punks.py' \
   "$root/romarr/" "$app_dir/romarr/"
 cp "$root/desktop/apple/Resources/apple_backend.py" "$app_dir/apple_backend.py"
+
+for forbidden in dl_jdownloader.py dl_pyload.py dl_gopeed.py nntp.py hosters.py premium_hosts.py mdm.py arcade_punks.py; do
+  if [[ -f "$app_dir/romarr/$forbidden" ]]; then
+    echo "::error::Downloader engine $forbidden must not be bundled in Apple App Store payload" >&2
+    exit 1
+  fi
+done
 
 CHARSET_NORMALIZER_USE_MYPYC=0 python3 -m pip install --isolated --no-cache-dir --quiet \
   --no-compile --no-binary charset-normalizer --require-hashes \

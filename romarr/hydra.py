@@ -41,7 +41,20 @@ from urllib.parse import unquote, urlsplit
 
 import requests
 
-from .hosters import host_label, is_file_host, looks_like_file, public_file_url
+try:
+    from .hosters import host_label, is_file_host, looks_like_file, public_file_url
+except ImportError:  # stripped from App Store bundle until rom-hub-hosters is installed
+    def host_label(url: str) -> str:
+        return urlsplit(str(url or "")).hostname or ""
+
+    def is_file_host(url: str) -> bool:
+        return False
+
+    def looks_like_file(url: str) -> bool:
+        return False
+
+    def public_file_url(url: str) -> bool:
+        return False
 from .platforms import resolve, same_machine
 from .selection import Release
 

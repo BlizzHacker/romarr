@@ -93,7 +93,12 @@ from . import hub  # ROM Hub bridge -- the Cartridge plugin layer
 from . import health, support_bundle  # Health page, redacted support bundle
 from . import plugin_dashboard  # per-plugin dashboard (settings, how-to, try it)
 from .discord_bot import DiscordBot
-from . import clamav, scanners, nup, mdm
+from . import clamav, scanners, nup
+try:
+    from . import mdm
+except ImportError:  # stripped from App Store bundle until rom-hub-mdm is installed
+    mdm = None  # type: ignore[assignment]
+from . import downloader_plugins
 from . import repack_unpack
 from . import builtin_plugins  # add-on connections switch on here
 from .emulators import EmulatorHub
@@ -6070,13 +6075,16 @@ class ROMarr:
         return {"configured": True, "ok": ok, "url": url}
 
     def change_hub_plugin(self, change, *args):
-        """Resume configured auto mounts once when a plugin unlocks downloads."""
-        if not self.downloads_disabled_by_policy:
-            return change(*args)
+        """Refresh plugin-backed downloaders and resume auto mounts when a plugin changes."""
         with self._plugin_change_lock:
             was_allowed = self.downloads_allowed()
             result = change(*args)
-            if not was_allowed and self.downloads_allowed():
+            try:
+                from . import downloaders as _dl_mod
+                _dl_mod.refresh_client_modules(env=self._env)
+            except Exception:  # noqa: BLE001 - plugin refresh must not break plugin toggle
+                log.warning("downloader plugin refresh failed", exc_info=True)
+            if self.downloads_disabled_by_policy and not was_allowed and self.downloads_allowed():
                 try:
                     self.cloud_jobs.automount()
                 except Exception:  # noqa: BLE001 - a mount failure must not undo plugin setup
@@ -20057,6 +20065,12 @@ def make_handler(service: ROMarr):
                     game, (query.get("platform") or [""])[0]))
             if route.path == "/api/v1/hub/plugins":
                 return self._json(200, hub.plugins())
+            if route.path == "/api/v1/downloaders/plugins":
+                return self._json(200, {
+                    **downloader_plugins.status(env=service._env),
+                    "downloads_allowed": service.downloads_allowed(),
+                    "registered_client_types": sorted(CLIENT_TYPES.keys()),
+                })
             if route.path in ("/api/v1/hub/plugin/detail", "/api/v1/hub/plugin/sync"):
                 slug = (query.get("slug") or [""])[0].strip()
                 if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", slug):
