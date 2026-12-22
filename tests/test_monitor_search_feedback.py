@@ -89,9 +89,36 @@ def test_a_late_answer_does_not_touch_another_page():
     """)
 
 
-def test_both_game_page_controls_use_the_shared_feedback():
-    game = JS[JS.index("RENDER.game=async"):JS.index("// The same game on other platforms")]
-    other = JS[JS.index("function gameOtherPlatformsCard("):JS.index("async function gameTimeToBeat(")]
-    for source, status in ((game, "game-add-status"), (other, "game-other-status")):
-        assert f'role="status" id="{status}"' in source
-        assert "addWanted({" in source and f"$('#{status}')" in source
+def test_each_button_sends_its_own_request_and_locks_its_own_controls():
+    start = JS.index("  const save=(monitored,search)=>addWanted(")
+    game = JS[start:JS.index("$('#game-monitor')?.addEventListener", start)]
+    start = JS.index("function wireOtherPlatforms(")
+    other = JS[start:JS.index("// IGDB's time to beat", start)]
+    run(r"""
+      const nodes={}, d={title:'Chrono',platform:'snes'}, current=()=>true;
+      const $=id=>nodes[id]??=Object.assign(element(),
+        {addEventListener:(_,click)=>{nodes[id].click=click;}});
+      $('#game-other-plat').value='gba';
+    """ + game + other + r"""
+      wireOtherPlatforms(d,current);
+      const main=['#game-add','#game-wish'];
+      const others=['#game-other-plat','#game-other-add','#game-other-wish'];
+      for(const [button,platform,search,group,status] of [
+        ['#game-add','snes',true,main,'#game-add-status'],
+        ['#game-wish','snes',false,main,'#game-add-status'],
+        ['#game-other-add','gba',true,others,'#game-other-status'],
+        ['#game-other-wish','gba',false,others,'#game-other-status'],
+      ]){
+        posts=[]; $(button).click();
+        assert.deepEqual(posts,[['/api/v1/wanted/add',{game:'Chrono',platform,monitored:search,search}]]);
+        assert.deepEqual([...main,...others].filter(id=>$(id).disabled),group);
+        answer.resolve({ok:false,error:'refused by '+button}); await settle();
+        assert.equal($(status).innerHTML,'refused by '+button);
+        assert.deepEqual([...main,...others].filter(id=>$(id).disabled),[]);
+      }
+    """)
+
+
+def test_both_status_lines_are_announced():
+    for status in ("game-add-status", "game-other-status"):
+        assert f'role="status" id="{status}"' in JS
