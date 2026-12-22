@@ -1261,7 +1261,7 @@ class FolderLibrary:
         are laid out the same way and are not games of their own.
         """
         if (name.lower() != "title.tmd"
-                or len(self._under_platforms(directory.parts[len(self._root.parts):])) < 2
+                or len(self._under_platforms(directory.parts[len(self._root.parts):])) != 2
                 or not self._is_on_platform(directory / name, "wiiu")):
             return False
         return self._fs_call(lambda: wiiu_tmd_role(directory / name)) == BASE

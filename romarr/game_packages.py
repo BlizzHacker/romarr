@@ -332,7 +332,13 @@ def wiiu_tmd_role(path: Path) -> str:
     The metadata file of an installable title holds its 8-byte title ID at
     offset 0x18C, after a 0x140-byte signature block and the issuer.
     """
-    head = read_head(path, 0x194) or b""
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return ""
+        with open(path, "rb") as handle:
+            head = handle.read(0x194)
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+        return ""
     if len(head) < 0x194 or head[:4] != b"\x00\x01\x00\x04":
         return ""
     return _HIGH_WORD_ROLES["wiiu"].get(head[0x18C:0x190].hex(), "")
