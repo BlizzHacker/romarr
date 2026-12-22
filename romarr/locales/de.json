@@ -900,5 +900,9 @@
   "Support Bundle": "Supportpaket",
   "Revision Scan Failed": "Revisionsscan fehlgeschlagen.",
   "Health Check Failed": "Zustandsprüfung fehlgeschlagen",
-  "Import Files Remain": "Importdateien verblieben"
+  "Import Files Remain": "Importdateien verblieben",
+  "Downloader Plugins": "Downloader-Plugins",
+  "Install or update modular downloader packs from ROM Hub, then add any supported client in one click.": "Installiere oder aktualisiere modulare Downloader-Pakete aus dem ROM Hub und füge jeden unterstützten Client mit einem Klick hinzu.",
+  "Open Plugin Hub": "Plugin-Hub öffnen",
+  "Test All": "Alle testen"
 }

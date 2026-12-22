@@ -903,5 +903,9 @@
   "Support Bundle": "Support Bundle",
   "Revision Scan Failed": "Revision Scan Failed",
   "Health Check Failed": "Health Check Failed",
-  "Import Files Remain": "Import Files Remain"
+  "Import Files Remain": "Import Files Remain",
+  "Downloader Plugins": "Downloader Plugins",
+  "Install or update modular downloader packs from ROM Hub, then add any supported client in one click.": "Install or update modular downloader packs from ROM Hub, then add any supported client in one click.",
+  "Open Plugin Hub": "Open Plugin Hub",
+  "Test All": "Test All"
 }

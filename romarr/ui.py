@@ -11387,12 +11387,72 @@ RENDER.profiles=async()=>{
 RENDER.clients=async()=>{
   const opVer=pageVersion;
   const isCurrentClients=()=>activePage==='clients'&&pageVersion===opVer;
-  const [d,br,mdm]=await Promise.all([
+  const [d,br,mdm,dlPlugins]=await Promise.all([
     j('/api/v1/downloadclient'),
     j('/api/v1/downloadclient/browser').catch(()=>null),
     j('/api/v1/downloadclient/mdm').catch(()=>null),
+    j('/api/v1/downloaders/plugins').catch(()=>null),
   ]);
   if(!isCurrentClients()) return;
+  const installedDlSet=new Set((dlPlugins&&dlPlugins.installed_plugins)||[]);
+  const registeredTypes=new Set((dlPlugins&&dlPlugins.registered_client_types)||[]);
+  const dlPacks=[
+    {
+      slug:'downloaders',
+      name:'Download Clients',
+      desc:'External & desktop download adapters (qBittorrent, JDownloader 2, Transmission, Deluge, NZBGet, SABnzbd, pyLoad, Gopeed, aria2).',
+      repo:'https://git.moveweight.com/BlizzHacker/rom-hub-downloaders',
+      quick:[['jdownloader','+ JDownloader 2'],['qbittorrent','+ qBittorrent'],['transmission','+ Transmission'],['pyload','+ pyLoad'],['gopeed','+ Gopeed']],
+    },
+    {
+      slug:'hosters',
+      name:'File Hosters & Debrid',
+      desc:'Debrid & direct file-host routes (Real-Debrid, AllDebrid, TorBox, EasyDebrid, MegaDebrid, 1fichier, Rapidgator).',
+      repo:'https://git.moveweight.com/BlizzHacker/rom-hub-hosters',
+      quick:[['realdebrid','+ Real-Debrid'],['alldebrid','+ AllDebrid'],['torbox','+ TorBox'],['easydebrid','+ EasyDebrid']],
+    },
+    {
+      slug:'usenet',
+      name:'Usenet (NNTP / NZB)',
+      desc:'Pure-Python built-in NNTP/NZB engine plus NZBGet and SABnzbd.',
+      repo:'https://git.moveweight.com/BlizzHacker/rom-hub-usenet',
+      quick:[['nzbget','+ NZBGet'],['sabnzbd','+ SABnzbd'],['builtin_nzb','+ Built-in NNTP']],
+    },
+    {
+      slug:'mdm',
+      name:'Mister Download Manager',
+      desc:'Standalone multi-connection Direct HTTP & BitTorrent engine.',
+      repo:'https://git.moveweight.com/BlizzHacker/rom-hub-mdm',
+      quick:[['mdm_http','+ MDM HTTP'],['mdm_torrent','+ MDM Torrent']],
+    },
+  ];
+  const dlPluginsCard=`<div class="card" id="dl-plugins-card" style="margin-bottom:14px">
+    <div class="row" style="margin-bottom:8px">
+      <h3 style="margin:0">Downloader Plugins</h3>
+      <a class="btn ghost" href="#hub" style="margin-left:auto">Open Plugin Hub</a>
+    </div>
+    <p class="help" style="margin-bottom:10px">Install or update modular downloader packs from ROM Hub, then add any supported client in one click.</p>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px">
+      ${dlPacks.map(pk=>{
+        const isInstalled=installedDlSet.has(pk.slug);
+        const canQuick=isInstalled||!(dlPlugins&&dlPlugins.app_store_mode);
+        const availQuick=pk.quick.filter(([t])=>!registeredTypes.size||registeredTypes.has(t));
+        return `<div class="panel-note" style="margin:0;display:flex;flex-direction:column;gap:8px;justify-content:space-between">
+          <div>
+            <div class="row" style="gap:6px;margin-bottom:4px">
+              <b>${esc(pk.name)}</b>
+              <span class="pill" style="margin-left:auto;${isInstalled?'color:var(--ok)':''}">${isInstalled?'Installed':'Plugin available'}</span>
+            </div>
+            <div class="help" style="margin:0">${esc(pk.desc)}</div>
+          </div>
+          <div class="row" style="flex-wrap:wrap;gap:6px">
+            ${!isInstalled?`<button class="btn ghost dl-plugin-install" data-slug="${esc(pk.slug)}" data-repo="${esc(pk.repo)}">Install ${esc(pk.name)}</button>`:''}
+            ${canQuick?availQuick.map(([t,lbl])=>`<button class="btn ghost dl-quick-add" data-type="${esc(t)}">${esc(lbl)}</button>`).join(''):''}
+          </div>
+        </div>`;
+      }).join('')}
+    </div>
+  </div>`;
   const state=c=>!c.configured?'<span class="dot"></span>not configured'
     :c.ok?'<span class="dot up"></span>connected'
     :'<span class="dot down"></span>unreachable';
@@ -11422,10 +11482,11 @@ RENDER.clients=async()=>{
            clients in one place.</div>`
         :''}
   </div>`:'';
-  $('#page').innerHTML=`<div class="card">
+  $('#page').innerHTML=dlPluginsCard+`<div class="card">
     <div class="row" style="margin-bottom:12px">
       <h3 style="margin:0">Download Clients</h3>
       <button class="btn ghost" id="c-quick-builtin" style="margin-left:auto">1-Click Enable Direct HTTP &amp; ROM Hub</button>
+      <button class="btn ghost" id="c-refresh-test">Test All</button>
       <button class="btn sp" id="c-add">Add</button>
     </div>
     <p class="help">Connect a download client or enable the built-in Direct HTTP &amp; ROM Hub engines in one click.</p>
@@ -11467,6 +11528,39 @@ RENDER.clients=async()=>{
     +'A stalled download is only replaced when both the blocklist and timeout are enabled.</p>');
   wireInlineConfig('download-handling-settings');
   $('#c-add').onclick=()=>addItem('downloadclient');
+  const testAllBtn=$('#c-refresh-test');
+  if(testAllBtn) testAllBtn.onclick=async()=>{
+    testAllBtn.disabled=true; testAllBtn.textContent='Testing…';
+    try{
+      if(isCurrentClients()) await RENDER.clients();
+    }catch(_){
+      testAllBtn.disabled=false; testAllBtn.textContent='Test All';
+    }
+  };
+  document.querySelectorAll('.dl-quick-add').forEach(btn=>{
+    btn.onclick=()=>editItem('downloadclient',{type:btn.dataset.type},()=>{
+      if(isCurrentClients()) RENDER.clients();
+    });
+  });
+  document.querySelectorAll('.dl-plugin-install').forEach(btn=>{
+    btn.onclick=async()=>{
+      const orig=btn.textContent;
+      btn.disabled=true; btn.textContent='Installing…';
+      try{
+        const ir=await j('/api/v1/hub/source/install',{method:'POST',headers:{'content-type':'application/json'},
+          body:JSON.stringify({url:btn.dataset.repo})});
+        if(ir&&ir.ok){
+          toast('Installed '+btn.dataset.slug+' plugin');
+          if(isCurrentClients()) RENDER.clients();
+          return;
+        }
+        toast((ir&&ir.error)||('Could not install '+btn.dataset.slug));
+      }catch(err){
+        toast((err&&err.message)||('Could not install '+btn.dataset.slug));
+      }
+      btn.disabled=false; btn.textContent=orig;
+    };
+  });
   const quickBtn=$('#c-quick-builtin');
   if(quickBtn) quickBtn.onclick=async()=>{
     quickBtn.disabled=true; quickBtn.textContent='Enabling…';
@@ -12272,6 +12366,7 @@ RENDER.status=async()=>{
       :'Nothing loaded'
     :retro.problem;
   const retroDetails=[hostTarget(retro),retroActivity].filter(Boolean).join(' — ');
+  const hasGgLib=(h.libraries||[]).some(l=>String(l.type||'').toLowerCase()==='ggrequestz');
   const connectionRows=[
     row('Prowlarr',false,h.prowlarr_url,h.prowlarr?'Configured':'Not configured'),
     ...(h.clients||[]).map(c=>row(c.name,c.ok,c.url||c.save_path,
@@ -12287,7 +12382,7 @@ RENDER.status=async()=>{
         })
       : [row('RomM',h.romm,h.romm_url,h.romm_url?undefined:'Not configured'),
          row('ROM library',h.library,h.library_path)]),
-    row('GG Requestz page',g.ok,g.url,g.configured?undefined:'Not configured'),
+    ...(hasGgLib ? [] : [row('GG Requestz page',g.ok,g.url,g.configured?undefined:'Not configured')]),
     row('Stream server',false,h.stream_url,h.stream_url?'Configured':'Not configured'),
     row('ClamAV',clamav.ok,clamav.configured?clamav.address:'Enable in Media Management',
       clamav.configured?undefined:'Not configured'),
