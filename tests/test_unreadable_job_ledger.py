@@ -165,7 +165,8 @@ def test_a_running_download_goes_on_when_its_progress_cannot_be_noted(tmp_path):
 def remote(tmp_path, monkeypatch):
     """MDM on another machine, which takes a torrent without giving it an id yet."""
     client = mdm.MdmTorrentClient(mdm.MdmTorrentConfig(
-        mode="remote", save_path=str(tmp_path), remote_url="https://127.0.0.1:8463", api_token="t"))
+        mode="remote", save_path=str(tmp_path), data_dir=str(tmp_path), api_token="t",
+        remote_url="https://127.0.0.1:8463"))
     client.sent = []
 
     def take(*args, **_kwargs):
