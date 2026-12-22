@@ -69,6 +69,7 @@ import unicodedata
 import requests
 
 from .backlog import BacklogStore, pc_intel_links
+from .backlog_tables import backlog_file
 from . import arcade_rebuild
 from .catalog_metadata import LaunchBoxCatalog
 from . import rom_patches
@@ -87,6 +88,7 @@ from .libraries import (
     initial_library_kind, jellyfin_auth_headers, library_credential_origin, library_environment_profile, lite_install, load_backend_plugins, preserve_jellyfin_auth, merge_library_secrets, redact_library, rom_file_extensions, route_library,
 )
 from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, RommConfig
+from . import soundtrack_records
 from . import soundtracks as soundtracks_mod
 from . import disc_sets as disc_sets_mod  # one listing per multi-disc game
 from . import hub  # ROM Hub bridge -- the Cartridge plugin layer
@@ -182,7 +184,7 @@ from .selection import (Release, best_release, clean_aliases, clean_group_name,
 from .game_packages import (BASE, DEFAULT_PARTS, GAME_FOLDER_LIBRARIES, PACKAGE_PLATFORMS, PARTS,
                             describe_parts, imported_role, normalise_parts)
 from . import portal_player, portal_socket
-from .store import Event, QueueItem, SeerrRequest, Store, SwitchCompressionJob, now_iso
+from .store import Event, QueueItem, SeerrRequest, Store, SwitchCompressionJob, now_iso, title_key
 from .ui import favicon_svg as ui_favicon_svg
 from .ui import web_manifest, service_worker, app_icon
 from .ui import page as ui_page
@@ -855,7 +857,10 @@ class ROMarr:
             if scope not in stores:
                 data = soundtracks_mod.db_path_for(self._env.get("ROMARR_DATA", "/opt/romarr/romarr.json"))
                 # Never adopt an unscoped legacy journal: its ownership is unprovable.
-                stores[scope] = soundtracks_mod.Soundtracks(data.with_name(data.stem + "-" + scope + data.suffix), scope=origin)
+                tables = self.store.tables
+                stores[scope] = soundtracks_mod.Soundtracks(
+                    data.with_name(data.stem + "-" + scope + data.suffix), scope=origin,
+                    database=tables.database if tables else None)
             return stores[scope]
 
     def _soundtrack_api(self, cfg, backend):
@@ -947,7 +952,8 @@ class ROMarr:
         for scope, *_ in self._soundtrack_libraries():
             data = soundtracks_mod.db_path_for(self._env.get("ROMARR_DATA", "/opt/romarr/romarr.json"))
             path = data.with_name(data.stem + "-" + scope + data.suffix)
-            if path.exists() and self.soundtrack_store(scope).active_watches():
+            if ((path.exists() or self.store.tables and self.soundtrack_store(scope).used())
+                    and self.soundtrack_store(scope).active_watches()):
                 return True
         return False
 
@@ -1475,9 +1481,14 @@ class ROMarr:
         mode = e.get("ROMARR_AUTH", "").strip().lower()
         self.forward_roles = account_roles.load_roles(e.get("ROMARR_FORWARD_ROLES"), mode)
         self.oidc_roles = account_roles.load_oidc_roles(e.get("ROMARR_OIDC_ROLE_GROUPS"), mode)
-        self.account_inbox = (account_roles.Inbox(self.store.path.with_name(
-                                  self.store.path.name + ".account-requests.sqlite3"))
-                              if self.forward_roles is not None or self.oidc_roles is not None else None)
+        self.account_inbox = None
+        if self.forward_roles is not None or self.oidc_roles is not None:
+            tables = self.store.tables
+            self.account_inbox = account_roles.Inbox(
+                self.store.path.with_name(self.store.path.name + account_roles.FILE_SUFFIX),
+                tables.database if tables else None)
+            if tables:
+                tables.files.append(self.account_inbox)
         self.auth = Auth(
             api_key=api_key,
             password_hash=self.store.settings.get("_password_hash", ""),
@@ -1622,10 +1633,15 @@ class ROMarr:
         from .hashes import HashIndex
         self.hashes = HashIndex(
             Path(e.get("ROMARR_DATA", "/opt/romarr/romarr.json"))
-            .with_name("romarr-hashes.json"))
+            .with_name("romarr-hashes.json"),
+            self.store.tables and self.store.tables.database)
         self.hashes.load()
         from .netplay_invites import NetplayInviteStore
-        self.netplay_invites = NetplayInviteStore(Path(self.store.path).parent / "netplay_invites.json")
+        self.netplay_invites = NetplayInviteStore(
+            Path(self.store.path).parent / "netplay_invites.json",
+            self.store.tables and self.store.tables.database)
+        if self.store.tables is not None:
+            self._open_file_tables()
         if len(self.hashes):
             log.info("hash index: %d dump(s) known to netplay", len(self.hashes))
 
@@ -1685,6 +1701,15 @@ class ROMarr:
         self._active_switch_compression: set[str] = set()
         self._switch_reconcile_offset = 0
         self._switch_reconcile_thread: threading.Thread | None = None
+        self._backlog_tables = None
+        if self.store.tables is not None:
+            self._backlog_tables = backlog_file(Path(self.store.path).parent / "backlog.db",
+                                                self.store.tables.database)
+            self.store.tables.files.append(self._backlog_tables)
+            # Now, so an orderly stop leaves the file up to date even when nobody
+            # used it. A failure is logged, and each use tries again.
+            with suppress(Exception):
+                self._backlog_tables.open()
         self.play_time = PlayTime(self.play_journal, self._play_time_enabled)
         # An instance another ROMarr has replaced works from rows that are no
         # longer current and cannot save what it does.
@@ -2092,6 +2117,35 @@ class ROMarr:
         """
         self._refresh_now.wait(seconds)
         self._refresh_now.clear()
+
+    #: The other files that are in the database when there is one: what save
+    #: sync agreed on, conversations, handheld presets and reconcile hashes.
+    save_ledger = chat_files = preset_files = _reconcile_table = None
+
+    def _open_file_tables(self) -> None:
+        """Move the small files beside the state into its database (file_tables.py).
+
+        One that cannot be moved now is tried again whenever it is needed, and
+        until then only the feature it belongs to fails.
+        """
+        from .file_tables import chats_shelf, ledger_shelf, presets_shelf
+        from .moved_files import reach
+        from .reconcile_hashes import ReconcileHashes
+        folder, database = Path(self.store.path).parent, self.store.tables.database
+        self.save_ledger = ledger_shelf(database, folder / "save-sync" / "ledger.json")
+        self.chat_files = chats_shelf(database, folder / "chat")
+        self.preset_files = presets_shelf(database, folder / "handheld" / "presets")
+        self._reconcile_table = ReconcileHashes(database, folder / "reconcile-hashes.json")
+        for file in (self.save_ledger, self.chat_files, self.preset_files, self._reconcile_table):
+            try:
+                reach(file.move_in)
+            except (OSError, ValueError) as err:
+                log.warning("%s could not be copied into the database and is left as it is: %s",
+                            file.path.name, err)
+        # The largest last: whatever stops ROMarr may not wait for long.
+        self.store.tables.files += [
+            soundtrack_records.LibraryFiles(database, folder), self.netplay_invites, self.save_ledger, self.chat_files, self.preset_files,
+            self._reconcile_table, self.hashes]
 
     def close(self) -> None:
         """Stop this service's background threads.
@@ -2832,7 +2886,8 @@ class ROMarr:
     def patch_variants(self, game) -> list[dict]:
         if game is None:
             return []
-        return [{**info, "at": event["at"]} for event in self.store.history(2000, "patched")
+        return [{**info, "at": event["at"]} for event in self.store.history(
+                    2000, "patched", patch_base=str(game.id))
                 if (info := event.get("patch") or {})
                 and info.get("base_id") == str(game.id)
                 and (info.get("library_id") == game.library_id if game.library_id else
@@ -3496,7 +3551,7 @@ class ROMarr:
         with self._lock:
             store = getattr(self, "_backlog_store", None)
             if store is None:
-                store = BacklogStore(Path(self.store.path).parent / "backlog.db")
+                store = BacklogStore(Path(self.store.path).parent / "backlog.db", self._backlog_tables)
                 self._backlog_store = store
             return store
 
@@ -3566,7 +3621,7 @@ class ROMarr:
             journal = getattr(self, "_play_journal", None)
             if journal is None:
                 state = Path(self.store.path).parent
-                journal = PlayJournal(state / "backlog.db", state / "screenshots")
+                journal = PlayJournal(state / "backlog.db", state / "screenshots", self._backlog_tables)
                 self._play_journal = journal
             return journal
 
@@ -6736,20 +6791,7 @@ class ROMarr:
 
     # -- wanted ---------------------------------------------------------------
 
-    @staticmethod
-    def _title_key(value) -> str:
-        """Compare titles across punctuation and Latin accents, never across scripts.
-
-        Pokémon and Pokemon are one game; ガ and カ are different words, so
-        only Latin letters lose their combining marks.
-        """
-        folded = []
-        for char in unicodedata.normalize("NFKC", str(value or "")).casefold():
-            if char.isascii() or not unicodedata.name(char, "").startswith("LATIN"):
-                folded.append(char)
-            else:
-                folded.append(unicodedata.normalize("NFKD", char)[0])
-        return "".join(c for c in folded if c.isalnum())
+    _title_key = staticmethod(title_key)
 
     @staticmethod
     def _is_local(game) -> bool:
@@ -7196,8 +7238,7 @@ class ROMarr:
                        if w.platform == slug and self._title_key(w.game) == key), None)
         queue = [asdict(q) for q in self.store.queue
                  if q.platform == slug and self._title_key(q.game) == key]
-        history = [e for e in self.store.history(500)
-                   if e.get("platform") == slug and self._title_key(e.get("game")) == key][:25]
+        history = self.store.history(25, platform=slug, title=name) if slug and key else []
         recovery = (None if row is not None else
                     self._game_recovery(on_platform, title_key, game_id, source, library_id))
         link_notice = ""
@@ -8729,17 +8770,17 @@ class ROMarr:
             return None
 
         verdicts: dict[str, str] = {}
-        for event in self.store.events:
-            if (event.kind != "imported" or not event.game
-                    or (slug and event.platform != slug)):
+        # Oldest first: the last import of a game decides.
+        for event in reversed(self.store.history(Store.HISTORY_LIMIT, "imported", platform=slug)):
+            if not event["game"]:
                 continue
-            detail = (event.detail or "").lower()
+            detail = (event["detail"] or "").lower()
             # "— unverified: not in any loaded DAT" (#505) contains "verified";
             # it is an unknown dump, never a verified one.
             if "verified" in detail and "unverified" not in detail:
-                verdicts[name_key(event.game)] = PRESENT_VERIFIED
+                verdicts[name_key(event["game"])] = PRESENT_VERIFIED
             elif "bad-dump" in detail or "bad dump" in detail:
-                verdicts[name_key(event.game)] = PRESENT_BAD
+                verdicts[name_key(event["game"])] = PRESENT_BAD
 
         present: dict[str, str] = {}
 
@@ -8885,12 +8926,13 @@ class ROMarr:
                     with suppress(OSError):
                         tmp.unlink(missing_ok=True)
 
-    def _reconcile_file_hashes(self, path: Path, platform) -> tuple[dict, ...]:
+    def _reconcile_file_hashes(self, path: Path, platform, walk=None) -> tuple[dict, ...]:
         """Return streamed DAT hashes for every member of ``path``.
 
         Caches computed hash dicts by ``(path, archive_is_the_rom, size,
         mtime_ns, ctime_ns)`` so repeated reconciles skip rehashing unchanged
         library files while still re-evaluating ``self.dats`` on DAT reloads.
+        With a database the cache is its table, through ``walk``.
         """
         from .library import _source_for
 
@@ -8899,13 +8941,17 @@ class ROMarr:
         sig = (st.st_size, st.st_mtime_ns, st.st_ctime_ns)
         cache_key = (str(path), archive_as_rom, *sig)
 
-        cache, lock = self._reconcile_cache()
-
-        with lock:
-            cached = cache.get(cache_key)
+        if walk is not None:
+            cached = walk.get(cache_key)
             if cached is not None:
-                cache.move_to_end(cache_key)
                 return cached
+        else:
+            cache, lock = self._reconcile_cache()
+            with lock:
+                cached = cache.get(cache_key)
+                if cached is not None:
+                    cache.move_to_end(cache_key)
+                    return cached
 
         source = _source_for(path, platform)
         computed: list[dict] = []
@@ -8921,6 +8967,9 @@ class ROMarr:
 
         st_after = path.stat()
         if complete and (st_after.st_size, st_after.st_mtime_ns, st_after.st_ctime_ns) == sig:
+            if walk is not None:
+                walk.put(cache_key, result)
+                return result
             with lock:
                 cache[cache_key] = result
                 cache.move_to_end(cache_key)
@@ -8959,13 +9008,7 @@ class ROMarr:
             return {"ok": True, "platform": platform_slug, "verified": 0,
                     "dropped": [], "count": 0, "skipped": "nothing wanted on this platform"}
 
-        verified_titles: set[str] = set()
-        for cfg, _ in self.game_libraries:
-            folder = platform_dir(self.library_root(cfg), platform_slug,
-                                  layout=self.library_layout(cfg),
-                                  platform_folders=self.platform_folders(cfg))
-            if not folder.is_dir():
-                continue
+        def files(folder: Path):
             for path in folder.rglob("*"):
                 if not path.is_file():
                     continue
@@ -8974,8 +9017,23 @@ class ROMarr:
                     # A private unpack or conversion stage is not the library:
                     # a file in one that never imported must not fulfil Wanted.
                     continue
+                yield path
+
+        verified_titles: set[str] = set()
+        for cfg, _ in self.game_libraries:
+            folder = platform_dir(self.library_root(cfg), platform_slug,
+                                  layout=self.library_layout(cfg),
+                                  platform_folders=self.platform_folders(cfg))
+            if not folder.is_dir():
+                continue
+            paths, known = files(folder), ()
+            if self._reconcile_table is not None:
+                walk = self._reconcile_table.walk(
+                    folder, archive=bool(getattr(platform, "archive_is_the_rom", False)))
+                paths, known = walk.files(paths), (walk,)
+            for path in paths:
                 try:
-                    for hashes in self._reconcile_file_hashes(path, platform):
+                    for hashes in self._reconcile_file_hashes(path, platform, *known):
                         match = self.dats.lookup(**hashes)
                         if match.status == _VERIFIED and match.game:
                             verified_titles.add(match.game)
@@ -12802,7 +12860,7 @@ class ROMarr:
             return {"ok": False, "notes": notes,
                     "error": "Choose a linked ROMarr, RomM or a shared folder to sync with."}
         folders = self.save_folders()
-        ledger = Ledger(Path(self.store.path).parent / "save-sync" / "ledger.json")
+        ledger = Ledger(Path(self.store.path).parent / "save-sync" / "ledger.json", self.save_ledger)
         summary = merge_reports(sync_once(folders, remote, ledger) for remote in remotes)
         summary["notes"] = notes
         settings["save_sync_last"] = summary
@@ -13549,12 +13607,13 @@ class ROMarr:
         """
         from collections import Counter
 
-        events = list(self.store.events)
-        by_kind = Counter(e.kind for e in events)
-        imported_by_platform = Counter(
-            e.platform for e in events if e.kind == "imported" and e.platform)
-        grabbed_by_indexer = Counter(
-            e.indexer for e in events if e.kind == "grabbed" and e.indexer)
+        by_kind, imported_by_platform, grabbed_by_indexer = Counter(), Counter(), Counter()
+        for kind, platform, indexer, count in self.store.history_counts():
+            by_kind[kind] += count
+            if kind == "imported" and platform:
+                imported_by_platform[platform] += count
+            if kind == "grabbed" and indexer:
+                grabbed_by_indexer[indexer] += count
         meta = self.store.all_game_meta()
         ratings = [int(m["rating"]) for m in meta if m.get("rating")]
         statuses = Counter(m["status"] for m in meta if m.get("status"))
@@ -23230,3 +23289,4 @@ def _serve(port: int, env: dict[str, str] | None):
             advertisement.close()
         service.discord_bot.stop()
         httpd.server_close()
+        service.store.close()

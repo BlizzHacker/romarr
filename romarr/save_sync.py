@@ -50,6 +50,8 @@ from pathlib import Path, PurePosixPath
 from typing import Callable, Iterable, Protocol
 from urllib.parse import urlsplit
 
+from .file_tables import ledger_of, ledger_rows
+from .moved_files import Shelf, reach
 from .peer_transfer import safe_relative
 
 log = logging.getLogger(__name__)
@@ -686,22 +688,41 @@ def read_limited(chunks: Iterable[bytes], limit: int = MAX_SAVE_BYTES) -> bytes:
 # -- the ledger: what each side last agreed on --------------------------------------
 
 class Ledger:
-    """Per remote, per file: the hash and remote version both sides last agreed on."""
+    """Per remote, per file: the hash and remote version both sides last agreed on.
 
-    def __init__(self, path: Path):
+    `shelf` is where it is kept instead of `path` when there is a database.
+    """
+
+    def __init__(self, path: Path, shelf: Shelf | None = None):
         self.path = path
+        self._shelf = shelf
         self._lock = threading.Lock()
+        if shelf is not None:
+            self.data = self._from_shelf()
+            return
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}
         self.data: dict[str, dict[str, dict]] = data if isinstance(data, dict) else {}
 
+    def _from_shelf(self) -> dict[str, dict[str, dict]]:
+        """Read the table. A pass without the ledger would take every save for a conflict."""
+        try:
+            reach(self._shelf.move_in)
+        except ValueError:
+            raise OSError(f"{self.path} is damaged. It was left as it is; restore it, or move it "
+                          "away to start again.") from None
+        return ledger_of(reach(self._shelf.load))
+
     def for_remote(self, remote_id: str) -> dict[str, dict]:
         return self.data.setdefault(remote_id, {})
 
     def save(self) -> None:
         with self._lock:
+            if self._shelf is not None:
+                reach(lambda: self._shelf.save(ledger_rows(self.data)))
+                return
             self.path.parent.mkdir(parents=True, exist_ok=True)
             _atomic_write(self.path, json.dumps(self.data, indent=1, sort_keys=True).encode(), None)
 

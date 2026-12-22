@@ -10,6 +10,7 @@ from __future__ import annotations
 import html
 import importlib.util
 import json
+import logging
 import os
 import secrets
 import threading
@@ -18,6 +19,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from .file_tables import invite_rows, invites_of, invites_shelf
+from .moved_files import reach
+log = logging.getLogger(__name__)
 
 SESSION_TYPES: tuple[dict[str, Any], ...] = (
     {
@@ -163,15 +167,30 @@ def format_discord_message(inv: dict[str, Any], base_url: str = "") -> str:
 
 
 class NetplayInviteStore:
-    """Thread-safe JSON persistence for Netplay & Friends invitations."""
+    """Thread-safe JSON persistence for Netplay & Friends invitations.
 
-    def __init__(self, path: Path | str):
+    With a `database` they are in a table instead of the file at `path`.
+    """
+
+    def __init__(self, path: Path | str, database=None):
         self.path = Path(path)
         self._lock = threading.RLock()
         self._invites: list[dict[str, Any]] = []
-        self._load()
+        self.shelf = None if database is None else invites_shelf(database, self.path)
+        self._loaded = False
+        try:
+            self._load()
+        except OSError as err:
+            log.warning("Netplay invites do not work yet: %s", err)
 
     def _load(self) -> None:
+        """Read the invites; with a database, once, and again only while that fails."""
+        if self.shelf is not None:
+            with self._lock:
+                if not self._loaded:
+                    self._invites = self._from_shelf()
+                    self._loaded = True
+            return
         if not self.path.is_file():
             self._invites = []
             return
@@ -182,11 +201,35 @@ class NetplayInviteStore:
         except (OSError, ValueError):
             self._invites = []
 
+    def _from_shelf(self) -> list[dict[str, Any]]:
+        try:
+            reach(self.shelf.move_in)
+        except ValueError:
+            raise OSError(f"{self.path.name} is damaged. It was left as it is; restore it, or move "
+                          "it away to start again.") from None
+        return invites_of(reach(self.shelf.load))
+
+    def _current(self) -> list[dict[str, Any]]:
+        """The invites. Raises when they are in a database and were never read."""
+        if self.shelf is not None:
+            self._load()
+        return self._invites
+
     def _save(self) -> None:
+        if self.shelf is not None:
+            reach(lambda: self.shelf.save(invite_rows(self._invites)))
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self._invites, indent=2), encoding="utf-8")
         tmp.replace(self.path)
+
+    def leave(self) -> None:
+        """Save what an outage kept in memory, and write the file, on an orderly stop."""
+        with self._lock:
+            if self._loaded:
+                self._save()
+            self.shelf.leave()
 
     def _enrich(self, inv: dict[str, Any], base_url: str = "") -> dict[str, Any]:
         now = time.time()
@@ -270,7 +313,7 @@ class NetplayInviteStore:
             ] if direction != "incoming" else [],
         }
         with self._lock:
-            self._invites.insert(0, invite)
+            self._current().insert(0, invite)
             # Keep bounded history
             self._invites = self._invites[:200]
             self._save()
@@ -305,7 +348,7 @@ class NetplayInviteStore:
         base_url: str = "",
     ) -> list[dict[str, Any]]:
         with self._lock:
-            items = [self._enrich(inv, base_url=base_url) for inv in self._invites]
+            items = [self._enrich(inv, base_url=base_url) for inv in self._current()]
         st_low = (status or "").strip().lower()
         type_low = (session_type or "").strip().lower()
         plat_low = (platform or "").strip().lower()
@@ -327,7 +370,7 @@ class NetplayInviteStore:
         if not tok:
             return None
         with self._lock:
-            for inv in self._invites:
+            for inv in self._current():
                 if secrets.compare_digest(str(inv.get("token") or ""), tok):
                     return self._enrich(inv, base_url=base_url)
         return None
@@ -353,7 +396,7 @@ class NetplayInviteStore:
 
         with self._lock:
             target = None
-            for inv in self._invites:
+            for inv in self._current():
                 if by_token:
                     if secrets.compare_digest(str(inv.get("token") or ""), str(key or "")):
                         target = inv
@@ -395,7 +438,7 @@ class NetplayInviteStore:
         if st not in VALID_INVITE_STATUSES:
             raise ValueError(f"invalid status {st!r}")
         with self._lock:
-            for inv in self._invites:
+            for inv in self._current():
                 if inv.get("id") == invite_id:
                     inv["status"] = st
                     self._save()
@@ -404,7 +447,7 @@ class NetplayInviteStore:
 
     def delete_invite(self, invite_id: str) -> bool:
         with self._lock:
-            before = len(self._invites)
+            before = len(self._current())
             self._invites = [inv for inv in self._invites if inv.get("id") != invite_id]
             if len(self._invites) != before:
                 self._save()

@@ -128,7 +128,7 @@ def test_server_binds_first_and_withdraws_before_server_close(monkeypatch):
     """Exercise the production entry point's lifecycle without HTTP/mDNS sockets."""
     events = []
     service = SimpleNamespace(
-        store=SimpleNamespace(recover_seerr_dispatches=lambda: None),
+        store=SimpleNamespace(recover_seerr_dispatches=lambda: None, close=lambda: None),
         load_dats_in_background=lambda: False, auth=SimpleNamespace(enabled=True),
         claimed=True, library="/fixture",
         discord_bot=SimpleNamespace(start=lambda: events.append("bot_start"),

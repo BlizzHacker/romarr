@@ -61,6 +61,7 @@ Phase 2 and 3 routes are listed in their own sections below.
 Data lives in `romarr-soundtracks.db` beside the ROMarr data file (`ROMARR_DATA`), in source-isolated tables
 `sound` and `journal` keyed by RomM game id, the same names the standalone tool used. Phase 2 adds
 `merges` and `dup_scan`; `sound` gained a `title` column (older databases are upgraded in place).
+With `ROMARR_DATABASE_URL` set they are in the `romarr_soundtrack…` tables of [that database](DATABASE.md) instead.
 
 ## Phase 2: duplicate soundtracks
 

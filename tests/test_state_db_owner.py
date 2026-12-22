@@ -8,7 +8,6 @@ PostgreSQL.
 
 from __future__ import annotations
 
-import json
 import logging
 import shutil
 import socket
@@ -24,6 +23,7 @@ from romarr.app import ROMarr, serve
 from romarr.downloaders import SabConfig, SABnzbd
 from romarr.selection import Release
 from romarr.state_db import ENV_VAR, StateDatabase, parse_url
+from romarr.state_tables import StateTables
 from romarr.store import SeerrRequest, StateUnreadable, Store
 
 
@@ -41,7 +41,8 @@ def start(tmp_path, url):
 
 
 def stored_games(url):
-    return [w["game"] for w in json.loads(StateDatabase(parse_url(url)).read())["wanted"]]
+    """What the database holds, read without claiming it."""
+    return [w["game"] for w in StateTables(StateDatabase(parse_url(url))).load(1)["wanted"]]
 
 
 def test_an_earlier_instance_cannot_overwrite_the_later_one(start, url, caplog):
@@ -145,6 +146,7 @@ def test_only_a_deadlock_is_tried_again(url, monkeypatch, kind, code, claimed):
 def test_a_claim_whose_answer_was_lost_is_still_handed_back(start, url, tmp_path):
     """The server committed and the connection dropped before it could say so."""
     first = start("a")
+    StateDatabase.start_finished()
     first.want("Super Metroid", "snes")
     lossy = StateDatabase(parse_url(url))
     connect = lossy._connect
@@ -173,15 +175,14 @@ def test_a_failed_start_that_had_to_reload_hands_back_to_the_right_instance(star
     first = start("a")
     first.want("Super Metroid", "snes")
     late = StateDatabase(parse_url(url))
-    read, saves = late.read, ["Mega Man X"]
+    claim, saves = late.claim, ["Mega Man X"]
 
-    def read_then_overtaken():
-        text = read()
+    def overtaken(seed=None):
         if saves:
             first.want(saves.pop(), "snes")
-        return text
+        return claim(seed)
 
-    late.read = read_then_overtaken
+    late.claim = overtaken
     second = Store(tmp_path / "b" / "romarr.json", late)
     assert [w.game for w in second.wanted] == ["Super Metroid", "Mega Man X"]
     StateDatabase.start_failed()
@@ -332,12 +333,12 @@ def test_a_first_move_never_replaces_what_another_instance_has_saved(start, url,
 
 
 def test_a_database_from_an_older_version_is_taken_over_unchanged(start, url, tmp_path):
-    """1.30.2 wrote one row and knows nothing of the second."""
-    start("a").want("Super Metroid", "snes")
+    """1.30.2 wrote one row and knows nothing of owners or tables."""
+    Store(tmp_path / "old.json", None).want("Super Metroid", "snes")
+    StateDatabase(parse_url(url)).write((tmp_path / "old.json").read_text(encoding="utf-8"))
     con = sqlite3.connect(tmp_path / "shared.db")
-    con.execute("DELETE FROM romarr_state WHERE id = 'owner'")
-    con.commit()
     before = con.execute("SELECT id, body FROM romarr_state").fetchall()
+    assert [row[0] for row in before] == ["state"]
     updated = start("b")
     assert [w.game for w in updated.wanted] == ["Super Metroid"]
     # What an older version reads is still there, in the same place.

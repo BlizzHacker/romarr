@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import sys
 from pathlib import Path
 
 
@@ -70,8 +71,17 @@ def main() -> None:
         logging.getLogger(__name__).info(
             "Home Assistant options loaded: %s", ", ".join(sorted(ha)))
 
-    from .app import serve
     from .store import StateUnreadable
+    if sys.argv[1:2] == ["export"]:
+        from .state_tables import write_files
+        try:
+            for path in write_files(*sys.argv[2:3] or ["romarr-export"]):
+                print(path)
+        except (StateUnreadable, OSError) as err:
+            raise SystemExit(f"Nothing more was exported: {err}") from None
+        return
+
+    from .app import serve
     try:
         serve(port=resolve_port())
     except StateUnreadable as err:

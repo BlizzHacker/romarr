@@ -212,16 +212,59 @@ class HandheldSync:
             raise SyncError("Name a preset with letters, digits, spaces, dots, dashes or brackets")
         return name
 
+    @property
+    def _preset_files(self):
+        """The presets in the database (a `FolderShelf`), or None when they are files."""
+        return getattr(self.service, "preset_files", None)
+
+    def _read_presets(self, kind: str) -> list:
+        """Every preset of a kind that can be read, by file name."""
+        folder = self._preset_dir(kind)
+        if self._preset_files is not None:
+            found = {f"{name}.json": data for name, data in self._preset_files.all().items()
+                     if name.startswith(f"{kind}/")}
+            return [found[name] for name in sorted(found)]
+        items = []
+        for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+            try:
+                items.append(json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                continue
+        return items
+
+    def _has_preset(self, kind: str, name: str) -> bool:
+        path = self._preset_dir(kind) / f"{name}.json"
+        if self._preset_files is not None:
+            return self._preset_files.get(f"{kind}/{name}") is not None
+        return path.exists()
+
+    def _write_preset(self, kind: str, name: str, data: dict) -> None:
+        folder = self._preset_dir(kind)
+        if self._preset_files is not None:
+            self._preset_files.put(f"{kind}/{name}", data)
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(dir=folder, prefix=".preset-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(data, indent=2, sort_keys=True))
+            os.replace(tmp_name, folder / f"{name}.json")
+        except OSError:
+            Path(tmp_name).unlink(missing_ok=True)
+            raise
+
+    def _drop_preset(self, kind: str, name: str) -> None:
+        path = self._preset_dir(kind) / f"{name}.json"
+        if self._preset_files is not None:
+            self._preset_files.remove(f"{kind}/{name}")
+        else:
+            path.unlink(missing_ok=True)
+
     def presets(self, kind: str | None = None) -> dict:
         out = {}
         for k in ([kind] if kind else KINDS):
-            folder = self._preset_dir(k)
             items = []
-            for path in sorted(folder.glob("*.json")) if folder.is_dir() else []:
-                try:
-                    data = json.loads(path.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    continue
+            for data in self._read_presets(k):
                 if isinstance(data, dict):
                     if k.startswith("deploy-"):
                         data["password_set"] = self.secrets.has(f"{k}:{data.get('name')}")
@@ -232,7 +275,12 @@ class HandheldSync:
     def preset(self, kind: str, name: str) -> dict:
         path = self._preset_dir(kind) / f"{self._check_name(name)}.json"
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            if self._preset_files is not None:
+                data = self._preset_files.get(f"{kind}/{path.stem}")
+                if data is None:
+                    raise FileNotFoundError(name)
+            else:
+                data = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             raise SyncError(f"No {kind} preset called {name!r}") from None
         except (OSError, ValueError) as exc:
@@ -303,20 +351,10 @@ class HandheldSync:
         if kind.startswith("deploy-") and "password" in (body.get("preset") or {}):
             new_secret = True
             obscured = self._obscured(str(body["preset"]["password"] or ""))
-        folder = self._preset_dir(kind)
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / f"{data['name']}.json"
         renaming = bool(previous) and previous != data["name"]
-        if renaming and path.exists():
+        if renaming and self._has_preset(kind, data["name"]):
             raise SyncError(f"A preset named {data['name']} already exists; pick another name")
-        fd, tmp_name = tempfile.mkstemp(dir=folder, prefix=".preset-", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(data, indent=2, sort_keys=True))
-            os.replace(tmp_name, path)
-        except OSError:
-            Path(tmp_name).unlink(missing_ok=True)
-            raise
+        self._write_preset(kind, data["name"], data)
         # The new password is stored before anything old is removed, so a
         # failed save never leaves the preset with no password at all.
         if new_secret:
@@ -324,19 +362,19 @@ class HandheldSync:
                 self.secrets.set(f"{kind}:{data['name']}", obscured)
             except BaseException:
                 if renaming:  # the old preset stays as it was, password and all
-                    path.unlink(missing_ok=True)
+                    self._drop_preset(kind, data["name"])
                 raise
         if renaming:
             if not new_secret:
                 self.secrets.rename(f"{kind}:{previous}", f"{kind}:{data['name']}")
             else:
                 self.secrets.set(f"{kind}:{previous}", None)
-            (folder / f"{previous}.json").unlink(missing_ok=True)
+            self._drop_preset(kind, previous)
         return {"ok": True, "kind": kind, "name": data["name"]}
 
     def delete_preset(self, body: dict) -> dict:
         kind, name = str(body.get("kind") or ""), self._check_name(body.get("name"))
-        (self._preset_dir(kind) / f"{name}.json").unlink(missing_ok=True)
+        self._drop_preset(kind, name)
         if kind.startswith("deploy-"):
             self.secrets.set(f"{kind}:{name}", None)
         return {"ok": True}
@@ -357,7 +395,7 @@ class HandheldSync:
             data["mapping"] = data.get("mapping", "").replace(
                 "roms-" if to_kind == "project-bios" else "bios-",
                 "bios-" if to_kind == "project-bios" else "roms-", 1)
-        if (self._preset_dir(to_kind) / f"{data['name']}.json").exists():
+        if self._has_preset(to_kind, data["name"]):
             raise SyncError(f"A {to_kind} preset called {data['name']!r} already exists")
         result = self.save_preset({"kind": to_kind, "preset": data})
         old = self.secrets.get(f"{kind}:{body.get('name')}")

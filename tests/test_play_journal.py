@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import json
+import sqlite3
 import threading
 import urllib.error
 import urllib.request
@@ -71,7 +72,7 @@ def test_screenshots_store_serve_and_delete(journal, tmp_path):
 def test_a_tampered_row_cannot_serve_a_file_outside_the_folder(journal, tmp_path):
     shot = journal.add_screenshot(data=PNG, title="x")
     (tmp_path / "secret.png").write_bytes(PNG)
-    with journal._connect() as con:
+    with sqlite3.connect(journal.db_path) as con:
         con.execute("UPDATE play_screenshots SET file = '../secret.png' WHERE id = ?", (shot["id"],))
     assert journal.screenshot_file(shot["id"]) is None
 
@@ -119,6 +120,50 @@ def test_routes_round_trip(server):
     assert call(server, "/api/v1/backlog/screenshot?id=abc")[0] == 404
     assert call(server, "/api/v1/backlog/screenshot/delete", {"id": shot}) == (200, {"ok": True})
     assert call(server, "/api/v1/backlog/journal/delete", {"id": 999})[0] == 404
+
+
+def test_with_a_database_the_routes_use_it_and_a_stop_leaves_the_file(tmp_path):
+    PlayJournal(tmp_path / "backlog.db", tmp_path / "screenshots").add_entry(
+        title="Super Metroid", platform="snes", minutes=30)
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"), "ROMARR_API_KEY": "k",
+                      "ROMARR_DATABASE_URL": f"sqlite:///{tmp_path}/state.db"})
+    before = (tmp_path / "backlog.db").read_bytes()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(service))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    game = {"title": "Super Metroid", "platform": "snes"}
+    try:
+        assert call(base, "/api/v1/backlog", {**game, "status": "playing"})[0] == 200
+        assert call(base, "/api/v1/backlog", {"title": "Mega Man X", "status": "owned"})[0] == 200
+        assert call(base, "/api/v1/backlog/journal", {**game, "minutes": 45})[1]["item"]["id"] == 2
+        shot = call(base, "/api/v1/backlog/screenshot", {**game, "data": base64.b64encode(PNG).decode()})
+        code, (_, payload) = call(base, f"/api/v1/backlog/screenshot?id={shot[1]['item']['id']}", raw=True)
+        assert code == 200 and payload == PNG
+        _, out = call(base, "/api/v1/backlog/journal?title=Super%20Metroid&platform=snes")
+        assert out["play_time"]["seconds"] == 75 * 60 and len(out["screenshots"]) == 1
+        _, out = call(base, "/api/v1/backlog?never_played=1")
+        assert [item["title"] for item in out["items"]] == ["Mega Man X"]
+        assert call(base, "/api/v1/backlog/roulette?never_played=1")[1]["pick"]["title"] == "Mega Man X"
+        assert call(base, "/api/v1/stats")[1]["play_time"]["sessions"] == 2
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        assert (tmp_path / "backlog.db").read_bytes() == before
+        service.store.close()
+    left = PlayJournal(tmp_path / "backlog.db", tmp_path / "screenshots")
+    assert left.summary() == {"seconds": 75 * 60, "games": 1, "sessions": 2}
+    assert left.screenshot_file(1) == (PNG, "image/png")
+
+
+def test_a_damaged_backlog_does_not_stop_romarr_and_is_left_alone(tmp_path):
+    (tmp_path / "backlog.db").write_bytes(b"x" * 5000)
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json"), "ROMARR_API_KEY": "k",
+                      "ROMARR_DATABASE_URL": f"sqlite:///{tmp_path}/state.db"})
+    for use in (service.play_journal().summary, service.backlog_store().list_entries):
+        with pytest.raises(OSError, match="could not be moved"):
+            use()
+    service.store.close()
+    assert (tmp_path / "backlog.db").read_bytes() == b"x" * 5000
 
 
 def test_routes_refuse_bad_uploads(server):

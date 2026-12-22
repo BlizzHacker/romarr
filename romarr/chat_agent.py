@@ -983,11 +983,20 @@ def _history_path(service, user: str) -> Path:
     return Path(service.store.path).parent / "chat" / f"{user}.json"
 
 
+def _chat_files(service):
+    """The conversations in the database (a `FolderShelf`), or None when they are files."""
+    return getattr(service, "chat_files", None)
+
+
 def load_history(service, user: str) -> list[dict]:
-    try:
-        data = json.loads(_history_path(service, user).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
+    """The user's conversation. An unreadable file is an empty one; a database raises OSError."""
+    if (files := _chat_files(service)) is not None:
+        data = files.get(user)
+    else:
+        try:
+            data = json.loads(_history_path(service, user).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
     messages = data.get("messages") if isinstance(data, dict) else None
     return [m for m in messages if isinstance(m, dict) and m.get("role") in
             ("user", "assistant", "tool")] if isinstance(messages, list) else []
@@ -1003,6 +1012,9 @@ def _trim(messages: list[dict]) -> list[dict]:
 def save_history(service, user: str, messages: list[dict]) -> None:
     path = _history_path(service, user)
     try:
+        if (files := _chat_files(service)) is not None:
+            files.put(user, {"messages": _trim(messages)})
+            return
         path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".chat-", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
@@ -1018,6 +1030,9 @@ def clear_history(service, user: str, *, raise_on_error: bool = False) -> None:
         _found.pop(user, None)
         for pid in [k for k, v in _pending.items() if v["user"] == user]:
             _pending.pop(pid, None)
+    if (files := _chat_files(service)) is not None:
+        files.remove(user)
+        return
     try:
         _history_path(service, user).unlink()
     except FileNotFoundError:
@@ -1229,7 +1244,14 @@ def _session(service, user: str, step: Callable[[list[dict]], Iterator[dict]],
     if not lock.acquire(blocking=False):
         yield {"type": "error", "message": "A reply is already running for you; wait for it to finish."}
         return
-    messages = load_history(service, user)
+    try:
+        messages = load_history(service, user)
+    except OSError as err:
+        lock.release()
+        log.warning("could not read the chat history: %s", err)
+        yield {"type": "error", "message": "Your conversation could not be read. Try again, or clear it "
+                                           "to start a new one."}
+        return
     try:
         yield from step(messages)
         yield from _loop(service, user, cfg, messages, **loop_options)

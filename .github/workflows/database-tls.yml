@@ -7,7 +7,8 @@ name: database-tls
 # tests/test_state_db_tls_integration.py with the drivers the images ship
 # (locks/postgres-runtime.txt, locks/mysql-runtime.txt). Those tests check that
 # a strict mode refuses a bad server before any credentials are sent, and that
-# it connects when the CA and host are right.
+# it connects when the CA and host are right. The servers without TLS then run
+# the table tests (tests/_databases.py), which otherwise use SQLite only.
 
 on:
   push:
@@ -15,7 +16,26 @@ on:
     paths:
       - "romarr/state_db.py"
       - "romarr/store.py"
+      - "romarr/tables.py"
+      - "romarr/state_tables.py"
+      - "romarr/moved_files.py"
+      - "romarr/file_tables.py"
+      - "romarr/hashes.py"
+      - "romarr/reconcile_hashes.py"
+      - "romarr/backlog.py"
+      - "romarr/backlog_tables.py"
+      - "romarr/play_journal.py"
+      - "romarr/moved_sqlite.py"
+      - "romarr/soundtrack_records.py"
+      - "romarr/account_roles.py"
       - "tests/test_state_db_tls*.py"
+      - "tests/_databases.py"
+      - "tests/test_tables.py"
+      - "tests/test_state_tables.py"
+      - "tests/test_moved_files.py"
+      - "tests/test_file_tables.py"
+      - "tests/test_backlog_tables.py"
+      - "tests/test_moved_sqlite.py"
       - "scripts/ci/db-tls-servers.sh"
       - "locks/postgres-runtime.txt"
       - "locks/mysql-runtime.txt"
@@ -25,7 +45,26 @@ on:
     paths:
       - "romarr/state_db.py"
       - "romarr/store.py"
+      - "romarr/tables.py"
+      - "romarr/state_tables.py"
+      - "romarr/moved_files.py"
+      - "romarr/file_tables.py"
+      - "romarr/hashes.py"
+      - "romarr/reconcile_hashes.py"
+      - "romarr/backlog.py"
+      - "romarr/backlog_tables.py"
+      - "romarr/play_journal.py"
+      - "romarr/moved_sqlite.py"
+      - "romarr/soundtrack_records.py"
+      - "romarr/account_roles.py"
       - "tests/test_state_db_tls*.py"
+      - "tests/_databases.py"
+      - "tests/test_tables.py"
+      - "tests/test_state_tables.py"
+      - "tests/test_moved_files.py"
+      - "tests/test_file_tables.py"
+      - "tests/test_backlog_tables.py"
+      - "tests/test_moved_sqlite.py"
       - "scripts/ci/db-tls-servers.sh"
       - "locks/postgres-runtime.txt"
       - "locks/mysql-runtime.txt"
@@ -106,6 +145,13 @@ jobs:
           if skipped:
               sys.exit(f"{skipped} database TLS test(s) were skipped; the servers are up, so none may be")
           PY
+
+      - name: State tables on both servers
+        run: |
+          set -euo pipefail
+          login="$ROMARR_TEST_DB_USER:$ROMARR_TEST_DB_PASSWORD@localhost"
+          export ROMARR_TEST_DATABASE_URLS="postgresql://$login:$ROMARR_TEST_POSTGRES_PLAIN_PORT/$ROMARR_TEST_DB_NAME mariadb://$login:$ROMARR_TEST_MARIADB_PLAIN_PORT/$ROMARR_TEST_DB_NAME"
+          python -m pytest -q -p no:cacheprovider --noconftest -rs tests/test_tables.py tests/test_state_tables.py tests/test_moved_files.py tests/test_file_tables.py tests/test_backlog_tables.py tests/test_moved_sqlite.py
 
       - name: Server logs
         if: ${{ !cancelled() }}

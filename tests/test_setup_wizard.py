@@ -163,7 +163,7 @@ def test_explicit_loopback_preserves_container_default(monkeypatch, env, host):
     monkeypatch.setattr(preinstalled_plugins, "preinstall_defaults_in_background", lambda: None)
     calls, lifecycle = [], []
     svc = SimpleNamespace(
-        store=SimpleNamespace(recover_seerr_dispatches=lambda: None), library="/roms", lite_profile=False,
+        store=SimpleNamespace(recover_seerr_dispatches=lambda: None, close=lambda: None), library="/roms", lite_profile=False,
         load_dats_in_background=lambda: None,
         discord_bot=SimpleNamespace(start=lambda: lifecycle.append("start bot"),
                                     stop=lambda: lifecycle.append("stop bot")))
