@@ -99,6 +99,18 @@ def test_an_action_still_lands_when_its_search_fails_again_first(tmp_path, monke
     assert s.queue == []
 
 
+@pytest.mark.parametrize("allowed, platform", [(False, "snes"), (True, "no-such-platform")],
+                         ids=["downloads-off", "unknown-platform"])
+def test_a_retry_that_cannot_run_keeps_its_row(tmp_path, monkeypatch, allowed, platform):
+    s = svc(tmp_path)
+    monkeypatch.setattr(s, "downloads_allowed", lambda: allowed)
+    row = QueueItem("Super Metroid", platform, "", 0, "failed")
+    s.store.enqueue(row)
+    out = s.queue_action(-1, "retry", row.id)
+    assert not out["ok"] and out["error"] != "no such queue item"
+    assert [kept.id for kept in Store(tmp_path / "s.json").queue] == [row.id]
+
+
 def failed(game):
     return QueueItem(game, "snes", "", 0, "failed")
 

@@ -5861,6 +5861,12 @@ class ROMarr:
             self.store.save()
             return {"ok": True, "import_retry": True}
         if action == "retry":
+            # What `request` refuses outright leaves no new row, so it is
+            # refused here while the old one is still there.
+            if not self.downloads_allowed():
+                return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
+            if resolve(item.platform) is None:
+                return {"ok": False, "error": f"unknown platform: {item.platform!r}"}
             # Drop the stale row first so the retry's outcome is the only
             # one for this game, then run the same request a person would.
             # Already gone means another click or a sweep has dealt with it.
