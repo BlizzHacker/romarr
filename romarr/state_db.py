@@ -322,9 +322,14 @@ class Transaction:
         # All of it: SQLite keeps its read lock while rows are left.
         return next(iter(self.rows(sql, values)), None)
 
-    def document(self, name: str) -> tuple[str, float] | None:
-        """A row of `romarr_state`: its text, and when it was written."""
-        row = self.one(f'SELECT "body", "updated_at" FROM "{TABLE}" WHERE "id" = ?', (name,))
+    def document(self, name: str, *, lock: bool = False) -> tuple[str, float] | None:
+        """A row of `romarr_state`: its text, and when it was written.
+
+        `lock` holds the row until the transaction ends. SQLite needs no such
+        thing: it lets only one transaction write at a time.
+        """
+        hold = " FOR UPDATE" if lock and self.kind != "sqlite" else ""
+        row = self.one(f'SELECT "body", "updated_at" FROM "{TABLE}" WHERE "id" = ?{hold}', (name,))
         return (str(row[0]), float(row[1])) if row else None
 
     def put_document(self, name: str, text: str) -> None:

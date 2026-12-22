@@ -138,16 +138,22 @@ class Table:
     goes into the JSON column `extra`, so nothing is ever lost or refused.
 
     `defaults` are a dataclass's: a field still at its default is left out.
+
+    `primary` names the primary key's columns where `key` alone is not unique,
+    and `unique` further sets of columns no two rows may share.
     """
 
     def __init__(self, name: str, *columns: Column, key: Column | None = None,
                  indexes: Iterable[tuple[str, ...]] = (), key_is_field: bool = True,
-                 extra: bool = True, of: type | None = None):
+                 extra: bool = True, of: type | None = None,
+                 primary: tuple[str, ...] = (), unique: Iterable[tuple[str, ...]] = ()):
         self.name = name
         key = self.key = key or Column("id", "key", required=True)
         self.key_is_field = key_is_field
         self.columns = (key, *columns, *((Column("extra", "json"),) if extra else ()))
         self.indexes = tuple(indexes)
+        self.primary = primary or (key.name,)
+        self.unique = tuple(unique)
         self.extra = extra
         self.defaults = _defaults(of) if of else {}
         self._fields = tuple(c for c in columns if not c.computed)
@@ -160,19 +166,21 @@ class Table:
         at = _KINDS.index(tx.kind)
         lines = [f'"{c.name}" {_TYPES[c.type][at]}{" NOT NULL" if c.required else ""}'
                  for c in self.columns]
-        lines.append(f'PRIMARY KEY ("{self.key.name}")')
-        named = [(f"ix_{self.name}_{'_'.join(cols)}", ", ".join(f'"{c}"' for c in cols))
-                 for cols in self.indexes]
+        lines.append(f"PRIMARY KEY ({_listed(self.primary)})")
+        named = [(kind, f"{short}_{self.name}_{'_'.join(cols)}", _listed(cols))
+                 for kind, short, all_cols in (("INDEX", "ix", self.indexes),
+                                               ("UNIQUE INDEX", "uq", self.unique))
+                 for cols in all_cols]
         options = ""
         if tx.kind == "mysql":
             # Its DDL cannot be rolled back, so the indexes come with the table.
-            lines += [f'INDEX "{index}" ({cols})' for index, cols in named]
+            lines += [f'{kind} "{index}" ({cols})' for kind, index, cols in named]
             options = " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin"
         body = ", ".join(lines)
         tx.execute(f'CREATE TABLE IF NOT EXISTS "{self.name}" ({body}){options}')
         if tx.kind != "mysql":
-            for index, cols in named:
-                tx.execute(f'CREATE INDEX IF NOT EXISTS "{index}" ON "{self.name}" ({cols})')
+            for kind, index, cols in named:
+                tx.execute(f'CREATE {kind} IF NOT EXISTS "{index}" ON "{self.name}" ({cols})')
 
     # -- rows ----------------------------------------------------------------
 
@@ -224,14 +232,24 @@ class Table:
         """Every row, or those `tail` (WHERE, ORDER BY, LIMIT) leaves."""
         return tx.rows(f'SELECT {self._names} FROM "{self.name}" {tail}'.rstrip(), values)
 
-    def put(self, tx, rows: Iterable[tuple]) -> None:
-        """Insert encoded rows, replacing those with the same key."""
+    def add(self, tx, rows: Iterable[tuple]) -> None:
+        """Insert encoded rows. The database refuses one whose key is taken."""
         marks = ", ".join("?" * len(self.columns))
-        rest = [c.name for c in self.columns[1:]]
+        tx.many(f'INSERT INTO "{self.name}" ({self._names}) VALUES ({marks})', rows)
+
+    def put(self, tx, rows: Iterable[tuple], *, keep: tuple[str, ...] = ()) -> None:
+        """Insert encoded rows, replacing those with the same key.
+
+        A row that is there already keeps its value in the columns `keep`. Not
+        for a table with `unique` columns: MariaDB would also replace a row
+        that only shares those.
+        """
+        marks = ", ".join("?" * len(self.columns))
+        rest = [c.name for c in self.columns if c.name not in (*self.primary, *keep)]
         if tx.kind == "mysql":
             update = "ON DUPLICATE KEY UPDATE " + ", ".join(f'"{c}" = VALUES("{c}")' for c in rest)
         else:
-            update = (f'ON CONFLICT ("{self.key.name}") DO UPDATE SET '
+            update = (f"ON CONFLICT ({_listed(self.primary)}) DO UPDATE SET "
                       + ", ".join(f'"{c}" = excluded."{c}"' for c in rest))
         tx.many(f'INSERT INTO "{self.name}" ({self._names}) VALUES ({marks}) {update}', rows)
 
@@ -243,9 +261,15 @@ class Table:
             tx.execute(f'DELETE FROM "{self.name}" WHERE "{self.key.name}" IN '
                        f'({", ".join("?" * len(some))})', some)
 
-    def clear(self, tx) -> None:
-        """Delete every row."""
-        tx.execute(f'DELETE FROM "{self.name}"')
+    def clear(self, tx, scope: str = "") -> None:
+        """Delete every row, or those of one `scope`."""
+        tx.execute(f'DELETE FROM "{self.name}"' + (' WHERE "scope" = ?' if scope else ""),
+                   (scope,) if scope else ())
+
+
+def _listed(names: Iterable[str]) -> str:
+    """Column names as SQL lists them."""
+    return ", ".join(f'"{name}"' for name in names)
 
 
 def _defaults(of: type) -> dict[str, Any]:
@@ -282,10 +306,12 @@ class Mirror:
     a microsecond a row, against rewriting them all.
 
     Rows keep their order through a `position` column when the table has one.
+    A table with a `scope` column holds several lists, each with its own mirror.
     """
 
-    def __init__(self, table: Table):
+    def __init__(self, table: Table, scope: str = ""):
         self.table = table
+        self.scope = scope
         self.ordered = any(c.name == "position" for c in table.columns)
         self._held: dict[str, _Held] = {}
         self._top = 0
@@ -318,10 +344,18 @@ class Mirror:
             more = computed() if computed else {}
             if self.ordered:
                 more["position"] = position
+            if self.scope:
+                more["scope"] = self.scope
             put.append(self.table.encode(key, fields, kind, **more))
         remove = ([key for key in self._held if key not in taken]
                   if known < len(self._held) else [])
         return Changes(put, remove, new, top)
+
+    def select(self, tx) -> list[tuple]:
+        """The rows of this list, in order."""
+        tail = 'WHERE "scope" = ? ' if self.scope else ""
+        return self.table.select(tx, tail + ('ORDER BY "position"' if self.ordered else ""),
+                                 (self.scope,) if self.scope else ())
 
     def saved(self, changes: Changes) -> None:
         """The transaction that wrote `changes` was committed."""
@@ -348,9 +382,9 @@ class MirrorGroup:
     whatever else the caller puts there.
     """
 
-    def __init__(self, marker: str, tables: Iterable[Table]):
+    def __init__(self, marker: str, tables: Iterable[Table], *, scope: str = ""):
         self.name = marker
-        self.mirrors = {table.name: Mirror(table) for table in tables}
+        self.mirrors = {table.name: Mirror(table, scope) for table in tables}
         self.marker: dict[str, Any] = {}
         #: Whether the last save is known to have been kept, or undone. While
         #: it is not, "nothing changed" is no reason to skip a save.
@@ -362,7 +396,7 @@ class MirrorGroup:
         found = {}
         for name, mirror in self.mirrors.items():
             table = mirror.table
-            rows = table.select(tx, 'ORDER BY "position"' if mirror.ordered else "")
+            rows = mirror.select(tx)
             found[name] = [table.decode(row) for row in rows]
             mirror.loaded((key, fields, row[1] if mirror.ordered else 0)
                           for (key, fields), row in zip(found[name], rows, strict=True))
@@ -403,8 +437,8 @@ class MirrorGroup:
         """Empty the tables, inside the caller's transaction, and forget what they held."""
         self.marker = self.stored(tx)
         for name, mirror in self.mirrors.items():
-            mirror.table.clear(tx)
-            self.mirrors[name] = Mirror(mirror.table)
+            mirror.table.clear(tx, mirror.scope)
+            self.mirrors[name] = Mirror(mirror.table, mirror.scope)
 
 
 @dataclass(slots=True)

@@ -173,6 +173,8 @@ class StateTables:
         self.database = database
         self._group = MirrorGroup(MARKER, (t for t in STATE_TABLES if t is not HISTORY))
         self._next_event = 1
+        #: Files whose content is in tables too (moved_files.py), each with a `leave`.
+        self.files: list[Any] = []
 
     # -- which copy is the current one ---------------------------------------
 
@@ -428,7 +430,9 @@ def write_files(folder: str | Path, env: dict[str, str] | None = None) -> list[s
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         # `docker exec` runs as root, and ROMarr as whoever owns its folder.
         owner = folder.absolute().parent.stat()
-        for path in (folder, *written):
+        inside = {path for name in written for path in (Path(name), *Path(name).parents)
+                  if path.is_relative_to(folder)}
+        for path in {folder, *inside}:
             os.chown(path, owner.st_uid, owner.st_gid)
     return written
 
@@ -450,6 +454,7 @@ EXPORTS: list[Callable[[StateDatabase], Iterable[tuple[str, str]]]] = [_state_fi
 
 def _write_file(path: Path, text: str) -> str:
     """Write a new file only its owner can read: the state holds passwords and keys."""
+    path.parent.mkdir(parents=True, exist_ok=True)
     with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w",
                    encoding="utf-8") as out:
         out.write(text)

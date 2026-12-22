@@ -90,7 +90,7 @@ def test_a_fresh_start_has_the_default_settings(start):
 
 def test_each_kind_of_thing_has_a_table(start, database_url):  # noqa: F811
     store = filled(start())
-    assert tables(store.database) == sorted(["romarr_state", *(t.name for t in STATE_TABLES)])
+    assert {"romarr_state", *(t.name for t in STATE_TABLES)} <= set(tables(store.database))
     counts = store.database.query(lambda tx: {
         t.name: tx.one(f'SELECT COUNT(*) FROM "{t.name}"')[0] for t in STATE_TABLES})
     assert counts["romarr_queue"] == counts["romarr_wanted"] == counts["romarr_history"] == 2
@@ -341,12 +341,13 @@ def test_a_new_schema_step_runs_once(start, monkeypatch):
     before = content(filled(start()))
     ran = []
     extra = state_tables.Table("romarr_extra")
-    monkeypatch.setitem(state_tables.SCHEMA, 2, lambda tx: (ran.append(1), extra.create(tx)))
+    number = max(state_tables.SCHEMA) + 1
+    monkeypatch.setitem(state_tables.SCHEMA, number, lambda tx: (ran.append(1), extra.create(tx)))
     assert content(start()) == before
     store = start()
     store.want("Mega Man X", "snes")
     assert ran == [1]
-    assert json.loads(store.database.query(lambda tx: tx.document(MARKER))[0])["schema"] == [1, 2]
+    assert json.loads(store.database.query(lambda tx: tx.document(MARKER))[0])["schema"][-1] == number
     assert "romarr_extra" in tables(store.database)
 
 
@@ -361,6 +362,18 @@ def test_export_writes_the_file_and_changes_nothing(start, tmp_path, database_ur
     assert not store.taken_over, "exporting does not take the database over"
     with pytest.raises(FileExistsError):
         state_tables.write_files(tmp_path / "out", env)
+
+
+def test_an_export_by_root_belongs_to_the_folders_owner(start, tmp_path, database_url, monkeypatch):  # noqa: F811
+    """`docker exec` is root; ROMarr must be able to use the files, and the folders they are in."""
+    start()
+    monkeypatch.setattr(state_tables, "EXPORTS", [lambda database: [("a.json", ""), ("b/c/d.json", "")]])
+    owned = []
+    monkeypatch.setattr(state_tables.os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setattr(state_tables.os, "chown", lambda path, *ids: owned.append(path), raising=False)
+    out = tmp_path / "out"
+    state_tables.write_files(out, {"ROMARR_DATABASE_URL": database_url})
+    assert sorted(owned) == [out, out / "a.json", out / "b", out / "b/c", out / "b/c/d.json"]
 
 
 def test_export_of_a_database_that_has_not_been_updated(tmp_path, database_url):  # noqa: F811

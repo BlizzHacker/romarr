@@ -878,6 +878,11 @@ class Store:
                     self._to_database(lambda: self.tables.last_save(self))
             except OSError as err:
                 log.error("The last save, with what an older version would read, failed: %s", err)
+            for moved in getattr(self.tables, "files", ()):
+                try:
+                    self._to_database(moved.leave)
+                except OSError as err:
+                    log.error("Could not write %s for use without the database: %s", moved.path.name, err)
             self.database.close()
 
     def _write_state(self, document: str | dict, *, sync: bool = False) -> None:
