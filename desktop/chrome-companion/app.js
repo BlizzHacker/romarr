@@ -6,6 +6,8 @@ let localFiles = [];
 let crawledLinks = [];
 let crawlCandidates = [];
 let selectedTabUrl = '';
+let tabRefreshVersion = 0;
+const operationErrors = new Map();
 let serverProfile = { url: '', apiKey: '', defaultPlatform: '' };
 
 function sendMsg(payload) {
@@ -30,14 +32,20 @@ function toHex(buf) {
   return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+function reportRefreshError(operation, message = '') {
+  if (message) operationErrors.set(operation, message);
+  else operationErrors.delete(operation);
+  $('#side-operation-status').textContent = Array.from(operationErrors.values()).join(' ');
+}
+
 function switchView(name) {
   document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
   ['library', 'crawler', 'downloads', 'remote', 'history'].forEach((v) => {
     $('#view-' + v).classList.toggle('hidden', v !== name);
   });
-  if (name === 'crawler') refreshTabs();
-  if (name === 'downloads') refreshDownloads();
-  if (name === 'history') refreshHistory();
+  if (name === 'crawler') refreshTabs().catch(() => reportRefreshError('tabs', 'Could not load browser tabs.'));
+  if (name === 'downloads') refreshDownloads().catch(() => reportRefreshError('downloads', 'Could not load downloads.'));
+  if (name === 'history') refreshHistory().catch(() => reportRefreshError('history', 'Could not load history.'));
 }
 
 // ---------------- 1. Standalone Local Folder Library ----------------
@@ -74,7 +82,7 @@ function updateLibraryMetrics() {
   allOpt.value = '';
   allOpt.textContent = `All platforms (${localFiles.length})`;
   sel.appendChild(allOpt);
-  Array.from(plats).sort().forEach((p) => {
+  Array.from(plats).sort((a, b) => a < b ? -1 : a > b ? 1 : 0).forEach((p) => {
     const opt = document.createElement('option');
     opt.value = p;
     opt.textContent = p;
@@ -99,6 +107,7 @@ function filteredLocalFiles() {
 async function computeHashFor(entry) {
   const file = await entry.handle.getFile();
   const buf = await file.arrayBuffer();
+  // SHA-1 is retained for legacy ROM/DAT identification, not security.
   entry.sha1 = toHex(await crypto.subtle.digest('SHA-1', buf));
   entry.sha256 = toHex(await crypto.subtle.digest('SHA-256', buf));
 }
@@ -182,23 +191,41 @@ function downloadBlob(filename, mime, content) {
 
 // ---------------- 2. Scanner & Crawler ----------------
 async function refreshTabs() {
-  const r = await sendMsg({ type: 'listTabs' });
+  const generation = ++tabRefreshVersion;
   const sel = $('#tab-select');
   sel.textContent = '';
-  const tabs = (r && r.tabs) || [];
-  if (!tabs.length) {
-    const opt = document.createElement('option');
-    opt.value = '';
-    opt.textContent = 'No http(s) browser tabs open';
-    sel.appendChild(opt);
-    return;
-  }
-  for (const t of tabs) {
-    const opt = document.createElement('option');
-    opt.value = String(t.id);
-    opt.dataset.url = t.url;
-    opt.textContent = `${t.title || t.url} — ${t.url}`;
-    sel.appendChild(opt);
+  sel.disabled = true;
+  $('#btn-scan-tab').disabled = true;
+  selectedTabUrl = '';
+  crawlCandidates = [];
+  if ($("#crawl-status").textContent === "Scanning tab…") setStatus($("#crawl-status"), "");
+  try {
+    const r = await sendMsg({ type: 'listTabs' });
+    if (generation !== tabRefreshVersion) return;
+    if (!r || !r.ok || !Array.isArray(r.tabs)) throw new Error('Could not load browser tabs.');
+    const tabs = r.tabs;
+    reportRefreshError('tabs');
+    if (!tabs.length) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'No http(s) browser tabs open';
+      sel.appendChild(opt);
+      return;
+    }
+    for (const t of tabs) {
+      const opt = document.createElement('option');
+      opt.value = String(t.id);
+      opt.dataset.url = t.url;
+      opt.textContent = `${t.title || t.url} — ${t.url}`;
+      sel.appendChild(opt);
+    }
+    sel.disabled = false;
+    $('#btn-scan-tab').disabled = false;
+  } catch {
+    if (generation === tabRefreshVersion) {
+      sel.textContent = '';
+      reportRefreshError('tabs', 'Could not load browser tabs.');
+    }
   }
 }
 
@@ -289,17 +316,13 @@ function renderCrawledLinks() {
 // ---------------- 3. Downloads ----------------
 async function refreshDownloads() {
   const r = await sendMsg({ type: 'listDownloads' });
+  if (!r || r.ok === false) throw new Error('Could not load downloads.');
+  reportRefreshError('downloads');
   const tbody = $('#dl-tbody');
   tbody.textContent = '';
   const items = (r && r.items) || [];
   if (!items.length) {
-    const tr = document.createElement('tr');
-    const td = document.createElement('td');
-    td.colSpan = 4;
-    td.className = 'empty';
-    td.textContent = 'No recent Chrome downloads.';
-    tr.appendChild(td);
-    tbody.appendChild(tr);
+    renderEmptyRow(tbody, 4, 'empty', 'No recent Chrome downloads.');
     return;
   }
   for (const d of items) {
@@ -319,8 +342,14 @@ async function refreshDownloads() {
     btn.textContent = d.state === 'complete' ? 'Show in Folder' : (d.paused ? 'Resume' : 'Pause');
     btn.onclick = async () => {
       const action = d.state === 'complete' ? 'show' : (d.paused ? 'resume' : 'pause');
-      await sendMsg({ type: 'controlDownload', id: d.id, action });
-      refreshDownloads();
+      try {
+        const result = await sendMsg({ type: 'controlDownload', id: d.id, action });
+        if (!result || !result.ok) throw new Error('Download action failed.');
+        reportRefreshError('download-action');
+        await refreshDownloads().catch(() => reportRefreshError('downloads', 'Could not load downloads.'));
+      } catch {
+        reportRefreshError('download-action', 'Could not update downloads.');
+      }
     };
     tdAct.appendChild(btn);
     tr.appendChild(tdName);
@@ -353,17 +382,13 @@ async function loadRemote() {
 
 async function refreshHistory() {
   const r = await sendMsg({ type: 'getHistory' });
+  if (!r || r.ok === false) throw new Error('Could not load history.');
+  reportRefreshError('history');
   const tbody = $('#hist-tbody');
   tbody.textContent = '';
   const items = (r && r.items) || [];
   if (!items.length) {
-    const tr = document.createElement('tr');
-    const td = document.createElement('td');
-    td.colSpan = 4;
-    td.className = 'empty';
-    td.textContent = 'No history recorded yet.';
-    tr.appendChild(td);
-    tbody.appendChild(tr);
+    renderEmptyRow(tbody, 4, 'empty', 'No history recorded yet.');
     return;
   }
   for (const h of items) {
@@ -433,25 +458,31 @@ document.addEventListener('DOMContentLoaded', async () => {
     downloadBlob('romarr-chromeos-library.json', 'application/json', JSON.stringify(data, null, 2));
   };
 
-  $('#btn-refresh-tabs').onclick = refreshTabs;
+  $('#btn-refresh-tabs').onclick = () => refreshTabs().catch(() => reportRefreshError('tabs', 'Could not load browser tabs.'));
   $('#btn-scan-tab').onclick = async () => {
     const sel = $('#tab-select');
     const tabId = Number(sel.value);
     const opt = sel.options[sel.selectedIndex];
-    selectedTabUrl = opt ? (opt.dataset.url || '') : '';
-    if (!tabId || !selectedTabUrl) return;
-    const originPattern = new URL(selectedTabUrl).origin + '/*';
+    const expectedUrl = opt ? (opt.dataset.url || '') : '';
+    if (sel.disabled || !tabId || !expectedUrl) return;
+    const generation = tabRefreshVersion;
+    selectedTabUrl = '';
+    crawlCandidates = [];
+    const originPattern = new URL(expectedUrl).origin + '/*';
     const granted = await chrome.permissions.request({ origins: [originPattern] });
     if (!granted) {
       setStatus($('#crawl-status'), 'Host permission declined.', 'err');
       return;
     }
+    if (generation !== tabRefreshVersion) return;
     setStatus($('#crawl-status'), 'Scanning tab…');
-    const r = await sendMsg({ type: 'scanTab', tabId });
+    const r = await sendMsg({ type: 'scanTab', tabId, expectedUrl });
+    if (generation !== tabRefreshVersion) return;
     if (!r || !r.ok) {
       setStatus($('#crawl-status'), (r && r.error) || 'Scan failed.', 'err');
       return;
     }
+    selectedTabUrl = expectedUrl;
     crawledLinks = r.links || [];
     crawlCandidates = r.crawlCandidates || [];
     renderCrawledLinks();
@@ -498,9 +529,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     setStatus($('#crawl-status'), `Started ${n} Chrome downloads.`, 'ok');
   };
 
-  $('#btn-refresh-dl').onclick = refreshDownloads;
+  $('#btn-refresh-dl').onclick = () => refreshDownloads().catch(() => reportRefreshError('downloads', 'Could not load downloads.'));
   $('#btn-r-save').onclick = async () => {
-    const url = ($('#r-url').value || '').trim().replace(/\/+$/, '');
+    const rawUrl = ($('#r-url').value || '').trim();
+    let urlEnd = rawUrl.length;
+    while (urlEnd > 0 && rawUrl[urlEnd - 1] === '/') urlEnd -= 1;
+    const url = rawUrl.slice(0, urlEnd);
     if (url) {
       try {
         await chrome.permissions.request({ origins: [new URL(url).origin + '/*'] });
@@ -516,8 +550,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     b.onclick = () => sendMsg({ type: 'openServerRoute', hash: b.dataset.route });
   });
   $('#btn-h-clear').onclick = async () => {
-    await sendMsg({ type: 'clearHistory' });
-    refreshHistory();
+    try {
+      const result = await sendMsg({ type: 'clearHistory' });
+      if (!result || !result.ok) throw new Error('Could not clear history.');
+      reportRefreshError('history-clear');
+      await refreshHistory().catch(() => reportRefreshError('history', 'Could not load history.'));
+    } catch {
+      reportRefreshError('history-clear', 'Could not update history.');
+    }
   };
   $('#btn-backup').onclick = async () => {
     const hist = await sendMsg({ type: 'getHistory' });
@@ -527,3 +567,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   await loadRemote();
 });
+
+function renderEmptyRow(tbody, colSpan, className, message) {
+  const tr = document.createElement('tr');
+  const td = document.createElement('td');
+  td.colSpan = colSpan;
+  td.className = className;
+  td.textContent = message;
+  tr.appendChild(td);
+  tbody.appendChild(tr);
+}

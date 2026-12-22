@@ -20,8 +20,8 @@ mkdir -p "$cache" "$gen/Vendor/iOS" "$gen/Vendor/macOS"
 fetch_support() {
   local label="$1" url="$2" expected="$3" dest="$4"
   local archive="$cache/${label}.tar.gz"
-  if [ ! -d "$dest/Python.xcframework" ]; then
-    if [ ! -f "$archive" ]; then
+  if [[ ! -d "$dest/Python.xcframework" ]]; then
+    if [[ ! -f "$archive" ]]; then
       echo "Downloading Python 3.13 ${label} support..."
       curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 30 -o "$archive" "$url"
     fi
@@ -31,7 +31,7 @@ fetch_support() {
     mkdir -p "$dest"
     tar -xzf "$archive" -C "$dest"
   fi
-  if [ ! -d "$dest/Python.xcframework" ]; then
+  if [[ ! -d "$dest/Python.xcframework" ]]; then
     echo "::error::Python.xcframework missing in ${dest}" >&2
     exit 1
   fi
@@ -64,7 +64,7 @@ CHARSET_NORMALIZER_USE_MYPYC=0 python3 -m pip install --isolated --no-cache-dir 
 
 # Bundle checksum-verified ROM Hub (pure Python) so standalone iOS/macOS has full plugin & hub support
 rom_hub_archive="$cache/rom-hub-${ROM_HUB_COMMIT}.tar.gz"
-if [ ! -f "$rom_hub_archive" ]; then
+if [[ ! -f "$rom_hub_archive" ]]; then
   curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --connect-timeout 30 -o "$rom_hub_archive" "$ROM_HUB_URL"
 fi
 echo "${ROM_HUB_SHA256}  ${rom_hub_archive}" | shasum -a 256 -c - > /dev/null \
@@ -74,7 +74,7 @@ rm -rf "$rom_hub_stage"
 mkdir -p "$rom_hub_stage"
 tar -xzf "$rom_hub_archive" -C "$rom_hub_stage"
 rom_hub_pkg=$(find "$rom_hub_stage" -maxdepth 3 -type d -name 'rom_hub' | head -n 1)
-if [ -n "$rom_hub_pkg" ]; then
+if [[ -n "$rom_hub_pkg" ]]; then
   rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' \
     "$rom_hub_pkg/" "$app_dir/site-packages/rom_hub/"
 fi

@@ -10,8 +10,10 @@ Security modes:
 * ``starttls`` (the default, usually port 587) upgrades the connection to TLS
   before logging in, and stops if the server cannot;
 * ``ssl`` (usually port 465) is TLS from the first byte;
-* ``plain`` is unencrypted, for a relay on your own network. ROMarr will not
-  send a password over it.
+* ``prefer_tls`` (usually port 25) upgrades when the relay offers STARTTLS,
+  otherwise permits unauthenticated plaintext delivery with a warning;
+* ``plain`` explicitly permits unencrypted delivery on a trusted network.
+  Neither relay mode permits credentials; use required TLS for authentication.
 
 Certificates are always checked. Line breaks in the subject, sender or
 recipients are refused, so nothing can smuggle extra headers into the mail.
@@ -35,7 +37,7 @@ from ._base import fail, html_text, ok, plain, require, value
 log = logging.getLogger(__name__)
 
 #: Security mode -> the port used when the server is given without one.
-MODES = {"starttls": 587, "ssl": 465, "plain": 25}
+MODES = {"starttls": 587, "ssl": 465, "prefer_tls": 25, "plain": 25}
 
 LABELS = {"server": "SMTP Server", "from": "From", "to": "To"}
 
@@ -98,12 +100,13 @@ def _said(code, text) -> str:
 
 
 def send(cfg: dict, message) -> bool:
+    """Sends an email using the given configuration and message."""
     missing = require(cfg, "server", "from", "to")
     if missing:
         return fail(f"Email needs its {LABELS[missing]}")
     mode = value(cfg, "mode").lower() or "starttls"
     if mode not in MODES:
-        return fail("the security mode must be starttls, ssl or plain")
+        return fail("the security mode must be starttls, ssl or plain (or prefer_tls for a relay)")
     target = _host_port(value(cfg, "server"), MODES[mode])
     if not target:
         return fail("enter the SMTP server as host:port, e.g. smtp.example.com:587, "
@@ -120,6 +123,9 @@ def send(cfg: dict, message) -> bool:
     if not recipients:
         return fail("To must be one or more email addresses separated by commas")
     user, password = value(cfg, "user"), str(cfg.get("password") or "")
+    if mode == "prefer_tls" and (user or password):
+        return fail("prefer_tls allows unencrypted delivery when TLS is unavailable; "
+                    "use starttls or ssl when authentication is required")
     if mode == "plain" and (user or password):
         return fail("plain mode has no encryption, so ROMarr will not send a password "
                     "over it; use starttls or ssl, or clear the username and password "
@@ -142,10 +148,13 @@ def send(cfg: dict, message) -> bool:
         else:
             client = smtplib.SMTP(host, port, timeout=notify.TIMEOUT)
         client.ehlo()
-        if mode == "starttls":
+        if mode == "starttls" or (mode == "prefer_tls" and client.has_extn("starttls")):
             step = "starttls"
             client.starttls(context=context)
             client.ehlo()
+        elif mode in {"plain", "prefer_tls"}:
+            log.warning("Email (SMTP): unencrypted relay delivery; message contents and "
+                        "addresses are not confidential. Use starttls or ssl when available.")
         if user:
             step = "login"
             client.login(user, password)
@@ -193,7 +202,11 @@ def send(cfg: dict, message) -> bool:
     finally:
         if client is not None:
             try:
-                client.quit()
+                if step == "starttls":
+                    # A failed upgrade must not send more SMTP commands or retry in plaintext.
+                    client.close()
+                else:
+                    client.quit()
             except Exception:
                 client.close()
     return ok()
@@ -211,10 +224,12 @@ CONNECTORS = (
                       "password": "Password", "from": "From", "to": "To"},
         field_help={
             "server": "The mail server as host:port, e.g. smtp.gmail.com:587. Without a "
-                      "port ROMarr uses 587 (starttls), 465 (ssl) or 25 (plain). Your mail "
+                      "port ROMarr uses 587 (starttls), 465 (ssl) or 25 (plain/prefer_tls). Your mail "
                       "provider lists it under SMTP or outgoing mail.",
-            "mode": "starttls (the default, port 587), ssl (port 465), or plain: no "
-                    "encryption, only for a relay on your own network that needs no login.",
+            "mode": "starttls (default, port 587) or ssl (port 465) require encryption. "
+                    "For a trusted relay without login, prefer_tls (port 25) upgrades when "
+                    "offered; plain disables encryption. Without TLS, addresses and message "
+                    "contents can be read on the network.",
             "user": "Optional. The login for the mail server, usually your full email "
                     "address. Empty sends without logging in.",
             "password": "The mail account's password. Gmail and Outlook need an app "

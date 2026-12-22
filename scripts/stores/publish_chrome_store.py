@@ -154,7 +154,7 @@ def publish_item(publisher_id: str, item_id: str, access_token: str,
     return result
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Publish ROMarr to the Chrome Web Store (API v2).")
     parser.add_argument("--version", default="", help="Override manifest version (e.g. 1.30.0)")
     parser.add_argument("--output", default=str(EXT_DIR / "romarr-chromeos-app.zip"))
@@ -167,7 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     zip_path = build_zip(args.version or None, Path(args.output))
     print(f"Built {zip_path} ({zip_path.stat().st_size} bytes)")
     if args.dry_run:
-        return 0
+        return
 
     publisher_id = (args.publisher_id or "").strip()
     client_id = os.environ.get("CWS_CLIENT_ID", "").strip()
@@ -175,15 +175,14 @@ def main(argv: list[str] | None = None) -> int:
     refresh_token = os.environ.get("CWS_REFRESH_TOKEN", "").strip()
     if not (publisher_id and client_id and client_secret and refresh_token):
         print("::notice::Chrome Web Store API secrets (CWS_PUBLISHER_ID, CWS_CLIENT_ID, CWS_CLIENT_SECRET, CWS_REFRESH_TOKEN) not set; skipping upload.")
-        return 0
+        return
 
     token = fetch_access_token(client_id, client_secret, refresh_token)
     up = upload_package(publisher_id, args.item_id, zip_path, token)
     print(f"Uploaded item {args.item_id}: uploadState={up.get('uploadState')}")
     pub = publish_item(publisher_id, args.item_id, token, publish_type=args.publish_type)
     print(f"Published item {args.item_id}: state={pub.get('state')}")
-    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    main()
