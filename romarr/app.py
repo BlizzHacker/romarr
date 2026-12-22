@@ -5359,18 +5359,24 @@ class ROMarr:
             if platform is None and not self.indexers:
                 t0 = time.monotonic()
                 _SEARCH_REPORT.left_out = []
-                # A copy, as _search_releases uses, so what it left out is
-                # this search's; the privacy cache stays on the shared client.
-                client = self.prowlarr
-                if isinstance(client, Prowlarr):
-                    privacy = client._private_ids()
-                    client = copy(client)
-                    client._privacy = privacy
-                p_rel = list(client.search(game) or [])
-                _SEARCH_REPORT.left_out = [
-                    {"indexer": name, "seconds": max(1, round(waiting))}
-                    for name, waiting in sorted((getattr(client, "left_out", None) or {}).items(),
-                                                key=lambda pair: -pair[1])]
+                p_rel: list = []
+                p_err: Exception | None = None
+                try:
+                    # A copy, as _search_releases uses, so what it left out is
+                    # this search's; the privacy cache stays on the shared client.
+                    client = self.prowlarr
+                    if isinstance(client, Prowlarr):
+                        privacy = client._private_ids()
+                        client = copy(client)
+                        client._privacy = privacy
+                    p_rel = list(client.search(game) or [])
+                    _SEARCH_REPORT.left_out = [
+                        {"indexer": name, "seconds": max(1, round(waiting))}
+                        for name, waiting in sorted((getattr(client, "left_out", None) or {}).items(),
+                                                    key=lambda pair: -pair[1])]
+                except Exception as err:
+                    p_err = err
+                    log.warning("interactive search prowlarr failed for %r: %s", game, loggable_search_error(err))
                 timings.append({"source": "prowlarr", "ms": int((time.monotonic() - t0) * 1000),
                                 "found": len(p_rel)})
                 t1 = time.monotonic()
@@ -5378,6 +5384,8 @@ class ROMarr:
                 timings.append({"source": "rom-hub", "ms": int((time.monotonic() - t1) * 1000),
                                 "found": len(h_rel)})
                 timings.sort(key=lambda x: -x["ms"])
+                if p_err is not None and not h_rel:
+                    raise p_err
                 releases = p_rel + h_rel
             else:
                 _SEARCH_REPORT.include_browser = True
