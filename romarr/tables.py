@@ -71,25 +71,30 @@ def key_for(text: str) -> str:
     return _DIGEST + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
-#: In a row that goes by a name: the name, when it cannot be the key as it is.
-#: And the row itself, when it has a field called like one of these.
-_NAME, _ROW = "~name", "~row"
+#: In a row that goes by a name: the row itself, when it has a field called like
+#: this or like the one that holds its name.
+_ROW = "~row"
 
 
-def named(name: str, fields: dict, *, say: bool = False) -> tuple[str, dict]:
-    """The key and fields that `fields` is stored under; with `say`, always with its name."""
+def named(name: str, fields: dict, *, mark: str = "~name", say: bool = False) -> tuple[str, dict]:
+    """The key and fields that `fields` is stored under.
+
+    The field `mark` holds the name where that cannot be the key as it is, and
+    with `say` always.
+    """
     key = key_for(name)
-    if _NAME in fields or _ROW in fields:
-        return key, {_NAME: name, _ROW: fields}
-    return key, {**fields, _NAME: name} if say or key != name else fields
+    if mark in fields or _ROW in fields:
+        return key, {mark: name, _ROW: fields}
+    return key, {**fields, mark: name} if say or key != name else fields
 
 
-def unnamed(key: str, fields: dict) -> tuple[str, dict]:
+def unnamed(key: str, fields: dict, *, mark: str = "~name") -> tuple[str, dict]:
     """The name and fields `named` was given."""
+    if mark not in fields:
+        return key, fields
     if _ROW in fields:
-        return fields[_NAME], fields[_ROW]
-    return fields.get(_NAME, key), {
-        field: value for field, value in fields.items() if field != _NAME}
+        return fields[mark], fields[_ROW]
+    return fields[mark], {field: value for field, value in fields.items() if field != mark}
 
 
 def _parse_time(value: Any) -> datetime | None:

@@ -38,6 +38,8 @@ from .tables import Column, MirrorGroup, Table, WrittenSince, key_for, named, un
 
 log = logging.getLogger(__name__)
 
+#: The field that holds a row's name where its key cannot.
+_NAME = "~key"
 #: What SQLite adds to a file's name for the changes that are not in it yet.
 _SQLITE_ENDS = ("-journal", "-wal", "-shm")
 
@@ -279,7 +281,7 @@ class Shelf:
         found = self._group.load(tx)[self._table.name]
         if self._scoped:
             return [(fields.pop("row_key", key), fields) for key, fields in found]
-        return [unnamed(key, fields) for key, fields in found]
+        return [unnamed(key, fields, mark=_NAME) for key, fields in found]
 
     def _save(self, rows: list[tuple[str, dict]]) -> None:
         changes = self._changes(rows)
@@ -295,7 +297,7 @@ class Shelf:
                     yield key_for(f"{self.file.name}:{name}"), {**fields, "row_key": name}, None
                 else:
                     # The second row with a name gets another key from the mirror.
-                    yield *named(name, fields, say=name in seen), None
+                    yield *named(name, fields, mark=_NAME, say=name in seen), None
                     seen.add(name)
         return self._group.changes({self._table.name: encoded()}, self.database.url.kind)
 
@@ -408,12 +410,12 @@ class FolderShelf:
 
     def _put(self, tx, files: dict[str, dict]) -> None:
         self._table.put(tx, [
-            self._table.encode(*named(name, fields), tx.kind) for name, fields in files.items()])
+            self._table.encode(*named(name, fields, mark=_NAME), tx.kind) for name, fields in files.items()])
 
     def _select(self, tx, name: str | None = None) -> dict[str, dict]:
         rows = (self._table.select(tx) if name is None else
                 self._table.select(tx, f'WHERE "{self._table.key.name}" = ?', (key_for(name),)))
-        return dict(unnamed(*self._table.decode(row)) for row in rows)
+        return dict(unnamed(*self._table.decode(row), mark=_NAME) for row in rows)
 
     # -- moving in and out -----------------------------------------------------
 

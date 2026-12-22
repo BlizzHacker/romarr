@@ -10,7 +10,7 @@ import threading
 
 import pytest
 
-from romarr import account_roles, soundtrack_records, state_tables
+from romarr import state_tables
 from romarr.state_db import DatabaseUnavailable, StateDatabase
 from romarr.state_tables import HISTORY, MARKER, STATE_TABLES, StateTables
 from romarr.store import (
@@ -154,6 +154,13 @@ def test_a_named_setting_of_any_shape_comes_back(start, value):
     store.save(raise_on_error=True)
     again = start().settings
     assert again["game_meta"] == value and again["x" * 300] == value
+
+
+def test_rows_written_before_these_names_were_reserved_are_read_as_they_are():
+    from romarr.tables import named, unnamed
+    assert unnamed("a", {"~row": {"rating": 5}, "notes": "keep"}) == ("a", {"~row": {"rating": 5}, "notes": "keep"})
+    key, _ = named(" a ", {})
+    assert unnamed(key, {"rating": 1, "~name": " a "}) == (" a ", {"rating": 1})
 
 
 def test_any_order_of_changes_gives_the_same_state_as_the_file(start, tmp_path):
