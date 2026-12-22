@@ -5857,8 +5857,13 @@ class ROMarr:
                 return {"ok": False, "error": "no such queue item"}
             return {"ok": True, "removed": True}
         if action == "retry" and (item.import_intent or item.state in ("import-failed", "import-review")):
-            item.state = "grabbed"
-            self.store.save()
+            with self.store._lock:
+                # The row now under this id; it may have been removed since.
+                item = self.store.queue_row(item.id)
+                if item is None:
+                    return {"ok": False, "error": "no such queue item"}
+                item.state = "grabbed"
+                self.store.save()
             return {"ok": True, "import_retry": True}
         if action == "retry":
             # What `request` refuses outright leaves no new row, so it is

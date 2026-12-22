@@ -111,6 +111,22 @@ def test_a_retry_that_cannot_run_keeps_its_row(tmp_path, monkeypatch, allowed, p
     assert [kept.id for kept in Store(tmp_path / "s.json").queue] == [row.id]
 
 
+def test_an_import_retry_on_a_row_that_has_gone_says_so(tmp_path, monkeypatch):
+    s = svc(tmp_path)
+    row = QueueItem("Super Metroid", "snes", "Super Metroid (USA)", 1, "import-failed")
+    s.store.enqueue(row)
+    find = s.store.queue_row
+
+    def found_then_removed(row_id="", index=-1):
+        monkeypatch.setattr(s.store, "queue_row", find)
+        item = find(row_id, index)
+        s.store.set_queue([])
+        return item
+
+    monkeypatch.setattr(s.store, "queue_row", found_then_removed)
+    assert s.queue_action(-1, "retry", row.id) == {"ok": False, "error": "no such queue item"}
+
+
 def failed(game):
     return QueueItem(game, "snes", "", 0, "failed")
 
