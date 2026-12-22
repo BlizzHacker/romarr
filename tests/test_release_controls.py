@@ -1,6 +1,7 @@
 """Channel ranking and owner-confirmed PR metadata boundaries."""
 from concurrent.futures import Future, ThreadPoolExecutor
 import json
+import os
 import threading
 import time
 import pytest
@@ -527,3 +528,49 @@ def test_preview_commit_dates_share_the_remaining_budget(monkeypatch):
     assert controls.preview_commit_time("Example/romarr", "b" * 40, deadline=102) == ""
     assert controls.preview_commit_time("Example/romarr", "a" * 40, deadline=102) == ""
     assert deadlines == [102]
+
+
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_a_preview_backs_up_the_state_the_database_holds(tmp_path, monkeypatch, encrypted):
+    """Of now, not of the file from before the move; and none in the clear when it is encrypted."""
+    from romarr import state_crypto
+    from romarr.state_db import StateDatabase, parse_url
+    from romarr.store import Store
+    env = {}
+    if encrypted:
+        pytest.importorskip("cryptography")
+        if os.name == "nt":
+            pytest.skip("encrypted state needs POSIX")
+        keys = tmp_path / "keys"
+        keys.mkdir(mode=0o700)
+        state_crypto.create_key(keys)
+        env = {"ROMARR_ENCRYPT_STATE": "1", "ROMARR_KEYS_DIR": str(keys)}
+    store = Store(tmp_path / "romarr.json",
+                  StateDatabase(parse_url(f"sqlite:///{tmp_path / 'state.db'}")), env=env)
+    store.settings["_api_key"] = "fixture-secret"
+    store.save(raise_on_error=True)
+
+    metadata(monkeypatch)
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.setattr(controls.selfupdate, "detect", lambda: SimpleNamespace(can_apply=True, repo=str(repo)))
+    monkeypatch.setattr(controls.selfupdate, "queue_busy", lambda queue: False)
+    monkeypatch.setattr(controls.update_safety, "_cmd", lambda *args, **_kwargs: "a" * 40)
+    monkeypatch.setattr(controls.update_safety, "launch", lambda *_args, prepare, **_kwargs: prepare(
+        {"gitdir": repo / ".git", "repo": repo, "commit": "c" * 40, "branch": "main"}) or {"ok": True})
+    service = SimpleNamespace(_lock=threading.Lock(), queue=[], store=store)
+    body = {"confirm": True, "number": 201, "head": "a" * 40, "base": "b" * 40,
+            "acknowledgement": "APPLY PR #201"}
+    backups = repo / ".git" / "romarr-preview-backups"
+    try:
+        if encrypted:
+            with pytest.raises(ValueError, match="Encrypted database state"):
+                controls.apply_pr(service, body)
+            assert not backups.exists()
+        else:
+            controls.apply_pr(service, body)
+            backup, = backups.glob("*.config.json")
+            assert json.loads(backup.read_text(encoding="utf-8")) == json.loads(store.document_text())
+            assert "fixture-secret" in backup.read_text(encoding="utf-8")
+    finally:
+        store.close()

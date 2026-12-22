@@ -8770,17 +8770,17 @@ class ROMarr:
             return None
 
         verdicts: dict[str, str] = {}
-        # Oldest first: the last import of a game decides.
-        for event in reversed(self.store.history(Store.HISTORY_LIMIT, "imported", platform=slug)):
-            if not event["game"]:
+        for event in self.store.events:
+            if (event.kind != "imported" or not event.game
+                    or (slug and event.platform != slug)):
                 continue
-            detail = (event["detail"] or "").lower()
+            detail = (event.detail or "").lower()
             # "— unverified: not in any loaded DAT" (#505) contains "verified";
             # it is an unknown dump, never a verified one.
             if "verified" in detail and "unverified" not in detail:
-                verdicts[name_key(event["game"])] = PRESENT_VERIFIED
+                verdicts[name_key(event.game)] = PRESENT_VERIFIED
             elif "bad-dump" in detail or "bad dump" in detail:
-                verdicts[name_key(event["game"])] = PRESENT_BAD
+                verdicts[name_key(event.game)] = PRESENT_BAD
 
         present: dict[str, str] = {}
 
@@ -23289,4 +23289,6 @@ def _serve(port: int, env: dict[str, str] | None):
             advertisement.close()
         service.discord_bot.stop()
         httpd.server_close()
+        if scheduler := getattr(service, "scheduler", None):
+            scheduler.stop()
         service.store.close()
