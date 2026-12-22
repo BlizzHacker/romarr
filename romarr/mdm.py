@@ -585,6 +585,16 @@ class _MdmLedger:
             log.warning("%s", self.unrecorded)
         return not self.unrecorded
 
+    def ready(self) -> bool:
+        """Whether a job could be recorded now. If not, `unrecorded` says why."""
+        self.unrecorded = ""
+        try:
+            self.rows()
+        except LedgerUnreadable as err:
+            self.unrecorded = f"the job could not be recorded: {err}"
+            log.warning("%s", self.unrecorded)
+        return not self.unrecorded
+
     def _read_unlocked(self) -> dict[str, dict]:
         return {str(k): v for k, v in read_ledger(self.path, dict).items() if isinstance(v, dict)}
 
@@ -1513,12 +1523,15 @@ class MdmTorrentClient(_MdmBaseClient):
         torrent_hash: str = "",
         torrent_name: str = "",
     ) -> str:
-        """Create a persistent tracking id for a remote-mode torrent (even when pending)."""
+        """Create a persistent tracking id for a remote-mode torrent (even when pending).
+
+        "" when MDM gave no id of its own and the one made here could not be
+        recorded: nothing would ever find that torrent again.
+        """
         clean_rid = str(remote_id or "").strip()
         tag = secrets.token_hex(8)
         job_id = f"mdm-remote:{clean_rid}" if clean_rid else f"{TAG_PREFIX}{tag}"
-        # MDM has the torrent by now, recorded here or not.
-        self._ledger.record(job_id, {
+        recorded = self._ledger.record(job_id, {
             "mode": "remote",
             "tag": "" if clean_rid else tag,
             "remote_id": clean_rid,
@@ -1528,7 +1541,12 @@ class MdmTorrentClient(_MdmBaseClient):
             "status": "pending",
             "created_at": time.time(),
         })
-        return job_id
+        return job_id if recorded or clean_rid else ""
+
+    def _untracked(self) -> bool:
+        """Refuse a torrent MDM has taken but ROMarr could not record."""
+        self.last_error = f"MDM accepted the torrent, but {self._ledger.unrecorded}"
+        return False
 
     def add(self, url: str, *, save_path: str | None = None, name: str = "") -> bool:
         del save_path
@@ -1541,6 +1559,9 @@ class MdmTorrentClient(_MdmBaseClient):
             self.last_error = "missing torrent URL or magnet"
             return False
         if self._mode == "remote":
+            if not self._ledger.ready():
+                self.last_error = self._ledger.unrecorded
+                return False
             ok, job_id, err = self._remote.add_url(raw, category=self._category, start=True)
             if ok:
                 thash = magnet_hash(raw) if raw.lower().startswith("magnet:") else ""
@@ -1554,6 +1575,8 @@ class MdmTorrentClient(_MdmBaseClient):
                     self.last_job_id = self._record_remote_job(
                         remote_id="", name=name, torrent_hash=thash, torrent_name=tname,
                     )
+                    if not self.last_job_id:
+                        return self._untracked()
                 else:
                     self.last_job_id = ""
             else:
@@ -1570,6 +1593,7 @@ class MdmTorrentClient(_MdmBaseClient):
         return False
 
     def add_torrent_file(self, torrent_bytes: bytes, *, name: str = "") -> bool:
+        self._ledger.unrecorded = ""
         if not self.configured:
             self.last_error = self._remote.rejected_reason or "Standalone MDM Torrent client is not configured"
             return False
@@ -1578,6 +1602,9 @@ class MdmTorrentClient(_MdmBaseClient):
             self.last_error = "uploaded payload is not a valid .torrent file"
             return False
         if self._mode == "remote":
+            if not self._ledger.ready():
+                self.last_error = self._ledger.unrecorded
+                return False
             info_hash, torrent_name = _extract_torrent_metadata(raw)
             ok, job_id, err = self._remote.add_torrent(raw, category=self._category, start=True)
             if ok:
@@ -1587,6 +1614,8 @@ class MdmTorrentClient(_MdmBaseClient):
                     torrent_hash=info_hash,
                     torrent_name=torrent_name,
                 )
+                if not self.last_job_id:
+                    return self._untracked()
             else:
                 self.last_job_id = ""
             self.last_error = err

@@ -16,6 +16,7 @@ import pytest
 
 from romarr import hub, mdm
 from romarr.app import QueueItem, ROMarr
+from romarr.arcade_punks import ArcadePunksLane, Link
 from romarr.downloaders import HubConfig, HubDownloader, SiteConfig, SiteDownloader
 from romarr.nntp import BuiltinNzbClient, BuiltinNzbConfig
 from romarr.selection import Release
@@ -158,3 +159,56 @@ def test_a_running_download_goes_on_when_its_progress_cannot_be_noted(tmp_path):
     assert ledger.path.read_bytes() == b"{"
     with pytest.raises(mdm.LedgerUnreadable):
         ledger.rows()
+
+
+@pytest.fixture
+def remote(tmp_path, monkeypatch):
+    """MDM on another machine, which takes a torrent without giving it an id yet."""
+    client = mdm.MdmTorrentClient(mdm.MdmTorrentConfig(
+        mode="remote", save_path=str(tmp_path), remote_url="https://127.0.0.1:8463", api_token="t"))
+    client.sent = []
+
+    def take(*args, **_kwargs):
+        client.sent.append(args)
+        return True, "", ""
+
+    monkeypatch.setattr(client._remote, "add_url", take)
+    monkeypatch.setattr(client._remote, "add_torrent", take)
+    return client
+
+
+REMOTE_ADDS = {"magnet": lambda c: c.add(MAGNET, name="Mega Man X"),
+               "file": lambda c: c.add_torrent_file(b"d8:announce1:x4:infod4:name4:Gameee", name="Mega Man X")}
+
+
+@pytest.mark.parametrize("how", REMOTE_ADDS)
+def test_nothing_is_sent_to_a_remote_mdm_that_could_not_be_recorded(remote, how):
+    remote._ledger.path.write_bytes(b"{")
+    assert REMOTE_ADDS[how](remote) is False
+    assert remote.sent == [] and "is damaged" in remote.last_error
+    remote._ledger.path.unlink()
+    assert REMOTE_ADDS[how](remote) is True
+    assert remote._ledger.get(remote.last_job_id) is not None and remote.unrecorded == ""
+
+
+@pytest.mark.parametrize("how", REMOTE_ADDS)
+def test_a_torrent_a_remote_mdm_took_but_nothing_recorded_is_not_called_grabbed(remote, how, monkeypatch):
+    def full(_data):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(remote._ledger, "_write_unlocked", full)
+    assert REMOTE_ADDS[how](remote) is False
+    assert "MDM accepted the torrent, but the job could not be recorded" in remote.last_error
+    assert remote.last_job_id == "" and remote.unrecorded
+
+
+def test_arcade_punks_says_whose_fault_it_was(tmp_path, monkeypatch):
+    """It passes a link on to another client, whose list may be the one that is damaged."""
+    lane = Lane("mdm-torrent", tmp_path, monkeypatch)
+    punks = ArcadePunksLane([lane.client])
+    monkeypatch.setattr("romarr.arcade_punks.classify", lambda url: Link(url, "torrent", "Mega Man X"))
+    lane.path.write_bytes(b"{")
+    assert punks.add(MAGNET) is False
+    assert "is damaged" in punks.unrecorded and punks.last_error == punks.unrecorded
+    lane.path.unlink()
+    assert punks.add(MAGNET) is True and punks.unrecorded == ""
