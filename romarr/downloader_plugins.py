@@ -116,6 +116,41 @@ def _load_file_as_module(module_file: Path, qualified_name: str, *, package: str
         return None
 
 
+def _import_builtin_module(module_name: str) -> ModuleType | None:
+    """Import an optional in-tree fallback module (explicit branches keep static reachability clear)."""
+    try:
+        if module_name == "dl_easydebrid":
+            from . import dl_easydebrid as mod
+            return mod
+        if module_name == "dl_gopeed":
+            from . import dl_gopeed as mod
+            return mod
+        if module_name == "dl_highway":
+            from . import dl_highway as mod
+            return mod
+        if module_name == "dl_jdownloader":
+            from . import dl_jdownloader as mod
+            return mod
+        if module_name == "dl_megadebrid":
+            from . import dl_megadebrid as mod
+            return mod
+        if module_name == "dl_pyload":
+            from . import dl_pyload as mod
+            return mod
+        if module_name == "dl_qnap":
+            from . import dl_qnap as mod
+            return mod
+        if module_name == "dl_rqbit":
+            from . import dl_rqbit as mod
+            return mod
+        if module_name == "dl_tribler":
+            from . import dl_tribler as mod
+            return mod
+        return importlib.import_module(f"romarr.{module_name}")
+    except ImportError:
+        return None
+
+
 def load_optional_module(
     module_name: str,
     *,
@@ -139,10 +174,7 @@ def load_optional_module(
         return None
     if is_app_store_build(env) and module_name in CLIENT_MODULE_NAMES:
         return None
-    try:
-        return importlib.import_module(f"romarr.{module_name}")
-    except ImportError:
-        return None
+    return _import_builtin_module(module_name)
 
 
 def load_client_modules(*, env: Mapping[str, str] | None = None) -> list[ModuleType]:
