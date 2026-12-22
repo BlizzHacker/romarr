@@ -6664,12 +6664,45 @@ class ROMarr:
         plat = resolve(raw)
         return plat.slug if plat is not None else raw
 
-    def _owned_keys(self, *, include_identified: bool = False) -> set:
-        library, _, _ = self._library_cache
-        return {(self._title_key(name), self._slug_of(g).casefold())
-                for g in (library or []) if self._is_local(g)
-                for name in (g.name, getattr(g, "identified_title", "") if include_identified else "")
-                if name}
+    def _owned_index(self) -> tuple[frozenset, frozenset, dict[str, set[str]]]:
+        """What the local library holds, looked up by title key.
+
+        (title key, slug) pairs by shelf name; the same with identified titles
+        added; and title key -> slugs by shelf name. Worked out once per
+        published library, as `_disc_sets` is: folding every title was nearly
+        all of a page request on a large library. Callers share the result and
+        must not change it.
+        """
+        games = self._library_cache[0]
+        cached = getattr(self, "_owned_index_cache", None)
+        if cached is not None and cached[0] is games:
+            return cached[1]
+        with self._OWNED_INDEX_LOCK:
+            cached = getattr(self, "_owned_index_cache", None)
+            if cached is not None and cached[0] is games:
+                return cached[1]
+            named, identified, platforms = set(), set(), {}
+            for game in games or ():
+                if not self._is_local(game):
+                    continue
+                slug = self._slug_of(game).casefold()
+                if game.name:
+                    key = self._title_key(game.name)
+                    named.add((key, slug))
+                    platforms.setdefault(key, set()).add(slug)
+                if title := getattr(game, "identified_title", ""):
+                    identified.add((self._title_key(title), slug))
+            index = (frozenset(named), frozenset(named | identified), platforms)
+            # A refresh may have replaced this library, and a newer request
+            # cached the new one's index, while this one waited for the lock.
+            if games is self._library_cache[0]:
+                self._owned_index_cache = (games, index)
+            return index
+
+    def _owned_keys(self, *, include_identified: bool = False) -> frozenset:
+        """(title key, slug) of every local game, optionally by identified title too."""
+        named, with_identified, _ = self._owned_index()
+        return with_identified if include_identified else named
 
     def _igdb_platform_ids(self, cfg: dict, slug: str, *, strict: bool = False) -> list[int]:
         """IGDB platform ids whose names resolve to this ROMarr platform.
@@ -6834,10 +6867,7 @@ class ROMarr:
 
     def _owned_platforms_by_title(self) -> dict[str, set[str]]:
         """Title key -> every platform slug the local library holds it on."""
-        out: dict[str, set[str]] = {}
-        for key, slug in self._owned_keys():
-            out.setdefault(key, set()).add(slug)
-        return out
+        return self._owned_index()[2]
 
     def other_platforms(self, title: str, slug: str) -> list[dict]:
         """Where else this game stands: owned, downloading or wanted elsewhere.
@@ -6867,7 +6897,7 @@ class ROMarr:
                         "state": state})
         return out
 
-    def _game_state(self, title: str, slug: str, known: set | None = None) -> str:
+    def _game_state(self, title: str, slug: str, known: frozenset | None = None) -> str:
         """library | downloading | monitored | unmonitored | '' for one game."""
         key = self._title_key(title)
         if known is None:
@@ -10540,6 +10570,8 @@ class ROMarr:
     #: Builds the multi-disc sets of one library snapshot at a time, so two
     #: page requests after a publish never both group the whole library.
     _DISC_SETS_LOCK = threading.Lock()
+    #: The same, for the owned-title index.
+    _OWNED_INDEX_LOCK = threading.Lock()
 
     def _publish_library(self, shelf: list, error: str, *,
                          partial: bool) -> None:
