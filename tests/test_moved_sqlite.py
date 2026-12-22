@@ -729,7 +729,10 @@ def test_a_copy_that_does_not_match_changes_nothing(lab, monkeypatch):
 
 def test_a_symlink_is_refused(lab, tmp_path):
     (tmp_path / "other.db").write_bytes(b"")
-    (lab.folder / "romarr-soundtracks-a.db").symlink_to(tmp_path / "other.db")
+    try:
+        (lab.folder / "romarr-soundtracks-a.db").symlink_to(tmp_path / "other.db")
+    except OSError:
+        pytest.skip("symlinks require elevated privileges on this Windows host")
     with pytest.raises(ValueError, match="regular file"):
         lab.records()._journal("42")
 
