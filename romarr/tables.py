@@ -126,7 +126,8 @@ class Column:
         return value
 
 
-#: In `extra`: this row has no field of its own named like the primary key.
+#: In `extra`: True when the row has no field of its own named like the primary
+#: key, and the whole row when it has a field with this name.
 _NO_KEY = "~no-key"
 
 
@@ -196,6 +197,8 @@ class Table:
             for name, value in fields.items():
                 if name not in kept and not (name != self.key.name and self._is_default(name, value)):
                     extra[name] = value
+            if _NO_KEY in fields:
+                extra = {_NO_KEY: fields}
             values["extra"] = json.dumps(extra) if extra else None
         values[self.key.name] = key
         return tuple(values.get(c.name) for c in self.columns)
@@ -215,7 +218,10 @@ class Table:
                 fields[column.name] = column.from_db(value)
         if self.extra and row[-1] is not None:
             extra = json.loads(row[-1])
-            if extra.pop(_NO_KEY, False):
+            mark = extra.pop(_NO_KEY, False)
+            if isinstance(mark, dict):
+                return key, mark
+            if mark:
                 fields.pop(self.key.name, None)
             fields.update(extra)
         return key, fields
@@ -358,16 +364,25 @@ class MirrorGroup:
 
     def load(self, tx) -> dict[str, list[tuple[Any, dict]]]:
         """Every table's rows, in order, as keys and fields."""
-        self.marker = self.stored(tx)
-        found = {}
+        return self.loaded(*self.read(tx))
+
+    def read(self, tx) -> tuple[dict[str, Any], dict[str, list[tuple[Any, dict, int]]]]:
+        """The marker, and every table's rows with their positions. Remembers nothing."""
+        marker, found = self.stored(tx), {}
         for name, mirror in self.mirrors.items():
-            table = mirror.table
-            rows = table.select(tx, 'ORDER BY "position"' if mirror.ordered else "")
-            found[name] = [table.decode(row) for row in rows]
-            mirror.loaded((key, fields, row[1] if mirror.ordered else 0)
-                          for (key, fields), row in zip(found[name], rows, strict=True))
+            rows = mirror.table.select(tx, 'ORDER BY "position"' if mirror.ordered else "")
+            found[name] = [(*mirror.table.decode(row), row[1] if mirror.ordered else 0)
+                           for row in rows]
+        return marker, found
+
+    def loaded(self, marker: dict[str, Any],
+               found: dict[str, list[tuple[Any, dict, int]]]) -> dict[str, list[tuple[Any, dict]]]:
+        """Take over what `read` returned, once all that belongs with it was read too."""
+        self.marker = marker
+        for name, rows in found.items():
+            self.mirrors[name].loaded(rows)
         self.certain = True
-        return found
+        return {name: [(key, fields) for key, fields, _ in rows] for name, rows in found.items()}
 
     def stored(self, tx) -> dict[str, Any]:
         """The marker as the database has it; empty when it has none."""
