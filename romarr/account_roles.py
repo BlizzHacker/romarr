@@ -365,7 +365,7 @@ class Inbox:
                            if found else [])
             return found, {review["request_id"]: review for review in reviews}
 
-        found, reviews = self._inbox.query(read)
+        found, reviews = self._inbox.query(read, snapshot=True)
         listing = []
         for row in found:
             review = reviews.get(row["id"], {})

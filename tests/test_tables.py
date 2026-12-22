@@ -94,6 +94,38 @@ HOSTILE = {
 }
 
 
+@pytest.mark.parametrize("fields", [
+    {"id": "a", "~no-key": True}, {"~no-key": True}, {"~no-key": {"id": "b"}, "name": "x"},
+    {"id": "a", "extra": {"~no-key": 1}, "name": "x"}, {"name": "no id"},
+], ids=repr)
+def test_a_field_named_like_a_marker_is_only_a_field(database, fields):
+    table = Table("romarr_things", *THINGS.columns[1:-1])          # without defaults
+    database.run(lambda tx: table.put(tx, [table.encode("a", fields, tx.kind, position=1)]))
+    assert database.query(lambda tx: [table.decode(row) for row in table.select(tx)]) == [("a", fields)]
+
+
+def test_a_read_cut_short_changes_nothing_that_is_remembered(database):
+    """Else the next save would write its differences over rows it has not seen."""
+    mine, theirs = MirrorGroup("things", [THINGS]), MirrorGroup("things", [THINGS])
+    save(database, mine, [Thing("a", "Super Metroid")])
+    database.query(theirs.load)
+    save(database, theirs, [Thing("a", "Mega Man X")])
+
+    class Lost:
+        """The connection drops after the marker was read."""
+
+        def __init__(self, tx):
+            self.document = tx.document
+
+        def rows(self, *_args):
+            raise ConnectionError("lost")
+
+    with pytest.raises(ConnectionError):
+        database.query(lambda tx: mine.load(Lost(tx)))
+    with pytest.raises(WrittenSince):
+        save(database, mine, [Thing("a", "Super Metroid")])
+
+
 @pytest.mark.parametrize("name", HOSTILE)
 def test_a_row_comes_back_exactly(database, name):
     thing = HOSTILE[name]

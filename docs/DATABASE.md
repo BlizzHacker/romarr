@@ -89,7 +89,14 @@ An older version that does know the tables refuses to start on a database that a
 docker exec romarr python -m romarr export /config/export
 ```
 
-This writes the files ROMarr uses without a database, in the folders they belong in, and changes nothing. Stop ROMarr first if you want them to be exact. Then move the files next to your old `romarr.json` (keep that one somewhere else) and start ROMarr without `ROMARR_DATABASE_URL`.
+This writes the files ROMarr uses without a database, in the folders they belong in, and changes nothing. For files that are exact, stop ROMarr first and run the export in a container of its own, in the folder of your `compose.yaml`:
+
+```bash
+docker compose stop romarr
+docker compose run --rm romarr python -m romarr export /config/export
+```
+
+Then move the files next to your old `romarr.json` (keep that one somewhere else) and start ROMarr without `ROMARR_DATABASE_URL`.
 
 ## Backups
 

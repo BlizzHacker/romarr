@@ -747,6 +747,9 @@ class Store:
         self.indexer_backoff: dict[str, Any] = {}
         # Another ROMarr has claimed the database since: nothing is saved.
         self.taken_over = False
+        # The last save has been made. One after it also writes what an older
+        # version would read, or that would lack the change.
+        self._stopping = False
         # In a database the state is in tables, unless it is encrypted: that
         # seals it as one document.
         self.tables = None
@@ -873,6 +876,7 @@ class Store:
         if self.database is None:
             return
         with self._lock:
+            self._stopping = self.database.stopping = True
             try:
                 if self.tables is not None:
                     self._to_database(lambda: self.tables.last_save(self))
@@ -1079,7 +1083,9 @@ class Store:
         with self._lock:
             try:
                 if self.tables is not None:
-                    self._to_database(lambda: self.tables.save(self))
+                    # A job or request may still finish after the last save.
+                    write = self.tables.last_save if self._stopping else self.tables.save
+                    self._to_database(lambda: write(self))
                     return
                 payload = self.document()
                 document = (json.dumps(self.state_crypto.seal(json.dumps(payload, indent=1)))
@@ -1203,16 +1209,17 @@ class Store:
 
     def record(self, event: Event, *, durable: bool = False) -> Event:
         with self._lock:
-            previous = self.events[:] if durable else None
             self.events.append(event)
-            if len(self.events) > self.MAX_EVENTS:
-                del self.events[: len(self.events) - self.MAX_EVENTS]
             if durable:
                 try:
                     self.save(raise_on_error=True)
                 except OSError:
-                    self.events[:] = previous
+                    # Not a copy from before: the save may have added what it found in the database.
+                    self.events[:] = [e for e in self.events if e is not event]
                     raise
+            if len(self.events) > self.MAX_EVENTS:
+                del self.events[: len(self.events) - self.MAX_EVENTS]
+            if durable:
                 return event
         self.save()
         return event

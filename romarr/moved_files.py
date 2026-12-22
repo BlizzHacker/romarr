@@ -34,10 +34,12 @@ from pathlib import Path
 from typing import Any
 
 from .state_db import DatabaseTakenOver, StateDatabase
-from .tables import Column, MirrorGroup, Table, WrittenSince, key_for
+from .tables import Column, MirrorGroup, Table, WrittenSince, key_for, named, unnamed
 
 log = logging.getLogger(__name__)
 
+#: The field that holds a row's name where its key cannot.
+_NAME = "~key"
 #: What SQLite adds to a file's name for the changes that are not in it yet.
 _SQLITE_ENDS = ("-journal", "-wal", "-shm")
 
@@ -67,6 +69,14 @@ def reach(work: Callable[[], Any]) -> Any:
     except Exception as err:  # noqa: BLE001 - drivers share no base class
         raise TablesUnavailable(
             f"the state database could not be used ({type(err).__name__})") from None
+
+
+def _leave_again(moved: MovedFile | FolderShelf) -> None:
+    try:
+        moved.leave()
+    except Exception as err:  # noqa: BLE001 - drivers share no base class
+        log.error("Could not write %s for use without the database: %s", moved.path.name,
+                  type(err).__name__)
 
 
 class MovedFile:
@@ -108,13 +118,13 @@ class MovedFile:
             marker = tx.document(self.name)
             state = json.loads(marker[0]) if marker else None
             digest = _digest(self.path)
-            self._absent = not digest and state is None
+            absent = not digest and state is None
             if not digest or state and digest == state.get("digest", ""):
-                return False
+                return False, absent
             if state and self.path.stat().st_mtime <= marker[1]:
                 log.warning("%s is not what the database was filled from, but older than what the "
                             "database holds now, so it is not used.", self.path.name)
-                return False
+                return False, absent
             if state is None:
                 self._copy_in(tx, self.path)
             else:
@@ -129,9 +139,10 @@ class MovedFile:
                 log.warning("%s was used without the database since, and is copied in again. What "
                             "the database held is in %s.", self.path.name, kept.name)
             self._mark(tx, digest, (state or {}).get("revision", 0) + 1)
-            return True
+            return True, absent
 
-        moved = self.database.run(move)
+        # Only now that it is committed: `turned_up` is asked by other threads.
+        moved, self._absent = self.database.run(move)
         self._moved = not self._absent
         return moved
 
@@ -143,7 +154,8 @@ class MovedFile:
         file that is neither what was copied in nor what was left is kept.
         """
         def write(tx):
-            marker = tx.document(self.name)
+            # Locked: a thread still at work may write the file again meanwhile.
+            marker = tx.document(self.name, lock=True)
             if marker is None:
                 return
             state = json.loads(marker[0])
@@ -162,6 +174,16 @@ class MovedFile:
 
         if self._moved or self._absent:
             self.database.run(write)
+
+    def turned_up(self) -> bool:
+        """Whether there was no file when `move_in` looked, and there is one now."""
+        return self._absent and self.path.exists()
+
+    def changed(self) -> None:
+        """Call after a change to the tables. `leave` may have run already: a thread
+        that is still at work while ROMarr stops must not be missing from the file."""
+        if self.database.stopping:
+            _leave_again(self)
 
     def _beside(self, why: str) -> Path:
         """A name next to the file for a copy that is kept."""
@@ -255,11 +277,13 @@ class Shelf:
         except WrittenSince:
             self.database.query(self._group.load)
             self._save(rows)
+        self.file.changed()
 
     def _load(self, tx) -> list[tuple[str, dict]]:
         found = self._group.load(tx)[self._table.name]
-        name = "row_key" if self._scoped else "~key"
-        return [(fields.pop(name, key), fields) for key, fields in found]
+        if self._scoped:
+            return [(fields.pop("row_key", key), fields) for key, fields in found]
+        return [unnamed(key, fields, mark=_NAME) for key, fields in found]
 
     def _save(self, rows: list[tuple[str, dict]]) -> None:
         changes = self._changes(rows)
@@ -275,10 +299,8 @@ class Shelf:
                     yield key_for(f"{self.file.name}:{name}"), {**fields, "row_key": name}, None
                 else:
                     # The second row with a name gets another key from the mirror.
-                    key = key_for(name)
-                    plain = key == name and name not in seen
+                    yield *named(name, fields, mark=_NAME, say=name in seen), None
                     seen.add(name)
-                    yield key, fields if plain else {**fields, "~key": name}, None
         return self._group.changes({self._table.name: encoded()}, self.database.url.kind)
 
     def _copy_in(self, tx, path: Path) -> None:
@@ -354,12 +376,12 @@ class FolderShelf:
         def write(tx):
             state = self._state(tx, lock=True)
             self._put(tx, {name: fields})
-            self._mark(tx, state["digests"], {*state["ahead"], name})
+            self._mark(tx, state["digests"], {*state["ahead"], name}, {*state["damaged"]} - {name})
 
         self._path(name)
         self.move_in()
         reach(lambda: self.database.run(write))
-        self._damaged.discard(name)
+        self._changed(name)
 
     def remove(self, name: str) -> None:
         """Forget one file, and delete it and every copy that was kept of it."""
@@ -367,7 +389,7 @@ class FolderShelf:
             state = self._state(tx, lock=True)
             self._table.remove(tx, [key_for(name)])
             # The digest stays: a file that could not be deleted is not new.
-            self._mark(tx, state["digests"], {*state["ahead"]} - {name})
+            self._mark(tx, state["digests"], {*state["ahead"]} - {name}, {*state["damaged"]} - {name})
 
         path = self._path(name)
         self.move_in()
@@ -375,7 +397,12 @@ class FolderShelf:
         for kept in (path, *path.parent.glob(f"{glob.escape(path.name)}.database-*"),
                      *path.parent.glob(f"{glob.escape(path.name)}.replaced-*")):
             kept.unlink(missing_ok=True)
+        self._changed(name)
+
+    def _changed(self, name: str) -> None:
         self._damaged.discard(name)
+        if self.database.stopping:
+            _leave_again(self)
 
     def _path(self, name: str) -> Path:
         path = self.folder / f"{name}.json"
@@ -385,25 +412,28 @@ class FolderShelf:
 
     def _put(self, tx, files: dict[str, dict]) -> None:
         self._table.put(tx, [
-            self._table.encode(key, fields if key == name else {**fields, "~key": name}, tx.kind)
-            for name, fields in files.items() for key in (key_for(name),)])
+            self._table.encode(*named(name, fields, mark=_NAME), tx.kind) for name, fields in files.items()])
 
     def _select(self, tx, name: str | None = None) -> dict[str, dict]:
         rows = (self._table.select(tx) if name is None else
                 self._table.select(tx, f'WHERE "{self._table.key.name}" = ?', (key_for(name),)))
-        return {fields.pop("~key", key): fields for key, fields in map(self._table.decode, rows)}
+        return dict(unnamed(*self._table.decode(row), mark=_NAME) for row in rows)
 
     # -- moving in and out -----------------------------------------------------
 
     def _state(self, tx, *, lock: bool = False) -> dict[str, Any]:
         """What the marker says: `digests` of the files as they were last copied in or
-        written, and which rows are `ahead` of their file, all for one `folder`."""
+        written, which rows are `ahead` of their file, and which files were `damaged`,
+        all for one `folder`."""
         marker = tx.document(self.name, lock=lock)
-        return json.loads(marker[0]) if marker else {"folder": "", "digests": {}, "ahead": []}
+        return {"folder": "", "digests": {}, "ahead": [], "damaged": [],
+                **(json.loads(marker[0]) if marker else {})}
 
-    def _mark(self, tx, digests: dict[str, str], ahead: Iterable[str] = ()) -> None:
-        tx.put_document(self.name, json.dumps(
-            {"folder": str(self.folder), "digests": digests, "ahead": sorted(ahead)}))
+    def _mark(self, tx, digests: dict[str, str], ahead: Iterable[str],
+              damaged: Iterable[str]) -> None:
+        tx.put_document(self.name, json.dumps({
+            "folder": str(self.folder), "digests": digests, "ahead": sorted(ahead),
+            "damaged": sorted(damaged)}))
 
     def move_in(self) -> None:
         """Take over the files that are the current ones. Does nothing once it has worked.
@@ -439,7 +469,9 @@ class FolderShelf:
                 digest = hashlib.sha256(body).hexdigest()
                 if digest == digests.get(name):
                     continue
-                if name in held and path.stat().st_mtime <= marker[1]:
+                # What was damaged was never read, however old it is by now.
+                if (name in held and name not in state["damaged"]
+                        and path.stat().st_mtime <= marker[1]):
                     log.warning("%s is not what the database was filled from, but older than what the "
                                 "database holds now, so it is not used.", path.name)
                     continue
@@ -447,8 +479,7 @@ class FolderShelf:
                     raise ValueError("too large for the database")
                 fields = json.loads(body)
             except (OSError, ValueError):
-                damaged.add(name)
-                continue
+                fields = None
             if not isinstance(fields, dict):
                 damaged.add(name)
                 continue
@@ -473,7 +504,7 @@ class FolderShelf:
                 raise TablesUnavailable(
                     f"the database did not give back what was copied from {name}.json")
         self._mark(tx, {name: digest for name, digest in digests.items() if name not in gone},
-                   ahead - {*found, *gone})
+                   ahead - {*found, *gone}, damaged)
         return damaged
 
     def _keep(self, name: str, fields: dict) -> Path:
@@ -491,14 +522,16 @@ class FolderShelf:
     def leave(self) -> None:
         """Make the folder hold what the table holds, on an orderly stop."""
         def write(tx):
-            before, after = self._state(tx)["digests"], {}
+            before, after = self._state(tx, lock=True)["digests"], {}
             rows = self._select(tx)
             for name, fields in rows.items():
+                if name in self._damaged:
+                    continue
                 text = self._render(fields)
                 after[name] = hashlib.sha256(text.encode("utf-8")).hexdigest()
                 path = self._path(name)
                 on_disk = _digest(path)
-                if name in self._damaged or on_disk == after[name]:
+                if on_disk == after[name]:
                     continue
                 if on_disk not in ("", before.get(name)):
                     kept = path.with_name(f"{path.name}.replaced-{datetime.now(UTC):%Y%m%d-%H%M%S-%f}")
@@ -510,7 +543,7 @@ class FolderShelf:
                 # Only a file as this left it: any other was never copied in.
                 if name not in rows and _digest(self._path(name)) == digest:
                     self._path(name).unlink(missing_ok=True)
-            self._mark(tx, after)
+            self._mark(tx, after, (), self._damaged)
 
         if self._moved:
             self.database.run(write)

@@ -65,6 +65,32 @@ def key_for(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
+#: In a row that goes by a name: the row itself, when it has a field called like
+#: this or like the one that holds its name.
+_ROW = "~row"
+
+
+def named(name: str, fields: dict, *, mark: str = "~name", say: bool = False) -> tuple[str, dict]:
+    """The key and fields that `fields` is stored under.
+
+    The field `mark` holds the name where that cannot be the key as it is, and
+    with `say` always.
+    """
+    key = key_for(name)
+    if mark in fields or _ROW in fields:
+        return key, {mark: name, _ROW: fields}
+    return key, {**fields, mark: name} if say or key != name else fields
+
+
+def unnamed(key: str, fields: dict, *, mark: str = "~name") -> tuple[str, dict]:
+    """The name and fields `named` was given."""
+    if mark not in fields:
+        return key, fields
+    if _ROW in fields:
+        return fields[mark], fields[_ROW]
+    return fields[mark], {field: value for field, value in fields.items() if field != mark}
+
+
 def _parse_time(value: Any) -> datetime | None:
     """A UTC time written the way ROMarr writes them, or None."""
     try:
@@ -126,7 +152,8 @@ class Column:
         return value
 
 
-#: In `extra`: this row has no field of its own named like the primary key.
+#: In `extra`: True when the row has no field of its own named like the primary
+#: key, and the whole row when it has a field with this name.
 _NO_KEY = "~no-key"
 
 
@@ -204,6 +231,8 @@ class Table:
             for name, value in fields.items():
                 if name not in kept and not (name != self.key.name and self._is_default(name, value)):
                     extra[name] = value
+            if _NO_KEY in fields:
+                extra = {_NO_KEY: fields}
             values["extra"] = json.dumps(extra) if extra else None
         values[self.key.name] = key
         return tuple(values.get(c.name) for c in self.columns)
@@ -223,7 +252,10 @@ class Table:
                 fields[column.name] = column.from_db(value)
         if self.extra and row[-1] is not None:
             extra = json.loads(row[-1])
-            if extra.pop(_NO_KEY, False):
+            mark = extra.pop(_NO_KEY, False)
+            if isinstance(mark, dict):
+                return key, mark
+            if mark:
                 fields.pop(self.key.name, None)
             fields.update(extra)
         return key, fields
@@ -392,20 +424,29 @@ class MirrorGroup:
 
     def load(self, tx) -> dict[str, list[tuple[Any, dict]]]:
         """Every table's rows, in order, as keys and fields."""
-        self.marker = self.stored(tx)
-        found = {}
-        for name, mirror in self.mirrors.items():
-            table = mirror.table
-            rows = mirror.select(tx)
-            found[name] = [table.decode(row) for row in rows]
-            mirror.loaded((key, fields, row[1] if mirror.ordered else 0)
-                          for (key, fields), row in zip(found[name], rows, strict=True))
-        self.certain = True
-        return found
+        return self.loaded(*self.read(tx))
 
-    def stored(self, tx) -> dict[str, Any]:
+    def read(self, tx) -> tuple[dict[str, Any], dict[str, list[tuple[Any, dict, int]]]]:
+        """The marker, and every table's rows with their positions. Remembers nothing."""
+        marker, found = self.stored(tx), {}
+        for name, mirror in self.mirrors.items():
+            rows = mirror.select(tx)
+            found[name] = [(*mirror.table.decode(row), row[1] if mirror.ordered else 0)
+                           for row in rows]
+        return marker, found
+
+    def loaded(self, marker: dict[str, Any],
+               found: dict[str, list[tuple[Any, dict, int]]]) -> dict[str, list[tuple[Any, dict]]]:
+        """Take over what `read` returned, once all that belongs with it was read too."""
+        self.marker = marker
+        for name, rows in found.items():
+            self.mirrors[name].loaded(rows)
+        self.certain = True
+        return {name: [(key, fields) for key, fields, _ in rows] for name, rows in found.items()}
+
+    def stored(self, tx, *, lock: bool = False) -> dict[str, Any]:
         """The marker as the database has it; empty when it has none."""
-        row = tx.document(self.name)
+        row = tx.document(self.name, lock=lock)
         return json.loads(row[0]) if row else {}
 
     def changes(self, rows: dict[str, Iterable[Row]], kind: str) -> dict[str, Changes]:
@@ -416,13 +457,16 @@ class MirrorGroup:
     def write(self, tx, changes: dict[str, Changes], **marker: Any) -> dict[str, Any]:
         """Send `changes`, inside the caller's transaction; the new marker, for `saved`."""
         self.certain = False
-        if self.stored(tx).get("revision") != self.marker.get("revision"):
+        # Locked, and what is in it now is kept: an orderly stop notes there
+        # which file it wrote, without a new revision.
+        now = self.stored(tx, lock=True)
+        if now.get("revision") != self.marker.get("revision"):
             raise WrittenSince(self.name)
         for name, change in changes.items():
             table = self.mirrors[name].table
             table.remove(tx, change.remove)
             table.put(tx, change.put)
-        after = {**self.marker, **marker, "revision": self.marker.get("revision", 0) + 1}
+        after = {**now, **marker, "revision": now.get("revision", 0) + 1}
         tx.put_document(self.name, json.dumps(after))
         return after
 

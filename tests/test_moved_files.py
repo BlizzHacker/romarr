@@ -436,6 +436,92 @@ def test_a_damaged_file_in_a_folder_stays_until_it_is_replaced(folder, tmp_path,
     assert folder().get("a/bad") == {"title": "Now good"} == json.loads(path.read_text("utf-8"))
 
 
+def test_a_file_damaged_beside_its_row_is_protected_at_every_start(folder, tmp_path):
+    """The row is older than the damage, and must not come back in its place unasked."""
+    path = write(tmp_path, "a/one", {"title": "One"})
+    folder().leave()
+    write(tmp_path, "a/one", "{broken", after=5)
+    first = folder()
+    os.utime(path, (time.time() - 60,) * 2)
+    for _ in range(3):
+        with pytest.raises(OSError, match="cannot be read"):
+            first.get("a/one")
+        first.leave()
+        assert path.read_text(encoding="utf-8") == "{broken"
+        first = folder()
+    path.write_text('{"title": "Restored"}', encoding="utf-8")
+    os.utime(path, (time.time() - 3600,) * 2)
+    restored = folder()
+    assert restored.get("a/one") == {"title": "Restored"}
+    kept, = path.parent.glob("one.json.database-*")
+    assert json.loads(kept.read_text(encoding="utf-8")) == {"title": "One"}
+
+
+@pytest.mark.parametrize("content", [
+    {"~name": "other", "title": "x"}, {"~name": {"a": [1]}}, {"~row": {"title": "x"}, "n": 1},
+    {"~row": {}}, {"~no-key": True}, {"~key": "other"},
+], ids=repr)
+def test_a_file_with_fields_like_the_tables_own_keeps_its_name(folder, tmp_path, content):
+    write(tmp_path, "a/one", content)
+    write(tmp_path, "a/" + "x" * 250, content)
+    first = folder()
+    first.put("b/new", content)
+    assert first.all() == {"a/one": content, "a/" + "x" * 250: content, "b/new": content}
+    assert first.get("a/one") == content
+
+
+def test_a_replaced_file_stays_replaced_after_a_crash(folder, tmp_path):
+    path = write(tmp_path, "a/one", "{broken")
+    first = folder()
+    first.put("a/one", {"title": "New"})             # and no orderly stop
+    os.utime(path, (time.time() - 60,) * 2)
+    assert folder().get("a/one") == {"title": "New"}
+
+
+def test_a_late_change_does_not_take_its_own_file_for_another(shelf, tmp_path):
+    first = shelf()
+    first.load()
+    first.save([("a", {"title": "One"})])
+    first.database.stopping = True
+    first.leave()
+    first.save([("a", {"title": "Late"})])
+    assert "Late" in first.path.read_text(encoding="utf-8")
+    assert not list(first.path.parent.glob("*.replaced-*"))
+
+
+def test_two_threads_that_write_the_file_leave_the_newer_one(shelf, database_url, monkeypatch):  # noqa: F811
+    """The first has read the rows when the other changes them and writes the file too."""
+    if database_url.startswith("sqlite"):
+        pytest.skip("only one transaction at a time")
+    first = shelf()
+    first.load()
+    first.save([("a", {"title": "One"})])
+    first.database.stopping = True
+    copy_out, started = first.file._copy_out, []
+    other = threading.Thread(target=first.save, args=([("a", {"title": "Late"})],))
+
+    def slowly(tx, path):
+        copy_out(tx, path)
+        if not started:
+            started.append(1)
+            other.start()
+            other.join(1)
+
+    monkeypatch.setattr(first.file, "_copy_out", slowly)
+    first.leave()
+    other.join()
+    assert "Late" in first.path.read_text(encoding="utf-8")
+
+
+def test_a_change_to_a_folder_after_its_last_write_is_on_disk(folder, tmp_path):
+    first = folder()
+    first.put("a/one", {"title": "One"})
+    first.database.stopping = True
+    first.leave()
+    first.put("a/one", {"title": "Late"})
+    assert on_disk(tmp_path) == {"a/one.json": {"title": "Late"}}
+
+
 def test_a_folder_in_an_outage_is_not_empty(folder, tmp_path, monkeypatch):
     write(tmp_path, "a/one", {"title": "One"})
     first = folder()

@@ -285,6 +285,16 @@ def test_a_damaged_index_file_starts_empty(index, tmp_path, text, caplog):
     assert len(index()) == 1
 
 
+def test_a_hash_added_while_romarr_stops_is_in_the_file(index, tmp_path):
+    first = index()
+    first.load()
+    first._file.database.stopping = True
+    first.leave()
+    first.add("ab" * 20, "Super Metroid", "snes")
+    first.save()
+    assert "ab" * 20 in (tmp_path / "romarr-hashes.json").read_text(encoding="utf-8")
+
+
 def test_a_damaged_index_file_does_not_empty_the_table(index, tmp_path):
     first = index()
     first.add(sha(1), "Super Metroid", "snes")

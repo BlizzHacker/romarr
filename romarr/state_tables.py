@@ -54,7 +54,16 @@ from .store import (
     _rows,
     title_key,
 )
-from .tables import Changes, Column, MirrorGroup, Table, WrittenSince, key_for
+from .tables import (
+    Changes,
+    Column,
+    MirrorGroup,
+    Table,
+    WrittenSince,
+    key_for,
+    named,
+    unnamed,
+)
 
 log = logging.getLogger(__name__)
 
@@ -144,9 +153,6 @@ MAPS: dict[str, Table] = {
         "cover_lookups", Column("checked", "real"), Column("term"), Column("revision", "int"),
         key_is_field=False),
 }
-#: In a by-name row: the name, when it cannot be the key as it is. And the row
-#: itself, when it has a field called that.
-_NAME, _ROW = "~name", "~row"
 
 STATE_TABLES = (SETTINGS, *LISTS.values(), *MAPS.values(), HISTORY, QUEUE, WANTED, SWITCH_JOBS,
                 INDEXER_STATUS)
@@ -242,18 +248,22 @@ class StateTables:
 
         `event_ids` holds those events' ids, in the same order.
         """
-        return self._ask(lambda tx: self._load(tx, newest))
+        return self._loaded(*self._ask(lambda tx: self._read(tx, newest)))
 
-    def _load(self, tx, newest: int) -> dict:
+    def _read(self, tx, newest: int) -> tuple[tuple, list]:
+        """The tables' rows and the newest events. Remembers nothing: a later read may fail."""
         # The marker first: a save after this then makes `unchanged` false.
-        found = self._group.load(tx)
+        return self._group.read(tx), [HISTORY.decode(row) for row in reversed(
+            HISTORY.select(tx, 'ORDER BY "id" DESC LIMIT ?', (newest,)))]
+
+    def _loaded(self, read: tuple, events: list) -> dict:
+        """Take over what `_read` returned, as the JSON document has it."""
+        found = self._group.loaded(*read)
         settings = {name: row["value"] for name, row in _by_name(found[SETTINGS.name]).items()}
         settings |= {name: [fields for _, fields in found[table.name]]
                      for name, table in LISTS.items() if found[table.name]}
         settings |= {name: _by_name(found[table.name])
                      for name, table in MAPS.items() if found[table.name]}
-        events = [HISTORY.decode(row) for row in reversed(
-            HISTORY.select(tx, 'ORDER BY "id" DESC LIMIT ?', (newest,)))]
         self._next_event = (events[-1][0] if events else 0) + 1
         return {
             "settings": settings,
@@ -302,8 +312,9 @@ class StateTables:
             return self._save(store, document)
         except WrittenSince:
             log.info("The state tables were written since the last save; comparing all of them.")
-            held = self.database.query(lambda tx: self._load(tx, store.MAX_EVENTS))
+            held = self._loaded(*self.database.query(lambda tx: self._read(tx, store.MAX_EVENTS)))
             _recognise(store.events, _rows(held["events"], Event), held["event_ids"])
+            store.events[:] = _joined(store.events, with_ids(held))[-store.MAX_EVENTS:]
             return self._save(store, document)
 
     def _save(self, store: Store, document: str | None) -> bool:
@@ -375,7 +386,7 @@ class StateTables:
         def copy(tx):
             newest = max(store.MAX_EVENTS, len(store.events))
             if tx.document(MARKER):
-                before = self._load(tx, newest)
+                before = self._loaded(*self._read(tx, newest))
                 _keep_replaced(store.path, before)
                 _recognise(store.events, _rows(before["events"], Event), before["event_ids"])
             self._group.start_over(tx)
@@ -384,7 +395,7 @@ class StateTables:
             self._group.write(tx, self._changes(store), schema=sorted(SCHEMA),
                               document=_digest(document[0]) if document else "")
             HISTORY.put(tx, events)
-            after = self._load(tx, newest)
+            after = self._loaded(*self._read(tx, newest))
             if wrong := _differences(store, after, len(fresh)):
                 raise StateUnreadable(
                     f"The state database did not give back what was copied into it ({wrong}). "
@@ -518,6 +529,19 @@ def _recognise(events: list[Event], held: list[Event], ids: list[int]) -> None:
             event.row_id = 0
 
 
+def _joined(events: list[Event], held: list[Event]) -> list[Event]:
+    """`events`, once recognised, with those that only the table has in their places.
+
+    History reads the table for what is older than memory, so memory may not
+    lack one in between.
+    """
+    known = {event.row_id for event in events}
+    saved = [*(event for event in events if event.row_id),
+             *(event for event in held if event.row_id not in known)]
+    return [*sorted(saved, key=lambda event: event.row_id),
+            *(event for event in events if not event.row_id)]
+
+
 def _differences(store: Store, after: dict, fresh: int) -> str:
     """What of `store` the tables did not give back, or ""."""
     events = _rows(after["events"], Event)
@@ -567,15 +591,9 @@ def _list_rows(table: Table, rows: list[dict]) -> Iterable:
 def _named_rows(rows: dict[str, dict]) -> Iterable:
     """Rows that are looked up by name, with the name as the key."""
     for name, row in rows.items():
-        key = key_for(name)
-        if _NAME in row:
-            row = {_NAME: name, _ROW: row}
-        elif key != name:
-            row = {**row, _NAME: name}
-        yield key, row, None
+        yield *named(name, row), None
 
 
 def _by_name(rows: list[tuple[str, dict]]) -> dict[str, dict]:
     """What `_named_rows` was given."""
-    return {fields.get(_NAME, key): fields.get(_ROW) or {
-        field: value for field, value in fields.items() if field != _NAME} for key, fields in rows}
+    return dict(unnamed(key, fields) for key, fields in rows)

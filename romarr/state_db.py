@@ -385,6 +385,9 @@ class StateDatabase:
         # What this instance signs the owner row with, once it has claimed.
         self._signature = ""
         self._claimed = False
+        # Files that stand for tables are being written for the last time.
+        # What changes from now on writes them again (`MovedFile.changed`).
+        self.stopping = False
         self._ensure_table()
 
     # -- connection ---------------------------------------------------------

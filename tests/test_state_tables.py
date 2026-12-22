@@ -10,7 +10,7 @@ import threading
 
 import pytest
 
-from romarr import account_roles, soundtrack_records, state_tables
+from romarr import state_tables
 from romarr.state_db import DatabaseUnavailable, StateDatabase
 from romarr.state_tables import HISTORY, MARKER, STATE_TABLES, StateTables
 from romarr.store import (
@@ -132,7 +132,7 @@ def test_a_setting_that_is_removed_stays_removed(start):
 @pytest.mark.parametrize("value", [
     [], {}, None, "text", [1, 2], [{"id": "a"}, "text"], [{"no": "id"}, {"no": "id"}],
     [{"id": "a"}, {"id": "a", "x": 1}], [{"id": 7}], [{"id": "a", "position": 9, "extra": "e"}],
-    [{"id": "a", "name": None, "enable": 1, "type": ["x"]}],
+    [{"id": "a", "name": None, "enable": 1, "type": ["x"]}], [{"id": "a", "~no-key": True}],
 ], ids=repr)
 def test_a_list_setting_of_any_shape_comes_back(start, value):
     store = start()
@@ -144,6 +144,8 @@ def test_a_list_setting_of_any_shape_comes_back(start, value):
 @pytest.mark.parametrize("value", [
     {}, {"a": {}}, {"a": 1}, {"": {"game": "x"}}, {" a ": {"rating": 1}, "a": {"rating": 2}},
     {"k" * 4000: {"notes": "x"}}, {"a": {"~name": "b"}}, {"A": {}, "a": {}},
+    {"a": {"~row": {"rating": 5}, "notes": "keep"}}, {"k" * 4000: {"~row": {}, "~name": None}},
+    {"a": {"~no-key": True}},
 ], ids=lambda value: repr(value)[:40])
 def test_a_named_setting_of_any_shape_comes_back(start, value):
     store = start()
@@ -152,6 +154,13 @@ def test_a_named_setting_of_any_shape_comes_back(start, value):
     store.save(raise_on_error=True)
     again = start().settings
     assert again["game_meta"] == value and again["x" * 300] == value
+
+
+def test_rows_written_before_these_names_were_reserved_are_read_as_they_are():
+    from romarr.tables import named, unnamed
+    assert unnamed("a", {"~row": {"rating": 5}, "notes": "keep"}) == ("a", {"~row": {"rating": 5}, "notes": "keep"})
+    key, _ = named(" a ", {})
+    assert unnamed(key, {"rating": 1, "~name": " a "}) == (" a ", {"rating": 1})
 
 
 def test_any_order_of_changes_gives_the_same_state_as_the_file(start, tmp_path):
@@ -412,6 +421,66 @@ def test_a_state_that_came_back_is_written_whole(start):
     again = start()
     assert content(again)["wanted"] == content(first)["wanted"]
     assert [e.kind for e in again.events] == ["grabbed", "patched", "ignored", "imported"]
+
+
+def given_back(first: Store, *, kind: str = "ignored") -> None:
+    """A newer ROMarr took the database, saved an event, failed to start, and gave it back."""
+    second = Store(first.path, connect_like(first))
+    second.record(Event(kind, "Space Hunter", "snes"))
+    second.database.close()
+    StateDatabase.start_failed()
+
+
+def test_history_has_no_gap_after_the_state_came_back(start):
+    first = filled(start())
+    given_back(first)
+    first.record(Event("imported", "Mega Man X", "snes"))
+    kinds = ["imported", "ignored", "patched", "grabbed"]
+    assert [event["kind"] for event in first.history()] == kinds
+    assert sorted(kind for kind, _, _, count in first.history_counts() for _ in range(count)) == sorted(kinds)
+    assert [event.kind for event in start().events] == kinds[::-1]
+
+
+def test_a_failed_look_at_what_came_back_loses_no_event(start, monkeypatch):
+    """The event this ROMarr adds was numbered like the one the other saved."""
+    first = filled(start())
+    given_back(first)
+    select = state_tables.Table.select
+
+    def lost(self, *args):
+        if self is HISTORY:
+            raise ConnectionError("server closed the connection unexpectedly")
+        return select(self, *args)
+
+    monkeypatch.setattr(state_tables.Table, "select", lost)
+    first.record(Event("imported", "Mega Man X", "snes"))              # not saved
+    monkeypatch.undo()
+    first.save(raise_on_error=True)
+    assert [event.kind for event in start().events] == ["grabbed", "patched", "ignored", "imported"]
+
+
+def test_a_durable_event_that_fails_leaves_what_came_back(start, monkeypatch):
+    first = filled(start())
+    given_back(first)
+    monkeypatch.setattr(state_tables.Table, "put", lambda *_args: 1 / 0)
+    with pytest.raises(OSError, match="ZeroDivisionError"):
+        first.record(Event("imported", "Mega Man X", "snes"), durable=True)
+    monkeypatch.undo()
+    assert [event["kind"] for event in first.history()] == ["ignored", "patched", "grabbed"]
+
+
+def test_a_change_after_the_last_save_reaches_an_older_version(start, tmp_path, database_url):  # noqa: F811
+    """A job may still be running when ROMarr stops."""
+    store = filled(start())
+    store.close()
+    store.want("Space Hunter", "snes")
+    database = connect(database_url)
+    try:
+        wanted = json.loads(database.read())["wanted"]
+    finally:
+        database.close()
+    assert "Space Hunter" in [row["game"] for row in wanted]
+    assert content(start()) == content(store)
 
 
 def connect_like(store: Store) -> StateDatabase:
