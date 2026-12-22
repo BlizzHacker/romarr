@@ -77,3 +77,43 @@ def test_nzbget_records_last_job_id_for_queue_tracking():
     resp.json.return_value = {"result": [{"NZBID": 42, "NZBName": "Renamed", "Status": "SUCCESS/ALL", "DestDir": "/dl/42"}]}
     done = client.completed()
     assert len(done) == 1 and done[0]["id"] == "42"
+
+
+def test_interactive_search_surfaces_browser_download_plugins(tmp_path: Path, monkeypatch):
+    lib = tmp_path / "library"
+    dats = tmp_path / "dats"
+    lib.mkdir()
+    dats.mkdir()
+    svc = ROMarr({
+        "ROMARR_DATA": str(tmp_path / "romarr.json"),
+        "LIBRARY_PATH": str(lib),
+        "DAT_PATH": str(dats),
+        "ROMARR_AUTH": "disabled",
+    }, defer_dats=True)
+
+    rows = [
+        {
+            "plugin": "theromdepot",
+            "source_id": "gba-1",
+            "title": "Metroid Fusion (USA)",
+            "platform": "gba",
+            "size_bytes": 8388608,
+            "url": "https://theromdepot.com/api/download/GBA/Metroid%20Fusion.zip",
+            "extra": {"downloadable": "browser", "login_required": "true"},
+        }
+    ]
+    monkeypatch.setattr(svc, "_hub_enabled", lambda: True)
+    monkeypatch.setattr(hub, "searchable_plugins", lambda: ["theromdepot"])
+    monkeypatch.setattr(hub, "search", lambda *a, **k: (rows, ""))
+    monkeypatch.setattr(hub, "resolve_torrents", lambda r: r)
+
+    # Automated search still excludes browser-session rows
+    assert svc._hub_releases("Metroid Fusion", None) == []
+
+    # Interactive search surfaces them with protocol='browser' and safe info_url
+    interactive = svc._hub_releases("Metroid Fusion", None, include_browser=True)
+    assert len(interactive) == 1
+    assert interactive[0].protocol == "browser"
+    assert interactive[0].download_url == ""
+    assert interactive[0].info_url == "https://theromdepot.com/api/download/GBA/Metroid%20Fusion.zip"
+    assert "Open Download ↗" in ui.JS
