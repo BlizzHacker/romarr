@@ -19,8 +19,11 @@ ROMARR_TEST_DB_TLS_DIR and the ports below are set.
 """
 from __future__ import annotations
 
+import json
 import os
 import ssl
+import threading
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -35,7 +38,12 @@ try:
 except ImportError:  # pragma: no cover - only without the driver
     psycopg = None
 
-from romarr.state_db import DatabaseUnavailable, StateDatabase, parse_url
+from romarr.state_db import (
+    DatabaseTakenOver,
+    DatabaseUnavailable,
+    StateDatabase,
+    parse_url,
+)
 
 _PORTS = ("MARIADB_TLS_PORT", "MARIADB_WRONGHOST_PORT", "MARIADB_PLAIN_PORT",
           "POSTGRES_TLS_PORT", "POSTGRES_WRONGHOST_PORT", "POSTGRES_PLAIN_PORT")
@@ -93,6 +101,78 @@ def _round_trip(url: str) -> None:
     db = StateDatabase(parse_url(url))
     db.write('{"tls": true}')
     assert db.read() == '{"tls": true}'
+
+
+def _one_writer(url: str) -> None:
+    """Several instances on one database: the last to claim it owns it, whole and alone."""
+    def leave(database):
+        StateDatabase._starting = database
+        StateDatabase.start_failed()
+
+    first, second = StateDatabase(parse_url(url)), StateDatabase(parse_url(url))
+    first.claim()
+    first.write('{"by": "first"}')
+    assert second.claim() == '{"by": "first"}'
+    with pytest.raises(DatabaseTakenOver):
+        first.write('{"by": "first, late"}')
+    second.write('{"by": "second"}')
+    assert first.read() == '{"by": "second"}'
+    leave(second)
+    with pytest.raises(DatabaseTakenOver):
+        second.write('{"by": "second, late"}')
+    first.write('{"by": "first again"}')
+    assert second.read() == '{"by": "first again"}'
+
+    # Several first claims at once, on a database nobody has signed: none of
+    # the signatures may be lost, so when the others leave the rest still owns it.
+    failures = []
+
+    def claim_first(database):
+        try:
+            database.claim()
+        except Exception as err:  # noqa: BLE001 - reported by the assertion below
+            failures.append(err)
+
+    for _ in range(10):
+        con = first._connect()
+        con.cursor().execute("DELETE FROM romarr_state WHERE id = 'owner'")
+        con.commit()
+        con.close()
+        starting = [StateDatabase(parse_url(url)) for _ in range(4)]
+        threads = [threading.Thread(target=claim_first, args=(db,)) for db in starting]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(30)
+        assert not failures, repr(failures)
+        for database in starting[1:]:
+            leave(database)
+        assert starting[0].owned()
+    first = starting[0]
+
+    # Writers racing a claim: whatever the new owner was shown is what stays.
+    stop = threading.Event()
+
+    def keep_writing():
+        count = 0
+        while not stop.is_set():
+            count += 1
+            try:
+                first.write(json.dumps({"n": count}))
+            except DatabaseTakenOver:
+                return
+
+    writer = threading.Thread(target=keep_writing)
+    writer.start()
+    try:
+        time.sleep(0.2)
+        third = StateDatabase(parse_url(url))
+        shown = third.claim()
+        writer.join(10)
+        assert not writer.is_alive()
+        assert third.read() == shown
+    finally:
+        stop.set()
 
 
 # -- MariaDB (PyMySQL) ---------------------------------------------------------
@@ -189,6 +269,10 @@ def test_mariadb_preferred_still_connects_to_a_server_without_tls(mysql_driver):
     _round_trip(_url("mariadb", _port("MARIADB_PLAIN_PORT"), "ssl-mode=PREFERRED"))
 
 
+def test_mariadb_has_one_writer_at_a_time(mysql_driver):
+    _one_writer(_url("mariadb", _port("MARIADB_TLS_PORT"), "ssl-mode=REQUIRED"))
+
+
 # -- PostgreSQL (psycopg) ------------------------------------------------------
 
 @pytest.fixture(scope="module")
@@ -254,3 +338,7 @@ def test_postgres_verify_ca_accepts_a_certificate_for_another_host(pg_driver):
 def test_postgres_server_without_tls_is_refused_before_login(pg_driver, query):
     message = _pg_tls_failure(_port("POSTGRES_PLAIN_PORT"), query.format(ca=_cert("ca.pem")))
     assert "server does not support SSL" in message, message
+
+
+def test_postgres_has_one_writer_at_a_time(pg_driver):
+    _one_writer(_url("postgresql", _port("POSTGRES_TLS_PORT"), "sslmode=require"))

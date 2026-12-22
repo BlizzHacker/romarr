@@ -1685,7 +1685,9 @@ class ROMarr:
         self._switch_reconcile_offset = 0
         self._switch_reconcile_thread: threading.Thread | None = None
         self.play_time = PlayTime(self.play_journal, self._play_time_enabled)
-        self.scheduler = Scheduler()
+        # An instance another ROMarr has replaced works from rows that are no
+        # longer current and cannot save what it does.
+        self.scheduler = Scheduler(paused=self.store.replaced)
 
         def download_job(action):
             def run():
@@ -3604,7 +3606,10 @@ class ROMarr:
                 "recommended_library_kind": "folder" if profile == "lite" else "romm"}
 
     def _automatic_downloads_allowed(self) -> bool:
-        return self.effective_install_profile()["automatic_downloads"]
+        # Asked again at each hand-off: another ROMarr may have taken over
+        # since the job that is asking began.
+        return (self.effective_install_profile()["automatic_downloads"]
+                and not self.store.replaced())
 
     def setup_status(self) -> dict:
         """A quick setup checklist, without probing services or returning secrets."""
@@ -4917,11 +4922,24 @@ class ROMarr:
         off meanwhile is not sent: it gets the result a refusal would, without
         contacting the indexer. A grab chosen by hand is sent regardless.
         `_submit_grab` calls this after the request's dispatch claim, so
-        nothing that waits on the store comes between it and the fetch.
+        only the ownership check comes between it and the fetch.
+
+        That check is last because the search and the pacing can both outlast
+        a takeover, and a replaced ROMarr could not record the download.
         """
         pacer = getattr(self, "grab_pacer", None)
         if pacer is not None:
             pacer.start(getattr(pick, "download_url", ""))
+        if not manual and self.store.replaced():
+            # Nothing is recorded: the state is the other instance's now. Only
+            # memory says the request waits again, for when that one fails to
+            # start and gives the database back.
+            if external_request_id:
+                self.store.update_seerr_request(external_request_id, status="searching",
+                                                only_if_not_cancelled=True)
+            return {"ok": False, "release": pick.title, "seeders": pick.seeders,
+                    "error": "Another ROMarr has taken over the state database; "
+                             "the release was not requested."}
         status = getattr(self, "indexer_status", None)
         indexer = getattr(pick, "indexer", "") or ""
         waiting = status.blocked_for(indexer) if status is not None and not manual else 0
@@ -13500,6 +13518,7 @@ class ROMarr:
         database = getattr(self.store, "database", None)
         return {"state": state_db.describe(database.url if database is not None else None),
                 "state_env": state_db.ENV_VAR,
+                "taken_over": self.store.replaced(),
                 "cache": shared_cache.shared().status()}
 
     def stats_summary(self) -> dict:
@@ -23028,6 +23047,18 @@ def _mdm_status() -> dict:
 
 
 def serve(port: int = 6868, env: dict[str, str] | None = None):
+    """Run ROMarr until it is told to stop."""
+    from .state_db import StateDatabase
+    try:
+        _serve(port, env)
+    except BaseException:
+        StateDatabase.start_failed()
+        raise
+
+
+def _serve(port: int, env: dict[str, str] | None):
+    """Start up and serve; `serve` undoes a start that fails."""
+    from .state_db import StateDatabase
     service = ROMarr(env, defer_dats=True)
     # Reconcile integration rows that were mid-dispatch when the server
     # died: if the external platform still wants them, reset to searching
@@ -23101,6 +23132,7 @@ def serve(port: int = 6868, env: dict[str, str] | None = None):
                 authenticated=service.auth.enabled and service.claimed,
                 tls_requested=bool(cert or key))
         service.discord_bot.start()
+        StateDatabase.start_finished()
         httpd.serve_forever()
     finally:
         if advertisement is not None:

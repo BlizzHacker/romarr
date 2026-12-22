@@ -82,7 +82,9 @@ class Scheduler:
     #: Return to the normal interval if a cooldown keeps deferring the job.
     MAX_DELAYED_RETRIES = 3
 
-    def __init__(self):
+    def __init__(self, paused=lambda: False):
+        #: Asked before each job that is due; while true none starts by itself.
+        self._paused = paused
         self._jobs: list[Job] = []
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -118,7 +120,7 @@ class Scheduler:
         if not job._run_lock.acquire(blocking=False):
             return
         try:
-            if self._due(job):
+            if self._due(job) and not self._paused():
                 self._run(job)
         finally:
             job._run_lock.release()
