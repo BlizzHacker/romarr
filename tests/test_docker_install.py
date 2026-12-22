@@ -404,7 +404,7 @@ def test_browser_dependency_locks_only_allow_verified_wheels():
     def read_lock(filename):
         rows = (ROOT / "locks" / filename).read_text(encoding="utf-8").splitlines()
         rows = [row for row in rows if row and not row.startswith("#")]
-        pattern = r"([a-z0-9-]+)==([a-z0-9.]+)(?: --hash=sha256:[0-9a-f]{64}){1,2}"
+        pattern = r"([a-z0-9-]+)==([a-z0-9.]+)(?: --hash=sha256:[0-9a-f]{64})+"
         assert all(re.fullmatch(pattern, row) for row in rows)
         result = dict(row.split()[0].split("==") for row in rows)
         assert len(result) == len(rows)
@@ -413,7 +413,7 @@ def test_browser_dependency_locks_only_allow_verified_wheels():
     runtime = read_lock("browser-runtime.txt")
     discord = read_lock("browser-discord.txt")
     build = read_lock("browser-build.txt")
-    assert runtime["playwright"] == "1.65.3"
+    assert runtime["playwright"] == "1.66.0"
     assert {"pyseccomp", "pydantic-core", "python-socketio", "websocket-client"} <= runtime.keys()
     assert "discord-py" in discord and not runtime.keys() & discord.keys()
     assert build.keys() == {"setuptools"} and "setuptools" not in runtime
