@@ -4763,6 +4763,21 @@ function wireGamePatches(d,current){
     finally{if(current())controls.forEach(control=>control.disabled=false);}
   };
 }
+// Add a game to Wanted from its page. A search waits on every indexer, so the
+// buttons lock and `status` shows progress until the answer arrives.
+async function addWanted(body,buttons,status,current){
+  buttons.forEach(button=>button.disabled=true);
+  if(body.search)status.innerHTML='<span class="update-check-icon" data-state="checking" aria-hidden="true" style="display:inline-block;vertical-align:-2px;margin-right:6px"></span><span class="help">Searching indexers…</span>';
+  const result=await j('/api/v1/wanted/add',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify(body)}).catch(()=>({ok:false,error:body.search?
+      'ROMarr did not answer. The search may still be running.':'Could not save'}));
+  refreshCounts();if(!current())return;
+  const message=result.ok?(result.search?.ok?'Download started':body.search?'No release yet; monitoring is on':'Saved to wishlist'):result.error||'Could not save';
+  toast(message);
+  if(result.ok){go(ROUTE_SPEC);return;}
+  status.textContent=message;
+  buttons.forEach(button=>button.disabled=false);
+}
 const localDemandOrigin=()=>location.hostname==='127.0.0.1'&&location.protocol==='https:';
 RENDER.game=async()=>{
   const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;
@@ -4814,7 +4829,8 @@ RENDER.game=async()=>{
       <span class="help" role="status"></span></span>
     ${!d.in_library?'<button class="btn" id="game-add">Monitor and search now</button><button class="btn ghost" id="game-wish">Save to wishlist</button>':''}
     ${w?`<button class="btn ghost" id="game-monitor" aria-pressed="${w.monitored}">${w.monitored?'Pause monitoring':'Resume monitoring'}</button>`:''}
-    <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button></div>
+    <button class="btn ghost" id="game-search">Interactive search</button><button class="btn ghost" id="game-notes">Status, rating and notes</button>
+    ${!d.in_library?'<span class="help" role="status" id="game-add-status"></span>':''}</div>
     <p class="help">${esc(it.summary||d.identity?.summary||'')}</p>
     ${metadataCredit(d.identity)}</div>
     ${d.tag_id?`<section class="card" id="game-tags" aria-labelledby="game-tags-title">
@@ -4918,12 +4934,8 @@ RENDER.game=async()=>{
   if(romm){const url=gameDetailURL(d.romm_url);if(url)romm.href=url;else romm.remove();}
   $('#game-notes').onclick=()=>shelfEditor({name:d.title,platform:it.platform||d.platform},d.meta||{});
   $('#game-search').onclick=()=>{go('search');$('#s-name').value=d.title;$('#s-plat').value=d.platform;$('#s-plat').dispatchEvent(new Event('change'));$('#s-go').click();};
-  const save=async(monitored,search)=>{
-    const r=await j('/api/v1/wanted/add',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({game:d.title,platform:d.platform,monitored,search})});
-    refreshCounts();if(!current())return;
-    toast(r.ok?(r.search?.ok?'Download started':search?'No release yet; monitoring is on':'Saved to wishlist'):r.error||'Could not save');
-    go(ROUTE_SPEC);
-  };
+  const save=(monitored,search)=>addWanted({game:d.title,platform:d.platform,monitored,search},
+    [$('#game-add'),$('#game-wish')],$('#game-add-status'),current);
   $('#game-add')?.addEventListener('click',()=>save(true,true));
   $('#game-wish')?.addEventListener('click',()=>save(false,false));
   $('#game-monitor')?.addEventListener('click',async()=>{
@@ -4948,17 +4960,15 @@ function gameOtherPlatformsCard(d){
       <label class="help" for="game-other-plat" style="margin:0">Add on</label>
       <select id="game-other-plat">${choices.map(p=>`<option value="${esc(p.slug)}">${esc(p.name)}</option>`).join('')}</select>
       <button class="btn ghost" id="game-other-add">Monitor and search</button>
-      <button class="btn ghost" id="game-other-wish">Save to wishlist</button></div>`:''}</div>`;
+      <button class="btn ghost" id="game-other-wish">Save to wishlist</button>
+      <span class="help" role="status" id="game-other-status"></span></div>`:''}</div>`;
 }
 function wireOtherPlatforms(d,current){
-  const add=async(monitored,search)=>{
-    const platform=$('#game-other-plat')?.value;
+  const add=(monitored,search)=>{
+    const select=$('#game-other-plat'), platform=select?.value;
     if(!platform)return;
-    const r=await j('/api/v1/wanted/add',{method:'POST',headers:{'content-type':'application/json'},
-      body:JSON.stringify({game:d.title,platform,monitored,search})}).catch(()=>({ok:false}));
-    refreshCounts();if(!current())return;
-    toast(r.ok?(r.search?.ok?'Download started':search?'No release yet; monitoring is on':'Saved to wishlist'):r.error||'Could not save');
-    if(r.ok)go(ROUTE_SPEC);
+    return addWanted({game:d.title,platform,monitored,search},
+      [select,$('#game-other-add'),$('#game-other-wish')],$('#game-other-status'),current);
   };
   $('#game-other-add')?.addEventListener('click',()=>add(true,true));
   $('#game-other-wish')?.addEventListener('click',()=>add(false,false));
