@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import base64
+import socket
 from unittest.mock import MagicMock
 
 import pytest
+import requests
 
 from romarr import downloaders
 from romarr.downloaders import NZBGet, NzbgetConfig
-from romarr.hydra import HydraSourceConfig, HydraSource, SourceError
+from romarr.hydra import HydraSourceConfig, HydraSource, SourceError, library_sources
 
 
 def test_nzbget_follows_prowlarr_redirect_to_public_indexer_and_uploads_bytes(monkeypatch):
@@ -35,7 +37,7 @@ def test_nzbget_follows_prowlarr_redirect_to_public_indexer_and_uploads_bytes(mo
     monkeypatch.setattr(
         downloaders.socket,
         "getaddrinfo",
-        lambda host, port: [(downloaders.socket.AF_INET, 1, 6, "", ("93.184.216.34", 0))],
+        lambda host, port, **kw: [(downloaders.socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", port or 443))],
     )
 
     client = NZBGet(NzbgetConfig(base_url="http://127.0.0.1:6789"), session=sess)
@@ -77,11 +79,76 @@ def test_hydra_retries_with_browser_headers_on_403():
     assert "Mozilla/5.0" in second_ua
 
 
+def test_nzbget_pins_validated_public_ip_against_dns_rebinding(monkeypatch):
+    """Redirect validation resolves once and dials only that public IP even if DNS rebinds to loopback."""
+    lookups = {"count": 0}
+
+    def fake_getaddrinfo(host, port, *args, **kwargs):
+        lookups["count"] += 1
+        if lookups["count"] == 1:
+            return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("93.184.216.34", port or 80))]
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", port or 80))]
+
+    dialed = []
+
+    class _FakeSocket:
+        def __init__(self, family, kind, proto):
+            pass
+
+        def settimeout(self, timeout):
+            pass
+
+        def connect(self, address):
+            dialed.append(address)
+            raise OSError("sentinel stop after verifying pinned address")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(downloaders.socket, "getaddrinfo", fake_getaddrinfo)
+    monkeypatch.setattr(downloaders.socket, "socket", _FakeSocket)
+
+    r1 = MagicMock()
+    r1.status_code = 302
+    r1.headers = {"Location": "http://rebind.example/download.nzb"}
+
+    real_session = requests.Session()
+    monkeypatch.setattr(real_session, "get", lambda *a, **kw: r1)
+
+    client = NZBGet(NzbgetConfig(base_url="http://127.0.0.1:6789"), session=real_session)
+    client.allowed_origins_provider = lambda: ["http://192.168.1.228:9696"]
+
+    res = downloaders._fetch_nzb_for_upload(
+        real_session,
+        "http://192.168.1.228:9696/9/download?apikey=abc",
+        timeout=5,
+        client_name="nzbget",
+        redirect_allowed=client._resolve_redirect,
+    )
+    assert res is None
+    assert lookups["count"] == 1
+    assert dialed == [("93.184.216.34", 80)]
+
+
 def test_hydra_raises_clear_source_error_when_403_persists():
     r403 = MagicMock()
     r403.status_code = 403
+    r403.raise_for_status.side_effect = requests.HTTPError("403 Forbidden", response=r403)
     sess = MagicMock()
     sess.get.return_value = r403
     src = HydraSource(HydraSourceConfig(name="FitGirl", url="https://hydralinks.cloud/sources/fitgirl.json"), session=sess)
     with pytest.raises(SourceError, match="HTTP 403"):
-        src._download("https://hydralinks.cloud/sources/fitgirl.json")
+        src._fetch()
+
+
+def test_hydra_library_sources_raises_source_error_on_persistent_403():
+    from romarr import hydra as hydra_mod
+    hydra_mod._LIBRARY_CACHE.clear()
+    r403 = MagicMock()
+    r403.status_code = 403
+    r403.raise_for_status.side_effect = requests.HTTPError("403 Forbidden", response=r403)
+    sess = MagicMock()
+    sess.get.return_value = r403
+    with pytest.raises(SourceError, match="HTTP 403"):
+        library_sources(session=sess)
+    assert sess.get.call_count == 2

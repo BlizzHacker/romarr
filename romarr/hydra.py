@@ -360,11 +360,6 @@ class HydraSource:
                 url, timeout=self._config.timeout, stream=True,
                 headers=dict(_HYDRA_BROWSER_HEADERS))
         try:
-            if getattr(response, "status_code", None) == 403:
-                raise SourceError(
-                    f"{self.name} returned HTTP 403 (blocked by host/Cloudflare WAF). "
-                    "Retry later, switch VPN exit IP, or use a raw GitHub mirror URL."
-                )
             response.raise_for_status()
             declared = int(response.headers.get("Content-Length") or 0)
             if declared > MAX_SOURCE_BYTES:
@@ -614,12 +609,16 @@ def library_sources(*, query: str = "", session=None, timeout: int = 30) -> list
         http = session or requests
         rows, page = [], 1
         while page <= 20:
-            response = http.get(LIBRARY_API, params={"page": page, "limit": 100},
-                                timeout=timeout, headers={"User-Agent": "ROMarr"})
-            if getattr(response, "status_code", None) == 403:
+            try:
                 response = http.get(LIBRARY_API, params={"page": page, "limit": 100},
-                                    timeout=timeout, headers=dict(_HYDRA_BROWSER_HEADERS))
-            response.raise_for_status()
+                                    timeout=timeout, headers={"User-Agent": "ROMarr"})
+                if getattr(response, "status_code", None) == 403:
+                    response = http.get(LIBRARY_API, params={"page": page, "limit": 100},
+                                        timeout=timeout, headers=dict(_HYDRA_BROWSER_HEADERS))
+                response.raise_for_status()
+            except requests.RequestException as err:
+                raise SourceError(explain_request_error(
+                    err, LIBRARY_API, timeout)) from None
             body = response.json()
             for item in body.get("sources") or []:
                 url = str(item.get("url") or "").strip()

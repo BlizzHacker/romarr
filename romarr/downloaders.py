@@ -50,6 +50,9 @@ from urllib.parse import unquote, urljoin, urlparse, urlsplit
 from urllib.robotparser import RobotFileParser
 
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 
 from .mdm import (
     LedgerUnreadable,
@@ -226,24 +229,120 @@ def _gunzip_bounded(data: bytes, limit: int) -> bytes:
 _MAX_NZB_REDIRECTS = 5
 
 
-def _get_checking_redirects(get_fn, url: str, *, timeout: float, allowed):
+def _resolve_public_addresses(url: str) -> list | None:
+    """Resolve ``url`` once and return stream addresses only if every IP is global."""
+    try:
+        parts = urlsplit(str(url or ""))
+        if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+            return None
+        host = parts.hostname
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+        try:
+            addr = ipaddress.ip_address(host)
+            if not addr.is_global:
+                return None
+            family = socket.AF_INET6 if addr.version == 6 else socket.AF_INET
+            sockaddr = (str(addr), port, 0, 0) if addr.version == 6 else (str(addr), port)
+            return [(family, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", sockaddr)]
+        except ValueError:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            if not infos:
+                return None
+            if not all(ipaddress.ip_address(info[4][0]).is_global for info in infos):
+                return None
+            return list(infos)
+    except (ValueError, OSError):
+        return None
+
+
+def _make_pinned_adapter(pinned_addresses: list) -> HTTPAdapter:
+    """HTTPAdapter whose connections dial only ``pinned_addresses`` (no re-lookup)."""
+    def _dial_pinned(conn):
+        last = None
+        for family, kind, protocol, _, address in pinned_addresses:
+            sock = socket.socket(family, kind, protocol)
+            try:
+                sock.settimeout(conn.timeout)
+                sock.connect(address)
+                return sock
+            except OSError as exc:
+                last = exc
+                sock.close()
+        raise OSError("Pinned redirect target connection failed") from last
+
+    class _PinnedHTTPConnection(HTTPConnection):
+        def _new_conn(self):
+            return _dial_pinned(self)
+
+    class _PinnedHTTPSConnection(HTTPSConnection):
+        def _new_conn(self):
+            return _dial_pinned(self)
+
+    class _PinnedHTTPPool(HTTPConnectionPool):
+        ConnectionCls = _PinnedHTTPConnection
+
+    class _PinnedHTTPSPool(HTTPSConnectionPool):
+        ConnectionCls = _PinnedHTTPSConnection
+
+    class _PinnedAdapter(HTTPAdapter):
+        def init_poolmanager(self, *args, **kwargs):
+            super().init_poolmanager(*args, **kwargs)
+            self.poolmanager.pool_classes_by_scheme = dict(
+                self.poolmanager.pool_classes_by_scheme
+            )
+            self.poolmanager.pool_classes_by_scheme["http"] = _PinnedHTTPPool
+            self.poolmanager.pool_classes_by_scheme["https"] = _PinnedHTTPSPool
+
+    return _PinnedAdapter()
+
+
+def _get_checking_redirects(get_fn, url: str, *, timeout: float, allowed,
+                            use_pinned_session: bool = False):
     """GET ``url``, following a redirect only where ``allowed(target)`` says so.
+
+    ``allowed(target)`` may return ``False`` (block), ``True`` (allow via caller
+    session), or a non-empty list of validated ``getaddrinfo`` tuples to pin the
+    next hop's TCP connection against DNS rebinding.
 
     Returns the final response, or None when a redirect goes somewhere not
     allowed (or there are too many): the caller then hands over the URL.
     """
     current = url
+    pinned_addrs: list | None = None
     for _ in range(_MAX_NZB_REDIRECTS + 1):
-        response = get_fn(current, timeout=timeout, stream=True, allow_redirects=False)
+        if pinned_addrs and use_pinned_session:
+            pinned_session = requests.Session()
+            pinned_session.trust_env = False
+            adapter = _make_pinned_adapter(pinned_addrs)
+            pinned_session.mount("http://", adapter)
+            pinned_session.mount("https://", adapter)
+            try:
+                response = pinned_session.get(
+                    current, timeout=timeout, stream=True, allow_redirects=False
+                )
+            except Exception:
+                pinned_session.close()
+                raise
+            # Keep pinned_session alive until caller closes response on return;
+            # on redirect we close it below.
+            active_pinned = pinned_session
+        else:
+            active_pinned = None
+            response = get_fn(current, timeout=timeout, stream=True, allow_redirects=False)
         status = int(getattr(response, "status_code", 200) or 200)
         location = str((getattr(response, "headers", None) or {}).get("Location") or "").strip()
         if status not in (301, 302, 303, 307, 308) or not location:
             return response
         with suppress(Exception):
             response.close()
+        if active_pinned is not None:
+            with suppress(Exception):
+                active_pinned.close()
         current = urljoin(current, location)
-        if not allowed(current):
+        decision = allowed(current)
+        if not decision:
             return None
+        pinned_addrs = decision if isinstance(decision, list) else None
     return None
 
 
@@ -285,8 +384,10 @@ def _fetch_nzb_for_upload(
         if redirect_allowed is None:
             response = get_fn(url, timeout=timeout, stream=True)
         else:
-            response = _get_checking_redirects(get_fn, url, timeout=timeout,
-                                               allowed=redirect_allowed)
+            response = _get_checking_redirects(
+                get_fn, url, timeout=timeout, allowed=redirect_allowed,
+                use_pinned_session=isinstance(session, requests.Session),
+            )
             if response is None:
                 log.warning("%s: the nzb link redirects outside the configured indexers; "
                             "handing over the url", client_name)
@@ -628,30 +729,23 @@ class NZBGet:
             return False
         return any(_origin_key(str(origin)) == target for origin in origins)
 
-    def _redirect_allowed(self, url: str) -> bool:
+    def _resolve_redirect(self, url: str) -> bool | list:
         """Allow redirects from a trusted Prowlarr/indexer URL to configured or public hosts.
 
         Prowlarr's /download endpoint redirects to the upstream Usenet indexer
         (for example api.nzbgeek.info). Rejecting that redirect forced NZBGet
         to receive Prowlarr's unreachable LAN URL (#769). Private, loopback, and
-        link-local targets outside configured origins remain blocked for SSRF safety.
+        link-local targets outside configured origins remain blocked for SSRF safety,
+        and public targets return their validated addresses so the connection is
+        pinned against DNS rebinding.
         """
         if self._fetches(url):
             return True
-        try:
-            parts = urlsplit(str(url or ""))
-            if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
-                return False
-            host = parts.hostname
-            try:
-                return ipaddress.ip_address(host).is_global
-            except ValueError:
-                infos = socket.getaddrinfo(host, None)
-                if not infos:
-                    return False
-                return all(ipaddress.ip_address(info[4][0]).is_global for info in infos)
-        except (ValueError, OSError):
-            return False
+        addrs = _resolve_public_addresses(url)
+        return addrs if addrs else False
+
+    def _redirect_allowed(self, url: str) -> bool:
+        return bool(self._resolve_redirect(url))
 
     #: The NZBID returned by the last successful `add` on this thread, or "".
     @property
@@ -715,7 +809,7 @@ class NZBGet:
         try:
             data = _fetch_nzb_for_upload(self._session, url, timeout=self._config.timeout,
                                          client_name="nzbget",
-                                         redirect_allowed=self._redirect_allowed)
+                                         redirect_allowed=self._resolve_redirect)
         except NzbDownloadRefused as refused:
             self._added.refusal = refused.refusal
             return False
