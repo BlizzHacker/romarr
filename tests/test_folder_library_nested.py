@@ -1,6 +1,7 @@
 """Folder libraries: the platform is the folder under the root, a folder inside
 a platform is one game, and an emulator's own storage is not a game (#324)."""
 import os
+from pathlib import Path
 
 from romarr.libraries import FolderConfig, FolderLibrary
 
@@ -167,3 +168,44 @@ def test_genesis_bin_cartridges_in_a_grouping_folder_stay_separate(tmp_path):
 def test_a_disc_game_folder_of_bin_tracks_is_still_one_game(tmp_path):
     lib = library(tmp_path, "psx/Ridge Racer/Track 01.bin", "psx/Ridge Racer/Track 02.bin")
     assert platforms(lib) == {"Ridge Racer": "psx"}
+
+
+def _wiiu_title(folder: Path, title_id: str) -> None:
+    """An installable Wii U title: metadata, a ticket and numbered contents."""
+    folder.mkdir(parents=True)
+    head = b"\x00\x01\x00\x04".ljust(0x18C, b"\0") + bytes.fromhex(title_id)
+    (folder / "title.tmd").write_bytes(head.ljust(0x200, b"\0"))
+    (folder / "title.tik").write_bytes(b"ticket")
+    for name in ("00000000.app", "00000001.app", "00000001.h3"):
+        (folder / name).write_bytes(b"content")
+
+
+def test_an_installable_wiiu_title_is_one_game(tmp_path):
+    """A folder of `.app` files has no ROM-looking file, and was never listed."""
+    _wiiu_title(tmp_path / "wiiu" / "Mario Kart 8 (USA)", "000500001010ec00")
+    (tmp_path / "wiiu" / "Castlevania.wua").write_bytes(b"wua")
+    games = {g.name: g for g in library(tmp_path).iter_games()}
+    assert set(games) == {"Mario Kart 8 (USA)", "Castlevania"}
+    game = games["Mario Kart 8 (USA)"]
+    assert game.platform == "wiiu"
+    assert game.folder == str(tmp_path / "wiiu" / "Mario Kart 8 (USA)")
+
+
+def test_wiiu_updates_and_dlc_are_not_games(tmp_path):
+    """They are laid out like a game, and only the title ID tells them apart."""
+    wiiu = tmp_path / "wiiu"
+    _wiiu_title(wiiu / "Mario Kart 8 (v64)", "0005000e1010ec00")
+    _wiiu_title(wiiu / "Mario Kart 8 (DLC)", "0005000c1010ec00")
+    _wiiu_title(wiiu / "Splatoon", "0005000010176900")
+    _wiiu_title(wiiu / "Splatoon" / "update", "0005000e10176900")
+    assert [g.name for g in library(tmp_path).iter_games()] == ["Splatoon"]
+
+
+def test_a_title_tmd_counts_only_inside_a_wiiu_game_folder(tmp_path):
+    """Not on another platform, not loose in the platform folder, not damaged."""
+    _wiiu_title(tmp_path / "wii" / "Some Channel", "0005000010176900")
+    _wiiu_title(tmp_path / "wiiu" / "Good", "0005000010176900")
+    (tmp_path / "wiiu" / "Good" / "title.tmd").replace(tmp_path / "wiiu" / "title.tmd")
+    (tmp_path / "wiiu" / "Short").mkdir()
+    (tmp_path / "wiiu" / "Short" / "title.tmd").write_bytes(b"\x00\x01\x00\x04")
+    assert list(library(tmp_path).iter_games()) == []
