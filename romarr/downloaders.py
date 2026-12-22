@@ -28,11 +28,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import math
 import os
 import re
+import socket
 import secrets
 import tempfile
 import threading
@@ -626,6 +628,31 @@ class NZBGet:
             return False
         return any(_origin_key(str(origin)) == target for origin in origins)
 
+    def _redirect_allowed(self, url: str) -> bool:
+        """Allow redirects from a trusted Prowlarr/indexer URL to configured or public hosts.
+
+        Prowlarr's /download endpoint redirects to the upstream Usenet indexer
+        (for example api.nzbgeek.info). Rejecting that redirect forced NZBGet
+        to receive Prowlarr's unreachable LAN URL (#769). Private, loopback, and
+        link-local targets outside configured origins remain blocked for SSRF safety.
+        """
+        if self._fetches(url):
+            return True
+        try:
+            parts = urlsplit(str(url or ""))
+            if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+                return False
+            host = parts.hostname
+            try:
+                return ipaddress.ip_address(host).is_global
+            except ValueError:
+                infos = socket.getaddrinfo(host, None)
+                if not infos:
+                    return False
+                return all(ipaddress.ip_address(info[4][0]).is_global for info in infos)
+        except (ValueError, OSError):
+            return False
+
     #: The NZBID returned by the last successful `add` on this thread, or "".
     @property
     def last_job_id(self) -> str:
@@ -688,7 +715,7 @@ class NZBGet:
         try:
             data = _fetch_nzb_for_upload(self._session, url, timeout=self._config.timeout,
                                          client_name="nzbget",
-                                         redirect_allowed=self._fetches)
+                                         redirect_allowed=self._redirect_allowed)
         except NzbDownloadRefused as refused:
             self._added.refusal = refused.refusal
             return False
