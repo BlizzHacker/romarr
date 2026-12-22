@@ -53,9 +53,17 @@ app_dir="$gen/python-app"
 rm -rf "$app_dir"
 mkdir -p "$app_dir/site-packages"
 
+# Exclude modular downloader client adapters from the Apple App Store bundle so iOS/macOS
+# ships without built-in downloader adapters (users can still install downloader plugins via ROM Hub).
 rsync -a --exclude '__pycache__' --exclude '*.pyc' --exclude '*.pyo' \
+  --exclude 'dl_*.py' \
   "$root/romarr/" "$app_dir/romarr/"
 cp "$root/desktop/apple/Resources/apple_backend.py" "$app_dir/apple_backend.py"
+
+if find "$app_dir/romarr" -maxdepth 1 -name 'dl_*.py' | grep -q .; then
+  echo "::error::Modular downloader adapters (dl_*.py) must not be bundled in Apple App Store payload" >&2
+  exit 1
+fi
 
 CHARSET_NORMALIZER_USE_MYPYC=0 python3 -m pip install --isolated --no-cache-dir --quiet \
   --no-compile --no-binary charset-normalizer --require-hashes \

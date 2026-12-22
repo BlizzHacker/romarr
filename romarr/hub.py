@@ -1510,13 +1510,20 @@ def _plugin_supports_platform(plugin, platform: str | None) -> bool:
 
 
 def has_download_plugin() -> bool:
-    """Check installed manifests for enabled ROM Hub acquisition capabilities."""
+    """Check installed manifests for enabled ROM Hub acquisition or downloader plugins."""
     try:
         _, registry = _import()
         healthy, _ = _inspect_registry(registry)
-        return any(plugin.enabled is True
-                   and ({"importer", "torrent"} & plugin.manifest.capabilities.keys())
-                   for plugin in healthy.values())
+        from .downloader_plugins import DOWNLOADER_PLUGIN_SLUGS
+        downloader_slugs = frozenset(DOWNLOADER_PLUGIN_SLUGS)
+        return any(
+            getattr(plugin, "enabled", False) is True
+            and (
+                getattr(plugin, "slug", "") in downloader_slugs
+                or bool({"importer", "torrent"} & plugin.manifest.capabilities.keys())
+            )
+            for plugin in healthy.values()
+        )
     except Exception:
         return False
 

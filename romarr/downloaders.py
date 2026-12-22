@@ -6516,21 +6516,36 @@ def _service_text(text) -> str:
 
 # --------------------------------------------------- clients in own modules --
 #
-# Newer clients live in their own `dl_<kind>.py` module, each exporting its
-# CLIENT_TYPES rows and a `build(cfg, data_dir=...)`. They are imported here,
-# after everything they import from this module exists, so `CLIENT_TYPES`,
-# `build_client`, `redact` and `merge_secrets` see them like any other row.
-from . import (  # noqa: E402
-    dl_easydebrid, dl_gopeed, dl_highway, dl_jdownloader, dl_megadebrid, dl_pyload,
-    dl_qnap, dl_rqbit, dl_tribler,
-)
-
+# Modular download client adapters live in `dl_<kind>.py` (shipped in the
+# `rom-hub-downloaders` ROM Hub plugin, with optional in-tree fallback on
+# non-App-Store builds). `refresh_client_modules()` registers any installed
+# plugin adapters dynamically so installing `rom-hub-downloaders` unlocks
+# all modular clients without a restart.
 _MODULE_BUILDERS: dict = {}
-for _module in (dl_tribler, dl_rqbit, dl_qnap, dl_jdownloader, dl_pyload, dl_gopeed,
-                dl_easydebrid, dl_highway, dl_megadebrid):
-    for _kind, _spec in _module.CLIENT_TYPES.items():
-        if _kind in CLIENT_TYPES:
-            raise RuntimeError(f"download client kind {_kind!r} is defined twice")
+
+
+def refresh_client_modules(*, env=None) -> list[str]:
+    """Load/reload modular `dl_*.py` download client adapters and remove stale ones."""
+    from . import downloader_plugins
+
+    loaded_kinds: list[str] = []
+    next_builders: dict = {}
+    next_specs: dict = {}
+    for _module in downloader_plugins.load_client_modules(env=env):
+        for _kind, _spec in _module.CLIENT_TYPES.items():
+            if _kind in CLIENT_TYPES and _kind not in _MODULE_BUILDERS:
+                raise RuntimeError(f"download client kind {_kind!r} is defined twice")
+            next_specs[_kind] = _spec
+            next_builders[_kind] = _module.build
+            loaded_kinds.append(_kind)
+    for stale_kind in list(_MODULE_BUILDERS.keys()):
+        if stale_kind not in next_builders:
+            CLIENT_TYPES.pop(stale_kind, None)
+            _MODULE_BUILDERS.pop(stale_kind, None)
+    for _kind, _spec in next_specs.items():
         CLIENT_TYPES[_kind] = _spec
-        _MODULE_BUILDERS[_kind] = _module.build
-del _module, _kind, _spec
+        _MODULE_BUILDERS[_kind] = next_builders[_kind]
+    return loaded_kinds
+
+
+refresh_client_modules()

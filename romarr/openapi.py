@@ -261,6 +261,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                               "or plugin:). Answers next: the page "
                                               "to open or the plugin to configure."),
     "/api/v1/hub/plugins": ("GET", "The plugin catalogue, unfiltered."),
+    "/api/v1/downloaders/plugins": ("GET", "Downloader plugin status and registered client types."),
     "/api/v1/hub/igir": ("GET", "Igir v5.8.1 1G1R front-end status, default profile, and CLI execution (POST runs or previews an Igir 1G1R job with {romm} output tokens)."),
     "/api/v1/hub/exo2romm": ("GET", "eXo2romm eXoDOS-to-RomM ZIP repackager status, attribution to derkommutator, and defaults (POST previews or repackages eXoDOS game zips)."),
     "/api/v1/hub/compressatorium": ("GET", "Compressatorium plugin status: whether it is installed and enabled, the service address batch decompression uses and where it comes from (env or plugin), whether an API key is saved, and credit to pacnpal/Compressatorium. Never returns the key (POST saves the address or key)."),
