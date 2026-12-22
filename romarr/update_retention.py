@@ -10,10 +10,14 @@ Only what can be proved is removed:
 
 - the file is an update by its header, its title ID, its RomM folder or its
   name (``game_packages.imported_role``);
-- its version can be read from its name; a file with no readable version is
+- its version can be read from its name or from inside a
+  Switch or PS4 package whose name leaves something out; a file with no readable version is
   never removed, and neither is one that ties with a kept version;
+- the newer ones count the same way: "1.0.3" and "[v131072]" say nothing
+  about each other;
 - it belongs to the same game as the newer ones: updates are grouped by
-  their title ID family, so two games sharing a folder never prune each other;
+  their title ID family, and a file that states none counts only inside an
+  ``update/`` folder, so two games sharing a folder never prune each other;
 - it is a regular file, not a link, and not one this import just wrote.
 """
 
@@ -23,7 +27,9 @@ import re
 from pathlib import Path
 from typing import Iterable
 
-from .game_packages import UPDATE, identify, imported_role
+from .game_packages import PART_FOLDERS, UPDATE, identify, imported_role
+from .package_facts import of_file
+from .update_versions import TITLE
 
 SETTING_KEY = "keep_update_versions"
 MAX_KEEP = 99
@@ -67,7 +73,7 @@ def superseded(folder: Path, keep: int, platform_slug: str,
         return []
     folder = Path(folder)
     protected = {Path(p).resolve() for p in protect}
-    groups: dict[str, list[tuple[tuple[int, ...], Path]]] = {}
+    groups: dict[tuple[str, bool], list[tuple[tuple[int, ...], Path]]] = {}
     try:
         entries = list(folder.iterdir())
     except OSError:
@@ -78,10 +84,22 @@ def superseded(folder: Path, keep: int, platform_slug: str,
         if imported_role(path, "", platform_slug) != UPDATE:
             continue
         version = version_key(path.stem)
-        if version is None:
-            continue
         family = identify(path.name, platform_slug)[0]
-        groups.setdefault(family, []).append((version, path))
+        counted = _SWITCH_VERSION.search(path.stem) is not None
+        if not family or version is None or (platform_slug.startswith("switch") and not counted):
+            inside = of_file(path, platform_slug)
+            if inside.role not in ("", UPDATE):
+                continue        # DLC or a game somebody put in this folder
+            if family and inside.family and family != inside.family:
+                continue        # the name is about another title
+            family = family or inside.family
+            if inside.version is not None:
+                version = tuple(map(int, inside.version.parts))
+                counted = inside.version.scheme == TITLE
+        if not family and folder.name.lower() != PART_FOLDERS[UPDATE]:
+            continue            # in a shared folder it may be any game's
+        if version is not None:
+            groups.setdefault((family, counted), []).append((version, path))
     out: list[Path] = []
     for rows in groups.values():
         kept_versions = sorted({v for v, _ in rows}, reverse=True)[:keep]

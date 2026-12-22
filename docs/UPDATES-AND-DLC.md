@@ -63,8 +63,8 @@ comes from the best evidence each platform offers:
 
 | Platform | What identifies a package |
 |---|---|
-| PS4 | The package header: content type, plus the patch flags for updates. Only the first 128 bytes are read. |
-| Switch, Switch 2 | The bracketed 16-digit title ID: base, update (`…800`) or DLC. |
+| PS4 | The package header: content type, plus the patch flags for updates. The application version comes from its `param.sfo`. |
+| Switch, Switch 2 | The 16-digit title ID: base, update (`…800`) or DLC. An NSP or NSZ on disk states it in its file table (the ticket's name, or a `.cnmt.xml`); otherwise it is the bracketed one in the name. |
 | 3DS | The title ID's high word: `00040000` base, `0004000E` update, `0004008C` DLC. |
 | Wii U | The title ID's high word: `00050000` base, `0005000E` update, `0005000C` DLC. |
 | PS3, PS5, PSP, Vita | The serial or content ID (`BLUS30443`, `PCSE00120`) says which game; folder and file names say what it is. |
@@ -72,12 +72,22 @@ comes from the best evidence each platform offers:
 
 Downloads whose packages a PS4 header identifies import without review, and
 so do Switch, Switch 2 and 3DS packages whose title IDs all belong to one
-game.
+game. A Switch package whose name states another title ID or part than its
+contents goes to review. So does an update or DLC whose name states no title ID when it
+would land loose in the platform folder: under a scene name, nobody could tell
+later what it is.
+
 Everything else follows the existing review rules in Queue. The roles you
 choose there decide the folders, and Queue shows the resulting destination
 tree for you to confirm before anything is written. A file name never decides
 on its own. Packages naming different title IDs go to review, so an update
 for another game never joins this one.
+
+Outside RomM's Switch routing, Queue confirms a download only with a base game
+in it. An update waiting there has to be removed from Queue and filed by hand.
+
+Some release groups add `.hdf` to a Switch package (`game.nsp.hdf`). It is an
+ordinary NSP, and is imported as `game.nsp`.
 
 Some downloads keep the flat layout:
 
@@ -103,7 +113,10 @@ updates when a newer one is imported. `0`, the default, keeps them all.
 
 Only what can be proved is removed. The file must be an update (by its
 header, title ID, `update/` folder or name), its version must be readable
-from its name (`[v131072]`, `A0105-V0100`, `v1.05`), and it must belong to
-the same game as the newer ones. A file with no readable version, a link,
-a version that ties with a kept one and the file just imported are never
+from its name (`[v131072]`, `A0105-V0100`, `v1.05`) or, when the name leaves
+out the version or title ID, from inside a Switch or PS4 package, and it must
+have the same title ID as the newer ones and count versions the same way. Here
+`1.10` counts as newer than `1.9`. A file that states no title ID is only
+compared inside a game's `update/` folder. A file with no readable version, a
+link, a version that ties with a kept one and the file just imported are never
 removed. Each removal is written to History.

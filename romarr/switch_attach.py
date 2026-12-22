@@ -5,8 +5,8 @@ game's extra content. Dropped loose in the platform folder, the same file shows
 up as a second game. So when the base game already lives in a folder of its
 own, an update goes to ``<game>/update/`` and DLC to ``<game>/dlc/``.
 
-The decision is deliberately narrow: exactly one bracketed title ID in the file
-name, exactly one game folder holding that base title, and no link or reparse
+The decision is deliberately narrow: exactly one title ID, bracketed in the file
+name or stated by the package, exactly one game folder holding that base title, and no link or reparse
 point anywhere between the platform folder and the destination. Anything else
 keeps the normal destination. The base-game search reuses the Switch report's
 bounded scan, which never follows links and skips media folders.
@@ -58,14 +58,22 @@ def is_real_directory_chain(root: Path, target: Path) -> bool:
     return True
 
 
-def attach_dir(file_name: str, platform_dir: Path) -> Path | None:
-    """Where an update or DLC belongs, or None to keep the normal destination."""
-    tid = title_id_of(file_name)
+def attach_dir(file_name: str, platform_dir: Path, title_id: str = "",
+               scans: dict | None = None) -> Path | None:
+    """Where an update or DLC belongs, or None to keep the normal destination.
+
+    `title_id` is the one the package itself states, for a name without any.
+    `scans` keeps the library scan for a download's other packages.
+    """
+    tid = title_id_of(file_name) or title_id
     kind = classify_tid(tid) if tid else ""
     if kind not in ("update", "dlc"):
         return None
     base = base_tid_of(tid)
-    scan = scan_folder(Path(platform_dir))
+    scans = {} if scans is None else scans
+    if platform_dir not in scans:
+        scans[platform_dir] = scan_folder(Path(platform_dir))
+    scan = scans[platform_dir]
     folders = {Path(dump["file"]).parts[0] for dump in scan["dumps"]
                if dump["kind"] == "base" and dump["tid"] == base
                and len(Path(dump["file"]).parts) > 1}

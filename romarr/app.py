@@ -181,8 +181,9 @@ from .selection import (Release, best_release, clean_aliases, clean_group_name,
                         infer_platform, judge, protocol_rank, score,
                         collection_content_kind, collection_content_refusal,
                         is_xbox360_add_on, package_class)
+from . import package_facts
 from .game_packages import (BASE, DEFAULT_PARTS, GAME_FOLDER_LIBRARIES, PACKAGE_PLATFORMS, PARTS,
-                            describe_parts, imported_role, normalise_parts)
+                            describe_parts, normalise_parts)
 from . import portal_player, portal_socket
 from .store import Event, QueueItem, SeerrRequest, Store, SwitchCompressionJob, now_iso, title_key
 from .ui import favicon_svg as ui_favicon_svg
@@ -8566,8 +8567,8 @@ class ROMarr:
 
             # A checksum in a DAT for this platform can authorize an unusual
             # suffix without opening directory or archive selection to it.
-            from .selection import _is_extra
-            if not (_is_extra(source.name) or is_archive_name(source.name)):
+            from .selection import is_extra
+            if not (is_extra(source.name) or is_archive_name(source.name)):
                 try:
                     known = source.stat().st_size <= platform.max_size and any(
                         self._dat_platform(match.dat) == platform.slug
@@ -9100,7 +9101,7 @@ class ROMarr:
             return []
         written = [Path(o.destination) for o in outcomes if o.ok and o.destination]
         folders = [p.parent for p in written
-                   if imported_role(p, game, platform.slug) == "update"]
+                   if package_facts.filed_role(p, game, platform.slug) == "update"]
         if not folders:
             return []
         removed, failed = update_retention.prune(folders, keep, platform.slug, protect=written)
@@ -9121,7 +9122,7 @@ class ROMarr:
         """
         if not pending.asked:
             return
-        arrived = {imported_role(o.destination, queue_item.game, platform.slug)
+        arrived = {package_facts.filed_role(o.destination, queue_item.game, platform.slug)
                    for o in outcomes if o.ok and o.destination}
         missing = tuple(p for p in PARTS if p in pending.asked and p not in arrived)
         self.store.settle_parts(queue_item.game, platform.slug, missing, monitored=pending.monitored)

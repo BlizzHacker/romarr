@@ -20,7 +20,7 @@ from .release_guards import demo_refusal, executable_refusal, release_age_minute
 from .platforms import DISC, PLATFORMS, Platform, all_extensions, by_slug, resolve, same_machine
 from .game_packages import (BASE, DLC, PACKAGE_PLATFORMS, UPDATE, describe_parts,
                            PLATFORM_CATEGORIES, extras_are_parts, held_parts, names_platform,
-                           normalise_parts, title_before_parts)
+                           normalise_parts, real_name, title_before_parts)
 
 log = logging.getLogger(__name__)
 
@@ -1774,7 +1774,8 @@ _EXTRA_SUFFIXES = (
 )
 
 
-def _is_extra(name: str) -> bool:
+def is_extra(name: str) -> bool:
+    """Whether a download's file only accompanies the game."""
     return name.lower().endswith(_EXTRA_SUFFIXES)
 
 
@@ -2107,6 +2108,15 @@ def _digital_set(filenames: list[str]) -> RomSet | None:
     return RomSet(primary, tuple(filenames))
 
 
+def _playable(filenames: list[str]) -> list[str]:
+    """The files that may be a game: no extras, and no package listed twice.
+
+    A download can hold a package and its copy with ".hdf" added.
+    """
+    names = set(filenames)
+    return [f for f in filenames if not is_extra(f) and (real_name(f) == f or real_name(f) not in names)]
+
+
 def pick_rom_set(filenames: list[str], platform: Platform, *,
                  read=None, head=None) -> RomSet | None:
     """Which files in a finished download make up the game.
@@ -2127,7 +2137,7 @@ def pick_rom_set(filenames: list[str], platform: Platform, *,
     if platform.media == "digital":
         return _digital_set(filenames)
 
-    playable = [f for f in filenames if not _is_extra(f)]
+    playable = _playable(filenames)
 
     # A playlist first, and only for a platform that declares it -- an .m3u
     # beside a SNES rom is somebody else's file.
@@ -2143,7 +2153,7 @@ def pick_rom_set(filenames: list[str], platform: Platform, *,
         return layouts[0]
 
     for ext in platform.extensions:
-        matches = [f for f in playable if f.lower().endswith(ext)]
+        matches = [f for f in playable if real_name(f).lower().endswith(ext)]
         if not matches:
             continue
         # A multi-dump archive: prefer the region the scorer prefers too.
@@ -2171,7 +2181,7 @@ def pick_all_rom_sets(filenames: list[str], platform: Platform, *,
         one = _digital_set(filenames)
         return [one] if one else []
 
-    playable = [f for f in filenames if not _is_extra(f)]
+    playable = _playable(filenames)
 
     if _PLAYLIST in platform.extensions:
         playlists = [f for f in playable if f.lower().endswith(_PLAYLIST)]
@@ -2195,7 +2205,7 @@ def pick_all_rom_sets(filenames: list[str], platform: Platform, *,
 
     for ext in platform.extensions:
         matches = [f for f in playable
-                   if f.lower().endswith(ext) and f not in consumed]
+                   if real_name(f).lower().endswith(ext) and f not in consumed]
         # A multi-dump archive: prefer the region the scorer prefers too.
         matches.sort(key=lambda f: (-_region_rank(f), len(f)))
         for primary in matches:
