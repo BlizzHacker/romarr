@@ -4169,16 +4169,22 @@ class ROMarr:
         Non-torrent plugin rows keep their hub download URL and are fetched
         through ROM Hub's bounded FetchPlan lane.
         """
-        if only is None and not self._hub_enabled():
+        hub_enabled = self._hub_enabled()
+        ready_without_hub: set[str] = set()
+        if only is None and not hub_enabled:
             searchable = hub.searchable_plugins()
             ready: list[str] = []
             if self._minerva_search_ready(searchable):
                 ready.append("minerva-archive")
             if self._repacks_search_ready(searchable):
                 ready.append("repacks")
-            if not ready:
+            ready_without_hub = set(ready)
+            if not include_browser:
+                if not ready:
+                    return []
+                only = ready[0] if len(ready) == 1 else tuple(ready)
+            elif not searchable:
                 return []
-            only = ready[0] if len(ready) == 1 else tuple(ready)
         from .selection import Release
         try:
             search_options = {"only": only} if only else {}
@@ -4220,7 +4226,13 @@ class ROMarr:
                 if raw_info:
                     try:
                         parsed_info = urlparse(raw_info)
-                        if parsed_info.scheme == "https" and parsed_info.hostname:
+                        if (
+                            parsed_info.scheme == "https"
+                            and parsed_info.hostname
+                            and parsed_info.username is None
+                            and parsed_info.password is None
+                        ):
+                            _ = parsed_info.port
                             safe_info = parsed_info._replace(scheme="https").geturl()
                     except ValueError:
                         safe_info = ""
@@ -4239,6 +4251,8 @@ class ROMarr:
                     info_url=safe_info,
                     platform_hint=hint_b,
                 ))
+                continue
+            if only is None and not hub_enabled and plugin_slug not in ready_without_hub:
                 continue
             # The platform the plugin filed this row under (#740). Without
             # it an "All platforms" search lost the badge that a one-platform
