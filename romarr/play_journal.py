@@ -5,7 +5,8 @@ dated sessions with an optional length and a note ("beat the Water Temple,
 2h"). Screenshots are the user's own uploads, kept beside the journal.
 
 Both live next to the backlog in the state directory: journal rows in the
-same SQLite file, image files under ``screenshots/``. Images are accepted
+same SQLite file, or in the database when there is one (backlog_tables.py),
+image files under ``screenshots/``. Images are accepted
 only as PNG, JPEG, WebP or GIF, recognised by their first bytes rather than
 by a name or a declared type, and are always served back with the type
 those bytes prove.
@@ -15,13 +16,21 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
-import sqlite3
-import threading
 import time
-from contextlib import contextmanager
+from collections.abc import Mapping
 from pathlib import Path
 
 from .backlog import normalize_key
+from .backlog_tables import (
+    GIVEN_IDS,
+    JOURNAL,
+    SCREENSHOTS,
+    backlog_file,
+    game_column,
+    played_keys,
+)
+from .moved_sqlite import FileTable, Rows, SqliteTables
+from .tables import key_for
 
 MAX_NOTE = 2000
 MAX_CAPTION = 200
@@ -75,59 +84,17 @@ def _minutes(value) -> int:
 
 
 class PlayJournal:
-    """Thread-safe journal and screenshot store for one ROMarr instance."""
+    """Thread-safe journal and screenshot store for one ROMarr instance.
 
-    def __init__(self, db_path: Path, shots_dir: Path):
+    Its rows are in the SQLite file `db_path`, or in `tables` when there is a
+    database.
+    """
+
+    def __init__(self, db_path: Path, shots_dir: Path, tables: SqliteTables | None = None):
         self.db_path = Path(db_path)
         self.shots_dir = Path(shots_dir)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
-        with self._connect() as con:
-            con.execute("BEGIN IMMEDIATE")
-            con.execute(
-                """
-                CREATE TABLE IF NOT EXISTS play_journal (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    game_key TEXT NOT NULL,
-                    title TEXT NOT NULL DEFAULT '',
-                    platform TEXT NOT NULL DEFAULT '',
-                    played_on TEXT NOT NULL,
-                    minutes INTEGER NOT NULL DEFAULT 0,
-                    note TEXT NOT NULL DEFAULT '',
-                    created_at REAL NOT NULL
-                )
-                """
-            )
-            con.execute(
-                """
-                CREATE TABLE IF NOT EXISTS play_screenshots (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    game_key TEXT NOT NULL,
-                    file TEXT NOT NULL,
-                    content_type TEXT NOT NULL,
-                    size INTEGER NOT NULL,
-                    caption TEXT NOT NULL DEFAULT '',
-                    created_at REAL NOT NULL
-                )
-                """
-            )
-            columns = {row[1] for row in con.execute("PRAGMA table_info(play_journal)")}
-            if "seconds" not in columns:
-                con.execute("ALTER TABLE play_journal ADD COLUMN seconds INTEGER NOT NULL DEFAULT 0")
-            if "source" not in columns:
-                con.execute("ALTER TABLE play_journal ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
-            con.execute("CREATE INDEX IF NOT EXISTS idx_journal_game ON play_journal(game_key)")
-            con.execute("CREATE INDEX IF NOT EXISTS idx_shots_game ON play_screenshots(game_key)")
-
-    @contextmanager
-    def _connect(self):
-        con = sqlite3.connect(str(self.db_path), timeout=10)
-        try:
-            con.row_factory = sqlite3.Row
-            with con:
-                yield con
-        finally:
-            con.close()
+        self._tables = tables or backlog_file(self.db_path)
+        self._game = game_column(self._tables)
 
     @staticmethod
     def key(game_key: str = "", *, title: str = "", platform: str = "") -> str:
@@ -136,6 +103,17 @@ class PlayJournal:
         if not key:
             raise ValueError("game_key or title is required")
         return key
+
+    def _of(self, game_key: str) -> tuple[str, tuple[str]]:
+        """The condition for one game's rows, and its value."""
+        key = game_key if self._tables.database is None else key_for(game_key)
+        return f"{self._game} = ?", (key,)
+
+    @staticmethod
+    def _add(rows: Rows, of: FileTable, fields: dict) -> dict:
+        row = {"id": rows.next_id(of, GIVEN_IDS), **fields}
+        rows.add(of, row)
+        return row
 
     # -- journal -------------------------------------------------------
 
@@ -147,32 +125,27 @@ class PlayJournal:
         length = _minutes(minutes)
         if not clean_note and not length:
             raise ValueError("Write a note or a play time")
-        with self._lock, self._connect() as con:
-            cur = con.execute(
-                "INSERT INTO play_journal (game_key, title, platform, played_on, minutes, note, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (key, str(title or "").strip()[:300], str(platform or "").strip().lower()[:64],
-                 day, length, clean_note, time.time()))
-            row = con.execute("SELECT * FROM play_journal WHERE id = ?", (cur.lastrowid,)).fetchone()
-        return self._entry(row)
+        return self._add_session({
+            "game_key": key, "title": str(title or "").strip()[:300],
+            "platform": str(platform or "").strip().lower()[:64], "played_on": day,
+            "minutes": length, "note": clean_note, "created_at": time.time(),
+            "seconds": 0, "source": "manual"})
 
     def add_automatic(self, *, title: str, platform: str, played_on, seconds: int,
                       source: str) -> dict:
         if source not in {"native", "browser"} or not 1 <= seconds <= MAX_MINUTES * 60:
             raise ValueError("Invalid automatic play session")
         key = self.key(title=title, platform=platform)
-        with self._lock, self._connect() as con:
-            cursor = con.execute(
-                "INSERT INTO play_journal (game_key, title, platform, played_on, minutes, note,"
-                " created_at, seconds, source) VALUES (?, ?, ?, ?, ?, '', ?, ?, ?)",
-                (key, title.strip()[:300], platform.lower()[:64], _played_on(played_on),
-                 seconds // 60, time.time(), seconds, source))
-            row = con.execute("SELECT * FROM play_journal WHERE id = ?", (cursor.lastrowid,)).fetchone()
-        return self._entry(row)
+        return self._add_session({
+            "game_key": key, "title": title.strip()[:300], "platform": platform.lower()[:64],
+            "played_on": _played_on(played_on), "minutes": seconds // 60, "note": "",
+            "created_at": time.time(), "seconds": seconds, "source": source})
+
+    def _add_session(self, fields: dict) -> dict:
+        return self._entry(self._tables.run(lambda rows: self._add(rows, JOURNAL, fields)))
 
     @staticmethod
-    def _entry(row: sqlite3.Row) -> dict:
-        values = dict(row)
+    def _entry(values: Mapping) -> dict:
         item = {"id": int(values["id"]), "game_key": values["game_key"], "played_on": values["played_on"],
                 "minutes": int(values["minutes"]), "note": values["note"]}
         if values["source"] != "manual":
@@ -180,26 +153,21 @@ class PlayJournal:
         return item
 
     def entries(self, game_key: str, limit: int = 200) -> list[dict]:
-        with self._lock, self._connect() as con:
-            rows = con.execute(
-                "SELECT * FROM play_journal WHERE game_key = ?"
-                " ORDER BY played_on DESC, id DESC LIMIT ?",
-                (game_key, max(1, min(int(limit), 1000)))).fetchall()
+        rows = self._tables.query(lambda rows: rows.find(
+            JOURNAL, *self._of(game_key),
+            f'ORDER BY "played_on" DESC, "id" DESC LIMIT {max(1, min(int(limit), 1000))}'))
         return [self._entry(r) for r in rows]
 
     def summary(self, game_key: str = "") -> dict:
         """Second-precision totals across all entries, not just a page of results."""
-        with self._lock, self._connect() as con:
-            row = con.execute(
-                "SELECT COALESCE(SUM(CASE WHEN source='manual' THEN minutes*60 ELSE seconds END),0), "
-                "COUNT(DISTINCT game_key), COUNT(*) FROM play_journal WHERE (?='' OR game_key=?)",
-                (game_key, game_key)).fetchone()
+        seconds = """SUM(CASE WHEN "source" = 'manual' THEN "minutes" * 60 ELSE "seconds" END)"""
+        [row] = self._tables.query(lambda rows: rows.select(
+            JOURNAL, f"COALESCE({seconds}, 0), COUNT(DISTINCT {self._game}), COUNT(*)",
+            *(self._of(game_key) if game_key else ())))
         return {"seconds": int(row[0]), "games": int(row[1]), "sessions": int(row[2])}
 
     def played_keys(self) -> set[str]:
-        with self._lock, self._connect() as con:
-            return {str(row[0]) for row in con.execute(
-                "SELECT DISTINCT game_key FROM play_journal WHERE minutes>0 OR seconds>0")}
+        return self._tables.query(lambda rows: played_keys(rows, self._game))
 
     def totals(self) -> dict:
         """Compatibility summary for the stats card and friend leaderboard."""
@@ -207,8 +175,8 @@ class PlayJournal:
         return {"minutes": summary["seconds"] // 60, "games": summary["games"]}
 
     def delete_entry(self, entry_id) -> bool:
-        with self._lock, self._connect() as con:
-            return con.execute("DELETE FROM play_journal WHERE id = ?", (int(entry_id),)).rowcount > 0
+        row_id = int(entry_id)
+        return self._tables.run(lambda rows: rows.drop(JOURNAL, row_id)) > 0
 
     # -- screenshots ---------------------------------------------------
 
@@ -226,41 +194,37 @@ class PlayJournal:
         digest = hashlib.sha256(data).hexdigest()
         folder = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
         relative = f"{folder}/{digest[:32]}.{ext}"
-        with self._lock, self._connect() as con:
-            count = con.execute("SELECT COUNT(*) FROM play_screenshots WHERE game_key = ?",
-                                (key,)).fetchone()[0]
-            if count >= MAX_SCREENSHOTS_PER_GAME:
+        fields = {"game_key": key, "file": relative, "content_type": ctype, "size": len(data),
+                  "caption": str(caption or "").strip()[:MAX_CAPTION], "created_at": time.time()}
+
+        def store(rows) -> dict:
+            if rows.count(SCREENSHOTS, *self._of(key)) >= MAX_SCREENSHOTS_PER_GAME:
                 raise ValueError(f"At most {MAX_SCREENSHOTS_PER_GAME} screenshots per game")
+            # Before the row, which must not name a file that is not there.
+            # Writing it again changes nothing.
             target = self.shots_dir / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.with_suffix(target.suffix + ".part")
             tmp.write_bytes(data)
             tmp.replace(target)
-            cur = con.execute(
-                "INSERT INTO play_screenshots (game_key, file, content_type, size, caption, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (key, relative, ctype, len(data), str(caption or "").strip()[:MAX_CAPTION], time.time()))
-            row = con.execute("SELECT * FROM play_screenshots WHERE id = ?",
-                              (cur.lastrowid,)).fetchone()
-        return self._shot(row)
+            return self._add(rows, SCREENSHOTS, fields)
+        return self._shot(self._tables.run(store))
 
     @staticmethod
-    def _shot(row: sqlite3.Row) -> dict:
+    def _shot(row: Mapping) -> dict:
         return {"id": int(row["id"]), "game_key": row["game_key"], "caption": row["caption"],
                 "size": int(row["size"]), "content_type": row["content_type"],
                 "created_at": float(row["created_at"])}
 
     def screenshots(self, game_key: str) -> list[dict]:
-        with self._lock, self._connect() as con:
-            rows = con.execute("SELECT * FROM play_screenshots WHERE game_key = ? ORDER BY id DESC",
-                               (game_key,)).fetchall()
+        rows = self._tables.query(lambda rows: rows.find(
+            SCREENSHOTS, *self._of(game_key), 'ORDER BY "id" DESC'))
         return [self._shot(r) for r in rows]
 
     def screenshot_file(self, shot_id) -> tuple[bytes, str] | None:
         """The image bytes and the type they prove, or None."""
-        with self._lock, self._connect() as con:
-            row = con.execute("SELECT * FROM play_screenshots WHERE id = ?",
-                              (int(shot_id),)).fetchone()
+        row_id = int(shot_id)
+        row = self._tables.query(lambda rows: rows.get(SCREENSHOTS, row_id))
         if row is None:
             return None
         root = self.shots_dir.resolve()
@@ -272,20 +236,24 @@ class PlayJournal:
         return (data, kind[0]) if kind else None
 
     def delete_screenshot(self, shot_id) -> bool:
-        with self._lock, self._connect() as con:
-            row = con.execute("SELECT * FROM play_screenshots WHERE id = ?",
-                              (int(shot_id),)).fetchone()
+        row_id = int(shot_id)
+
+        def delete(rows) -> tuple[str, bool] | None:
+            row = rows.get(SCREENSHOTS, row_id)
             if row is None:
-                return False
-            con.execute("DELETE FROM play_screenshots WHERE id = ?", (int(shot_id),))
+                return None
+            rows.drop(SCREENSHOTS, row_id)
             # The same image uploaded twice shares one file; keep it while
             # another row still points at it.
-            still = con.execute("SELECT COUNT(*) FROM play_screenshots WHERE file = ?",
-                                (row["file"],)).fetchone()[0]
+            return str(row["file"]), rows.count(SCREENSHOTS, '"file" = ?', (row["file"],)) > 0
+
+        deleted = self._tables.run(delete)
+        if deleted is None:
+            return False
+        file, still = deleted
         if not still:
-            path = self.shots_dir / str(row["file"])
             try:
-                path.unlink()
+                (self.shots_dir / file).unlink()
             except FileNotFoundError:
                 pass
         return True

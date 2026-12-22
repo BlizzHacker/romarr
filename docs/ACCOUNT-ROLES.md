@@ -36,7 +36,8 @@ Inbox entries are suggestions, not download jobs. Nothing is searched or
 downloaded until an admin separately performs the action through the existing
 UI. ROMarr keeps at most 50 pending entries per username and 1,000 globally.
 Requests are saved alongside the state file with an added `.account-requests.sqlite3` suffix;
-back up that file if retaining pending suggestions matters.
+back up that file if retaining pending suggestions matters. With `ROMARR_DATABASE_URL` set
+they are in [that database](DATABASE.md) instead.
 
 Forward-auth identity takes priority over a stale owner browser cookie. Direct
 operator API keys and owner sessions still work when no proxy identity is

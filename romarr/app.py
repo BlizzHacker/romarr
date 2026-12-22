@@ -69,6 +69,7 @@ import unicodedata
 import requests
 
 from .backlog import BacklogStore, pc_intel_links
+from .backlog_tables import backlog_file
 from . import arcade_rebuild
 from .catalog_metadata import LaunchBoxCatalog
 from . import rom_patches
@@ -87,6 +88,7 @@ from .libraries import (
     initial_library_kind, jellyfin_auth_headers, library_credential_origin, library_environment_profile, lite_install, load_backend_plugins, preserve_jellyfin_auth, merge_library_secrets, redact_library, rom_file_extensions, route_library,
 )
 from .clients import QBittorrent, QbitConfig, QbitAuthenticationError, Romm, RommConfig
+from . import soundtrack_records
 from . import soundtracks as soundtracks_mod
 from . import disc_sets as disc_sets_mod  # one listing per multi-disc game
 from . import hub  # ROM Hub bridge -- the Cartridge plugin layer
@@ -855,7 +857,10 @@ class ROMarr:
             if scope not in stores:
                 data = soundtracks_mod.db_path_for(self._env.get("ROMARR_DATA", "/opt/romarr/romarr.json"))
                 # Never adopt an unscoped legacy journal: its ownership is unprovable.
-                stores[scope] = soundtracks_mod.Soundtracks(data.with_name(data.stem + "-" + scope + data.suffix), scope=origin)
+                tables = self.store.tables
+                stores[scope] = soundtracks_mod.Soundtracks(
+                    data.with_name(data.stem + "-" + scope + data.suffix), scope=origin,
+                    database=tables.database if tables else None)
             return stores[scope]
 
     def _soundtrack_api(self, cfg, backend):
@@ -947,7 +952,8 @@ class ROMarr:
         for scope, *_ in self._soundtrack_libraries():
             data = soundtracks_mod.db_path_for(self._env.get("ROMARR_DATA", "/opt/romarr/romarr.json"))
             path = data.with_name(data.stem + "-" + scope + data.suffix)
-            if path.exists() and self.soundtrack_store(scope).active_watches():
+            if ((path.exists() or self.store.tables and self.soundtrack_store(scope).used())
+                    and self.soundtrack_store(scope).active_watches()):
                 return True
         return False
 
@@ -1475,9 +1481,14 @@ class ROMarr:
         mode = e.get("ROMARR_AUTH", "").strip().lower()
         self.forward_roles = account_roles.load_roles(e.get("ROMARR_FORWARD_ROLES"), mode)
         self.oidc_roles = account_roles.load_oidc_roles(e.get("ROMARR_OIDC_ROLE_GROUPS"), mode)
-        self.account_inbox = (account_roles.Inbox(self.store.path.with_name(
-                                  self.store.path.name + ".account-requests.sqlite3"))
-                              if self.forward_roles is not None or self.oidc_roles is not None else None)
+        self.account_inbox = None
+        if self.forward_roles is not None or self.oidc_roles is not None:
+            tables = self.store.tables
+            self.account_inbox = account_roles.Inbox(
+                self.store.path.with_name(self.store.path.name + account_roles.FILE_SUFFIX),
+                tables.database if tables else None)
+            if tables:
+                tables.files.append(self.account_inbox)
         self.auth = Auth(
             api_key=api_key,
             password_hash=self.store.settings.get("_password_hash", ""),
@@ -1690,6 +1701,15 @@ class ROMarr:
         self._active_switch_compression: set[str] = set()
         self._switch_reconcile_offset = 0
         self._switch_reconcile_thread: threading.Thread | None = None
+        self._backlog_tables = None
+        if self.store.tables is not None:
+            self._backlog_tables = backlog_file(Path(self.store.path).parent / "backlog.db",
+                                                self.store.tables.database)
+            self.store.tables.files.append(self._backlog_tables)
+            # Now, so an orderly stop leaves the file up to date even when nobody
+            # used it. A failure is logged, and each use tries again.
+            with suppress(Exception):
+                self._backlog_tables.open()
         self.play_time = PlayTime(self.play_journal, self._play_time_enabled)
         # An instance another ROMarr has replaced works from rows that are no
         # longer current and cannot save what it does.
@@ -2124,7 +2144,7 @@ class ROMarr:
                             file.path.name, err)
         # The largest last: whatever stops ROMarr may not wait for long.
         self.store.tables.files += [
-            self.netplay_invites, self.save_ledger, self.chat_files, self.preset_files,
+            soundtrack_records.LibraryFiles(database, folder), self.netplay_invites, self.save_ledger, self.chat_files, self.preset_files,
             self._reconcile_table, self.hashes]
 
     def close(self) -> None:
@@ -3531,7 +3551,7 @@ class ROMarr:
         with self._lock:
             store = getattr(self, "_backlog_store", None)
             if store is None:
-                store = BacklogStore(Path(self.store.path).parent / "backlog.db")
+                store = BacklogStore(Path(self.store.path).parent / "backlog.db", self._backlog_tables)
                 self._backlog_store = store
             return store
 
@@ -3601,7 +3621,7 @@ class ROMarr:
             journal = getattr(self, "_play_journal", None)
             if journal is None:
                 state = Path(self.store.path).parent
-                journal = PlayJournal(state / "backlog.db", state / "screenshots")
+                journal = PlayJournal(state / "backlog.db", state / "screenshots", self._backlog_tables)
                 self._play_journal = journal
             return journal
 

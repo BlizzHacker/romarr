@@ -294,7 +294,7 @@ class Shelf:
                 f"the database did not give back what was copied from {path.name}")
 
     def _copy_out(self, tx, path: Path) -> None:
-        path.write_text(self._render(self._load(tx)), encoding="utf-8")
+        path.write_text(self._render(self._load(tx)), encoding="utf-8", newline="\n")
 
     def text(self) -> str:
         """The file's text, for an export. Only reads."""

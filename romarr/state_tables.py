@@ -34,6 +34,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import account_roles, backlog_tables, soundtrack_records
 from .file_tables import FILE_TABLES, exported
 from .state_db import (
     ENV_VAR,
@@ -164,7 +165,9 @@ def _create(*tables: Table) -> Callable:
 #: MariaDB cannot undo DDL, so a step must be safe to run again after a crash.
 SCHEMA: dict[int, Callable] = {
     1: _create(*STATE_TABLES),
-    2: _create(*FILE_TABLES),
+    # What was in files beside the state.
+    2: _create(*FILE_TABLES, *backlog_tables.TABLES, *soundtrack_records.TABLES,
+               *account_roles.TABLES),
 }
 
 
@@ -211,6 +214,10 @@ class StateTables:
                 "defaults would overwrite it. Fix the database connection and start ROMarr "
                 "again.") from None
 
+    def steps(self) -> set[int]:
+        """The numbers of the schema steps this database has had."""
+        return set(self._ask(self._group.stored).get("schema", ()))
+
     def upgrade(self) -> None:
         """Run the schema steps this database has not had. Needs the claim."""
         def run(tx, number):
@@ -220,8 +227,7 @@ class StateTables:
                 marker["revision"] += 1
                 tx.put_document(MARKER, json.dumps(marker))
 
-        done = set(self._ask(self._group.stored).get("schema", ()))
-        for number in sorted(set(SCHEMA) - done):
+        for number in sorted(set(SCHEMA) - self.steps()):
             try:
                 self.database.run(lambda tx, number=number: run(tx, number))
             except Exception as err:  # noqa: BLE001 - drivers share no base class
@@ -425,8 +431,8 @@ def write_files(folder: str | Path, env: dict[str, str] | None = None) -> list[s
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     try:
-        written = [_write_file(folder / name, text) for write in EXPORTS
-                   for name, text in write(database)]
+        written = [_write_file(folder / name, content) for write in EXPORTS
+                   for name, content in write(database)]
     finally:
         database.close()
     if hasattr(os, "geteuid") and os.geteuid() == 0:
@@ -450,16 +456,28 @@ def _state_file(database: StateDatabase) -> Iterable[tuple[str, str]]:
         yield "romarr.json", text
 
 
-#: What `write_files` calls, each giving file names and their text.
-EXPORTS: list[Callable[[StateDatabase], Iterable[tuple[str, str]]]] = [_state_file, exported]
+def _sqlite_files(database: StateDatabase) -> Iterable[tuple[str, bytes]]:
+    """The backlog, the soundtrack records of each library, and the account requests and keys."""
+    if 2 not in StateTables(database).steps():
+        return
+    if (backlog := backlog_tables.backlog_in(database)) is not None:
+        yield backlog_tables.FILE_NAME, backlog
+    yield from soundtrack_records.files_in(database)
+    if (inbox := account_roles.inbox_in(database)) is not None:
+        yield "romarr.json" + account_roles.FILE_SUFFIX, inbox
 
 
-def _write_file(path: Path, text: str) -> str:
+#: What `write_files` calls, each giving file names and their text or bytes.
+EXPORTS: list[Callable[[StateDatabase], Iterable[tuple[str, str | bytes]]]] = [
+    _state_file, exported, _sqlite_files]
+
+
+def _write_file(path: Path, content: str | bytes) -> str:
     """Write a new file only its owner can read: the state holds passwords and keys."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w",
-                   encoding="utf-8") as out:
-        out.write(text)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    with os.fdopen(os.open(path, flags, 0o600), "wb") as out:
+        out.write(content.encode("utf-8") if isinstance(content, str) else content)
     return str(path)
 
 

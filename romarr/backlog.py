@@ -2,7 +2,8 @@
 
 Stores per-game play status (`unplayed`, `wanted`, `owned`, `playing`,
 `completed`, `shelved`), optional 1-10 personal rating, and notes in a
-lightweight SQLite table under the ROMarr state directory. Also powers
+lightweight SQLite table under the ROMarr state directory, or in the database
+when there is one (backlog_tables.py). Also powers
 Backlog Roulette (random next-game picker filtered by platform/genre/status)
 and zero-key ProtonDB / PCGamingWiki links for PC titles.
 """
@@ -10,13 +11,14 @@ and zero-key ProtonDB / PCGamingWiki links for PC titles.
 from __future__ import annotations
 
 import random
-import sqlite3
-import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Mapping
 from urllib.parse import quote_plus
+
+from .backlog_tables import BACKLOG, backlog_file, game_column, played_keys
+from .moved_sqlite import SqliteTables
 
 VALID_STATUSES: tuple[str, ...] = (
     "unplayed",
@@ -92,33 +94,14 @@ def normalize_key(game_key: str = "", *, title: str = "", platform: str = "") ->
 
 
 class BacklogStore:
-    """Thread-safe SQLite store for game play status and Backlog Roulette."""
+    """Thread-safe store for game play status and Backlog Roulette.
 
-    def __init__(self, db_path: Path):
+    In the SQLite file `db_path`, or in `tables` when there is a database.
+    """
+
+    def __init__(self, db_path: Path, tables: SqliteTables | None = None):
         self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.Lock()
-        with self._connect() as con:
-            con.execute(
-                """
-                CREATE TABLE IF NOT EXISTS backlog (
-                    game_key TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    platform TEXT NOT NULL DEFAULT '',
-                    status TEXT NOT NULL DEFAULT 'unplayed',
-                    rating INTEGER NOT NULL DEFAULT 0,
-                    notes TEXT NOT NULL DEFAULT '',
-                    updated_at REAL NOT NULL DEFAULT 0
-                )
-                """
-            )
-            con.execute("CREATE INDEX IF NOT EXISTS idx_backlog_status ON backlog(status)")
-            con.execute("CREATE INDEX IF NOT EXISTS idx_backlog_platform ON backlog(platform)")
-
-    def _connect(self) -> sqlite3.Connection:
-        con = sqlite3.connect(str(self.db_path), timeout=10)
-        con.row_factory = sqlite3.Row
-        return con
+        self._tables = tables or backlog_file(self.db_path)
 
     def upsert(
         self,
@@ -151,31 +134,25 @@ class BacklogStore:
         has_notes = notes is not None
         clean_notes = str(notes).strip()[:2000] if has_notes else ""
         now = time.time()
-        with self._lock, self._connect() as con:
-            existing = con.execute("SELECT * FROM backlog WHERE game_key = ?", (key,)).fetchone()
-            final_title = clean_title if has_title else (str(existing["title"]) if existing else key)
-            final_platform = clean_platform if has_platform else (str(existing["platform"]) if existing else "")
-            final_rating = clean_rating if has_rating else (int(existing["rating"]) if existing else 0)
-            final_notes = clean_notes if has_notes else (str(existing["notes"]) if existing else "")
-            con.execute(
-                """
-                INSERT INTO backlog (game_key, title, platform, status, rating, notes, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(game_key) DO UPDATE SET
-                    title = excluded.title,
-                    platform = excluded.platform,
-                    status = excluded.status,
-                    rating = excluded.rating,
-                    notes = excluded.notes,
-                    updated_at = excluded.updated_at
-                """,
-                (key, final_title, final_platform, clean_status, final_rating, final_notes, now),
-            )
-            row = con.execute("SELECT * FROM backlog WHERE game_key = ?", (key,)).fetchone()
-        return self._row_to_entry(row)
+
+        def save(rows) -> dict:
+            old = rows.get(BACKLOG, key) or {"title": key, "platform": "", "rating": 0, "notes": ""}
+            row = {
+                **old,
+                "game_key": key,
+                "title": clean_title if has_title else str(old["title"]),
+                "platform": clean_platform if has_platform else str(old["platform"]),
+                "status": clean_status,
+                "rating": clean_rating if has_rating else int(old["rating"]),
+                "notes": clean_notes if has_notes else str(old["notes"]),
+                "updated_at": now,
+            }
+            rows.put(BACKLOG, row)
+            return row
+        return self._row_to_entry(self._tables.run(save))
 
     @staticmethod
-    def _row_to_entry(row: sqlite3.Row) -> BacklogEntry:
+    def _row_to_entry(row: Mapping) -> BacklogEntry:
         return BacklogEntry(
             game_key=str(row["game_key"]),
             title=str(row["title"]),
@@ -199,45 +176,48 @@ class BacklogStore:
         if clean_status and clean_status not in VALID_STATUSES:
             raise ValueError(f"invalid status {status!r}")
         clean_platform = platform.strip().lower() if platform else ""
-        clean_q = f"%{q.strip().lower()}%" if q and q.strip() else ""
+        clean_q = q.strip().lower() if q else ""
         lim = max(1, min(2000, int(limit)))
-        with self._lock, self._connect() as con:
-            played = ""
+        in_file = self._tables.database is None
+        where, values = [], []
+        if clean_status:
+            where.append('"status" = ?')
+            values.append(clean_status)
+        if clean_platform:
+            where.append('LOWER("platform") = ?')
+            values.append(clean_platform)
+        if clean_q:
+            # Without ESCAPE, a backslash means itself on SQLite only.
+            where.append(f"""{'LOWER("title")' if in_file else '"title_lower"'} LIKE ? ESCAPE '|'""")
+            values.append("%" + clean_q.replace("|", "||") + "%")
+        if not in_file:     # PostgreSQL refuses a NUL, and no column has one
+            values = [value.replace("\0", "") for value in values]
+        tail = 'ORDER BY "updated_at" DESC'
+
+        def look(rows):
+            found = rows.find(BACKLOG, " AND ".join(where), values,
+                              tail if never_played else f"{tail} LIMIT {lim}")
             if never_played:
-                # The app initializes the journal before applying the filter.
-                # Reuse the same Unicode-normalized key as native/web sessions.
-                con.create_function("journal_key", 2, lambda title, platform:
-                                    normalize_key(title=title, platform=platform))
-                played = (
-                    " AND NOT EXISTS (SELECT 1 FROM play_journal j WHERE "
-                    "(j.game_key=backlog.game_key OR j.game_key=journal_key(backlog.title,backlog.platform))"
-                    " AND (j.minutes>0 OR j.seconds>0))")
-            rows = con.execute(
-                """
-                SELECT * FROM backlog
-                WHERE (? = '' OR status = ?)
-                  AND (? = '' OR LOWER(platform) = ?)
-                  AND (? = '' OR LOWER(title) LIKE ?)
-                """ + played + " ORDER BY updated_at DESC LIMIT ?",
-                (clean_status, clean_status, clean_platform, clean_platform, clean_q, clean_q, lim),
-            ).fetchall()
-            counts_rows = con.execute(
-                "SELECT status, COUNT(*) AS n FROM backlog GROUP BY status"
-            ).fetchall()
+                # A session goes by the game's title and platform, the entry
+                # often by the library's id.
+                played = played_keys(rows, game_column(self._tables))
+                found = [row for row in found if played.isdisjoint((row["game_key"], normalize_key(
+                    title=row["title"], platform=row["platform"])))][:lim]
+            return found, rows.select(BACKLOG, '"status", COUNT(*)', tail='GROUP BY "status"')
+
+        found, by_status = self._tables.query(look)
         counts = {s: 0 for s in VALID_STATUSES}
-        for cr in counts_rows:
-            st = str(cr["status"])
-            if st in counts:
-                counts[st] = int(cr["n"])
+        for name, count in by_status:
+            if name in counts:
+                counts[name] = int(count)
         return {
-            "items": [self._row_to_entry(r).to_dict() for r in rows],
+            "items": [self._row_to_entry(r).to_dict() for r in found],
             "counts": counts,
             "statuses": list(VALID_STATUSES),
         }
 
     def status_map(self) -> dict[str, BacklogEntry]:
-        with self._lock, self._connect() as con:
-            rows = con.execute("SELECT * FROM backlog").fetchall()
+        rows = self._tables.query(lambda rows: rows.find(BACKLOG))
         return {str(r["game_key"]): self._row_to_entry(r) for r in rows}
 
     def spin_roulette(

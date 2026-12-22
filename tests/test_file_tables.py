@@ -373,7 +373,8 @@ def walk(table, files: dict[str, int], folder="/library/snes", archive=False) ->
 
 
 def stored(database) -> list[str]:
-    return sorted(row[0] for row in database.query(
+    """The files with a row, with `/` in their paths on Windows too."""
+    return sorted(row[0].replace("\\", "/") for row in database.query(
         lambda tx: tx.rows(f'SELECT "file" FROM "{RECONCILE.name}"')))
 
 
@@ -410,7 +411,7 @@ def test_an_outage_stops_the_walk(table, database, monkeypatch):
 
 
 def rows_of_file(count: int) -> list:
-    return [[[f"/library/snes/{n}", False, n, 10**18 + 1, 10**18 + 2], [{"sha1": sha(n)}]]
+    return [[[str(Path(f"/library/snes/{n}")), False, n, 10**18 + 1, 10**18 + 2], [{"sha1": sha(n)}]]
             for n in range(count)]
 
 

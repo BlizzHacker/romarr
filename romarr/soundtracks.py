@@ -42,7 +42,6 @@ import logging
 import os
 import re
 import shutil
-import sqlite3
 import tempfile
 import threading
 import time
@@ -57,6 +56,7 @@ import stat
 from urllib.parse import urljoin
 from .file_reports import _open_source, _fd_identity
 from .nested_zip import check_zip_central_directory
+from .soundtrack_records import SoundtrackRecords, db_path_for  # noqa: F401 - app.py takes it from here
 from requests.adapters import HTTPAdapter
 from urllib3.connection import HTTPSConnection
 from urllib3.connectionpool import HTTPSConnectionPool
@@ -906,115 +906,38 @@ def collect_album(src: str, members: list[str] | None = None) -> list[tuple[str,
     return out
 
 
-# ------------------------------------------------------------------ storage --
+# ----------------------------------------------------------------- the service --
 
-DDL = """
-PRAGMA journal_mode=WAL;
-CREATE TABLE IF NOT EXISTS sound(key TEXT PRIMARY KEY, status TEXT, cands TEXT, chosen TEXT, files INT DEFAULT 0,
-    dest TEXT, provider TEXT, note TEXT, ts REAL);
-CREATE TABLE IF NOT EXISTS journal(id INTEGER PRIMARY KEY, key TEXT, path TEXT, size INT, ts REAL, undone INT DEFAULT 0, sha256 TEXT);
-CREATE TABLE IF NOT EXISTS merges(id INTEGER PRIMARY KEY, drop_id TEXT, keep_id TEXT, drop_title TEXT, keep_title TEXT,
-    files TEXT, ts REAL, state TEXT);
-CREATE TABLE IF NOT EXISTS pending(key TEXT, name TEXT, sha256 TEXT, size INT, ts REAL,
-                                   PRIMARY KEY(key, name));
-CREATE TABLE IF NOT EXISTS dup_scan(id INTEGER PRIMARY KEY CHECK (id = 1), ts REAL, groups TEXT);
-CREATE TABLE IF NOT EXISTS watch(id INTEGER PRIMARY KEY, key TEXT, tag TEXT, release TEXT, state TEXT, message TEXT,
-    pct REAL DEFAULT 0, added REAL, updated REAL, seen REAL, client_id TEXT DEFAULT '');
-"""
-
-
-def db_path_for(data_file: str) -> Path:
-    """The sqlite file that sits beside ROMarr's own data file (ROMARR_DATA)."""
-    return Path(data_file).parent / "romarr-soundtracks.db"
-
-
-class Soundtracks:
+class Soundtracks(SoundtrackRecords):
     """Search, download-through-RomM and undo for one ROMarr install.
 
     The caller supplies the per-game facts (`game`: id, name, platform_slug,
     platform_name) and a `RommApi` for it; nothing here knows ROMarr's service
-    class, which keeps it testable with a fake RomM and a temp directory.
+    class, which keeps it testable with a fake RomM and a temp directory. What
+    it remembers is in `SoundtrackRecords`: a file, or `database`'s tables.
     """
 
     MAX_JOBS = 50
 
-    def __init__(self, db_path: str | os.PathLike, providers: dict | None = None, *, scope: str = ""):
+    def __init__(self, db_path: str | os.PathLike, providers: dict | None = None, *, scope: str = "",
+                 database=None):
+        super().__init__(db_path, database)
         self.scope = scope
-        self.db_path = Path(db_path)
         self.tmp_dir = str(self.db_path.parent / "soundtracks-tmp")
         self.providers = providers if providers is not None else PROVIDERS
         self._lock = threading.Lock()
         self._jobs: dict[str, dict] = {}
-        self._init_db()
 
     def _check_api(self, api):
         """A journal can act only on its originally configured service."""
         if self.scope and (api is None or library_origin(api.base) != self.scope):
             raise ValueError("Soundtrack journal belongs to a different library")
 
-    # -- db --
-    def _db(self) -> sqlite3.Connection:
-        c = sqlite3.connect(self.db_path, timeout=30)
-        c.row_factory = sqlite3.Row
-        return c
-
-    def _init_db(self) -> None:
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            descriptor = os.open(self.db_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            if self.db_path.is_symlink() or not self.db_path.is_file():
-                raise ValueError("Soundtrack database must be a regular private file")
-        else:
-            os.close(descriptor)
-        os.chmod(self.db_path, 0o600)
-        c = self._db()
-        try:
-            c.executescript(DDL)
-            for table, column, declaration in [("journal", "sha256", "TEXT"), ("watch", "client_id", "TEXT DEFAULT ''")]:
-                if column not in {row[1] for row in c.execute("PRAGMA table_info(" + table + ")")}:
-                    c.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + declaration)
-            try:
-                c.execute("ALTER TABLE sound ADD COLUMN title TEXT")      # added with phase 2: who holds a soundtrack
-            except sqlite3.OperationalError:
-                pass                                                      # already there
-            # No job survives a restart: a merge still 'merging' stopped part-way
-            # through deleting, so offer it for restoration like any partial merge.
-            c.execute("UPDATE merges SET state='partial' WHERE state='merging'")
-            c.commit()
-        finally:
-            c.close()
-
-    def _set_sound(self, key: str, **kw) -> None:
-        with self._lock:
-            c = self._db()
-            try:
-                c.execute("INSERT OR IGNORE INTO sound(key,status,ts) VALUES(?,?,?)", (key, "unsearched", time.time()))
-                for k, v in kw.items():
-                    if k not in ("status", "cands", "chosen", "files", "dest", "provider", "note", "title"):
-                        raise ValueError(k)
-                    c.execute(f"UPDATE sound SET {k}=? WHERE key=?", (v, key))
-                c.execute("UPDATE sound SET ts=? WHERE key=?", (time.time(), key))
-                c.commit()
-            finally:
-                c.close()
-
-    def _journal_count(self, key: str) -> int:
-        c = self._db()
-        try:
-            return c.execute("SELECT COUNT(*) FROM journal WHERE key=? AND undone=0", (key,)).fetchone()[0]
-        finally:
-            c.close()
-
     # -- status --
     def status(self, game: dict, api: RommApi | None) -> dict:
         self._check_api(api)
         key = str(game["id"])
-        c = self._db()
-        try:
-            s = c.execute("SELECT * FROM sound WHERE key=?", (key,)).fetchone()
-        finally:
-            c.close()
+        s = self._sound(key)
         tracks, error = None, ""
         if api is not None:
             try:
@@ -1057,68 +980,6 @@ class Soundtracks:
                 "links": manual_links(title, game.get("platform_name", ""))}
 
     # -- torrent watches --
-    def add_watch(self, key: str, tag: str, release: str, client_id: str = "") -> int:
-        """Watch a client-scoped qBittorrent tag or prefixed Transmission hash for this game."""
-        now = time.time()
-        with self._lock:
-            c = self._db()
-            try:
-                c.execute("UPDATE watch SET state='cancelled', updated=? WHERE key=? AND state NOT IN ('added','failed','lost','cancelled')",
-                          (now, key))
-                cur = c.execute("INSERT INTO watch(key,tag,release,state,message,pct,added,updated,seen,client_id) "
-                                "VALUES(?,?,?,?,?,?,?,?,?,?)",
-                                (key, tag, release[:300], "downloading", "Waiting for the torrent to start",
-                                 0.0, now, now, now, client_id))
-                c.commit()
-                return int(cur.lastrowid)
-            finally:
-                c.close()
-
-
-    def _set_watch(self, wid: int, **kw) -> bool:
-        """Update a live watch; returns False when it was cancelled meanwhile."""
-        with self._lock:
-            c = self._db()
-            try:
-                if not c.execute("SELECT 1 FROM watch WHERE id=? AND state!='cancelled'", (wid,)).fetchone():
-                    return False
-                for k, v in kw.items():
-                    if k not in ("state", "message", "pct", "seen"):
-                        raise ValueError(k)
-                    c.execute(f"UPDATE watch SET {k}=? WHERE id=?", (v, wid))
-                c.execute("UPDATE watch SET updated=? WHERE id=?", (time.time(), wid))
-                c.commit()
-                return True
-            finally:
-                c.close()
-
-    def active_watches(self) -> list[dict]:
-        c = self._db()
-        try:
-            return [dict(r) for r in c.execute("SELECT * FROM watch WHERE state NOT IN ('added','failed','lost','cancelled') ORDER BY id")]
-        finally:
-            c.close()
-
-    def watch_for(self, key: str) -> dict | None:
-        """The active torrent watch for a game, else the most recent one (so a failure stays visible)."""
-        c = self._db()
-        try:
-            r = c.execute("SELECT * FROM watch WHERE key=? ORDER BY (state NOT IN ('added','failed','lost','cancelled')) DESC, id DESC",
-                          (key,)).fetchone()
-        finally:
-            c.close()
-        return dict(r) if r else None
-
-    def cancel_watch(self, key: str) -> None:
-        with self._lock:
-            c = self._db()
-            try:
-                c.execute("UPDATE watch SET state='cancelled', message='Stopped watching; the torrent is still in your download client', "
-                          "updated=? WHERE key=? AND state NOT IN ('added','failed','lost','cancelled')", (time.time(), key))
-                c.commit()
-            finally:
-                c.close()
-
     def process_watches(self, rows: list[dict], resolve: Callable[[str], tuple[dict, RommApi]],
                         map_path: Callable[[str], str], *, client_id: str | None = None,
                         polled_at: float | None = None) -> list[str]:
@@ -1421,40 +1282,14 @@ class Soundtracks:
             self._keep_pending(key, [n for n in names if n not in done], receipts)
             raise
 
-    def _own_track(self, key: str, path: str, name: str, digest_size: tuple[str, int]) -> None:
-        digest, size = digest_size
-        with self._lock:
-            c = self._db()
-            try:
-                if not c.execute("SELECT 1 FROM journal WHERE key=? AND path=? AND undone=0", (key, path)).fetchone():
-                    c.execute("INSERT INTO journal(key,path,size,ts,sha256) VALUES(?,?,?,?,?)",
-                              (key, path, size, time.time(), digest))
-                c.execute("DELETE FROM pending WHERE key=? AND name=?", (key, name))
-                c.commit()
-            finally:
-                c.close()
-
     def _keep_pending(self, key: str, names: list[str], receipts: dict) -> None:
-        rows = [(key, name, *receipts[(str(key), name)], time.time())
-                for name in names if (str(key), name) in receipts]
-        if not rows:
-            return
-        with self._lock:
-            c = self._db()
-            try:
-                c.executemany("INSERT OR REPLACE INTO pending(key,name,sha256,size,ts) VALUES(?,?,?,?,?)", rows)
-                c.commit()
-            finally:
-                c.close()
+        rows = [(key, name, *receipts[(str(key), name)]) for name in names if (str(key), name) in receipts]
+        if rows:
+            self._add_pending(rows)
 
     def _reconcile_pending(self, key: str, api: RommApi) -> None:
         """Journal earlier uploads whose verification failed, now that RomM answers."""
-        c = self._db()
-        try:
-            rows = c.execute("SELECT name, sha256, size FROM pending WHERE key=?", (key,)).fetchall()
-        finally:
-            c.close()
-        for row in rows:
+        for row in self._pending(key):
             api.receipts[(str(key), row["name"])] = (row["sha256"], row["size"])
             try:
                 self._journal_sent(key, [row["name"]], api)
@@ -1477,24 +1312,6 @@ class Soundtracks:
             if any(j["state"] == "running" and set(j["games"]) & set(keys) for j in self._jobs.values()):
                 raise JobBusy("a soundtrack job is running for this game")
 
-    def held_elsewhere(self, key: str, provider: str, cid: str) -> list[str]:
-        """Titles of the other games that already hold this exact source item (downloaded here, or merged away)."""
-        c = self._db()
-        try:
-            rows = c.execute("SELECT key, title, chosen FROM sound WHERE key!=? AND status IN ('downloaded','merged') "
-                             "AND chosen IS NOT NULL", (key,)).fetchall()
-        finally:
-            c.close()
-        out = []
-        for r in rows:
-            try:
-                ch = json.loads(r["chosen"])
-            except ValueError:
-                continue
-            if isinstance(ch, dict) and ch.get("provider") == provider and str(ch.get("id")) == cid:
-                out.append(r["title"] or f"game {r['key']}")
-        return out
-
     # -- undo --
     def undo(self, game: dict, api: RommApi) -> dict:
         """Remove exactly what this module added to the game, by the file ids it journaled."""
@@ -1514,11 +1331,7 @@ class Soundtracks:
 
     def _undo(self, job: dict, key: str, api: RommApi) -> dict:
         self._reconcile_pending(key, api)
-        c = self._db()
-        try:
-            rows = c.execute("SELECT * FROM journal WHERE key=? AND undone=0", (key,)).fetchall()
-        finally:
-            c.close()
+        rows = self._journal(key)
         removed = 0
         try:
             for r in rows:
@@ -1532,13 +1345,7 @@ class Soundtracks:
                         raise ValueError("Stored soundtrack changed; undo refused to remove it")
                 if api.delete_track(key, parts[1]):
                     removed += 1
-                with self._lock:
-                    c = self._db()
-                    try:
-                        c.execute("UPDATE journal SET undone=1 WHERE id=?", (r["id"],))
-                        c.commit()
-                    finally:
-                        c.close()
+                self._mark_undone(r["id"])
         finally:
             # Committed per file above, so a failure part-way leaves the rest journaled to retry.
             left = self._journal_count(key) + self._pending_count(key)
@@ -1551,14 +1358,6 @@ class Soundtracks:
         if unverified:
             result["unverified"] = unverified
         return result
-
-    def _pending_count(self, key: str) -> int:
-        c = self._db()
-        try:
-            return int(c.execute("SELECT COUNT(*) FROM pending WHERE key=?", (key,)).fetchone()[0])
-        finally:
-            c.close()
-
 
     # -- phase 2: duplicate soundtracks --
     #
@@ -1584,14 +1383,7 @@ class Soundtracks:
 
     def dups(self) -> dict:
         """The verified duplicate groups from the last scan, the merges that can be undone, and the scan job."""
-        c = self._db()
-        try:
-            row = c.execute("SELECT ts, groups FROM dup_scan WHERE id=1").fetchone()
-            merged = [dict(r) for r in c.execute(
-                "SELECT id, drop_id, keep_id, drop_title, keep_title, ts, state FROM merges "
-                "WHERE state IN ('merged','partial') ORDER BY ts DESC")]
-        finally:
-            c.close()
+        row, merged = self._dup_scan(), self._merges()
         groups = json.loads(row["groups"]) if row else []
         with self._lock:
             scans = sorted((dict(j) for j in self._jobs.values() if j["kind"] == "dup-scan"), key=lambda j: j["started"])
@@ -1635,13 +1427,7 @@ class Soundtracks:
                         found.append({"id": key[:16], "tracks": len(files), "bytes": sum(sz for _n, sz in sig),
                                       "files": files, "games": games})
             found.sort(key=lambda g: (-g["bytes"] * (len(g["games"]) - 1), g["id"]))
-            with self._lock:
-                c = self._db()
-                try:
-                    c.execute("INSERT OR REPLACE INTO dup_scan(id, ts, groups) VALUES(1,?,?)", (time.time(), json.dumps(found)))
-                    c.commit()
-                finally:
-                    c.close()
+            self._save_dup_scan(found)
             job.update(state="done", made=len(found), pct=1.0, step="Done",
                        message=f"Found {len(found)} set{'s' if len(found) != 1 else ''} of identical soundtracks")
         except Exception as ex:  # noqa: BLE001 - reported on the job
@@ -1703,74 +1489,15 @@ class Soundtracks:
         finally:
             job["finished"] = time.time()
 
-    def _add_merge(self, did: str, kid: str, dtitle: str, ktitle: str, files: dict) -> int:
-        with self._lock:
-            c = self._db()
-            try:
-                cur = c.execute("INSERT INTO merges(drop_id,keep_id,drop_title,keep_title,files,ts,state) VALUES(?,?,?,?,?,?, 'merging')",
-                                (did, kid, dtitle, ktitle, json.dumps(files), time.time()))
-                c.commit()
-                return cur.lastrowid
-            finally:
-                c.close()
-
-    def _finish_merge(self, row: int, did: str, deleted: list[str], state: str, note: str | None) -> None:
-        """Record the outcome. Files that are gone from RomM are no longer something Undo (phase 1) could remove."""
-        with self._lock:
-            c = self._db()
-            try:
-                c.execute("UPDATE merges SET state=? WHERE id=?", (state, row))
-                for r in c.execute("SELECT id, path FROM journal WHERE key=? AND undone=0", (did,)).fetchall():
-                    parts = r["path"][len("romm://"):].split("/", 2) if r["path"].startswith("romm://") else []
-                    if len(parts) == 3 and parts[1] in deleted:
-                        c.execute("UPDATE journal SET undone=1 WHERE id=?", (r["id"],))
-                c.execute("INSERT OR IGNORE INTO sound(key,status,ts) VALUES(?,?,?)", (did, "unsearched", time.time()))
-                if state == "merged":
-                    c.execute("UPDATE sound SET status='merged', files=0, note=?, ts=? WHERE key=?", (note, time.time(), did))
-                else:
-                    c.execute("UPDATE sound SET note=?, ts=? WHERE key=?", ("merge incomplete; Undo restores what is missing", time.time(), did))
-                c.commit()
-            finally:
-                c.close()
-
-    def _merged_ids(self) -> set[str]:
-        c = self._db()
-        try:
-            return {r[0] for r in c.execute("SELECT drop_id FROM merges WHERE state IN ('merged','partial')")}
-        finally:
-            c.close()
-
-    def _prune_dup_groups(self, merged: set[str]) -> None:
-        """A game that lost its copy is no longer a duplicate; a set left with one game is not a set."""
-        with self._lock:
-            c = self._db()
-            try:
-                row = c.execute("SELECT groups FROM dup_scan WHERE id=1").fetchone()
-                if not row:
-                    return
-                groups = []
-                for g in json.loads(row["groups"]):
-                    g["games"] = [x for x in g["games"] if x["id"] not in merged]
-                    if len(g["games"]) > 1:
-                        groups.append(g)
-                c.execute("UPDATE dup_scan SET groups=? WHERE id=1", (json.dumps(groups),))
-                c.commit()
-            finally:
-                c.close()
-
     def start_unmerge(self, drop: dict, api: RommApi, run_async: bool = True) -> dict:
         """Give a merged game its own copy back, re-uploaded from the keeper's files after checking them against the merge's hashes."""
         self._check_api(api)
         did = str(drop["id"])
-        c = self._db()
-        try:
-            m = c.execute("SELECT * FROM merges WHERE drop_id=? AND state IN ('merged','partial') ORDER BY ts DESC", (did,)).fetchone()
-        finally:
-            c.close()
+        m = self._merge_of(did)
         if not m:
             raise ValueError("this game is not merged")
         job = self._begin_job([did, m["keep_id"]], drop["name"], "unmerge")
-        self._spawn(self._run_unmerge, job, drop, dict(m), api, run_async=run_async)
+        self._spawn(self._run_unmerge, job, drop, m, api, run_async=run_async)
         return dict(job)
 
     def _run_unmerge(self, job: dict, drop: dict, m: dict, api: RommApi) -> None:
@@ -1830,13 +1557,7 @@ class Soundtracks:
                 raise ValueError(f"RomM refused {len(problems)} of the files; the merge stays recorded so you can retry")
             self._journal_sent(did, sent, api)
             journaled = True
-            with self._lock:
-                c = self._db()
-                try:
-                    c.execute("UPDATE merges SET state='unmerged' WHERE id=?", (m["id"],))
-                    c.commit()
-                finally:
-                    c.close()
+            self._unmerged(m["id"])
             self._set_sound(did, status="downloaded", files=len(want), note=f"restored from {m['keep_title']}", title=drop["name"])
             job.update(state="done", made=len(sent), pct=1.0, step="Done",
                        message=f"Restored {len(want)} file{'s' if len(want) != 1 else ''} to {drop['name']}")
@@ -1990,7 +1711,6 @@ class Soundtracks:
 FORMAT_ORDER = (".mp3", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".flac", ".wav", ".spc", ".vgm", ".vgz", ".gym")
 #: How long a watched torrent may be missing from the client before it is given up on.
 WATCH_LOST_AFTER = 600
-WATCH_DONE = ("added", "failed", "lost", "cancelled")
 
 
 def choose_audio(files: list[tuple[str, str, int]]) -> tuple[list[tuple[str, str, int]], str]:

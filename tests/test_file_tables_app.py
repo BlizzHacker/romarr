@@ -112,7 +112,7 @@ def test_an_install_can_go_to_a_database_and_back(start, tmp_path, database_url)
     older = start(database=False)
     assert holds(older) == now
     exported = {Path(path).relative_to(tmp_path / "out") for path in written}
-    assert {str(path) for path in exported} >= {
+    assert {path.as_posix() for path in exported} >= {
         "romarr.json", "romarr-hashes.json", "netplay_invites.json", "save-sync/ledger.json",
         "handheld/presets/project-rom/two.json", f"chat/{chat_agent.user_key('two')}.json"}
     for path in exported - {Path("romarr.json")}:

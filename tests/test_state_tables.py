@@ -10,7 +10,7 @@ import threading
 
 import pytest
 
-from romarr import state_tables
+from romarr import account_roles, soundtrack_records, state_tables
 from romarr.state_db import DatabaseUnavailable, StateDatabase
 from romarr.state_tables import HISTORY, MARKER, STATE_TABLES, StateTables
 from romarr.store import (

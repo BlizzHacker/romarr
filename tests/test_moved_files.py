@@ -13,7 +13,7 @@ from romarr.moved_files import FolderShelf, Shelf, TablesUnavailable, reach
 from romarr.state_db import DatabaseTakenOver, StateDatabase
 from romarr.store import Store
 from romarr.tables import Column, Table
-from tests._databases import connect, database_url  # noqa: F401 - a fixture
+from tests._databases import connect, database_url, has_mode  # noqa: F401 - a fixture
 
 POSITION = Column("position", "int", computed=True, required=True)
 JOBS = Table("romarr_test_jobs", POSITION, *Shelf.SCOPED, Column("state", "key"), key_is_field=False,
@@ -67,7 +67,7 @@ def test_a_file_moves_in_and_out_unchanged(shelf, tmp_path, table):
     path.touch(0o640)
     first.leave()
     assert path.read_text(encoding="utf-8") == json.dumps(ROWS)
-    assert path.stat().st_mode & 0o777 == 0o640
+    assert has_mode(path, 0o640)
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".")] == []
     assert not shelf(table=table).moved
 
@@ -332,7 +332,7 @@ def test_a_folder_moves_in_and_back(folder, tmp_path):
     now = {f"{name}.json": content for name, content in {
         **NOTED, "a/new": {"title": "New"}, "a/one": {"title": "Changed"}}.items() if name != "b/one"}
     assert on_disk(tmp_path) == now
-    assert (tmp_path / "notes/a/new.json").stat().st_mode & 0o777 == 0o600
+    assert has_mode(tmp_path / "notes/a/new.json", 0o600)
     again = folder()
     assert {f"{name}.json": content for name, content in again.all().items()} == now
     assert [p for p in tmp_path.rglob("*") if ".tmp" in p.name or ".database-" in p.name] == []
@@ -500,7 +500,7 @@ def test_an_orderly_stop_keeps_a_file_it_does_not_know(shelf, tmp_path):
     os.chmod(path, 0o640)
     first.leave()
     assert path.read_text(encoding="utf-8") == '{"new": {}}'
-    assert path.stat().st_mode & 0o777 == 0o640
+    assert has_mode(path, 0o640)
     [kept] = [p for p in tmp_path.iterdir() if ".replaced-" in p.name]
     assert kept.read_text(encoding="utf-8") == '{"old": {}}'
     first.leave()
