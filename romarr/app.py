@@ -5707,8 +5707,11 @@ class ROMarr:
         from .queue_progress import annotate
         return annotate(self, rows)
 
-    def queue_import_plan(self, index: int, body: dict) -> dict:
-        """Build or confirm an interactive import plan for one queued release."""
+    def queue_import_plan(self, index: int, body: dict, row_id: str = "") -> dict:
+        """Build or confirm an interactive import plan for one queued release.
+
+        `row_id` names the row; `index` is for callers that only know its position.
+        """
         from .import_intent import preview_import, choose_import, queue_identity
         from .romm_bundle import decorate_preview, route_selection
         from .library import MissingArchiveTool
@@ -5716,10 +5719,10 @@ class ROMarr:
         import zipfile
         import subprocess
         with self._lock:
-            items = list(self.queue)
-            if not 0 <= index < len(items):
+            item = self.store.queue_row(row_id, index)
+            if item is None:
                 return {"error": "no such queue item"}
-            item = items[index]
+            items = list(self.queue)
             if item.state == "imported":
                 return {"error": "this item has already imported"}
             ownership = self._retained_owners_readonly(items)
@@ -5823,8 +5826,10 @@ class ROMarr:
         except (OSError, ValueError, RuntimeError, TypeError, MissingArchiveTool, RequestException, zipfile.BadZipFile, subprocess.SubprocessError) as exc:
             return {"error": str(exc)}
 
-    def queue_action(self, index: int, action: str) -> dict:
+    def queue_action(self, index: int, action: str, row_id: str = "") -> dict:
         """Act on one queue row: retry it, or forget it.
+
+        `row_id` names the row; `index` is for callers that only know its position.
 
         The queue was a read-only list -- a download could sit "failed" with
         its reason shown and no way to do anything about it but edit the
@@ -5832,10 +5837,9 @@ class ROMarr:
         remove forgets a row that is done with (imported, or a failure you
         have read).
         """
-        with self._lock:
-            if not 0 <= index < len(self.queue):
-                return {"ok": False, "error": "no such queue item"}
-            item = self.queue[index]
+        item = self.store.queue_row(row_id, index)
+        if item is None:
+            return {"ok": False, "error": "no such queue item"}
         if action == "resume-retained":
             with self._collection_lock:
                 client = next((c for c in self.clients if isinstance(c, QBittorrent)
@@ -5849,20 +5853,30 @@ class ROMarr:
                     return {"ok": False, "error": str(exc)}
                 return {"ok": bool(ok), "message": "Retained torrent resumed. Retry the pending grab." if ok else "Downloader refused to resume"}
         if action == "remove":
-            with self._lock:
-                self.queue = [q for n, q in enumerate(self.queue)
-                              if n != index]
+            if not self.store.remove_queue_rows(lambda row: row.id == item.id):
+                return {"ok": False, "error": "no such queue item"}
             return {"ok": True, "removed": True}
         if action == "retry" and (item.import_intent or item.state in ("import-failed", "import-review")):
-            item.state = "grabbed"
-            self.store.save()
+            with self.store._lock:
+                # The row now under this id; it may have been removed since.
+                item = self.store.queue_row(item.id)
+                if item is None:
+                    return {"ok": False, "error": "no such queue item"}
+                item.state = "grabbed"
+                self.store.save()
             return {"ok": True, "import_retry": True}
         if action == "retry":
+            # What `request` refuses outright leaves no new row, so it is
+            # refused here while the old one is still there.
+            if not self.downloads_allowed():
+                return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
+            if resolve(item.platform) is None:
+                return {"ok": False, "error": f"unknown platform: {item.platform!r}"}
             # Drop the stale row first so the retry's outcome is the only
             # one for this game, then run the same request a person would.
-            with self._lock:
-                self.queue = [q for n, q in enumerate(self.queue)
-                              if n != index]
+            # Already gone means another click or a sweep has dealt with it.
+            if not self.store.remove_queue_rows(lambda row: row.id == item.id):
+                return {"ok": False, "error": "no such queue item"}
             return self.request(item.game, item.platform)
         return {"ok": False, "error": f"unknown action {action!r}"}
 
@@ -5873,13 +5887,7 @@ class ROMarr:
         failures whose reason you have read, and removing them one by one is
         busywork.
         """
-        with self._lock:
-            before = len(self.queue)
-            if state:
-                self.queue = [q for q in self.queue if q.state != state]
-            else:
-                self.queue = []
-            removed = before - len(self.queue)
+        removed = self.store.remove_queue_rows(lambda row: not state or row.state == state)
         return {"ok": True, "removed": removed}
 
     def grab_candidate(self, release_id: str, platform_name: str = "") -> dict:
@@ -7560,11 +7568,7 @@ class ROMarr:
                 when = when.replace(tzinfo=timezone.utc)
             return when.timestamp() <= cutoff
 
-        with self._lock:
-            before = len(self.queue)
-            self.queue[:] = [q for q in self.queue if not (q.state == "imported" and old(q))]
-            removed = before - len(self.queue)
-        return removed
+        return self.store.remove_queue_rows(lambda row: row.state == "imported" and old(row))
 
     def _retire_dead_downloads(self) -> dict:
         """Blocklist downloads that died, then grab the next best release.
@@ -18761,7 +18765,9 @@ def make_handler(service: ROMarr):
             if route.path == "/api/v1/queue/import-plan":
                 if not service.downloads_allowed():
                     return self._downloads_blocked_error()
-                return self._json(200, service.queue_import_plan(int((query.get("index") or ["-1"])[0]), {}))
+                row_id = (query.get("id") or [""])[0]
+                index = -1 if row_id else int((query.get("index") or ["-1"])[0])
+                return self._json(200, service.queue_import_plan(index, {}, row_id))
             if route.path == "/api/v1/lookup":
                 term = (query.get("q") or [""])[0].strip()
                 if not term or len(term) > 200:
@@ -21583,10 +21589,14 @@ def make_handler(service: ROMarr):
                     parallel_iso=body.get("parallel_iso", False),
                 ))
             if route.path == "/api/v1/queue/import-plan":
-                return self._json(200, service.queue_import_plan(int(body.get("index", -1)), body))
+                row_id = str(body.get("id") or "")
+                index = -1 if row_id else int(body.get("index", -1))
+                return self._json(200, service.queue_import_plan(index, body, row_id))
             if route.path == "/api/v1/queue/action":
+                row_id = str(body.get("id") or "")
+                index = -1 if row_id else int(body.get("index", -1))
                 return self._json(200, service.queue_action(
-                    int(body.get("index", -1)), str(body.get("action") or "")))
+                    index, str(body.get("action") or ""), row_id))
             if route.path == "/api/v1/queue/clear":
                 return self._json(200, service.clear_queue(
                     str(body.get("state") or "")))

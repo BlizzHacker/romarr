@@ -187,10 +187,10 @@ def test_queue_renderer_shows_preview_button_only_when_can_preview_import_is_tru
     end = ui.JS.index("RENDER.history=async()=>{", start)
     queue_fn = ui.JS[start:end]
     rows = [
-        {"game": "Downloading", "platform": "snes", "release": "Dl", "seeders": 2, "state": "grabbed", "can_preview_import": False},
-        {"game": "Completed", "platform": "snes", "release": "Ready", "seeders": 3, "state": "grabbed", "can_preview_import": True},
-        {"game": "Empty Review", "platform": "switch", "release": "Bundle", "seeders": 1, "state": "import-review", "import_preview": {"items": []}, "can_preview_import": True},
-        {"game": "Imported", "platform": "snes", "release": "Done", "seeders": 5, "state": "imported", "can_preview_import": False},
+        {"id": "0", "game": "Downloading", "platform": "snes", "release": "Dl", "seeders": 2, "state": "grabbed", "can_preview_import": False},
+        {"id": "1", "game": "Completed", "platform": "snes", "release": "Ready", "seeders": 3, "state": "grabbed", "can_preview_import": True},
+        {"id": "2", "game": "Empty Review", "platform": "switch", "release": "Bundle", "seeders": 1, "state": "import-review", "import_preview": {"items": []}, "can_preview_import": True},
+        {"id": "3", "game": "Imported", "platform": "snes", "release": "Done", "seeders": 5, "state": "imported", "can_preview_import": False},
     ]
     script = f"""
 const assert = require('assert');
@@ -741,8 +741,8 @@ def test_queue_renderer_includes_refresh_button_and_live_poll_in_browser_mode():
     start = ui.JS.index("RENDER.queue=async()=>{")
     end = ui.JS.index("RENDER.history=async()=>{", start)
     queue_fn = ui.JS[start:end]
-    pending = [{"game": "Game", "platform": "snes", "release": "Rel", "seeders": 2, "state": "grabbed", "can_preview_import": False}]
-    ready = [{"game": "Game", "platform": "snes", "release": "Rel", "seeders": 2, "state": "grabbed", "can_preview_import": True}]
+    pending = [{"id": "0", "game": "Game", "platform": "snes", "release": "Rel", "seeders": 2, "state": "grabbed", "can_preview_import": False}]
+    ready = [{"id": "0", "game": "Game", "platform": "snes", "release": "Rel", "seeders": 2, "state": "grabbed", "can_preview_import": True}]
     script = f"""
 const assert = require('assert');
 const pageEl = {{ innerHTML: '' }};

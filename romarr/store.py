@@ -28,6 +28,7 @@ import os
 import stat
 import tempfile
 import threading
+import uuid
 from dataclasses import asdict, dataclass, field, fields as dataclass_fields, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -218,6 +219,14 @@ class QueueItem:
     # the queue after a set time (#548). Empty on rows imported before this
     # field existed; those age from `at`.
     imported_at: str = ""
+    # What the Queue page and the API name this row by. A position is not a
+    # name: a sweep that drops an earlier row moves every later one. Rows
+    # stored before this field existed are given one when they are loaded.
+    # Not part of what makes two rows equal.
+    id: str = field(default="", compare=False)
+
+    def __post_init__(self) -> None:
+        self.id = str(self.id or "") or uuid.uuid4().hex
 
 
 @dataclass
@@ -565,6 +574,20 @@ class SwitchCompressionJob:
     library_id: str = ""
 
 
+def _with_queue_ids(raw: Any) -> Any:
+    """Stored queue rows, each with an id.
+
+    One written before rows had ids gets the same id every time the same file
+    is read, so it holds across a restart without writing at start-up.
+    """
+    if not isinstance(raw, list):
+        return raw
+    return [{**row, "id": uuid.uuid5(uuid.NAMESPACE_OID, json.dumps(
+                [at, *(str(row.get(k)) for k in ("game", "platform", "release", "at"))])).hex}
+            if isinstance(row, dict) and not row.get("id") else row
+            for at, row in enumerate(raw)]
+
+
 class Store:
     """Everything ROMarr remembers."""
 
@@ -842,7 +865,7 @@ class Store:
                 log.warning("Invalid stored setting %s; disabled it", key)
             events = _rows(raw.get("events"), Event)
             wanted = _rows(raw.get("wanted"), WantedItem)
-            queue = _rows(raw.get("queue"), QueueItem)
+            queue = _rows(_with_queue_ids(raw.get("queue")), QueueItem)
             switch = {job.source: job for job in _rows(raw.get("switch_compression"), SwitchCompressionJob)}
             backoff = raw.get("indexer_backoff")
             if migrate or seed_db:
@@ -1189,20 +1212,48 @@ class Store:
                     and row.external_request_id == item.external_request_id)
 
         with self._lock:
-            # In the old row's place, so later rows keep their index and an
-            # action sent from a page drawn before this one hits its row.
+            # In the old row's place and under its id, so an action sent from
+            # a page drawn before this one still finds the game's row.
             at = next((i for i, row in enumerate(self.queue) if same(row)), None)
             if at is None:
                 self.queue.append(item)
             else:
+                item.id = self.queue[at].id
                 self.queue[at] = item
                 self.queue[at + 1:] = [row for row in self.queue[at + 1:] if not same(row)]
             self._trim_queue_locked()
         self.save()
         return item
 
+    def queue_row(self, row_id: str = "", index: int = -1) -> QueueItem | None:
+        """The row with this id or, for a caller that sent no id, at this position.
+
+        An id that is gone finds nothing. It never falls back to the position,
+        which by then may be another row's.
+        """
+        with self._lock:
+            if row_id:
+                return next((row for row in self.queue if row.id == row_id), None)
+            return self.queue[index] if 0 <= index < len(self.queue) else None
+
+    def remove_queue_rows(self, unwanted) -> int:
+        """Drop every queue row `unwanted(row)` is true for; return how many went.
+
+        Read and replaced under one lock. Filtering a copy and handing it to
+        `set_queue` lost any row a grab added in between, and a finished
+        download with no row is never imported.
+        """
+        with self._lock:
+            kept = [row for row in self.queue if not unwanted(row)]
+            removed = len(self.queue) - len(kept)
+            if removed:
+                self.queue = kept
+        if removed:
+            self.save()
+        return removed
+
     def set_queue(self, items) -> None:
-        """Replace the whole queue -- what remove, retry and clear do."""
+        """Replace the whole queue. To drop rows, use `remove_queue_rows`."""
         with self._lock:
             self.queue = list(items)
         self.save()
