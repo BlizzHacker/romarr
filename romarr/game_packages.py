@@ -326,6 +326,24 @@ def read_head(path: Path, size: int) -> bytes | None:
         return None
 
 
+def wiiu_tmd_role(path: Path) -> str:
+    """BASE, UPDATE or DLC for a Wii U ``title.tmd``, or "" when it is neither.
+
+    The metadata file of an installable title holds its 8-byte title ID at
+    offset 0x18C, after a 0x140-byte signature block and the issuer.
+    """
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return ""
+        with open(path, "rb") as handle:
+            head = handle.read(0x194)
+    except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+        return ""
+    if len(head) < 0x194 or head[:4] != b"\x00\x01\x00\x04":
+        return ""
+    return _HIGH_WORD_ROLES["wiiu"].get(head[0x18C:0x190].hex(), "")
+
+
 def read_header(path: Path) -> PackageHeader | None:
     """Read a package header from a regular file, never following a link."""
     return parse_header(read_head(path, HEADER_SIZE))

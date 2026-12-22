@@ -35,7 +35,7 @@ from typing import Protocol, runtime_checkable
 from urllib.parse import urlsplit
 
 from .platforms import CARTRIDGE, resolve as resolve_platform
-from .game_packages import read_head
+from .game_packages import BASE, read_head, wiiu_tmd_role
 from .selection import (XBOX360_GAME_CONTENT, XBOX360_HEADER_SIZE,
                         is_xbox360_package_header, xbox360_package_is_game)
 
@@ -1235,7 +1235,8 @@ class FolderLibrary:
                         if not self._skipped_dir(entry.name, directory):
                             yield Path(entry.path), True
                     elif ((os.path.splitext(entry.name)[1].lower() in exts
-                           or self._is_package_header(entry.name, directory))
+                           or self._is_package_header(entry.name, directory)
+                           or self._is_wiiu_title(entry.name, directory))
                           and self._fs_call(entry.is_file)):
                         yield Path(entry.path), False
                 except OSError as err:
@@ -1243,10 +1244,27 @@ class FolderLibrary:
         except OSError as err:
             failures.append(type(err).__name__)
 
-    def _is_xbox360_path(self, path: Path) -> bool:
+    def _is_on_platform(self, path: Path, slug: str) -> bool:
         raw = self._platform_of(path.parts[len(self._root.parts):])
         platform = resolve_platform(self._resolve_folder_platform(raw))
-        return platform is not None and platform.slug == "xbox360"
+        return platform is not None and platform.slug == slug
+
+    def _is_xbox360_path(self, path: Path) -> bool:
+        return self._is_on_platform(path, "xbox360")
+
+    def _is_wiiu_title(self, name: str, directory: Path) -> bool:
+        """Whether this is the `title.tmd` of an installable Wii U game.
+
+        A game kept the way the console installs it is a folder of numbered
+        `.app` files, none of which looks like a ROM. Its `title.tmd` stands
+        for it. The title ID inside tells a game from an update or DLC, which
+        are laid out the same way and are not games of their own.
+        """
+        if (name.lower() != "title.tmd"
+                or len(self._under_platforms(directory.parts[len(self._root.parts):])) != 2
+                or not self._is_on_platform(directory / name, "wiiu")):
+            return False
+        return self._fs_call(lambda: wiiu_tmd_role(directory / name)) == BASE
 
     def _is_package_header(self, name: str, directory: Path) -> bool:
         """Whether an extensionless file is an Xbox 360 GoD/XBLA package header.
