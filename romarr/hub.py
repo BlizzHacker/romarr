@@ -1881,14 +1881,25 @@ def fetch(row: dict, dest_dir) -> dict:
             plan = proc.plan(result)
             allowlist = getattr(proc, "network_policy",
                                 list(getattr(plugin.manifest, "network", []) or []))
+            cookie_hosts = list(getattr(plugin.manifest, "network", []) or [])
+            session_cookie = str((_plugin_secrets(plugin) or {}).get("session_cookie") or "").strip()
+            if session_cookie and cookie_hosts:
+                dl_transport = _wrap_plugin_cookie_transport(dl_transport, session_cookie, cookie_hosts)
+            plan_platform = str(getattr(plan, "platform", "") or getattr(result, "platform", "") or "")
             with HttpDownloader(allowlist=allowlist, transport=dl_transport) as downloader:
                 files = []
                 for f in plan.files:
+                    if plan_platform.lower() not in _PC_PLATFORMS and _is_blocked_exec_name(getattr(f, "filename", "")):
+                        raise RuntimeError(
+                            f"Blocked unexpected executable filename {f.filename!r} for console platform {plan_platform!r}. "
+                            f"Advisory: {_MALWARE_ADVISORY_URL}"
+                        )
                     dl_kwargs = {"headers": f.headers} if getattr(f, "headers", None) else {}
                     saved = downloader.download(f.url,
                                                 dest / f.relative_path(),
                                                 f.size_bytes,
                                                 **dl_kwargs)
+                    _check_safe_plugin_download(Path(saved), plan_platform)
                     files.append(str(saved))
     except Exception as exc:
         return {"ok": False,
@@ -1896,6 +1907,89 @@ def fetch(row: dict, dest_dir) -> dict:
     finally:
         fetcher.close()
     return {"ok": True, "error": "", "files": files}
+
+
+_PC_PLATFORMS = frozenset({"win", "windows", "pc", "dos"})
+_BLOCKED_CONSOLE_EXEC_EXTS = frozenset({
+    ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".vbs", ".vbe",
+    ".js", ".jse", ".wsf", ".ps1", ".hta", ".lnk", ".pif", ".dll",
+})
+_MALWARE_ADVISORY_URL = "https://kypwny.net/weblog/vimms-lair-setup-instaler-malware"
+
+
+def _is_blocked_exec_name(name: str) -> bool:
+    low = str(name or "").strip().lower()
+    return any(low.endswith(ext) for ext in _BLOCKED_CONSOLE_EXEC_EXTS)
+
+
+def _check_safe_plugin_download(saved_path: Path, platform: str) -> None:
+    """Reject and delete unexpected Windows executables inside non-PC console downloads."""
+    if str(platform or "").strip().lower() in _PC_PLATFORMS:
+        return
+    if _is_blocked_exec_name(saved_path.name):
+        saved_path.unlink(missing_ok=True)
+        raise RuntimeError(
+            f"Blocked unexpected executable file {saved_path.name!r} for console platform {platform!r}. "
+            f"Advisory: {_MALWARE_ADVISORY_URL}"
+        )
+    if saved_path.is_file() and saved_path.suffix.lower() == ".zip":
+        import zipfile
+        try:
+            with zipfile.ZipFile(saved_path, "r") as zf:
+                bad = [m for m in zf.namelist() if not m.endswith("/") and _is_blocked_exec_name(m)]
+        except zipfile.BadZipFile:
+            bad = []
+        if bad:
+            saved_path.unlink(missing_ok=True)
+            raise RuntimeError(
+                f"Blocked console ROM archive containing executable file(s) {bad[:3]!r}. "
+                f"Advisory: {_MALWARE_ADVISORY_URL}"
+            )
+
+
+def _host_in_allowlist(host: str, allowlist: list[str]) -> bool:
+    h = str(host or "").strip().lower()
+    if not h:
+        return False
+    for pattern in allowlist or ():
+        p = str(pattern or "").strip().lower()
+        if not p:
+            continue
+        if p.startswith("*."):
+            suffix = p[1:]
+            if h.endswith(suffix) and len(h) > len(suffix):
+                return True
+        elif h == p:
+            return True
+    return False
+
+
+def _wrap_plugin_cookie_transport(inner, cookie: str, allowlist: list[str]):
+    """Attach a plugin's session_cookie secret ONLY to allowlisted HTTPS hosts."""
+    clean_cookie = str(cookie or "").strip()
+    if not clean_cookie or "\r" in clean_cookie or "\n" in clean_cookie:
+        return inner
+    import httpx
+
+    class _PluginCookieTransport(httpx.BaseTransport):
+        def __init__(self, base):
+            self._base = base if base is not None else httpx.HTTPTransport()
+            self._owns_base = base is None
+
+        def handle_request(self, request):
+            if (
+                request.url.scheme == "https"
+                and _host_in_allowlist(request.url.host or "", allowlist)
+                and "cookie" not in {k.lower() for k in request.headers.keys()}
+            ):
+                request.headers["Cookie"] = clean_cookie
+            return self._base.handle_request(request)
+
+        def close(self):
+            if self._owns_base:
+                self._base.close()
+
+    return _PluginCookieTransport(inner)
 
 
 def _set_enabled(slug: str, on: bool) -> dict:
