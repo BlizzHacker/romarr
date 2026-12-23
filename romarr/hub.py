@@ -1872,19 +1872,19 @@ def fetch(row: dict, dest_dir) -> dict:
                 "error": f"Archive.org authentication setup failed: {type(exc).__name__}: {exc}",
                 "files": []}
     try:
-        plugin_secrets = _plugin_secrets(plugin)
         dl_transport = _wrap_download_transport(archive_transport(slug, HOME))
         with PluginProcess(plugin_dir=plugin.path, manifest=plugin.manifest,
                            config=getattr(plugin, "config", {}) or {},
                            fetcher=fetcher,
-                           secrets=plugin_secrets,
+                           secrets=_plugin_secrets(plugin),
                            allow_unsandboxed=_unsandboxed()) as proc:
             plan = proc.plan(result)
             allowlist = getattr(proc, "network_policy",
                                 list(getattr(plugin.manifest, "network", []) or []))
-            session_cookie = str((plugin_secrets or {}).get("session_cookie") or "").strip()
-            if session_cookie:
-                dl_transport = _wrap_plugin_cookie_transport(dl_transport, session_cookie, allowlist)
+            cookie_hosts = list(getattr(plugin.manifest, "network", []) or [])
+            session_cookie = str((_plugin_secrets(plugin) or {}).get("session_cookie") or "").strip()
+            if session_cookie and cookie_hosts:
+                dl_transport = _wrap_plugin_cookie_transport(dl_transport, session_cookie, cookie_hosts)
             plan_platform = str(getattr(plan, "platform", "") or getattr(result, "platform", "") or "")
             with HttpDownloader(allowlist=allowlist, transport=dl_transport) as downloader:
                 files = []
