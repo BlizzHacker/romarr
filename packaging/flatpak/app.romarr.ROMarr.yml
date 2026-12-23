@@ -39,8 +39,8 @@ modules:
       - install -Dm644 app.romarr.ROMarr.svg -t ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps
     sources:
       - type: archive
-        url: https://github.com/BlizzHacker/romarr/archive/refs/tags/v1.30.5.tar.gz
-        sha256: 542eb21a43890d7c57494c2a7e61ed5a33bf65af11b2009f337a5024daf053d4
+        url: https://github.com/BlizzHacker/romarr/archive/refs/tags/v1.30.6.tar.gz
+        sha256: 5541e1fa31225101759edb4bad029c5ddf2b006e3816f105496c086a14bcaf16
         x-checker-data:
           type: json
           url: https://api.github.com/repos/BlizzHacker/romarr/releases/latest
