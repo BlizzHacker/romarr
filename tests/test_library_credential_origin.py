@@ -232,3 +232,75 @@ def test_environment_namespaces_require_explicit_matching_valid_origins():
     assert targets(split)[romm]["api_key"] == legacy_token
     assert library_environment_profile("romm", split)["api_key"] == generic_token
     assert library_environment_profile("jellyemu", mixed)["api_key"] == generic_token
+
+
+def test_unauthenticated_auth_callback_does_not_use_shared_portal_jar(tmp_path):
+    """Unauthenticated GET /api/auth/callback must not read or overwrite _portal_sessions."""
+    import http.client
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from threading import Thread
+    from romarr.app import ROMarr, make_handler
+
+    seen_cookies = []
+
+    class Upstream(BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen_cookies.append(self.headers.get("Cookie"))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Set-Cookie", "gg_admin=attacker-session; Path=/")
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *_args):
+            pass
+
+    upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    gg_url = f"http://127.0.0.1:{upstream.server_port}"
+    up_thread = Thread(target=upstream.serve_forever, daemon=True)
+    up_thread.start()
+    server = None
+    try:
+        app = ROMarr({
+            "ROMARR_DATA": str(tmp_path / "app.json"),
+            "LIBRARY_PATH": str(tmp_path / "roms"),
+            "ROMARR_PASSWORD": "fixture-password-123",
+            "ROMARR_API_KEY": "fixture-api-key-123",
+        })
+        with app._metadata_lock:
+            app.store.put_item("libraries", {"type": "ggrequestz", "url": gg_url, "enable": True})
+            app.reload_libraries()
+        _, shared_jar = app._portal_auth_context(gg_url, create=True)
+        shared_jar.cookies.set("gg_admin", "secret-admin-session", domain="127.0.0.1", path="/")
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
+        srv_thread = Thread(target=server.serve_forever, daemon=True)
+        srv_thread.start()
+
+        # 1. Unauthenticated callback must NOT send or overwrite shared portal cookies
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        conn.request("GET", "/api/auth/callback?code=attacker&state=test")
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+
+        assert seen_cookies == [None]
+        assert [(c.name, c.value) for c in shared_jar.cookies] == [("gg_admin", "secret-admin-session")]
+
+        # 2. Authenticated callback still uses and updates the shared portal jar
+        conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+        conn.request("GET", "/api/auth/callback?code=legit&state=ok", headers={"X-Api-Key": "fixture-api-key-123"})
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+
+        assert seen_cookies == [None, "gg_admin=secret-admin-session"]
+        assert [(c.name, c.value) for c in shared_jar.cookies] == [("gg_admin", "attacker-session")]
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+        upstream.shutdown()
+        upstream.server_close()
+        up_thread.join(timeout=2)

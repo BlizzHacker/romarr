@@ -20676,9 +20676,17 @@ def make_handler(service: ROMarr):
                         ]
                         if safe_cookies:
                             fwd_headers["Cookie"] = "; ".join(safe_cookies)
+                    temp_sess = None
                     try:
-                        _, portal_sess = service._portal_auth_context(gg_origin, create=True)
-                        client = portal_sess if portal_sess is not None else requests
+                        if self._authorised():
+                            _, portal_sess = service._portal_auth_context(gg_origin, create=True)
+                            client = portal_sess if portal_sess is not None else requests
+                        else:
+                            # Unauthenticated callers must not read or mutate the
+                            # shared server-side portal cookie jar.
+                            temp_sess = requests.Session()
+                            temp_sess.trust_env = False
+                            client = temp_sess
                         resp = client.get(
                             f"{gg_origin}{suffix}",
                             headers=fwd_headers,
@@ -20722,6 +20730,9 @@ def make_handler(service: ROMarr):
                         self.send_header("Content-Length", "0")
                         self.end_headers()
                         return
+                    finally:
+                        if temp_sess is not None:
+                            temp_sess.close()
             if route.path.startswith(("/oauth2/authorization/", "/login/oauth2/code/")):
                 komga_url = ""
                 for lib in (service.store.list_items("libraries") or []):
@@ -20741,9 +20752,15 @@ def make_handler(service: ROMarr):
                     if req_host and "\r" not in req_host and "\n" not in req_host:
                         fwd_headers["Host"] = req_host
                         fwd_headers["X-Forwarded-Host"] = req_host
+                    komga_temp_sess = None
                     try:
-                        _, portal_sess = service._portal_auth_context(komga_url, create=True)
-                        client = portal_sess if portal_sess is not None else requests
+                        if self._authorised():
+                            _, portal_sess = service._portal_auth_context(komga_url, create=True)
+                            client = portal_sess if portal_sess is not None else requests
+                        else:
+                            komga_temp_sess = requests.Session()
+                            komga_temp_sess.trust_env = False
+                            client = komga_temp_sess
                         resp = client.get(f"{komga_url}{suffix}", headers=fwd_headers, allow_redirects=False, timeout=10)
                         loc = resp.headers.get("Location") or ""
                         if route.path.startswith("/login/oauth2/code/") and resp.status_code in (301, 302, 303):
@@ -20769,6 +20786,9 @@ def make_handler(service: ROMarr):
                         return
                     except Exception:
                         pass
+                    finally:
+                        if komga_temp_sess is not None:
+                            komga_temp_sess.close()
             if is_portal_subpath(route.path):
                 return self._serve_portal_proxy(
                     target="", sub_path=self.path, method="GET")
