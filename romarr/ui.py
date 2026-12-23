@@ -350,6 +350,16 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
 .btn:disabled{opacity:.55;cursor:default;filter:none;transform:none}
 .btn.ghost{background:var(--surface);color:var(--fg);
   border:1px solid var(--line);box-shadow:var(--edge)}
+/* A clicked button that is waiting on ROMarr while the page says nothing
+   itself (see answerClicks): a small ring in the button's own padding, so the
+   label neither moves nor is covered. */
+button[data-pending],[role=button][data-pending]{cursor:progress}
+:where(button,[role=button])[data-pending]::after{content:'';position:absolute;
+  inset-inline-end:4px;top:calc(50% - 4.5px);width:9px;height:9px;box-sizing:border-box;
+  border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%;
+  animation:update-check-spin .8s linear infinite}
+/* No specificity: a button that is already positioned stays where it is. */
+:where(button[data-pending],[role=button][data-pending]){position:relative}
 .btn.ghost:hover:where(:not(:disabled)){background:var(--surface-2);border-color:var(--accent-line);
   filter:none}
 .btn.ghost.accent-label{color:var(--accent-text);font-weight:700}
@@ -2150,8 +2160,92 @@ function enhancePlatformSelect(sel,placeholderText){
 
 function toast(msg){
   const t=document.createElement('div');
-  t.className='toast'; t.textContent=msg; document.body.append(t);
+  t.className='toast'; t.role='status'; t.textContent=msg; document.body.append(t);
   setTimeout(()=>t.remove(),4200);
+}
+// Say how a request went: `done` (text, or a function of the answer) when
+// ROMarr did it, else its reason. Returns the answer, or null when it was refused or never came. Some routes refuse
+// with only {"deleted": false} or {"revoked": false}.
+async function outcome(request,done,failed='ROMarr could not do that.'){
+  const r=await request.catch(()=>({error:'ROMarr did not answer. Try again in a moment.'}));
+  const refused=!r||r.error||[r.ok,r.deleted,r.revoked].includes(false);
+  const message=refused?r?.error||r?.message||failed:typeof done==='function'?done(r):done;
+  if(message)toast(message);
+  return refused?null:r;
+}
+// Whether the page a click happened on is still the one showing: ask before
+// drawing once a request is back.
+function samePage(){
+  const page=activePage, version=pageVersion;
+  return ()=>page===activePage&&version===pageVersion;
+}
+// Every button answers its click. While a request the click started is
+// unanswered the button carries data-pending, unless progress text ("Searching…")
+// has appeared since the click: one sign of progress is enough. If that request is lost and the
+// handler does not deal with it, say so and give the button back, so it cannot
+// stay stuck on "Searching…". Handlers keep their own messages.
+function answerClicks(win,doc){
+  const send=win.fetch.bind(win), waiting=new WeakMap(), lost=new WeakMap();
+  const progress=/…|\.\.\./;
+  let clicked=null;
+  doc.addEventListener('click',event=>{
+    const button=event.target.closest?.('button,[role="button"]');
+    const click=clicked=button?{button,disabled:button.disabled,
+      label:button.children.length?null:button.textContent,sent:false,told:false}:null;
+    if(click){
+      click.watch=new win.MutationObserver(changes=>{
+        if(!changes.some(change=>[...change.addedNodes,change.target.nodeType===3?change.target:'']
+          .some(node=>progress.test(node.textContent))))return;
+        click.told=true; click.watch.disconnect(); button.removeAttribute('data-pending');
+      });
+      click.watch.observe(doc.body,{childList:true,characterData:true,subtree:true});
+    }
+    // A task, not a microtask: handlers may await something before they send.
+    setTimeout(()=>{
+      if(clicked===click)clicked=null;
+      if(click&&!click.sent)click.watch.disconnect();
+    });
+  },true);
+  win.fetch=(...args)=>{
+    const click=clicked, answer=send(...args);
+    if(!click)return answer;
+    const {button}=click;
+    click.sent=true;
+    waiting.set(button,(waiting.get(button)||0)+1);
+    // Quick answers should not flicker.
+    const show=setTimeout(()=>{if(!click.told)button.setAttribute('data-pending','');},300);
+    let settled=false;
+    const settle=()=>{
+      if(settled)return;
+      settled=true;
+      clearTimeout(show);
+      const left=waiting.get(button)-1;
+      waiting.set(button,left);
+      if(!left){click.watch.disconnect();button.removeAttribute('data-pending');}
+    };
+    const lose=error=>{if(error&&error.name!=='AbortError')lost.set(error,click);};
+    answer.then(response=>{
+      // The wait ends when the body is in, or now if nobody reads it. A proxy's
+      // HTML error page fails here too, when it is parsed.
+      let reading=false;
+      for(const kind of ['json','text','blob']){
+        const read=response[kind]?.bind(response);
+        if(read)response[kind]=()=>{
+          reading=true;
+          return read().catch(error=>{lose(error);throw error;}).finally(settle);
+        };
+      }
+      setTimeout(()=>{if(!reading)settle();});
+    },error=>{settle();lose(error);});
+    return answer;
+  };
+  win.addEventListener('unhandledrejection',event=>{
+    const click=event.reason instanceof Object&&lost.get(event.reason);
+    if(!click)return;
+    click.button.disabled=click.disabled;
+    if(click.label!==null&&!click.button.children.length)click.button.textContent=click.label;
+    toast('ROMarr did not answer. Try again in a moment.');
+  });
 }
 
 /* ---------------- sidebar ---------------- */
@@ -3693,7 +3787,9 @@ RENDER.hub=async()=>{
           description:$('#sdesc').value.trim(),
           capabilities:$('#scaps').value.split(',').map(x=>x.trim()).filter(Boolean)})});
       const d=await r.json();
-      if(d.problems){
+      if(d.error){
+        msg.innerHTML='<div class="panel-note panel-warn">'+esc(d.error)+'</div>';
+      }else if(d.problems){
         msg.innerHTML='<div class="panel-note panel-warn"><b>Fix these:</b><br>'
           +d.problems.map(esc).join('<br>')+'</div>';
       }else{
@@ -3998,9 +4094,9 @@ RENDER.library=async()=>{
       </div></div>`;
     const sel=box.querySelector('#roulette-status');
     if(sel) sel.onchange=async()=>{
-      await j('/api/v1/backlog',{method:'POST',headers:{'content-type':'application/json'},
-        body:JSON.stringify({game_key:g.game_key,title:g.title,platform:g.platform,status:sel.value})}).catch(()=>{});
-      toast('Saved status: '+sel.value);
+      await outcome(j('/api/v1/backlog',{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({game_key:g.game_key,title:g.title,platform:g.platform,status:sel.value})}),
+        'Saved status: '+sel.value,'Could not save the status');
     };
     const again=box.querySelector('#roulette-again');
     if(again) again.onclick=spinRoulette;
@@ -4127,6 +4223,11 @@ function shelfEditor(g, meta){
   };
 }
 
+// The Find games search a game page was opened from, so leaving that page can
+// put it back: {q, platform, d, scroll, spec, shown}. `spec` is the game's
+// route and `shown` the last page version that belonged to this search; going
+// anywhere else breaks the run, and the search is forgotten.
+let ADD_SEARCH=null;
 RENDER.add=async()=>{
   const version=pageVersion;
   const current=()=>version===pageVersion&&activePage==='add';
@@ -4186,21 +4287,43 @@ RENDER.add=async()=>{
     toast(r.ok?'Saved to wishlist; automatic searches are off':r.error||'Could not save');refreshCounts();
   };
   let catalogRequest=0;
+  const lookupURL=(q,platform)=>'/api/v1/lookup?q='+encodeURIComponent(q)+'&platform='+encodeURIComponent(platform);
+  const drawCatalog=(d,q,platform)=>{
+    const out=$('#g-out');
+    out.innerHTML=(d.items||[]).map((g,i)=>`<div class="card"><h3>${esc(g.title)} ${g.year?esc(g.year):''}</h3><p class="help">${esc(g.summary||'')}</p><div class="row">${g.options.map(o=>`<button class="btn ghost" data-catalog="${i}" data-platform="${esc(o.slug)}">${esc(o.name)}${o.state?' · '+esc(o.state):''}</button>`).join('')}</div></div>`).join('')||'<p class="help">No matching games. Try a shorter title or add the exact title yourself.</p>';
+    out.querySelectorAll('[data-catalog]').forEach(b=>b.onclick=()=>{
+      const spec=gameHref(b.dataset.platform,'',d.items[Number(b.dataset.catalog)].title).slice(1);
+      ADD_SEARCH={q,platform,d,scroll:window.scrollY,spec,shown:version};
+      window.scrollTo(0,0);
+      go(spec);
+    });
+  };
   $('#g-catalog').onclick=async()=>{
     const q=$('#g-name').value.trim(),platform=$('#g-plat').value;
     if(q.length<2){toast('Enter at least two characters');return;}
     const request=++catalogRequest, out=$('#g-out');
     out.textContent='Finding games…';
-    const d=await j('/api/v1/lookup?q='+encodeURIComponent(q)+'&platform='+encodeURIComponent(platform)).catch(()=>({error:'Game search failed'}));
+    const d=await j(lookupURL(q,platform)).catch(()=>({error:'Game search failed'}));
     if(!current()||request!==catalogRequest)return;
     if(d.configured===false){out.innerHTML='<p class="help">Connect IGDB in <a href="#metadata">Metadata</a> to find games by name. You can still enter an exact title and request it or save it to your wishlist.</p>';return;}
     if(d.error){out.textContent=d.error;return;}
-    out.innerHTML=(d.items||[]).map((g,i)=>`<div class="card"><h3>${esc(g.title)} ${g.year?esc(g.year):''}</h3><p class="help">${esc(g.summary||'')}</p><div class="row">${g.options.map(o=>`<button class="btn ghost" data-catalog="${i}" data-platform="${esc(o.slug)}">${esc(o.name)}${o.state?' · '+esc(o.state):''}</button>`).join('')}</div></div>`).join('')||'<p class="help">No matching games. Try a shorter title or add the exact title yourself.</p>';
-    out.querySelectorAll('[data-catalog]').forEach(b=>b.onclick=()=>{
-      const g=d.items[Number(b.dataset.catalog)];
-      go(gameHref(b.dataset.platform,'',g.title).slice(1));
-    });
+    drawCatalog(d,q,platform);
   };
+  // Coming straight back from a game this search opened, by the button or the
+  // browser's Back: show the same results at the same place, then refresh them
+  // so a game just added says so.
+  const back=ADD_SEARCH;
+  if(back&&back.shown===version-1){
+    back.shown=version;
+    $('#g-name').value=back.q;
+    $('#g-plat').value=back.platform;
+    $('#g-plat').dispatchEvent(new Event('change'));
+    drawCatalog(back.d,back.q,back.platform);
+    window.scrollTo(0,back.scroll);
+    const request=++catalogRequest;
+    const d=await j(lookupURL(back.q,back.platform)).catch(()=>null);
+    if(current()&&request===catalogRequest&&d?.items?.length)drawCatalog(d,back.q,back.platform);
+  }
 };
 
 // The offline classifier's read of a release, shown only when it is sure
@@ -4791,6 +4914,9 @@ const localDemandOrigin=()=>location.hostname==='127.0.0.1'&&location.protocol==
 RENDER.game=async()=>{
   const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;
   const current=()=>version===pageVersion&&activePage==='game';
+  const searched=ADD_SEARCH?.spec===ROUTE_SPEC&&ADD_SEARCH.shown===version-1;
+  if(searched)ADD_SEARCH.shown=version;
+  const back=searched?'<div class="row" style="margin-bottom:12px"><a class="btn ghost" id="game-back" href="#add">Back to search</a></div>':'';
   // Opening another version while a default is saving must not read the old one.
   if(GAME_PREF_SAVE)await GAME_PREF_SAVE.catch(()=>null);
   if(!current())return;
@@ -4804,14 +4930,14 @@ RENDER.game=async()=>{
   const d=await j('/api/v1/game/detail?'+query).catch(()=>null);
   if(!current())return;
   if(!d||(!d.title&&!d.recovery)){
-    $('#page').innerHTML=`<div class="card"><h2>Game unavailable</h2><p class="help">${esc(d?.error||'ROMarr could not load this game.')}</p>
+    $('#page').innerHTML=back+`<div class="card"><h2>Game unavailable</h2><p class="help">${esc(d?.error||'ROMarr could not load this game.')}</p>
       <div class="row"><button class="btn ghost" id="game-retry">Try again</button><a class="btn ghost" href="#library">Browse games</a></div></div>`;
     $('#game-retry').onclick=()=>go(ROUTE_SPEC);
     return;
   }
   const explicitLibrary=Boolean(!isTitle||libraryId||source);
   if(d.recovery&&explicitLibrary){
-    $('#page').innerHTML=gameRecoveryCard(d)+gameVersionsCard(d);
+    $('#page').innerHTML=back+gameRecoveryCard(d)+gameVersionsCard(d);
     $('#game-retry').onclick=()=>go(ROUTE_SPEC);
     wireVersionActions(d,current);
     return;
@@ -4821,7 +4947,7 @@ RENDER.game=async()=>{
   const cover=gameDetailURL(it.cover||d.identity?.cover_url,true);
   const details=[d.platform_name,it.year,...(it.genres||[])].filter(Boolean).map(esc).join(' · ');
   const offlineNote=(!explicitLibrary&&d.recovery&&Array.isArray(d.recovery.offline)&&d.recovery.offline.length)?d.recovery.message:'';
-  $('#page').innerHTML=`<div class="card"><h2>${esc(label)}</h2><p class="help">${details}</p>
+  $('#page').innerHTML=back+`<div class="card"><h2>${esc(label)}</h2><p class="help">${details}</p>
     ${cover?`<img src="${esc(cover)}" alt="${esc(label)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
@@ -4948,8 +5074,9 @@ RENDER.game=async()=>{
   $('#game-add')?.addEventListener('click',()=>save(true,true));
   $('#game-wish')?.addEventListener('click',()=>save(false,false));
   $('#game-monitor')?.addEventListener('click',async()=>{
-    const r=await j('/api/v1/wanted/monitor',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({game:d.title,platform:d.platform,monitored:!w.monitored})});
-    if(current()&&r.ok)go(ROUTE_SPEC);
+    const r=await outcome(j('/api/v1/wanted/monitor',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({game:d.title,platform:d.platform,monitored:!w.monitored})}),
+      w.monitored?'Monitoring paused':'Monitoring resumed','Could not change monitoring');
+    if(current()&&r)go(ROUTE_SPEC);
   });
 };
 // The same game on other platforms (Gamarr's "add another platform of an
@@ -5181,7 +5308,7 @@ RENDER.missing=async()=>{
       headers:{'content-type':'application/json'},
       body:JSON.stringify({name:'MissingGameSearch'})});
     if(version!==pageVersion||activePage!=='missing')return;
-    toast(`Searched ${r.searched??0}, grabbed ${r.grabbed??0}`);
+    toast(r.error||`Searched ${r.searched??0}, grabbed ${r.grabbed??0}`);
     go('missing'); refreshCounts();
   };
   $('#page').querySelectorAll('button[data-mon-game]').forEach(x=>x.onclick=async()=>{
@@ -5653,7 +5780,7 @@ RENDER.lists=async()=>{
     const r=await j('/api/v1/command',{method:'POST',
       headers:{'content-type':'application/json'},
       body:JSON.stringify({name:'ListSync'})});
-    toast(r.message||'Synced'); go('lists'); refreshCounts();
+    toast(r.error||r.message||'Synced'); go('lists'); refreshCounts();
   };
   document.querySelectorAll('[data-ledit]').forEach(b=>b.onclick=()=>
     editList(d.items[Number(b.dataset.ledit)]));
@@ -5795,8 +5922,8 @@ function editList(item){
   const del=m.querySelector('#l-del');
   if(del) del.onclick=async()=>{
     if(!confirm(`Remove ${item.name||'this list'}?`)) return;
-    await fetch(`/api/v1/importlist/${item.id}`,{method:'DELETE'});
-    closeModal(); toast('Removed'); go('lists');
+    if(!await outcome(j(`/api/v1/importlist/${item.id}`,{method:'DELETE'}),'Removed','Could not remove the list'))return;
+    closeModal(); go('lists');
   };
 }
 
@@ -6312,8 +6439,9 @@ RENDER.peers=async()=>{
   //: down is the only thing that stops somebody pasting both into the same
   //: message and wondering why we bothered.
   $('#p-invite').onclick=async()=>{
-    const r=await j('/api/v1/peer/invite',{method:'POST',
-      headers:{'content-type':'application/json'},body:'{}'});
+    const r=await outcome(j('/api/v1/peer/invite',{method:'POST',
+      headers:{'content-type':'application/json'},body:'{}'}));
+    if(!r)return;
     $('#p-out').innerHTML=`<div class="card" style="margin:0">
       <h3>Send your friend two things</h3>
       <p class="help">${esc(r.note||'')}</p>
@@ -6447,16 +6575,18 @@ RENDER.peers=async()=>{
   }
 
   document.querySelectorAll('[data-pconfirm]').forEach(b=>b.onclick=async()=>{
-    await j('/api/v1/peer/confirm',{method:'POST',
+    const here=samePage();
+    await outcome(j('/api/v1/peer/confirm',{method:'POST',
       headers:{'content-type':'application/json'},
-      body:JSON.stringify({peer_id:b.dataset.pconfirm})});
-    toast('Confirmed'); go('peers');
+      body:JSON.stringify({peer_id:b.dataset.pconfirm})}),'Confirmed');
+    if(here())go('peers');
   });
   document.querySelectorAll('[data-prevoke]').forEach(b=>b.onclick=async()=>{
     if(!confirm('Remove this friend? They lose access immediately and do '
       +'not have to agree.')) return;
-    await fetch('/api/v1/peer/'+b.dataset.prevoke,{method:'DELETE'});
-    toast('Removed'); go('peers');
+    const here=samePage();
+    await outcome(j('/api/v1/peer/'+b.dataset.prevoke,{method:'DELETE'}),'Removed','Could not remove this friend');
+    if(here())go('peers');
   });
   document.querySelectorAll('[data-pedit]').forEach(b=>b.onclick=()=>
     sharingEditor(list[Number(b.dataset.pedit)]));
@@ -6615,20 +6745,20 @@ RENDER.peers=async()=>{
       try{await navigator.clipboard.writeText(btn.dataset.npCopyLink);toast('Invite link copied');}catch{toast(btn.dataset.npCopyLink);}
     });
     box.querySelectorAll('[data-np-copy-discord]').forEach(btn=>btn.onclick=async()=>{
-      try{await navigator.clipboard.writeText(btn.dataset.npCopyDiscord);toast('Discord card copied');}catch{toast('Copied');}
+      try{await navigator.clipboard.writeText(btn.dataset.npCopyDiscord);toast('Discord card copied');}catch{toast('Copy failed');}
     });
     box.querySelectorAll('[data-np-rsvp]').forEach(btn=>btn.onclick=async()=>{
-      await j('/api/v1/netplay/invites/'+encodeURIComponent(btn.dataset.npRsvp)+'/rsvp',{method:'POST',headers:{'content-type':'application/json'},
-        body:JSON.stringify({status:btn.dataset.npRsvpSt})}).catch(()=>null);
+      await outcome(j('/api/v1/netplay/invites/'+encodeURIComponent(btn.dataset.npRsvp)+'/rsvp',{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({status:btn.dataset.npRsvpSt})}),'Reply saved');
       loadInvites();
     });
     box.querySelectorAll('[data-np-status]').forEach(btn=>btn.onclick=async()=>{
-      await j('/api/v1/netplay/invites/'+encodeURIComponent(btn.dataset.npStatus)+'/status',{method:'POST',headers:{'content-type':'application/json'},
-        body:JSON.stringify({status:btn.dataset.npSt})}).catch(()=>null);
+      await outcome(j('/api/v1/netplay/invites/'+encodeURIComponent(btn.dataset.npStatus)+'/status',{method:'POST',headers:{'content-type':'application/json'},
+        body:JSON.stringify({status:btn.dataset.npSt})}),'Invite updated');
       loadInvites();
     });
     box.querySelectorAll('[data-np-del]').forEach(btn=>btn.onclick=async()=>{
-      await j('/api/v1/netplay/invites/'+encodeURIComponent(btn.dataset.npDel),{method:'DELETE'}).catch(()=>null);
+      await outcome(j('/api/v1/netplay/invites/'+encodeURIComponent(btn.dataset.npDel),{method:'DELETE'}),'Invite deleted');
       loadInvites();
     });
   };
@@ -6889,16 +7019,18 @@ async function refreshPeerTransfers(){
   const ref=$('#px-refresh'); if(ref) ref.onclick=refreshPeerTransfers;
   const call=$('#px-cancel-all');
   if(call) call.onclick=async()=>{
-    await j('/api/v1/friends/transfers/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({all:true})});
-    toast('Cancelled active P2P transfers'); refreshPeerTransfers();
+    await outcome(j('/api/v1/friends/transfers/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({all:true})}),
+      r=>r.cancelled?'Cancelling active P2P transfers':'No active transfer to cancel');
+    refreshPeerTransfers();
   };
   box.querySelectorAll('[data-pxretry]').forEach(b=>b.onclick=async()=>{
-    const r=await j('/api/v1/friends/transfers/retry',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:b.dataset.pxretry})});
-    if(r&&r.error) toast(r.error);
+    await outcome(j('/api/v1/friends/transfers/retry',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:b.dataset.pxretry})}),
+      'Transfer queued again');
     refreshPeerTransfers();
   });
   box.querySelectorAll('[data-pxcancel]').forEach(b=>b.onclick=async()=>{
-    await j('/api/v1/friends/transfers/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:b.dataset.pxcancel})});
+    await outcome(j('/api/v1/friends/transfers/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:b.dataset.pxcancel})}),
+      r=>r.cancelled?'Cancelling the transfer':'No active transfer to cancel');
     refreshPeerTransfers();
   });
   if(d.active>0) PEER_XFER_TIMER=setTimeout(refreshPeerTransfers,2000);
@@ -7612,14 +7744,27 @@ RENDER.portal=async()=>{
         const delBtn=$('#portal-edit-del');
         if(delBtn) delBtn.onclick=async()=>{
           if(!activeSrv.id) return;
-          await fetch('/api/v1/library/'+encodeURIComponent(activeSrv.id),{method:'DELETE'}).catch(()=>null);
+          if(!await outcome(j('/api/v1/library/'+encodeURIComponent(activeSrv.id),{method:'DELETE'}),
+            'Removed shell: '+activeSrv.name,'Could not remove '+activeSrv.name)){
+            // Already gone, or removed by a request whose answer was lost?
+            const left=await j('/api/v1/library/config').catch(()=>null);
+            if(!left?.items||left.items.some(l=>l.id===activeSrv.id))return;
+            toast('Removed shell: '+activeSrv.name);
+          }
+          if(!current()){
+            // Coming back must not reopen the address that was removed.
+            if(window._portalTargetUrl===activeSrv.url){
+              window._portalTargetUrl=window._portalTargetName='';
+              if(activePage==='portal')RENDER.portal();
+            }
+            return;
+          }
           const idx=servers.indexOf(activeSrv);
           if(idx>=0) servers.splice(idx,1);
           currentUrl=(servers[0]&&servers[0].url)||'';
           currentName=(servers[0]&&servers[0].name)||'Library Server';
           window._portalTargetUrl=currentUrl; window._portalTargetName=currentName;
           showEditShell=false;
-          toast('Removed shell: '+activeSrv.name);
           draw();
         };
       }
@@ -7692,6 +7837,7 @@ RENDER.portal=async()=>{
         const libPath=srv.path||libs.library_path||'/roms';
         $('#portal-status').innerHTML='<div class="panel-note">Building Igir 1G1R verification preview for <code>'+esc(libPath)+'</code>…</div>';
         const r=await fetch('/api/v1/hub/igir',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({input_dirs:[libPath],output_dir:libPath+'/{romm}',dry_run:true,preview_only:true})}).then(x=>x.json()).catch(()=>({}));
+        if(!r.command){$('#portal-status').innerHTML='<div class="panel-note panel-warn">'+esc(r.error||'Could not build the 1G1R preview.')+'</div>';return;}
         $('#portal-status').innerHTML='<div class="panel-note" style="border-left-color:var(--ok)"><b>Igir 1G1R Preview Command (changes nothing):</b><br><code>'+esc(r.command||'')+'</code></div>';
       };
     } else if(tab==='books'){
@@ -10162,7 +10308,7 @@ function soundtrackCard(d,epoch){
     $('#snd-tor-go').onclick=torrents;
     $('#snd-lib').onclick=pickAlbum;
     const u=$('#snd-undo'); if(u) u.onclick=undo;
-    const wc=$('#snd-wcancel'); if(wc) wc.onclick=async()=>{ await sndPost('/api/v1/soundtracks/torrents/cancel',{id:d.rom_id}).catch(()=>SND_DOWN); load(); };
+    const wc=$('#snd-wcancel'); if(wc) wc.onclick=async()=>{ await outcome(sndPost('/api/v1/soundtracks/torrents/cancel',{id:d.rom_id}),'Stopped watching the torrent'); load(); };
     if(running&&job.id) watch(job.id);
   };
   const undo=async()=>{
@@ -10465,7 +10611,7 @@ RENDER.queue=async()=>{
     const r=await j('/api/v1/command',{method:'POST',
       headers:{'content-type':'application/json'},
       body:JSON.stringify({name:'ImportCompleted'})});
-    toast(r.message||'Done'); go('queue'); refreshCounts();
+    toast(r.error||r.message||'Done'); go('queue'); refreshCounts();
   };
   const qr=$('#q-refresh');
   if(qr) qr.onclick=()=>{qr.disabled=true; go('queue');};
@@ -10473,19 +10619,23 @@ RENDER.queue=async()=>{
   if(cf) cf.onclick=async()=>{
     clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
     RENDER._qVer=(RENDER._qVer||0)+1;
-    await j('/api/v1/queue/clear',{method:'POST',
+    const here=samePage();
+    await outcome(j('/api/v1/queue/clear',{method:'POST',
       headers:{'content-type':'application/json'},
-      body:JSON.stringify({state:'failed'})});
-    go('queue'); refreshCounts();
+      body:JSON.stringify({state:'failed'})}),'Failed downloads cleared');
+    if(here())go('queue');
+    refreshCounts();
   };
   const cd=$('#q-cleardone');
   if(cd) cd.onclick=async()=>{
     clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
     RENDER._qVer=(RENDER._qVer||0)+1;
-    await j('/api/v1/queue/clear',{method:'POST',
+    const here=samePage();
+    await outcome(j('/api/v1/queue/clear',{method:'POST',
       headers:{'content-type':'application/json'},
-      body:JSON.stringify({state:'imported'})});
-    go('queue'); refreshCounts();
+      body:JSON.stringify({state:'imported'})}),'Imported downloads cleared');
+    if(here())go('queue');
+    refreshCounts();
   };
   const act=async(b,id,action)=>{
     // A second click would find the row already on its way and request it again.
@@ -11007,7 +11157,7 @@ const dbiTools=async(current)=>{
     <p>USB: <strong>${d.usb_ready?'ready':'not ready'}</strong>${d.usb_ready?'':' · '+esc(d.usb_message||'')}. Works on Linux, Windows and macOS; on Android the Switch cannot be reached over USB.</p>
     <p>${d.running?'Running':'Idle'}${d.message?' · '+esc(d.message):''}${d.sent_bytes?' · '+Math.round(d.sent_bytes/1048576)+' MB sent':''}</p>
     ${d.running?'<button class="btn small" id="dbi-stop">Stop</button>':''}`;
-  const stop=$('#dbi-stop'); if(stop)stop.onclick=async()=>{await j('/api/v1/switch/dbi/stop',{method:'POST'}).catch(()=>null);dbiTools(current);};
+  const stop=$('#dbi-stop'); if(stop)stop.onclick=async()=>{await outcome(j('/api/v1/switch/dbi/stop',{method:'POST'}),'Asked DBI to stop');dbiTools(current);};
   if(d.running)setTimeout(()=>{if(current())dbiTools(current);},3000);
 };
 const nszTools=async(current)=>{
@@ -11057,47 +11207,69 @@ RENDER.switch=async()=>{
       $('#switch-refresh').onclick=()=>load(true);
       dbiTools(current);
       document.querySelectorAll('.dbi-send').forEach(button=>button.onclick=async()=>{
-        try{
-          await j('/api/v1/switch/dbi/start',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({platform:button.dataset.platform,files:[button.dataset.file]})});
-          toast('Offered to DBI: '+button.dataset.file);
-          if(current())dbiTools(current);
-        }catch(error){toast(error.message||'DBI could not start');}
+        const r=await outcome(j('/api/v1/switch/dbi/start',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({platform:button.dataset.platform,files:[button.dataset.file]})}),
+          'Offered to DBI: '+button.dataset.file,'DBI could not start');
+        if(r&&current())dbiTools(current);
       });
       document.querySelectorAll('.nsz-run').forEach(button=>button.onclick=async()=>{
         button.disabled=true;
-        try{
-          const d=button.dataset,payload={platform:d.platform,file:d.file,action:d.action};
-          if(d.to)payload.to=d.to;
-          await j(d.endpoint==='package'?'/api/v1/switch/package/run':'/api/v1/switch/nsz/convert',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
-          toast('Queued: '+d.file);
-          if(current())nszTools(current);
-        }catch(error){if(current()){button.disabled=false;toast(error.message||'Could not queue that file');}}
+        const d=button.dataset,payload={platform:d.platform,file:d.file,action:d.action};
+        if(d.to)payload.to=d.to;
+        const r=await outcome(j(d.endpoint==='package'?'/api/v1/switch/package/run':'/api/v1/switch/nsz/convert',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)}),
+          'Queued: '+d.file,'Could not queue that file');
+        if(!r)button.disabled=false;
+        else if(current())nszTools(current);
       });
       document.querySelectorAll('.pkg-merge').forEach(button=>button.onclick=async()=>{
         button.disabled=true;
-        try{
-          const d=button.dataset;
-          await j('/api/v1/switch/package/run',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'merge',platform:d.platform,files:JSON.parse(d.files),name:d.name,to:d.to})});
-          toast('Queued: '+d.name);
-          if(current())nszTools(current);
-        }catch(error){if(current()){button.disabled=false;toast(error.message||'Could not queue the merge');}}
+        const d=button.dataset;
+        const r=await outcome(j('/api/v1/switch/package/run',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({action:'merge',platform:d.platform,files:JSON.parse(d.files),name:d.name,to:d.to})}),
+          'Queued: '+d.name,'Could not queue the merge');
+        if(!r)button.disabled=false;
+        else if(current())nszTools(current);
       });
       nszTools(current);
       document.querySelectorAll('.switch-ignore').forEach(button=>button.onclick=async()=>{
         button.disabled=true;
-        try{
-          await j('/api/v1/switch/ignore',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({tid:button.dataset.tid,ignored:button.dataset.ignore==='true'})});
-          if(current())load();
-        }catch(error){if(current()){button.disabled=false;toast(error.message||'Could not save preference');}}
+        const r=await outcome(j('/api/v1/switch/ignore',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({tid:button.dataset.tid,ignored:button.dataset.ignore==='true'})}),
+          'Preference saved','Could not save preference');
+        if(!r)button.disabled=false;
+        else if(current())load();
       });
     }catch(error){if(current())$('#page').innerHTML=`<p role="alert">${esc(error.message||'Switch report unavailable')}</p>`;}
   };
   await load();
 };
 
+// The API replaces the whole platform map, so profile changes go one at a time
+// and each `patch` is built from the settings ROMarr has at that moment, not the
+// page's copy: a change whose answer was lost may still have been made. A refusal
+// is not settings, so it never becomes SETTINGS. Requests are given up after a
+// while, or one without an answer would hold up every change behind it.
+let PROFILE_SAVES=Promise.resolve();
+const PROFILE_WAIT=15000;
+function saveProfiles(patch,done,platform=true){
+  const run=async()=>{
+    // Global defaults do not depend on the map, so they need no reading first.
+    if(platform){
+      const now=await j('/api/v1/config',{signal:AbortSignal.timeout(PROFILE_WAIT)}).catch(()=>null);
+      if(!now||now.error){toast(now?.error||'ROMarr did not answer. Try again in a moment.');return null;}
+      SETTINGS=now;
+    }
+    const saved=await outcome(j('/api/v1/config',{method:'PUT',signal:AbortSignal.timeout(PROFILE_WAIT),
+      headers:{'content-type':'application/json'},body:JSON.stringify(patch())}),done);
+    if(saved)SETTINGS=saved;
+    return saved;
+  };
+  return PROFILE_SAVES=PROFILE_SAVES.then(run,run);
+}
 RENDER.profiles=async()=>{
   const version=pageVersion;
   const alive=()=>activePage==='profiles'&&pageVersion===version;
+  // Coming back while a change is being saved must not show the old settings.
+  $('#page').innerHTML='<div class="empty">Loading…</div>';
+  await PROFILE_SAVES;
+  if(!alive())return;
   const plats=await j('/api/platforms').catch(()=>[]);
   if(!alive())return;
   plats.sort((a,b)=>a.name.localeCompare(b.name));
@@ -11105,6 +11277,24 @@ RENDER.profiles=async()=>{
   SETTINGS.platform_profiles=SETTINGS.platform_profiles||{};
   let currentPlat=RENDER._current_profile_platform||'';
 
+  // Save or revert the platform showing. A change can wait behind another one, so
+  // its form says so and stays locked until it is done, also when it is drawn
+  // again meanwhile: what was typed into it would be lost.
+  const saving=new Set();
+  const showSaving=()=>{
+    const on=saving.has(currentPlat);
+    document.querySelectorAll('#page [id^="prof-"]:not(#prof-sys-sel)').forEach(field=>field.disabled=on);
+    $('#prof-save-btn').textContent=on?'Saving…':'Save Profile';
+  };
+  const changeProfile=async(patch,done)=>{
+    const slug=currentPlat;
+    saving.add(slug); showSaving();
+    const saved=await saveProfiles(patch,done,Boolean(slug));
+    saving.delete(slug);
+    // Another platform being edited is left alone; a refusal keeps what was typed.
+    if(!alive()||currentPlat!==slug)return;
+    if(saved)renderProfileForm();else showSaving();
+  };
   const renderProfileForm=()=>{
     if(!alive())return;
     const isGlobal=!currentPlat;
@@ -11341,16 +11531,11 @@ RENDER.profiles=async()=>{
     if($('#prof-revert-btn')){
       $('#prof-revert-btn').onclick=async()=>{
         if(!confirm(`Revert ${platInfo.name} to global release profile defaults?`))return;
-        delete SETTINGS.platform_profiles[currentPlat];
-        const patch={platform_profiles:SETTINGS.platform_profiles};
-        SETTINGS=await j('/api/v1/config',{
-          method:'PUT',
-          headers:{'content-type':'application/json'},
-          body:JSON.stringify(patch)
-        });
-        if(!alive())return;
-        toast(`Reverted ${platInfo.name} to global defaults`);
-        renderProfileForm();
+        const slug=currentPlat;
+        await changeProfile(()=>{
+          const {[slug]:_,...kept}=SETTINGS.platform_profiles||{};
+          return {platform_profiles:kept};
+        },`Reverted ${platInfo.name} to global defaults`);
       };
     }
 
@@ -11398,6 +11583,7 @@ RENDER.profiles=async()=>{
       const formats=isGlobal?{}:parseFormats($('#prof-formats').value);
       if(isGlobal)$('#prof-formats').value.split('\n').forEach(line=>{const [slug,value]=line.split('=');if(slug&&/^[a-z0-9][a-z0-9-]{0,63}$/.test(slug.trim()))formats[slug.trim()]=parseFormats(value||'');});
       const patch={};
+      let own=null;
       if(isGlobal){
         patch.video_standard=videoStandard;
         patch.video_standard_strict=videoStrict;
@@ -11418,8 +11604,7 @@ RENDER.profiles=async()=>{
         patch.allow_beta=beta;
         patch.allow_rom_hacks=hacks;
       } else {
-        SETTINGS.platform_profiles=SETTINGS.platform_profiles||{};
-        SETTINGS.platform_profiles[currentPlat]={
+        own={[currentPlat]:{
           video_standard:videoStandard,
           video_standard_strict:videoStrict,
           preferred_formats:formats,
@@ -11438,19 +11623,15 @@ RENDER.profiles=async()=>{
           required_terms:reqTerms,
           allow_beta:beta,
           allow_rom_hacks:hacks,
-        };
-        patch.platform_profiles=SETTINGS.platform_profiles;
+        }};
       }
 
-      SETTINGS=await j('/api/v1/config',{
-        method:'PUT',
-        headers:{'content-type':'application/json'},
-        body:JSON.stringify(patch)
-      });
-      if(!alive())return;
-      toast(`Saved ${isGlobal?'global':platInfo.name} release profile`);
-      renderProfileForm();
+      await changeProfile(()=>{
+        if(own)patch.platform_profiles={...SETTINGS.platform_profiles,...own};
+        return patch;
+      },`Saved ${isGlobal?'global':platInfo.name} release profile`);
     };
+    showSaving();
   };
 
   renderProfileForm();
@@ -12377,6 +12558,7 @@ RENDER.general=async()=>{
       const d=await j('/api/v1/totp/enroll',{method:'POST',
         headers:{'content-type':'application/json'},body:'{}'}).catch(()=>({}));
       const out=$('#g-totpout'); out.style.display='block';
+      if(!d.secret){out.textContent=d.error||'Two-factor sign-in was not turned on.';return;}
       out.textContent='Secret:  '+(d.secret||'?')
         +'\nURI:     '+(d.uri||'?')
         +'\n\nBackup codes (single use, save them now):\n  '
@@ -12780,7 +12962,9 @@ RENDER.platforms=async()=>{
 // Every other *arr shows you a list of blocked releases. This shows why each
 // one is blocked, which is the only form of the answer anybody can act on.
 RENDER.blocklist=async()=>{
+  const here=samePage();
   const d=await j('/api/v1/blocklist').catch(()=>({items:[]}));
+  if(!here())return;
   const items=d.items||[];
   const when=t=>t?new Date(t*1000).toLocaleString():'—';
   $('#page').innerHTML='<div class="card"><h3>Blocklist '
@@ -12802,10 +12986,10 @@ RENDER.blocklist=async()=>{
     +'</div>';
   $('#page').querySelectorAll('button[data-un]').forEach(b=>b.onclick=async()=>{
     b.disabled=true;
-    const d=await j('/api/v1/blocklist/'+encodeURIComponent(b.dataset.un),{method:'DELETE'}).catch(()=>({}));
-    if(d.message) toast(d.message);
+    await outcome(j('/api/v1/blocklist/'+encodeURIComponent(b.dataset.un),{method:'DELETE'}),
+      r=>r.message||'Unblocked','Could not unblock that release');
     refreshCounts();
-    RENDER.blocklist();
+    if(here())RENDER.blocklist();
   });
 };
 
@@ -13259,6 +13443,7 @@ RENDER.emulators=async()=>{
     try{
       const r=await j('/api/v1/systems/directories',{method:'POST',headers:{'Content-Type':'application/json'},
         body:JSON.stringify({bios_dir:$('#dir-bios').value,saves_dir:$('#dir-saves').value,emulators_dir:$('#dir-emus').value})});
+      if(r.error)throw new Error(r.error);
       if(current()){out.textContent='Saved folders.\n'+JSON.stringify(r.directories,null,2);await loadSystemsAndStorefronts();}
     }catch(e){if(current())out.textContent=e.message;}
   };
@@ -14482,16 +14667,18 @@ RENDER.collections=async()=>{
     cb.querySelectorAll('.cstep').forEach(el=>el.onclick=async e=>{
       const id=e.target.closest('tr').dataset.id;
       e.target.disabled=true; e.target.textContent='Running…';
-      await j('/api/v1/collection/step',{method:'POST',
-        headers:{'Content-Type':'application/json'},body:JSON.stringify({id})});
+      const r=await outcome(j('/api/v1/collection/step',{method:'POST',
+        headers:{'Content-Type':'application/json'},body:JSON.stringify({id})}));
+      if(r)toast(r.message||r.waiting||(r.paused?'Set paused':'Next titles requested'));
       drawBatches();
     });
     cb.querySelectorAll('.cact').forEach(el=>el.onclick=async e=>{
       const id=e.target.closest('tr').dataset.id, action=e.target.dataset.a;
       if(action==='cancel'&&!confirm('Remove this set from the list? Titles already requested stay requested.')) return;
-      await j('/api/v1/collection/control',{method:'POST',
+      await outcome(j('/api/v1/collection/control',{method:'POST',
         headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({id:id,action:action})});
+        body:JSON.stringify({id:id,action:action})}),
+        {pause:'Set paused',resume:'Set resumed',retry:'Failed titles will be tried again',cancel:'Set removed'}[action]);
       drawBatches();
     });
   };
@@ -15883,7 +16070,7 @@ RENDER.tasks=async()=>{
     const r=await j('/api/v1/command',{method:'POST',
       headers:{'content-type':'application/json'},
       body:JSON.stringify(body)});
-    toast(r.message||(r.scanned!==undefined?`Scanned ${r.scanned} (dry run)`:'Done'));
+    toast(r.error||r.message||(r.scanned!==undefined?`Scanned ${r.scanned} (dry run)`:'Done'));
     go('tasks'); refreshCounts();
   });
 };
@@ -19493,6 +19680,7 @@ JS += r"""
 APP_HEAD = ('<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">'
             '<meta name="theme-color" content="#12141a">')
 APP_BOOT = """
+answerClicks(window,document);
 if ('serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register('/service-worker.js', {scope:'/'}).catch(() => {});
 }
