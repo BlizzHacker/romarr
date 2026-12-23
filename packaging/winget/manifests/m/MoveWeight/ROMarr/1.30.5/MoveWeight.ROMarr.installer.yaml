@@ -1,17 +1,17 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.30.1
+PackageVersion: 1.30.5
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
-- RelativeFilePath: ROMarr-1.30.1-win-x64\ROMarr.exe
+- RelativeFilePath: ROMarr-1.30.5-win-x64\ROMarr.exe
   PortableCommandAlias: romarr
 MinimumOSVersion: 10.0.17763.0
-ReleaseDate: 2026-12-16
+ReleaseDate: 2026-12-23
 Installers:
 - Architecture: x64
-  InstallerUrl: https://github.com/BlizzHacker/romarr/releases/download/v1.30.1/ROMarr-1.30.1-win-x64.zip
-  InstallerSha256: 78C4E5F98F96BD376FDFB96394DDDA6DB1A1019D403D379E33372B75167AEC31
+  InstallerUrl: https://github.com/BlizzHacker/romarr/releases/download/v1.30.5/ROMarr-1.30.5-win-x64.zip
+  InstallerSha256: 4AFFF6C5BD78487C0DEEF7900FFB1FF56DF9486981F37AFCA52C18BD2BA61C53
 ManifestType: installer
 ManifestVersion: 1.28.0

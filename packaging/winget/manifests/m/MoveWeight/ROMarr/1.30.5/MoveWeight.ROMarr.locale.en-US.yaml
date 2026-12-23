@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.30.1
+PackageVersion: 1.30.5
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,11 +29,10 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Security: Native OpenID Connect (OIDC) sign-in now requires verified ID tokens. If verification was disabled, set ROMARR_OIDC_VERIFY_SIGNATURE=true in the server environment, then restart or redeploy ROMarr. Standard and browser Docker images for amd64 and arm64 include the asymmetric verifier. Alpine arm/v7 supports HS256 with a configured client secret; use amd64 or arm64 for asymmetric OIDC. See the security guidance and issue #702.
-  - Security: Both Docker variants pin the embedded Igir semver dependency to the patched 7.8.6 release.
-  - iPhone and iPad home-screen shortcuts now use the ROMarr icon even when RomM is the library backend.
-  - Folder-based libraries can show box art and recognize Xbox 360 Games on Demand, Xbox Live Arcade, and extracted XEX layouts.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.30.1
+  - Console ROM executable/installer blocker (#786): Automatically blocks unexpected executables and installers (.exe, .msi, .bat, .scr, .cmd, .com, .vbs, .ps1, .lnk, etc.) in console ROM downloads and .zip archives.
+  - Vimm's Lair Windows security advisory (#786): Active warning banner for Windows users referencing the Vimm's Lair setup installer malware report.
+  - Scoped plugin session cookies (#786): Host-scoped HTTPS session_cookie transport for authenticated ROM Hub plugins (such as The ROM Depot automated downloads).
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.30.5
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
