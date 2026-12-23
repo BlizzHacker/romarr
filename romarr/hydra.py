@@ -182,12 +182,25 @@ def _rows(document) -> list | None:
     return rows if isinstance(rows, list) else None
 
 
+def _effective_indexer_name(document, indexer: str) -> str:
+    """Use the Hydra document's own source name when the indexer kept the generic default."""
+    configured = str(indexer or "").strip()
+    if configured and configured.lower() != "hydra source":
+        return configured
+    if isinstance(document, dict):
+        doc_name = str(document.get("name") or "").strip()[:120]
+        if doc_name:
+            return doc_name
+    return configured or "Hydra source"
+
+
 def parse_source(document, *, indexer: str = "Hydra source",
                  categories: tuple[int, ...] = ()) -> list[Release]:
     """Every usable release in a parsed Hydra source document."""
     rows = _rows(document)
     if rows is None:
         return []
+    resolved_indexer = _effective_indexer_name(document, indexer)
     out = []
     for row in rows:
         if not isinstance(row, dict):
@@ -216,7 +229,7 @@ def parse_source(document, *, indexer: str = "Hydra source",
             categories=cats,
             download_url=url,
             protocol=kind,
-            indexer=indexer,
+            indexer=resolved_indexer,
             private=kind == "torrent",
             info_url=str(row.get("repackLinkSource") or row.get("page") or ""),
             platform_hint=slug,
