@@ -118,9 +118,26 @@ def _kind_of(word: str) -> str:
     return UPDATE if _squash(word) in _UPDATE_KEYS else DLC
 
 
+_MAX_CONNECTOR_WINDOW = 128
+
+
+def _connector_start(text: str, end: int | None = None) -> int | None:
+    """Start index of the connector ("+", "incl") ending `text[:end]` once filler is skipped."""
+    stop = len(text) if end is None else end
+    offset = max(0, stop - _MAX_CONNECTOR_WINDOW)
+    window = text[offset:stop].lower()
+    trimmed = _FILLER_RE.sub("", window)
+    match = _CONNECTOR_RE.search(trimmed)
+    if match is None:
+        return None
+    return offset + match.start()
+
+
 def _connector(text: str):
     """The connector ("+", "incl") ending `text` once filler is skipped, or None."""
-    return _CONNECTOR_RE.search(_FILLER_RE.sub("", text.lower()))
+    offset = max(0, len(text) - _MAX_CONNECTOR_WINDOW)
+    window = text[offset:].lower()
+    return _CONNECTOR_RE.search(_FILLER_RE.sub("", window))
 
 
 def _word_count(text: str, word: str) -> int:
@@ -131,13 +148,19 @@ def _word_count(text: str, word: str) -> int:
 def _markers(lowered: str, wanted: str):
     """Yield (start, kind, joined) for each update/DLC word not in `wanted`."""
     seen: dict[str, int] = {}
+    wanted_limits: dict[str, int] = {}
     for match in _MARKER_RE.finditer(lowered):
         word = match.group("word")
         key = re.sub(r"[ ._-]", " ", word)
         seen[key] = seen.get(key, 0) + 1
-        if wanted and seen[key] <= _word_count(wanted, key):
-            continue
-        yield match.start(), _kind_of(word), _connector(lowered[:match.start()]) is not None
+        if wanted:
+            limit = wanted_limits.get(key)
+            if limit is None:
+                limit = _word_count(wanted, key)
+                wanted_limits[key] = limit
+            if seen[key] <= limit:
+                continue
+        yield match.start(), _kind_of(word), _connector_start(lowered, match.start()) is not None
 
 
 def title_before_parts(title: str, wanted: str = "") -> str:
@@ -151,14 +174,14 @@ def title_before_parts(title: str, wanted: str = "") -> str:
     first = next(_markers(title.lower(), wanted), None)
     if first is None:
         return title
-    core = title[:first[0]]
+    end = first[0]
     while True:
         # Filler words ("all", "3", "v1.05") are skipped only to reach a
         # connector behind them; a number that is part of the name stays.
-        connector = _connector(core)
-        if connector is None:
-            return core.rstrip(" ._-:([{")
-        core = core[:connector.start()]
+        conn_start = _connector_start(title, end)
+        if conn_start is None:
+            return title[:end].rstrip(" ._-:([{")
+        end = conn_start
 
 
 #: Editions that ship the game with its DLC: "GOTY", "Game of the Year",
