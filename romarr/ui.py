@@ -7688,7 +7688,10 @@ RENDER.portal=async()=>{
           }
           if(!current()){
             // Coming back must not reopen the address that was removed.
-            if(window._portalTargetUrl===activeSrv.url)window._portalTargetUrl=window._portalTargetName='';
+            if(window._portalTargetUrl===activeSrv.url){
+              window._portalTargetUrl=window._portalTargetName='';
+              if(activePage==='portal')RENDER.portal();
+            }
             return;
           }
           const idx=servers.indexOf(activeSrv);
@@ -11176,14 +11179,19 @@ RENDER.switch=async()=>{
 // The API replaces the whole platform map, so profile changes go one at a time
 // and each `patch` is built from the settings ROMarr has at that moment, not the
 // page's copy: a change whose answer was lost may still have been made. A refusal
-// is not settings, so it never becomes SETTINGS.
+// is not settings, so it never becomes SETTINGS. Requests are given up after a
+// while, or one without an answer would hold up every change behind it.
 let PROFILE_SAVES=Promise.resolve();
-function saveProfiles(patch,done){
+const PROFILE_WAIT=15000;
+function saveProfiles(patch,done,platform=true){
   const run=async()=>{
-    const now=await j('/api/v1/config').catch(()=>null);
-    if(!now||now.error){toast(now?.error||'ROMarr did not answer. Try again in a moment.');return null;}
-    SETTINGS=now;
-    const saved=await outcome(j('/api/v1/config',{method:'PUT',
+    // Global defaults do not depend on the map, so they need no reading first.
+    if(platform){
+      const now=await j('/api/v1/config',{signal:AbortSignal.timeout(PROFILE_WAIT)}).catch(()=>null);
+      if(!now||now.error){toast(now?.error||'ROMarr did not answer. Try again in a moment.');return null;}
+      SETTINGS=now;
+    }
+    const saved=await outcome(j('/api/v1/config',{method:'PUT',signal:AbortSignal.timeout(PROFILE_WAIT),
       headers:{'content-type':'application/json'},body:JSON.stringify(patch())}),done);
     if(saved)SETTINGS=saved;
     return saved;
@@ -11194,6 +11202,7 @@ RENDER.profiles=async()=>{
   const version=pageVersion;
   const alive=()=>activePage==='profiles'&&pageVersion===version;
   // Coming back while a change is being saved must not show the old settings.
+  $('#page').innerHTML='<div class="empty">Loading…</div>';
   await PROFILE_SAVES;
   if(!alive())return;
   const plats=await j('/api/platforms').catch(()=>[]);
@@ -11215,7 +11224,7 @@ RENDER.profiles=async()=>{
   const changeProfile=async(patch,done)=>{
     const slug=currentPlat;
     saving.add(slug); showSaving();
-    const saved=await saveProfiles(patch,done);
+    const saved=await saveProfiles(patch,done,Boolean(slug));
     saving.delete(slug);
     // Another platform being edited is left alone; a refusal keeps what was typed.
     if(!alive()||currentPlat!==slug)return;

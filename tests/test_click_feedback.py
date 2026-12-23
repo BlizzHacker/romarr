@@ -175,10 +175,12 @@ def slice_js(start: str, end: str) -> str:
 
 
 #: A stand-in settings API that applies a change before it answers.
-PROFILE_SERVER = slice_js("let PROFILE_SAVES=", "RENDER.profiles=") + r"""
+PROFILE_SERVER = slice_js("let PROFILE_SAVES=", "RENDER.profiles=").replace(
+    "PROFILE_WAIT=15000", "PROFILE_WAIT=200") + r"""
   let SETTINGS={platform_profiles:{a:{x:1}}}, puts=[], down=false, server=SETTINGS;
   const addB=()=>({platform_profiles:{...SETTINGS.platform_profiles,b:{y:2}}});
-  const j=(url,options)=>options?new Promise((resolve,reject)=>{
+  const j=(url,options)=>options.method?new Promise((resolve,reject)=>{
+    options.signal.addEventListener('abort',()=>reject(options.signal.reason));
     const body=JSON.parse(options.body), apply=()=>{server={...server,...body};};
     puts.push({body,answer:()=>{apply();resolve(server);},refuse:()=>resolve({error:'no'}),
       lose:()=>{apply();reject(new TypeError('offline'));}});
@@ -211,6 +213,19 @@ def test_a_profile_change_whose_answer_was_lost_is_not_undone():
       assert.equal(puts.length,2,'nothing is sent without the current settings');
       down=false; const last=saveProfiles(addB,'Saved'); await wait(5); puts[2].answer(); await last;
       assert.deepEqual(SETTINGS,{platform_profiles:{b:{y:2}}});
+    """)
+
+
+def test_a_profile_change_that_never_gets_an_answer_does_not_block_the_next():
+    run(PROFILE_SERVER + r"""
+      const first=saveProfiles(()=>({platform_profiles:{}}),'Reverted');
+      const next=saveProfiles(addB,'Saved');
+      const keep=setTimeout(()=>{},2000);  // a timeout signal alone does not keep Node running
+      assert.equal(await first,null); assert.deepEqual(toasts,['ROMarr did not answer. Try again in a moment.']);
+      await wait(5); assert.equal(puts.length,2); puts[1].answer(); assert.ok(await next); clearTimeout(keep);
+      down=true; const all=saveProfiles(()=>({min_size_mb:1}),'Saved',false);
+      await wait(5); assert.equal(puts.length,3,'global defaults do not need the settings first');
+      puts[2].answer(); assert.equal((await all).min_size_mb,1);
     """)
 
 
