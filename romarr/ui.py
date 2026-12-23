@@ -2973,7 +2973,7 @@ RENDER.hub=async()=>{
     renderCompanion(++companionRenderToken).catch(()=>{});
   if(!current()||!showingCatalogue)return;
   const confined=hs.sandboxed===true;
-  const sandboxNote=hs.available===false ? '' :
+  const sandboxNote=(hs.available===false ? '' :
     (confined
       ? '<div class="panel-note" style="border-left:3px solid var(--ok)">'
         +'<b>Plugins run confined.</b> Each runs as its own subprocess with no '
@@ -2981,7 +2981,14 @@ RENDER.hub=async()=>{
         +'hosts it declared. It can still read files ROMarr can.</div>'
       : '<div class="panel-note panel-warn"><b>Plugins run with no '
         +'confinement.</b> '+esc(hs.sandbox_detail||'')+' A plugin you install '
-        +'can reach any host and read any file ROMarr can.</div>');
+        +'can reach any host and read any file ROMarr can.</div>'))
+    +'<div class="panel-note panel-warn" id="vimm-malware-advisory">'
+    +'<b>Active Security Advisory (Windows Users &mdash; Vimm&#39;s Lair):</b> '
+    +'Malicious fake Setup/Installer <code>.exe</code> files have been reported on Vimm&#39;s Lair downloads '
+    +'(<a href="https://kypwny.net/weblog/vimms-lair-setup-instaler-malware" target="_blank" rel="noopener noreferrer">Read Advisory &#8599;</a>). '
+    +'Never run unexpected executables from console ROM archives. ROMarr automatically blocks and deletes '
+    +'executables inside console ROM downloads; enable <b>ClamAV</b> and <b>DAT verification</b> in '
+    +'<a href="#media">Media Management</a>.</div>';
     const acq=hs.acquisition||'';
     const browserSources=hs.browser_search_plugins||[];
     const interactiveSources=(hs.searchable_plugins||[]).filter(slug=>!browserSources.includes(slug));
