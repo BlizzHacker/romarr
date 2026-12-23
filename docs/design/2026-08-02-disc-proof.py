@@ -115,7 +115,7 @@ print("=" * 74)
 from romarr.platforms import PLATFORMS
 
 stream = StreamServer(os.environ.get("STREAM_SERVER_URL",
-                                    "http://192.168.0.94:8090"))
+                                    "https://stream.example.test"))
 by_kind: dict[str, int] = {}
 no_player = []
 for platform in PLATFORMS:

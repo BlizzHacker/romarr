@@ -8,6 +8,7 @@ friends".
     python scripts/prove_federation.py <romm2-url> [user] [pass]
 """
 
+import os
 import sys
 
 sys.path.insert(0, ".")
@@ -47,7 +48,7 @@ def main():
             check("read its library", True, f"{len(shelf2)} game(s)")
 
     # --- two instances become friends --------------------------------------
-    alice = Federation("Alice's ROMarr", "http://192.168.0.182:7878")
+    alice = Federation("Alice's ROMarr", os.environ.get("ROMARR_ALICE_URL", "https://alice.example.test"))
     bob = Federation("Bob's ROMarr", url)
 
     invite = alice.invite(name="Alice's ROMarr")

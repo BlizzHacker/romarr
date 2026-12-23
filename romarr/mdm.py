@@ -427,7 +427,7 @@ def install_mdm(
                 tmp_target = dest_dir / f".{item.name}.{secrets.token_hex(4)}"
                 shutil.copyfile(item, tmp_target)
                 if item.name in wanted and sys.platform != "win32":
-                    os.chmod(tmp_target, 0o755)
+                    os.chmod(tmp_target, 0o750)
                 os.replace(tmp_target, target)
                 if item.name in MDM_CLI_NAMES:
                     cli_dest = str(target)

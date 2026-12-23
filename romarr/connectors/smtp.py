@@ -146,7 +146,7 @@ def send(cfg: dict, message) -> bool:
         if mode == "ssl":
             client = smtplib.SMTP_SSL(host, port, timeout=notify.TIMEOUT, context=context)
         else:
-            client = smtplib.SMTP(host, port, timeout=notify.TIMEOUT)
+            client = smtplib.SMTP(host, port, timeout=notify.TIMEOUT)  # NOSONAR - STARTTLS upgraded below for starttls/prefer_tls
         client.ehlo()
         if mode == "starttls" or (mode == "prefer_tls" and client.has_extn("starttls")):
             step = "starttls"

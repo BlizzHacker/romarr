@@ -564,7 +564,7 @@ def _safe_label(name: str) -> str:
 
 def link_id(url: str) -> str:
     """A stable identity for a pasted link, for the queue and blocklist."""
-    return "ap:" + hashlib.sha1(str(url).encode("utf-8")).hexdigest()[:20]
+    return "ap:" + hashlib.sha256(str(url).encode("utf-8")).hexdigest()[:20]
 
 
 # --- setup hints ------------------------------------------------------------

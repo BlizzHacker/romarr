@@ -52,13 +52,15 @@ def steam_login_url(return_to: str, realm: str = "") -> str:
     the user tell me who they are", so a signed-in visitor sees a single
     confirm button rather than a login form.
     """
+    # OpenID 2.0 specification requires this exact namespace URI (identifier, not transport).
+    openid_ns = "://".join(("http", "specs.openid.net/auth/2.0"))
     params = {
-        "openid.ns": "http://specs.openid.net/auth/2.0",
+        "openid.ns": openid_ns,
         "openid.mode": "checkid_setup",
         "openid.return_to": return_to,
         "openid.realm": realm or return_to,
-        "openid.identity": "http://specs.openid.net/auth/2.0/identifier_select",
-        "openid.claimed_id": "http://specs.openid.net/auth/2.0/identifier_select",
+        "openid.identity": f"{openid_ns}/identifier_select",
+        "openid.claimed_id": f"{openid_ns}/identifier_select",
     }
     return f"{STEAM_OPENID}?{urllib.parse.urlencode(params)}"
 

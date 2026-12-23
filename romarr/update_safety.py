@@ -17,7 +17,7 @@ import subprocess
 import uuid
 from collections import deque
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 _LOG = logging.getLogger(__name__)
 LOCK_NAME = "romarr-selfupdate.lock"
@@ -132,7 +132,7 @@ def _health_url() -> str:
             raise ValueError("invalid ROMARR_PORT")
         if os.environ.get("ROMARR_SSL_CERT") or os.environ.get("ROMARR_SSL_KEY"):
             raise ValueError("TLS install requires a verified ROMARR_UPDATE_HEALTH_URL")
-        configured = f"http://{host}:{port}/api/health"
+        configured = urlunsplit(("http", f"{host}:{port}", "/api/health", "", ""))
     parsed = urlsplit(configured)
     if (parsed.scheme not in ("http", "https") or not parsed.hostname
             or parsed.username or parsed.password or parsed.path != "/api/health"

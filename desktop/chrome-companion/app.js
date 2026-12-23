@@ -108,7 +108,7 @@ async function computeHashFor(entry) {
   const file = await entry.handle.getFile();
   const buf = await file.arrayBuffer();
   // SHA-1 is retained for legacy ROM/DAT identification, not security.
-  entry.sha1 = toHex(await crypto.subtle.digest('SHA-1', buf));
+  entry.sha1 = toHex(await crypto.subtle.digest('SHA-1', buf)); // NOSONAR - No-Intro/Redump DAT matching requires SHA-1
   entry.sha256 = toHex(await crypto.subtle.digest('SHA-256', buf));
 }
 

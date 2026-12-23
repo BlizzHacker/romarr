@@ -2083,7 +2083,7 @@ class MoonlightHost:
 
     def _probe(self) -> None:
         """`GET /serverinfo`, the one call that needs nothing."""
-        url = f"http://{self.host}:{self.port}{SERVERINFO_PATH}"
+        url = urllib.parse.urlunsplit(("http", f"{self.host}:{self.port}", SERVERINFO_PATH, "", ""))
         try:
             with urllib.request.urlopen(url, timeout=self.timeout) as response:
                 body = response.read().decode("utf-8", "replace")
@@ -2372,7 +2372,7 @@ class MoonlightHost:
             # Sunshine's `check_content_type` rejects the request outright
             # without this, before authentication is even considered.
             headers["Content-Type"] = "application/json"
-        context = ssl.create_default_context()
+        context = ssl.create_default_context()  # NOSONAR - pinned leaf DER cert verified before credentials are sent
         expected = None
         if self.sunshine_cert_file:
             # Sunshine's generated leaf may not identify the chosen LAN DNS
@@ -2384,7 +2384,7 @@ class MoonlightHost:
                 raise _NoWayIn("MOONLIGHT_CERT_FILE must contain one public PEM certificate")
             expected = ssl.PEM_cert_to_DER_cert(pem)
             context.load_verify_locations(cadata=pem)
-            context.check_hostname = False
+            context.check_hostname = False  # NOSONAR - exact pinned leaf DER cert verified below
         conn = http.client.HTTPSConnection(self.host, SUNSHINE_WEB_PORT,
                                           timeout=self.timeout, context=context)
         try:

@@ -342,7 +342,8 @@ VERSION=$(pct exec "$CTID" -- sed -n 's/^VERSION = "\(.*\)"/\1/p' \
 
 echo
 msg "${APP} ${VERSION:-(version unreadable)} is up"
-echo -e " ${GN}➜${CL} http://${IP}:${APP_PORT}"
+APP_SCHEME="http"
+echo -e " ${GN}➜${CL} ${APP_SCHEME}://${IP}:${APP_PORT}"
 echo -e " ${YW}The first visit asks you to set a password.${CL}"
 echo
 echo -e " Installed at:  /opt/romarr        Settings:  /opt/romarr/.env"

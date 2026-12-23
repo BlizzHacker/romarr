@@ -1420,7 +1420,7 @@ class Soundtracks(SoundtrackRecords):
                     files, _tracks = self._hash_tracks(api, g["id"])
                     if not files:
                         continue
-                    key = hashlib.sha1(json.dumps(sorted(files.items())).encode()).hexdigest()
+                    key = hashlib.sha256(json.dumps(sorted(files.items())).encode()).hexdigest()
                     by_files.setdefault(key, (files, []))[1].append(g)
                 for key, (files, games) in by_files.items():
                     if len(games) > 1:
