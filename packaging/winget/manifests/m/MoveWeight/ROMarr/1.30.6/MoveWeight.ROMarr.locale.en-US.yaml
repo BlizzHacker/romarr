@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.30.5
+PackageVersion: 1.30.6
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,10 +29,9 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Console ROM executable/installer blocker (#786): Automatically blocks unexpected executables and installers (.exe, .msi, .bat, .scr, .cmd, .com, .vbs, .ps1, .lnk, etc.) in console ROM downloads and .zip archives.
-  - Vimm's Lair Windows security advisory (#786): Active warning banner for Windows users referencing the Vimm's Lair setup installer malware report.
-  - Scoped plugin session cookies (#786): Host-scoped HTTPS session_cookie transport for authenticated ROM Hub plugins (such as The ROM Depot automated downloads).
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.30.5
+  - OAuth callback portal session isolation (#792): Unauthenticated GET /api/auth/callback requests (and sibling Komga OAuth proxy paths) no longer read or overwrite the shared _portal_sessions jar; unauthenticated requests now use an isolated ephemeral session. Reported by Ugur Celik (@ucsurf).
+  - Zero open code-scanning alerts (#797): Remediated all 52 SonarCloud alerts (upgraded non-protocol SHA-1 hashes to SHA-256, randomized Android scrypt smoke salt, replaced PowerShell Invoke-Expression with safe dot-sourcing, tightened installed CLI permissions to 0o750, added C# regex timeout, least-privilege Scorecard workflow permissions, RFC 1918 network construction, and clean SonarCloud Automatic Analysis scope).
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.30.6
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
