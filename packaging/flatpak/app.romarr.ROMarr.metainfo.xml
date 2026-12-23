@@ -87,6 +87,16 @@
   </keywords>
 
   <releases>
+    <release version="1.30.5" date="2026-12-23">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.30.5</url>
+      <description>
+        <ul>
+          <li>Console ROM executable/installer blocker (#786): Automatically blocks unexpected executables and installers (.exe, .msi, .bat, .scr, .cmd, .com, .vbs, .ps1, .lnk, etc.) in console ROM downloads and .zip archives.</li>
+          <li>Vimm's Lair Windows security advisory (#786): Active warning banner for Windows users referencing the Vimm's Lair setup installer malware report.</li>
+          <li>Scoped plugin session cookies (#786): Host-scoped HTTPS session_cookie transport for authenticated ROM Hub plugins (such as The ROM Depot automated downloads).</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.30.1" date="2026-12-16">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.30.1</url>
       <description>
