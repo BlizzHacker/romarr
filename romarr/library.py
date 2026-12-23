@@ -296,7 +296,7 @@ def is_safe_name(name: str, root: Path) -> bool:
     zip-slip protection at all -- and the format an attacker chooses is the one
     with the gap.
     """
-    if not name or name.endswith(("/", "\\")):
+    if not name or name.endswith(("/", "\\")) or name.lstrip().startswith("-"):
         return False
     root_resolved = root.resolve()
     return (root_resolved / name).resolve().is_relative_to(root_resolved)
@@ -519,7 +519,7 @@ class _BsdtarSource(_Source):
 
     def _extract_command(self, name: str) -> list[str]:
         """The command that writes member `name`, and nothing else, to stdout."""
-        return [self.tool, "-xOf", str(self.path), bsdtar_pattern(name)]
+        return [self.tool, "-xOf", str(self.path), "--", bsdtar_pattern(name)]
 
     def _check_size(self, name: str, written: int) -> None:
         """Raise if `written` bytes cannot be the whole of member `name`.

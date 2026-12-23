@@ -391,7 +391,7 @@ def _identify_via_bsdtar(path) -> Sniffed | None:
 
     proc = None
     try:
-        proc = subprocess.Popen([tool, "-xOf", str(path),
+        proc = subprocess.Popen([tool, "-xOf", str(path), "--",
                                  bsdtar_pattern(member)],
                                 stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL)

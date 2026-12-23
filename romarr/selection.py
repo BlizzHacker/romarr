@@ -597,6 +597,7 @@ _EXT_TOKEN_RE = re.compile(
 _BRACKET_GROUP_RE = re.compile(
     r"\((?!(?:19|20)\d{2}\))[^()]*\)|\[(?!(?:19|20)\d{2}\])[^\[\]]*\]|\{[^{}]*\}"
 )
+_YEAR_GROUP_RE = re.compile(r"^(?:19|20)\d{2}$")
 _INVERTED_ARTICLE_RE = re.compile(rf",\s*(?:the|an?)(?=\s*$|\s*[:{_DASH_CHARS}])", re.IGNORECASE)
 _LEADING_ARTICLE_RE = re.compile(r"^\s*(?:the|an?)\s+", re.IGNORECASE)
 _PLUS_SEP_RE = re.compile(r"\s*\+\s*")
@@ -707,13 +708,40 @@ def _strip_extensions(text: str, *, min_len: int = 3) -> tuple[str, bool]:
 
 
 def _strip_brackets(text: str) -> str:
-    """Strip parenthetical and bracketed metadata unless doing so empties the text."""
-    stripped = text
-    while True:
-        updated = _BRACKET_GROUP_RE.sub(" ", stripped)
-        if updated == stripped:
-            break
-        stripped = updated
+    """Strip parenthetical and bracketed metadata in O(n) time unless doing so empties the text.
+
+    Preserves 4-digit release years like ``(1998)`` or ``[2016]`` so remakes remain
+    distinguishable, matching ``_BRACKET_GROUP_RE`` without quadratic regex looping.
+    """
+    out: list[str] = []
+    stacks: dict[str, list[int]] = {"(": [], "[": [], "{": []}
+    pairs = {")": "(", "]": "[", "}": "{"}
+    for ch in text:
+        if ch in stacks:
+            stacks[ch].append(len(out))
+            out.append(ch)
+        elif ch in pairs:
+            opener = pairs[ch]
+            if stacks[opener]:
+                start_idx = stacks[opener].pop()
+                if opener in ("(", "[") and len(out) - start_idx == 5:
+                    inner = "".join(out[start_idx + 1:])
+                    if _YEAR_GROUP_RE.match(inner):
+                        out.append(ch)
+                        # Keeping literal opener/closer prevents outer groups of
+                        # the same bracket family from crossing this year group.
+                        stacks[opener].clear()
+                        continue
+                for other_stack in stacks.values():
+                    while other_stack and other_stack[-1] > start_idx:
+                        other_stack.pop()
+                del out[start_idx:]
+                out.append(" ")
+            else:
+                out.append(ch)
+        else:
+            out.append(ch)
+    stripped = "".join(out)
     return stripped if _normalise(stripped) else text
 
 
