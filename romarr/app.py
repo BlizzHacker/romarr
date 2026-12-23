@@ -7786,6 +7786,30 @@ class ROMarr:
                                     detail="request dropped"))
         return removed
 
+    def drop_requests(self, items: list[dict]) -> int:
+        """Drop multiple Wanted/Wishlist requests in one store write."""
+        targets: list[tuple[str, str]] = []
+        for entry in items:
+            if not isinstance(entry, dict):
+                continue
+            game = str(entry.get("game") or "").strip()
+            if not game:
+                continue
+            platform_name = str(entry.get("platform") or "").strip()
+            platform = resolve(platform_name) if platform_name else None
+            slug = (platform.slug if platform is not None else platform_name)
+            targets.append((game, slug))
+        removed = self.store.unwant_many(targets)
+        if removed:
+            if len(removed) <= 10:
+                for game, slug in removed:
+                    self.store.record(Event(kind="ignored", game=game, platform=slug,
+                                            detail="request dropped"))
+            else:
+                self.store.record(Event(kind="ignored", game=f"{len(removed)} games",
+                                        platform="", detail=f"bulk dropped {len(removed)} requests"))
+        return len(removed)
+
     def reload_policy(self) -> None:
         """Rebuild the operator's selection policy and notification fan-out.
 
@@ -22601,6 +22625,22 @@ def make_handler(service: ROMarr):
                 ok = service.store.set_monitored(game, platform.slug,
                                                  bool(body.get("monitored", True)))
                 return self._json(200 if ok else 404, {"ok": ok})
+            if route.path == "/api/v1/wanted/missing/bulk-delete":
+                items = body.get("items")
+                if not isinstance(items, list) or not items:
+                    return self._json(400, {"error": "items must be a non-empty list"})
+                if len(items) > 5000:
+                    return self._json(400, {"error": "at most 5000 items may be deleted per request"})
+                valid_items = [
+                    {"game": str(entry.get("game") or "").strip(),
+                     "platform": str(entry.get("platform") or "").strip()}
+                    for entry in items
+                    if isinstance(entry, dict) and str(entry.get("game") or "").strip() and "platform" in entry
+                ]
+                if not valid_items:
+                    return self._json(400, {"error": "each item must include game and platform"})
+                deleted = service.drop_requests(valid_items)
+                return self._json(200, {"ok": True, "deleted": deleted, "requested": len(valid_items)})
             if route.path == "/api/v1/release/grab":
                 release_id = (body.get("id") or "").strip()
                 if not release_id:

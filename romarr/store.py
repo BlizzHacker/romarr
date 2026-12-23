@@ -1403,6 +1403,30 @@ class Store:
         """
         return self.fulfil(game, platform)
 
+    def unwant_many(self, targets: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """Drop multiple Wanted/Wishlist entries atomically with a single save."""
+        keys = {
+            (str(game or "").strip().lower(), str(platform or "").strip())
+            for game, platform in targets
+            if str(game or "").strip()
+        }
+        if not keys:
+            return []
+        with self._lock:
+            kept = []
+            removed: list[tuple[str, str]] = []
+            for w in self.wanted:
+                pair = (w.game.lower(), (w.platform or "").strip())
+                if pair in keys:
+                    removed.append((w.game, w.platform))
+                else:
+                    kept.append(w)
+            if removed:
+                self.wanted = kept
+        if removed:
+            self.save()
+        return removed
+
     def missing(self) -> list[dict]:
         with self._lock:
             return [asdict(w) for w in self.wanted]

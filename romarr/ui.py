@@ -5089,13 +5089,22 @@ RENDER.missing=async()=>{
   $('#page').innerHTML=`<div class="row" style="margin-bottom:10px">
       ${seg('all','All',all.items.length)}${seg('monitored','Monitored',nMon)}${seg('wishlist','Wishlist',nWish)}
       <span class="help" style="margin:0">Wishlist = on your list but not monitored, so ROMarr never searches for it.</span></div>
-    <div class="row" style="margin-bottom:14px">
+    <div class="row" style="margin-bottom:14px;flex-wrap:wrap;gap:8px">
       <button class="btn" id="w-all">Search All</button>
       <span style="color:var(--dim);font-size:12.5px">
-        ${d.items.length} game(s) requested but not yet imported</span></div>
-    ${d.items.length?`<div class="tablewrap"><table><thead><tr><th>Game</th><th>Platform</th>
+        ${d.items.length} game(s) requested but not yet imported</span>
+      <span id="w-bulk" style="display:none;align-items:center;gap:8px;margin-left:auto">
+        <span id="w-bulk-count" style="color:var(--dim);font-size:12.5px"></span>
+        <button class="btn ghost" id="w-bulk-drop" style="border-color:var(--err,#e5534b);color:var(--err,#e5534b)">Remove selected</button>
+        <button class="btn ghost" id="w-bulk-clear">Clear</button>
+      </span></div>
+    ${d.items.length?`<div class="tablewrap"><table><thead><tr>
+      <th style="width:28px"><input type="checkbox" id="w-sel-all" aria-label="Select all visible"></th>
+      <th>Game</th><th>Platform</th>
       <th>Monitored</th><th>Group</th><th>Added</th><th>Attempts</th><th>Last error</th><th></th></tr></thead><tbody>
-      ${d.items.map(w=>`<tr${w.monitored===false?' style="opacity:.62"':''}><td><a href="${esc(gameHref(w.platform,'',w.game))}">${esc(w.game)}</a></td><td>${esc(w.platform||'—')}</td>
+      ${d.items.map((w,i)=>`<tr${w.monitored===false?' style="opacity:.62"':''}>
+        <td><input type="checkbox" class="w-sel" data-idx="${i}" data-game="${esc(w.game)}" data-platform="${esc(w.platform)}" aria-label="Select ${esc(w.game)}"></td>
+        <td><a href="${esc(gameHref(w.platform,'',w.game))}">${esc(w.game)}</a></td><td>${esc(w.platform||'—')}</td>
         <td><button class="mini" data-mon-game="${esc(w.game)}" data-mon-platform="${esc(w.platform)}"
           data-mon="${w.monitored===false?'0':'1'}" aria-pressed="${w.monitored!==false}"
           title="Monitored games are searched by the sweep and watched in RSS">${w.monitored===false?'Off':'On'}</button></td>
@@ -5110,6 +5119,57 @@ RENDER.missing=async()=>{
           >Remove</button></td></tr>`).join('')}
       </tbody></table></div>`:'<div class="empty">Nothing missing.</div>'}`;
   $('#page').querySelectorAll('[data-mview]').forEach(x=>x.onclick=()=>{MISSING_VIEW=x.dataset.mview; go('missing');});
+  const selBoxes=[...$('#page').querySelectorAll('input.w-sel')];
+  const selAll=$('#w-sel-all'), bulkBar=$('#w-bulk'), bulkCount=$('#w-bulk-count'),
+        bulkDrop=$('#w-bulk-drop'), bulkClear=$('#w-bulk-clear');
+  let lastSelIdx=null;
+  const syncSel=()=>{
+    const checked=selBoxes.filter(cb=>cb.checked);
+    const n=checked.length;
+    if(selAll){
+      selAll.checked=selBoxes.length>0&&n===selBoxes.length;
+      selAll.indeterminate=n>0&&n<selBoxes.length;
+    }
+    if(bulkBar) bulkBar.style.display=n?'inline-flex':'none';
+    if(bulkCount) bulkCount.textContent=`${n} selected`;
+    if(bulkDrop) bulkDrop.textContent=`Remove selected (${n})`;
+  };
+  if(selAll) selAll.onchange=()=>{
+    const v=selAll.checked;
+    selBoxes.forEach(cb=>{cb.checked=v;});
+    lastSelIdx=null;
+    syncSel();
+  };
+  selBoxes.forEach(cb=>{
+    cb.onclick=e=>{
+      const idx=Number(cb.dataset.idx);
+      if(e.shiftKey&&lastSelIdx!==null&&!Number.isNaN(idx)){
+        const lo=Math.min(lastSelIdx,idx), hi=Math.max(lastSelIdx,idx);
+        const state=cb.checked;
+        for(let k=lo;k<=hi;k++) if(selBoxes[k]) selBoxes[k].checked=state;
+      }
+      lastSelIdx=idx;
+      syncSel();
+    };
+  });
+  if(bulkClear) bulkClear.onclick=()=>{
+    selBoxes.forEach(cb=>{cb.checked=false;});
+    lastSelIdx=null;
+    syncSel();
+  };
+  if(bulkDrop) bulkDrop.onclick=async()=>{
+    const picked=selBoxes.filter(cb=>cb.checked);
+    if(!picked.length) return;
+    const scope=MISSING_VIEW==='wishlist'?'Wishlist':MISSING_VIEW==='monitored'?'Monitored':'Wanted';
+    if(!confirm(`Remove ${picked.length} selected game(s) from ${scope}?`)) return;
+    bulkDrop.disabled=true; bulkDrop.textContent='Removing…';
+    const items=picked.map(cb=>({game:cb.dataset.game,platform:cb.dataset.platform||''}));
+    const r=await j('/api/v1/wanted/missing/bulk-delete',{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify({items})});
+    if(version!==pageVersion||activePage!=='missing')return;
+    if(r&&r.ok){ toast(`Removed ${r.deleted??picked.length} game(s)`); go('missing'); refreshCounts(); }
+    else { bulkDrop.disabled=false; syncSel(); toast((r&&r.error)||'Could not remove selected items'); }
+  };
   const b=$('#w-all'); if(b) b.onclick=async()=>{
     b.disabled=true; b.textContent='Searching…';
     const r=await j('/api/v1/command',{method:'POST',
