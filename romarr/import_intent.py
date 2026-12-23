@@ -173,7 +173,17 @@ def _inside_role(source, platform, primary):
     facts = package_facts.of_member(source, primary, platform.slug)
     if not facts.role:
         return None
-    named = game_packages.identify(Path(primary.replace("\\", "/")).name, platform.slug)
+    filename = Path(primary.replace("\\", "/")).name
+    named = game_packages.identify(filename, platform.slug)
+    if not named[0] and platform.slug == "switch":
+        from .switch_attach import title_id_of
+        from .titled import base_tid_of, classify_tid
+        tid = title_id_of(filename)
+        if tid:
+            kind = classify_tid(tid)
+            role_map = {"base": game_packages.BASE, "update": game_packages.UPDATE, "dlc": game_packages.DLC}
+            if kind in role_map:
+                named = (base_tid_of(tid).lower(), role_map[kind])
     if named[0] and named != (facts.family, facts.role):
         return ("unknown", "The file name states another title ID than the package; "
                            "choose its role manually.", "unknown")
