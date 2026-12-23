@@ -18,8 +18,12 @@ const makeButton=(textContent='Search')=>({textContent,disabled:false,children:[
   setAttribute(name){this.flags.add(name);},removeAttribute(name){this.flags.delete(name);},
   get pending(){return this.flags.has('data-pending');},closest(){return this;}});
 const win={fetch:url=>new Promise((resolve,reject)=>sends.push({url,resolve,reject})),
-  addEventListener:(type,fn)=>{listeners[type]=fn;}};
-const doc={addEventListener:(type,fn)=>{listeners[type]=fn;}};
+  addEventListener:(type,fn)=>{listeners[type]=fn;},
+  MutationObserver:class{constructor(tell){this.tell=tell;}observe(){observers.add(this);}
+    disconnect(){observers.delete(this);}}};
+const observers=new Set();
+const pageShows=textContent=>[...observers].forEach(o=>o.tell([{addedNodes:[{textContent}],target:{nodeType:1}}]));
+const doc={body:{},addEventListener:(type,fn)=>{listeners[type]=fn;}};
 const click=(button,handler)=>{listeners.click({target:button});return handler?.();};
 const reply=(body,ok=true)=>({ok,json:async()=>JSON.parse(body)});
 // Node reports what the browser would send to `unhandledrejection`.
@@ -46,12 +50,30 @@ def test_a_slow_click_marks_its_button_until_every_answer_is_in():
       const button=makeButton();
       click(button,()=>{win.fetch('/a');win.fetch('/b');});
       assert.equal(button.pending,false,'a quick answer must not flicker');
-      await wait(200); assert.equal(button.pending,true);
+      await wait(350); assert.equal(button.pending,true);
       sends[0].resolve(reply('{}')); await wait(5); assert.equal(button.pending,true);
       sends[1].resolve(reply('{}')); await wait(5); assert.equal(button.pending,false);
       click(button,()=>win.fetch('/c')); sends[2].resolve(reply('{}'));
-      await wait(200); assert.equal(button.pending,false);
+      await wait(350); assert.equal(button.pending,false);
       assert.deepEqual(toasts,[]);
+    """)
+
+
+def test_a_page_that_shows_its_own_progress_gets_no_second_sign():
+    run(r"""
+      const button=makeButton();
+      click(button,()=>{pageShows('Searching indexers…');win.fetch('/a');});
+      await wait(350); assert.equal(button.pending,false);
+      sends[0].resolve(reply('{}')); await wait(5); assert.equal(observers.size,0);
+      // Progress text that arrives late takes over from the ring.
+      click(button,()=>{pageShows('3 games');win.fetch('/b');});
+      await wait(350); assert.equal(button.pending,true);
+      pageShows('Installing...'); assert.equal(button.pending,false);
+      sends[1].resolve(reply('{}')); await wait(5);
+      // The next click starts afresh, and one that sends nothing stops watching.
+      click(button,()=>{win.fetch('/c');}); await wait(350); assert.equal(button.pending,true);
+      sends[2].resolve(reply('{}')); await wait(5);
+      click(button); await wait(5); assert.equal(observers.size,0);
     """)
 
 
@@ -59,7 +81,7 @@ def test_requests_no_click_started_are_left_alone():
     run(r"""
       const button=makeButton();
       click(button); await wait(5);
-      win.fetch('/poll').catch(()=>{}); await wait(200);
+      win.fetch('/poll').catch(()=>{}); await wait(350);
       assert.equal(button.pending,false);
       sends[0].reject(new TypeError('offline')); await wait(5);
       win.fetch('/poll'); sends[1].reject(new TypeError('offline')); await wait(5);
@@ -110,7 +132,7 @@ def test_outcome_only_reports_success_when_romarr_did_it():
 
 def test_the_page_turns_click_feedback_on():
     assert "answerClicks(window,document);" in APP_BOOT
-    assert "button[data-pending]" in CSS and "@keyframes click-pending" in CSS
+    assert "[data-pending]::after" in CSS and "@keyframes update-check-spin" in CSS
 
 
 def test_no_handler_discards_the_answer_to_a_change():

@@ -350,16 +350,16 @@ a:hover{text-decoration:underline;text-underline-offset:2px}
 .btn:disabled{opacity:.55;cursor:default;filter:none;transform:none}
 .btn.ghost{background:var(--surface);color:var(--fg);
   border:1px solid var(--line);box-shadow:var(--edge)}
-/* A clicked button that is waiting on ROMarr (see answerClicks): a highlight
-   sweeps across it. Drawn as a background so the button keeps its size. */
-button[data-pending],[role=button][data-pending]{cursor:progress;
-  --sweep:color-mix(in srgb,currentColor 38%,transparent);
-  background-image:linear-gradient(90deg,transparent,var(--sweep),transparent) !important;
-  background-repeat:no-repeat !important;background-size:50% 100% !important;
-  animation:click-pending 1.1s linear infinite}
-@keyframes click-pending{from{background-position:-100% 0}to{background-position:200% 0}}
-@media(prefers-reduced-motion:reduce){
-  button[data-pending],[role=button][data-pending]{background-size:100% 100% !important}}
+/* A clicked button that is waiting on ROMarr while the page says nothing
+   itself (see answerClicks): a small ring in the button's own padding, so the
+   label neither moves nor is covered. */
+button[data-pending],[role=button][data-pending]{cursor:progress}
+:where(button,[role=button])[data-pending]::after{content:'';position:absolute;
+  inset-inline-end:4px;top:calc(50% - 4.5px);width:9px;height:9px;box-sizing:border-box;
+  border:1.5px solid currentColor;border-right-color:transparent;border-radius:50%;
+  animation:update-check-spin .8s linear infinite}
+/* No specificity: a button that is already positioned stays where it is. */
+:where(button[data-pending],[role=button][data-pending]){position:relative}
 .btn.ghost:hover:where(:not(:disabled)){background:var(--surface-2);border-color:var(--accent-line);
   filter:none}
 .btn.ghost.accent-label{color:var(--accent-text);font-weight:700}
@@ -2174,31 +2174,45 @@ async function outcome(request,done,failed='ROMarr could not do that.'){
   return refused?null:r;
 }
 // Every button answers its click. While a request the click started is
-// unanswered the button carries data-pending. If that request is lost and the
+// unanswered the button carries data-pending, unless progress text ("Searching…")
+// has appeared since the click: one sign of progress is enough. If that request is lost and the
 // handler does not deal with it, say so and give the button back, so it cannot
 // stay stuck on "Searching…". Handlers keep their own messages.
 function answerClicks(win,doc){
   const send=win.fetch.bind(win), waiting=new WeakMap(), lost=new WeakMap();
+  const progress=/…|\.\.\./;
   let clicked=null;
   doc.addEventListener('click',event=>{
     const button=event.target.closest?.('button,[role="button"]');
     const click=clicked=button?{button,disabled:button.disabled,
-      label:button.children.length?null:button.textContent}:null;
+      label:button.children.length?null:button.textContent,sent:false,told:false}:null;
+    if(click){
+      click.watch=new win.MutationObserver(changes=>{
+        if(!changes.some(change=>[...change.addedNodes,change.target.nodeType===3?change.target:'']
+          .some(node=>progress.test(node.textContent))))return;
+        click.told=true; click.watch.disconnect(); button.removeAttribute('data-pending');
+      });
+      click.watch.observe(doc.body,{childList:true,characterData:true,subtree:true});
+    }
     // A task, not a microtask: handlers may await something before they send.
-    setTimeout(()=>{if(clicked===click)clicked=null;});
+    setTimeout(()=>{
+      if(clicked===click)clicked=null;
+      if(click&&!click.sent)click.watch.disconnect();
+    });
   },true);
   win.fetch=(...args)=>{
     const click=clicked, answer=send(...args);
     if(!click)return answer;
     const {button}=click;
+    click.sent=true;
     waiting.set(button,(waiting.get(button)||0)+1);
     // Quick answers should not flicker.
-    const show=setTimeout(()=>button.setAttribute('data-pending',''),150);
+    const show=setTimeout(()=>{if(!click.told)button.setAttribute('data-pending','');},300);
     const settle=()=>{
       clearTimeout(show);
       const left=waiting.get(button)-1;
       waiting.set(button,left);
-      if(!left)button.removeAttribute('data-pending');
+      if(!left){click.watch.disconnect();button.removeAttribute('data-pending');}
     };
     const lose=error=>{if(error&&error.name!=='AbortError')lost.set(error,click);};
     answer.then(response=>{
