@@ -87,6 +87,16 @@
   </keywords>
 
   <releases>
+    <release version="1.30.7" date="2026-12-23">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.30.7</url>
+      <description>
+        <ul>
+          <li>Critical — bsdtar option injection RCE (GHSA-2j8r-q4gc-xfjv, #798): Inserted -- option terminator before archive member patterns in _BsdtarSource._extract_command (romarr/library.py) and _identify_via_bsdtar (romarr/sniff.py), and added defense-in-depth rejection of leading - member names in is_safe_name(). Thank you to @willstoeckel for the responsible disclosure!</li>
+          <li>Moderate — Quadratic O(n²) ReDoS in release title parsing (GHSA-4jwc-vjvm-xhv2, #798): Replaced _strip_brackets() (romarr/selection.py) with a single-pass O(n) stack parser preserving 4-digit release years and {}/[]/() semantics, and bounded connector scanning in romarr/game_packages.py to a 128-character trailing window. Thank you to @q7256 for the responsible disclosure!</li>
+          <li>Container OS package floors (GHSA-2ghr-6f6f-g5x3): Confirmed Dockerfile enforces busybox&gt;=1.37.0-r35 and sqlite-libs&gt;=3.54.1-r1 on all multi-arch builds. Thank you to @TenchiMisaki!</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.30.6" date="2026-12-23">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.30.6</url>
       <description>

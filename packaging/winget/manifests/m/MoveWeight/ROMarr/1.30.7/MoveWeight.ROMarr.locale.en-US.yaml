@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.30.6
+PackageVersion: 1.30.7
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,9 +29,10 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - OAuth callback portal session isolation (#792): Unauthenticated GET /api/auth/callback requests (and sibling Komga OAuth proxy paths) no longer read or overwrite the shared _portal_sessions jar; unauthenticated requests now use an isolated ephemeral session. Reported by Ugur Celik (@ucsurf).
-  - Zero open code-scanning alerts (#797): Remediated all 52 SonarCloud alerts (upgraded non-protocol SHA-1 hashes to SHA-256, randomized Android scrypt smoke salt, replaced PowerShell Invoke-Expression with safe dot-sourcing, tightened installed CLI permissions to 0o750, added C# regex timeout, least-privilege Scorecard workflow permissions, RFC 1918 network construction, and clean SonarCloud Automatic Analysis scope).
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.30.6
+  - Critical — bsdtar option injection RCE (GHSA-2j8r-q4gc-xfjv, #798): Inserted -- option terminator before archive member patterns in _BsdtarSource._extract_command (romarr/library.py) and _identify_via_bsdtar (romarr/sniff.py), and added defense-in-depth rejection of leading - member names in is_safe_name(). Thank you to @willstoeckel for the responsible disclosure!
+  - Moderate — Quadratic O(n²) ReDoS in release title parsing (GHSA-4jwc-vjvm-xhv2, #798): Replaced _strip_brackets() (romarr/selection.py) with a single-pass O(n) stack parser preserving 4-digit release years and {}/[]/() semantics, and bounded connector scanning in romarr/game_packages.py to a 128-character trailing window. Thank you to @q7256 for the responsible disclosure!
+  - Container OS package floors (GHSA-2ghr-6f6f-g5x3): Confirmed Dockerfile enforces busybox>=1.37.0-r35 and sqlite-libs>=3.54.1-r1 on all multi-arch builds. Thank you to @TenchiMisaki!
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.30.7
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md

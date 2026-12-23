@@ -18,7 +18,7 @@
   "minVersion": "0.7.6",
   "services": {
     "{ServiceName}": {
-      "image": "ghcr.io/blizzhacker/romarr:1.30.6@sha256:ad8f44df8a0c4438a4260de555b7b2388b9abc0bb9440e8ced48ba55d5f69c57",
+      "image": "ghcr.io/blizzhacker/romarr:1.30.7@sha256:8b953a0ddfb3a7385797623b0e19da31c3635d82f2e917e9e1a454421a83168e",
       "container_name": "{ServiceName}",
       "restart": "unless-stopped",
       "environment": ["PUID=1000", "PGID=1000", "LIBRARY_PATH=/roms"],
