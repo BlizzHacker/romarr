@@ -75,6 +75,17 @@ def test_other_games_and_later_visits_start_clean():
     """)
 
 
+def test_going_elsewhere_forgets_the_search():
+    run(r"""
+      await search(); $('#g-out').pick.onclick(); const game=ROUTE_SPEC;
+      await go('add'); assert.equal($('#g-name').value,'chrono');
+      assert.match(go(game),/Back to search/,'the browser Forward button keeps it');
+      go('library');
+      assert.equal(go(game),'','the same game reached another way');
+      await go('add'); assert.equal($('#g-name').value,'');
+    """)
+
+
 def test_every_form_of_the_game_page_offers_the_way_back():
     game = JS[JS.index("RENDER.game=async"):JS.index("// The same game on other platforms")]
     assert game.count("$('#page').innerHTML=") == game.count("$('#page').innerHTML=back+") == 3

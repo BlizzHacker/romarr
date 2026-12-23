@@ -13,6 +13,7 @@ HARNESS = r"""
 const assert=require('node:assert/strict');
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 let toasts=[], sends=[], listeners={};
+let activePage='blocklist', pageVersion=1;
 const toast=message=>toasts.push(message);
 const makeButton=(textContent='Search')=>({textContent,disabled:false,children:[],flags:new Set(),
   setAttribute(name){this.flags.add(name);},removeAttribute(name){this.flags.delete(name);},
@@ -77,6 +78,19 @@ def test_a_page_that_shows_its_own_progress_gets_no_second_sign():
     """)
 
 
+def test_the_ring_stays_until_the_body_is_read():
+    run(r"""
+      const button=makeButton(); let finish;
+      const slow={ok:true,json:()=>new Promise(resolve=>{finish=resolve;})};
+      click(button,()=>win.fetch('/a').then(r=>r.json())); sends[0].resolve(slow);
+      await wait(350); assert.equal(button.pending,true,'headers are not the answer yet');
+      finish({}); await wait(5); assert.equal(button.pending,false);
+      // A body nobody reads must not leave the ring spinning.
+      click(button,()=>{win.fetch('/b');}); await wait(350); assert.equal(button.pending,true);
+      sends[1].resolve(slow); await wait(20); assert.equal(button.pending,false);
+    """)
+
+
 def test_requests_no_click_started_are_left_alone():
     run(r"""
       const button=makeButton();
@@ -125,6 +139,9 @@ def test_outcome_only_reports_success_when_romarr_did_it():
       assert.deepEqual(await says(yes({ok:false}),'Removed','Could not remove it'),[null,['Could not remove it']]);
       assert.deepEqual(await says(yes({deleted:false}),'Removed'),[null,['ROMarr could not do that.']]);
       assert.deepEqual(await says(yes({revoked:false}),'Removed'),[null,['ROMarr could not do that.']]);
+      const count=r=>r.cancelled?'Cancelling':'Nothing to cancel';
+      assert.deepEqual((await says(yes({ok:true,cancelled:1}),count))[1],['Cancelling']);
+      assert.deepEqual((await says(yes({ok:true,cancelled:0}),count))[1],['Nothing to cancel']);
       assert.deepEqual(await says(Promise.reject(new Error('offline')),'Removed'),
         [null,['ROMarr did not answer. Try again in a moment.']]);
     """)
@@ -135,11 +152,68 @@ def test_the_page_turns_click_feedback_on():
     assert "[data-pending]::after" in CSS and "@keyframes update-check-spin" in CSS
 
 
+#: `await j(…)` or `await sndPost(…)` as a bare statement hides a refusal.
+#: sndPost always sends a POST, so its calls never name the method.
+DISCARDED = re.compile(
+    r"(?:^|[;{}])\s*await (?:sndPost\([^;]*;|(?:j|fetch)\([^;]*?method:'(?:POST|PUT|DELETE)'[^;]*;)",
+    re.MULTILINE)
+
+
 def test_no_handler_discards_the_answer_to_a_change():
-    """`await j(…)` as a bare statement hides a refusal, so none may return."""
-    bare = re.findall(r"(?:^|[;{}])\s*await (?:j|fetch|sndPost)\([^;]*?method:'(?:POST|PUT|DELETE)'[^;]*;",
-                      JS, flags=re.MULTILINE)
-    assert bare == []
+    assert DISCARDED.search("x.onclick=async()=>{ await sndPost('/a',{id:1}).catch(()=>DOWN); load(); };")
+    assert DISCARDED.search("x.onclick=async()=>{ await j('/a',{method:'POST',body:'{}'}); };")
+    assert not DISCARDED.search("x.onclick=async()=>{ const r=await sndPost('/a',{id:1}); };")
+    assert DISCARDED.findall(JS) == []
+
+
+def slice_js(start: str, end: str) -> str:
+    """Return the shipped JavaScript from `start` up to `end`."""
+    at = JS.index(start)
+    return JS[at:JS.index(end, at)]
+
+
+def test_overlapping_profile_changes_build_on_each_other():
+    """The API replaces the whole platform map, so a stale one undoes a revert."""
+    run(slice_js("let PROFILE_SAVES=", "RENDER.profiles=") + r"""
+      let SETTINGS={platform_profiles:{a:{x:1}}}, puts=[];
+      const j=(url,options)=>new Promise(resolve=>puts.push({body:JSON.parse(options.body),resolve}));
+      const revert=saveProfiles(()=>({platform_profiles:{}}),'Reverted');
+      const save=saveProfiles(()=>({platform_profiles:{...SETTINGS.platform_profiles,b:{y:2}}}),'Saved');
+      await wait(5); assert.equal(puts.length,1,'the second waits for the first');
+      puts[0].resolve(puts[0].body); await revert; await wait(5);
+      assert.deepEqual(puts[1].body.platform_profiles,{b:{y:2}});
+      // A refused change leaves the settings alone and does not block the next.
+      puts[1].resolve({error:'no'}); assert.equal(await save,null);
+      assert.deepEqual(SETTINGS,{platform_profiles:{}});
+      const last=saveProfiles(()=>({min_size_mb:1}),'Saved'); await wait(5);
+      puts[2].resolve({min_size_mb:1}); await last; assert.deepEqual(SETTINGS,{min_size_mb:1});
+      assert.deepEqual(toasts,['Reverted','no','Saved']);
+    """)
+
+
+def test_unblocking_passes_on_what_happened_and_never_redraws_a_page_left():
+    run(r"""
+      let answer;
+      const RENDER={}, page={writes:0,row:{dataset:{un:'1'}},set innerHTML(html){this.writes++;},
+        querySelectorAll(){return [this.row];}};
+      const $=()=>page, esc=String, refreshCounts=()=>{};
+      const j=(url,options)=>options?new Promise((resolve,reject)=>{answer={resolve,reject};}):Promise.resolve({items:[]});
+    """ + slice_js("RENDER.blocklist=", "// --- Connections") + r"""
+      await RENDER.blocklist(); assert.equal(page.writes,1);
+      let done=page.row.onclick(); answer.resolve({deleted:true,message:'Unblocked and returned to Wanted.'});
+      await done; await wait(5);
+      assert.deepEqual(toasts,['Unblocked and returned to Wanted.']); assert.equal(page.writes,2);
+      done=page.row.onclick(); activePage='general'; pageVersion++; answer.reject(new Error('offline'));
+      await done; await wait(5); assert.equal(page.writes,2);
+    """)
+
+
+def test_changes_that_reload_their_page_check_it_is_still_open():
+    for start, end in (("[data-pconfirm]').forEach", "[data-pedit]"),
+                       ("const cf=$('#q-clearfail')", "const act=async")):
+        handlers = slice_js(start, end)
+        assert handlers.count("const here=samePage();") == 2
+        assert len(re.findall(r"if\(here\(\)\)go\(", handlers)) == handlers.count("go('") == 2
 
 
 def test_a_refused_profile_save_never_replaces_the_page_settings():

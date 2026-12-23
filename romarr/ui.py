@@ -2163,15 +2163,21 @@ function toast(msg){
   t.className='toast'; t.role='status'; t.textContent=msg; document.body.append(t);
   setTimeout(()=>t.remove(),4200);
 }
-// Say how a request went: `done` when ROMarr did it, else its reason. Returns
-// the answer, or null when it was refused or never came. Some routes refuse
+// Say how a request went: `done` (text, or a function of the answer) when
+// ROMarr did it, else its reason. Returns the answer, or null when it was refused or never came. Some routes refuse
 // with only {"deleted": false} or {"revoked": false}.
 async function outcome(request,done,failed='ROMarr could not do that.'){
   const r=await request.catch(()=>({error:'ROMarr did not answer. Try again in a moment.'}));
   const refused=!r||r.error||[r.ok,r.deleted,r.revoked].includes(false);
-  const message=refused?r?.error||r?.message||failed:done;
+  const message=refused?r?.error||r?.message||failed:typeof done==='function'?done(r):done;
   if(message)toast(message);
   return refused?null:r;
+}
+// Whether the page a click happened on is still the one showing: ask before
+// drawing once a request is back.
+function samePage(){
+  const page=activePage, version=pageVersion;
+  return ()=>page===activePage&&version===pageVersion;
 }
 // Every button answers its click. While a request the click started is
 // unanswered the button carries data-pending, unless progress text ("Searching…")
@@ -2208,7 +2214,10 @@ function answerClicks(win,doc){
     waiting.set(button,(waiting.get(button)||0)+1);
     // Quick answers should not flicker.
     const show=setTimeout(()=>{if(!click.told)button.setAttribute('data-pending','');},300);
+    let settled=false;
     const settle=()=>{
+      if(settled)return;
+      settled=true;
       clearTimeout(show);
       const left=waiting.get(button)-1;
       waiting.set(button,left);
@@ -2216,10 +2225,17 @@ function answerClicks(win,doc){
     };
     const lose=error=>{if(error&&error.name!=='AbortError')lost.set(error,click);};
     answer.then(response=>{
-      settle();
-      // A proxy's HTML error page fails here instead, when it is parsed.
-      const parse=response.json.bind(response);
-      response.json=()=>parse().catch(error=>{lose(error);throw error;});
+      // The wait ends when the body is in, or now if nobody reads it. A proxy's
+      // HTML error page fails here too, when it is parsed.
+      let reading=false;
+      for(const kind of ['json','text','blob']){
+        const read=response[kind]?.bind(response);
+        if(read)response[kind]=()=>{
+          reading=true;
+          return read().catch(error=>{lose(error);throw error;}).finally(settle);
+        };
+      }
+      setTimeout(()=>{if(!reading)settle();});
     },error=>{settle();lose(error);});
     return answer;
   };
@@ -4209,7 +4225,8 @@ function shelfEditor(g, meta){
 
 // The Find games search a game page was opened from, so leaving that page can
 // put it back: {q, platform, d, scroll, spec, shown}. `spec` is the game's
-// route and `shown` the page version it last rendered as.
+// route and `shown` the last page version that belonged to this search; going
+// anywhere else breaks the run, and the search is forgotten.
 let ADD_SEARCH=null;
 RENDER.add=async()=>{
   const version=pageVersion;
@@ -4276,7 +4293,7 @@ RENDER.add=async()=>{
     out.innerHTML=(d.items||[]).map((g,i)=>`<div class="card"><h3>${esc(g.title)} ${g.year?esc(g.year):''}</h3><p class="help">${esc(g.summary||'')}</p><div class="row">${g.options.map(o=>`<button class="btn ghost" data-catalog="${i}" data-platform="${esc(o.slug)}">${esc(o.name)}${o.state?' · '+esc(o.state):''}</button>`).join('')}</div></div>`).join('')||'<p class="help">No matching games. Try a shorter title or add the exact title yourself.</p>';
     out.querySelectorAll('[data-catalog]').forEach(b=>b.onclick=()=>{
       const spec=gameHref(b.dataset.platform,'',d.items[Number(b.dataset.catalog)].title).slice(1);
-      ADD_SEARCH={q,platform,d,scroll:window.scrollY,spec};
+      ADD_SEARCH={q,platform,d,scroll:window.scrollY,spec,shown:version};
       window.scrollTo(0,0);
       go(spec);
     });
@@ -4297,6 +4314,7 @@ RENDER.add=async()=>{
   // so a game just added says so.
   const back=ADD_SEARCH;
   if(back&&back.shown===version-1){
+    back.shown=version;
     $('#g-name').value=back.q;
     $('#g-plat').value=back.platform;
     $('#g-plat').dispatchEvent(new Event('change'));
@@ -4896,7 +4914,7 @@ const localDemandOrigin=()=>location.hostname==='127.0.0.1'&&location.protocol==
 RENDER.game=async()=>{
   const version=pageVersion,[slug,idOrTitle,source,libraryId,fallbackTitle]=ROUTE_ARGS;
   const current=()=>version===pageVersion&&activePage==='game';
-  const searched=ADD_SEARCH?.spec===ROUTE_SPEC;
+  const searched=ADD_SEARCH?.spec===ROUTE_SPEC&&ADD_SEARCH.shown===version-1;
   if(searched)ADD_SEARCH.shown=version;
   const back=searched?'<div class="row" style="margin-bottom:12px"><a class="btn ghost" id="game-back" href="#add">Back to search</a></div>':'';
   // Opening another version while a default is saving must not read the old one.
@@ -6492,16 +6510,18 @@ RENDER.peers=async()=>{
   }
 
   document.querySelectorAll('[data-pconfirm]').forEach(b=>b.onclick=async()=>{
+    const here=samePage();
     await outcome(j('/api/v1/peer/confirm',{method:'POST',
       headers:{'content-type':'application/json'},
       body:JSON.stringify({peer_id:b.dataset.pconfirm})}),'Confirmed');
-    go('peers');
+    if(here())go('peers');
   });
   document.querySelectorAll('[data-prevoke]').forEach(b=>b.onclick=async()=>{
     if(!confirm('Remove this friend? They lose access immediately and do '
       +'not have to agree.')) return;
+    const here=samePage();
     await outcome(j('/api/v1/peer/'+b.dataset.prevoke,{method:'DELETE'}),'Removed','Could not remove this friend');
-    go('peers');
+    if(here())go('peers');
   });
   document.querySelectorAll('[data-pedit]').forEach(b=>b.onclick=()=>
     sharingEditor(list[Number(b.dataset.pedit)]));
@@ -6935,7 +6955,7 @@ async function refreshPeerTransfers(){
   const call=$('#px-cancel-all');
   if(call) call.onclick=async()=>{
     await outcome(j('/api/v1/friends/transfers/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({all:true})}),
-      'Cancelled active P2P transfers');
+      r=>r.cancelled?'Cancelling active P2P transfers':'No active transfer to cancel');
     refreshPeerTransfers();
   };
   box.querySelectorAll('[data-pxretry]').forEach(b=>b.onclick=async()=>{
@@ -6945,7 +6965,7 @@ async function refreshPeerTransfers(){
   });
   box.querySelectorAll('[data-pxcancel]').forEach(b=>b.onclick=async()=>{
     await outcome(j('/api/v1/friends/transfers/cancel',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:b.dataset.pxcancel})}),
-      'Transfer cancelled');
+      r=>r.cancelled?'Cancelling the transfer':'No active transfer to cancel');
     refreshPeerTransfers();
   });
   if(d.active>0) PEER_XFER_TIMER=setTimeout(refreshPeerTransfers,2000);
@@ -10521,19 +10541,23 @@ RENDER.queue=async()=>{
   if(cf) cf.onclick=async()=>{
     clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
     RENDER._qVer=(RENDER._qVer||0)+1;
+    const here=samePage();
     await outcome(j('/api/v1/queue/clear',{method:'POST',
       headers:{'content-type':'application/json'},
       body:JSON.stringify({state:'failed'})}),'Failed downloads cleared');
-    go('queue'); refreshCounts();
+    if(here())go('queue');
+    refreshCounts();
   };
   const cd=$('#q-cleardone');
   if(cd) cd.onclick=async()=>{
     clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
     RENDER._qVer=(RENDER._qVer||0)+1;
+    const here=samePage();
     await outcome(j('/api/v1/queue/clear',{method:'POST',
       headers:{'content-type':'application/json'},
       body:JSON.stringify({state:'imported'})}),'Imported downloads cleared');
-    go('queue'); refreshCounts();
+    if(here())go('queue');
+    refreshCounts();
   };
   const act=async(b,id,action)=>{
     // A second click would find the row already on its way and request it again.
@@ -11055,7 +11079,7 @@ const dbiTools=async(current)=>{
     <p>USB: <strong>${d.usb_ready?'ready':'not ready'}</strong>${d.usb_ready?'':' · '+esc(d.usb_message||'')}. Works on Linux, Windows and macOS; on Android the Switch cannot be reached over USB.</p>
     <p>${d.running?'Running':'Idle'}${d.message?' · '+esc(d.message):''}${d.sent_bytes?' · '+Math.round(d.sent_bytes/1048576)+' MB sent':''}</p>
     ${d.running?'<button class="btn small" id="dbi-stop">Stop</button>':''}`;
-  const stop=$('#dbi-stop'); if(stop)stop.onclick=async()=>{await outcome(j('/api/v1/switch/dbi/stop',{method:'POST'}),'DBI stopped');dbiTools(current);};
+  const stop=$('#dbi-stop'); if(stop)stop.onclick=async()=>{await outcome(j('/api/v1/switch/dbi/stop',{method:'POST'}),'Asked DBI to stop');dbiTools(current);};
   if(d.running)setTimeout(()=>{if(current())dbiTools(current);},3000);
 };
 const nszTools=async(current)=>{
@@ -11139,6 +11163,19 @@ RENDER.switch=async()=>{
   await load();
 };
 
+// The API replaces the whole platform map, so profile changes go one at a time
+// and each `patch` is built from the settings the one before it left behind. A
+// refusal is not settings: the page keeps the ones it has.
+let PROFILE_SAVES=Promise.resolve();
+function saveProfiles(patch,done){
+  const run=async()=>{
+    const saved=await outcome(j('/api/v1/config',{method:'PUT',
+      headers:{'content-type':'application/json'},body:JSON.stringify(patch())}),done);
+    if(saved)SETTINGS=saved;
+    return saved;
+  };
+  return PROFILE_SAVES=PROFILE_SAVES.then(run,run);
+}
 RENDER.profiles=async()=>{
   const version=pageVersion;
   const alive=()=>activePage==='profiles'&&pageVersion===version;
@@ -11385,16 +11422,12 @@ RENDER.profiles=async()=>{
     if($('#prof-revert-btn')){
       $('#prof-revert-btn').onclick=async()=>{
         if(!confirm(`Revert ${platInfo.name} to global release profile defaults?`))return;
-        const {[currentPlat]:_,...kept}=SETTINGS.platform_profiles;
-        const saved=await outcome(j('/api/v1/config',{
-          method:'PUT',
-          headers:{'content-type':'application/json'},
-          body:JSON.stringify({platform_profiles:kept})
-        }),`Reverted ${platInfo.name} to global defaults`);
-        // A refusal is not settings: keep the ones this page already has.
-        if(!saved)return;
-        SETTINGS=saved;
-        if(!alive())return;
+        const slug=currentPlat;
+        const saved=await saveProfiles(()=>{
+          const {[slug]:_,...kept}=SETTINGS.platform_profiles||{};
+          return {platform_profiles:kept};
+        },`Reverted ${platInfo.name} to global defaults`);
+        if(!saved||!alive())return;
         renderProfileForm();
       };
     }
@@ -11443,6 +11476,7 @@ RENDER.profiles=async()=>{
       const formats=isGlobal?{}:parseFormats($('#prof-formats').value);
       if(isGlobal)$('#prof-formats').value.split('\n').forEach(line=>{const [slug,value]=line.split('=');if(slug&&/^[a-z0-9][a-z0-9-]{0,63}$/.test(slug.trim()))formats[slug.trim()]=parseFormats(value||'');});
       const patch={};
+      let own=null;
       if(isGlobal){
         patch.video_standard=videoStandard;
         patch.video_standard_strict=videoStrict;
@@ -11463,7 +11497,7 @@ RENDER.profiles=async()=>{
         patch.allow_beta=beta;
         patch.allow_rom_hacks=hacks;
       } else {
-        patch.platform_profiles={...SETTINGS.platform_profiles,[currentPlat]:{
+        own={[currentPlat]:{
           video_standard:videoStandard,
           video_standard_strict:videoStrict,
           preferred_formats:formats,
@@ -11485,14 +11519,11 @@ RENDER.profiles=async()=>{
         }};
       }
 
-      const saved=await outcome(j('/api/v1/config',{
-        method:'PUT',
-        headers:{'content-type':'application/json'},
-        body:JSON.stringify(patch)
-      }),`Saved ${isGlobal?'global':platInfo.name} release profile`);
-      if(!saved)return;
-      SETTINGS=saved;
-      if(!alive())return;
+      const saved=await saveProfiles(()=>{
+        if(own)patch.platform_profiles={...SETTINGS.platform_profiles,...own};
+        return patch;
+      },`Saved ${isGlobal?'global':platInfo.name} release profile`);
+      if(!saved||!alive())return;
       renderProfileForm();
     };
   };
@@ -12825,7 +12856,9 @@ RENDER.platforms=async()=>{
 // Every other *arr shows you a list of blocked releases. This shows why each
 // one is blocked, which is the only form of the answer anybody can act on.
 RENDER.blocklist=async()=>{
+  const here=samePage();
   const d=await j('/api/v1/blocklist').catch(()=>({items:[]}));
+  if(!here())return;
   const items=d.items||[];
   const when=t=>t?new Date(t*1000).toLocaleString():'—';
   $('#page').innerHTML='<div class="card"><h3>Blocklist '
@@ -12847,9 +12880,10 @@ RENDER.blocklist=async()=>{
     +'</div>';
   $('#page').querySelectorAll('button[data-un]').forEach(b=>b.onclick=async()=>{
     b.disabled=true;
-    await outcome(j('/api/v1/blocklist/'+encodeURIComponent(b.dataset.un),{method:'DELETE'}),'Unblocked','Could not unblock that release');
+    await outcome(j('/api/v1/blocklist/'+encodeURIComponent(b.dataset.un),{method:'DELETE'}),
+      r=>r.message||'Unblocked','Could not unblock that release');
     refreshCounts();
-    RENDER.blocklist();
+    if(here())RENDER.blocklist();
   });
 };
 
