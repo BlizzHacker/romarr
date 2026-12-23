@@ -313,3 +313,19 @@ def test_the_proof_script_checks_saves_searches_grabs_and_imports(tmp_path):
     assert "direct link went to Direct HTTP" in steps["routed to the promised client"]["detail"]
     imported = list(library.rglob("*.gbc"))
     assert [p.parent.name for p in imported] == ["gbc"]
+
+
+def test_parse_source_uses_document_name_when_indexer_is_generic_default():
+    from romarr.hydra import parse_source
+
+    doc = {
+        "name": "FitGirl Repacks",
+        "downloads": [
+            {"title": "Chrono Trigger (USA)", "uris": ["https://files.example/chrono.zip"], "fileSize": "4 MB"},
+        ],
+    }
+    default_named = parse_source(doc, indexer="Hydra source")
+    assert [r.indexer for r in default_named] == ["FitGirl Repacks"]
+
+    custom_named = parse_source(doc, indexer="My Custom Label")
+    assert [r.indexer for r in custom_named] == ["My Custom Label"]
