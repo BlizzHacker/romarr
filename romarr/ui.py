@@ -7683,8 +7683,13 @@ RENDER.portal=async()=>{
             'Removed shell: '+activeSrv.name,'Could not remove '+activeSrv.name)){
             // Already gone, or removed by a request whose answer was lost?
             const left=await j('/api/v1/library/config').catch(()=>null);
-            if(!current()||!left?.items||left.items.some(l=>l.id===activeSrv.id))return;
+            if(!left?.items||left.items.some(l=>l.id===activeSrv.id))return;
             toast('Removed shell: '+activeSrv.name);
+          }
+          if(!current()){
+            // Coming back must not reopen the address that was removed.
+            if(window._portalTargetUrl===activeSrv.url)window._portalTargetUrl=window._portalTargetName='';
+            return;
           }
           const idx=servers.indexOf(activeSrv);
           if(idx>=0) servers.splice(idx,1);
