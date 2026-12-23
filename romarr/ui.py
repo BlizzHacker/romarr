@@ -5164,8 +5164,13 @@ RENDER.missing=async()=>{
     if(!confirm(`Remove ${picked.length} selected game(s) from ${scope}?`)) return;
     bulkDrop.disabled=true; bulkDrop.textContent='Removing…';
     const items=picked.map(cb=>({game:cb.dataset.game,platform:cb.dataset.platform||''}));
-    const r=await j('/api/v1/wanted/missing/bulk-delete',{method:'POST',
-      headers:{'content-type':'application/json'},body:JSON.stringify({items})});
+    let r=null;
+    try{
+      r=await j('/api/v1/wanted/missing/bulk-delete',{method:'POST',
+        headers:{'content-type':'application/json'},body:JSON.stringify({items})});
+    }catch(_err){
+      r=null;
+    }
     if(version!==pageVersion||activePage!=='missing')return;
     if(r&&r.ok){ toast(`Removed ${r.deleted??picked.length} game(s)`); go('missing'); refreshCounts(); }
     else { bulkDrop.disabled=false; syncSel(); toast((r&&r.error)||'Could not remove selected items'); }

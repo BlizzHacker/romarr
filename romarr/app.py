@@ -22626,6 +22626,8 @@ def make_handler(service: ROMarr):
                                                  bool(body.get("monitored", True)))
                 return self._json(200 if ok else 404, {"ok": ok})
             if route.path == "/api/v1/wanted/missing/bulk-delete":
+                if not isinstance(body, dict):
+                    return self._json(400, {"error": "JSON object body is required"})
                 items = body.get("items")
                 if not isinstance(items, list) or not items:
                     return self._json(400, {"error": "items must be a non-empty list"})
