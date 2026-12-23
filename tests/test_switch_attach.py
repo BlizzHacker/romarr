@@ -123,8 +123,8 @@ def test_folder_swapped_for_a_link_before_publication_is_refused(tmp_path, monke
     import romarr.library as library_module
     real_attach = library_module.switch_attach_dir
 
-    def attach_then_swap(name, platform_folder):
-        target = real_attach(name, platform_folder)
+    def attach_then_swap(name, platform_folder, *known):
+        target = real_attach(name, platform_folder, *known)
         (target.parent / "update").symlink_to(outside, target_is_directory=True)
         return target
 

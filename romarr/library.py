@@ -16,7 +16,7 @@ from __future__ import annotations
 from .import_duplicates import duplicate_reason, stream_sha1
 from .tar_archive import TAR_SUFFIXES, TarSource, is_tar_name
 from .switch_attach import ATTACH_PLATFORMS, attach_dir as switch_attach_dir, is_real_directory_chain
-from . import game_packages
+from . import game_packages, package_facts
 
 import contextlib
 import json
@@ -375,6 +375,10 @@ class _Source:
         Stream-capable sources can answer without extracting a whole member.
         Tools that would have to extract a member return None.
         """
+        return None
+
+    def loose_path(self, name: str) -> Path | None:
+        """Where a member lies on disk as a file of its own, or None."""
         return None
 
     def copy(self, name: str, destination: Path) -> None:
@@ -798,6 +802,10 @@ class _PathSource(_Source):
         """Read the start of a regular file without following a link."""
         return game_packages.read_head(self.path if self.path.is_file() else self.path / name, size)
 
+    def loose_path(self, name):
+        """The file itself: this source holds nothing but loose files."""
+        return self.path if self.path.is_file() else self.path / name
+
     def hash(self, name, suffix=""):
         """Hash the file a chunk at a time; None if it can't be opened."""
         target = self.path if self.path.is_file() else self.path / name
@@ -1097,6 +1105,11 @@ class _DirectorySource(_PathSource):
             return None
         source, member = self.members[name]
         return super().head(member, size) if source is self else source.head(member, size)
+
+    def loose_path(self, name):
+        """The file, unless the member is inside one of the archives."""
+        source, member = self.members.get(name, (None, ""))
+        return super().loose_path(member) if source is self else None
 
     def hash(self, name, suffix=""):
         """Hash through the owning source so large members can be streamed."""
@@ -1553,7 +1566,8 @@ def package_routes(source, sets, platform, target_dir: Path, title: str,
     """Game-folder destinations for one download's game packages, or None.
 
     Each package's role (base, update, DLC) comes from the best evidence the
-    platform has (a PS4 header, a Switch/3DS/Wii U title ID) and from its
+    platform has (a PS4 header, the title ID inside a Switch package or in a
+    Switch, 3DS or Wii U name) and from its
     name otherwise; `game_packages` then picks
     `<Title>/`, `<Title>/update/` or `<Title>/dlc/`. None keeps the flat
     destination: not a package platform, a multi-file set, more than one base,
@@ -1568,6 +1582,8 @@ def package_routes(source, sets, platform, target_dir: Path, title: str,
     for group in sets:
         header = game_packages.header_of(source, platform.slug, group.primary)
         role, family = game_packages.describe_package(group.primary, platform.slug, header)
+        inside = package_facts.of_member(source, group.primary, platform.slug)
+        role, family = inside.role or role, inside.family or family
         role = (roles or {}).get(group.primary) or role
         if role == "additional-game":
             role = game_packages.BASE   # a second game: never grouped with the first
@@ -1744,10 +1760,14 @@ def publish_staged(staged: Path, destination: Path, overwrite: bool) -> None:
                 raise OSError(error, os.strerror(error), str(destination))
 
 
+#: How the reason starts when a file is where an import would write.
+ALREADY_THERE = "already in the library"
+
+
 def _existing_destination(destination: Path) -> str:
     if destination.is_file() and destination.stat().st_size == 0:
         return "existing zero-byte destination needs inspection; refusing to overwrite"
-    return "already in the library; reconcile existing files before retrying"
+    return f"{ALREADY_THERE}; reconcile existing files before retrying"
 
 
 def import_rom(download: Path, platform: Platform, library_root: Path, *,
@@ -1887,6 +1907,7 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
     published_hashes = {}
     planned = []
     attached: dict[Path, Path] = {}
+    scans: dict = {}
     folder_routes = None
     if package_folders and bundle_routes is None:
         folder_routes = package_routes(
@@ -1958,13 +1979,16 @@ def _import_rom_from_source(source, candidates, chosen_sets, download, platform,
             elif folder_routes is not None:
                 # A reviewed import keeps the name the person confirmed; a DAT
                 # rename would write somewhere the review never showed.
-                name = Path(chosen.primary).name if package_roles else destination.name
+                name = (game_packages.real_name(Path(chosen.primary).name) if package_roles
+                        else destination.name)
                 destination = target_dir / folder_routes[chosen.primary] / name
                 attached[destination] = target_dir
             # Libraries without RomM game folders still attach Switch extras
             # to a game folder that already exists.
             elif switch_extras and platform.slug in ATTACH_PLATFORMS:
-                attach = switch_attach_dir(Path(chosen.primary).name, target_dir)
+                attach = switch_attach_dir(
+                    Path(chosen.primary).name, target_dir,
+                    package_facts.of_member(source, chosen.primary, platform.slug).title_id, scans)
                 if attach is not None:
                     destination = attach / destination.name
                     attached[destination] = target_dir
@@ -2178,7 +2202,7 @@ def _transfer_summary(source):
 
 def _import_name(primary: str, verdict: Match, *, rename: bool) -> str:
     """Use a verified DAT name without changing the source format or disc refs."""
-    original = Path(primary.replace(chr(92), "/")).name
+    original = game_packages.real_name(Path(primary.replace(chr(92), "/")).name)
     if not rename or verdict.status != VERIFIED or verdict.rom is None:
         return original
     canonical = str(verdict.rom.name or "")

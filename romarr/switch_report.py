@@ -14,6 +14,7 @@ from pathlib import Path
 
 from .file_reports import _PinnedLibrary
 from .titled import TitleDBIndex, base_tid_of, classify_tid
+from .update_versions import TITLE, stated_version
 
 _EXTENSIONS = {".nsp", ".nsz", ".xci", ".xcz", ".nup"}
 _TID = re.compile(r"[\[(]([0-9a-f]{16})[\])]", re.I)
@@ -24,11 +25,24 @@ MAX_DEPTH = 24
 SCAN_SECONDS = 3.0
 
 
+def _folder_update(relative: str) -> list[str]:
+    """The update title ID a `Game [base ID]/update/file` path implies, if any.
+
+    Scene names often state a version and no ID. RomM's `update/` folder says
+    what the file is and the game folder's name which game it belongs to.
+    """
+    parts = Path(relative).parts
+    found = _TID.findall(parts[-3]) if len(parts) >= 3 and parts[-2].lower() == "update" else []
+    if len(found) != 1 or classify_tid(found[0]) != "base":
+        return []
+    return [f"{int(found[0], 16) + 0x800:016x}"]
+
+
 def _dump(name: str, relative: str) -> dict | None:
     """Parse a supported filename without treating extension words as formats."""
     if Path(name).suffix.lower() not in _EXTENSIONS:
         return None
-    matches = _TID.findall(name)
+    matches = _TID.findall(name) or _folder_update(relative)
     if len(matches) != 1 or classify_tid(matches[0]) not in ("base", "update", "dlc"):
         return None
     version = _VERSION.search(name)
@@ -37,6 +51,8 @@ def _dump(name: str, relative: str) -> dict | None:
         number = int(version.group(1))
         if number <= 0xFFFFFFFF:
             value = number
+    elif version is None and (stated := stated_version(name, "", "switch")) is not None:
+        value = int(stated.parts[0]) if stated.scheme == TITLE else None
     return {"tid": matches[0].lower(), "kind": classify_tid(matches[0]),
             "version": value, "file": relative}
 

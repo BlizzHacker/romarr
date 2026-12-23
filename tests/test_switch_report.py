@@ -141,3 +141,21 @@ def test_root_swap_discards_snapshot_and_never_traverses_replacement(tmp_path, m
     data = scan_folder(root)
     assert swapped and not data["complete"]
     assert not data["dumps"]
+
+
+def test_versions_written_without_the_v_or_the_title_id_are_read(tmp_path):
+    """These names made a current game look outdated."""
+    dump(tmp_path, f"Example [{BASE}]/Example [{BASE}][v0].nsp")
+    dump(tmp_path, f"Example [{BASE}]/update/x_v65536.nsp")
+    row, = report({"switch": tmp_path}, catalogue())["items"]
+    assert (row["installed_version"], row["update"]) == (65536, "outdated")
+    dump(tmp_path, f"Example [{BASE}]/update/Example[{PATCH}][1.2][131072][UPD].nsp")
+    row, = report({"switch": tmp_path}, catalogue())["items"]
+    assert (row["installed_version"], row["update"]) == (131072, "current")
+
+
+def test_only_an_update_folder_lends_a_file_its_title_id(tmp_path):
+    for name in (f"Example [{BASE}]/extras/x_v65536.nsp", "Example/update/x_v65536.nsp",
+                 f"Example [{PATCH}]/update/x_v65536.nsp"):
+        dump(tmp_path, name)
+    assert not scan_folder(tmp_path)["dumps"]

@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 from . import nup
-from . import game_packages
+from . import game_packages, package_facts
 from .library import _source_for, platform_dir, multi_file_set_name, package_routes, package_title
 from .switch_attach import ATTACH_PLATFORMS, attach_dir as switch_attach_dir
 
@@ -80,34 +80,48 @@ def _preview_import_from_source(source, download, platform, library_root, *,
                                     roles=package_roles)
                      if package_routing else None)
     items = []
+    scans = {}
     used = set()
     for group in sets:
         members = list(group.members)
         used.update(members)
-        unknown = Path(group.primary).suffix.lower() in ambiguous_packages
+        unknown = Path(game_packages.real_name(group.primary)).suffix.lower() in ambiguous_packages
         role, evidence, confidence = (
             ("unknown", "Package title, type and version have not been inspected; choose its role manually.", "unknown")
             if unknown else
             ("base", "Platform-compatible ROM set; companions are kept together. Game identity is unverified.", "format-only"))
         header_role = (_nup_role(download, group.primary) or _package_role(source, platform, group.primary)
+                       or _inside_role(source, platform, group.primary)
                        or (_title_id_role(platform, group.primary) if unknown else None))
         if header_role is not None:
             role, evidence, confidence = header_role
             unknown = role == "unknown"
+        facts = package_facts.with_name(
+            package_facts.of_member(source, group.primary, platform.slug), group.primary,
+            platform.slug, game_title)
         items.append({"primary": group.primary, "members": members,
+                      "family": facts.family,
+                      "version": facts.version.key if facts.version else "",
                       "role": role,
                       "evidence": evidence,
                       "confidence": confidence,
                       "bytes": sum(sizes[m] for m in members) if all(m in sizes for m in members) else None,
-                      "destination": str(_preview_destination(download, platform, target, group, switch_extras,
-                                                              folder_routes, routed)),
+                      "destination": str(_preview_destination(source, download, platform, target, group,
+                                                              switch_extras, folder_routes, routed, scans)),
                       "selected": (len(sets) == 1 or folder_routes is not None) and not unknown})
-    _review_mixed_title_ids(items, platform)
+    _review_mixed_title_ids(items, source, platform)
+    homeless = any(i["role"] in (game_packages.UPDATE, game_packages.DLC) and i["confidence"] == "title-id"
+                   and Path(i["destination"]).parent == target
+                   and not game_packages.identify(Path(i["primary"].replace("\\", "/")).name, platform.slug)[0]
+                   for i in items)
     # Several packages need a person to say how they relate, unless every one
     # is identified by its header or title ID and they file into one game folder.
     return {"token": token, "items": items,
             "extras": [n for n in names if n not in used],
             "requires_review": ((len(sets) > 1 and folder_routes is None)
+                                # Loose under a name that says nothing, nobody
+                                # would find it again, this program included.
+                                or homeless
                                 or any(i["role"] == "unknown" for i in items)),
             # Package-platform reviews confirm the destination tree their roles produce.
             "package_routing": package_routing,
@@ -151,7 +165,35 @@ def _title_id_role(platform, primary):
             "title-id")
 
 
-def _review_mixed_title_ids(items, platform):
+def _inside_role(source, platform, primary):
+    """(role, evidence, confidence) from the title ID inside a package, or None.
+
+    A file name that states another title ID leaves the package for review.
+    """
+    facts = package_facts.of_member(source, primary, platform.slug)
+    if not facts.role:
+        return None
+    filename = Path(primary.replace("\\", "/")).name
+    named = game_packages.identify(filename, platform.slug)
+    if not named[0] and platform.slug == "switch":
+        from .switch_attach import title_id_of
+        from .titled import base_tid_of, classify_tid
+        tid = title_id_of(filename)
+        if tid:
+            kind = classify_tid(tid)
+            role_map = {"base": game_packages.BASE, "update": game_packages.UPDATE, "dlc": game_packages.DLC}
+            if kind in role_map:
+                named = (base_tid_of(tid).lower(), role_map[kind])
+    if named[0] and named != (facts.family, facts.role):
+        return ("unknown", "The file name states another title ID than the package; "
+                           "choose its role manually.", "unknown")
+    return (facts.role,
+            f"Title ID in the package: {game_packages.describe_parts({facts.role})} "
+            f"of title {facts.family.upper()}.",
+            "title-id")
+
+
+def _review_mixed_title_ids(items, source, platform):
     """Send title-ID roles back to review when the IDs name different games.
 
     An update or DLC for another game must not join this one, so a download
@@ -159,7 +201,8 @@ def _review_mixed_title_ids(items, platform):
     by title ID alone.
     """
     tid_items = [i for i in items if i["confidence"] == "title-id"]
-    families = {game_packages.identify(Path(i["primary"].replace("\\", "/")).name, platform.slug)[0]
+    families = {package_facts.of_member(source, i["primary"], platform.slug).family
+                or game_packages.identify(Path(i["primary"].replace("\\", "/")).name, platform.slug)[0]
                 for i in tid_items}
     if len(families) <= 1:
         return
@@ -250,16 +293,18 @@ def package_destinations(preview, intent):
     return {i["primary"]: i["destination"] for i in preview["items"] if i["primary"] in chosen}
 
 
-def _preview_destination(download, platform, target, group, switch_extras, folder_routes=None,
-                         siblings=()):
+def _preview_destination(source, download, platform, target, group, switch_extras,
+                         folder_routes=None, siblings=(), scans=None):
     """The folder the importer will use, including update/DLC filing."""
     if group.is_multi_file:
         return target / multi_file_set_name(group, download, platform, siblings)
-    name = Path(group.primary.replace("\\", "/")).name
+    name = game_packages.real_name(Path(group.primary.replace("\\", "/")).name)
     if folder_routes is not None and group.primary in folder_routes:
         return target / folder_routes[group.primary] / name
     if switch_extras and platform.slug in ATTACH_PLATFORMS:
-        attach = switch_attach_dir(name, target)
+        attach = switch_attach_dir(
+            name, target, package_facts.of_member(source, group.primary, platform.slug).title_id,
+            scans)
         if attach is not None:
             return attach / name
     return target / name

@@ -20,7 +20,8 @@ from .release_guards import demo_refusal, executable_refusal, release_age_minute
 from .platforms import DISC, PLATFORMS, Platform, all_extensions, by_slug, resolve, same_machine
 from .game_packages import (BASE, DLC, PACKAGE_PLATFORMS, UPDATE, describe_parts,
                            PLATFORM_CATEGORIES, extras_are_parts, held_parts, names_platform,
-                           normalise_parts, title_before_parts)
+                           normalise_parts, real_name, title_before_parts)
+from . import update_versions
 
 log = logging.getLogger(__name__)
 
@@ -1151,7 +1152,8 @@ def _is_dat_entry(title: str, dat_entry, platform: Platform | None = None) -> bo
 def judge(release: Release, wanted: str,
           platform: Platform | None = None, *,
           profile=None, blocklist=None, parts=None,
-          preferred_group: str = "", dat_entry=None, aliases=None) -> Judgement:
+          preferred_group: str = "", dat_entry=None, aliases=None,
+          owned=None) -> Judgement:
     """Rank a release and record why. Higher is better; negative means no.
 
     `profile` and `blocklist` are operator policy and are applied before any
@@ -1178,6 +1180,10 @@ def judge(release: Release, wanted: str,
     and provider-listed localized names. A release naming one of them passes
     the title gate, and the rest of the judgement then reads the release
     against the title it named. See `matched_title`.
+
+    `owned` answers what the library has of the game's updates
+    (`update_versions.OwnedUpdates`). A release that is only an update is
+    refused when it is no newer, or is for another title ID.
     """
     content_refusal = collection_content_refusal(release)
     if content_refusal:
@@ -1413,6 +1419,12 @@ def judge(release: Release, wanted: str,
         refusal, package_reasons, held_parts = _package_step(release, wanted, platform, parts)
         if refusal is not None:
             return refusal
+        if owned is not None and held_parts == {UPDATE}:
+            useless = owned.refusal(
+                update_versions.stated_version(release.title, wanted, platform.slug),
+                update_versions.offered_family(release.title, platform.slug))
+            if useless:
+                return Judgement(-260, verdict=useless)
         for delta, text in package_reasons:
             add(delta, text)
 
@@ -1697,11 +1709,11 @@ def _size_floor(platform: Platform) -> int:
 
 def score(release: Release, wanted: str, platform: Platform | None = None,
           *, profile=None, blocklist=None, parts=None, preferred_group: str = "",
-          dat_entry=None, aliases=None) -> int:
+          dat_entry=None, aliases=None, owned=None) -> int:
     """Rank a release. Higher is better; negative means "do not take this"."""
     return judge(release, wanted, platform, profile=profile, blocklist=blocklist,
                  parts=parts, preferred_group=preferred_group,
-                 dat_entry=dat_entry, aliases=aliases).points
+                 dat_entry=dat_entry, aliases=aliases, owned=owned).points
 
 
 def explain(release: Release, wanted: str,
@@ -1728,20 +1740,81 @@ def protocol_rank(release: Release, profile) -> int:
                and release.protocol != preferred)
 
 
+#: More versions of one update than this on offer at once are not real.
+_MAX_OFFERED_VERSIONS = 200
+
+
+def newest_first(releases: list[Release], wanted: str, platform: Platform | None, *,
+                 parts=None, preferred_group: str = "", aliases=None,
+                 profile=None) -> tuple[list[Release], set[int]]:
+    """`releases`, best first, with each update's newest version in front of its older ones.
+
+    Only for a request for the update without the game, and only where a newer
+    update replaces the older ones. A version decides between releases that
+    are otherwise the same offer: the same name, regions, title ID, parts and
+    protocol, and equally from the preferred group or not. They trade the
+    places the score gave them among each other, so nothing else moves up or
+    down: not "Game Origins Update v9.0", and not an update that states no
+    version.
+
+    Also returns the `id()` of every release that has a newer one before it.
+    """
+    asked = set(normalise_parts(parts))
+    if (platform is None or platform.slug not in update_versions.CUMULATIVE_PLATFORMS
+            or UPDATE not in asked or BASE in asked):
+        return releases, set()
+    offers: dict[tuple, list[tuple[int, update_versions.Version]]] = {}
+    for place, release in enumerate(releases):
+        named = matched_title(release.title, wanted, aliases, packaged=True) or wanted
+        held = held_parts(release.title, named, platform.slug)
+        version = update_versions.stated_version(release.title, named, platform.slug)
+        if UPDATE not in held or version is None:
+            continue
+        name = _strip_brackets(title_before_parts(
+            _scene_spaced(_VERSION_STRING.sub(" ", release.title)), named))
+        offer = (_normalise(name), frozenset(detect_regions(release.title)), held & asked,
+                 BASE in held, update_versions.offered_family(release.title, platform.slug),
+                 names_group(release.title, preferred_group), protocol_rank(release, profile))
+        offers.setdefault(offer, []).append((place, version))
+    ordered, older = list(releases), set()
+    for offer in offers.values():
+        waiting: dict[update_versions.Version, list[int]] = {}
+        for place, version in offer:
+            waiting.setdefault(version, []).append(place)
+        versions = list(waiting)
+        if not 1 < len(versions) <= _MAX_OFFERED_VERSIONS:
+            continue
+        for place, _ in offer:
+            # The best one left, or one certainly newer than it.
+            best = min(waiting, key=lambda version: waiting[version][0])
+            while newer := next((v for v in waiting if update_versions.compare(v, best) == 1), None):
+                best = newer
+            release = releases[waiting[best].pop(0)]
+            if not waiting[best]:
+                del waiting[best]
+            ordered[place] = release
+            if any(update_versions.compare(v, best) == 1 for v in versions):
+                older.add(id(release))
+    return ordered, older
+
+
 def best_release(releases: list[Release], wanted: str,
                  platform: Platform | None = None, *,
                  profile=None, blocklist=None, parts=None,
                  preferred_group: str = "", dat_entry=None,
-                 aliases=None) -> Release | None:
+                 aliases=None, owned=None) -> Release | None:
     """The highest-scoring usable release, or None if nothing qualifies.
 
-    `aliases` are the game's other titles; see `judge`.
+    `aliases` are the game's other titles, and `owned` what the library has of
+    its updates; see `judge`. Of the same update in several versions the newest
+    goes first (`newest_first`), because an older one would only be replaced.
     """
     aliases = clean_aliases(wanted, aliases)
     ranked = [(judge(r, wanted, platform, profile=profile,
                      blocklist=blocklist, parts=parts,
                      preferred_group=preferred_group,
-                     dat_entry=dat_entry, aliases=aliases).points, r) for r in releases]
+                     dat_entry=dat_entry, aliases=aliases, owned=owned).points, r)
+              for r in releases]
     ranked = [(s, r) for s, r in ranked if s > 0]
     if not ranked:
         return None
@@ -1765,7 +1838,9 @@ def best_release(releases: list[Release], wanted: str,
             ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0], kind[id(pair[1])], -pair[1].size))
         else:
             ranked.sort(key=lambda pair: (protocol_rank(pair[1], profile), -pair[0], kind[id(pair[1])], pair[1].size))
-    return ranked[0][1]
+    ordered, _ = newest_first([r for _, r in ranked], wanted, platform, parts=parts,
+                              preferred_group=preferred_group, aliases=aliases, profile=profile)
+    return ordered[0]
 
 
 _EXTRA_SUFFIXES = (
@@ -1774,7 +1849,8 @@ _EXTRA_SUFFIXES = (
 )
 
 
-def _is_extra(name: str) -> bool:
+def is_extra(name: str) -> bool:
+    """Whether a download's file only accompanies the game."""
     return name.lower().endswith(_EXTRA_SUFFIXES)
 
 
@@ -2107,6 +2183,15 @@ def _digital_set(filenames: list[str]) -> RomSet | None:
     return RomSet(primary, tuple(filenames))
 
 
+def _playable(filenames: list[str]) -> list[str]:
+    """The files that may be a game: no extras, and no package listed twice.
+
+    A download can hold a package and its copy with ".hdf" added.
+    """
+    names = set(filenames)
+    return [f for f in filenames if not is_extra(f) and (real_name(f) == f or real_name(f) not in names)]
+
+
 def pick_rom_set(filenames: list[str], platform: Platform, *,
                  read=None, head=None) -> RomSet | None:
     """Which files in a finished download make up the game.
@@ -2127,7 +2212,7 @@ def pick_rom_set(filenames: list[str], platform: Platform, *,
     if platform.media == "digital":
         return _digital_set(filenames)
 
-    playable = [f for f in filenames if not _is_extra(f)]
+    playable = _playable(filenames)
 
     # A playlist first, and only for a platform that declares it -- an .m3u
     # beside a SNES rom is somebody else's file.
@@ -2143,7 +2228,7 @@ def pick_rom_set(filenames: list[str], platform: Platform, *,
         return layouts[0]
 
     for ext in platform.extensions:
-        matches = [f for f in playable if f.lower().endswith(ext)]
+        matches = [f for f in playable if real_name(f).lower().endswith(ext)]
         if not matches:
             continue
         # A multi-dump archive: prefer the region the scorer prefers too.
@@ -2171,7 +2256,7 @@ def pick_all_rom_sets(filenames: list[str], platform: Platform, *,
         one = _digital_set(filenames)
         return [one] if one else []
 
-    playable = [f for f in filenames if not _is_extra(f)]
+    playable = _playable(filenames)
 
     if _PLAYLIST in platform.extensions:
         playlists = [f for f in playable if f.lower().endswith(_PLAYLIST)]
@@ -2195,7 +2280,7 @@ def pick_all_rom_sets(filenames: list[str], platform: Platform, *,
 
     for ext in platform.extensions:
         matches = [f for f in playable
-                   if f.lower().endswith(ext) and f not in consumed]
+                   if real_name(f).lower().endswith(ext) and f not in consumed]
         # A multi-dump archive: prefer the region the scorer prefers too.
         matches.sort(key=lambda f: (-_region_rank(f), len(f)))
         for primary in matches:

@@ -3,6 +3,7 @@ from pathlib import Path, PurePosixPath
 import hashlib
 import json
 import re
+from .game_packages import real_name
 from .library import platform_dir
 
 PACKAGE_SUFFIXES = {".nsp", ".xci"}
@@ -54,17 +55,17 @@ def route_selection(preview, intent):
     else:
         if not bases:
             raise ValueError("Select a base game or identify an existing game folder")
-        attachment = _folder(Path(bases[0]["primary"]).stem)
+        attachment = _folder(Path(real_name(bases[0]["primary"])).stem)
     root = Path(preview["platform_root"])
     if root.exists() and not root.is_dir():
         raise ValueError("Platform library destination is not a directory; reconcile it first")
     routes = {}
     for choice in choices:
         primary = choice["primary"]
-        name = Path(primary).name
+        name = real_name(Path(primary).name)
         if Path(name).suffix.lower() not in PACKAGE_SUFFIXES:
             raise ValueError("Reviewed RomM Switch routing supports NSP/XCI packages; other payloads need review")
-        game = attachment if choice["role"] in {"update", "dlc"} else _folder(Path(primary).stem)
+        game = attachment if choice["role"] in {"update", "dlc"} else _folder(Path(real_name(primary)).stem)
         relative = PurePosixPath(game) / ("update" if choice["role"] == "update" else "dlc") / name if choice["role"] in {"update", "dlc"} else PurePosixPath(game) / name
         destination = root / str(relative)
         if any(parent.is_symlink() for parent in [destination, *destination.parents] if parent != root and root in parent.parents):

@@ -251,6 +251,15 @@ def normalise_parts(value) -> tuple[str, ...]:
 
 # -- package files ----------------------------------------------------------
 
+#: Scene Switch releases add ".hdf" to a package's name.
+_DISGUISED_RE = re.compile(r"(\.(?:nsp|nsz|xci|xcz))\.hdf$", re.IGNORECASE)
+
+
+def real_name(name: str) -> str:
+    """A Switch package's name without the ".hdf" a release group added."""
+    return _DISGUISED_RE.sub(r"\1", str(name))
+
+
 _MAGIC = b"\x7fCNT"
 #: Bytes at the start of a package that hold every field `parse_header` reads.
 HEADER_SIZE = 0x80
@@ -545,10 +554,14 @@ def _folder_families(folder: Path, platform_slug: str, extensions) -> set[str]:
                  if f.name.lower().endswith(suffixes) and f.is_file(follow_symlinks=False)]
     except OSError:
         return set()
+    from .package_facts import of_file      # it builds on this module
     found = set()
     for package in files:
         header = read_header(Path(package.path)) if platform_slug in HEADER_PLATFORMS else None
         role, family = describe_package(package.name, platform_slug, header)
+        if not family:
+            inside = of_file(Path(package.path), platform_slug)
+            role, family = inside.role or role, inside.family
         if role == BASE and family:
             found.add(family)
     return found
