@@ -37,6 +37,7 @@ RUN --network=none /tmp/rom-hub-build/bin/python -m pip wheel --isolated \
  && python -m pip install --isolated --no-cache-dir --prefix=/install \
       --no-index --no-deps --only-binary=:all: --require-hashes -r /tmp/rom-hub-local.txt
 
+# NOSONAR - docker/entrypoint.sh drops root privileges at startup via su-exec to PUID:PGID
 FROM python:3.15.3-alpine3.24@sha256:6947c3eacf26112c4cfe9197abade4e09c985bf27213f8be46a86e0c7a51a71e
 
 ARG TARGETARCH
