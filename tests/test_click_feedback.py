@@ -214,22 +214,26 @@ def test_a_profile_change_whose_answer_was_lost_is_not_undone():
     """)
 
 
-def test_a_waiting_profile_change_shows_it_and_leaves_newer_work_alone():
+def test_a_waiting_profile_change_locks_its_own_form_until_it_is_done():
     run(r"""
-      let currentPlat='a', redraws=0, page={}, finish;
-      const alive=()=>true, renderProfileForm=()=>{redraws++;};
-      const draw=()=>{page={'#prof-save-btn':makeButton('Save Profile'),'#prof-revert-btn':makeButton('Revert')};};
-      const $=id=>page[id], saveProfiles=()=>new Promise(resolve=>{finish=resolve;});
-    """ + slice_js("const changeProfile=", "const renderProfileForm=") + r"""
-      draw(); const save=page['#prof-save-btn'];
-      let change=changeProfile(); assert.equal(save.textContent,'Saving…');
-      assert.ok(save.disabled&&page['#prof-revert-btn'].disabled);
-      finish(null); await change;
-      assert.equal(save.textContent,'Save Profile'); assert.equal(save.disabled,false);
-      assert.equal(redraws,0,'a refusal keeps what was typed');
-      change=changeProfile(); finish({}); await change; assert.equal(redraws,1);
-      change=changeProfile(); currentPlat='b'; draw(); finish({}); await change;
-      assert.equal(redraws,1,'another platform is being edited');
+      let currentPlat='a', drawn=0, save, field, finish={}; const saving=new Set();
+      const alive=()=>true, $=()=>save, document={querySelectorAll:()=>[save,field]};
+      const saveProfiles=()=>{const slug=currentPlat;return new Promise(resolve=>{finish[slug]=resolve;});};
+    """ + slice_js("const showSaving=", "const renderProfileForm=") + r"""
+      const renderProfileForm=()=>{drawn++;save=makeButton('Save Profile');field=makeButton();showSaving();};
+      const open=slug=>{currentPlat=slug;renderProfileForm();};
+      const locked=()=>{assert.equal(save.disabled,field.disabled);
+        assert.equal(save.textContent,save.disabled?'Saving…':'Save Profile');return save.disabled;};
+      open('a'); assert.equal(locked(),false);
+      const a=changeProfile(); assert.equal(locked(),true);
+      open('b'); assert.equal(locked(),false,'another platform can be edited meanwhile');
+      const b=changeProfile(); assert.equal(locked(),true);
+      open('a'); assert.equal(locked(),true,'still saving after switching away and back');
+      open('b'); drawn=0; finish.a({}); await a;
+      assert.equal(drawn,0,'the platform showing now is left alone'); assert.equal(locked(),true);
+      finish.b(null); await b;
+      assert.equal(drawn,0,'a refusal keeps what was typed'); assert.equal(locked(),false);
+      const again=changeProfile(); finish.b({}); await again; assert.equal(drawn,1); assert.equal(locked(),false);
     """)
 
 

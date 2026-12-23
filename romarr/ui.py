@@ -11193,6 +11193,9 @@ function saveProfiles(patch,done){
 RENDER.profiles=async()=>{
   const version=pageVersion;
   const alive=()=>activePage==='profiles'&&pageVersion===version;
+  // Coming back while a change is being saved must not show the old settings.
+  await PROFILE_SAVES;
+  if(!alive())return;
   const plats=await j('/api/platforms').catch(()=>[]);
   if(!alive())return;
   plats.sort((a,b)=>a.name.localeCompare(b.name));
@@ -11200,15 +11203,23 @@ RENDER.profiles=async()=>{
   SETTINGS.platform_profiles=SETTINGS.platform_profiles||{};
   let currentPlat=RENDER._current_profile_platform||'';
 
-  // Save or revert the platform showing. A change can wait behind another one,
-  // so its own buttons say so. What has been opened or changed since is left be.
+  // Save or revert the platform showing. A change can wait behind another one, so
+  // its form says so and stays locked until it is done, also when it is drawn
+  // again meanwhile: what was typed into it would be lost.
+  const saving=new Set();
+  const showSaving=()=>{
+    const on=saving.has(currentPlat);
+    document.querySelectorAll('#page [id^="prof-"]:not(#prof-sys-sel)').forEach(field=>field.disabled=on);
+    $('#prof-save-btn').textContent=on?'Saving…':'Save Profile';
+  };
   const changeProfile=async(patch,done)=>{
-    const slug=currentPlat, save=$('#prof-save-btn'), revert=$('#prof-revert-btn'), label=save.textContent;
-    const busy=on=>{[save,revert].forEach(b=>{if(b)b.disabled=on;});save.textContent=on?'Saving…':label;};
-    busy(true);
+    const slug=currentPlat;
+    saving.add(slug); showSaving();
     const saved=await saveProfiles(patch,done);
-    busy(false);
-    if(saved&&alive()&&currentPlat===slug&&!$('#prof-save-btn').disabled)renderProfileForm();
+    saving.delete(slug);
+    // Another platform being edited is left alone; a refusal keeps what was typed.
+    if(!alive()||currentPlat!==slug)return;
+    if(saved)renderProfileForm();else showSaving();
   };
   const renderProfileForm=()=>{
     if(!alive())return;
@@ -11546,6 +11557,7 @@ RENDER.profiles=async()=>{
         return patch;
       },`Saved ${isGlobal?'global':platInfo.name} release profile`);
     };
+    showSaving();
   };
 
   renderProfileForm();
