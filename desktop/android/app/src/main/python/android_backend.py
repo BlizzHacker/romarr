@@ -75,7 +75,7 @@ def smoke_stdlib():
     import ssl
     import requests
     from romarr.auth import Auth
-    hashlib.scrypt(b"test", salt=b"fixture", n=16384, r=8, p=1)
+    hashlib.scrypt(b"test", salt=os.urandom(16), n=16384, r=8, p=1)
     ssl.create_default_context()
     return "ok"
 

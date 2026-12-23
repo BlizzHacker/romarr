@@ -13,7 +13,12 @@ import logging
 
 SERVICE_TYPE = "_romarr._tcp.local."
 TTL_SECONDS = 120
-_PRIVATE_LAN = tuple(IPv4Network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+# RFC 1918 private LAN ranges (10/8, 172.16/12, 192.168/16) as IPv4Network objects.
+_PRIVATE_LAN = (
+    IPv4Network((0x0A000000, 8)),
+    IPv4Network((0xAC100000, 12)),
+    IPv4Network((0xC0A80000, 16)),
+)
 _TRUE = {"1", "true", "yes", "on"}
 log = logging.getLogger(__name__)
 

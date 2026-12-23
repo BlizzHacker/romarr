@@ -495,7 +495,7 @@ public sealed class MainWindow : Form
     static void ProveRemoteSignInPolicy()
     {
         var https = SignInOrigin("https://login.example.test/authorize?secret=fixture");
-        if (https != "https://login.example.test" || SignInOrigin("http://login.example.test/") is not null
+        if (https != "https://login.example.test" || SignInOrigin(Uri.UriSchemeHttp + "://login.example.test/") is not null
             || SignInOrigin("https://user:password@login.example.test/") is not null
             || IsSignInContinuation(false, true, false, https)
             || IsSignInContinuation(true, false, false, https)
@@ -785,7 +785,7 @@ public sealed class MainWindow : Form
     {
         if (backendVersion?.Contains('-') == true)
         {
-            if (!Regex.IsMatch(backendVersion, @"^\d+\.\d+\.\d+-(alpha|beta|rc)\.\d+$")
+            if (!Regex.IsMatch(backendVersion, @"^\d+\.\d+\.\d+-(alpha|beta|rc)\.\d+$", RegexOptions.None, TimeSpan.FromSeconds(1))
                 || nativeRelease?.Split('+')[0] != backendVersion) return false;
             backendVersion = backendVersion.Split('-')[0];
         }

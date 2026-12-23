@@ -36,7 +36,7 @@ $PlayniteApi = [pscustomobject]@{ Dialogs = $dialogs; Database = $database }
 # $PlayniteApi and $CurrentExtensionInstallPath, exactly as Playnite's
 # script host provides them.
 $modulePath = Join-Path $PSScriptRoot "..\contrib\playnite\ROMarr\ROMarr.psm1"
-Invoke-Expression (Get-Content -Raw $modulePath)
+. $modulePath
 
 $fail = 0
 function Check([string]$step, [bool]$ok, [string]$detail = "") {

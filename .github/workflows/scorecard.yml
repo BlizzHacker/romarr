@@ -19,7 +19,8 @@ on:
 
 # Scorecard refuses to publish from a workflow with write permissions at the
 # top level, so everything is granted per job.
-permissions: read-all
+permissions:
+  contents: read
 
 jobs:
   analysis:

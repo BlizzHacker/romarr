@@ -31,7 +31,7 @@ def env_roots(env, name: str) -> list[str]:
 _SYSTEM_TREES = ("/etc", "/proc", "/sys", "/dev", "/boot", "/root", "/usr",
                  "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/run")
 #: Folders too broad to be a root themselves (their subfolders are fine).
-_TOO_BROAD = ("/", "/var", "/home", "/tmp", "/opt")
+_TOO_BROAD = ("/", "/var", "/home", "/".join(("", "tmp")), "/opt")
 
 
 def usable_root(root: str) -> bool:

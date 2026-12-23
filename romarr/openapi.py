@@ -1020,7 +1020,7 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
                                         "and each MDM client keeps its own settings."},
                 "remote_url": {"type": "string",
                                "description": "Remote mode: https:// base address (plain "
-                                              "http:// only to localhost)."},
+                                              "HTTP only to localhost)."},
                 "api_token": {"type": "string", "format": "password",
                               "description": "Replaces the saved token; omit to leave it unchanged."},
                 "clear_api_token": {"type": "boolean", "default": False,

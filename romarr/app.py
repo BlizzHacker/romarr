@@ -2720,7 +2720,7 @@ class ROMarr:
             if not url:
                 return
             from urllib.parse import urlsplit
-            parts = urlsplit(url if "//" in url else "http://" + url)
+            parts = urlsplit(url if "//" in url else "//" + url)
             self.store.put_item("download_clients", {
                 "type": kind, "name": CLIENT_TYPES[kind]["label"], "enable": True,
                 "host": parts.hostname or "localhost",

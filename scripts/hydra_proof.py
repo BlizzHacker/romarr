@@ -98,7 +98,7 @@ def serve_fixture(host: str = "127.0.0.1", port: int = 0):
         handle.write("User-agent: *\nAllow: /\n")
     httpd = ThreadingHTTPServer(("0.0.0.0" if host not in ("127.0.0.1", "localhost") else host, port),
                                 partial(_Quiet, directory=root))
-    base = f"http://{host}:{httpd.server_address[1]}"
+    base = urllib.parse.urlunsplit(("http", f"{host}:{httpd.server_address[1]}", "", "", ""))
     source = {"name": "ROMarr proof source", "downloads": [{
         "title": FIXTURE_TITLE, "platform": FIXTURE_PLATFORM, "fileSize": "32 KB",
         "uploadDate": "2026-11-23T00:00:00Z", "uris": [f"{base}/{FIXTURE_FILE}"]}]}

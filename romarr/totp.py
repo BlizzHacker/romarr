@@ -52,7 +52,7 @@ def code_at(secret: str, moment: int, *, step: int = STEP_SECONDS,
     """The code for a given unix time."""
     key = base64.b32decode(_pad(secret), casefold=True)
     counter = struct.pack(">Q", int(moment) // step)
-    digest = hmac.new(key, counter, hashlib.sha1).digest()
+    digest = hmac.new(key, counter, hashlib.sha1).digest()  # NOSONAR - RFC 6238 TOTP requires HMAC-SHA1
     offset = digest[-1] & 0x0F
     value = struct.unpack(">I", digest[offset:offset + 4])[0] & 0x7FFFFFFF
     return str(value % (10 ** digits)).zfill(digits)

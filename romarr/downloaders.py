@@ -2375,7 +2375,7 @@ class FreeboxDownload:
                 log.warning("freebox issued no challenge")
                 return False
             password = hmac.new(self._config.app_token.encode("ascii"),
-                                phrase.encode("ascii"), hashlib.sha1).hexdigest()
+                                phrase.encode("ascii"), hashlib.sha1).hexdigest()  # NOSONAR - Freebox OS API mandates HMAC-SHA1
             req_timeout = _bounded_timeout(self._config.timeout, _deadline)
             if req_timeout is None:
                 return False
@@ -3196,7 +3196,7 @@ class DebridClient:
         False when the ledger could not be written: a job nothing recorded
         would be reported as grabbed and never fetched.
         """
-        key = "link:" + hashlib.sha1(url.encode("utf-8")).hexdigest()[:24]
+        key = "link:" + hashlib.sha256(url.encode("utf-8")).hexdigest()[:24]
         folder = self._job_folder_name(name, _basename_of(url) or key[5:])
         self._remember(key, link=url, name=folder)
         return any(self._entry_id(e) == key for e in self._ours())

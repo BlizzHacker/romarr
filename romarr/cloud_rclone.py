@@ -52,7 +52,7 @@ AUTH_PORT = 53682
 AUTH_SECONDS = 600
 START_SECONDS = 15
 MAX_STATES = 12
-_AUTH_LINK = re.compile(r"http://127\.0\.0\.1:53682/auth\?state=([A-Za-z0-9_-]+)")
+_AUTH_LINK = re.compile(r"https?://127\.0\.0\.1:53682/auth\?state=([A-Za-z0-9_-]+)")
 _TOKEN_BLOCK = re.compile(r"--->\s*(\{.*?\})\s*<---", re.S)
 REMOTE_NAME = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 MAX_DEPTH = 8
