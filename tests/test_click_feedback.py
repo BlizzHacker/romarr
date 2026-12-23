@@ -40,10 +40,12 @@ def run(checks: str) -> None:
     start = JS.index("async function outcome(")
     end = JS.index("/* ---------------- sidebar", start)
     script = (HARNESS + JS[start:end] + "answerClicks(win,doc);(async()=>{" + checks
-              + "})().catch(error=>{console.error(error);process.exit(1);});")
+              + ";console.log('checks finished');})().catch(error=>{console.error(error);process.exit(1);});")
     result = subprocess.run([node, "-e", script], check=False, capture_output=True,
                             text=True, encoding="utf-8", timeout=20)
     assert result.returncode == 0, result.stderr
+    # Node exits 0 when an awaited promise never settles.
+    assert "checks finished" in result.stdout, "the checks stopped part way"
 
 
 def test_a_slow_click_marks_its_button_until_every_answer_is_in():
@@ -172,22 +174,62 @@ def slice_js(start: str, end: str) -> str:
     return JS[at:JS.index(end, at)]
 
 
+#: A stand-in settings API that applies a change before it answers.
+PROFILE_SERVER = slice_js("let PROFILE_SAVES=", "RENDER.profiles=") + r"""
+  let SETTINGS={platform_profiles:{a:{x:1}}}, puts=[], down=false, server=SETTINGS;
+  const addB=()=>({platform_profiles:{...SETTINGS.platform_profiles,b:{y:2}}});
+  const j=(url,options)=>options?new Promise((resolve,reject)=>{
+    const body=JSON.parse(options.body), apply=()=>{server={...server,...body};};
+    puts.push({body,answer:()=>{apply();resolve(server);},refuse:()=>resolve({error:'no'}),
+      lose:()=>{apply();reject(new TypeError('offline'));}});
+  }):down?Promise.reject(new TypeError('offline')):Promise.resolve(server);
+"""
+
+
 def test_overlapping_profile_changes_build_on_each_other():
     """The API replaces the whole platform map, so a stale one undoes a revert."""
-    run(slice_js("let PROFILE_SAVES=", "RENDER.profiles=") + r"""
-      let SETTINGS={platform_profiles:{a:{x:1}}}, puts=[];
-      const j=(url,options)=>new Promise(resolve=>puts.push({body:JSON.parse(options.body),resolve}));
+    run(PROFILE_SERVER + r"""
       const revert=saveProfiles(()=>({platform_profiles:{}}),'Reverted');
-      const save=saveProfiles(()=>({platform_profiles:{...SETTINGS.platform_profiles,b:{y:2}}}),'Saved');
+      const save=saveProfiles(addB,'Saved');
       await wait(5); assert.equal(puts.length,1,'the second waits for the first');
-      puts[0].resolve(puts[0].body); await revert; await wait(5);
+      puts[0].answer(); await revert; await wait(5);
       assert.deepEqual(puts[1].body.platform_profiles,{b:{y:2}});
-      // A refused change leaves the settings alone and does not block the next.
-      puts[1].resolve({error:'no'}); assert.equal(await save,null);
-      assert.deepEqual(SETTINGS,{platform_profiles:{}});
-      const last=saveProfiles(()=>({min_size_mb:1}),'Saved'); await wait(5);
-      puts[2].resolve({min_size_mb:1}); await last; assert.deepEqual(SETTINGS,{min_size_mb:1});
-      assert.deepEqual(toasts,['Reverted','no','Saved']);
+      puts[1].answer(); await save;
+      assert.deepEqual(SETTINGS,{platform_profiles:{b:{y:2}}}); assert.deepEqual(toasts,['Reverted','Saved']);
+    """)
+
+
+def test_a_profile_change_whose_answer_was_lost_is_not_undone():
+    run(PROFILE_SERVER + r"""
+      const revert=saveProfiles(()=>({platform_profiles:{}}),'Reverted');
+      const save=saveProfiles(addB,'Saved');
+      await wait(5); puts[0].lose(); assert.equal(await revert,null); await wait(5);
+      assert.deepEqual(puts[1].body.platform_profiles,{b:{y:2}},'the revert was made, only its answer was lost');
+      // A refusal never becomes the settings, and does not block the next change.
+      puts[1].refuse(); assert.equal(await save,null); assert.deepEqual(SETTINGS,{platform_profiles:{}});
+      down=true; assert.equal(await saveProfiles(addB,'Saved'),null);
+      assert.equal(puts.length,2,'nothing is sent without the current settings');
+      down=false; const last=saveProfiles(addB,'Saved'); await wait(5); puts[2].answer(); await last;
+      assert.deepEqual(SETTINGS,{platform_profiles:{b:{y:2}}});
+    """)
+
+
+def test_a_waiting_profile_change_shows_it_and_leaves_newer_work_alone():
+    run(r"""
+      let currentPlat='a', redraws=0, page={}, finish;
+      const alive=()=>true, renderProfileForm=()=>{redraws++;};
+      const draw=()=>{page={'#prof-save-btn':makeButton('Save Profile'),'#prof-revert-btn':makeButton('Revert')};};
+      const $=id=>page[id], saveProfiles=()=>new Promise(resolve=>{finish=resolve;});
+    """ + slice_js("const changeProfile=", "const renderProfileForm=") + r"""
+      draw(); const save=page['#prof-save-btn'];
+      let change=changeProfile(); assert.equal(save.textContent,'Saving…');
+      assert.ok(save.disabled&&page['#prof-revert-btn'].disabled);
+      finish(null); await change;
+      assert.equal(save.textContent,'Save Profile'); assert.equal(save.disabled,false);
+      assert.equal(redraws,0,'a refusal keeps what was typed');
+      change=changeProfile(); finish({}); await change; assert.equal(redraws,1);
+      change=changeProfile(); currentPlat='b'; draw(); finish({}); await change;
+      assert.equal(redraws,1,'another platform is being edited');
     """)
 
 

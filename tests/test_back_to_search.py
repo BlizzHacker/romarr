@@ -40,10 +40,12 @@ def run(checks: str) -> None:
     game = JS[start:JS.index("  // Opening another version", start)]
     script = (HARNESS + add + "const openGame=()=>{const version=pageVersion;" + game
               + "return back;};(async()=>{" + checks
-              + "})().catch(error=>{console.error(error);process.exitCode=1;});")
+              + ";console.log('checks finished');})().catch(error=>{console.error(error);process.exitCode=1;});")
     result = subprocess.run([node, "-e", script], check=False, capture_output=True,
                             text=True, encoding="utf-8", timeout=10)
     assert result.returncode == 0, result.stderr
+    # Node exits 0 when an awaited promise never settles.
+    assert "checks finished" in result.stdout, "the checks stopped part way"
 
 
 def test_going_back_restores_the_search_and_refreshes_it():

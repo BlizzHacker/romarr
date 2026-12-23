@@ -7680,7 +7680,12 @@ RENDER.portal=async()=>{
         if(delBtn) delBtn.onclick=async()=>{
           if(!activeSrv.id) return;
           if(!await outcome(j('/api/v1/library/'+encodeURIComponent(activeSrv.id),{method:'DELETE'}),
-            'Removed shell: '+activeSrv.name,'Could not remove '+activeSrv.name))return;
+            'Removed shell: '+activeSrv.name,'Could not remove '+activeSrv.name)){
+            // Already gone, or removed by a request whose answer was lost?
+            const left=await j('/api/v1/library/config').catch(()=>null);
+            if(!current()||!left?.items||left.items.some(l=>l.id===activeSrv.id))return;
+            toast('Removed shell: '+activeSrv.name);
+          }
           const idx=servers.indexOf(activeSrv);
           if(idx>=0) servers.splice(idx,1);
           currentUrl=(servers[0]&&servers[0].url)||'';
@@ -11164,11 +11169,15 @@ RENDER.switch=async()=>{
 };
 
 // The API replaces the whole platform map, so profile changes go one at a time
-// and each `patch` is built from the settings the one before it left behind. A
-// refusal is not settings: the page keeps the ones it has.
+// and each `patch` is built from the settings ROMarr has at that moment, not the
+// page's copy: a change whose answer was lost may still have been made. A refusal
+// is not settings, so it never becomes SETTINGS.
 let PROFILE_SAVES=Promise.resolve();
 function saveProfiles(patch,done){
   const run=async()=>{
+    const now=await j('/api/v1/config').catch(()=>null);
+    if(!now||now.error){toast(now?.error||'ROMarr did not answer. Try again in a moment.');return null;}
+    SETTINGS=now;
     const saved=await outcome(j('/api/v1/config',{method:'PUT',
       headers:{'content-type':'application/json'},body:JSON.stringify(patch())}),done);
     if(saved)SETTINGS=saved;
@@ -11186,6 +11195,16 @@ RENDER.profiles=async()=>{
   SETTINGS.platform_profiles=SETTINGS.platform_profiles||{};
   let currentPlat=RENDER._current_profile_platform||'';
 
+  // Save or revert the platform showing. A change can wait behind another one,
+  // so its own buttons say so. What has been opened or changed since is left be.
+  const changeProfile=async(patch,done)=>{
+    const slug=currentPlat, save=$('#prof-save-btn'), revert=$('#prof-revert-btn'), label=save.textContent;
+    const busy=on=>{[save,revert].forEach(b=>{if(b)b.disabled=on;});save.textContent=on?'Saving…':label;};
+    busy(true);
+    const saved=await saveProfiles(patch,done);
+    busy(false);
+    if(saved&&alive()&&currentPlat===slug&&!$('#prof-save-btn').disabled)renderProfileForm();
+  };
   const renderProfileForm=()=>{
     if(!alive())return;
     const isGlobal=!currentPlat;
@@ -11423,12 +11442,10 @@ RENDER.profiles=async()=>{
       $('#prof-revert-btn').onclick=async()=>{
         if(!confirm(`Revert ${platInfo.name} to global release profile defaults?`))return;
         const slug=currentPlat;
-        const saved=await saveProfiles(()=>{
+        await changeProfile(()=>{
           const {[slug]:_,...kept}=SETTINGS.platform_profiles||{};
           return {platform_profiles:kept};
         },`Reverted ${platInfo.name} to global defaults`);
-        if(!saved||!alive())return;
-        renderProfileForm();
       };
     }
 
@@ -11519,12 +11536,10 @@ RENDER.profiles=async()=>{
         }};
       }
 
-      const saved=await saveProfiles(()=>{
+      await changeProfile(()=>{
         if(own)patch.platform_profiles={...SETTINGS.platform_profiles,...own};
         return patch;
       },`Saved ${isGlobal?'global':platInfo.name} release profile`);
-      if(!saved||!alive())return;
-      renderProfileForm();
     };
   };
 
