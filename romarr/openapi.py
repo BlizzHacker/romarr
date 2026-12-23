@@ -127,6 +127,7 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
                                       "-- as query parameters or a JSON body "
                                       "-- to drop a request without importing "
                                       "it."),
+    "/api/v1/wanted/missing/bulk-delete": ("POST", "Drop multiple Monitored or Wishlist entries in one request; body requires an items list of {game, platform} objects (max 5000)."),
     "/api/v1/lookup": ("GET", "Find games by IGDB title, with per-platform library, download and monitoring state. Requires q; optional platform."),
     "/api/v1/game/manual": ("GET", "Inspect manual attachment and safe sibling PDFs for an exact library game; POST sets or clears its manual reference."),
     "/api/v1/game/manual/search": ("GET", "Search the installed Game Manuals plugin for an exact library game."),
