@@ -1190,6 +1190,7 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
         },
     }}}
     _guide_contracts(paths)
+    paths["/api/v1/doctor/scan"]["get"]["responses"]["200"]["description"] = "Scan results. If coverage_complete is false, the scan only partially covered the configured sources."
 
     return {
         "openapi": VERSION,

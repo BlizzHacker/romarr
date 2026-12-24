@@ -19929,7 +19929,7 @@ def make_handler(service: ROMarr):
                 elapsed_ms = int((time.monotonic() - started) * 1000)
                 if report.get("ok") is not True:
                     log.warning("Health Library Doctor scan unavailable (%d ms)", elapsed_ms)
-                elif report.get("truncated") or walk_incomplete:
+                elif report.get("truncated") or walk_incomplete or report.get("coverage_complete") is False:
                     log.warning("Health Library Doctor scan partial (%d ms)", elapsed_ms)
                 else:
                     log.info("Health Library Doctor scan completed (%d ms)", elapsed_ms)

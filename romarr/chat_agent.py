@@ -225,7 +225,8 @@ def _clean(value, depth: int = 0):
         return None
     if isinstance(value, dict):
         return {str(k): _clean(v, depth + 1) for k, v in list(value.items())[:80]
-                if not any(t in str(k).lower() for t in ("path", "url", "cover", "token", "key", "password"))}
+                if (str(k) == "coverage_complete" and (isinstance(v, bool) or v is None))
+                or not any(t in str(k).lower() for t in ("path", "url", "cover", "token", "key", "password"))}
     if isinstance(value, (list, tuple)):
         return [_clean(v, depth + 1) for v in list(value)[:60]]
     if isinstance(value, str):
@@ -514,6 +515,7 @@ def _add_unofficial_catalog(service, args, user):
 
 
 def _library_doctor_scan(service, args, user):
+    """Function library doctor scan with parameters service, args, user."""
     from .library_doctor import scan_library_health
     max_files = args.get("max_files")
     rep = scan_library_health(Path(service.library), max_files=max_files)
@@ -524,6 +526,7 @@ def _library_doctor_scan(service, args, user):
         "max_files": rep.get("max_files"),
         "truncated": rep.get("truncated"),
         "summary": rep.get("summary"),
+        "coverage_complete": rep.get("coverage_complete"),
         "duplicate_groups": (rep.get("duplicate_groups") or [])[:15],
         "broken_cues": (rep.get("broken_cues") or [])[:15],
     }
