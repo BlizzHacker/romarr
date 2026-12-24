@@ -2349,7 +2349,12 @@ def map_remote_path(path, mappings):
         return _checked(Path(text), text, mapped=False)
     remote, local = best
     rest = text[len(remote):].lstrip("/\\")
-    return _checked(Path(local) / rest if rest else Path(local), text, mapped=True)
+    if not rest:
+        return _checked(Path(local), text, mapped=True)
+    if not remote.startswith("/") and "\\" in rest:
+        rel_parts = [p for p in rest.replace("\\", "/").split("/") if p]
+        return _checked(Path(local).joinpath(*rel_parts), text, mapped=True)
+    return _checked(Path(local) / rest, text, mapped=True)
 
 
 def mapped_download_members(download: Path, row: dict, mappings) -> list[Path] | None:
