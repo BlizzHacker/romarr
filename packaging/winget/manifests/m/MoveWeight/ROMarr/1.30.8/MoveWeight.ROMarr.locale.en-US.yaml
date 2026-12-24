@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.30.7
+PackageVersion: 1.30.8
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,10 +29,13 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Critical — bsdtar option injection RCE (GHSA-2j8r-q4gc-xfjv, #798): Inserted -- option terminator before archive member patterns in _BsdtarSource._extract_command (romarr/library.py) and _identify_via_bsdtar (romarr/sniff.py), and added defense-in-depth rejection of leading - member names in is_safe_name(). Thank you to @willstoeckel for the responsible disclosure!
-  - Moderate — Quadratic O(n²) ReDoS in release title parsing (GHSA-4jwc-vjvm-xhv2, #798): Replaced _strip_brackets() (romarr/selection.py) with a single-pass O(n) stack parser preserving 4-digit release years and {}/[]/() semantics, and bounded connector scanning in romarr/game_packages.py to a 128-character trailing window. Thank you to @q7256 for the responsible disclosure!
-  - Container OS package floors (GHSA-2ghr-6f6f-g5x3): Confirmed Dockerfile enforces busybox>=1.37.0-r35 and sqlite-libs>=3.54.1-r1 on all multi-arch builds. Thank you to @TenchiMisaki!
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.30.7
+  - Bounded Library Doctor descriptor scans (#803) — bounds Library Doctor descriptor inspection so large libraries stay responsive and safe during health scans (@TenchiMisaki).
+  - Selective & collection import path mapping fixes (#804) —
+  - Resolves per-client and global Remote Path Mappings against the full remote member path for collection/selective imports (import_finished and interactive import preview), preserving per-client subfolder precedence over deeper global mappings.
+  - Supports subfolder remote path mappings (both POSIX and Windows backslash remote paths) while preserving literal backslashes in POSIX paths.
+  - Replaces raw [Errno 2] failures with actionable diagnostics naming the missing mapped/unmapped mount, empty mount hints, and the full client save_path.
+  - Android & Windows desktop version bumps (#805) — Android versionCode 48 (1.30.8) and Windows native desktop 1.30.8.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.30.8
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md

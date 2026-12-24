@@ -87,6 +87,19 @@
   </keywords>
 
   <releases>
+    <release version="1.30.8" date="2026-12-24">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.30.8</url>
+      <description>
+        <ul>
+          <li>Bounded Library Doctor descriptor scans (#803) — bounds Library Doctor descriptor inspection so large libraries stay responsive and safe during health scans (@TenchiMisaki).</li>
+          <li>Selective &amp; collection import path mapping fixes (#804) —</li>
+          <li>Resolves per-client and global Remote Path Mappings against the full remote member path for collection/selective imports (import_finished and interactive import preview), preserving per-client subfolder precedence over deeper global mappings.</li>
+          <li>Supports subfolder remote path mappings (both POSIX and Windows backslash remote paths) while preserving literal backslashes in POSIX paths.</li>
+          <li>Replaces raw [Errno 2] failures with actionable diagnostics naming the missing mapped/unmapped mount, empty mount hints, and the full client save_path.</li>
+          <li>Android &amp; Windows desktop version bumps (#805) — Android versionCode 48 (1.30.8) and Windows native desktop 1.30.8.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.30.7" date="2026-12-23">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.30.7</url>
       <description>
