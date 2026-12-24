@@ -6041,7 +6041,9 @@ class ROMarr:
                 # A debrid service hands back only the selected file, so its
                 # folder is read like any other download.
                 from .selective_import import selected_import_path
-                path = selected_import_path(item, torrent, source_client, client_maps)
+                selective_maps = self._path_mappings_for(
+                    source_client, str(torrent.get("save_path") or raw_queue_path))
+                path = selected_import_path(item, torrent, source_client, selective_maps)
             else:
                 members = mapped_download_members(path, torrent, client_maps)
             def build_preview(roles=None, selected=None):
@@ -17297,8 +17299,10 @@ class ROMarr:
                     or "minerva" in queue_item.indexer.lower())
                     and not getattr(source_client, "selects_collection_files", False)):
                 try:
+                    selective_maps = self._path_mappings_for(
+                        source_client, str(torrent.get("save_path") or raw_download_path))
                     path = selected_import_path(
-                        queue_item, torrent, source_client, client_maps)
+                        queue_item, torrent, source_client, selective_maps)
                 except (TypeError, ValueError, OSError, requests.RequestException) as err:
                     detail = f"selected collection file needs review: {err}"
                     queue_item.state = "import-failed"
