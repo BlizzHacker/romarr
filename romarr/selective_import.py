@@ -4,8 +4,8 @@ from pathlib import Path, PurePosixPath
 from .library import map_remote_path
 
 
-def _matched_local_root(raw_path: str, mappings) -> Path | None:
-    """Return the local mount root of the longest mapping matching `raw_path`, or None."""
+def _longest_mapping(raw_path: str, mappings) -> tuple[str, Path] | None:
+    """Return `(remote_prefix, local_root)` of the longest mapping matching `raw_path`."""
     text = str(raw_path)
     best = None
     for entry in mappings or []:
@@ -15,8 +15,8 @@ def _matched_local_root(raw_path: str, mappings) -> Path | None:
             continue
         if text == remote or text.startswith(remote + "/") or text.startswith(remote + "\\"):
             if best is None or len(remote) > len(best[0]):
-                best = (remote, local)
-    return Path(best[1]) if best is not None else None
+                best = (remote, Path(local))
+    return best
 
 
 def selected_import_path(queue, torrent, client, mappings=None) -> Path:
@@ -52,26 +52,28 @@ def selected_import_path(queue, torrent, client, mappings=None) -> Path:
     if not torrent.get("save_path"):
         raise ValueError("download save root is missing")
     raw_save = str(torrent["save_path"])
-    mapped_root = Path(map_remote_path(raw_save, mappings))
-    was_mapped = _matched_local_root(raw_save, mappings) is not None
-    candidate_root = mapped_root
-    candidate_path = mapped_root.joinpath(*parts.parts)
-    if not mapped_root.exists():
-        # Support operators who mapped a deeper subfolder prefix (e.g. /data/torrents -> /downloads)
-        # while the torrent client reports a shorter save_path (/data) with wanted under torrents/...
-        joined_remote = raw_save.rstrip("/\\") + "/" + "/".join(parts.parts)
-        sub_local_root = _matched_local_root(joined_remote, mappings)
-        if sub_local_root is not None:
-            was_mapped = True
-            candidate_root = sub_local_root
-            candidate_path = Path(map_remote_path(joined_remote, mappings))
+    joined_remote = raw_save.rstrip("/\\") + "/" + "/".join(parts.parts)
+    save_match = _longest_mapping(raw_save, mappings)
+    full_match = _longest_mapping(joined_remote, mappings)
+    # Prefer the longest matching remote prefix across save_path and the full
+    # member path so a more specific subfolder mapping (e.g. /data/Collection ->
+    # /downloads) always wins over a broader prefix or an unrelated local /data.
+    if full_match is not None and (save_match is None or len(full_match[0]) > len(save_match[0])):
+        was_mapped = True
+        remote_label, candidate_root = full_match
+        candidate_path = Path(map_remote_path(joined_remote, mappings))
+    else:
+        was_mapped = save_match is not None
+        remote_label = save_match[0] if save_match is not None else raw_save
+        candidate_root = Path(map_remote_path(raw_save, mappings))
+        candidate_path = candidate_root.joinpath(*parts.parts)
     try:
         root = candidate_root.resolve(strict=True)
     except FileNotFoundError as err:
         if was_mapped:
             msg = (
                 f"download root '{candidate_root}' does not exist inside ROMarr "
-                f"(mapped from client save_path '{raw_save}'). Check your container volume mount "
+                f"(mapped from client path '{remote_label}'). Check your container volume mount "
                 f"and Local Path on this download client"
             )
         else:
@@ -92,8 +94,8 @@ def selected_import_path(queue, torrent, client, mappings=None) -> Path:
         empty_note = " and is empty" if is_empty else ""
         msg = (
             f"selected file not found at '{candidate_path}' (save root '{root}' exists"
-            f"{empty_note}, client reported '{raw_save}'). Confirm '{root}' in ROMarr is "
-            f"mounted to the exact same shared folder as '{raw_save}' on the download client host"
+            f"{empty_note}, client path '{remote_label}'). Confirm '{root}' in ROMarr is "
+            f"mounted to the exact same shared folder as '{remote_label}' on the download client host"
         )
         raise FileNotFoundError(errno.ENOENT, msg, str(candidate_path)) from err
     if not path.is_relative_to(root) or path == root:

@@ -144,9 +144,9 @@ def test_missing_local_member_never_falls_back_to_collection_root(selected):
         selected_import_path(queue, torrent, client)
 
 
-def test_unmapped_missing_save_root_names_remote_path_mapping(selected):
+def test_unmapped_missing_save_root_names_remote_path_mapping(selected, tmp_path):
     queue, torrent, client, row, path = selected
-    torrent["save_path"] = "/data/missing-remote-root"
+    torrent["save_path"] = str(tmp_path / "missing-remote-root")
     with pytest.raises(FileNotFoundError, match="Remote Path Mapping"):
         selected_import_path(queue, torrent, client)
 
@@ -155,15 +155,21 @@ def test_empty_mapped_save_root_reports_empty_mount_hint(selected, tmp_path):
     queue, torrent, client, row, path = selected
     empty_mount = tmp_path / "empty-downloads"
     empty_mount.mkdir()
-    torrent["save_path"] = "/data"
-    mappings = [{"remote": "/data", "local": str(empty_mount)}]
+    torrent["save_path"] = "/remote-client-data"
+    mappings = [{"remote": "/remote-client-data", "local": str(empty_mount)}]
     with pytest.raises(FileNotFoundError, match="and is empty"):
         selected_import_path(queue, torrent, client, mappings)
 
 
-def test_subfolder_remote_path_mapping_resolves_selected_member(selected, tmp_path):
+def test_subfolder_remote_path_mapping_beats_broader_mapping(selected, tmp_path):
     queue, torrent, client, row, path = selected
     local_collection = Path(torrent["save_path"]) / "Collection"
-    torrent["save_path"] = "/data"
-    mappings = [{"remote": "/data/Collection", "local": str(local_collection)}]
+    wrong_global = tmp_path / "wrong-global"
+    wrong_global.mkdir()
+    remote_root = str(tmp_path / "remote-root")
+    torrent["save_path"] = remote_root
+    mappings = [
+        {"remote": remote_root, "local": str(wrong_global)},
+        {"remote": f"{remote_root}/Collection", "local": str(local_collection)},
+    ]
     assert selected_import_path(queue, torrent, client, mappings) == path
