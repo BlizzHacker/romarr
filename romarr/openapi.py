@@ -445,6 +445,8 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/queue/import-plan": ("POST", "Confirm a bundle import using the row's id (or its index), source-and-request token, mode, and primary/role choices. Unknown package identities require manual review."),
     "/api/v1/queue/action": ("POST", "Act on one queue row by id (or, for older clients, by index): retry "
                                      "re-runs the request, remove forgets it; resume-retained explicitly resumes an owned retained collection."),
+    "/api/v1/search/bulk": ("GET", "The bulk search running now, or how the last one went: scope, total, done, grabbed, not_found, skipped, current and message."),
+    "/api/v1/search/bulk/cancel": ("POST", "Stop the bulk search after the game it is on."),
     "/api/v1/queue/clear": ("POST", "Empty the queue, or only the rows in "
                                     "{state} (e.g. failed or imported)."),
     "/api/v1/backlog/journal": ("GET", "A game's play journal and screenshots (?title=&platform= or ?game_key=): dated sessions newest first, each with minutes and a note, and the screenshot list."),
@@ -930,6 +932,8 @@ def spec(version: str = "0.0.0", *, base_url: str = "") -> dict:
         "/api/v1/themes", "POST", "Save a theme of your own, replacing one with the same id ({theme}); check one without saving ({theme, check: true}); get it back with unreadable text colours moved to the nearest readable shade, without saving ({theme, fix: true}, which also lists the changed tokens); or delete one ({id, delete: true}). A theme holds only colours, a base mode, a radius name and optional font, look and texture words, and text must clear WCAG contrast; a refused theme returns 400 with every problem listed, each contrast problem naming a colour that would pass."))
     paths["/api/v1/discover/saved"].update(_operation(
         "/api/v1/discover/saved", "POST", "Save a Discover filter under a name, replacing one of the same name ({name, filter}), or delete one ({name, delete: true}). Returns the new list."))
+    paths["/api/v1/search/bulk"].update(_operation(
+        "/api/v1/search/bulk", "POST", "Search many games again in the background, one at a time: {scope}, one of queue-failed (failed Queue rows; failed imports are imported again), wanted-failed (monitored Wanted games with a failed attempt) or wanted-selected (with items, up to 5000 {game, platform} objects on Wanted). One job runs at a time."))
     paths["/api/v1/queue/import-plan"].update(_operation(
         "/api/v1/queue/import-plan", "GET", "Read-only payload preview for a completed queue item; returns grouped companions, excluded extras, sizes and an approval token."))
     paths["/api/v1/queue/import-plan"]["get"]["parameters"] = [
