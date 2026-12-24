@@ -14,8 +14,9 @@ def remote_member_path(save_path: str, selected_file: dict | None) -> str:
     if (not wanted or parts.is_absolute() or ".." in parts.parts
             or ":" in wanted or "\x00" in wanted):
         return raw_save
-    sep = "\\" if "\\" in raw_save else "/"
-    return raw_save.rstrip("/\\") + sep + sep.join(parts.parts)
+    if not raw_save.startswith("/") and "\\" in raw_save:
+        return raw_save.rstrip("/\\") + "\\" + "\\".join(parts.parts)
+    return raw_save.rstrip("/") + "/" + "/".join(parts.parts)
 
 
 def _longest_mapping(raw_path: str, mappings) -> tuple[str, Path] | None:

@@ -188,6 +188,27 @@ def test_windows_backslash_subfolder_mapping_beats_broader_mapping(selected, tmp
     assert selected_import_path(queue, torrent, client, mappings) == path
 
 
+def test_posix_save_path_with_literal_backslash_keeps_posix_separator(selected):
+    queue, torrent, client, row, path = selected
+    local_collection = Path(torrent["save_path"]) / "Collection"
+    torrent["save_path"] = r"/data/Games\ROMs"
+    mappings = [{"remote": r"/data/Games\ROMs/Collection", "local": str(local_collection)}]
+    assert selected_import_path(queue, torrent, client, mappings) == path
+
+
+def test_map_remote_path_preserves_literal_backslash_in_posix_paths():
+    import os
+    from romarr.library import map_remote_path
+
+    mapped = map_remote_path(
+        r"/data/Games\ROMs/Collection/game.sfc",
+        [{"remote": "/data", "local": "/mnt"}],
+    )
+    assert mapped == Path("/mnt") / r"Games\ROMs/Collection/game.sfc"
+    if os.name == "posix":
+        assert r"Games\ROMs" in mapped.parts
+
+
 def test_complete_save_path_shown_in_missing_file_diagnostic(selected, tmp_path):
     queue, torrent, client, row, path = selected
     mapped_root = tmp_path / "mapped-downloads"
