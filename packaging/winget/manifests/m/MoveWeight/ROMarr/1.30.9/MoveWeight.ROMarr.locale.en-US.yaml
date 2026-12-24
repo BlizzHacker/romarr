@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 
 PackageIdentifier: MoveWeight.ROMarr
-PackageVersion: 1.30.8
+PackageVersion: 1.30.9
 PackageLocale: en-US
 Publisher: Move Weight
 PublisherUrl: https://romarr.app
@@ -29,13 +29,10 @@ Tags:
 - retro
 - roms
 ReleaseNotes: |-
-  - Bounded Library Doctor descriptor scans (#803) — bounds Library Doctor descriptor inspection so large libraries stay responsive and safe during health scans (@TenchiMisaki).
-  - Selective & collection import path mapping fixes (#804) —
-  - Resolves per-client and global Remote Path Mappings against the full remote member path for collection/selective imports (import_finished and interactive import preview), preserving per-client subfolder precedence over deeper global mappings.
-  - Supports subfolder remote path mappings (both POSIX and Windows backslash remote paths) while preserving literal backslashes in POSIX paths.
-  - Replaces raw [Errno 2] failures with actionable diagnostics naming the missing mapped/unmapped mount, empty mount hints, and the full client save_path.
-  - Android & Windows desktop version bumps (#805) — Android versionCode 48 (1.30.8) and Windows native desktop 1.30.8.
-ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.30.8
+  - Stopped DebridClient._fetch_links() from re-minting /torrents/requestdl, /unrestrict/link, and /link/unlock CDN links on every 1-minute sweep for files already staged on disk.
+  - Added atomic ledger retirement (mark_imported(..., expected_generation=...) with concurrent re-grab protection and remove_download(...)) across TorBox, RealDebrid, AllDebrid, EasyDebrid, HighWay, MegaDebrid, and all inherited debrid clients so imported and cancelled jobs stop polling upstream APIs and are never re-downloaded if local staging is cleared.
+  - Added a 30-second thread-safe TTL cache on TorBox._mylist_rows(), short-circuited TorBox.completed(fetch=True) when all active ledger jobs are already staged, honored numeric and HTTP-date Retry-After headers with exponential backoff on HTTP 429, and persisted select_all_pending on RealDebrid.add() when cooldown interrupts file selection.
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.30.9
 Documentations:
 - DocumentLabel: Getting started
   DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
