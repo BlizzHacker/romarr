@@ -17601,6 +17601,14 @@ class ROMarr:
                 if all_ok:
                     queue_item.imported_at = now_iso()
                     self._note_import_success(queue_item.game, queue_item.platform)
+                    marker = getattr(source_client, "mark_imported", None)
+                    done_id = str(queue_item.download_id or torrent.get("id") or "").strip()
+                    if callable(marker) and done_id:
+                        try:
+                            marker(done_id)
+                        except Exception as err:  # noqa: BLE001 - best-effort ledger retirement
+                            log.warning("could not mark %r imported on %s: %s",
+                                        done_id, getattr(source_client, "name", source_client), err)
                 if all_ok and dat_loaded:
                     notes = {_verification_note(o.verification).strip(" —")
                              for o in outcomes if o.ok} - {""}

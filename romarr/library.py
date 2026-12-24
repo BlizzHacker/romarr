@@ -197,6 +197,9 @@ def rar_tool() -> RarTool | None:
 
 _RAR4_SIGNATURE = b"Rar!\x1a\x07\x00"
 _RAR5_SIGNATURE = b"Rar!\x1a\x07\x01\x00"
+_7Z_SIGNATURE = b"7z\xbc\xaf\x27\x1c"
+_ZIP_SIGNATURE = b"PK\x03\x04"
+_ZIP_SPAN_SIGNATURE = b"PK\x07\x08"
 
 
 def _rar_signature(path: Path) -> bytes:
@@ -210,6 +213,69 @@ def _rar_signature(path: Path) -> bytes:
         if head.startswith(signature):
             return signature
     return b""
+
+
+def _split_archive_kind(path: Path) -> str:
+    """Return `'7z'` or `'zip'` when `path` starts with that archive magic, else `''`."""
+    try:
+        with open(path, "rb") as handle:
+            head = handle.read(6)
+    except OSError:
+        return ""
+    if head.startswith(_7Z_SIGNATURE):
+        return "7z"
+    if head.startswith(_ZIP_SIGNATURE):
+        return "zip"
+    return ""
+
+
+def split_archive_sets(files) -> tuple[dict[Path, list[Path]], set[Path]]:
+    """Group non-RAR split archives (`.7z.001`.., `.zip.001`.., `.001`.., `.zip`+`.z01`..).
+
+    Returns `(sets, later)` matching `rar_sets`: `sets` maps the archive entry
+    point to all volumes in order, and `later` holds companion volumes that must
+    never be inspected on their own.
+    """
+    numbered: dict[tuple[Path, str], dict[int, Path]] = {}
+    zsplit: dict[tuple[Path, str], dict[int, Path]] = {}
+    zip_heads: dict[tuple[Path, str], Path] = {}
+    for path in files:
+        name = path.name.lower()
+        match = re.fullmatch(r"(.+)\.(\d{3})", name)
+        if match and int(match[2]) > 0:
+            numbered.setdefault((path.parent, match[1]), {})[int(match[2])] = path
+            continue
+        match = re.fullmatch(r"(.+)\.z(\d{2})", name)
+        if match and int(match[2]) > 0:
+            zsplit.setdefault((path.parent, match[1]), {})[int(match[2])] = path
+            continue
+        if name.endswith(".zip"):
+            zip_heads[(path.parent, name[:-4])] = path
+
+    sets: dict[Path, list[Path]] = {}
+    later: set[Path] = set()
+    for _key, volumes in numbered.items():
+        numbers = sorted(volumes)
+        if numbers != list(range(1, len(numbers) + 1)):
+            continue
+        ordered = [volumes[n] for n in numbers]
+        if _rar_signature(ordered[0]):
+            continue
+        if not _split_archive_kind(ordered[0]):
+            continue
+        sets[ordered[0]] = ordered
+        later.update(ordered[1:])
+    for key, zvols in zsplit.items():
+        head = zip_heads.get(key)
+        if head is None:
+            continue
+        numbers = sorted(zvols)
+        if numbers != list(range(1, len(numbers) + 1)):
+            continue
+        ordered = [head] + [zvols[n] for n in numbers]
+        sets[head] = ordered
+        later.update(ordered[1:])
+    return sets, later
 
 
 def _rar_volume_key(path: Path) -> tuple[tuple[str, str], int] | None:
@@ -774,6 +840,91 @@ class _RarToolSource(_BsdtarSource):
                 "or damaged")
 
 
+class _SplitSevenZipSource(_RarToolSource):
+    """A split 7-Zip or spanned ZIP set read with 7-Zip (`7zz`/`7z`)."""
+
+    def _type_switch(self) -> list[str]:
+        return []
+
+
+class _SplitZipSource(_Source):
+    """Concatenate `.zip.001` / `.001` split ZIP volumes into a bounded staged ZIP."""
+
+    def __init__(self, volumes: list[Path], *, staging_budget: StagingBudget | None = None):
+        self.volumes = list(volumes)
+        self._tmpdir: Path | None = None
+        self._inner: _Source | None = None
+        total = 0
+        try:
+            for vol in self.volumes:
+                size = vol.stat().st_size
+                total += size
+                if total > _MAX_MIXED_NESTED_BYTES:
+                    raise ValueError("split ZIP exceeds temporary staging safety limit")
+            if staging_budget is not None:
+                staging_budget.reserve(total)
+            self._tmpdir = Path(tempfile.mkdtemp(prefix="romarr-splitzip-"))
+            staged = self._tmpdir / "combined.zip"
+            with open(staged, "wb") as dst:
+                for vol in self.volumes:
+                    with open(vol, "rb") as src:
+                        shutil.copyfileobj(src, dst, length=1 << 20)
+            check_zip_central_directory(staged, max_members=MAX_OUTER_ZIP_MEMBERS)
+            self._inner = _ZipSource(staged)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        inner, self._inner = self._inner, None
+        if inner is not None:
+            inner.close()
+        if self._tmpdir is not None and self._tmpdir.exists():
+            shutil.rmtree(self._tmpdir, ignore_errors=True)
+            self._tmpdir = None
+
+    def session(self):
+        return self._inner.session()
+
+    def names(self):
+        return self._inner.names()
+
+    def read(self, name):
+        return self._inner.read(name)
+
+    def head(self, name, size):
+        return self._inner.head(name, size)
+
+    def copy(self, name, destination):
+        self._inner.copy(name, destination)
+
+    def hash(self, name, suffix=""):
+        return self._inner.hash(name, suffix)
+
+    def hash_variants(self, name, suffix=""):
+        return self._inner.hash_variants(name, suffix)
+
+
+def _split_archive_source(
+    first: Path,
+    volumes: list[Path],
+    *,
+    staging_budget: StagingBudget | None = None,
+) -> _Source:
+    """Open a split `.7z.001`, `.zip.001`, `.001`, or spanned `.zip`+`.z01` set."""
+    kind = _split_archive_kind(first)
+    if kind == "zip" and not any(re.fullmatch(r".+\.z\d{2}", v.name.lower()) for v in volumes[1:]):
+        return _SplitZipSource(volumes, staging_budget=staging_budget)
+    tool = seven_zip_path()
+    if tool is None:
+        raise MissingArchiveTool(
+            f"{first.name} is part of a split archive ({len(volumes)} volume(s)) and "
+            "7-Zip (7zz/7z) is not installed, so its volumes cannot be joined. "
+            "Install 7-Zip or use the official ROMarr container image, which ships 7zz."
+        )
+    return _SplitSevenZipSource(first, RarTool("7z", tool), volumes)
+
+
 class _PathSource(_Source):
     """A bare ROM file, or a directory the download client already unpacked."""
 
@@ -1013,9 +1164,11 @@ class _NestedZipSource(_Source):
 class _DirectorySource(_PathSource):
     """Index loose files and archives, keeping ROM sets within each source."""
 
-    def __init__(self, path, member_paths: list[Path] | None = None):
+    def __init__(self, path, member_paths: list[Path] | None = None,
+                 platform: Platform | None = None):
         """Index each archive once and keep its members tied to their source."""
         super().__init__(path, member_paths)
+        self._platform = platform
         self.members = {}
         self._cleanup = ExitStack()
         self._staging_budget = StagingBudget()
@@ -1036,19 +1189,35 @@ class _DirectorySource(_PathSource):
             if not entry.resolve().is_relative_to(root):
                 raise ValueError(f"source escapes download directory: {entry}")
         volume_sets, later_volumes = rar_sets(files)
+        split_sets, split_later = split_archive_sets(files)
+        later_volumes = later_volumes | split_later
         for entry in files:
             if entry in later_volumes:
                 # Read through the set's first volume, never on its own.
                 continue
             relative = entry.relative_to(path).as_posix()
-            if entry not in volume_sets and not is_archive_name(entry.name):
+            if (entry not in volume_sets and entry not in split_sets
+                    and not is_archive_name(entry.name)):
+                if relative in self.members:
+                    raise ValueError(f"duplicate source member: {relative}")
+                self.members[relative] = (self, relative)
+                continue
+            if (self._platform is not None and self._platform.archive_is_the_rom
+                    and entry not in volume_sets and entry not in split_sets
+                    and not is_tar_name(entry.name)):
                 if relative in self.members:
                     raise ValueError(f"duplicate source member: {relative}")
                 self.members[relative] = (self, relative)
                 continue
             try:
-                archive = (_rar_source(entry, volume_sets[entry]) if entry in volume_sets
-                           else _source_for(entry, staging_budget=self._staging_budget))
+                if entry in volume_sets:
+                    archive = _rar_source(entry, volume_sets[entry])
+                elif entry in split_sets:
+                    archive = _split_archive_source(
+                        entry, split_sets[entry], staging_budget=self._staging_budget)
+                else:
+                    archive = _source_for(
+                        entry, self._platform, staging_budget=self._staging_budget)
                 self._cleanup.callback(archive.close)
                 for member in archive.names():
                     name = relative + "/" + member
@@ -1369,10 +1538,27 @@ def _source_for(download: Path, platform: Platform | None = None, *,
             and download.is_file() and not is_tar_name(download.name)):
         return _PathSource(download)
 
-    if (download.is_dir()
-            and (platform is None or (not platform.archive_is_the_rom
-                                      and platform.media != "digital"))):
-        return _DirectorySource(download, member_paths)
+    if download.is_dir():
+        if (platform is None or (not platform.archive_is_the_rom
+                                 and platform.media != "digital")):
+            return _DirectorySource(download, member_paths, platform=platform)
+        # Digital (PC) and archive-as-ROM (Arcade/DOS/Vita) downloads from Usenet
+        # or scene releases frequently arrive as directories of bundled/split
+        # archives (.rar/.r00/.7z.001/.zip.001 + .par2/.nfo) with no bare ROM yet.
+        dir_files = (member_paths if member_paths is not None
+                     else [p for p in download.rglob("*") if p.is_file()])
+        has_direct_rom = any(
+            any(p.name.lower().endswith(ext) for ext in platform.extensions)
+            for p in dir_files
+        )
+        if not has_direct_rom and dir_files:
+            rar_groups, _ = rar_sets(dir_files)
+            split_groups, _ = split_archive_sets(dir_files)
+            has_bundle = bool(rar_groups or split_groups) or (
+                platform.media == "digital" and any(is_archive_name(p.name) for p in dir_files)
+            )
+            if has_bundle:
+                return _DirectorySource(download, member_paths, platform=platform)
 
     if download.is_file() and is_tar_name(download.name):
         return TarSource(download)
@@ -1398,9 +1584,13 @@ def _source_for(download: Path, platform: Platform | None = None, *,
                 return _NestedZipSource(download, staging_budget=staging_budget)
         return _ZipSource(download)
     key = _rar_volume_key(download) if download.is_file() else None
-    if key and key[0][0] == "num" and key[1] == 1 and _rar_signature(download):
-        src = _rar_source(download, [download])
-        return _maybe_wrap_mixed_nested(src, platform, staging_budget=staging_budget)
+    if key and key[0][0] == "num" and key[1] == 1:
+        if _rar_signature(download):
+            src = _rar_source(download, [download])
+            return _maybe_wrap_mixed_nested(src, platform, staging_budget=staging_budget)
+        if _split_archive_kind(download):
+            src = _split_archive_source(download, [download], staging_budget=staging_budget)
+            return _maybe_wrap_mixed_nested(src, platform, staging_budget=staging_budget)
     if download.is_file() and suffix == ".rar" and rar_tool() is not None:
         src = _RarToolSource(download, rar_tool())
         return _maybe_wrap_mixed_nested(src, platform, staging_budget=staging_budget)
@@ -1421,7 +1611,7 @@ def _maybe_wrap_mixed_nested(
     source: _Source, platform: Platform | None, *, staging_budget: StagingBudget | None = None
 ) -> _Source:
     """Wrap an archive source in _MixedNestedArchiveSource when it contains nested archives (#382)."""
-    if platform is not None and platform.media == "digital":
+    if platform is not None and (platform.media == "digital" or platform.archive_is_the_rom):
         return source
     try:
         names = source.names()
@@ -1433,16 +1623,18 @@ def _maybe_wrap_mixed_nested(
 
 
 def open_archive(first: Path, volumes: list[Path] | None = None) -> _Source:
-    """A reader for one archive file, or for a split RAR set given its volumes.
+    """A reader for one archive file, or for a split RAR/7z/ZIP set given its volumes.
 
     One layer only: a zip is read as the zip it is, never unwrapped into the
     zips inside it, because the batch decompressor writes out what an archive
-    holds rather than choosing ROMs from it. A split RAR set goes to 7-Zip or
-    unar (`_rar_source`); a single archive is opened exactly as the importer
-    opens it (`_source_for`).
+    holds rather than choosing ROMs from it. Split sets go to 7-Zip, unar, or
+    `_SplitZipSource`; a single archive is opened exactly as the importer opens
+    it (`_source_for`).
     """
     if volumes and len(volumes) > 1:
-        return _rar_source(first, list(volumes))
+        if _rar_signature(first) or first.suffix.lower() == ".rar":
+            return _rar_source(first, list(volumes))
+        return _split_archive_source(first, list(volumes))
     if first.suffix.lower() in _STDLIB_ARCHIVES:
         check_zip_central_directory(first, max_members=MAX_OUTER_ZIP_MEMBERS)
         return _ZipSource(first)
