@@ -1280,6 +1280,8 @@ class _NestedZipSource(_Source):
         source, leaf = self._member_source(name)
         if source is None:
             raise ValueError(f"nested ZIP member no longer exists: {name!r}")
+        if max_bytes is None:
+            return source.copy(leaf.member, destination)
         return source.copy(leaf.member, destination, max_bytes=max_bytes)
 
 
@@ -1423,8 +1425,14 @@ class _DirectorySource(_PathSource):
         """Extract archive members and record that they cannot be hardlinked."""
         source, member = self.members[name]
         if source is self:
+            if max_bytes is None:
+                return super().copy(member, destination)
             return super().copy(member, destination, max_bytes=max_bytes)
-        written = source.copy(member, destination, max_bytes=max_bytes)
+        written = (
+            source.copy(member, destination)
+            if max_bytes is None
+            else source.copy(member, destination, max_bytes=max_bytes)
+        )
         self.last_transfer = ("extracted", "archive members require extraction")
         self.transfers[name] = self.last_transfer
         return written
@@ -1572,9 +1580,10 @@ class _MixedNestedArchiveSource(_Source):
         if entry is None:
             raise KeyError(f"Member not found in mixed archive: {name}")
         kind, key, real_name = entry
-        if kind == "outer":
-            return self.outer.copy(real_name, destination, max_bytes=max_bytes)
-        return self._inner_sources[key].copy(real_name, destination, max_bytes=max_bytes)
+        target = self.outer if kind == "outer" else self._inner_sources[key]
+        if max_bytes is None:
+            return target.copy(real_name, destination)
+        return target.copy(real_name, destination, max_bytes=max_bytes)
 
     def close(self) -> None:
         for src in list(self._inner_sources.values()):

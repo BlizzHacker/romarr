@@ -496,7 +496,7 @@ def test_prefixed_debrid_clients_mark_imported_and_remove_download_with_files(tm
     )
     assert md.remove_download("megadebrid:link:def", delete_files=True) is True
     assert not staged.exists()
-    assert md._ours(include_imported=True) == []
+    assert md._all_ours() == []
 
 
 def test_realdebrid_skips_imported_entries_and_resumes_deferred_select_all(tmp_path):

@@ -3040,15 +3040,16 @@ class DebridClient:
     def _ledger_path(self) -> Path:
         return Path(self._config.save_path) / self.LEDGER
 
-    def _ours(self, *, include_imported: bool = False) -> list:
+    def _all_ours(self) -> list:
+        """Read every ledger entry, including retired `imported` records."""
         try:
-            entries = list(json.loads(self._ledger_path().read_text()))
+            return list(json.loads(self._ledger_path().read_text()))
         except (OSError, ValueError):
             return []
-        if include_imported:
-            return entries
+
+    def _ours(self) -> list:
         return [
-            entry for entry in entries
+            entry for entry in self._all_ours()
             if not (isinstance(entry, dict) and entry.get("imported"))
         ]
 
@@ -3514,9 +3515,11 @@ class DebridClient:
 
     def _imported_job_ids(self) -> set[str]:
         """Job IDs already imported into the library that must not be polled again."""
+        reader = getattr(self, "_all_ours", None)
+        entries = reader() if callable(reader) else self._ours()
         return {
             self._job_id_for_entry(entry)
-            for entry in self._ours(include_imported=True)
+            for entry in entries
             if isinstance(entry, dict) and entry.get("imported")
         }
 
@@ -3532,7 +3535,8 @@ class DebridClient:
     def _cached_completed_rows(self) -> dict[str, dict]:
         """Return locally cached completed rows whose fetched files still exist without collisions."""
         imported_ids = self._imported_job_ids()
-        generations = self._entry_generations()
+        gen_fn = getattr(self, "_entry_generations", None)
+        generations = gen_fn() if callable(gen_fn) else {}
         verified: dict[str, dict] = {}
         for entry in self._read_fetched_cache().values():
             row = entry.get("row")
@@ -3629,7 +3633,8 @@ class DebridClient:
         if timeout is not None:
             self._set_probe_deadline(time.monotonic() + max(0.0, float(timeout)))
         try:
-            generations = self._entry_generations()
+            gen_fn = getattr(self, "_entry_generations", None)
+            generations = gen_fn() if callable(gen_fn) else {}
             for entry in self._finished():
                 job = entry if isinstance(entry, _DebridJob) else _DebridJob(*entry)
                 links = job.links
@@ -3883,7 +3888,7 @@ class RealDebrid(DebridClient):
             outcome = None
         if outcome is False:
             self.last_error = "the selected collection path did not match a Real-Debrid file"
-            if not any(self._entry_id(e) == torrent_id for e in self._ours(include_imported=True)) \
+            if not any(self._entry_id(e) == torrent_id for e in self._all_ours()) \
                     and not self._delete_torrent(torrent_id):
                 self.last_error += ", and ROMarr could not remove the torrent from Real-Debrid"
             return False
