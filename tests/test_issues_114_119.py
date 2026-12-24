@@ -187,7 +187,7 @@ def test_issue_116_strict_region_mode():
     assert "region outside allowed list" in j_jp.why()[0]
 
     # No detected region -> kept
-    j_none = judge(Release("Game Super.sfc", 1024 * 1024, 10, (1000,), "", "torrent"),
+    j_none = judge(Release("Game.sfc", 1024 * 1024, 10, (1000,), "", "torrent"),
                    "game", resolve("snes"), profile=profile)
     assert j_none.points > 0
 

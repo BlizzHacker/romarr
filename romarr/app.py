@@ -5607,7 +5607,8 @@ class ROMarr:
                                  parts=parts_for[slug],
                                  preferred_group=group_for[slug],
                                  dat_entry=self._dat_entry_for(inferred),
-                                 aliases=aliases_for[slug], owned=owned_for[slug]), r,
+                                 aliases=aliases_for[slug], owned=owned_for[slug],
+                                 browsing=platform is None), r,
                            protocol_rank(r, plat_prof)))
         want_kind = release_classifier.wanted_kind(game)
         judged.sort(key=lambda row: (not row[0].accepted, row[2], -row[0].points,

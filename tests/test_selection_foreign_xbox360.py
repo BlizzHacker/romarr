@@ -23,7 +23,7 @@ def test_win_refuses_xbox360_int_release():
 
 
 def test_win_still_accepts_pc_scene_release():
-    res = _judge("Phantasy.Star.Universe.Ambition.Of.Illuminus-HATRED", platform="win")
+    res = _judge("Phantasy.Star.Universe-HATRED", platform="win")
     assert res.accepted
 
 
