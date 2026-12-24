@@ -128,7 +128,7 @@ from .indexers import (
     parse_prowlarr_indexer_ids,
 )
 from .library import ALREADY_THERE, _custom_platform_folder, import_rom, map_remote_path, mapped_download_members, platform_dir
-from .selective_import import selected_import_path
+from .selective_import import remote_member_path, selected_import_path
 from .collections import is_translation
 from . import account_roles
 from .auth import DISABLED as AUTH_DISABLED
@@ -6040,9 +6040,11 @@ class ROMarr:
                     and not getattr(source_client, "selects_collection_files", False)):
                 # A debrid service hands back only the selected file, so its
                 # folder is read like any other download.
-                from .selective_import import selected_import_path
+                from .selective_import import remote_member_path, selected_import_path
+                raw_save = str(torrent.get("save_path") or raw_queue_path)
                 selective_maps = self._path_mappings_for(
-                    source_client, str(torrent.get("save_path") or raw_queue_path))
+                    source_client,
+                    remote_member_path(raw_save, getattr(item, "selected_file", None)))
                 path = selected_import_path(item, torrent, source_client, selective_maps)
             else:
                 members = mapped_download_members(path, torrent, client_maps)
@@ -17299,8 +17301,10 @@ class ROMarr:
                     or "minerva" in queue_item.indexer.lower())
                     and not getattr(source_client, "selects_collection_files", False)):
                 try:
+                    raw_save = str(torrent.get("save_path") or raw_download_path)
                     selective_maps = self._path_mappings_for(
-                        source_client, str(torrent.get("save_path") or raw_download_path))
+                        source_client,
+                        remote_member_path(raw_save, queue_item.selected_file))
                     path = selected_import_path(
                         queue_item, torrent, source_client, selective_maps)
                 except (TypeError, ValueError, OSError, requests.RequestException) as err:

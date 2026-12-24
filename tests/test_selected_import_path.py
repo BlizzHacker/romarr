@@ -166,10 +166,79 @@ def test_subfolder_remote_path_mapping_beats_broader_mapping(selected, tmp_path)
     local_collection = Path(torrent["save_path"]) / "Collection"
     wrong_global = tmp_path / "wrong-global"
     wrong_global.mkdir()
-    remote_root = str(tmp_path / "remote-root")
+    remote_root = (tmp_path / "remote-root").as_posix()
     torrent["save_path"] = remote_root
     mappings = [
         {"remote": remote_root, "local": str(wrong_global)},
         {"remote": f"{remote_root}/Collection", "local": str(local_collection)},
     ]
     assert selected_import_path(queue, torrent, client, mappings) == path
+
+
+def test_windows_backslash_subfolder_mapping_beats_broader_mapping(selected, tmp_path):
+    queue, torrent, client, row, path = selected
+    local_collection = Path(torrent["save_path"]) / "Collection"
+    wrong_global = tmp_path / "wrong-global"
+    wrong_global.mkdir()
+    torrent["save_path"] = r"C:\data"
+    mappings = [
+        {"remote": r"C:\data", "local": str(wrong_global)},
+        {"remote": r"C:\data\Collection", "local": str(local_collection)},
+    ]
+    assert selected_import_path(queue, torrent, client, mappings) == path
+
+
+def test_complete_save_path_shown_in_missing_file_diagnostic(selected, tmp_path):
+    queue, torrent, client, row, path = selected
+    mapped_root = tmp_path / "mapped-downloads"
+    (mapped_root / "complete").mkdir(parents=True)
+    torrent["save_path"] = "/data/complete"
+    mappings = [{"remote": "/data", "local": str(mapped_root)}]
+    with pytest.raises(FileNotFoundError) as exc_info:
+        selected_import_path(queue, torrent, client, mappings)
+    assert "'/data/complete'" in str(exc_info.value)
+
+
+def test_per_client_subfolder_mapping_beats_longer_global_mapping(selected, tmp_path):
+    queue, torrent, client, row, path = selected
+    local_collection = Path(torrent["save_path"]) / "Collection"
+    # Place an identically sized decoy file under a deeper global mapping so
+    # falling through to the global mapping would silently import the wrong ROM.
+    decoy_dir = tmp_path / "other-client"
+    decoy_dir.mkdir()
+    decoy_zip = decoy_dir / "fixture.zip"
+    with zipfile.ZipFile(decoy_zip, "w") as archive:
+        archive.writestr("decoy01.iso", b"y" * (8 * 1024 * 1024))
+    assert decoy_zip.stat().st_size == path.stat().st_size
+
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json"),
+                      "LIBRARY_PATH": str(tmp_path / "library"), "LIBRARY_KIND": "folder"})
+    service.store.settings.update(
+        rescan_after_import=False,
+        reconcile_after_import=False,
+        remote_path_mappings=[
+            {"remote": "/data/Collection/Sony - PlayStation 2", "local": str(decoy_dir)},
+        ],
+    )
+    torrent["save_path"] = "/data"
+    torrent["content_path"] = "/data/Collection"
+    client.configured = True
+    client.romarr_id = "qbt-main"
+    client.romarr_path_mapping = {"remote": "/data/Collection", "local": str(local_collection)}
+    client.completed = lambda: [torrent]
+    queue.download_client = "qbt-main"
+    service.queue.append(queue)
+    service.clients = [client]
+
+    # Verify both preview and import_finished select the per-client file, not the decoy.
+    plan = service.queue_import_plan(0, {}, row_id=queue.id)
+    assert plan.get("error") is None
+    primaries = [entry["primary"] for entry in plan["preview"]["items"]]
+    assert primaries == ["fixture.iso"]
+
+    results = service.import_finished()
+    assert results[0]["ok"] is True
+    assert queue.state == "imported"
+    imported = [Path(p) for p in queue.imported_paths]
+    assert any(p.name == "fixture.iso" for p in imported)
+    assert not any(p.name == "decoy01.iso" for p in imported)

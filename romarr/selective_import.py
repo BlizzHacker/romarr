@@ -4,6 +4,20 @@ from pathlib import Path, PurePosixPath
 from .library import map_remote_path
 
 
+def remote_member_path(save_path: str, selected_file: dict | None) -> str:
+    """Return the remote member path using `save_path`'s separator, or `save_path`."""
+    raw_save = str(save_path or "")
+    if not raw_save or not isinstance(selected_file, dict):
+        return raw_save
+    wanted = str(selected_file.get("path") or "").replace("\\", "/")
+    parts = PurePosixPath(wanted)
+    if (not wanted or parts.is_absolute() or ".." in parts.parts
+            or ":" in wanted or "\x00" in wanted):
+        return raw_save
+    sep = "\\" if "\\" in raw_save else "/"
+    return raw_save.rstrip("/\\") + sep + sep.join(parts.parts)
+
+
 def _longest_mapping(raw_path: str, mappings) -> tuple[str, Path] | None:
     """Return `(remote_prefix, local_root)` of the longest mapping matching `raw_path`."""
     text = str(raw_path)
@@ -52,7 +66,7 @@ def selected_import_path(queue, torrent, client, mappings=None) -> Path:
     if not torrent.get("save_path"):
         raise ValueError("download save root is missing")
     raw_save = str(torrent["save_path"])
-    joined_remote = raw_save.rstrip("/\\") + "/" + "/".join(parts.parts)
+    joined_remote = remote_member_path(raw_save, identity)
     save_match = _longest_mapping(raw_save, mappings)
     full_match = _longest_mapping(joined_remote, mappings)
     # Prefer the longest matching remote prefix across save_path and the full
@@ -64,7 +78,7 @@ def selected_import_path(queue, torrent, client, mappings=None) -> Path:
         candidate_path = Path(map_remote_path(joined_remote, mappings))
     else:
         was_mapped = save_match is not None
-        remote_label = save_match[0] if save_match is not None else raw_save
+        remote_label = raw_save
         candidate_root = Path(map_remote_path(raw_save, mappings))
         candidate_path = candidate_root.joinpath(*parts.parts)
     try:
