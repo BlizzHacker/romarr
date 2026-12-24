@@ -731,3 +731,47 @@ def test_nntp_defers_unpack_for_malware_scan_and_protects_recovered_names(tmp_pa
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+
+def test_coderabbit_round2_umd_video_parent_collision_and_http_date_retry_after(tmp_path):
+    from datetime import UTC, datetime, timedelta
+    from email.utils import format_datetime
+    from romarr.downloaders import TorBox, TorBoxConfig
+
+    # 1. HTTP-date Retry-After header is honored in _note_rate_limit
+    tb = TorBox(TorBoxConfig(api_token="tok", save_path=str(tmp_path)))
+    future = format_datetime(datetime.now(UTC) + timedelta(seconds=120), usegmt=True)
+    delay = tb._note_rate_limit(_Reply({}, status=429, headers={"Retry-After": future}))
+    assert 90.0 <= delay <= 130.0
+
+    # 2. Blocking non-dir parent file and same-name inner archive volumes both isolate cleanly
+    cdir = tmp_path / "parent_col"
+    cdir.mkdir()
+    (cdir / "Data").write_bytes(b"BLOCKING_FILE")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("Data/track.bin", b"TRACK")
+    raw = buf.getvalue()
+    (cdir / "pack.zip.001").write_bytes(raw[: len(raw) // 2])
+    (cdir / "pack.zip.002").write_bytes(raw[len(raw) // 2 :])
+    assert _unpack_usenet_archives(cdir) == 1
+    assert (cdir / "Data").read_bytes() == b"BLOCKING_FILE"
+    assert (cdir / "pack" / "Data" / "track.bin").read_bytes() == b"TRACK"
+
+    # 3. Same-name inner volume inside outer bundle.zip.001/.002 is isolated before outer unlink
+    sdir = tmp_path / "self_col"
+    sdir.mkdir()
+    inner_buf = io.BytesIO()
+    with zipfile.ZipFile(inner_buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("Game.sfc", b"INNER_GAME")
+    inner_raw = inner_buf.getvalue()
+    outer_buf = io.BytesIO()
+    with zipfile.ZipFile(outer_buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("bundle.zip.001", inner_raw[: len(inner_raw) // 2])
+        zf.writestr("bundle.zip.002", inner_raw[len(inner_raw) // 2 :])
+    outer_raw = outer_buf.getvalue()
+    (sdir / "bundle.zip.001").write_bytes(outer_raw[: len(outer_raw) // 2])
+    (sdir / "bundle.zip.002").write_bytes(outer_raw[len(outer_raw) // 2 :])
+    assert _unpack_usenet_archives(sdir) == 2
+    assert (sdir / "bundle" / "Game.sfc").read_bytes() == b"INNER_GAME"

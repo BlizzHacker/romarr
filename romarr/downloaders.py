@@ -2946,16 +2946,7 @@ class DebridClient:
 
     def _note_rate_limit(self, response=None) -> float:
         """Record a rate-limit response and pause polling via Retry-After or backoff."""
-        retry_after = None
-        if response is not None:
-            headers = getattr(response, "headers", None)
-            if headers is not None:
-                raw = headers.get("Retry-After")
-                if raw is not None:
-                    try:
-                        retry_after = float(str(raw).strip())
-                    except ValueError:
-                        retry_after = None
+        retry_after: float | None = retry_after_seconds(response) if response is not None else None
         self._last_api_error = True
         lock = getattr(self, "_rate_limit_lock", None)
         if lock is None:

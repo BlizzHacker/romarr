@@ -402,13 +402,14 @@ def _unpack_usenet_archives(
 
                 # Move staged files into the volume's directory without breaking
                 # intra-archive sibling references (CUE/BIN, GDI, playlists,
-                # installers): if any extracted path collides with an existing
-                # non-volume file, isolate the ENTIRE archive payload inside a
-                # dedicated subdirectory with all relative names preserved.
+                # installers) or overwriting outer source volumes before cleanup:
+                # if any extracted path or intermediate parent collides with an
+                # existing file (including source volumes), isolate the ENTIRE
+                # archive payload inside a dedicated subdirectory with all
+                # relative names preserved.
                 target_base = first.parent.resolve()
                 if not target_base.is_relative_to(root):
                     raise NntpError("archive target escapes download directory")
-                volume_set = {v.resolve() for v in volumes}
                 staged_files = [
                     p for p in sorted(stage.rglob("*"))
                     if p.is_file() and not p.is_symlink()
@@ -419,8 +420,17 @@ def _unpack_usenet_archives(
                     cand = (target_base / rel).resolve()
                     if not cand.is_relative_to(root):
                         continue
-                    if cand.exists() and cand not in volume_set:
+                    if cand.exists():
                         has_collision = True
+                        break
+                    for parent_rel in rel.parents:
+                        if parent_rel == Path("."):
+                            continue
+                        cand_parent = (target_base / parent_rel).resolve()
+                        if cand_parent.exists() and not cand_parent.is_dir():
+                            has_collision = True
+                            break
+                    if has_collision:
                         break
                 dest_root = (
                     _unique_path(target_base, _archive_bundle_dir_name(first.name))

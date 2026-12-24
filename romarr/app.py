@@ -17645,6 +17645,7 @@ class ROMarr:
                         still_owned = any(q is queue_item for q in self.queue)
                         replaced_by_active = any(
                             q is not queue_item
+                            and q.download_client == queue_item.download_client
                             and str(q.download_id or "").strip() == done_id
                             and q.state not in ("imported", "import-failed")
                             for q in self.queue

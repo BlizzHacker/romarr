@@ -653,12 +653,27 @@ class _BsdtarSource(_Source):
                 f"{name} expands to {declared} bytes, exceeding the {max_bytes}-byte limit"
             )
         written = 0
+        stalled = threading.Event()
+        finished = threading.Event()
+        last_byte = [time.monotonic()]
         proc = subprocess.Popen(
             self._extract_command(name),
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL,
         )
+
+        def watchdog() -> None:
+            while not finished.wait(1):
+                if time.monotonic() - last_byte[0] > self.STALL_TIMEOUT:
+                    stalled.set()
+                    if proc.poll() is None:
+                        with contextlib.suppress(OSError):
+                            proc.kill()
+                    return
+
+        guard = threading.Thread(target=watchdog, daemon=True)
+        guard.start()
         try:
             with open(destination, "wb") as dst:
                 if proc.stdout is None:
@@ -667,6 +682,7 @@ class _BsdtarSource(_Source):
                     chunk = proc.stdout.read(65536)
                     if not chunk:
                         break
+                    last_byte[0] = time.monotonic()
                     written += len(chunk)
                     if written > max_bytes:
                         proc.kill()
@@ -683,6 +699,16 @@ class _BsdtarSource(_Source):
             with contextlib.suppress(OSError):
                 Path(destination).unlink(missing_ok=True)
             raise
+        finally:
+            finished.set()
+            guard.join()
+        if stalled.is_set():
+            with contextlib.suppress(OSError):
+                Path(destination).unlink(missing_ok=True)
+            raise TimeoutError(
+                f"{Path(self.tool).name} produced nothing for {self.STALL_TIMEOUT}s "
+                f"while extracting {name!r}"
+            )
         if proc.returncode:
             with contextlib.suppress(OSError):
                 Path(destination).unlink(missing_ok=True)
@@ -1525,7 +1551,18 @@ class _MixedNestedArchiveSource(_Source):
                 staged_path = (self._tmpdir / safe_name).resolve()
                 if not staged_path.is_relative_to(self._tmpdir.resolve()):
                     raise UnsupportedNestedArchive(f"Unsafe nested archive path: {member}")
-                self.outer.copy(member, staged_path)
+                remaining = _MAX_MIXED_NESTED_BYTES - staged_bytes
+                if self.staging_budget is not None:
+                    budget_left = max(0, self.staging_budget.limit - self.staging_budget.used)
+                    remaining = min(remaining, budget_left)
+                if remaining <= 0:
+                    raise UnsupportedNestedArchive("Nested archives exceed temporary staging safety limit")
+                try:
+                    self.outer.copy(member, staged_path, max_bytes=remaining)
+                except ArchiveSizeLimitError as exc:
+                    raise UnsupportedNestedArchive(
+                        "Nested archives exceed temporary staging safety limit"
+                    ) from exc
                 if staged_path.is_symlink() or not staged_path.is_file():
                     raise UnsupportedNestedArchive(f"Nested archive is not a regular file: {member}")
                 size = staged_path.stat().st_size

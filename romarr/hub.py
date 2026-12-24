@@ -1671,6 +1671,7 @@ def search(query: str, platform: str | None = None, limit: int = 25,
 
     # Group by plugin to cap at limit and filter collection paths (#118)
     _VENDOR_DIRS = frozenset({"nintendo", "sony", "sega", "atari", "nec", "snk", "bandai", "microsoft"})
+    _NON_GAME_QUALIFIERS = frozenset({"umd video", "umd music"})
 
     def _resolve_folder_machine(folder_parts: list[str]):
         """Resolve a No-Intro/Redump/TOSEC/RA/T-En folder hierarchy to a Platform."""
@@ -1679,6 +1680,8 @@ def search(query: str, platform: str | None = None, limit: int = 25,
             low = folder.lower()
             if low in _VENDOR_DIRS:
                 continue
+            if any(f"({tag})" in low or f"[{tag}]" in low for tag in _NON_GAME_QUALIFIERS):
+                return None
             direct = resolve(folder)
             if direct is not None:
                 return direct
