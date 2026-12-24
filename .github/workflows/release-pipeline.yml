@@ -425,18 +425,23 @@ jobs:
           curl --proto '=https' --proto-redir '=https' -fsSL -o "$RUNNER_TEMP/bundletool.jar" \
             "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar"
           echo "$BUNDLETOOL_SHA256  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
+          KS_PASS_FILE=$(mktemp "$RUNNER_TEMP/ks-pass.XXXXXX")
+          KEY_PASS_FILE=$(mktemp "$RUNNER_TEMP/key-pass.XXXXXX")
+          trap 'rm -f "$KS_PASS_FILE" "$KEY_PASS_FILE" "$RUNNER_TEMP/universal.apks"' EXIT
+          chmod 600 "$KS_PASS_FILE" "$KEY_PASS_FILE"
+          printf '%s' "$KEYSTORE_PASSWORD" > "$KS_PASS_FILE"
+          printf '%s' "$KEY_PASSWORD" > "$KEY_PASS_FILE"
           java -jar "$RUNNER_TEMP/bundletool.jar" build-apks \
             --bundle=signed.aab \
             --output="$RUNNER_TEMP/universal.apks" \
             --mode=universal \
             --ks="$RUNNER_TEMP/upload.keystore" \
-            --ks-pass="env:KEYSTORE_PASSWORD" \
+            --ks-pass="file:$KS_PASS_FILE" \
             --ks-key-alias="$KEY_ALIAS" \
-            --key-pass="env:KEY_PASSWORD"
+            --key-pass="file:$KEY_PASS_FILE"
           mkdir -p dist-apk
           unzip -p "$RUNNER_TEMP/universal.apks" universal.apk > "dist-apk/ROMarr-${VERSION}-android.apk"
           sha256sum "dist-apk/ROMarr-${VERSION}-android.apk" > "dist-apk/ROMarr-${VERSION}-android.apk.sha256"
-          rm -f "$RUNNER_TEMP/universal.apks"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.cfg.outputs.configured == 'true' && needs.validate.outputs.dry_run != 'true'
         with:
