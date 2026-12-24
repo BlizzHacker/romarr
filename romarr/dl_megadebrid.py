@@ -255,6 +255,9 @@ class MegaDebrid(DebridClient):
         self._submission.job_id = f"megadebrid:{key}"
         return True
 
+    def _job_id_for_entry(self, entry) -> str:
+        return f"megadebrid:{self._entry_id(entry)}"
+
     def _finished(self) -> list[_DebridJob]:
         """Every recorded link: a file host's file needs no cloud download.
 

@@ -16,8 +16,11 @@ import requests
 from romarr.downloaders import TorBox, TorBoxConfig
 from romarr.library import import_rom, split_archive_sets
 from romarr.nntp import (
+    ArticleMissingError,
     BuiltinNzbClient,
     BuiltinNzbConfig,
+    NntpError,
+    _unpack_usenet_archives,
     parse_nzb,
 )
 from romarr.platforms import resolve
@@ -448,3 +451,283 @@ def test_hub_search_keeps_nointro_tosec_minerva_paths_and_drops_foreign_machines
     rows, err = hub.search("game", platform=platform, limit=25)
     assert err == ""
     assert [r["title"] for r in rows] == [good_title]
+
+
+
+# ---------------------------------------------------------------------------
+# CodeRabbit security & data-integrity regressions
+# ---------------------------------------------------------------------------
+
+
+def test_prefixed_debrid_clients_mark_imported_and_remove_download_with_files(tmp_path):
+    from romarr.dl_easydebrid import EasyDebrid, EasyDebridConfig
+    from romarr.dl_highway import HighWay, HighWayConfig
+    from romarr.dl_megadebrid import MegaDebrid, MegaDebridConfig
+
+    # EasyDebrid (including selection key)
+    ed_dir = tmp_path / "ed"
+    ed = EasyDebrid(EasyDebridConfig(api_token="tok", save_path=str(ed_dir)), session=_Session(lambda *a, **k: _Reply({})))
+    ident = "a" * 40
+    assert ed._remember(ident, magnet=f"magnet:?xt=urn:btih:{ident}", name="Pack", select=["Games/Mario.sfc"])
+    entry = ed._ours()[0]
+    job_id = ed._job_id(ident, entry)
+    assert job_id.startswith(f"easydebrid:{ident}:")
+    assert ed.mark_imported(job_id) is True
+    assert ed._ours() == []
+
+    # HighWay
+    hw_dir = tmp_path / "hw"
+    hw = HighWay(HighWayConfig(api_token="tok", save_path=str(hw_dir)), session=_Session(lambda *a, **k: _Reply({})))
+    assert hw._remember("link:abc", link="https://1fichier.com/?xyz", name="Game.zip")
+    assert hw.mark_imported("highway:link:abc") is True
+    assert hw._finished() == []
+
+    # MegaDebrid + remove_download(delete_files=True) verifying shutil import
+    md_dir = tmp_path / "md"
+    md = MegaDebrid(MegaDebridConfig(api_token="tok", save_path=str(md_dir)), session=_Session(lambda *a, **k: _Reply({})))
+    assert md._remember("link:def", link="https://rapidgator.net/file/1", name="Game.zip")
+    staged = md_dir / "megadebrid-def"
+    staged.mkdir(parents=True)
+    (staged / "Game.zip").write_bytes(b"ROM")
+    md._update_fetched_cache(
+        staged,
+        completed_row={"id": "megadebrid:link:def", "name": "Game.zip", "content_path": str(staged)},
+        files=["Game.zip"],
+    )
+    assert md.remove_download("megadebrid:link:def", delete_files=True) is True
+    assert not staged.exists()
+    assert md._ours(include_imported=True) == []
+
+
+def test_realdebrid_skips_imported_entries_and_resumes_deferred_select_all(tmp_path):
+    from romarr.downloaders import RealDebrid, RealDebridConfig
+
+    calls: list[tuple[str, str]] = []
+    select_calls = [0]
+
+    def handler(method, url, kw):
+        calls.append((method, url))
+        if url.endswith("/torrents/addMagnet"):
+            return _Reply({"id": "RD1"})
+        if url.endswith("/torrents/selectFiles/RD1"):
+            select_calls[0] += 1
+            if select_calls[0] == 1:
+                return _Reply({}, status=429, headers={"Retry-After": "1"})
+            return _Reply({}, status=204)
+        if url.endswith("/torrents/info/RD1"):
+            return _Reply({
+                "id": "RD1",
+                "filename": "Chrono.sfc",
+                "status": "waiting_files_selection" if select_calls[0] < 2 else "downloaded",
+                "links": ["https://rd/link1"],
+                "hash": "b" * 40,
+            })
+        if url.endswith("/unrestrict/link"):
+            return _Reply({"filename": "Chrono.sfc", "download": "https://cdn.rd/Chrono.sfc"})
+        if url.startswith("https://cdn.rd/"):
+            return _Reply(content=b"CHRONO")
+        return _Reply({})
+
+    client = RealDebrid(RealDebridConfig(api_token="tok", save_path=str(tmp_path)), session=_Session(handler))
+    assert client.add("magnet:?xt=urn:btih:" + "b" * 40) is True
+    # Cooldown hit on selectFiles during add -> recorded as select_all_pending
+    assert client._ours()[0].get("select_all_pending") is True
+    client._rate_limited_until = 0.0
+    client._clear_rate_limit()
+    # First sweep retries selectFiles {"files": "all"}
+    assert client.completed() == []
+    assert select_calls[0] == 2
+    # Second sweep sees status == downloaded and stages file
+    done = client.completed()
+    assert len(done) == 1
+    assert done[0]["_debrid_generation"] == 0
+
+    # Concurrent re-grab bumps generation to 1; retiring generation 0 must NOT retire generation 1
+    assert client._remember("RD1") is True
+    assert client.mark_imported("RD1", expected_generation=0) is False
+    assert len(client._ours()) == 1
+
+    # Retiring current generation 1 stops all further polling even if staged files are deleted
+    assert client.mark_imported("RD1", expected_generation=1) is True
+    import shutil
+    shutil.rmtree(tmp_path / "Chrono.sfc")
+    calls_before = len(calls)
+    assert client.completed() == []
+    assert len(calls) == calls_before
+
+
+def test_split_zip_single_file_entry_and_nested_archive_inside_split_dir(tmp_path):
+    # Inner ZIP holding SNES ROM, wrapped inside an outer split .zip.001 + .zip.002
+    inner_buf = io.BytesIO()
+    rom_data = b"METROID" * 512
+    with zipfile.ZipFile(inner_buf, "w", compression=zipfile.ZIP_STORED) as inner_zf:
+        inner_zf.writestr("Super Metroid (USA).sfc", rom_data)
+
+    outer_buf = io.BytesIO()
+    with zipfile.ZipFile(outer_buf, "w", compression=zipfile.ZIP_STORED) as outer_zf:
+        outer_zf.writestr("inner.zip", inner_buf.getvalue())
+    raw = outer_buf.getvalue()
+
+    dl = tmp_path / "dl"
+    dl.mkdir()
+    v1 = dl / "bundle.zip.001"
+    v2 = dl / "bundle.zip.002"
+    v1.write_bytes(raw[: len(raw) // 2])
+    v2.write_bytes(raw[len(raw) // 2 :])
+
+    # 1. Directory import with nested archive inside split ZIP
+    res_dir = import_rom(dl, resolve("snes"), tmp_path / "lib_dir")
+    assert len(res_dir) == 1 and res_dir[0].ok, res_dir
+    assert res_dir[0].destination.read_bytes() == rom_data
+
+    # 2. Direct single-file entry import_rom(Path("bundle.zip.001")) discovers .002
+    res_single = import_rom(v1, resolve("snes"), tmp_path / "lib_single")
+    assert len(res_single) == 1 and res_single[0].ok, res_single
+    assert res_single[0].destination.read_bytes() == rom_data
+
+
+def test_nntp_unpack_enforces_streaming_byte_budget_and_isolates_collisions(tmp_path):
+    # 1. Decompression byte budget triggers ArticleMissingError before disk exhaustion
+    bomb_dir = tmp_path / "bomb"
+    bomb_dir.mkdir()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("huge.bin", b"\x00" * (256 * 1024))
+    raw = buf.getvalue()
+    (bomb_dir / "big.zip.001").write_bytes(raw[: len(raw) // 2])
+    (bomb_dir / "big.zip.002").write_bytes(raw[len(raw) // 2 :])
+
+    with pytest.raises(ArticleMissingError, match="limit"):
+        _unpack_usenet_archives(bomb_dir, max_total_bytes=4096, max_member_bytes=4096)
+    # Source volumes are NOT deleted on failed unpack
+    assert (bomb_dir / "big.zip.001").exists()
+
+    # 2. Collision preserves sibling CUE + BIN descriptor names in an isolated subdir
+    col_dir = tmp_path / "collide"
+    col_dir.mkdir()
+    (col_dir / "track.bin").write_bytes(b"EXISTING_TRACK")
+    disc_buf = io.BytesIO()
+    with zipfile.ZipFile(disc_buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("Game.cue", 'FILE "track.bin" BINARY\n  TRACK 01 MODE1/2352\n')
+        zf.writestr("track.bin", b"NEW_DISC_TRACK")
+    disc_raw = disc_buf.getvalue()
+    (col_dir / "disc.zip.001").write_bytes(disc_raw[: len(disc_raw) // 2])
+    (col_dir / "disc.zip.002").write_bytes(disc_raw[len(disc_raw) // 2 :])
+
+    assert _unpack_usenet_archives(col_dir) == 1
+    assert (col_dir / "track.bin").read_bytes() == b"EXISTING_TRACK"
+    iso_dir = col_dir / "disc"
+    assert (iso_dir / "Game.cue").is_file()
+    assert (iso_dir / "track.bin").read_bytes() == b"NEW_DISC_TRACK"
+
+
+def test_nntp_unpack_catches_generic_numbered_gap_and_gap_beside_valid_set(tmp_path):
+    # Generic .001 + .003 with ZIP magic (missing .002)
+    g1 = tmp_path / "generic_gap"
+    g1.mkdir()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("a.sfc", b"A" * 512)
+    raw = buf.getvalue()
+    (g1 / "release.001").write_bytes(raw[:100])
+    (g1 / "release.003").write_bytes(raw[100:])
+    with pytest.raises(ArticleMissingError, match="incomplete split archive"):
+        _unpack_usenet_archives(g1)
+
+    # Valid split set sitting beside an incomplete leftover .zip.003 must still raise
+    g2 = tmp_path / "mixed_gap"
+    g2.mkdir()
+    (g2 / "good.zip.001").write_bytes(raw[: len(raw) // 2])
+    (g2 / "good.zip.002").write_bytes(raw[len(raw) // 2 :])
+    (g2 / "broken.zip.003").write_bytes(b"orphan")
+    with pytest.raises(ArticleMissingError, match="broken.zip.003"):
+        _unpack_usenet_archives(g2)
+
+
+def test_nntp_local_write_failure_is_not_release_fault(tmp_path, monkeypatch):
+    job_dir = tmp_path / "io_fail"
+    job_dir.mkdir()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("Game.sfc", b"DATA" * 128)
+    raw = buf.getvalue()
+    (job_dir / "pack.zip.001").write_bytes(raw[: len(raw) // 2])
+    (job_dir / "pack.zip.002").write_bytes(raw[len(raw) // 2 :])
+
+    import os as _os
+    real_replace = _os.replace
+
+    def fail_replace(src, dst):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(_os, "replace", fail_replace)
+    try:
+        with pytest.raises(NntpError) as exc_info:
+            _unpack_usenet_archives(job_dir)
+        assert not isinstance(exc_info.value, ArticleMissingError)
+    finally:
+        monkeypatch.setattr(_os, "replace", real_replace)
+
+
+def test_nntp_defers_unpack_for_malware_scan_and_protects_recovered_names(tmp_path):
+    # 1. Recovered yEnc name 'Game.sfc' must not be overwritten by later NZB entry 'Game.sfc'
+    # 2. When malware_scan_enabled_provider() is True, archive stays intact until unpack_after_scan()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("Bundled.sfc", b"BUNDLED_ROM")
+    raw = buf.getvalue()
+    p1 = raw[: len(raw) // 2]
+    p2 = raw[len(raw) // 2 :]
+
+    articles = {
+        "<m1@test>": _encode_yenc_segment(b"FROM_OBFUSCATED", "Game.sfc"),
+        "<m2@test>": _encode_yenc_segment(b"FROM_SUBJECT", "Game.sfc"),
+        "<m3@test>": _encode_yenc_segment(p1, "bundle.zip.001"),
+        "<m4@test>": _encode_yenc_segment(p2, "bundle.zip.002"),
+    }
+    nzb = """<?xml version="1.0" encoding="UTF-8"?>
+<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
+  <file subject="a1b2c3d4e5f6 (1/1)">
+    <segments><segment bytes="15" number="1">m1@test</segment></segments>
+  </file>
+  <file subject='Release "Game.sfc" yEnc (1/1)'>
+    <segments><segment bytes="12" number="1">m2@test</segment></segments>
+  </file>
+  <file subject="bundle.zip.001 (1/1)">
+    <segments><segment bytes="100" number="1">m3@test</segment></segments>
+  </file>
+  <file subject="bundle.zip.002 (1/1)">
+    <segments><segment bytes="100" number="1">m4@test</segment></segments>
+  </file>
+</nzb>"""
+    srv = _MockNntpServer(articles, username="", password="")
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = BuiltinNzbClient(BuiltinNzbConfig(
+            host="127.0.0.1", port=srv.server_address[1], use_ssl=False,
+            connections=2, save_path=str(tmp_path / "dl"),
+        ))
+        client.malware_scan_enabled_provider = lambda: True
+        assert client.add(nzb, name="Scan First") is True
+        _wait_until(lambda: len(client.completed()) == 1, timeout=6.0)
+        done = client.completed()[0]
+        assert done["needs_unpack"] is True
+        job_dir = Path(done["content_path"])
+
+        # Both Game.sfc payloads survived without overwriting each other!
+        sfc_contents = sorted(p.read_bytes() for p in job_dir.glob("Game*.sfc"))
+        assert sfc_contents == [b"FROM_OBFUSCATED", b"FROM_SUBJECT"]
+
+        # Original archive volumes are still intact before malware gate clears them
+        assert (job_dir / "bundle.zip.001").is_file()
+        assert not (job_dir / "Bundled.sfc").exists()
+
+        # After malware scan clears the original volumes, unpack_after_scan extracts cleanly
+        assert client.unpack_after_scan(done["id"], job_dir) == 1
+        assert (job_dir / "Bundled.sfc").read_bytes() == b"BUNDLED_ROM"
+        assert not (job_dir / "bundle.zip.001").exists()
+        assert client.completed()[0]["needs_unpack"] is False
+    finally:
+        srv.shutdown()
+        srv.server_close()

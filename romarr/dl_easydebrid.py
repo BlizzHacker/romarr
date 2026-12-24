@@ -317,6 +317,9 @@ class EasyDebrid(DebridClient):
         key = self._selection_key(entry)
         return f"easydebrid:{ident}:{key}" if key else f"easydebrid:{ident}"
 
+    def _job_id_for_entry(self, entry) -> str:
+        return self._job_id(self._entry_id(entry), entry)
+
     def _failed_job_id(self, entry) -> str:
         return self._job_id(self._entry_id(entry), entry)
 

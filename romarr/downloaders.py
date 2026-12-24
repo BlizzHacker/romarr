@@ -34,6 +34,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import socket
 import secrets
 import tempfile
@@ -3039,11 +3040,17 @@ class DebridClient:
     def _ledger_path(self) -> Path:
         return Path(self._config.save_path) / self.LEDGER
 
-    def _ours(self) -> list:
+    def _ours(self, *, include_imported: bool = False) -> list:
         try:
-            return list(json.loads(self._ledger_path().read_text()))
+            entries = list(json.loads(self._ledger_path().read_text()))
         except (OSError, ValueError):
             return []
+        if include_imported:
+            return entries
+        return [
+            entry for entry in entries
+            if not (isinstance(entry, dict) and entry.get("imported"))
+        ]
 
     @staticmethod
     def _entry_id(entry) -> str:
@@ -3084,13 +3091,12 @@ class DebridClient:
                 )
                 if existing_idx is not None:
                     existing = entries[existing_idx]
-                    if not (isinstance(existing, dict)
-                            and (existing.get("imported") or existing.get("failed"))):
-                        self._invalidate_poll_cache()
-                        return True
-                    revived = {k: v for k, v in existing.items()
+                    prev_gen = int(existing.get("generation") or 0) if isinstance(existing, dict) else 0
+                    base = existing if isinstance(existing, dict) else {"id": str(existing)}
+                    revived = {k: v for k, v in base.items()
                                if k not in ("imported", "failed")}
                     revived.update(extra)
+                    revived["generation"] = prev_gen + 1
                     entries[existing_idx] = revived
                 else:
                     entries.append({"id": str(item_id), **extra} if extra else str(item_id))
@@ -3110,8 +3116,13 @@ class DebridClient:
                     with suppress(OSError):
                         tmp.unlink(missing_ok=True)
 
-    def mark_imported(self, download_id: str) -> bool:
-        """Mark an imported ledger job so ROMarr stops polling or re-fetching it."""
+    def mark_imported(self, download_id: str, *, expected_generation: int | None = None) -> bool:
+        """Mark an imported ledger job so ROMarr stops polling or re-fetching it.
+
+        When `expected_generation` is given, only retire the matching submission
+        generation so a concurrent re-grab of the same torrent is never retired
+        by an older import completing.
+        """
         raw_id = str(download_id or "").strip()
         if not raw_id:
             return False
@@ -3126,6 +3137,9 @@ class DebridClient:
                 for i, entry in enumerate(entries):
                     if self._job_id_for_entry(entry) == raw_id:
                         base = entry if isinstance(entry, dict) else {"id": str(entry)}
+                        if (expected_generation is not None
+                                and int(base.get("generation") or 0) != int(expected_generation)):
+                            continue
                         if not base.get("imported"):
                             entries[i] = {**base, "imported": True}
                             changed = True
@@ -3502,13 +3516,23 @@ class DebridClient:
         """Job IDs already imported into the library that must not be polled again."""
         return {
             self._job_id_for_entry(entry)
-            for entry in self._ours()
+            for entry in self._ours(include_imported=True)
             if isinstance(entry, dict) and entry.get("imported")
         }
+
+    def _entry_generations(self) -> dict[str, int]:
+        """Return `{job_id: generation}` for active ledger entries."""
+        out: dict[str, int] = {}
+        for entry in self._ours():
+            job_id = self._job_id_for_entry(entry)
+            if job_id:
+                out[job_id] = int(entry.get("generation") or 0) if isinstance(entry, dict) else 0
+        return out
 
     def _cached_completed_rows(self) -> dict[str, dict]:
         """Return locally cached completed rows whose fetched files still exist without collisions."""
         imported_ids = self._imported_job_ids()
+        generations = self._entry_generations()
         verified: dict[str, dict] = {}
         for entry in self._read_fetched_cache().values():
             row = entry.get("row")
@@ -3530,7 +3554,10 @@ class DebridClient:
             if not target.is_dir():
                 continue
             if all((target / name).is_file() for name in names):
-                verified[str(target)] = dict(row)
+                enriched = dict(row)
+                if row_id and row_id in generations:
+                    enriched["_debrid_generation"] = generations[row_id]
+                verified[str(target)] = enriched
         return verified
 
     def _expected_filenames(self, links: list, target, *, fetch: bool = True) -> list[str] | None:
@@ -3602,6 +3629,7 @@ class DebridClient:
         if timeout is not None:
             self._set_probe_deadline(time.monotonic() + max(0.0, float(timeout)))
         try:
+            generations = self._entry_generations()
             for entry in self._finished():
                 job = entry if isinstance(entry, _DebridJob) else _DebridJob(*entry)
                 links = job.links
@@ -3614,13 +3642,16 @@ class DebridClient:
                         row["hash"] = str(job.info_hash)
                     if job.job_id:
                         row["id"] = job.job_id
+                        if job.job_id in generations:
+                            row["_debrid_generation"] = generations[job.job_id]
                     if fetch and links:
                         recorded = self._recorded_links_for(target)
                         files = [recorded.get(self._link_key(link), "") for link in links]
                         if (len(files) == len(links) and all(files)
                                 and len({os.path.normcase(f) for f in files}) == len(files)):
+                            cache_row = {k: v for k, v in row.items() if k != "_debrid_generation"}
                             self._update_fetched_cache(
-                                target, completed_row=row, files=files,
+                                target, completed_row=cache_row, files=files,
                             )
                     out.append(row)
                     seen_paths.add(str(target))
@@ -3802,8 +3833,13 @@ class RealDebrid(DebridClient):
         if not torrent_id:
             return False
         # Without file selection the torrent sits in "waiting_files" forever.
-        self._post(f"/torrents/selectFiles/{torrent_id}", {"files": "all"})
-        self._remember(str(torrent_id))
+        # If a transient error or rate-limit cooldown prevents selectFiles right
+        # after addMagnet, record `select_all_pending` so `_finished()` retries it.
+        picked = self._post(f"/torrents/selectFiles/{torrent_id}", {"files": "all"})
+        if picked is None:
+            self._remember(str(torrent_id), select_all_pending=True)
+        else:
+            self._remember(str(torrent_id))
         self.last_job_id = str(torrent_id)
         return True
 
@@ -3847,7 +3883,7 @@ class RealDebrid(DebridClient):
             outcome = None
         if outcome is False:
             self.last_error = "the selected collection path did not match a Real-Debrid file"
-            if not any(self._entry_id(e) == torrent_id for e in self._ours()) \
+            if not any(self._entry_id(e) == torrent_id for e in self._ours(include_imported=True)) \
                     and not self._delete_torrent(torrent_id):
                 self.last_error += ", and ROMarr could not remove the torrent from Real-Debrid"
             return False
@@ -3931,12 +3967,17 @@ class RealDebrid(DebridClient):
                 continue
             torrent_id = self._entry_id(entry)
             info = self._get(f"/torrents/info/{torrent_id}")
-            if (info and info.get("status") == "waiting_files_selection"
-                    and isinstance(entry, dict) and entry.get("select")):
-                # Recorded before Real-Debrid had listed the collection's files.
-                if self._select_collection_file(torrent_id, entry) is False:
-                    self._fail_selection(torrent_id, entry)
-                continue
+            if info and info.get("status") == "waiting_files_selection":
+                if isinstance(entry, dict) and entry.get("select"):
+                    # Recorded before Real-Debrid had listed the collection's files.
+                    if self._select_collection_file(torrent_id, entry) is False:
+                        self._fail_selection(torrent_id, entry)
+                    continue
+                if isinstance(entry, dict) and entry.get("select_all_pending"):
+                    picked = self._post(f"/torrents/selectFiles/{torrent_id}", {"files": "all"})
+                    if picked is not None:
+                        self._update_entry(torrent_id, None, select_all_pending=False)
+                    continue
             if not info or info.get("status") != "downloaded":
                 continue
             out.append(_DebridJob(

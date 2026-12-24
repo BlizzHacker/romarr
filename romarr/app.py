@@ -3272,6 +3272,10 @@ class ROMarr:
             client = build_client(cfg)
         if client is not None and hasattr(client, "allowed_origins_provider"):
             client.allowed_origins_provider = self._nzb_allowed_origins
+        if client is not None and hasattr(client, "malware_scan_enabled_provider"):
+            client.malware_scan_enabled_provider = lambda: any(
+                self.store.settings.get(key) for key in self._SCANNER_KEYS
+            )
         if isinstance(client, (QBittorrent, Transmission)):
             client._selection_lock = self._collection_source_lock
             client.owned_torrents_provider = lambda: {
@@ -17341,6 +17345,40 @@ class ROMarr:
                     queue_item.platform = platform.slug
                 results.append(refused)
                 continue
+            unpack_hook = getattr(source_client, "unpack_after_scan", None)
+            if callable(unpack_hook) and torrent.get("needs_unpack"):
+                from .nntp import ArticleMissingError, NntpError
+                job_id_for_unpack = str(torrent.get("id") or (queue_item.download_id if queue_item else "") or "")
+                try:
+                    unpacked = unpack_hook(job_id_for_unpack, path)
+                except ArticleMissingError as err:
+                    detail = str(err)
+                    if queue_item is not None:
+                        queue_item.state = "import-failed"
+                        queue_item.release_fault = True
+                        queue_item.detail = detail
+                    self.store.record(Event(kind="failed", game=queue_item.game if queue_item else name,
+                                            platform=platform.slug, detail=detail))
+                    results.append({"name": name, "ok": False, "reason": detail})
+                    continue
+                except (NntpError, OSError) as err:
+                    detail = str(err)
+                    if queue_item is not None:
+                        queue_item.state = "import-failed"
+                        queue_item.release_fault = False
+                        queue_item.detail = detail
+                    self.store.record(Event(kind="failed", game=queue_item.game if queue_item else name,
+                                            platform=platform.slug, detail=detail))
+                    results.append({"name": name, "ok": False, "reason": detail})
+                    continue
+                if unpacked > 0:
+                    refused = self._virus_check(path, name, platform, queue_item, notify=notify)
+                    if refused is not None:
+                        self._forget_review_stamp(queue_item, path)
+                        if platform_inferred and queue_item is not None and queue_item.state == "import-failed":
+                            queue_item.platform = platform.slug
+                        results.append(refused)
+                        continue
             # A reviewed selection is validated below before its NUPs are gated.
             if not (queue_item and queue_item.import_intent):
                 platform, held = self._nup_gate(path, name, platform, queue_item,
@@ -17603,8 +17641,22 @@ class ROMarr:
                     self._note_import_success(queue_item.game, queue_item.platform)
                     marker = getattr(source_client, "mark_imported", None)
                     done_id = str(queue_item.download_id or torrent.get("id") or "").strip()
-                    if callable(marker) and done_id:
+                    with self._lock:
+                        still_owned = any(q is queue_item for q in self.queue)
+                        replaced_by_active = any(
+                            q is not queue_item
+                            and str(q.download_id or "").strip() == done_id
+                            and q.state not in ("imported", "import-failed")
+                            for q in self.queue
+                        )
+                    if callable(marker) and done_id and still_owned and not replaced_by_active:
                         try:
+                            gen = torrent.get("_debrid_generation")
+                            if gen is not None:
+                                marker(done_id, expected_generation=gen)
+                            else:
+                                marker(done_id)
+                        except TypeError:
                             marker(done_id)
                         except Exception as err:  # noqa: BLE001 - best-effort ledger retirement
                             log.warning("could not mark %r imported on %s: %s",

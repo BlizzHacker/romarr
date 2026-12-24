@@ -527,10 +527,39 @@ class _ZipSource(_Source):
         except (OSError, RuntimeError, zipfile.BadZipFile, KeyError, NotImplementedError):
             return None
 
-    def copy(self, name, destination):
-        with self._reader() as archive, archive.open(name) as src, \
-                open(destination, "wb") as dst:
-            shutil.copyfileobj(src, dst)
+    def member_size(self, name) -> int | None:
+        try:
+            with self._reader() as archive:
+                return int(archive.getinfo(name).file_size)
+        except (OSError, RuntimeError, zipfile.BadZipFile, KeyError):
+            return None
+
+    def copy(self, name, destination, *, max_bytes: int | None = None) -> int:
+        if max_bytes is not None:
+            declared = self.member_size(name)
+            if declared is not None and declared > max_bytes:
+                raise ArchiveSizeLimitError(
+                    f"{name} expands to {declared} bytes, exceeding the {max_bytes}-byte limit"
+                )
+        written = 0
+        try:
+            with self._reader() as archive, archive.open(name) as src, \
+                    open(destination, "wb") as dst:
+                while True:
+                    chunk = src.read(65536)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if max_bytes is not None and written > max_bytes:
+                        raise ArchiveSizeLimitError(
+                            f"{name} exceeded the {max_bytes}-byte extraction limit"
+                        )
+                    dst.write(chunk)
+        except ArchiveSizeLimitError:
+            with contextlib.suppress(OSError):
+                Path(destination).unlink(missing_ok=True)
+            raise
+        return written
 
     def hash(self, name, suffix=""):
         """Hash one member as it decompresses, a chunk at a time."""
@@ -607,11 +636,59 @@ class _BsdtarSource(_Source):
         self._check_size(name, len(data))
         return data
 
-    def copy(self, name, destination):
-        with open(destination, "wb") as dst:
-            subprocess.run(self._extract_command(name), stdout=dst, check=True,
-                           timeout=600, stdin=subprocess.DEVNULL)
-        self._check_size(name, Path(destination).stat().st_size)
+    def member_size(self, name: str) -> int | None:
+        return None
+
+    def copy(self, name, destination, *, max_bytes: int | None = None) -> int:
+        if max_bytes is None:
+            with open(destination, "wb") as dst:
+                subprocess.run(self._extract_command(name), stdout=dst, check=True,
+                               timeout=600, stdin=subprocess.DEVNULL)
+            written = Path(destination).stat().st_size
+            self._check_size(name, written)
+            return written
+        declared = self.member_size(name)
+        if declared is not None and declared > max_bytes:
+            raise ArchiveSizeLimitError(
+                f"{name} expands to {declared} bytes, exceeding the {max_bytes}-byte limit"
+            )
+        written = 0
+        proc = subprocess.Popen(
+            self._extract_command(name),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+        )
+        try:
+            with open(destination, "wb") as dst:
+                if proc.stdout is None:
+                    raise RuntimeError(f"{Path(self.tool).name} stdout unavailable")
+                while True:
+                    chunk = proc.stdout.read(65536)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > max_bytes:
+                        proc.kill()
+                        raise ArchiveSizeLimitError(
+                            f"{name} exceeded the {max_bytes}-byte extraction limit"
+                        )
+                    dst.write(chunk)
+            proc.wait(timeout=self.STALL_TIMEOUT)
+        except BaseException:
+            if proc.poll() is None:
+                proc.kill()
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                proc.wait(timeout=5)
+            with contextlib.suppress(OSError):
+                Path(destination).unlink(missing_ok=True)
+            raise
+        if proc.returncode:
+            with contextlib.suppress(OSError):
+                Path(destination).unlink(missing_ok=True)
+            raise subprocess.CalledProcessError(proc.returncode, proc.args)
+        self._check_size(name, written)
+        return written
 
     #: Seconds `bsdtar` may go without producing a byte before `hash` gives
     #: up on the member. Not a deadline on the whole read: a 40 GB disc off a
@@ -830,6 +907,11 @@ class _RarToolSource(_BsdtarSource):
         return [self.rar.path, "-q", "-o", "-", "-i", str(self.archive),
                 str(self._indexes[name])]
 
+    def member_size(self, name: str) -> int | None:
+        if not self._sizes and not self._indexes:
+            self.names()
+        return self._sizes.get(name)
+
     def _check_size(self, name: str, written: int) -> None:
         """Raise when the bytes written differ from the size the listing gave."""
         expected = self._sizes.get(name)
@@ -848,21 +930,26 @@ class _SplitSevenZipSource(_RarToolSource):
 
 
 class _SplitZipSource(_Source):
-    """Concatenate `.zip.001` / `.001` split ZIP volumes into a bounded staged ZIP."""
+    """Concatenate `.zip.001` / `.001` split ZIP volumes into a bounded staged ZIP.
 
-    def __init__(self, volumes: list[Path], *, staging_budget: StagingBudget | None = None):
+    Outer split ZIP sets use their own `_MAX_MIXED_NESTED_BYTES` (32 GiB)
+    staging ceiling rather than consuming the smaller 512 MiB nested-archive
+    `StagingBudget`, so ordinary disc and PC bundles remain inspectable while
+    nested inner archives retain their stricter budget.
+    """
+
+    def __init__(self, volumes: list[Path], *, outer_max_bytes: int | None = None):
         self.volumes = list(volumes)
         self._tmpdir: Path | None = None
         self._inner: _Source | None = None
+        cap = _MAX_MIXED_NESTED_BYTES if outer_max_bytes is None else outer_max_bytes
         total = 0
         try:
             for vol in self.volumes:
                 size = vol.stat().st_size
                 total += size
-                if total > _MAX_MIXED_NESTED_BYTES:
-                    raise ValueError("split ZIP exceeds temporary staging safety limit")
-            if staging_budget is not None:
-                staging_budget.reserve(total)
+                if total > cap:
+                    raise ArchiveSizeLimitError("split ZIP exceeds outer staging safety limit")
             self._tmpdir = Path(tempfile.mkdtemp(prefix="romarr-splitzip-"))
             staged = self._tmpdir / "combined.zip"
             with open(staged, "wb") as dst:
@@ -889,14 +976,17 @@ class _SplitZipSource(_Source):
     def names(self):
         return self._inner.names()
 
+    def member_size(self, name):
+        return self._inner.member_size(name)
+
     def read(self, name):
         return self._inner.read(name)
 
     def head(self, name, size):
         return self._inner.head(name, size)
 
-    def copy(self, name, destination):
-        self._inner.copy(name, destination)
+    def copy(self, name, destination, *, max_bytes: int | None = None):
+        return self._inner.copy(name, destination, max_bytes=max_bytes)
 
     def hash(self, name, suffix=""):
         return self._inner.hash(name, suffix)
@@ -908,13 +998,11 @@ class _SplitZipSource(_Source):
 def _split_archive_source(
     first: Path,
     volumes: list[Path],
-    *,
-    staging_budget: StagingBudget | None = None,
 ) -> _Source:
     """Open a split `.7z.001`, `.zip.001`, `.001`, or spanned `.zip`+`.z01` set."""
     kind = _split_archive_kind(first)
     if kind == "zip" and not any(re.fullmatch(r".+\.z\d{2}", v.name.lower()) for v in volumes[1:]):
-        return _SplitZipSource(volumes, staging_budget=staging_budget)
+        return _SplitZipSource(volumes)
     tool = seven_zip_path()
     if tool is None:
         raise MissingArchiveTool(
@@ -923,6 +1011,33 @@ def _split_archive_source(
             "Install 7-Zip or use the official ROMarr container image, which ships 7zz."
         )
     return _SplitSevenZipSource(first, RarTool("7z", tool), volumes)
+
+
+def _companion_volumes_for(download: Path, member_paths=None) -> tuple[list[Path], str]:
+    """Discover permitted companion volumes for a single-file `.001`/RAR entry path."""
+    if member_paths is not None:
+        candidates = [Path(p) for p in member_paths if Path(p).is_file() and not Path(p).is_symlink()]
+        if download not in candidates:
+            candidates.append(download)
+    else:
+        try:
+            candidates = [
+                p for p in sorted(download.parent.iterdir())
+                if p.is_file() and not p.is_symlink()
+            ]
+        except OSError:
+            candidates = [download]
+    rar_groups, _ = rar_sets(candidates)
+    if download in rar_groups:
+        return rar_groups[download], "rar"
+    split_groups, _ = split_archive_sets(candidates)
+    if download in split_groups:
+        return split_groups[download], "split"
+    if _rar_signature(download):
+        return [download], "rar"
+    if _split_archive_kind(download):
+        return [download], "split"
+    return [download], ""
 
 
 class _PathSource(_Source):
@@ -1211,10 +1326,13 @@ class _DirectorySource(_PathSource):
                 continue
             try:
                 if entry in volume_sets:
-                    archive = _rar_source(entry, volume_sets[entry])
+                    archive = _maybe_wrap_mixed_nested(
+                        _rar_source(entry, volume_sets[entry]),
+                        self._platform, staging_budget=self._staging_budget)
                 elif entry in split_sets:
-                    archive = _split_archive_source(
-                        entry, split_sets[entry], staging_budget=self._staging_budget)
+                    archive = _maybe_wrap_mixed_nested(
+                        _split_archive_source(entry, split_sets[entry]),
+                        self._platform, staging_budget=self._staging_budget)
                 else:
                     archive = _source_for(
                         entry, self._platform, staging_budget=self._staging_budget)
@@ -1307,6 +1425,10 @@ class _DirectorySource(_PathSource):
 
 class MissingArchiveTool(Exception):
     """The download is in a format no installed tool can open."""
+
+
+class ArchiveSizeLimitError(ValueError):
+    """Raised when an archive member or extraction exceeds its byte budget."""
 
 
 class UnsupportedNestedArchive(Exception):
@@ -1585,11 +1707,12 @@ def _source_for(download: Path, platform: Platform | None = None, *,
         return _ZipSource(download)
     key = _rar_volume_key(download) if download.is_file() else None
     if key and key[0][0] == "num" and key[1] == 1:
-        if _rar_signature(download):
-            src = _rar_source(download, [download])
+        volumes, kind = _companion_volumes_for(download, member_paths)
+        if kind == "rar":
+            src = _rar_source(download, volumes)
             return _maybe_wrap_mixed_nested(src, platform, staging_budget=staging_budget)
-        if _split_archive_kind(download):
-            src = _split_archive_source(download, [download], staging_budget=staging_budget)
+        if kind == "split":
+            src = _split_archive_source(download, volumes)
             return _maybe_wrap_mixed_nested(src, platform, staging_budget=staging_budget)
     if download.is_file() and suffix == ".rar" and rar_tool() is not None:
         src = _RarToolSource(download, rar_tool())
