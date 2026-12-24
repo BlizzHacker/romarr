@@ -447,7 +447,7 @@ class _Source:
         """Where a member lies on disk as a file of its own, or None."""
         return None
 
-    def copy(self, name: str, destination: Path) -> None:
+    def copy(self, name: str, destination: Path, *, max_bytes: int | None = None) -> int:
         raise NotImplementedError
 
     def hash(self, name: str, suffix: str = "") -> dict | None:
@@ -1090,8 +1090,14 @@ class _PathSource(_Source):
         except OSError:
             return ()
 
-    def copy(self, name, destination):
+    def copy(self, name, destination, *, max_bytes: int | None = None) -> int:
         source = self.path if self.path.is_file() else self.path / name
+        if max_bytes is not None:
+            size = source.stat().st_size
+            if size > max_bytes:
+                raise ArchiveSizeLimitError(
+                    f"{name} is {size} bytes, exceeding the {max_bytes}-byte limit"
+                )
         # The source belongs to the download client.  Copy its bytes, not its
         # permission bits: propagating a client's private 0700/0600 mode made
         # the imported library file unreadable to the shared media group.
@@ -1127,10 +1133,11 @@ class _PathSource(_Source):
                         raise OSError(errno.ESTALE, "source changed while creating hardlink")
                     self.last_transfer = ("hardlink", "")
                     self.transfers[name] = self.last_transfer
-                    return
+                    return int(linked.st_size)
             self.last_transfer = ("copy", reason)
         shutil.copyfile(source, destination)
         self.transfers[name] = self.last_transfer
+        return int(Path(destination).stat().st_size)
 
 
 def _complete_nested_zip_sets(sets, read):
@@ -1268,12 +1275,12 @@ class _NestedZipSource(_Source):
         source, leaf = self._member_source(name)
         return source.hash_variants(leaf.member, suffix) if source else ()
 
-    def copy(self, name, destination):
+    def copy(self, name, destination, *, max_bytes: int | None = None) -> int:
         """Copy one selected leaf without changing its original download."""
         source, leaf = self._member_source(name)
         if source is None:
             raise ValueError(f"nested ZIP member no longer exists: {name!r}")
-        source.copy(leaf.member, destination)
+        return source.copy(leaf.member, destination, max_bytes=max_bytes)
 
 
 class _DirectorySource(_PathSource):
@@ -1412,15 +1419,15 @@ class _DirectorySource(_PathSource):
         source, member = self.members[name]
         return super().hash_variants(member, suffix) if source is self else source.hash_variants(member, suffix)
 
-    def copy(self, name, destination):
+    def copy(self, name, destination, *, max_bytes: int | None = None) -> int:
         """Extract archive members and record that they cannot be hardlinked."""
         source, member = self.members[name]
         if source is self:
-            super().copy(member, destination)
-        else:
-            source.copy(member, destination)
-            self.last_transfer = ("extracted", "archive members require extraction")
-            self.transfers[name] = self.last_transfer
+            return super().copy(member, destination, max_bytes=max_bytes)
+        written = source.copy(member, destination, max_bytes=max_bytes)
+        self.last_transfer = ("extracted", "archive members require extraction")
+        self.transfers[name] = self.last_transfer
+        return written
 
 
 class MissingArchiveTool(Exception):
@@ -1559,16 +1566,15 @@ class _MixedNestedArchiveSource(_Source):
         source = self.outer if kind == "outer" else self._inner_sources[key]
         return source.head(real_name, size)
 
-    def copy(self, name: str, destination: Path) -> None:
+    def copy(self, name: str, destination: Path, *, max_bytes: int | None = None) -> int:
         self._build_index()
         entry = self._index.get(name)
         if entry is None:
             raise KeyError(f"Member not found in mixed archive: {name}")
         kind, key, real_name = entry
         if kind == "outer":
-            self.outer.copy(real_name, destination)
-        else:
-            self._inner_sources[key].copy(real_name, destination)
+            return self.outer.copy(real_name, destination, max_bytes=max_bytes)
+        return self._inner_sources[key].copy(real_name, destination, max_bytes=max_bytes)
 
     def close(self) -> None:
         for src in list(self._inner_sources.values()):

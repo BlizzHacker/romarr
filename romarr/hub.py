@@ -1683,9 +1683,23 @@ def search(query: str, platform: str | None = None, limit: int = 25,
             if direct is not None:
                 return direct
             # Strip parenthetical/bracketed qualifiers like "(Decrypted)", "(BigEndian)",
-            # "[T-En] Collection", "[zstd-19-128k]" and test hyphen/ampersand segments.
-            cleaned = re.sub(r"\s*(?:\([^)]*\)|\[[^\]]*\])", "", folder).strip()
-            cleaned = re.sub(r"\s+collection$", "", cleaned, flags=re.I).strip()
+            # "[T-En] Collection", "[zstd-19-128k]" in O(N) without regex backtracking.
+            out_chars: list[str] = []
+            depth_p = depth_b = 0
+            for ch in folder:
+                if ch == "(":
+                    depth_p += 1
+                elif ch == ")" and depth_p > 0:
+                    depth_p -= 1
+                elif ch == "[":
+                    depth_b += 1
+                elif ch == "]" and depth_b > 0:
+                    depth_b -= 1
+                elif depth_p == 0 and depth_b == 0:
+                    out_chars.append(ch)
+            cleaned = " ".join("".join(out_chars).split())
+            if cleaned.lower().endswith(" collection"):
+                cleaned = cleaned[:-len(" collection")].rstrip()
             candidates: list[str] = []
             if cleaned and cleaned != folder:
                 candidates.append(cleaned)
