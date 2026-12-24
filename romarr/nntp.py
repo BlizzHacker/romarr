@@ -10,6 +10,7 @@ permanent missing-article (`430`) retirement via `failed_jobs()`.
 from __future__ import annotations
 
 import concurrent.futures
+import hashlib
 import logging
 import os
 import re
@@ -17,6 +18,8 @@ import secrets
 import shutil
 import socket
 import ssl
+import struct
+import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
@@ -44,13 +47,446 @@ log = logging.getLogger(__name__)
 MAX_NZB_BYTES = 32 * 1024 * 1024
 
 _QUOTED_SUBJECT_RE = re.compile(r'"([^"]+)"')
+_KNOWN_EXT_PATTERN = (
+    r"(?:zip|7z|rar|tar|gz|bz2|xz|zst|iso|chd|rvz|gcz|wux|wua|wbfs|cso|pbp|pkg|vpk|"
+    r"nsp|xci|nsz|cia|3ds|cci|nds|sfc|smc|nes|gb|gbc|gba|n64|z64|v64|bin|cue|gdi|"
+    r"cdi|mds|mdf|img|ccd|xiso|rom|exe|msi|par2|sfv|nfo|nzb|rev|"
+    r"[r-z][0-9]{2}|[0-9]{3})"
+)
 _FILE_EXT_RE = re.compile(
-    r"([^\s/\\]+\.(?:zip|7z|rar|iso|chd|rvz|sfc|smc|nes|gb|gbc|gba|nds|n64|z64|bin|cue|rom|par2|nfo|nzb)"
-    r"(?:\.(?:[0-9]{2,4}|r[0-9]{2,3}|rev))?)(?=\s|$)",
+    rf"([^\s/\\]+\.{_KNOWN_EXT_PATTERN}"
+    r"(?:\.(?:[0-9]{2,4}|[r-z][0-9]{2}|rev))?)(?=\s|$)",
+    re.I,
+)
+_HAS_KNOWN_EXT_RE = re.compile(
+    rf"\.{_KNOWN_EXT_PATTERN}(?:\.(?:[0-9]{2,4}|[r-z][0-9]{2}|rev))?$",
     re.I,
 )
 _YENC_KV_RE = re.compile(r"\b([a-z0-9_]+)=([^\s]+)", re.I)
 _ENTITY_OR_DOCTYPE_RE = re.compile(r"<!(?:DOCTYPE|ENTITY)\b", re.I)
+_PAR2_MAGIC = b"PAR2\x00PKT"
+_PAR2_FILE_DESC = b"PAR 2.0\x00FileDesc"
+_MAX_UNPACK_PASSES = 2
+_MAX_UNPACK_FILES = 10_000
+_MAX_UNPACK_MEMBER_BYTES = 32 * 1024 * 1024 * 1024  # 32 GiB per extracted file
+_MAX_UNPACK_TOTAL_BYTES = 64 * 1024 * 1024 * 1024   # 64 GiB per Usenet job
+_USENET_CLEANUP_SUFFIXES = (".par2", ".sfv", ".rev")
+
+
+def _md5_head(path: Path, limit: int = 16384) -> bytes:
+    """Return the MD5 digest of the first `limit` bytes (PAR2 16k verification hash)."""
+    digest = hashlib.md5(usedforsecurity=False)  # NOSONAR - PAR2 spec mandates MD5 for FileDesc matching
+    with open(path, "rb") as fh:
+        digest.update(fh.read(limit))
+    return digest.digest()
+
+
+def _md5_file(path: Path) -> bytes:
+    """Return the full MD5 digest of `path` (PAR2 file identification hash)."""
+    digest = hashlib.md5(usedforsecurity=False)  # NOSONAR - PAR2 spec mandates MD5 for FileDesc matching
+    with open(path, "rb") as fh:
+        while True:
+            chunk = fh.read(1 << 20)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.digest()
+
+
+def _parse_par2_file_descriptions(par2_path: Path) -> list[tuple[int, bytes, bytes, str]]:
+    """Extract `(file_len, md5_16k, md5_full, safe_filename)` from PAR2 FileDesc packets."""
+    entries: list[tuple[int, bytes, bytes, str]] = []
+    try:
+        file_size = par2_path.stat().st_size
+        with open(par2_path, "rb") as fh:
+            pos = 0
+            while pos + 64 <= file_size:
+                fh.seek(pos)
+                header = fh.read(64)
+                if len(header) < 64:
+                    break
+                if header[:8] != _PAR2_MAGIC:
+                    # Scan forward in 64 KiB windows for the next PAR2 packet magic.
+                    idx = header.find(_PAR2_MAGIC, 1)
+                    if idx > 0:
+                        pos += idx
+                        continue
+                    fh.seek(pos + 56)
+                    window = fh.read(65536)
+                    if not window:
+                        break
+                    hit = window.find(_PAR2_MAGIC)
+                    if hit < 0:
+                        pos += 56 + max(1, len(window) - 7)
+                        continue
+                    pos += 56 + hit
+                    continue
+                pkt_len = struct.unpack("<Q", header[8:16])[0]
+                if pkt_len < 64 or pkt_len % 4 != 0 or pos + pkt_len > file_size:
+                    pos += 8
+                    continue
+                if header[48:64] == _PAR2_FILE_DESC and 120 < pkt_len <= 65536:
+                    body = fh.read(pkt_len - 64)
+                    if len(body) == pkt_len - 64:
+                        md5_full = body[16:32]
+                        md5_16k = body[32:48]
+                        target_len = struct.unpack("<Q", body[48:56])[0]
+                        raw_name = body[56:].rstrip(b"\x00").decode("utf-8", errors="replace")
+                        leaf = os.path.basename(raw_name.replace("\\", "/")).strip()
+                        clean = _safe_name(leaf, fallback="")
+                        if clean:
+                            entries.append((target_len, md5_16k, md5_full, clean))
+                pos += pkt_len
+    except OSError:
+        return entries
+    return entries
+
+
+def deobfuscate_par2(job_dir: Path) -> int:
+    """Rename obfuscated Usenet files in `job_dir` using PAR2 FileDesc packets."""
+    root = job_dir.resolve()
+    by_head: dict[tuple[int, bytes], list[tuple[bytes, str]]] = {}
+    for par2 in sorted(job_dir.glob("*.par2")) + sorted(job_dir.glob("*.PAR2")):
+        if not par2.is_file() or par2.is_symlink():
+            continue
+        for target_len, md5_16k, md5_full, clean in _parse_par2_file_descriptions(par2):
+            by_head.setdefault((target_len, md5_16k), []).append((md5_full, clean))
+    if not by_head:
+        return 0
+
+    renamed = 0
+    for item in sorted(job_dir.iterdir()):
+        if not item.is_file() or item.is_symlink() or item.suffix.lower() == ".par2":
+            continue
+        try:
+            size = item.stat().st_size
+            head_hash = _md5_head(item)
+        except OSError:
+            continue
+        candidates = by_head.get((size, head_hash))
+        if not candidates:
+            continue
+        chosen = ""
+        if len(candidates) == 1:
+            chosen = candidates[0][1]
+        else:
+            try:
+                full_hash = _md5_file(item)
+            except OSError:
+                continue
+            for md5_full, clean in candidates:
+                if md5_full == full_hash:
+                    chosen = clean
+                    break
+        if not chosen or chosen == item.name:
+            continue
+        target = (job_dir / chosen).resolve()
+        if not target.is_relative_to(root) or target.parent != root:
+            continue
+        if target.exists() and target != item.resolve():
+            continue
+        try:
+            os.replace(item, target)
+            renamed += 1
+        except OSError:
+            continue
+    return renamed
+
+
+def _unique_path(
+    directory: Path,
+    filename: str,
+    *,
+    reserved: set[str] | None = None,
+) -> Path:
+    """Return a non-colliding file/dir path inside `directory`."""
+    res = reserved or set()
+    candidate = directory / filename
+    if not candidate.exists() and filename.lower() not in res:
+        return candidate
+    stem, dot, ext = filename.rpartition(".")
+    counter = 2
+    while True:
+        alt = f"{stem}_{counter}.{ext}" if dot else f"{filename}_{counter}"
+        candidate = directory / alt
+        if not candidate.exists() and alt.lower() not in res:
+            return candidate
+        counter += 1
+
+
+def _archive_bundle_dir_name(filename: str) -> str:
+    """Derive a readable isolated subdirectory name from an archive volume name."""
+    low = filename.lower()
+    for pat in (r"\.part\d+\.rar$", r"\.(?:7z|zip|rar)\.\d{3}$", r"\.(?:rar|7z|zip|\d{3})$"):
+        m = re.search(pat, low)
+        if m:
+            stem = filename[:m.start()].strip(" ._-")
+            if stem:
+                return _safe_name(stem, fallback="unpacked")
+    return _safe_name(Path(filename).stem, fallback="unpacked")
+
+
+def _has_incomplete_split_bundle(files: list[Path], matched: set[Path]) -> str:
+    """Return an explanation if `files` holds leftover/gapped split archive volumes."""
+    from .library import _rar_signature, _split_archive_kind
+
+    leftovers: list[str] = []
+    generic_numbered: dict[tuple[Path, str], list[tuple[int, Path]]] = {}
+    for path in files:
+        if path in matched:
+            continue
+        low = path.name.lower()
+        if (re.fullmatch(r".+\.part\d+\.rar", low)
+                or re.fullmatch(r".+\.[r-z]\d\d", low)
+                or re.fullmatch(r".+\.(?:7z|zip|rar)\.\d{3}", low)
+                or re.fullmatch(r".+\.z\d{2}", low)):
+            leftovers.append(path.name)
+            continue
+        num_match = re.fullmatch(r"(.+)\.(\d{3})", low)
+        if num_match:
+            num = int(num_match.group(2))
+            if num >= 1:
+                generic_numbered.setdefault((path.parent, num_match.group(1)), []).append((num, path))
+    for group in generic_numbered.values():
+        group.sort(key=lambda item: item[0])
+        first_num, first_path = group[0]
+        if first_num == 1 and (_rar_signature(first_path) or _split_archive_kind(first_path)):
+            nums = [n for n, _ in group]
+            if nums != list(range(1, nums[-1] + 1)) or len(nums) > 1:
+                leftovers.extend(p.name for _, p in group)
+    if leftovers:
+        sample = ", ".join(leftovers[:3])
+        return (f"incomplete split archive bundle in Usenet download (missing companion "
+                f"volume for {sample})")
+    return ""
+
+
+def _prepare_usenet_filenames(job_dir: Path) -> None:
+    """Deobfuscate PAR2 names and sniff extensionless archive headers in `job_dir`."""
+    from .library import _rar_signature, _split_archive_kind
+
+    deobfuscate_par2(job_dir)
+    top_files = [p for p in sorted(job_dir.iterdir())
+                 if p.is_file() and not p.is_symlink() and not p.name.startswith(".")]
+    for item in top_files:
+        if _HAS_KNOWN_EXT_RE.search(item.name):
+            continue
+        if _rar_signature(item):
+            target = _unique_path(job_dir, f"{item.name}.rar")
+            with suppress(OSError):
+                os.replace(item, target)
+        elif _split_archive_kind(item) == "7z":
+            target = _unique_path(job_dir, f"{item.name}.7z")
+            with suppress(OSError):
+                os.replace(item, target)
+        elif _split_archive_kind(item) == "zip":
+            target = _unique_path(job_dir, f"{item.name}.zip")
+            with suppress(OSError):
+                os.replace(item, target)
+
+
+def _check_usenet_bundle_gaps(job_dir: Path) -> None:
+    """Raise `ArticleMissingError` if `job_dir` holds any gapped split archive."""
+    from .library import rar_sets, split_archive_sets
+
+    files = [p for p in sorted(job_dir.rglob("*"))
+             if p.is_file() and not p.is_symlink() and not p.name.startswith(".")]
+    rar_groups, rar_later = rar_sets(files)
+    split_groups, split_later = split_archive_sets(files)
+    matched = set(rar_groups) | rar_later | set(split_groups) | split_later
+    gap_error = _has_incomplete_split_bundle(files, matched)
+    if gap_error:
+        raise ArticleMissingError(gap_error)
+
+
+def _unpack_usenet_archives(
+    job_dir: Path,
+    cancel_ev: threading.Event | None = None,
+    *,
+    max_total_bytes: int = _MAX_UNPACK_TOTAL_BYTES,
+    max_member_bytes: int = _MAX_UNPACK_MEMBER_BYTES,
+) -> int:
+    """Unpack RAR and split-archive Usenet bundles inside `job_dir` safely.
+
+    Single `.zip` and `.7z` files are deliberately left intact so ROMarr's
+    importer can inspect them with full platform knowledge (keeping `.zip`/`.7z`
+    intact for Arcade/DOS/PS Vita while extracting them for cartridge/disc/PC).
+    Enforces per-member and per-job expanded-byte budgets while streaming, keeps
+    descriptor sibling names intact on collision via an isolated directory, and
+    distinguishes local I/O failures (`NntpError`, not release fault) from
+    corrupt/gapped/oversized archives (`ArticleMissingError`, release fault).
+    Returns the number of archive sets unpacked.
+    """
+    from .library import (
+        ArchiveSizeLimitError,
+        MissingArchiveTool,
+        is_safe_name,
+        open_archive,
+        rar_sets,
+        split_archive_sets,
+    )
+
+    root = job_dir.resolve()
+    _prepare_usenet_filenames(job_dir)
+
+    unpacked_sets = 0
+    total_extracted_bytes = 0
+    for _pass in range(_MAX_UNPACK_PASSES):
+        if cancel_ev is not None and cancel_ev.is_set():
+            raise NntpError("cancelled by user")
+        files = [p for p in sorted(job_dir.rglob("*"))
+                 if p.is_file() and not p.is_symlink() and not p.name.startswith(".")]
+        rar_groups, rar_later = rar_sets(files)
+        split_groups, split_later = split_archive_sets(files)
+        all_groups: list[tuple[Path, list[Path]]] = list(rar_groups.items()) + list(split_groups.items())
+        matched = set(rar_groups) | rar_later | set(split_groups) | split_later
+        gap_error = _has_incomplete_split_bundle(files, matched)
+        if not all_groups:
+            if gap_error:
+                raise ArticleMissingError(gap_error)
+            break
+
+        extracted_any_this_pass = False
+        for first, volumes in all_groups:
+            if cancel_ev is not None and cancel_ev.is_set():
+                raise NntpError("cancelled by user")
+            try:
+                stage = Path(tempfile.mkdtemp(prefix=".unpack-", dir=str(job_dir)))
+            except OSError as err:
+                raise NntpError(f"could not create unpack staging directory: {err}") from err
+            stage_root = stage.resolve()
+            try:
+                source = open_archive(first, volumes)
+                try:
+                    members = source.names()
+                    if len(members) > _MAX_UNPACK_FILES:
+                        raise ArticleMissingError(
+                            f"Usenet archive {first.name} exceeds {_MAX_UNPACK_FILES} member safety limit"
+                        )
+                    extracted = 0
+                    for member in members:
+                        if cancel_ev is not None and cancel_ev.is_set():
+                            raise NntpError("cancelled by user")
+                        norm = member.replace("\\", "/").lstrip("/")
+                        if not norm or norm.endswith("/") or not is_safe_name(norm, stage_root):
+                            continue
+                        dest = (stage_root / norm).resolve()
+                        if not dest.is_relative_to(stage_root) or dest == stage_root:
+                            continue
+                        remaining = max_total_bytes - total_extracted_bytes
+                        if remaining <= 0:
+                            raise ArchiveSizeLimitError(
+                                f"Usenet archive {first.name} exceeded the {max_total_bytes}-byte job unpack limit"
+                            )
+                        member_cap = min(max_member_bytes, remaining)
+                        try:
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                        except OSError as err:
+                            raise NntpError(f"local write error while unpacking {first.name}: {err}") from err
+                        written = source.copy(member, dest, max_bytes=member_cap)
+                        if not isinstance(written, int):
+                            written = dest.stat().st_size
+                        total_extracted_bytes += written
+                        if total_extracted_bytes > max_total_bytes:
+                            raise ArchiveSizeLimitError(
+                                f"Usenet archive {first.name} exceeded the {max_total_bytes}-byte job unpack limit"
+                            )
+                        extracted += 1
+                    if extracted == 0:
+                        raise ArticleMissingError(
+                            f"Usenet archive {first.name} produced no extractable files "
+                            "(it may be encrypted/password-protected or damaged)"
+                        )
+                finally:
+                    source.close()
+
+                # Move staged files into the volume's directory without breaking
+                # intra-archive sibling references (CUE/BIN, GDI, playlists,
+                # installers) or overwriting outer source volumes before cleanup:
+                # if any extracted path or intermediate parent collides with an
+                # existing file (including source volumes), isolate the ENTIRE
+                # archive payload inside a dedicated subdirectory with all
+                # relative names preserved.
+                target_base = first.parent.resolve()
+                if not target_base.is_relative_to(root):
+                    raise NntpError("archive target escapes download directory")
+                staged_files = [
+                    p for p in sorted(stage.rglob("*"))
+                    if p.is_file() and not p.is_symlink()
+                ]
+                has_collision = False
+                for staged_file in staged_files:
+                    rel = staged_file.relative_to(stage)
+                    cand = (target_base / rel).resolve()
+                    if not cand.is_relative_to(root):
+                        continue
+                    if cand.exists():
+                        has_collision = True
+                        break
+                    for parent_rel in rel.parents:
+                        if parent_rel == Path("."):
+                            continue
+                        cand_parent = (target_base / parent_rel).resolve()
+                        if cand_parent.exists() and not cand_parent.is_dir():
+                            has_collision = True
+                            break
+                    if has_collision:
+                        break
+                dest_root = (
+                    _unique_path(target_base, _archive_bundle_dir_name(first.name))
+                    if has_collision else target_base
+                )
+                try:
+                    for staged_file in staged_files:
+                        rel = staged_file.relative_to(stage)
+                        final_dest = (dest_root / rel).resolve()
+                        if not final_dest.is_relative_to(root):
+                            continue
+                        final_dest.parent.mkdir(parents=True, exist_ok=True)
+                        os.replace(staged_file, final_dest)
+                except OSError as err:
+                    raise NntpError(
+                        f"local write error while placing unpacked files for {first.name}: {err}"
+                    ) from err
+                # Only remove the consumed archive volumes once extraction and placement succeeded.
+                for vol in volumes:
+                    with suppress(OSError):
+                        vol.unlink(missing_ok=True)
+                unpacked_sets += 1
+                extracted_any_this_pass = True
+            except MissingArchiveTool as err:
+                raise NntpError(str(err)) from err
+            except ArchiveSizeLimitError as err:
+                raise ArticleMissingError(
+                    f"Usenet archive unpack refused for {first.name}: {err}"
+                ) from err
+            except NntpError:
+                raise
+            except OSError as err:
+                raise NntpError(
+                    f"local filesystem error while unpacking {first.name}: {err}"
+                ) from err
+            except Exception as err:  # noqa: BLE001
+                raise ArticleMissingError(
+                    f"Usenet archive unpack failed for {first.name}: {err}"
+                ) from err
+            finally:
+                shutil.rmtree(stage, ignore_errors=True)
+
+        if not extracted_any_this_pass:
+            break
+
+    # Final completeness verification so an incomplete/gapped archive sitting
+    # alongside a successfully unpacked set is never silently marked complete.
+    _check_usenet_bundle_gaps(job_dir)
+
+    if unpacked_sets > 0:
+        for clutter in list(job_dir.rglob("*")):
+            if (clutter.is_file() and not clutter.is_symlink()
+                    and clutter.suffix.lower() in _USENET_CLEANUP_SUFFIXES):
+                with suppress(OSError):
+                    clutter.unlink(missing_ok=True)
+    return unpacked_sets
 
 
 class NntpError(RuntimeError):
@@ -502,6 +938,7 @@ class BuiltinNzbClient:
             str(u).strip() for u in (*config.allowed_origins, *allowed_origins) if str(u).strip()
         )
         self.allowed_origins_provider: Callable[[], Iterable[str]] | None = None
+        self.malware_scan_enabled_provider: Callable[[], bool] | None = None
         self._ledger = _MdmLedger(Path(self._save_path or ".") / ".romarr-builtin-nzb.json")
         self._pool = concurrent.futures.ThreadPoolExecutor(
             max_workers=2,
@@ -879,6 +1316,15 @@ class BuiltinNzbClient:
             raise NntpError(str(last_exc or "NNTP segment failed"))
 
         part_files: list[Path] = []
+        # Reserve explicit subject filenames up front so an earlier obfuscated
+        # entry recovering a yEnc name can never collide with a later subject
+        # entry, and apply collision-safe placement to every finalized file.
+        explicit_subject_names = {
+            nf.filename.lower()
+            for nf in nzb_files
+            if _HAS_KNOWN_EXT_RE.search(nf.filename)
+        }
+        placed_names: set[str] = set()
         try:
             max_socks = min(
                 self._connections,
@@ -891,7 +1337,6 @@ class BuiltinNzbClient:
                 for nf in nzb_files:
                     if cancel_ev.is_set():
                         raise NntpError("cancelled by user")
-                    final_path = job_dir / nf.filename
                     part_path = job_dir / f".{nf.filename}.partial"
                     part_files.append(part_path)
                     is_par2 = nf.filename.lower().endswith(".par2")
@@ -899,6 +1344,7 @@ class BuiltinNzbClient:
                     seen_parts: set[int] = set()
                     expected_file_size: int | None = None
                     expected_parts: int | None = None
+                    yenc_name = ""
                     try:
                         with open(part_path, "wb") as out:
                             seg_iter = iter(nf.segments)
@@ -919,6 +1365,8 @@ class BuiltinNzbClient:
                                 )
                                 for fut in done:
                                     part = fut.result()
+                                    if not yenc_name and part.name:
+                                        yenc_name = part.name
                                     out.seek(max(0, part.begin - 1))
                                     out.write(part.data)
                                     ranges.append((part.begin, part.end))
@@ -944,6 +1392,18 @@ class BuiltinNzbClient:
                         self._verify_assembled_ranges(
                             ranges, expected_file_size, expected_parts, seen_parts,
                         )
+                        chosen_name = nf.filename
+                        reserved = placed_names
+                        if yenc_name and not _HAS_KNOWN_EXT_RE.search(nf.filename):
+                            safe_yenc = _safe_name(
+                                os.path.basename(yenc_name.replace("\\", "/")),
+                                fallback="",
+                            )
+                            if safe_yenc and _HAS_KNOWN_EXT_RE.search(safe_yenc):
+                                chosen_name = safe_yenc
+                                reserved = placed_names | explicit_subject_names
+                        final_path = _unique_path(job_dir, chosen_name, reserved=reserved)
+                        placed_names.add(final_path.name.lower())
                         os.replace(part_path, final_path)
                         part_files.remove(part_path)
                     except ArticleMissingError:
@@ -955,11 +1415,23 @@ class BuiltinNzbClient:
 
             if cancel_ev.is_set():
                 raise NntpError("cancelled by user")
+            defer_unpack = bool(
+                callable(self.malware_scan_enabled_provider)
+                and self.malware_scan_enabled_provider()
+            )
+            if defer_unpack:
+                # Preserve original archive volumes untouched until ROMarr's
+                # fail-closed malware gate scans them in `import_completed()`.
+                _prepare_usenet_filenames(job_dir)
+                _check_usenet_bundle_gaps(job_dir)
+            else:
+                _unpack_usenet_archives(job_dir, cancel_ev=cancel_ev)
             self._ledger.update(job_id, {
                 "status": "complete",
                 "content_path": str(job_dir),
                 "save_path": str(job_dir),
                 "downloaded": downloaded,
+                "needs_unpack": defer_unpack,
             })
         except ArticleMissingError as err:
             if not cancel_ev.is_set():
@@ -983,6 +1455,16 @@ class BuiltinNzbClient:
             self._drain_idle_conns()
             clear_job_control(self._ledger.path, job_id, ctrl)
 
+    def unpack_after_scan(self, job_id: str, job_dir: Path) -> int:
+        """Unpack deferred Usenet archives only after ROMarr's malware gate cleared them."""
+        row = self._ledger.get(job_id)
+        if row is not None and not row.get("needs_unpack"):
+            return 0
+        unpacked = _unpack_usenet_archives(Path(job_dir))
+        if row is not None:
+            self._ledger.update(job_id, {"needs_unpack": False})
+        return unpacked
+
     def completed(self, timeout: float | None = None) -> list[dict]:
         """Return completed NZB job directories ready for ROMarr import."""
         del timeout
@@ -996,6 +1478,7 @@ class BuiltinNzbClient:
                 "save_path": row.get("save_path", ""),
                 "state": "complete",
                 "size": int(row.get("size") or 0),
+                "needs_unpack": bool(row.get("needs_unpack", False)),
             }
             for row in self._ledger.rows()
             if row.get("status") == "complete" and row.get("content_path")

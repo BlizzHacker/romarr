@@ -377,6 +377,9 @@ class HighWay(DebridClient):
         self._submission.job_id = f"highway:{key}"
         return True
 
+    def _job_id_for_entry(self, entry) -> str:
+        return f"highway:{self._entry_id(entry)}"
+
     def _finished(self) -> list[_DebridJob]:
         """Every recorded link that has not failed for good.
 

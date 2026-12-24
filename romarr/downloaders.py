@@ -34,6 +34,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import socket
 import secrets
 import tempfile
@@ -2893,6 +2894,9 @@ class DebridClient:
         self._probe_state = threading.local()
         self._fetched_lock = threading.RLock()
         self._fetched_local: dict[str, dict] = {}
+        self._rate_limit_lock = threading.Lock()
+        self._rate_limited_until: float = 0.0
+        self._rate_limit_streak: int = 0
 
     @property
     def configured(self) -> bool:
@@ -2929,9 +2933,52 @@ class DebridClient:
             return base
         return min(base, max(0.01, deadline - time.monotonic()))
 
+    def _invalidate_poll_cache(self) -> None:
+        """Clear any short-lived listing cache after ledger changes."""
+
+    def _is_rate_limited(self) -> bool:
+        """True while backing off after HTTP 429 or an explicit rate-limit refusal."""
+        lock = getattr(self, "_rate_limit_lock", None)
+        if lock is None:
+            return False
+        with lock:
+            return time.monotonic() < getattr(self, "_rate_limited_until", 0.0)
+
+    def _note_rate_limit(self, response=None) -> float:
+        """Record a rate-limit response and pause polling via Retry-After or backoff."""
+        retry_after: float | None = retry_after_seconds(response) if response is not None else None
+        self._last_api_error = True
+        lock = getattr(self, "_rate_limit_lock", None)
+        if lock is None:
+            return max(5.0, min(600.0, retry_after or 30.0))
+        with lock:
+            streak = getattr(self, "_rate_limit_streak", 0)
+            if retry_after is not None and retry_after > 0:
+                delay = max(5.0, min(600.0, retry_after))
+            else:
+                delay = min(300.0, 30.0 * (2 ** min(streak, 4)))
+            self._rate_limit_streak = streak + 1
+            self._rate_limited_until = max(
+                getattr(self, "_rate_limited_until", 0.0),
+                time.monotonic() + delay,
+            )
+        log.warning("%s rate-limited (HTTP 429); pausing API polling for %ds",
+                    self.name, int(round(delay)))
+        return delay
+
+    def _clear_rate_limit(self) -> None:
+        lock = getattr(self, "_rate_limit_lock", None)
+        if lock is None:
+            return
+        with lock:
+            self._rate_limit_streak = 0
+
     def _get(self, path: str, params: dict | None = None):
         """Perform a bounded GET request against the debrid API."""
         if self._probe_timed_out():
+            return None
+        if self._is_rate_limited():
+            self._last_api_error = True
             return None
         # params is only passed when there is one: a service whose GETs never
         # take a query string should not have every call carry an empty dict.
@@ -2940,7 +2987,11 @@ class DebridClient:
             kwargs["params"] = params
         try:
             response = self._session.get(f"{self._config.base_url}{path}", **kwargs)
+            if getattr(response, "status_code", 0) == 429:
+                self._note_rate_limit(response)
+                return None
             response.raise_for_status()
+            self._clear_rate_limit()
             return response.json()
         except (requests.RequestException, ValueError) as err:
             self._last_api_error = True
@@ -2952,13 +3003,20 @@ class DebridClient:
         """Perform a bounded POST request against the debrid API."""
         if self._probe_timed_out():
             return None
+        if self._is_rate_limited():
+            self._last_api_error = True
+            return None
         kwargs = {"data": data, "headers": self._headers(),
                   "timeout": self._request_timeout()}
         if files is not None:
             kwargs["files"] = files
         try:
             response = self._session.post(f"{self._config.base_url}{path}", **kwargs)
+            if getattr(response, "status_code", 0) == 429:
+                self._note_rate_limit(response)
+                return None
             response.raise_for_status()
+            self._clear_rate_limit()
             if not response.text:
                 return {}
             return response.json()
@@ -2973,11 +3031,18 @@ class DebridClient:
     def _ledger_path(self) -> Path:
         return Path(self._config.save_path) / self.LEDGER
 
-    def _ours(self) -> list:
+    def _all_ours(self) -> list:
+        """Read every ledger entry, including retired `imported` records."""
         try:
             return list(json.loads(self._ledger_path().read_text()))
         except (OSError, ValueError):
             return []
+
+    def _ours(self) -> list:
+        return [
+            entry for entry in self._all_ours()
+            if not (isinstance(entry, dict) and entry.get("imported"))
+        ]
 
     @staticmethod
     def _entry_id(entry) -> str:
@@ -2991,6 +3056,10 @@ class DebridClient:
         if isinstance(entry, dict):
             return str(entry.get("id", ""))
         return str(entry)
+
+    def _job_id_for_entry(self, entry) -> str:
+        """Canonical queue identity recorded for a ledger entry."""
+        return self._entry_id(entry)
 
     def _remember(self, item_id, **extra) -> bool:
         """Atomically record a submitted job, including across concurrent grabs."""
@@ -3007,16 +3076,29 @@ class DebridClient:
                 # A second game from the same collection torrent is a job of
                 # its own: same service id, its own selection, so it stages
                 # and completes under its own identity.
-                if any(self._entry_matches(entry, item_id, extra.get("select"))
-                       for entry in entries):
-                    return True
-                entries.append({"id": str(item_id), **extra} if extra else str(item_id))
+                existing_idx = next(
+                    (i for i, entry in enumerate(entries)
+                     if self._entry_matches(entry, item_id, extra.get("select"))),
+                    None,
+                )
+                if existing_idx is not None:
+                    existing = entries[existing_idx]
+                    prev_gen = int(existing.get("generation") or 0) if isinstance(existing, dict) else 0
+                    base = existing if isinstance(existing, dict) else {"id": str(existing)}
+                    revived = {k: v for k, v in base.items()
+                               if k not in ("imported", "failed")}
+                    revived.update(extra)
+                    revived["generation"] = prev_gen + 1
+                    entries[existing_idx] = revived
+                else:
+                    entries.append({"id": str(item_id), **extra} if extra else str(item_id))
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                                  prefix=".romarr-debrid-", delete=False) as handle:
                     tmp = Path(handle.name)
                     json.dump(entries, handle)
                 tmp.replace(path)
+                self._invalidate_poll_cache()
                 return True
             except (OSError, ValueError) as err:
                 log.warning("could not record the %s item id: %s", self.name, type(err).__name__)
@@ -3025,6 +3107,96 @@ class DebridClient:
                 if tmp is not None:
                     with suppress(OSError):
                         tmp.unlink(missing_ok=True)
+
+    def mark_imported(self, download_id: str, *, expected_generation: int | None = None) -> bool:
+        """Mark an imported ledger job so ROMarr stops polling or re-fetching it.
+
+        When `expected_generation` is given, only retire the matching submission
+        generation so a concurrent re-grab of the same torrent is never retired
+        by an older import completing.
+        """
+        raw_id = str(download_id or "").strip()
+        if not raw_id:
+            return False
+        path = self._ledger_path()
+        tmp = None
+        changed = False
+        with self._ledger_lock:
+            try:
+                entries = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(entries, list):
+                    return False
+                for i, entry in enumerate(entries):
+                    if self._job_id_for_entry(entry) == raw_id:
+                        base = entry if isinstance(entry, dict) else {"id": str(entry)}
+                        if (expected_generation is not None
+                                and int(base.get("generation") or 0) != int(expected_generation)):
+                            continue
+                        if not base.get("imported"):
+                            entries[i] = {**base, "imported": True}
+                            changed = True
+                if not changed:
+                    return False
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                                 prefix=".romarr-debrid-", delete=False) as handle:
+                    tmp = Path(handle.name)
+                    json.dump(entries, handle)
+                tmp.replace(path)
+            except (OSError, ValueError) as err:
+                log.warning("could not mark %s item imported: %s", self.name, type(err).__name__)
+                return False
+            finally:
+                if tmp is not None:
+                    with suppress(OSError):
+                        tmp.unlink(missing_ok=True)
+        self._invalidate_poll_cache()
+        return True
+
+    def remove_download(self, download_id: str, *, delete_files: bool = False) -> bool:
+        """Remove a dead or cancelled job from the local ledger so polling stops."""
+        raw_id = str(download_id or "").strip()
+        if not raw_id:
+            return False
+        path = self._ledger_path()
+        tmp = None
+        removed = False
+        with self._ledger_lock:
+            try:
+                entries = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(entries, list):
+                    return False
+                kept = [e for e in entries if self._job_id_for_entry(e) != raw_id]
+                if len(kept) == len(entries):
+                    return False
+                removed = True
+                with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                                 prefix=".romarr-debrid-", delete=False) as handle:
+                    tmp = Path(handle.name)
+                    json.dump(kept, handle)
+                tmp.replace(path)
+            except (OSError, ValueError) as err:
+                log.warning("could not remove %s ledger entry: %s", self.name, type(err).__name__)
+                return False
+            finally:
+                if tmp is not None:
+                    with suppress(OSError):
+                        tmp.unlink(missing_ok=True)
+        if removed:
+            self._invalidate_poll_cache()
+            cache = self._read_fetched_cache()
+            base = Path(self._config.save_path).resolve() if self._config.save_path else None
+            for target_key, meta in list(cache.items()):
+                row = meta.get("row") if isinstance(meta, dict) else None
+                if isinstance(row, dict) and str(row.get("id") or "") == raw_id:
+                    self._update_fetched_cache(target_key, clear_completed=True, clear_links=True)
+                    if delete_files and base is not None:
+                        try:
+                            target_path = Path(target_key).resolve()
+                            if target_path.is_relative_to(base) and target_path != base:
+                                shutil.rmtree(target_path, ignore_errors=True)
+                        except OSError:
+                            pass
+        return removed
 
     @classmethod
     def _entry_matches(cls, entry, item_id, select=None) -> bool:
@@ -3332,13 +3504,38 @@ class DebridClient:
         links = entry.get("links")
         return {str(k): str(v) for k, v in links.items()} if isinstance(links, dict) else {}
 
+    def _imported_job_ids(self) -> set[str]:
+        """Job IDs already imported into the library that must not be polled again."""
+        reader = getattr(self, "_all_ours", None)
+        entries = reader() if callable(reader) else self._ours()
+        return {
+            self._job_id_for_entry(entry)
+            for entry in entries
+            if isinstance(entry, dict) and entry.get("imported")
+        }
+
+    def _entry_generations(self) -> dict[str, int]:
+        """Return `{job_id: generation}` for active ledger entries."""
+        out: dict[str, int] = {}
+        for entry in self._ours():
+            job_id = self._job_id_for_entry(entry)
+            if job_id:
+                out[job_id] = int(entry.get("generation") or 0) if isinstance(entry, dict) else 0
+        return out
+
     def _cached_completed_rows(self) -> dict[str, dict]:
         """Return locally cached completed rows whose fetched files still exist without collisions."""
+        imported_ids = self._imported_job_ids()
+        gen_fn = getattr(self, "_entry_generations", None)
+        generations = gen_fn() if callable(gen_fn) else {}
         verified: dict[str, dict] = {}
         for entry in self._read_fetched_cache().values():
             row = entry.get("row")
             files = entry.get("files")
             if not isinstance(row, dict) or not isinstance(files, list) or not files:
+                continue
+            row_id = str(row.get("id") or "")
+            if row_id and row_id in imported_ids:
                 continue
             names = [str(fname) for fname in files if fname]
             if len(names) != len(files):
@@ -3352,7 +3549,10 @@ class DebridClient:
             if not target.is_dir():
                 continue
             if all((target / name).is_file() for name in names):
-                verified[str(target)] = dict(row)
+                enriched = dict(row)
+                if row_id and row_id in generations:
+                    enriched["_debrid_generation"] = generations[row_id]
+                verified[str(target)] = enriched
         return verified
 
     def _expected_filenames(self, links: list, target, *, fetch: bool = True) -> list[str] | None:
@@ -3424,6 +3624,8 @@ class DebridClient:
         if timeout is not None:
             self._set_probe_deadline(time.monotonic() + max(0.0, float(timeout)))
         try:
+            gen_fn = getattr(self, "_entry_generations", None)
+            generations = gen_fn() if callable(gen_fn) else {}
             for entry in self._finished():
                 job = entry if isinstance(entry, _DebridJob) else _DebridJob(*entry)
                 links = job.links
@@ -3436,13 +3638,16 @@ class DebridClient:
                         row["hash"] = str(job.info_hash)
                     if job.job_id:
                         row["id"] = job.job_id
+                        if job.job_id in generations:
+                            row["_debrid_generation"] = generations[job.job_id]
                     if fetch and links:
                         recorded = self._recorded_links_for(target)
                         files = [recorded.get(self._link_key(link), "") for link in links]
                         if (len(files) == len(links) and all(files)
                                 and len({os.path.normcase(f) for f in files}) == len(files)):
+                            cache_row = {k: v for k, v in row.items() if k != "_debrid_generation"}
                             self._update_fetched_cache(
-                                target, completed_row=row, files=files,
+                                target, completed_row=cache_row, files=files,
                             )
                     out.append(row)
                     seen_paths.add(str(target))
@@ -3458,6 +3663,18 @@ class DebridClient:
             self._set_probe_deadline(prev_deadline)
         return out
 
+    def _hint_filename_for_link(self, link) -> str:
+        """Best-effort local filename for a link without minting a new remote URL."""
+        default_resolve = type(self)._resolve is DebridClient._resolve
+        if isinstance(link, tuple):
+            if len(link) == 2:
+                return os.path.basename(str(link[0] or "").replace("\\", "/")).strip()
+            if len(link) == 3:
+                return os.path.basename(str(link[2] or "").replace("\\", "/")).strip()
+        elif default_resolve and isinstance(link, str):
+            return _basename_of(link)
+        return ""
+
     def _fetch_links(self, links: list, target, *, fetch=True) -> bool:
         """Download every link into `target/`. True if all the files are
         present afterwards, counting ones a previous sweep already fetched."""
@@ -3472,6 +3689,17 @@ class DebridClient:
         recorded = self._recorded_links_for(target)
         for link in links:
             link_key = self._link_key(link)
+            known_name = recorded.get(link_key, "") or self._hint_filename_for_link(link)
+            if known_name:
+                known_dest = Path(target) / known_name
+                norm_known = os.path.normcase(known_name)
+                if known_dest.is_file() and norm_known not in seen_names:
+                    seen_names.add(norm_known)
+                    resolved_names[link_key] = known_dest.name
+                    continue
+            if self._is_rate_limited() or self._probe_timed_out():
+                ok = False
+                break
             filename, url = self._resolve(link)
             if not url:
                 known_name = recorded.get(link_key, "")
@@ -3601,8 +3829,13 @@ class RealDebrid(DebridClient):
         if not torrent_id:
             return False
         # Without file selection the torrent sits in "waiting_files" forever.
-        self._post(f"/torrents/selectFiles/{torrent_id}", {"files": "all"})
-        self._remember(str(torrent_id))
+        # If a transient error or rate-limit cooldown prevents selectFiles right
+        # after addMagnet, record `select_all_pending` so `_finished()` retries it.
+        picked = self._post(f"/torrents/selectFiles/{torrent_id}", {"files": "all"})
+        if picked is None:
+            self._remember(str(torrent_id), select_all_pending=True)
+        else:
+            self._remember(str(torrent_id))
         self.last_job_id = str(torrent_id)
         return True
 
@@ -3646,7 +3879,7 @@ class RealDebrid(DebridClient):
             outcome = None
         if outcome is False:
             self.last_error = "the selected collection path did not match a Real-Debrid file"
-            if not any(self._entry_id(e) == torrent_id for e in self._ours()) \
+            if not any(self._entry_id(e) == torrent_id for e in self._all_ours()) \
                     and not self._delete_torrent(torrent_id):
                 self.last_error += ", and ROMarr could not remove the torrent from Real-Debrid"
             return False
@@ -3730,12 +3963,17 @@ class RealDebrid(DebridClient):
                 continue
             torrent_id = self._entry_id(entry)
             info = self._get(f"/torrents/info/{torrent_id}")
-            if (info and info.get("status") == "waiting_files_selection"
-                    and isinstance(entry, dict) and entry.get("select")):
-                # Recorded before Real-Debrid had listed the collection's files.
-                if self._select_collection_file(torrent_id, entry) is False:
-                    self._fail_selection(torrent_id, entry)
-                continue
+            if info and info.get("status") == "waiting_files_selection":
+                if isinstance(entry, dict) and entry.get("select"):
+                    # Recorded before Real-Debrid had listed the collection's files.
+                    if self._select_collection_file(torrent_id, entry) is False:
+                        self._fail_selection(torrent_id, entry)
+                    continue
+                if isinstance(entry, dict) and entry.get("select_all_pending"):
+                    picked = self._post(f"/torrents/selectFiles/{torrent_id}", {"files": "all"})
+                    if picked is not None:
+                        self._update_entry(torrent_id, None, select_all_pending=False)
+                    continue
             if not info or info.get("status") != "downloaded":
                 continue
             out.append(_DebridJob(
@@ -3978,12 +4216,28 @@ class TorBox(DebridClient):
         "DOWNLOAD_NOT_CACHED": "TorBox does not have this torrent cached.",
         "ACTIVE_LIMIT": "TorBox has no free download slots.",
         "DOWNLOAD_TOO_LARGE": "This torrent exceeds the TorBox account's size limit.",
+        "COOLDOWN_LIMIT": "TorBox rate-limited this request; ROMarr has paused polling.",
+        "RATE_LIMIT": "TorBox rate-limited this request; ROMarr has paused polling.",
+        "TOO_MANY_REQUESTS": "TorBox rate-limited this request; ROMarr has paused polling.",
     }
+    #: Reuse one `/torrents/mylist` listing across overlapping queue/import/stall sweeps.
+    MYLIST_CACHE_TTL = 30.0
 
     def __init__(self, config, session=None):
         """Keep each submission's result on its calling thread."""
         super().__init__(config, session)
         self._submission = threading.local()
+        self._mylist_lock = threading.Lock()
+        self._mylist_cache: tuple[float, list[dict], bool] | None = None
+
+    def _invalidate_poll_cache(self) -> None:
+        lock = getattr(self, "_mylist_lock", None)
+        if lock is not None:
+            with lock:
+                self._mylist_cache = None
+
+    def _job_id_for_entry(self, entry) -> str:
+        return self._job_id(self._entry_id(entry), entry)
 
     @property
     def last_job_id(self) -> str:
@@ -4064,6 +4318,9 @@ class TorBox(DebridClient):
         if not self.configured:
             self._submission.error = "TorBox needs an API key and save path."
             return False
+        if self._is_rate_limited():
+            self._submission.error = self.REFUSALS["RATE_LIMIT"]
+            return False
         data = {}
         seed = self.SEED_MODES.get(getattr(self._config, "seed_mode", ""))
         if seed:
@@ -4085,11 +4342,14 @@ class TorBox(DebridClient):
             body = {}
         if not isinstance(body, dict):
             body = {}
+        code = body.get("error")
+        if status == 429 or code in ("COOLDOWN_LIMIT", "RATE_LIMIT", "TOO_MANY_REQUESTS"):
+            self._note_rate_limit(response)
         if not 200 <= status < 300 or body.get("success") is not True:
-            code = body.get("error")
             label = self.REFUSALS.get(code) if isinstance(code, str) else None
             self._submission.error = label or f"TorBox rejected the torrent (HTTP {status})."
             return False
+        self._clear_rate_limit()
         result = body.get("data")
         ident = self._id(result.get("torrent_id")) if isinstance(result, dict) else ""
         if not ident:
@@ -4112,25 +4372,81 @@ class TorBox(DebridClient):
         key = self._selection_key(entry)
         return f"torbox:{ident}:{key}" if key else f"torbox:{ident}"
 
-    def _owned_torrents(self):
-        """Yield only ledger-owned torrents, paging past a large account's newest jobs."""
-        mine: dict[str, list] = {}
-        for entry in self._ours():
-            mine.setdefault(self._entry_id(entry), []).append(entry)
-        if not mine:
-            return
+    def _mylist_rows(self, needed_ids: set[str]) -> list[dict]:
+        """Fetch `/torrents/mylist` with a short TTL cache so sweeps never hammer TorBox."""
+        lock = getattr(self, "_mylist_lock", None)
+        now = time.monotonic()
+        if lock is not None:
+            with lock:
+                cached = getattr(self, "_mylist_cache", None)
+            if cached is not None and (now - cached[0]) < self.MYLIST_CACHE_TTL:
+                _, cached_rows, complete = cached
+                if complete:
+                    return list(cached_rows)
+                cached_ids = {self._id(r.get("id")) for r in cached_rows if isinstance(r, dict)}
+                if needed_ids <= cached_ids:
+                    return list(cached_rows)
         limit = 1000
+        collected: list[dict] = []
+        found: set[str] = set()
+        got_page = False
+        complete = False
         for offset in range(0, 4 * limit, limit):
             body = self._get("/torrents/mylist", {"offset": offset, "limit": limit})
             rows = body.get("data") if isinstance(body, dict) and body.get("success") is True else None
             if not isinstance(rows, list):
-                return
+                break
+            got_page = True
             for row in rows:
-                ident = self._id(row.get("id")) if isinstance(row, dict) else ""
-                if ident in mine:
-                    yield ident, row, mine.pop(ident)
-            if not mine or len(rows) < limit or self._probe_timed_out():
+                if isinstance(row, dict):
+                    collected.append(row)
+                    ident = self._id(row.get("id"))
+                    if ident:
+                        found.add(ident)
+            if len(rows) < limit:
+                complete = True
+                break
+            if needed_ids <= found or self._probe_timed_out() or self._is_rate_limited():
+                break
+        if got_page and lock is not None:
+            with lock:
+                self._mylist_cache = (time.monotonic(), list(collected), complete)
+        return collected
+
+    def _owned_torrents(self, *, skip_job_ids: set[str] | None = None):
+        """Yield active ledger-owned torrents without polling already-imported jobs."""
+        skip = skip_job_ids or set()
+        mine: dict[str, list] = {}
+        for entry in self._ours():
+            if isinstance(entry, dict) and (entry.get("imported") or entry.get("failed")):
+                continue
+            if self._job_id_for_entry(entry) in skip:
+                continue
+            mine.setdefault(self._entry_id(entry), []).append(entry)
+        if not mine:
+            return
+        for row in self._mylist_rows(set(mine)):
+            ident = self._id(row.get("id")) if isinstance(row, dict) else ""
+            if ident in mine:
+                yield ident, row, mine.pop(ident)
+            if not mine:
                 return
+
+    def completed(self, *, fetch=True, timeout: float | None = None) -> list[dict]:
+        """Short-circuit remote polling when all active jobs are already staged on disk."""
+        if not self.configured:
+            return []
+        if fetch and self._config.save_path:
+            cached = self._cached_completed_rows()
+            cached_ids = {str(r.get("id") or "") for r in cached.values() if r.get("id")}
+            pending = [
+                entry for entry in self._ours()
+                if not (isinstance(entry, dict) and (entry.get("imported") or entry.get("failed")))
+                and self._job_id_for_entry(entry) not in cached_ids
+            ]
+            if not pending:
+                return list(cached.values())
+        return super().completed(fetch=fetch, timeout=timeout)
 
     def _finished(self) -> list[_DebridJob]:
         """Return complete and present torrents whose file IDs can all be resolved."""

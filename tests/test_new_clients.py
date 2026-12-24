@@ -257,10 +257,11 @@ def test_realdebrid_skips_files_already_fetched(tmp_path):
     client.completed()
     posts_before = len(session.posts)
     client.completed()
-    # Second sweep unrestricts again (cheap) but must not re-download.
+    # Second sweep skips already-staged files without re-calling /unrestrict/link
+    # or re-downloading the file.
     assert (tmp_path / "Super Metroid (USA)"
             / "Super Metroid (USA).smc").read_bytes() == b"ROMBYTES"
-    assert len(session.posts) == posts_before + 1  # one more unrestrict, no more
+    assert len(session.posts) == posts_before
 
 
 # -- registry ----------------------------------------------------------------

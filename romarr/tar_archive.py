@@ -268,7 +268,12 @@ class TarSource:
     def hash(self, name, suffix=""):
         return self._consume(name, lambda source: hash_stream(source, suffix=suffix))
 
-    def copy(self, name, destination):
+    def copy(self, name, destination, *, max_bytes: int | None = None) -> int:
+        declared = self.member_size(name)
+        if max_bytes is not None and declared is not None and declared > max_bytes:
+            raise ValueError(f"TAR member {name} exceeds {max_bytes}-byte extraction limit")
+        written = [0]
+
         def write(source):
             size = 0
             with open(destination, "wb") as output:
@@ -276,10 +281,15 @@ class TarSource:
                     size += len(block)
                     if size > self.member_size(name):
                         raise ValueError("TAR member expanded beyond its declaration")
+                    if max_bytes is not None and size > max_bytes:
+                        raise ValueError(f"TAR member {name} exceeded {max_bytes}-byte extraction limit")
                     output.write(block)
             if size != self.member_size(name):
                 raise ValueError("Truncated TAR member")
+            written[0] = size
+
         self._consume(name, write)
+        return written[0]
 
     def close(self):
         self._cleanup.close()

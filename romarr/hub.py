@@ -1670,6 +1670,61 @@ def search(query: str, platform: str | None = None, limit: int = 25,
     resolved_plat = resolve(platform) if platform else None
 
     # Group by plugin to cap at limit and filter collection paths (#118)
+    _VENDOR_DIRS = frozenset({"nintendo", "sony", "sega", "atari", "nec", "snk", "bandai", "microsoft"})
+    _NON_GAME_QUALIFIERS = frozenset({"umd video", "umd music"})
+
+    def _resolve_folder_machine(folder_parts: list[str]):
+        """Resolve a No-Intro/Redump/TOSEC/RA/T-En folder hierarchy to a Platform."""
+        for idx in range(len(folder_parts) - 1, -1, -1):
+            folder = folder_parts[idx]
+            low = folder.lower()
+            if low in _VENDOR_DIRS:
+                continue
+            if any(f"({tag})" in low or f"[{tag}]" in low for tag in _NON_GAME_QUALIFIERS):
+                return None
+            direct = resolve(folder)
+            if direct is not None:
+                return direct
+            # Strip parenthetical/bracketed qualifiers like "(Decrypted)", "(BigEndian)",
+            # "[T-En] Collection", "[zstd-19-128k]" in O(N) without regex backtracking.
+            out_chars: list[str] = []
+            depth_p = depth_b = 0
+            for ch in folder:
+                if ch == "(":
+                    depth_p += 1
+                elif ch == ")" and depth_p > 0:
+                    depth_p -= 1
+                elif ch == "[":
+                    depth_b += 1
+                elif ch == "]" and depth_b > 0:
+                    depth_b -= 1
+                elif depth_p == 0 and depth_b == 0:
+                    out_chars.append(ch)
+            cleaned = " ".join("".join(out_chars).split())
+            if cleaned.lower().endswith(" collection"):
+                cleaned = cleaned[:-len(" collection")].rstrip()
+            candidates: list[str] = []
+            if cleaned and cleaned != folder:
+                candidates.append(cleaned)
+            hyphen_pieces = [part.strip() for part in cleaned.split(" - ") if part.strip()]
+            if len(hyphen_pieces) > 1:
+                candidates.extend(hyphen_pieces)
+                if hyphen_pieces[0].lower() in _VENDOR_DIRS:
+                    candidates.append(f"{hyphen_pieces[0]} {hyphen_pieces[1]}")
+            for chunk in ([cleaned] + hyphen_pieces):
+                if " & " in chunk:
+                    candidates.extend(p.strip() for p in chunk.split(" & ") if p.strip())
+            # Pair TOSEC vendor/system folders like `Nintendo/64` -> `Nintendo 64`.
+            if idx > 0 and folder_parts[idx - 1].lower() in _VENDOR_DIRS:
+                candidates.append(f"{folder_parts[idx - 1]} {cleaned or folder}")
+            for cand in candidates:
+                if cand.lower() in _VENDOR_DIRS:
+                    continue
+                hit = resolve(cand)
+                if hit is not None:
+                    return hit
+        return None
+
     by_plugin: dict[str, list[dict]] = {}
     for row in rows:
         plugin_slug = str(row.get("plugin") or "")
@@ -1678,22 +1733,21 @@ def search(query: str, platform: str | None = None, limit: int = 25,
         if resolved_plat and coll_path:
             parts = [p.strip() for p in re.split(r"[\/]+", str(coll_path)) if p.strip() and p != "."]
             folder_parts = parts[:-1] if len(parts) > 1 else parts
-            found_machine = None
-            for folder in reversed(folder_parts):
-                if folder.lower() == "nintendo":
-                    continue
-                p = resolve(folder)
-                if p is not None:
-                    found_machine = p
-                    break
+            found_machine = _resolve_folder_machine(folder_parts)
             if found_machine is not None:
                 if not same_machine(found_machine.slug, resolved_plat.slug):
                     continue  # names another machine -> drop
             else:
-                title = str(row.get("title") or "").lower()
-                has_ext = any(title.endswith(ext) for ext in resolved_plat.extensions)
-                if not has_ext:
-                    continue  # names no machine and title has no platform extension -> drop
+                row_plat_raw = str(row.get("platform") or "").strip()
+                row_plat = resolve(row_plat_raw) if row_plat_raw else None
+                if row_plat is not None:
+                    if not same_machine(row_plat.slug, resolved_plat.slug):
+                        continue
+                else:
+                    title = str(row.get("title") or "").lower()
+                    has_ext = any(title.endswith(ext) for ext in resolved_plat.extensions)
+                    if not has_ext:
+                        continue  # names no machine and title has no platform extension -> drop
 
         by_plugin.setdefault(plugin_slug, []).append(row)
 
