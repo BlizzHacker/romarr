@@ -1,10 +1,13 @@
 """Read-only download progress, scoped to the recorded downloader identity.
 
 Fuzzy title matching is deliberately excluded: progress must describe our job.
+The Direct and ROM Hub lanes give a job no id, so there the exact release title
+is used, as the import does, and only when one active row has it.
 """
 from __future__ import annotations
 
 import time
+from collections import Counter
 
 from .downloaders import active_torrent_queue_hash, torrent_queue_hash
 
@@ -46,13 +49,19 @@ def annotate(service, rows):
         if identity := active_torrent_queue_hash(row, client_id):
             key = (client_id, identity)
             owners[key] = owners.get(key, 0) + 1
+    active = ("grabbed", "downloading", "queued")
+    titles = Counter((str(row.get("download_client") or ""), str(row.get("release") or ""))
+                     for row in rows if row.get("state") in active)
     for row in rows:
-        if row.get("state") not in ("grabbed", "downloading", "queued"):
+        if row.get("state") not in active:
             continue
         pool = cache[1].get(str(row.get("download_client") or ""), {})
         did, rid = str(row.get("download_id") or ""), str(row.get("release_id") or "")
         if did.startswith("qbit-tag:"):
             hits = [p for p in pool.values() if did[9:] in p.get("tags", [])]
+        elif not did and (p := pool.get(str(row.get("release") or ""), {})).get("_romarr_exact_title"):
+            sole = titles[str(row.get("download_client") or ""), str(row.get("release") or "")] == 1
+            hits = [p] if sole else []
         else:
             candidates = {did, rid[5:] if rid.startswith("btih:") else ""} - {""}
             exact_hash = torrent_queue_hash(did, rid)
@@ -61,5 +70,5 @@ def annotate(service, rows):
                     if ((h == exact_hash and sole_owner) if p.get("_romarr_exact_torrent_owner")
                         else h in candidates)]
         if len(hits) == 1:
-            row.update({k:hits[0][k] for k in ("progress", "eta", "speed", "dl_state") if k in hits[0]})
+            row.update({k:hits[0][k] for k in ("progress", "eta", "speed", "dl_state", "dl_detail") if k in hits[0]})
     return rows

@@ -10630,6 +10630,20 @@ async function showBulkSearch(page,started=false){
   await tick();
 }
 
+// What a download client says about a row, where its state alone would not.
+function queueDownload(i){
+  const word={queuedDL:'Waiting to start',pausedDL:'Paused in the download client',checkingDL:'Checking files',
+    downloading:'Downloading',downloaded:'Downloaded, waiting for import',error:'Download failed'}[i.dl_state]||'';
+  const parts=[];
+  if(Number.isFinite(i.progress)){
+    parts.push(i.progress.toFixed(1)+'%');
+    if(word&&i.dl_state!=='downloading') parts.push(word);
+    else parts.push(i.eta==null?'ETA unknown':Math.ceil(i.eta/60)+' min left',((i.speed||0)/1048576).toFixed(1)+' MB/s');
+  }else if(word) parts.push(word);
+  if(!parts.length) return '';
+  return `<div class="help"${i.dl_state==='error'?' style="color:var(--bad)"':''}>${parts.join(' · ')}${i.dl_detail?': '+esc(i.dl_detail):''}</div>`;
+}
+
 RENDER.queue=async()=>{
   clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
   const ver=typeof pageVersion==='number'?pageVersion:0;
@@ -10651,7 +10665,7 @@ RENDER.queue=async()=>{
     ${d.items.map(i=>`<tr><td>${esc(i.game)}</td><td>${esc(i.platform)}</td>
       <td>${esc(i.release||'—')}</td><td>${i.seeders||'—'}</td>
       <td><span class="pill ${esc(i.state)}">${esc(i.state)}</span>
-      ${Number.isFinite(i.progress)?`<div class="help">${i.progress.toFixed(1)}% · ${i.eta===null?'ETA unknown':Math.ceil(i.eta/60)+' min left'} · ${(i.speed/1048576).toFixed(1)} MB/s</div>`:''}
+      ${typeof queueDownload==='function'?queueDownload(i):''}
       ${i.detail?`<div style="color:var(--dim);font-size:11.5px">${esc(i.detail)}</div>`:''}
       </td><td style="text-align:right"><div class="rowact">
         ${['failed','import-failed'].includes(i.state)?`<button data-qretry="${esc(i.id)}">Retry</button>`:''}

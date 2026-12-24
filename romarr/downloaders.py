@@ -1794,6 +1794,61 @@ class Deluge:
             return ""
         return base + sep + name
 
+    #: Deluge's states in the words the queue page knows.
+    _QUEUE_STATES = {"downloading": "downloading", "allocating": "downloading",
+                     "queued": "queuedDL", "paused": "pausedDL", "checking": "checkingDL",
+                     "moving": "downloaded", "seeding": "downloaded", "error": "error"}
+
+    def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
+        """Read progress of our torrents within the queue's shared deadline."""
+        import math
+
+        if not self.configured:
+            return {}
+        if deadline is None:
+            deadline = time.monotonic() + 2
+
+        def read() -> dict | None:
+            """Every torrent's status, or None when Deluge did not give it."""
+            result = self._call(
+                "core.get_torrents_status",
+                [{}, ["state", "progress", "eta", "download_payload_rate", "label", "message"]],
+                _timeout=deadline - time.monotonic()).get("result")
+            return result if isinstance(result, dict) else None
+
+        # The login lasts, so sign in again only when Deluge wants it.
+        torrents = read()
+        if torrents is None:
+            if not self._ready(_timeout=deadline - time.monotonic()):
+                return {}
+            torrents = read() or {}
+        category = (self._config.category or "").strip()
+        out = {}
+        for raw_hash, row in list(torrents.items())[:10000]:
+            if not isinstance(row, dict):
+                continue
+            label = str(row.get("label") or "").strip()
+            if label == "romarr-soundtracks" or (label and category and label != category):
+                continue
+            try:
+                percent, eta, speed = (float(row.get(key) or 0) for key in
+                                       ("progress", "eta", "download_payload_rate"))
+            except (ValueError, TypeError, OverflowError):
+                continue
+            if not all(math.isfinite(value) for value in (percent, eta, speed)):
+                continue
+            state = self._QUEUE_STATES.get(str(row.get("state") or "").lower(), "unknown")
+            if percent >= 100 and state in ("queuedDL", "pausedDL"):
+                state = "downloaded"
+            out[str(raw_hash).strip().lower()] = {
+                "progress": round(max(0, min(100, percent)), 1),
+                # Deluge answers 0 for "no idea".
+                "eta": int(eta) if 0 < eta < 8640000 else None,
+                "speed": max(0, int(speed)), "dl_state": state,
+                "dl_detail": _without_url_secrets(str(row.get("message") or ""))[:300]
+                if state == "error" else ""}
+        return out
+
     def completed(self, timeout: float | None = None) -> list[dict]:
         """Finished torrents from Deluge, filtered by label when the Label plugin is active."""
         if not self.configured:
@@ -5282,6 +5337,15 @@ _LEDGER_LOCKS_GUARD = threading.Lock()
 #: Ledger rows a sweep has taken out to fetch, so an overlapping sweep does
 #: not fetch the same job again while the first is still downloading it.
 _LEDGER_IN_FLIGHT: set[tuple] = set()
+#: The rows being fetched this moment. A sweep takes out several and fetches
+#: them in turn, so a row in flight may still be waiting.
+_LEDGER_FETCHING: set[tuple] = set()
+
+
+def _without_url_secrets(text: str) -> str:
+    """`text` with the login and query string cut from every URL in it."""
+    text = re.sub(r"(?i)(https?://)[^/\s'\"@]*@", r"\1", text)
+    return re.sub(r"(?i)(https?://[^\s'\"?]*)\?[^\s'\"]*", r"\1", text)
 
 
 def _ledger_key(row: dict) -> tuple:
@@ -5377,6 +5441,28 @@ class _LedgerClient:
                  "worker_active": True, "progress": 0.0}
                 for r in self._read() if r.get("state") == "pending"]
 
+    def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
+        """Where each job stands, for the queue page; no percentage is known.
+
+        Keyed by release title, the only identity a queue row shares with a
+        job here. A title grabbed again has several jobs: one still pending
+        speaks for it, otherwise the newest does.
+        """
+        out: dict[str, dict] = {}
+        for row in self._read():
+            title, state = str(row.get("name") or ""), row.get("state")
+            if not title or (state != "pending"
+                             and out.get(title, {}).get("dl_state") in ("queuedDL", "downloading")):
+                continue
+            if state == "pending":
+                shown = "downloading" if _ledger_key(row) in _LEDGER_FETCHING else "queuedDL"
+            else:
+                shown = {"done": "downloaded", "failed": "error"}.get(str(state), "unknown")
+            out[title] = {"_romarr_exact_title": True, "dl_state": shown,
+                          "dl_detail": _without_url_secrets(str(row.get("detail") or ""))[:300]
+                          if state == "failed" else ""}
+        return out
+
     def _merge(self, updates: dict[tuple, dict]) -> list[dict]:
         """Apply `updates` to the current ledger by row identity, under the lock."""
         with self._ledger_lock():
@@ -5416,7 +5502,11 @@ class _LedgerClient:
             updates: dict[tuple, dict] = {}
             try:
                 for job in picked:
-                    self._run(job)
+                    _LEDGER_FETCHING.add(_ledger_key(job))
+                    try:
+                        self._run(job)
+                    finally:
+                        _LEDGER_FETCHING.discard(_ledger_key(job))
                     updates[_ledger_key(job)] = {
                         k: job[k] for k in ("state", "detail", "file") if k in job}
             finally:
