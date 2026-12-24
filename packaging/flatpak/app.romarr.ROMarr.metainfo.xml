@@ -87,6 +87,16 @@
   </keywords>
 
   <releases>
+    <release version="1.30.9" date="2026-12-24">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.30.9</url>
+      <description>
+        <ul>
+          <li>Stopped DebridClient._fetch_links() from re-minting /torrents/requestdl, /unrestrict/link, and /link/unlock CDN links on every 1-minute sweep for files already staged on disk.</li>
+          <li>Added atomic ledger retirement (mark_imported(..., expected_generation=...) with concurrent re-grab protection and remove_download(...)) across TorBox, RealDebrid, AllDebrid, EasyDebrid, HighWay, MegaDebrid, and all inherited debrid clients so imported and cancelled jobs stop polling upstream APIs and are never re-downloaded if local staging is cleared.</li>
+          <li>Added a 30-second thread-safe TTL cache on TorBox._mylist_rows(), short-circuited TorBox.completed(fetch=True) when all active ledger jobs are already staged, honored numeric and HTTP-date Retry-After headers with exponential backoff on HTTP 429, and persisted select_all_pending on RealDebrid.add() when cooldown interrupts file selection.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.30.8" date="2026-12-24">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.30.8</url>
       <description>
