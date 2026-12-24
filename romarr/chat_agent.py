@@ -225,7 +225,8 @@ def _clean(value, depth: int = 0):
         return None
     if isinstance(value, dict):
         return {str(k): _clean(v, depth + 1) for k, v in list(value.items())[:80]
-                if not any(t in str(k).lower() for t in ("path", "url", "cover", "token", "key", "password"))}
+                if (str(k) == "coverage_complete" and (isinstance(v, bool) or v is None))
+                or not any(t in str(k).lower() for t in ("path", "url", "cover", "token", "key", "password"))}
     if isinstance(value, (list, tuple)):
         return [_clean(v, depth + 1) for v in list(value)[:60]]
     if isinstance(value, str):
