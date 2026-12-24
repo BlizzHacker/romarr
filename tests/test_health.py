@@ -602,6 +602,7 @@ def test_http_report_needs_a_credential_and_answers_json(served):
 @pytest.mark.parametrize(("report", "outcome", "level"), [
     ({"ok": True}, "completed", "INFO"),
     ({"ok": True, "truncated": True}, "partial", "WARNING"),
+    ({"ok": True, "coverage_complete": False}, "partial", "WARNING"),
     ({"ok": False}, "unavailable", "WARNING"),
 ])
 def test_http_library_doctor_logs_scan_outcome(served, monkeypatch, caplog, report, outcome, level):
@@ -625,31 +626,34 @@ def test_http_library_doctor_logs_scan_outcome(served, monkeypatch, caplog, repo
 
 
 def test_http_library_doctor_logs_partial_on_directory_read_error(served, monkeypatch, caplog):
-    """An unreadable directory changes logging, not the response or scan limit."""
+    """An unreadable folder stays partial without leaking its path into the log."""
     from romarr import library_doctor
 
     svc, url = served
-    library = Path(svc.library)
+    library = Path(svc.library).resolve()
     (library / "visible.nes").write_bytes(b"example")
-    expected = library_doctor.scan_library_health(library)
-    unreadable = str(library / "private-unreadable-folder")
-    real_walk = library_doctor.os.walk
+    unreadable = library / "private-unreadable-folder"
+    unreadable.mkdir()
+    real_scandir = library_doctor._scoped_scandir
 
-    def walk_with_error(root, *, onerror=None):
-        if Path(root) == library and onerror is not None:
-            onerror(PermissionError(13, "Permission denied", unreadable))
-        yield from real_walk(root, onerror=onerror)
+    def scandir_with_error(base, path, identity):
+        """Raises a PermissionError when the path matches the unreadable marker, otherwise delegates to the real scandir function."""
+        if path == unreadable:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_scandir(base, path, identity)
 
-    monkeypatch.setattr(library_doctor.os, "walk", walk_with_error)
+    monkeypatch.setattr(library_doctor, "_scoped_scandir", scandir_with_error)
     with caplog.at_level("INFO", logger="romarr.app"):
         status, body, _headers = _call(url + "/api/v1/doctor/scan", key=KEY)
-    assert status == 200 and json.loads(body) == expected
-    assert expected["total_files"] == 1 and expected["truncated"] is False
+    report = json.loads(body)
+    assert status == 200 and report["ok"] is True
+    assert report["total_files"] == 1 and report["truncated"] is False
+    assert report["coverage_complete"] is False
     records = [r for r in caplog.records if r.getMessage().startswith("Health Library Doctor scan ")]
     assert len(records) == 1 and records[0].levelname == "WARNING"
     message = records[0].getMessage()
     assert message.startswith("Health Library Doctor scan partial (") and message.endswith(" ms)")
-    assert unreadable not in message and KEY not in message
+    assert str(unreadable) not in message and KEY not in message
 
 @pytest.mark.parametrize("fail", [False, True])
 def test_http_revision_upgrades_logs_scan_outcome(served, monkeypatch, caplog, fail):
@@ -975,8 +979,8 @@ def test_a_lock_swapped_for_a_new_claim_before_the_rename_is_not_deleted(
 
 
 @pytest.mark.parametrize("failure", ["stat", "cue"])
-def test_library_doctor_reports_skipped_files_to_the_error_callback(tmp_path, monkeypatch, failure):
-    """A file that cannot be stat'ed or a track list that cannot be read makes the scan partial."""
+def test_library_doctor_reports_partial_coverage_on_file_read_errors(tmp_path, monkeypatch, failure):
+    """A failed directory entry stat or descriptor read leaves scan coverage incomplete."""
     from romarr import library_doctor
 
     root = tmp_path / "library"
@@ -984,28 +988,39 @@ def test_library_doctor_reports_skipped_files_to_the_error_callback(tmp_path, mo
     cue = root / "psx" / "Example Game.cue"
     cue.write_text('FILE "Example Game.bin" BINARY\n')
     (root / "psx" / "Example Game.bin").write_bytes(b"x" * 16)
-    errors = []
+
     if failure == "stat":
-        real_stat = library_doctor.Path.stat
+        real_scandir = library_doctor._scoped_scandir
 
-        def stat(self, *args, **kwargs):
-            if self.name == "Example Game.bin":
+        class UnreadableEntry:
+            """Simulates a file entry that raises a PermissionError when its stat method is called."""
+            name = "Example Game.bin"
+
+            def stat(self, *, follow_symlinks):
+                """Raises a PermissionError to simulate an unreadable file entry."""
+                _ = follow_symlinks
                 raise PermissionError(13, "Permission denied")
-            return real_stat(self, *args, **kwargs)
 
-        monkeypatch.setattr(library_doctor.Path, "stat", stat)
+        from contextlib import contextmanager
+
+        @contextmanager
+        def scandir(base, path, identity):
+            """Yields an UnreadableEntry for the specific game file and delegates other entries to the real scandir function."""
+            with real_scandir(base, path, identity) as entries:
+                yield (UnreadableEntry() if entry.name == "Example Game.bin" else entry
+                       for entry in entries)
+
+        monkeypatch.setattr(library_doctor, "_scoped_scandir", scandir)
     else:
-        real_read = library_doctor.Path.read_text
+        def unreadable_descriptor(*_args, **_kwargs):
+            """Raises a PermissionError to simulate an unreadable file descriptor."""
+            raise PermissionError(13, "Permission denied")
 
-        def read_text(self, *args, **kwargs):
-            if self.suffix == ".cue":
-                raise PermissionError(13, "Permission denied")
-            return real_read(self, *args, **kwargs)
+        monkeypatch.setattr(library_doctor, "_read_inventory_descriptor", unreadable_descriptor)
 
-        monkeypatch.setattr(library_doctor.Path, "read_text", read_text)
-    library_doctor.scan_library_health(root, on_walk_error=errors.append)
-    assert errors and all(isinstance(e, OSError) for e in errors)
-    clean = []
+    partial = library_doctor.scan_library_health(root)
+    assert partial["coverage_complete"] is False
+    assert partial["total_files"] > 0
     monkeypatch.undo()
-    library_doctor.scan_library_health(root, on_walk_error=clean.append)
-    assert clean == []
+    clean = library_doctor.scan_library_health(root)
+    assert clean["coverage_complete"] is True

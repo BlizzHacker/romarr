@@ -514,6 +514,7 @@ def _add_unofficial_catalog(service, args, user):
 
 
 def _library_doctor_scan(service, args, user):
+    """Function library doctor scan with parameters service, args, user."""
     from .library_doctor import scan_library_health
     max_files = args.get("max_files")
     rep = scan_library_health(Path(service.library), max_files=max_files)
@@ -524,6 +525,7 @@ def _library_doctor_scan(service, args, user):
         "max_files": rep.get("max_files"),
         "truncated": rep.get("truncated"),
         "summary": rep.get("summary"),
+        "coverage_complete": rep.get("coverage_complete"),
         "duplicate_groups": (rep.get("duplicate_groups") or [])[:15],
         "broken_cues": (rep.get("broken_cues") or [])[:15],
     }

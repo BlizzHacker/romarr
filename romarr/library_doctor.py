@@ -12,9 +12,13 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 
+from .file_reports import _PinnedLibrary
 from .revision_upgrades import normalize_base_title
 
 _CUE_FILE_RE = re.compile(r'^\s*FILE\s+(?:"([^"]+)"|(\S+))', re.IGNORECASE)
@@ -23,6 +27,22 @@ _DISC_TRACK_RE = re.compile(r"\((?:dis[ck]|track)\s*([0-9ivx]+)\)", re.IGNORECAS
 _PAREN_RE = re.compile(r"\(([^()]+)\)")
 
 DEFAULT_MAX_FILES = 100000
+
+_MAX_DESCRIPTOR_BYTES = 8 * 1024 * 1024
+_MAX_DESCRIPTOR_TOTAL_BYTES = 64 * 1024 * 1024
+_MAX_DESCRIPTOR_REFERENCES = 200000
+_MAX_SCAN_DIRECTORIES = 250000
+_MAX_SCAN_ENTRIES = 500000
+
+
+@dataclass
+class _InventoryBudget:
+    """Bound directory traversal and descriptor work across the full scan."""
+
+    directories: int = _MAX_SCAN_DIRECTORIES
+    entries: int = _MAX_SCAN_ENTRIES
+    descriptor_bytes: int = _MAX_DESCRIPTOR_TOTAL_BYTES
+    references: int = _MAX_DESCRIPTOR_REFERENCES
 
 _SAME_RELEASE_REGIONS = frozenset({
     "usa", "us", "u", "europe", "eu", "e", "japan", "jp", "j", "world", "w",
@@ -102,15 +122,12 @@ def _doctor_dedup_key(fname: str) -> str:
     return f"{bt}#" + "#".join(extra_tags)
 
 
-def _parse_gdi_tracks(gdi_path: Path, on_error: Callable[[OSError], None] | None = None) -> list[str]:
+def _parse_gdi_lines(lines: list[str], *, stop_after: int | None = None) -> list[str]:
+    """Extract track names, optionally stopping after a bounded prefix."""
     tracks: list[str] = []
-    try:
-        lines = gdi_path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError as exc:
-        if on_error is not None:
-            on_error(exc)
-        return tracks
     for line in lines[1:]:
+        if stop_after is not None and len(tracks) >= stop_after:
+            break
         m = _GDI_FILE_RE.match(line)
         if m:
             ref = (m.group(1) or m.group(2) or "").strip()
@@ -119,19 +136,36 @@ def _parse_gdi_tracks(gdi_path: Path, on_error: Callable[[OSError], None] | None
     return tracks
 
 
-def _parse_m3u_tracks(m3u_path: Path, on_error: Callable[[OSError], None] | None = None) -> list[str]:
-    tracks: list[str] = []
+def _parse_gdi_tracks(gdi_path: Path, on_error: Callable[[OSError], None] | None = None) -> list[str]:
+    """Read a GDI track list using the shared parser."""
     try:
-        lines = m3u_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        return _parse_gdi_lines(gdi_path.read_text(encoding="utf-8", errors="replace").splitlines())
     except OSError as exc:
         if on_error is not None:
             on_error(exc)
-        return tracks
+        return []
+
+
+def _parse_m3u_lines(lines: list[str], *, stop_after: int | None = None) -> list[str]:
+    """Extract track names, optionally stopping after a bounded prefix."""
+    tracks: list[str] = []
     for line in lines:
+        if stop_after is not None and len(tracks) >= stop_after:
+            break
         s = line.strip()
         if s and not s.startswith("#"):
             tracks.append(s)
     return tracks
+
+
+def _parse_m3u_tracks(m3u_path: Path, on_error: Callable[[OSError], None] | None = None) -> list[str]:
+    """Read a M3U track list using the shared parser."""
+    try:
+        return _parse_m3u_lines(m3u_path.read_text(encoding="utf-8", errors="replace").splitlines())
+    except OSError as exc:
+        if on_error is not None:
+            on_error(exc)
+        return []
 
 # Uncompressed optical disc extensions -> recommended modern lossless format & typical ratio saved
 _COMPRESSIBLE_DISC_EXTS: dict[str, tuple[str, float]] = {
@@ -146,15 +180,12 @@ _COMPRESSIBLE_DISC_EXTS: dict[str, tuple[str, float]] = {
 _MIN_COMPRESSIBLE_BYTES = 10 * 1024 * 1024  # 10 MiB threshold so tiny cartridge .bin files are skipped
 
 
-def _parse_cue_tracks(cue_path: Path, on_error: Callable[[OSError], None] | None = None) -> list[str]:
+def _parse_cue_lines(lines: list[str], *, stop_after: int | None = None) -> list[str]:
+    """Extract track names, optionally stopping after a bounded prefix."""
     tracks: list[str] = []
-    try:
-        text = cue_path.read_text(encoding="utf-8", errors="replace")
-    except OSError as exc:
-        if on_error is not None:
-            on_error(exc)
-        return tracks
-    for line in text.splitlines():
+    for line in lines:
+        if stop_after is not None and len(tracks) >= stop_after:
+            break
         m = _CUE_FILE_RE.match(line)
         if m:
             ref = (m.group(1) or m.group(2) or "").strip()
@@ -163,30 +194,152 @@ def _parse_cue_tracks(cue_path: Path, on_error: Callable[[OSError], None] | None
     return tracks
 
 
+def _parse_cue_tracks(cue_path: Path, on_error: Callable[[OSError], None] | None = None) -> list[str]:
+    """Read a CUE track list using the shared parser."""
+    try:
+        return _parse_cue_lines(cue_path.read_text(encoding="utf-8", errors="replace").splitlines())
+    except OSError as exc:
+        if on_error is not None:
+            on_error(exc)
+        return []
+
+
+def _linked(info: os.stat_result) -> bool:
+    """Identify links and Windows reparse points without traversing them."""
+    return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _local_directory(path: Path) -> bool:
+    """Returns true if the path is a local directory and not a symbolic link."""
+    try:
+        info = path.lstat()
+        return stat.S_ISDIR(info.st_mode) and not _linked(info)
+    except OSError:
+        return False
+
+
+@contextmanager
+def _scoped_scandir(base: Path, folder: Path, identity: tuple[int, int]):
+    """Enumerate through the existing pinned library directory guard."""
+    with _PinnedLibrary(base, expected=identity) as pins:
+        if folder == base:
+            descriptor, path = pins.root_fd, base
+        else:
+            descriptor, path, _ = pins.parent((folder.relative_to(base) / ".listing").as_posix())
+        pins.validate()
+        # Windows uses the validated native directory binding; POSIX can
+        # enumerate the descriptor directly.
+        with os.scandir(path if pins.windows else descriptor) as entries:
+            yield entries
+        pins.validate()
+
+
+def _scoped_stat(base: Path, path: Path, identity: tuple[int, int]) -> os.stat_result:
+    """Inspect the final entry under pinned parents without following links."""
+    with _PinnedLibrary(base, expected=identity) as pins:
+        location = pins.parent(path.relative_to(base).as_posix())
+        info = pins.entry_stat(location)
+        pins.validate()
+        return info
+
+
+def _read_inventory_descriptor(base: Path, path: Path, expected: os.stat_result,
+                               identity: tuple[int, int], limit: int) -> bytes:
+    """Read only the bounded regular file whose metadata was inventoried."""
+    with _PinnedLibrary(base, expected=identity) as pins:
+        location = pins.parent(path.relative_to(base).as_posix())
+        with pins.open(location) as stream:
+            opened = os.fstat(stream.fileno())
+            if (_linked(opened) or not os.path.samestat(opened, expected)
+                    or opened.st_size != expected.st_size or opened.st_size > limit):
+                raise ValueError("Descriptor changed since inventory")
+            data = stream.read(limit + 1)
+            after = os.fstat(stream.fileno())
+            if (len(data) > limit or (after.st_size, after.st_mtime_ns)
+                    != (opened.st_size, opened.st_mtime_ns)):
+                raise ValueError("Descriptor changed during inventory")
+            pins.validate()
+            return data
+
+
+def _contained_track(base: Path, parent: Path, name: str, identity: tuple[int, int],
+                     *, missing: list[str] | None = None, budget: _InventoryBudget | None = None) -> Path | None:
+    """Check descriptor path components in order, without following links."""
+    if not name or any(ord(ch) < 32 for ch in name):
+        return None
+    track = Path(name)
+    if track.is_absolute():
+        if not track.is_relative_to(base):
+            return None
+        parts = track.relative_to(base).parts
+        current = base
+    elif track.anchor:
+        return None
+    else:
+        parts = track.parts
+        current = parent
+    try:
+        for index, part in enumerate(parts):
+            if part == "..":
+                if current == base:
+                    return None
+                current = current.parent
+                continue
+            current /= part
+            if index < len(parts) - 1:
+                if budget is not None:
+                    if budget.references <= 0:
+                        return None
+                    budget.references -= 1
+                info = _scoped_stat(base, current, identity)
+                if _linked(info):
+                    return None
+                if not stat.S_ISDIR(info.st_mode):
+                    if missing is not None:
+                        missing.append(name)
+                    return None
+    except (FileNotFoundError, NotADirectoryError):
+        if missing is not None:
+            missing.append(name)
+        return None
+    except (OSError, ValueError):
+        return None
+    return current if current != base else None
+
+
 def scan_library_health(
     root: Path,
     *,
     max_files: int | None = None,
     on_walk_error: Callable[[OSError], None] | None = None,
+    inventory_budget: _InventoryBudget | None = None,
 ) -> dict:
-    """Run a read-only Library Doctor health & storage audit on `root`.
-
-    `on_walk_error` hears about anything the scan had to skip: a directory it
-    could not list, a file it could not stat, or a .cue/.gdi/.m3u it could not
-    read. The report itself is unchanged; callers use it to log a partial scan.
-    """
-    base = Path(root)
-    if not base.exists() or not base.is_dir():
-        return {
-            "ok": False,
-            "error": f"Library path does not exist: {base}",
-            "health_score": 0,
-        }
-
+    """Audit a local folder without modifying its files."""
+    base = Path(root).absolute()
+    if not _local_directory(base):
+        return {"ok": False, "error": f"Library folder could not be checked: {base}", "health_score": 0}
+    try:
+        initial = base.lstat()
+        resolved = base.resolve(strict=True)
+        if not stat.S_ISDIR(initial.st_mode) or _linked(initial) or not os.path.samestat(initial, resolved.lstat()):
+            raise ValueError("Library root changed")
+    except (OSError, RuntimeError, ValueError):
+        return {"ok": False, "error": "Library root could not be verified.", "health_score": 0}
+    base, identity = resolved, (initial.st_dev, initial.st_ino)
     limit = configured_max_files(max_files)
+    budget = inventory_budget if inventory_budget is not None else _InventoryBudget()
+    partial = False
+    def incomplete(error=None):
+        """Marks the scan as incomplete and invokes the error callback if provided."""
+        nonlocal partial
+        partial = True
+        if on_walk_error is not None and isinstance(error, OSError):
+            on_walk_error(error)
+
     total_files = 0
     total_bytes = 0
     truncated = False
+    directory_limit_reached = False
     empty_files: list[str] = []
     broken_cues: list[dict] = []
     compressible_files: list[dict] = []
@@ -199,40 +352,106 @@ def scan_library_health(
     # are never flagged as duplicates of each other.
     by_platform_title: dict[tuple[str, str], dict[str, tuple[str, int]]] = {}
 
-    for dirpath, _dirnames, filenames in os.walk(base, onerror=on_walk_error):
-        cur_dir = Path(dirpath)
+    pending = [base]
+    parsers = {".cue": _parse_cue_lines, ".gdi": _parse_gdi_lines, ".m3u": _parse_m3u_lines}
+    while pending:
+        if not budget.directories or not budget.entries:
+            truncated = True
+            break
+        budget.directories -= 1
+        cur_dir = pending.pop()
         rel_dir = cur_dir.relative_to(base)
         platform = rel_dir.parts[0].lower() if rel_dir.parts else "root"
+        selected = []
+        children = []
+        try:
+            with _scoped_scandir(base, cur_dir, identity) as entries:
+                for entry in entries:
+                    if not budget.entries:
+                        truncated = True
+                        break
+                    budget.entries -= 1
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                        if (os.name == "nt" and stat.S_ISREG(info.st_mode)
+                                and Path(entry.name).suffix.lower() in parsers):
+                            # Windows DirEntry.stat() does not provide file IDs.
+                            info = _scoped_stat(base, cur_dir / entry.name, identity)
+                    except (OSError, ValueError) as exc:
+                        incomplete(exc)
+                        continue
+                    if _linked(info):
+                        incomplete()
+                    elif stat.S_ISDIR(info.st_mode):
+                        if len(children) + len(pending) < budget.directories:
+                            children.append(cur_dir / entry.name)
+                        else:
+                            directory_limit_reached = True
+                            incomplete()
+                    elif stat.S_ISREG(info.st_mode):
+                        if total_files + len(selected) >= limit:
+                            truncated = True
+                            break
+                        selected.append((entry.name, info))
+        except (OSError, ValueError) as exc:
+            if cur_dir == base:
+                return {"ok": False, "error": "Library folder could not be read.", "health_score": 0}
+            incomplete(exc)
+            continue
+        pending.extend(sorted(children, reverse=True))
 
-        # Pre-collect track paths owned by .cue / .gdi / .m3u in this folder
-        owned_tracks: set[str] = set()
-        for fname in filenames:
-            low_ext = Path(fname).suffix.lower()
-            refs: list[str] = []
-            if low_ext == ".cue":
-                refs = _parse_cue_tracks(cur_dir / fname, on_walk_error)
-            elif low_ext == ".gdi":
-                refs = _parse_gdi_tracks(cur_dir / fname, on_walk_error)
-            elif low_ext == ".m3u":
-                refs = _parse_m3u_tracks(cur_dir / fname, on_walk_error)
-            for trk in refs:
+        owned_tracks = set()
+        missing_cues = {}
+        for name, info in selected:
+            path = cur_dir / name
+            suffix = path.suffix.lower()
+            if suffix not in parsers:
+                continue
+            allowance = min(_MAX_DESCRIPTOR_BYTES, budget.descriptor_bytes)
+            if not allowance or info.st_size > allowance or not budget.references:
+                incomplete()
+                continue
+            try:
+                data = _read_inventory_descriptor(base, path, info, identity, allowance)
+                budget.descriptor_bytes -= len(data)
+            except (OSError, ValueError) as exc:
+                budget.descriptor_bytes -= allowance
+                incomplete(exc)
+                continue
+            refs = parsers[suffix](data.decode("utf-8", errors="replace").splitlines(),
+                                   stop_after=budget.references + 1)
+            if len(refs) > budget.references:
+                budget.references = 0
+                incomplete()
+                continue
+            budget.references -= len(refs)
+            missing = [] if suffix == ".cue" else None
+            for ref in refs:
+                before = len(missing) if missing is not None else 0
+                target = _contained_track(base, cur_dir, ref, identity, missing=missing, budget=budget)
+                if target is None:
+                    if missing is None or len(missing) == before:
+                        incomplete()
+                    continue
+                owned_tracks.add(target)
+                if missing is None:
+                    continue
                 try:
-                    owned_tracks.add(os.path.normcase(str((cur_dir / trk).resolve())))
-                except OSError:
-                    pass
+                    target_info = _scoped_stat(base, target, identity)
+                    if _linked(target_info):
+                        incomplete()
+                    elif not stat.S_ISREG(target_info.st_mode):
+                        missing.append(ref)
+                except (FileNotFoundError, NotADirectoryError):
+                    missing.append(ref)
+                except (OSError, ValueError) as exc:
+                    incomplete(exc)
+            if missing:
+                missing_cues[name] = missing
 
-        for fname in filenames:
-            if total_files >= limit:
-                truncated = True
-                break
+        for fname, st in selected:
             total_files += 1
             fpath = cur_dir / fname
-            try:
-                st = fpath.stat()
-            except OSError as exc:
-                if on_walk_error is not None:
-                    on_walk_error(exc)
-                continue
             size = int(st.st_size)
             total_bytes += size
             rel = str(fpath.relative_to(base))
@@ -242,19 +461,8 @@ def scan_library_health(
                 empty_files.append(rel)
                 continue
 
-            if ext == ".cue":
-                missing = []
-                for trk in _parse_cue_tracks(fpath, on_walk_error):
-                    try:
-                        present = (cur_dir / trk).exists()
-                    except OSError as exc:  # e.g. EACCES on an unsearchable folder
-                        if on_walk_error is not None:
-                            on_walk_error(exc)
-                        continue
-                    if not present:
-                        missing.append(trk)
-                if missing:
-                    broken_cues.append({"cue": rel, "missing_tracks": missing})
+            if ext == ".cue" and (missing := missing_cues.get(fname)):
+                broken_cues.append({"cue": rel, "missing_tracks": missing})
 
             if ext in _COMPRESSIBLE_DISC_EXTS and size >= _MIN_COMPRESSIBLE_BYTES:
                 target_fmt, ratio = _COMPRESSIBLE_DISC_EXTS[ext]
@@ -271,11 +479,8 @@ def scan_library_health(
                     })
 
             if ext not in (".cue", ".gdi", ".m3u", ".txt", ".nfo", ".xml", ".png", ".jpg", ".jpeg", ".webp", ".json"):
-                try:
-                    if os.path.normcase(str(fpath.resolve())) in owned_tracks:
-                        continue
-                except OSError:
-                    pass
+                if fpath in owned_tracks:
+                    continue
                 subparts_lower = {part.lower() for part in rel_dir.parts[1:]}
                 is_extra_folder = bool(subparts_lower & {
                     "update", "updates", "dlc", "dlcs", "patch", "patches", "extras", "translations",
@@ -302,6 +507,8 @@ def scan_library_health(
                             units[unit_key] = (prev[0], prev[1] + size)
         if truncated:
             break
+
+    truncated = truncated or directory_limit_reached
 
     duplicate_groups: list[dict] = []
     duplicate_reclaim_bytes = 0
@@ -337,6 +544,7 @@ def scan_library_health(
         "max_files": limit,
         "total_bytes": total_bytes,
         "truncated": truncated,
+        "coverage_complete": not (truncated or partial),
         "summary": {
             "broken_cues": len(broken_cues),
             "empty_files": len(empty_files),

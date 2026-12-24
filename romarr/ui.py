@@ -15981,8 +15981,10 @@ RENDER.health=async()=>{
     const truncBanner=d.truncated?'<p class="help warn">'+esc(t('Scan limit reached. The score covers only part of the library.'))+'</p>':'';
     const scoreValid=checked>0&&typeof d.health_score==='number'&&Number.isFinite(d.health_score)&&d.health_score>=0&&d.health_score<=100;
     const issue=(label,count)=>metric(label,fmt(count||0),count>0?'warn':'ok');
-    const score=metric(d.truncated?'Partial Health Score':'Health Score',scoreValid?d.health_score+'/100':t('Unavailable'),
-      !scoreValid||d.truncated?'':d.health_score===100?'ok':'warn');
+    const coverageComplete=d.coverage_complete!==false;
+    const isPartial=d.truncated||!coverageComplete;
+    const score=metric(isPartial?'Partial Health Score':'Health Score',scoreValid?d.health_score+'/100':t('Unavailable'),
+      !scoreValid||isPartial?'':d.health_score===100?'ok':'warn');
     const root=d.root?'<details class="doctor-detail"><summary>'+esc(t('Library Folders'))+' (1)</summary><ul class="health-detail-list">'+detailRow(d.root,t('Files checked'),fmt(checked))+'</ul></details>':'';
     const candidates=d.compressible_discs.slice(0,200),candidateCount=Math.max(candidates.length,Number(s.compressible_disc_count)||0);
     const candidateLabel=candidates.length<candidateCount?fmt(candidates.length)+' '+t('of')+' '+fmt(candidateCount):fmt(candidates.length);
