@@ -9,8 +9,10 @@ from types import SimpleNamespace
 import pytest
 
 from romarr import ui
+from romarr.app import QueueItem, ROMarr
 from romarr.downloaders import Deluge, DelugeConfig, HubConfig, HubDownloader
 from romarr.queue_progress import annotate
+from romarr.store import SeerrRequest, now_iso
 
 A, B, C, D = ("a" * 40, "b" * 40, "c" * 40, "d" * 40)
 
@@ -125,3 +127,49 @@ def test_the_page_words_each_status():
     for shown, (_row, expected) in zip(out, cases):
         assert expected in shown
     assert out[-1] == ""
+
+
+@pytest.fixture
+def service(tmp_path):
+    """A ROMarr with one ROM Hub client whose ledger the test fills."""
+    s = ROMarr({"ROMARR_DATA": str(tmp_path / "s.json")})
+    s.clients = [hub_client(tmp_path)]
+    yield s
+    s.close()
+
+
+def grabbed(release, **extra):
+    """A row handed to that client."""
+    return QueueItem(release, "snes", release, 0, "grabbed", download_client="hub", **extra)
+
+
+def test_a_failed_job_fails_its_row_so_it_can_be_retried(service):
+    now = now_iso()
+    service.clients[0]._write([
+        {"id": "f1", "name": "Bad", "state": "failed", "detail": "Downloads are disabled", "at": now},
+        {"id": "f2", "name": "Picked", "state": "failed", "detail": "gone", "at": now},
+        {"id": "f3", "name": "Old", "state": "failed", "detail": "x", "at": "2020-01-01T00:00:00+00:00"},
+        {"id": "f4", "name": "Twice", "state": "failed", "detail": "x", "at": now}])
+    service.queue = [grabbed("Bad"), grabbed("Picked", manual=True), grabbed("Old"),
+                     grabbed("Twice"), grabbed("Twice"), grabbed("Unknown")]
+    service.import_finished(retry_failed=False)
+    assert [(q.release, q.state) for q in service.queue] == [
+        ("Bad", "failed"), ("Picked", "failed"), ("Old", "grabbed"),
+        ("Twice", "grabbed"), ("Twice", "grabbed"), ("Unknown", "grabbed")]
+    bad = service.queue[0]
+    assert bad.detail == "Downloads are disabled" and not bad.release_fault
+    assert [(w.game, w.attempts) for w in service.store.wanted] == [("Bad", 1)]
+    assert not service.store.list_items("blocklist")
+    service.import_finished(retry_failed=False)
+    assert service.store.wanted[0].attempts == 1, "one failure is counted once"
+
+
+def test_an_outside_request_hears_that_its_download_failed(service):
+    service.store.put_seerr_request(SeerrRequest(
+        external_request_id="r1", platform="snes", game="Bad", status="downloading"))
+    service.clients[0]._write([{"id": "g1", "name": "Bad", "state": "failed", "detail": "gone",
+                                "at": now_iso()}])
+    service.queue = [grabbed("Bad", external_request_id="r1")]
+    service.import_finished(retry_failed=False)
+    request = service.store.get_seerr_request("r1")
+    assert (request.status, request.error) == ("failed", "gone")

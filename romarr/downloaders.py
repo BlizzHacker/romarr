@@ -5441,19 +5441,35 @@ class _LedgerClient:
                  "worker_active": True, "progress": 0.0}
                 for r in self._read() if r.get("state") == "pending"]
 
+    def _job_per_title(self) -> dict[str, dict]:
+        """The job that speaks for each release title.
+
+        A title grabbed again has several: one still pending speaks for it,
+        otherwise the newest does.
+        """
+        jobs: dict[str, dict] = {}
+        for row in self._read():
+            title = str(row.get("name") or "")
+            if title and (row.get("state") == "pending"
+                          or jobs.get(title, {}).get("state") != "pending"):
+                jobs[title] = row
+        return jobs
+
+    def failed_titles(self) -> dict[str, dict]:
+        """Why each failed release failed (`detail`) and when it was queued (`at`)."""
+        return {title: {"detail": _without_url_secrets(str(row.get("detail") or "")),
+                        "at": str(row.get("at") or "")}
+                for title, row in self._job_per_title().items() if row.get("state") == "failed"}
+
     def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
         """Where each job stands, for the queue page; no percentage is known.
 
         Keyed by release title, the only identity a queue row shares with a
-        job here. A title grabbed again has several jobs: one still pending
-        speaks for it, otherwise the newest does.
+        job here.
         """
         out: dict[str, dict] = {}
-        for row in self._read():
-            title, state = str(row.get("name") or ""), row.get("state")
-            if not title or (state != "pending"
-                             and out.get(title, {}).get("dl_state") in ("queuedDL", "downloading")):
-                continue
+        for title, row in self._job_per_title().items():
+            state = row.get("state")
             if state == "pending":
                 shown = "downloading" if _ledger_key(row) in _LEDGER_FETCHING else "queuedDL"
             else:

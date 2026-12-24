@@ -58,7 +58,7 @@ import subprocess
 import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from http import client as http_client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -17349,6 +17349,62 @@ class ROMarr:
                     if group:
                         self.notify(import_digest(group))
 
+    def _fail_dead_ledger_rows(self) -> int:
+        """Mark grabbed rows failed when their Direct or ROM Hub job failed.
+
+        Those lanes fetch inside the import sweep and only note a failure in
+        their own job list, so the row went on saying "grabbed": it had no
+        Retry and kept the game from being searched. The release is not
+        blamed, as the cause is as often a plugin's settings as a dead link:
+        the game stays on Wanted, whose backoff decides the next search.
+        """
+        failures = {}
+        for client in self.clients:
+            report = getattr(client, "failed_titles", None)
+            client_id = str(getattr(client, "romarr_id", "") or "")
+            if report is None or not client_id or not getattr(client, "configured", True):
+                continue
+            try:
+                failures.update({(client_id, title): job for title, job in report().items()})
+            except Exception as err:  # noqa: BLE001 - one unreadable list must not stop the sweep
+                log.warning("%s failed_titles() failed: %s", getattr(client, "name", client), err)
+        if not failures:
+            return 0
+
+        def queued_before(row: QueueItem, job: dict) -> bool:
+            """Whether the job is older than the row's grab, so another grab's."""
+            try:
+                return (datetime.fromisoformat(job["at"])
+                        < datetime.fromisoformat(row.at) - timedelta(minutes=5))
+            except (ValueError, TypeError):
+                return False
+
+        dead = []
+        with self._lock:
+            grabbed = [row for row in self.queue if row.state == "grabbed" and not row.download_id]
+            for row in grabbed:
+                job = failures.get((row.download_client, row.release))
+                same = sum(1 for other in grabbed if (other.download_client, other.release)
+                           == (row.download_client, row.release))
+                if job is None or same != 1 or queued_before(row, job):
+                    continue
+                dead.append((row, job["detail"] or "the download failed"))
+            for row, detail in dead:
+                row.state, row.detail = "failed", detail
+        if dead:
+            self.store.save()
+        for row, detail in dead:
+            if not row.manual:
+                # A release picked by hand does not put its search text on Wanted (#119).
+                self.store.want(row.game, row.platform, parts_if_new=row.parts)
+            self.store.note_failure(row.game, row.platform, detail)
+            self.store.record(Event(kind="failed", game=row.game, platform=row.platform,
+                                    release=row.release, indexer=row.indexer, detail=detail))
+            if row.external_request_id:
+                self.store.update_seerr_request(row.external_request_id, status="failed",
+                                                error=detail, only_if_not_cancelled=True)
+        return len(dead)
+
     def _import_finished(self, *, retry_failed: bool = True,
                          messages: list[Message] | None = None) -> list[dict]:
         """Import anything the download client has completed.
@@ -17390,6 +17446,7 @@ class ROMarr:
             except Exception as err:
                 # One unreachable client must not stop the others importing.
                 log.warning("%s completed() failed: %s", getattr(client, "name", client), err)
+        self._fail_dead_ledger_rows()
         for torrent in finished:
             if self._is_source_torrent(torrent.get("_romarr_client"), torrent):
                 continue
