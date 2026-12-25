@@ -66,16 +66,16 @@ any time.
 | Pocket Green | Light | Four shades of green, like an old handheld's screen. |
 | Spectrum Analyzer | Dark, Monospace, Neon glow, Grid | Black glass and neon bars from green to red, like a music visualizer. |
 | Velvet Lounge | Dark, Frosted glass, Colour glow | Plum velvet and rose under a soft glow, like a late-night screening room. |
-| Autumn Harvest | Dark, Serif, Colour glow | Seasonal: warm amber foliage, roasted chestnut panels and spiced cider highlights. |
-| Christmas Hearth | Dark, Rounded, Frosted glass, Colour glow | Seasonal (Dec 18–26): deep evergreen pine, candlelit hearth gold and crimson berry accents. |
-| Diwali Diya | Dark, Rounded, Colour glow | Seasonal (South Asia, Diwali): deep royal indigo lit by warm marigold and brass diya gold. |
-| Harvest Moon | Dark, Neon glow | Seasonal (Oct 24–Nov 1): midnight plum twilight with jack-o'-lantern ember and ghostly mint highlights. |
-| Lunar Lantern | Dark, Serif, Colour glow | Seasonal (East & SE Asia, Lunar New Year): auspicious lacquer crimson and imperial lantern gold. |
-| New Year Midnight | Dark, Rounded, Frosted glass, Colour glow | Seasonal (Dec 30–Jan 2): celebratory midnight indigo with champagne gold and firework sky highlights. |
-| Sakura Bloom | Light, Rounded, Colour glow | Seasonal (East Asia, Mar 20–Apr 15): soft blossom petals, warm parchment cards and petal-rose accents. |
-| Spring Equinox | Light, Rounded, Dots | Seasonal: sunlit meadow cream, botanical sage and crisp morning sky highlights. |
-| Summer Solstice | Light, Rounded, Colour glow | Seasonal: bright coastal sand, sunlit turquoise surf and golden horizon warmth. |
-| Winter Solstice | Dark, Frosted glass, Colour glow | Seasonal: deep arctic midnight, frosted slate glass and crisp glacier ice accents. |
+| Autumn Harvest | Dark, Colour glow | Seasonal: warm cedar charcoal, hearth-brown cards and maple-copper accents for autumn. |
+| Christmas Hearth | Dark, Colour glow | Seasonal (Dec 18–26): evergreen pine slate, holly crimson accent and candlelight gold for Christmas. |
+| Diwali Diya | Dark, Colour glow | Seasonal (South Asia, Diwali): royal aubergine night lit by marigold amber and warm clay-lamp gold for Diwali. |
+| Harvest Moon | Dark, Colour glow | Seasonal (Oct 24–Nov 1): twilight charcoal-violet, pumpkin ember orange and spectral jade for autumn nights. |
+| Lunar Lantern | Dark, Colour glow | Seasonal (East & SE Asia, Lunar New Year): lacquer obsidian, vermilion lantern glow and imperial gold for Lunar New Year. |
+| New Year Midnight | Dark, Colour glow | Seasonal (Dec 30–Jan 2): midnight indigo, celebratory champagne gold and firework cyan for the New Year. |
+| Sakura Bloom | Dark, Colour glow | Seasonal (East Asia, Mar 20–Apr 15): evening plum-indigo and soft cherry-blossom pink for spring sakura season. |
+| Spring Equinox | Dark, Colour glow | Seasonal: botanical twilight slate with fresh meadow-sprout green accents for spring. |
+| Summer Solstice | Dark, Colour glow | Seasonal: warm coastal dusk navy and sunlit golden-coral accents for long summer evenings. |
+| Winter Solstice | Dark, Colour glow | Seasonal: crisp polar slate, deep twilight panels and clear frost-cyan accents for winter. |
 
 Cinema Night, Aurora Glass, Graphite and Velvet Lounge take their cue from
 popular community skins for home media servers; Cassette Deck, Modern Deck and

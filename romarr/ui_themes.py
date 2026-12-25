@@ -93,7 +93,7 @@ FIELDS = ("romarr_theme", "id", "name", "author", "description", "base",
           "radius", "font", "style", "texture", "colors")
 REQUIRED = ("romarr_theme", "id", "name", "base", "colors")
 
-from romarr.ui_themes_seasonal import (
+from .ui_themes_seasonal import (
     SEASON_REGIONS,
     SEASONAL_IDS,
     build_seasonal_info,

@@ -36,7 +36,8 @@ _SOUTH_TZ_EXACT = frozenset({
     "Africa/Maseru", "Africa/Mbabane", "Africa/Nairobi", "Africa/Windhoek",
     "America/Araguaina", "America/Asuncion", "America/Bahia", "America/Belem",
     "America/Buenos_Aires", "America/Campo_Grande", "America/Catamarca",
-    "America/Cordoba", "America/Cuiaba", "America/Fortaleza",
+    "America/Cordoba", "America/Coyhaique", "America/Cuiaba",
+    "America/Eirunepe", "America/Fortaleza",
     "America/Guayaquil", "America/Jujuy", "America/La_Paz",
     "America/La_Rioja", "America/Lima", "America/Maceio", "America/Manaus",
     "America/Mendoza", "America/Montevideo", "America/Noronha",
@@ -46,13 +47,15 @@ _SOUTH_TZ_EXACT = frozenset({
     "America/Santarem", "America/Santiago", "America/Sao_Paulo",
     "America/Tucuman", "America/Ushuaia",
     "Asia/Dili", "Asia/Jakarta", "Asia/Jayapura", "Asia/Makassar",
+    "Asia/Pontianak",
     "Atlantic/South_Georgia", "Atlantic/St_Helena", "Atlantic/Stanley",
     "Indian/Antananarivo", "Indian/Chagos", "Indian/Christmas",
     "Indian/Cocos", "Indian/Comoro", "Indian/Kerguelen", "Indian/Mahe",
     "Indian/Mauritius", "Indian/Mayotte", "Indian/Reunion",
     "NZ", "NZ-CHAT",
     "Pacific/Apia", "Pacific/Auckland", "Pacific/Bougainville",
-    "Pacific/Chatham", "Pacific/Easter", "Pacific/Efate", "Pacific/Fakaofo",
+    "Pacific/Chatham", "Pacific/Easter", "Pacific/Efate", "Pacific/Enderbury",
+    "Pacific/Fakaofo",
     "Pacific/Fiji", "Pacific/Funafuti", "Pacific/Galapagos",
     "Pacific/Gambier", "Pacific/Guadalcanal", "Pacific/Kanton",
     "Pacific/Marquesas", "Pacific/Nauru", "Pacific/Niue", "Pacific/Norfolk",
@@ -66,9 +69,9 @@ _SOUTH_COUNTRIES = frozenset({
     "SZ", "TL", "TO", "TZ", "UY", "VU", "WS", "ZA", "ZM", "ZW",
 })
 _EAST_ASIA_TZ = frozenset({
-    "Asia/Chongqing", "Asia/Harbin", "Asia/Hong_Kong", "Asia/Macau",
-    "Asia/Pyongyang", "Asia/Seoul", "Asia/Shanghai", "Asia/Taipei",
-    "Asia/Tokyo", "Asia/Ulaanbaatar", "Asia/Urumqi",
+    "Asia/Chongqing", "Asia/Harbin", "Asia/Hong_Kong", "Asia/Hovd",
+    "Asia/Macau", "Asia/Pyongyang", "Asia/Seoul", "Asia/Shanghai",
+    "Asia/Taipei", "Asia/Tokyo", "Asia/Ulaanbaatar", "Asia/Urumqi",
     "Hongkong", "Japan", "PRC", "ROC", "ROK",
 })
 _EAST_ASIA_COUNTRIES = frozenset({"CN", "HK", "JP", "KR", "MN", "MO", "TW"})
@@ -76,8 +79,8 @@ _EAST_ASIA_LANGS = frozenset({"ja", "ko", "zh"})
 _SE_ASIA_TZ = frozenset({
     "Asia/Bangkok", "Asia/Brunei", "Asia/Ho_Chi_Minh", "Asia/Jakarta",
     "Asia/Jayapura", "Asia/Kuala_Lumpur", "Asia/Kuching", "Asia/Makassar",
-    "Asia/Manila", "Asia/Phnom_Penh", "Asia/Saigon", "Asia/Singapore",
-    "Asia/Vientiane", "Singapore",
+    "Asia/Manila", "Asia/Phnom_Penh", "Asia/Pontianak", "Asia/Saigon",
+    "Asia/Singapore", "Asia/Vientiane", "Singapore",
 })
 _SE_ASIA_COUNTRIES = frozenset({"BN", "ID", "KH", "LA", "MY", "PH", "SG", "TH", "VN"})
 _SE_ASIA_LANGS = frozenset({"vi"})
@@ -108,7 +111,7 @@ _DIWALI_DATES: dict[int, tuple[int, int]] = {
     2025: (10, 20), 2026: (11, 8), 2027: (10, 29), 2028: (10, 17),
     2029: (11, 5), 2030: (10, 26), 2031: (11, 14), 2032: (11, 2),
     2033: (10, 22), 2034: (11, 10), 2035: (10, 30), 2036: (10, 19),
-    2037: (11, 7), 2038: (10, 27), 2039: (10, 17), 2040: (11, 4),
+    2037: (11, 7), 2038: (10, 27), 2039: (11, 15), 2040: (11, 4),
 }
 _NORTH_MONTH_SEASON: dict[int, tuple[str, str]] = {
     12: ("seasonal-winter", "Winter"), 1: ("seasonal-winter", "Winter"),
@@ -137,6 +140,8 @@ def _locale_parts(locale: str) -> tuple[str, str]:
     lang = parts[0].lower() if parts else ""
     country = ""
     for part in parts[1:]:
+        if len(part) == 1:
+            break
         if len(part) == 2 and part.isalpha():
             country = part.upper()
             break

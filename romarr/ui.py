@@ -1628,6 +1628,7 @@ THEME_BOOT = r"""
     if(!raw) return ['',''];
     var parts=raw.split('-').filter(Boolean), lang=(parts[0]||'').toLowerCase(), country='';
     for(var i=1;i<parts.length;i++){
+      if(parts[i].length===1) break;
       if(/^[A-Za-z]{2}$/.test(parts[i])){ country=parts[i].toUpperCase(); break; }
     }
     return [lang,country];
@@ -1731,7 +1732,22 @@ THEME_BOOT = r"""
   var seasonalState=computeSeasonal();
   var defaultPack=seasonalState.pack||fallbackDefault;
   var useDefault=!!defaultPack && recall(KEY)===null && recall(AKEY)===null && recall(PKEY)===null;
+  function syncSeasonal(repaint){
+    var next=computeSeasonal(), nextPack=next.pack||fallbackDefault;
+    var changed=!!useDefault && (!defaultPack || !nextPack || defaultPack.id!==nextPack.id);
+    seasonalState=next;
+    defaultPack=nextPack;
+    if(changed && repaint && defaultPack){
+      paintPack(defaultPack); apply(defaultPack.base,defaultPack.colors.accent);
+    }
+    return next;
+  }
   function selectedPack(){ return readPack() || (useDefault?defaultPack:null); }
+  if(typeof document!=='undefined'&&typeof document.addEventListener==='function'){
+    document.addEventListener('visibilitychange',function(){
+      if(!document.hidden && useDefault) syncSeasonal(true);
+    });
+  }
   var mode=recall(KEY);
   if(MODES.indexOf(mode)<0){
     // Nothing stored, so the operating system's answer is the best guess
@@ -1813,7 +1829,7 @@ THEME_BOOT = r"""
     pack:function(){ return selectedPack(); },
     isSeasonal:function(){ return !!useDefault && !!defaultPack; },
     seasonal:function(){
-      var s=computeSeasonal();
+      var s=syncSeasonal(true);
       return {
         id:s.id, name:s.name, occasion:s.occasion, scope:s.scope,
         hemisphere:s.hemisphere, detectedHemisphere:s.detectedHemisphere,
@@ -1865,10 +1881,11 @@ THEME_BOOT = r"""
       return true;
     },
     endPreview:function(){
+      if(useDefault) syncSeasonal(false);
       var c=selectedPack(), a=recall(AKEY);
       paintPack(c);
       apply(c?c.base:(MODES.indexOf(recall(KEY))>=0?recall(KEY):this.mode()),
-            rgb(a)?a:(useDefault?defaultPack.colors.accent:FALLBACK));
+            rgb(a)?a:(useDefault&&defaultPack?defaultPack.colors.accent:FALLBACK));
     }
   };
 })();
