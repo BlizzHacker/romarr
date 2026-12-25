@@ -93,6 +93,7 @@ def test_signing_in_to_deluge_shares_the_queues_deadline(monkeypatch):
      "HTTPConnectionPool(host='h', port=1): Max retries exceeded with url: /file (Caused by X)"),
     ("404 for url: https://u:SECRET@h.example/a/b?token=SECRET&x=1", "404 for url: https://h.example/a/b"),
     ("refused '/dl?SECRET'", "refused '/dl'"),
+    ("request?url=/file?apikey=SECRET", "request?url=/file"),
     ("Is the disk full? Check it", "Is the disk full? Check it"),
 ])
 def test_a_failure_shows_no_url_secrets(text, left):

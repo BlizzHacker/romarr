@@ -5360,9 +5360,13 @@ def _without_url_secrets(text: str) -> str:
     so a query is cut after any path, not only after a whole address.
     """
     def without_query(word: re.Match) -> str:
-        """The word up to its "?", when what stands before that is a path."""
-        path, _mark, query = word[0].partition("?")
-        return path if query and "/" in path else word[0]
+        """The word up to the first "?" after a slash, when a query follows it."""
+        token = word[0]
+        slash = token.find("/")
+        if slash == -1:
+            return token
+        mark = token.find("?", slash + 1)
+        return token[:mark] if mark != -1 and mark + 1 < len(token) else token
 
     text = re.sub(r"(?i)(https?://)[^/\s'\"@]*@", r"\1", text)
     # Each word is read once, so a hostile message cannot make this slow.
