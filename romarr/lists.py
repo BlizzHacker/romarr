@@ -129,9 +129,9 @@ def parse_csv_list(text: str) -> list[ListEntry] | None:
 
     entries: list[ListEntry] = []
     seen: set[str] = set()
-    # Keep the original post-header CSV stream intact so multi-line quoted fields
-    # containing '#' are parsed by csv.reader instead of stripping closing quotes.
-    reader = csv.reader(io.StringIO("".join(raw_lines[header_idx + 1:])))
+    # Keep the original post-header CSV stream intact with newline="" so CR-only,
+    # CRLF, LF, and multi-line quoted fields containing '#' all parse cleanly.
+    reader = csv.reader(io.StringIO("".join(raw_lines[header_idx + 1:]), newline=""))
     for row in reader:
         if not row or (len(row) == 1 and not row[0].strip()):
             continue

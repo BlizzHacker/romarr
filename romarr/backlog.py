@@ -23,6 +23,15 @@ from urllib.parse import quote_plus
 
 from .backlog_tables import BACKLOG, backlog_file, game_column, played_keys
 from .moved_sqlite import SqliteTables
+from .platforms import resolve as resolve_platform
+
+
+def _canon_platform(platform: str) -> str:
+    clean = str(platform or "").strip().lower()
+    if not clean:
+        return ""
+    found = resolve_platform(clean)
+    return found.slug if found is not None else clean
 
 VALID_STATUSES: tuple[str, ...] = (
     "unplayed",
@@ -534,10 +543,11 @@ class BacklogStore:
         statuses = dict(self.status_map())
 
         # Reconcile normal Game Editor metadata (`settings.game_meta`) with BACKLOG rows.
-        # Build canonical normalized lookup by (platform, title) to avoid double-counting.
+        # Build canonical normalized lookup by (canonical_platform, title) to avoid double-counting
+        # and ensure display names like "PC (Windows)" match canonical slugs like "win".
         by_pt: dict[str, BacklogEntry] = {}
         for entry in statuses.values():
-            pt = normalize_key(title=entry.title, platform=entry.platform)
+            pt = normalize_key(title=entry.title, platform=_canon_platform(entry.platform))
             if pt:
                 by_pt[pt] = entry
 
@@ -545,7 +555,7 @@ class BacklogStore:
             if not isinstance(raw_meta, Mapping):
                 continue
             m_title = str(raw_meta.get("game") or "").strip()
-            m_plat = str(raw_meta.get("platform") or "").strip().lower()
+            m_plat = _canon_platform(str(raw_meta.get("platform") or ""))
             m_status = str(raw_meta.get("status") or "").strip().lower()
             m_rating_raw = raw_meta.get("rating") or 0
             try:
@@ -617,8 +627,9 @@ class BacklogStore:
                 except (OSError, OverflowError, ValueError):
                     pass
             if entry.platform and (entry.rating >= 7 or entry.status in ("completed", "playing")):
+                cplat = _canon_platform(entry.platform)
                 weight = float(entry.rating) / 5.0 if entry.rating >= 7 else 1.0
-                fav_platforms[entry.platform] = fav_platforms.get(entry.platform, 0.0) + weight
+                fav_platforms[cplat] = fav_platforms.get(cplat, 0.0) + weight
 
         tracked_total = sum(counts.values())
         completion_pct = round((counts["completed"] / tracked_total) * 100.0, 1) if tracked_total else 0.0
@@ -685,20 +696,32 @@ class BacklogStore:
             streak_days += 1
             cursor -= dt.timedelta(days=1)
 
+        shelf_list = list(library_games)
+        id_counts: dict[str, int] = {}
+        for g in shelf_list:
+            gid_k = str(g.get("id") or "").strip()
+            if gid_k:
+                id_counts[gid_k] = id_counts.get(gid_k, 0) + 1
+
         def _resolve_status_entry(gid: str, title: str, plat: str) -> BacklogEntry | None:
-            pt = normalize_key(title=title, platform=plat)
+            cplat = _canon_platform(plat)
+            pt = normalize_key(title=title, platform=cplat)
+            raw_pt = normalize_key(title=title, platform=plat)
             key = normalize_key(gid, title=title, platform=plat)
             by_id = statuses.get(key)
             if by_id is not None:
-                entry_pt = normalize_key(title=by_id.title, platform=by_id.platform)
-                # Only trust an unscoped ID match when it names the same game (or has no title).
-                if not entry_pt or entry_pt == pt:
-                    return by_id
-            return statuses.get(pt) or by_pt.get(pt)
+                is_id_placeholder = (by_id.title == by_id.game_key and not by_id.platform)
+                if is_id_placeholder:
+                    if gid and id_counts.get(gid, 0) == 1:
+                        return by_id
+                else:
+                    entry_pt = normalize_key(title=by_id.title, platform=_canon_platform(by_id.platform))
+                    if not entry_pt or entry_pt == pt:
+                        return by_id
+            return statuses.get(pt) or statuses.get(raw_pt) or by_pt.get(pt)
 
         # Infer favorite genres from rated/completed/playing games present in library.
         fav_genres: dict[str, float] = {}
-        shelf_list = list(library_games)
         for g in shelf_list:
             title = str(g.get("name") or g.get("title") or "").strip()
             plat = str(g.get("platform") or "").strip().lower()
@@ -717,12 +740,13 @@ class BacklogStore:
         for g in shelf_list:
             title = str(g.get("name") or g.get("title") or "").strip()
             plat = str(g.get("platform") or "").strip().lower()
+            cplat = _canon_platform(plat)
             gid = str(g.get("id") or "")
             src = str(g.get("source") or "")
             lib_id = str(g.get("library_id") or "")
             key = normalize_key(gid, title=title, platform=plat)
-            pt = normalize_key(title=title, platform=plat)
-            dedupe_key = (lib_id or src, plat, gid or pt)
+            pt = normalize_key(title=title, platform=cplat)
+            dedupe_key = (lib_id or src, cplat, gid or pt)
             if not title or not key or dedupe_key in seen:
                 continue
             seen.add(dedupe_key)
@@ -744,7 +768,7 @@ class BacklogStore:
             if best_genre_w > 0:
                 score += best_genre_w * 3.0
                 reasons.append(f"Matches your favorite genre ({best_genre})")
-            plat_w = fav_platforms.get(plat, 0.0)
+            plat_w = fav_platforms.get(cplat, 0.0)
             if plat_w > 0:
                 score += plat_w * 1.5
                 reasons.append(f"Matches a platform you enjoy ({plat})")

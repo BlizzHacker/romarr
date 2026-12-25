@@ -103,6 +103,10 @@ def test_csv_wishlist_and_library_exports_parse_cleanly():
     multiline_csv = 'Title,Notes\nDoom,"first line\n#backlog"\nQuake,keep\n'
     assert [e.game for e in parse_list(multiline_csv)] == ["Doom", "Quake"]
 
+    # CR-only line endings parse cleanly without csv.Error.
+    cr_csv = "Title,Platform\rDoom,PC\rQuake,PC\r"
+    assert [e.game for e in parse_list(cr_csv)] == ["Doom", "Quake"]
+
 
 def test_comma_in_plain_title_is_not_treated_as_csv():
     entries = parse_list("Legend of Zelda, The\nChrono Trigger\n")

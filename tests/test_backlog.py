@@ -252,6 +252,17 @@ def test_backlog_insights_burndown_streak_and_recommendations(tmp_path):
     assert "Doom" not in rec_titles
     assert "EarthBound" not in rec_titles
 
+    # ID-only entry and display-name platform alias ("PC (Windows)" vs "win") both match properly.
+    store.upsert(game_key="42", status="completed")
+    store.upsert(game_key="99", title="Half-Life", platform="PC (Windows)", status="completed")
+    lib2 = [
+        {"id": "42", "source": "romm", "library_id": "lib-a", "name": "Hades", "platform": "win"},
+        {"id": "99", "source": "romm", "library_id": "lib-a", "name": "Half-Life", "platform": "win"},
+        {"id": "100", "source": "romm", "library_id": "lib-a", "name": "Portal", "platform": "win"},
+    ]
+    ins2 = store.insights(lib2, today=today)
+    assert [x["title"] for x in ins2["recommended_next"]] == ["Portal"]
+
 
 def test_backlog_insights_http_endpoint(tmp_path):
     import http.client
