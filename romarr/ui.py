@@ -4328,8 +4328,10 @@ RENDER.library=async()=>{
       ${d.scan&&d.scan.stage==='unchanged'?` · <span title="${esc(d.scan_message||'')}">up to date</span>`:''}
       ${scanRunning?'':' · <button class="btn ghost" id="lib-rescan" style="padding:2px 8px;font-size:12px" title="Read every library again now. ROMarr also re-reads automatically when it detects new or changed files.">Rescan</button>'}
       · <button class="btn ghost" id="lib-roulette" style="padding:2px 8px;font-size:12px" title="Spin Backlog Roulette to pick a random game from your library">Backlog Roulette</button>
+      · <button class="btn ghost" id="lib-insights" style="padding:2px 8px;font-size:12px" title="View backlog burn-down, play-time streak, and recommended next games">Backlog Insights</button>
       <label class="help"><input type="checkbox" id="lib-never-played"> Never played only</label></p>
-      <div id="lib-roulette-box"></div>`;
+      <div id="lib-roulette-box"></div>
+      <div id="lib-insights-box"></div>`;
   };
 
   if(!items.length){
@@ -4427,6 +4429,7 @@ RENDER.library=async()=>{
           <b style="margin-left:8px;font-size:16px">${esc(g.title)}</b>
           ${g.platform?`<span class="pill" style="margin-left:6px">${esc(g.platform)}</span>`:''}
           <span class="help" style="margin-left:8px">(${r.candidates_count} eligible)</span>
+          <span id="roulette-compat" style="margin-left:6px"></span>
         </div>
         <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
           <select id="roulette-status" aria-label="Play status" style="padding:4px 8px">${opts}</select>
@@ -4435,6 +4438,14 @@ RENDER.library=async()=>{
           <button class="btn" id="roulette-again">Spin Again</button>
         </div>
       </div></div>`;
+    if(pi.is_pc){
+      const slot=box.querySelector('#roulette-compat');
+      const cq=new URLSearchParams({title:g.title||'',platform:g.platform||'',live:'1'});
+      j('/api/v1/pc-intel?'+cq).then(ci=>{
+        if(!current()||!slot||!slot.isConnected||!ci)return;
+        slot.innerHTML=pcCompatBadgesHtml(ci);
+      }).catch(()=>{});
+    }
     const sel=box.querySelector('#roulette-status');
     if(sel) sel.onchange=async()=>{
       await outcome(j('/api/v1/backlog',{method:'POST',headers:{'content-type':'application/json'},
@@ -4446,6 +4457,54 @@ RENDER.library=async()=>{
   };
   const rBtn=p.querySelector('#lib-roulette');
   if(rBtn) rBtn.onclick=spinRoulette;
+  let insightsReqId=0;
+  const iBtn=p.querySelector('#lib-insights');
+  if(iBtn) iBtn.onclick=async()=>{
+    const box=p.querySelector('#lib-insights-box');
+    if(!box)return;
+    if(box.dataset.open==='1'){insightsReqId++;box.innerHTML='';box.dataset.open='0';return;}
+    const reqId=++insightsReqId;
+    box.dataset.open='1';
+    box.innerHTML='<div class="card"><p class="help">Loading backlog insights…</p></div>';
+    const r=await j('/api/v1/backlog/insights?limit=6').catch(()=>null);
+    if(!current()||!box.isConnected||box.dataset.open!=='1'||reqId!==insightsReqId)return;
+    if(!r||!r.ok){box.innerHTML='<div class="card"><p class="help">Could not load backlog insights.</p></div>';return;}
+    const fmtM=m=>m>=60?`${Math.floor(m/60)}h ${m%60}m`:`${m}m`;
+    const bd=Array.isArray(r.monthly_burndown)?r.monthly_burndown:[];
+    const maxAct=Math.max(1,...bd.map(x=>Math.max(x.completed||0,Math.ceil((x.minutes||0)/60))));
+    const bars=bd.map(x=>{
+      const units=Math.max(x.completed||0,Math.ceil((x.minutes||0)/60));
+      const pct=Math.max(8,Math.round((units/maxAct)*100));
+      return `<div style="flex:1;min-width:60px;text-align:center" title="${esc(x.month)}: ${x.completed} completed · ${fmtM(x.minutes||0)} played">
+        <div style="height:44px;display:flex;align-items:flex-end;justify-content:center">
+          <div style="width:60%;height:${pct}%;background:var(--accent);border-radius:4px 4px 0 0;opacity:${units?1:0.25}"></div>
+        </div>
+        <div class="help" style="font-size:11px;margin-top:4px">${esc(x.month.slice(5))}</div>
+        <div class="help" style="font-size:11px">${x.completed}✓ · ${fmtM(x.minutes||0)}</div>
+      </div>`;
+    }).join('');
+    const recs=Array.isArray(r.recommended_next)?r.recommended_next:[];
+    const recHtml=recs.length
+      ?`<div style="margin-top:10px"><div class="help" style="margin-bottom:6px"><b>Recommended next from your unplayed library</b></div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">${recs.map(g=>`<a class="btn ghost" style="padding:4px 10px;font-size:12px" href="${esc(gameHref(g.platform,g.id,g.title,g.source||'',g.library_id||''))}" title="${esc(g.reason||'')}">
+          ${esc(g.title)} <span class="help" style="margin-left:4px">${esc(g.platform||'')} · ${esc(g.reason||'')}</span></a>`).join('')}</div></div>`
+      :'';
+    box.innerHTML=`<div class="card" style="border-color:var(--accent)">
+      <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+        <div><span class="pill" style="background:var(--accent);color:#fff">Backlog Insights</span>
+          <span class="help" style="margin-left:8px">${r.completed_total} / ${r.tracked_total} completed (${r.completion_pct}%)
+          ${r.average_rating?` · ★ ${r.average_rating} avg`:''}
+          · 7d: ${fmtM(r.minutes_7d||0)} (${r.sessions_7d||0} sessions)
+          · 30d: ${fmtM(r.minutes_30d||0)}
+          ${r.streak_days?` · 🔥 ${r.streak_days}d streak`:''}</span></div>
+        <button class="btn ghost" id="lib-insights-close" style="padding:2px 8px;font-size:12px">Hide</button>
+      </div>
+      <div class="row" style="gap:8px;align-items:flex-end">${bars}</div>
+      ${recHtml}
+    </div>`;
+    const closeBtn=box.querySelector('#lib-insights-close');
+    if(closeBtn) closeBtn.onclick=()=>{insightsReqId++;box.innerHTML='';box.dataset.open='0';};
+  };
   document.querySelectorAll('[data-shelf]').forEach(t=>{
     const open=()=>{const g=items[Number(t.dataset.shelf)];go(gameHref(g.platform_slug||g.platform,g.id,g.name,g.source||"",g.library_id||"").slice(1));};
     t.onclick=open;t.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();open();}};
@@ -5319,6 +5378,7 @@ RENDER.game=async()=>{
     ${cover?`<img src="${esc(cover)}" alt="${esc(label)} cover" referrerpolicy="no-referrer" width="120" loading="lazy" style="height:auto;max-width:100%">`:''}
     <p class="help">${d.in_library?'In your library':w?(w.monitored?'Monitored':'Wishlist'):'Not added'}</p>
     <p class="help" id="game-ttb" hidden></p>
+    <div class="row" id="game-pc-compat" style="gap:6px;flex-wrap:wrap;margin:6px 0" hidden></div>
     ${d.retroachievements_check?'<div class="row"><button class="btn ghost" id="game-achievements">Check RetroAchievements</button><span class="help" role="status" id="game-achievements-result"></span></div>':''}
     ${d.title?`<div id="game-mods"><p class="help">Mods:
       <a href="https://www.nexusmods.com/search/?gsearch=${encodeURIComponent(d.title)}" target="_blank" rel="noopener noreferrer">Nexus Mods ↗</a> ·
@@ -5357,6 +5417,7 @@ RENDER.game=async()=>{
   wireGamePatches(d,current);
   if(d.title)gameJournal(d,current);
   if(d.title)gameTimeToBeat(d,current);
+  if(d.title)gamePcCompat(d,current);
   if(d.title)gameTrendingMods(d,current);
   const argosy=$('#game-argosy');
   if(argosy)argosy.onclick=()=>{
@@ -5488,6 +5549,40 @@ async function gameTimeToBeat(d,current){
     .filter(([,s])=>s).map(([l,s])=>`${l} ${h(s)}`);
   if(!parts.length)return;
   el.textContent=`Time to beat: ${parts.join(' · ')} (IGDB${r.count?`, ${r.count} players`:''})`;
+  el.hidden=false;
+}
+const PC_COMPAT_SLUGS=new Set(['pc','win','windows','dos','ms-dos','linux','mac','macos','steam']);
+function pcCompatBadgesHtml(r){
+  if(!r||!r.is_pc)return '';
+  const bits=[];
+  const deck=String(r.steam_deck_status||'').toLowerCase();
+  if(deck==='verified')bits.push('<span class="pill" style="background:#1f7a3e;color:#fff">Steam Deck: Verified</span>');
+  else if(deck==='playable')bits.push('<span class="pill" style="background:#9a6700;color:#fff">Steam Deck: Playable</span>');
+  else if(deck==='unsupported')bits.push('<span class="pill" style="background:#8b2635;color:#fff">Steam Deck: Unsupported</span>');
+  const tier=String(r.protondb_tier||'').toLowerCase();
+  const tierColors={native:'#2b7a78',platinum:'#4c8bf5',gold:'#b58900',silver:'#6c757d',bronze:'#a65e2e',borked:'#8b2635'};
+  if(tier&&tier!=='pending'&&tierColors[tier]){
+    const lbl=tier.charAt(0).toUpperCase()+tier.slice(1);
+    const rep=r.protondb_reports?` (${r.protondb_reports})`:'';
+    bits.push(`<span class="pill" style="background:${tierColors[tier]};color:#fff">ProtonDB: ${esc(lbl)}${esc(rep)}</span>`);
+  }
+  return bits.join(' ');
+}
+async function gamePcCompat(d,current){
+  const plat=String(d.platform||'').toLowerCase();
+  const el=$('#game-pc-compat');
+  if(!el||!PC_COMPAT_SLUGS.has(plat))return;
+  const q=new URLSearchParams({title:d.title||'',platform:plat,live:'1'});
+  const r=await j('/api/v1/pc-intel?'+q).catch(()=>null);
+  if(!current()||!el||!r||!r.is_pc)return;
+  const badges=pcCompatBadgesHtml(r);
+  const links=[];
+  if(r.protondb_url&&r.protondb_url.startsWith('https://'))
+    links.push(`<a class="btn ghost" style="padding:2px 8px;font-size:12px" href="${esc(r.protondb_url)}" target="_blank" rel="noopener noreferrer">ProtonDB ↗</a>`);
+  if(r.pcgamingwiki_url&&r.pcgamingwiki_url.startsWith('https://'))
+    links.push(`<a class="btn ghost" style="padding:2px 8px;font-size:12px" href="${esc(r.pcgamingwiki_url)}" target="_blank" rel="noopener noreferrer">PCGamingWiki ↗</a>`);
+  if(!badges&&!links.length)return;
+  el.innerHTML=badges+(links.length?` ${links.join(' ')}`:'');
   el.hidden=false;
 }
 // Nexus Mods' trending mods for the game, after the page, when the user set
@@ -6177,14 +6272,14 @@ function editList(item){
   if(document.querySelector('.modal'))return;
   const isNew=!item.id;
   const kind=item.type||'paste';
-  const types={paste:'Pasted list',url:'List at a URL',steam:'Steam library / wishlist',
-    gog:'GOG profile',xbox:'Xbox (OpenXBL)',psn:'PlayStation (NPSSO)',itchio:'itch.io purchases',
+  const types={paste:'Pasted list / CSV',url:'List at a URL (txt or CSV)',steam:'Steam library / wishlist',
+    gog:'GOG profile / wishlist',xbox:'Xbox (OpenXBL)',psn:'PlayStation (NPSSO)',itchio:'itch.io purchases',
     epic:'Epic Games',ea:'EA',battlenet:'Battle.net',humble:'Humble Bundle'};
   const m=document.createElement('div');
   m.className='modal';
   m.innerHTML=`<div class="box">
     <h3>${isNew?'Add':'Edit'} Import List</h3>
-    <div class="sub">One title per line. '# comments', ranking numbers and
+    <div class="sub">One title per line or a CSV export (title, platform). '# comments', ranking numbers and
       'Title&nbsp;&rarr;tab&larr;&nbsp;platform' lines are understood.</div>
     <div class="field"><label>Name</label>
       <input type="text" data-f="name" value="${esc(item.name||'')}"></div>
@@ -6216,10 +6311,16 @@ function editList(item){
         </select></div>
       <p class="help">For owned games, set Game Details to Public and add your Web API key.
         Leave Default platform blank to keep the store library separate from Wanted.</p></div>
-    <div class="field" data-lt="gog" style="${item.type==='gog'?'':'display:none'}">
-      <label>GOG username</label>
-      <input type="text" data-f="gog_username" value="${esc(item.gog_username||'')}"
-        placeholder="a public gog.com profile name"></div>
+    <div data-lt="gog" style="${item.type==='gog'?'':'display:none'}">
+      <div class="field"><label>GOG username or user ID</label>
+        <input type="text" data-f="gog_username" value="${esc(item.gog_username||'')}"
+          placeholder="public gog.com username, profile URL, or numeric user ID"></div>
+      <div class="field"><label>Source</label>
+        <select data-f="gog_source">
+          <option value="owned"${item.gog_source!=='wishlist'?' selected':''}>Owned games</option>
+          <option value="wishlist"${item.gog_source==='wishlist'?' selected':''}>Public wishlist</option>
+        </select></div>
+      <p class="help">Set your GOG profile or wishlist to Public in GOG Account Settings.</p></div>
     <div data-lt="xbox" style="${item.type==='xbox'?'':'display:none'}">
       <div class="field"><label>OpenXBL API key</label>
         <input type="password" data-f="openxbl_key" autocomplete="new-password"

@@ -26,10 +26,13 @@ mixed-platform lists, and a line's platform beats the list's default.
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from urllib.parse import quote, urlsplit
 
 
 OWNED_PROVIDERS = {
@@ -74,14 +77,94 @@ _NUMBERED = re.compile(r"^\s*#?\d{1,4}\s*[.)\-:]?\s+")
 _COMMENT = re.compile(r"(?:^#(?!\d)|\s#).*$")
 
 
+#: Recognized column names for CSV wishlist / library imports (Steam, GOG,
+#: Playnite, Backloggd, LaunchBox, IGDB exports).
+_CSV_TITLE_COLS = frozenset({"title", "name", "game", "game title", "game_title", "game name", "game_name"})
+_CSV_PLATFORM_COLS = frozenset({"platform", "system", "console", "platform_name", "platform slug"})
+_CSV_ID_COLS = frozenset({"appid", "steam_appid", "steam_id", "store_id", "gog_id"})
+_CSV_SECONDARY_COLS = _CSV_PLATFORM_COLS | _CSV_ID_COLS | frozenset({
+    "status", "rating", "score", "year", "release", "release_date", "release date",
+    "genre", "genres", "store", "storefront", "source", "notes", "tags",
+    "playtime", "hours", "date_added", "date added", "added", "developer",
+    "publisher", "region", "price", "url", "link", "slug", "id",
+})
+
+
+def parse_csv_list(text: str) -> list[ListEntry] | None:
+    """Parse a CSV wishlist/library export when the first content line is a header.
+
+    Returns ``None`` if *text* does not start with a recognized multi-column
+    export header (requiring both a title column and at least one other known
+    game-export column so ordinary comma titles like ``Game, Net & Match!`` or
+    ``Legend of Zelda, The`` fall through to the line-based parser untouched).
+    """
+    raw_lines = (text or "").splitlines(keepends=True)
+    header_idx = None
+    for idx, raw_line in enumerate(raw_lines):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        header_idx = idx
+        break
+    if header_idx is None or header_idx + 1 >= len(raw_lines) or "," not in raw_lines[header_idx]:
+        return None
+    try:
+        header_row = next(csv.reader([raw_lines[header_idx]]))
+    except csv.Error:
+        return None
+    if len(header_row) < 2:
+        return None
+    norm_cols = [col.strip().lstrip("\ufeff").lower() for col in header_row]
+    title_idx = next((i for i, col in enumerate(norm_cols) if col in _CSV_TITLE_COLS), None)
+    if title_idx is None:
+        return None
+    has_secondary = any(
+        i != title_idx and col in _CSV_SECONDARY_COLS
+        for i, col in enumerate(norm_cols)
+    )
+    if not has_secondary:
+        return None
+    plat_idx = next((i for i, col in enumerate(norm_cols) if col in _CSV_PLATFORM_COLS), None)
+    id_idx = next((i for i, col in enumerate(norm_cols) if col in _CSV_ID_COLS), None)
+
+    entries: list[ListEntry] = []
+    seen: set[str] = set()
+    # Keep the original post-header CSV stream intact with newline="" so CR-only,
+    # CRLF, LF, and multi-line quoted fields containing '#' all parse cleanly.
+    reader = csv.reader(io.StringIO("".join(raw_lines[header_idx + 1:]), newline=""))
+    for row in reader:
+        if not row or (len(row) == 1 and not row[0].strip()):
+            continue
+        if row[0].lstrip().startswith("#") and len(row) == 1:
+            continue
+        if title_idx >= len(row):
+            continue
+        title = clean_title(row[title_idx])
+        if not title:
+            continue
+        platform = row[plat_idx].strip() if (plat_idx is not None and plat_idx < len(row)) else ""
+        raw_id = row[id_idx].strip() if (id_idx is not None and id_idx < len(row)) else ""
+        store_id = steam_app_id(raw_id) if (raw_id.isdigit() and norm_cols[id_idx] in ("appid", "steam_appid", "steam_id")) else raw_id[:64]
+        entry = ListEntry(game=title, platform=platform, store_id=store_id)
+        if entry.key in seen:
+            continue
+        seen.add(entry.key)
+        entries.append(entry)
+    return entries
+
+
 def parse_list(text: str) -> list[ListEntry]:
     """Titles out of the text people actually paste.
 
-    One title per line. `#` opens a comment. A tab, ` | `, or ` - ` after
+    Accepts CSV exports (with a ``title``/``name``/``game`` header) as well as
+    one title per line. `#` opens a comment. A tab, ` | `, or ` - ` after
     the title names that line's platform. Leading ranking numbers are
     stripped, because "top 100" lists arrive numbered and nobody should have
     to clean 100 lines by hand to use one.
     """
+    csv_entries = parse_csv_list(text)
+    if csv_entries is not None:
+        return csv_entries
     entries: list[ListEntry] = []
     seen: set[str] = set()
     for raw in (text or "").splitlines():
@@ -561,18 +644,112 @@ def _steam_entries(cfg: dict, *, session=None) -> list[ListEntry]:
 # software sold again.
 
 GOG_PROFILE = "https://www.gog.com/u/{username}/games/stats?page={page}"
+GOG_WISHLIST_PAGE = "https://www.gog.com/u/{username}/wishlist"
+GOG_PUBLIC_WISHLIST = (
+    "https://embed.gog.com/public_wishlist/{user_id}/search"
+    "?hiddenFlag=0&mediaType=game&page={page}&sortBy=title"
+)
+_GOG_HANDLE_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_GOG_UID_PATTERNS = (
+    re.compile(r"public_wishlist/(\d{4,24})"),
+    re.compile(r'"(?:profileUserId|userId)"\s*:\s*"?(\d{4,24})"?'),
+)
+
+
+def _clean_gog_handle(raw: str) -> str:
+    handle = str(raw or "").strip().rstrip("/")
+    if not handle:
+        return ""
+    if "://" in handle or handle.lower().startswith(("gog.com/", "www.gog.com/")):
+        parts = urlsplit(handle if "://" in handle else "https://" + handle)
+        host = (parts.hostname or "").lower()
+        if parts.scheme not in ("http", "https") or host not in ("gog.com", "www.gog.com"):
+            raise ValueError("Enter a gog.com profile URL, username, or numeric GOG user ID")
+        segs = [s for s in parts.path.split("/") if s]
+        if len(segs) >= 2 and segs[0] in ("u", "public_wishlist"):
+            handle = segs[1]
+        else:
+            raise ValueError("Enter a gog.com profile URL, username, or numeric GOG user ID")
+    if not _GOG_HANDLE_RE.fullmatch(handle):
+        raise ValueError("Enter a valid GOG username or numeric GOG user ID")
+    return handle
+
+
+def _gog_wishlist_entries(handle: str, http) -> list[ListEntry]:
+    user_id = handle if handle.isdigit() else ""
+    if not user_id:
+        page_resp = http.get(
+            GOG_WISHLIST_PAGE.format(username=quote(handle, safe="")),
+            timeout=30,
+            allow_redirects=False,
+        )
+        status = getattr(page_resp, "status_code", 200)
+        if status in (401, 403, 404):
+            raise ValueError(
+                "GOG wishlist is private or not found. Set your GOG wishlist "
+                "privacy to Public in GOG settings, or enter your numeric GOG user ID."
+            )
+        page_resp.raise_for_status()
+        html = str(getattr(page_resp, "text", "") or "")
+        for pat in _GOG_UID_PATTERNS:
+            m = pat.search(html)
+            if m:
+                user_id = m.group(1)
+                break
+        if not user_id:
+            raise ValueError(
+                "Could not locate a public GOG wishlist for that username. "
+                "Confirm your wishlist is Public on gog.com, or enter your numeric GOG user ID."
+            )
+
+    out: list[ListEntry] = []
+    seen: set[str] = set()
+    page, pages = 1, 1
+    while page <= pages and page <= 50:
+        resp = http.get(
+            GOG_PUBLIC_WISHLIST.format(user_id=user_id, page=page),
+            timeout=30,
+            allow_redirects=False,
+        )
+        status = getattr(resp, "status_code", 200)
+        if status in (401, 403, 404):
+            raise ValueError(
+                "GOG wishlist is private or unavailable. Make sure your GOG "
+                "wishlist visibility is set to Public."
+            )
+        resp.raise_for_status()
+        body = resp.json() or {}
+        pages = int(body.get("totalPages") or body.get("pages") or 1)
+        products = body.get("products") or ((body.get("_embedded") or {}).get("items")) or []
+        for item in products:
+            if not isinstance(item, dict):
+                continue
+            raw_title = item.get("title") or ((item.get("game") or {}).get("title")) or ""
+            title = clean_title(str(raw_title))
+            if not title:
+                continue
+            gid = str(item.get("id") or "").strip()
+            entry = ListEntry(game=title, store_id=f"gog:{gid}" if gid.isdigit() else "")
+            if entry.key not in seen:
+                seen.add(entry.key)
+                out.append(entry)
+        page += 1
+    return out
 
 
 def _gog_entries(cfg: dict, *, session=None) -> list[ListEntry]:
     import requests
     http = session or requests
-    username = str(cfg.get("gog_username") or "").strip()
+    username = _clean_gog_handle(cfg.get("gog_username") or "")
     if not username:
         return []
+    source = str(cfg.get("gog_source") or cfg.get("source") or "owned").strip().lower()
+    if source == "wishlist":
+        return _gog_wishlist_entries(username, http)
     out: list[ListEntry] = []
     page, pages = 1, 1
     while page <= pages and page <= 50:
-        response = http.get(GOG_PROFILE.format(username=username, page=page),
+        response = http.get(GOG_PROFILE.format(username=quote(username, safe=""), page=page),
                             timeout=30)
         response.raise_for_status()
         body = response.json() or {}
@@ -753,10 +930,11 @@ LIST_TYPES = {
                    "api_key", "source"],
     },
     "gog": {
-        "label": "GOG profile",
-        "help": "Every game on a public GOG profile. No credential -- the "
-                "profile just has to be public under Privacy settings.",
-        "fields": ["name", "enable", "platform", "gog_username"],
+        "label": "GOG profile / wishlist",
+        "help": "Owned games or public wishlist on a public GOG profile. No "
+                "credential -- set your profile or wishlist to Public under "
+                "GOG Privacy settings.",
+        "fields": ["name", "enable", "platform", "gog_username", "gog_source"],
     },
     "xbox": {
         "label": "Xbox (via OpenXBL)",
@@ -881,6 +1059,8 @@ def owned_provider(cfg: dict) -> str:
     """Identify a storefront collection, including an explicit manual import."""
     kind = str(cfg.get("type") or "").lower()
     if kind == "steam" and str(cfg.get("source") or "").lower() == "wishlist":
+        return ""
+    if kind == "gog" and str(cfg.get("gog_source") or cfg.get("source") or "owned").strip().lower() == "wishlist":
         return ""
     provider = cfg.get("provider") if kind == "paste" else kind
     return provider if isinstance(provider, str) and provider in OWNED_PROVIDERS else ""

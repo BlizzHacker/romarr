@@ -158,6 +158,32 @@ class PlayJournal:
             f'ORDER BY "played_on" DESC, "id" DESC LIMIT {max(1, min(int(limit), 1000))}'))
         return [self._entry(r) for r in rows]
 
+    def all_entries(self, limit: int = 2000) -> list[dict]:
+        """Recent journal sessions across all games (newest first)."""
+        lim = max(1, min(int(limit), 5000))
+        rows = self._tables.query(lambda rows: rows.find(
+            JOURNAL, "", (), f'ORDER BY "played_on" DESC, "id" DESC LIMIT {lim}'))
+        return [self._entry(r) for r in rows]
+
+    def daily_aggregates(self) -> list[dict]:
+        """Complete per-day session and duration totals across the entire journal."""
+        seconds = """SUM(CASE WHEN "source" = 'manual' THEN "minutes" * 60 ELSE "seconds" END)"""
+        timed = """SUM(CASE WHEN "minutes" > 0 OR "seconds" > 0 THEN 1 ELSE 0 END)"""
+        rows = self._tables.query(lambda rows: rows.select(
+            JOURNAL,
+            f'"played_on", COALESCE({seconds}, 0), COUNT(*), COALESCE({timed}, 0)',
+            tail='GROUP BY "played_on" ORDER BY "played_on" DESC',
+        ))
+        return [
+            {
+                "played_on": str(r[0] or ""),
+                "seconds": max(0, int(r[1] or 0)),
+                "sessions": max(0, int(r[2] or 0)),
+                "timed_sessions": max(0, int(r[3] or 0)),
+            }
+            for r in rows
+        ]
+
     def summary(self, game_key: str = "") -> dict:
         """Second-precision totals across all entries, not just a page of results."""
         seconds = """SUM(CASE WHEN "source" = 'manual' THEN "minutes" * 60 ELSE "seconds" END)"""

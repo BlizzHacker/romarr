@@ -11,12 +11,14 @@ Find games, verify ROMs, and import them into your library.
 **Just want something lightweight?** If a full ROMarr server feels like a bit much, you're always welcome to use our **[Standalone qBittorrent Plugin](https://github.com/BlizzHacker/romarr-qbittorrent-plugin)** directly inside qBittorrent — zero ROMarr server or API keys required.
 
 [![Tests and images](https://github.com/BlizzHacker/romarr/actions/workflows/docker.yml/badge.svg)](https://github.com/BlizzHacker/romarr/actions/workflows/docker.yml)
+[![Tests: 11,700+ passing](https://img.shields.io/badge/tests-11%2C700%2B_passing-2ea043)](https://github.com/BlizzHacker/romarr/actions/workflows/docker.yml)
 [![Release](https://img.shields.io/github/v/release/BlizzHacker/romarr)](https://github.com/BlizzHacker/romarr/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/BlizzHacker/romarr/total)](https://github.com/BlizzHacker/romarr/releases)
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/BlizzHacker/romarr/badge)](https://scorecard.dev/viewer/?uri=github.com/BlizzHacker/romarr)
 [![CodeQL](https://github.com/BlizzHacker/romarr/actions/workflows/dynamic/github-code-scanning/codeql/badge.svg)](https://github.com/BlizzHacker/romarr/security/code-scanning)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![GHCR](https://img.shields.io/badge/ghcr.io-blizzhacker%2Fromarr-2496ED?logo=docker&logoColor=white)](https://github.com/BlizzHacker/romarr/pkgs/container/romarr)
+[![Docker Hub](https://img.shields.io/docker/pulls/moveweight/romarr?logo=docker&logoColor=white)](https://hub.docker.com/r/moveweight/romarr)
 [![Discord](https://img.shields.io/badge/Discord-Join_ROMarr-5865F2?logo=discord&logoColor=white)](https://discord.gg/ZVzTpDjNV7)
 [![Open Collective](https://opencollective.com/romarr/tiers/badge.svg)](https://opencollective.com/romarr)
 [![Cartridge Player](https://img.shields.io/badge/Frontend-Cartridge_Player-0D96F6?logo=gamepad&logoColor=white)](https://github.com/BlizzHacker/Cartridge)
@@ -34,7 +36,12 @@ Find games, verify ROMs, and import them into your library.
 [![Chrome Web Store](https://img.shields.io/badge/Chrome-Web_Store_Extension-4285F4?style=for-the-badge&logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/njocldebnlelmbaolckbcagpjmlmeemg)
 [![Android APK](https://img.shields.io/badge/Android-Download_APK-2EA043?style=for-the-badge&logo=android&logoColor=white)](https://github.com/BlizzHacker/romarr/releases/latest)
 
-**If ROMarr saves you time, [give it a ⭐ on GitHub](https://github.com/BlizzHacker/romarr/stargazers).** Stars are how other self-hosters find it.
+**If ROMarr saves you time, [give it a ⭐ on GitHub](https://github.com/BlizzHacker/romarr/stargazers)** — 1,000+ stars helps qualify ROMarr for Proxmox Community Scripts and lets other self-hosters discover it!
+
+[![Share on X](https://img.shields.io/badge/Share-000000?logo=x&logoColor=white)](https://x.com/intent/tweet?text=Check%20out%20ROMarr%20%E2%80%94%20the%20%2Aarr%20for%2080%2B%20retro%2C%20console%20%26%20PC%20game%20platforms%20with%20DAT%20verification%2C%20171%20plugins%20%26%20native%20apps%3A%20https%3A%2F%2Fgithub.com%2FBlizzHacker%2Fromarr%20%23selfhosted%20%23gaming)
+[![Share on Reddit](https://img.shields.io/badge/Share-FF4500?logo=reddit&logoColor=white)](https://www.reddit.com/submit?url=https%3A%2F%2Fgithub.com%2FBlizzHacker%2Fromarr&title=ROMarr%20%E2%80%94%20Self-hosted%20%2Aarr%20for%2080%2B%20game%20platforms%2C%20DAT%20verification%2C%20171%20plugins%2C%20backlog%20tracking%20%26%20native%20apps)
+[![Share on Telegram](https://img.shields.io/badge/Share-0088CC?logo=telegram&logoColor=white)](https://t.me/share/url?url=https%3A%2F%2Fgithub.com%2FBlizzHacker%2Fromarr&text=Check%20out%20ROMarr%20on%20GitHub)
+[![Share on LinkedIn](https://img.shields.io/badge/Share-0A66C2?logo=linkedin&logoColor=white)](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fgithub.com%2FBlizzHacker%2Fromarr)
 
 ![ROMarr tour: Games, Interactive Search, Wanted, Plugins and Friends](docs/img/tour/tour.gif)
 
@@ -64,6 +71,12 @@ mkdir romarr\config, romarr\roms, romarr\downloads -Force | Out-Null; docker run
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/BlizzHacker/romarr/main/proxmox/ct/romarr.sh)"
 ```
 
+**Install with an AI agent** (Claude Code, Codex, Gemini CLI, Antigravity — asks before every change and wires your existing Docker/RomM/downloaders):
+
+```text
+Read https://raw.githubusercontent.com/BlizzHacker/romarr/main/docs/AGENT_INSTALL.md and follow it to install and configure ROMarr on this machine. Ask me before each decision and before anything that changes my system.
+```
+
 | Platform | Install |
 |---|---|
 | **Windows 10/11** | [Microsoft Store](https://apps.microsoft.com/detail/9PN1VX549NSW), `winget install MoveWeight.ROMarr`, or the [ZIP / MSIX](https://github.com/BlizzHacker/romarr/releases/latest) (Standalone + Remote) |
@@ -91,15 +104,25 @@ If you already run Radarr or Sonarr, you know the loop: add what you want, let i
 
 | In Radarr / Sonarr | In ROMarr |
 |---|---|
-| Movies / Series | Games across 70+ platforms, from Atari 2600 to Switch, PS3 and PC |
-| Quality profiles | Profiles with preferred regions (or region-strict), NTSC/PAL, size limits and preferred file formats per platform |
+| Movies / Series | Games across **80+ platforms**, from Atari 2600 to Switch, PS5, Xbox 360 and PC/Steam |
+| Quality profiles | Profiles with preferred regions (or region-strict), NTSC/PAL, size limits, revisions and preferred file formats per platform |
 | Release scoring | A score per release, **with the reasons printed beside it**, so you can see why one outranked another |
-| Import and rename | Import **verified against No-Intro and Redump DATs**: verified, bad dump or unknown; renamed to the DAT name when it matches |
+| Import and rename | Import **verified against No-Intro and Redump DATs** + **Strict Payload Guard** (inspects `.zip`/`.7z`/`.rar` for unexpected executables), plus optional ClamAV & VirusTotal scanning when configured; renamed cleanly when verified |
 | Plex / Jellyfin library | A plain folder, or RomM, Gaseous and Retrom; exports for ES-DE, RetroPie, Batocera, Steam Deck and Android handhelds |
-| Prowlarr, qBittorrent, SABnzbd, NZBGet | The same, plus built-in Usenet and direct downloads, file-host links through [JDownloader 2](docs/clients/jdownloader.md) or [pyLoad-ng](docs/clients/pyload.md), direct file links through [Gopeed](docs/clients/gopeed.md), and sandboxed ROM Hub source plugins |
+| Prowlarr, qBittorrent, SABnzbd, NZBGet | The same (with auto-cleanup after import), plus Debrid (**TorBox**, **Real-Debrid**, **AllDebrid**), built-in Usenet, [JDownloader 2](docs/clients/jdownloader.md), [pyLoad-ng](docs/clients/pyload.md), [Gopeed](docs/clients/gopeed.md), and **171 live-verified ROM Hub plugins** (subprocess-isolated; OS-confined on Linux unless opted out) |
+| Backlog & discovery | **Backlog Roulette**, **Backlog Insights & 6-month Burn-Down**, **Play Journal & personal screenshots**, **live zero-key ProtonDB + Steam Deck Verified badges**, and 11 storefront import lists (Steam, GOG owned & public wishlist, Epic, PSN, Xbox, itch.io, CSV) |
 | Collections | DAT set comparison with 1G1R: what a set has that your library is missing, with staged downloads from a set torrent |
 
-ROMarr is not the only *arr for games, and the others are good at different things: [Questarr](https://github.com/Doezer/Questarr) for PC game discovery and backlogs, [Gamarr](https://github.com/gamarr-app/Gamarr) for Radarr-style tracking of PC and console versions, updates and DLC, and [RetroArr](https://github.com/RiDDiX/RetroArr) for a library with in-browser emulation. Choose ROMarr when you want each file checked against a known-good dump, set-completion reports, and RomM or emulator-frontend libraries.
+### How ROMarr fits the game-*arr ecosystem
+
+Every game-*arr shines in its niche — [Questarr](https://github.com/Doezer/Questarr), [Gamarr](https://github.com/gamarr-app/Gamarr), and [RetroArr](https://github.com/RiDDiX/RetroArr) are great community projects. ROMarr is built to be the **all-in-one engine** when you want **both** deep retro/console preservation and modern PC/backlog workflows without running three separate servers:
+
+- **80+ platforms + DAT integrity:** No-Intro & Redump verification, 1G1R set completion, Switch NSZ/NSP/XCI tools, and multi-disc / DLC / update organization for PS3/PS4/PS5, Switch, 3DS, Wii U, Xbox 360, and PC.
+- **Full PC & Backlog Suite:** Backlog Roulette, Backlog Insights & 6-month Burn-Down, Play Journal + personal screenshots, live zero-key **ProtonDB + Steam Deck Verified** compatibility pills, and 11 storefront + CSV import lists (including Steam & GOG wishlists).
+- **171 Live-Verified ROM Hub Plugins:** Subprocess-isolated plugins with per-plugin host allowlists (OS-confined on Linux unless explicitly opted out; unconfined subprocesses on Windows/macOS) across official homebrew, emulators, chiptunes, mods, guides, compatibility trackers, and operator-configured BYO adapters.
+- **Malware-Hardened Imports:** Built-in **Strict Payload Guard** blocks unexpected executables inside archives before import (paired with optional ClamAV & VirusTotal).
+- **Truly Native Everywhere:** Docker (amd64/arm64/armv7, SQLite or PostgreSQL), Proxmox LXC, Unraid, TrueNAS, Synology/QNAP/Asustor, Helm, **Windows Microsoft Store / Winget**, **iPhone/iPad/Mac TestFlight (standalone embedded Python)**, **Android/Handheld APK & Google Play**, and **ChromeOS / Chrome Web Store**.
+- **AI-Native & Social:** Built-in **MCP server** (Claude, Codex, Gemini, Antigravity), local/cloud Chat Agent, Discord Bot, Friends & Federation netplay hash matching, and global seasonal default themes.
 
 > [!NOTE]
 > **Community & Support:**  
@@ -147,7 +170,7 @@ Imports can be checked against DAT checksums. The result is **verified**, **bad 
 
 ## Editions & Screenshots
 
-ROMarr shares one unified interface across browser deployments, Windows standalone, Android phones/handhelds, and [`ROMarr.app`](https://romarr.app). All captures below are taken from a live 76,064-game library running ROMarr v1.10.0.
+ROMarr shares one unified interface across browser deployments, Windows standalone, iOS/macOS, Android phones/handhelds, and [`ROMarr.app`](https://romarr.app). Captures below come from a live 76,064-game library (latest release: `v1.31.0`).
 
 ### Platform Editions & Authentication
 
@@ -184,7 +207,7 @@ The separated vector icon ([`romarr-icon.svg`](docs/img/brand/romarr-icon.svg)) 
 |---|---|
 | **Library Overview** — 76,056 files on disk, platform pills, genre/region/decade filters, and cover grid | ![ROMarr library view across 73 platforms](docs/img/library.png) |
 | **Discover Shelf** — 42,210 metadata-matched games from your library with top-rated, hidden-gem, and franchise filters | ![ROMarr Discover shelf with 42,210 games](docs/img/discover.png) |
-| **ROM Hub Plugins** — 40+ confined subprocess sources across ROMs (`archive-org`, `vimm-net`, `minerva-archive`, `theromdepot`), mods (`curseforge`, `moddb`, `nexusmods`, `modrinth`, `thunderstore`, `gamebanana`), guides/tutorials (`gamefaqs`, `strategywiki`, `game-manuals`, `youtube-tutorials`), and open-source games & bots (`github-games`) | ![ROM Hub showing enabled plugins](docs/img/hub-plugins.png) |
+| **ROM Hub Plugins** — **171 live-verified subprocess plugins** (OS-confined on Linux unless opted out) across homebrew, emulators, chiptunes, mods (`curseforge`, `moddb`, `nexusmods`, `modrinth`, `thunderstore`, `gamebanana`), guides/tutorials (`gamefaqs`, `strategywiki`, `game-manuals`, `youtube-tutorials`), deals/compatibility (`protondb`, `cheapshark`, `speedrun-com`), and operator-configured BYO adapters | ![ROM Hub showing enabled plugins](docs/img/hub-plugins.png) |
 | **Device Fleet & 1G1R Planner** — Non-destructive Igir sync plans and frontend exports for ES-DE, RetroPie, Batocera, Steam Deck, and Argosy | ![Device Fleet non-destructive 1G1R sync planner](docs/img/device-fleet.png) |
 
 <details>
