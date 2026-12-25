@@ -12,7 +12,7 @@ import pytest
 from romarr import ui
 from romarr.app import QueueItem, ROMarr, make_handler
 from romarr.bulk_search import BulkSearch
-from romarr.store import SeerrRequest
+from romarr.store import SeerrRequest, Store
 
 KEY = "bulk-search-key"
 
@@ -256,6 +256,50 @@ def test_a_new_failure_under_an_older_rows_id_is_not_doubled(service, monkeypatc
     monkeypatch.setattr(service, "request", request)
     service.queue_action(-1, "retry", retried.id)
     assert [q.id for q in service.queue] == [old.id]
+
+
+def test_a_restart_during_a_retry_fails_its_request(service, monkeypatch):
+    """Nothing resumes the search, so the peer must not wait on it for ever."""
+    outside_request(service, "req-a")
+    row = failed("Chrono Trigger", external_request_id="req-a")
+    service.queue = [row]
+    seen = []
+
+    def request(game, platform, external_request_id=""):
+        """Start ROMarr again from what is on disk at this moment."""
+        again = Store(service.store.path)
+        seen.append(again.get_seerr_request("req-a").status)
+        again.recover_seerr_dispatches()
+        seen.append(again.get_seerr_request("req-a").status)
+        again.close()
+        return {"ok": True}
+
+    monkeypatch.setattr(service, "request", request)
+    service.queue_action(-1, "retry", row.id)
+    assert seen == ["searching", "failed"]
+
+
+def test_a_request_cancelled_during_its_retry_stays_cancelled(service, monkeypatch):
+    outside_request(service, "req-a")
+    row = failed("Chrono Trigger", external_request_id="req-a")
+    service.queue = [row]
+
+    def search(*_args, **_options):
+        """The peer cancels while the indexers are asked, and nothing is found."""
+        assert service.store.cancel_seerr_request("req-a") == "cancelled"
+        return []
+
+    monkeypatch.setattr(service, "_search_releases", search)
+    assert not service.queue_action(-1, "retry", row.id)["ok"]
+    assert service.store.get_seerr_request("req-a").status == "cancelled"
+
+
+def test_a_start_that_loses_to_another_changes_no_import(service, monkeypatch):
+    service.queue = [failed("Chrono Trigger"),
+                     QueueItem("Zelda", "nes", "Zelda", 1, "import-failed")]
+    monkeypatch.setattr(service.bulk_search, "start", lambda *_args: False)
+    assert not service.start_bulk_search("queue-failed")["ok"]
+    assert [q.state for q in service.queue] == ["failed", "import-failed"]
 
 
 def test_a_crashed_search_keeps_the_row(service, monkeypatch):

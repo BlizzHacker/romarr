@@ -94,6 +94,7 @@ def test_signing_in_to_deluge_shares_the_queues_deadline(monkeypatch):
     ("404 for url: https://u:SECRET@h.example/a/b?token=SECRET&x=1", "404 for url: https://h.example/a/b"),
     ("refused '/dl?SECRET'", "refused '/dl'"),
     ("request?url=/file?apikey=SECRET", "request?url=/file"),
+    ("a?b/file?SECRET", "a?b/file"),
     ("Is the disk full? Check it", "Is the disk full? Check it"),
 ])
 def test_a_failure_shows_no_url_secrets(text, left):
@@ -213,3 +214,39 @@ def test_an_outside_request_hears_that_its_download_failed(service):
     service.import_finished(retry_failed=False)
     request = service.store.get_seerr_request("r1")
     assert (request.status, request.error) == ("failed", "gone")
+
+
+def test_a_row_and_its_request_fail_in_one_save(service, monkeypatch):
+    """A restart between two saves would leave the peer waiting on a failed row."""
+    service.store.put_seerr_request(SeerrRequest(
+        external_request_id="r1", platform="snes", game="Bad", status="downloading"))
+    service.clients[0]._write([{"id": "h1", "name": "Bad", "state": "failed", "detail": "gone",
+                                "at": now_iso()}])
+    service.queue = [grabbed("Bad", external_request_id="r1")]
+    saved, save = [], service.store.save
+
+    def watch(**options):
+        """Note what every save writes."""
+        saved.append((service.queue[0].state, service.store.get_seerr_request("r1").status))
+        return save(**options)
+
+    monkeypatch.setattr(service.store, "save", watch)
+    assert service._fail_dead_ledger_rows() == 1
+    assert ("failed", "failed") in saved and ("failed", "downloading") not in saved
+
+
+def test_a_failure_is_not_put_on_a_grab_made_after_the_list_was_read(service, monkeypatch):
+    """The same release grabbed again meanwhile has its own job, still pending."""
+    client = service.clients[0]
+    client._write([{"id": "i1", "name": "Bad", "state": "failed", "detail": "gone", "at": now_iso()}])
+    report = client.failed_titles
+
+    def then_grab():
+        """Answer, and let a new grab land before the queue is looked at."""
+        answer = report()
+        service.queue = [grabbed("Bad")]
+        return answer
+
+    monkeypatch.setattr(client, "failed_titles", then_grab)
+    assert service._fail_dead_ledger_rows() == 0
+    assert service.queue[0].state == "grabbed"
