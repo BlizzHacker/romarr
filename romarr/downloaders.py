@@ -5359,8 +5359,14 @@ def _without_url_secrets(text: str) -> str:
     A refused connection names only the path ("with url: /file?apikey=..."),
     so a query is cut after any path, not only after a whole address.
     """
+    def without_query(word: re.Match) -> str:
+        """The word up to its "?", when what stands before that is a path."""
+        path, _mark, query = word[0].partition("?")
+        return path if query and "/" in path else word[0]
+
     text = re.sub(r"(?i)(https?://)[^/\s'\"@]*@", r"\1", text)
-    return re.sub(r"(/[^\s'\"?]*)\?[^\s'\"]+", r"\1", text)
+    # Each word is read once, so a hostile message cannot make this slow.
+    return re.sub(r"[^\s'\"]+", without_query, text)
 
 
 def _ledger_key(row: dict) -> tuple:

@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -96,6 +97,13 @@ def test_signing_in_to_deluge_shares_the_queues_deadline(monkeypatch):
 ])
 def test_a_failure_shows_no_url_secrets(text, left):
     assert _without_url_secrets(text) == left
+
+
+def test_a_long_path_does_not_slow_the_redaction():
+    text = "with url: /file" + "/" * 200_000
+    started = time.monotonic()
+    assert _without_url_secrets(text) == text
+    assert time.monotonic() - started < 2
 
 
 def hub_client(tmp_path, *jobs):

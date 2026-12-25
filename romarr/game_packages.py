@@ -348,7 +348,10 @@ def starts_with_serial(words: list[str]) -> bool:
     found = _SERIAL_WORD_RE.fullmatch(words[0]) if words else None
     if found is None:
         return False
-    return bool(found["number"]) or re.match(r"\d{5}(?!\d)", "".join(words[1:3])) is not None
+    # Split, the number is one word ("CUSA-00900") or two ("SLUS_211.15").
+    return (bool(found["number"])
+            or re.fullmatch(r"\d{5}", "".join(words[1:2])) is not None
+            or re.fullmatch(r"\d{3} \d{2}", " ".join(words[1:3])) is not None)
 
 
 def parse_header(data: bytes | None) -> PackageHeader | None:

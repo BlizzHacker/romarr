@@ -270,6 +270,8 @@ def test_a_serial_or_an_extension_is_not_part_of_the_name(title: str, wanted: st
 @pytest.mark.parametrize("title", [
     "Bloodborne The Old Hunters CUSA00900.pkg",
     "Bloodborne CUSA Stories.pkg",
+    "Bloodborne CUSA-00900Kart.pkg",
+    "Bloodborne CUSA00900Kart.pkg",
     "Bloodborne.Kart.pkg",
 ])
 def test_a_serial_or_an_extension_does_not_excuse_other_words(title: str):
