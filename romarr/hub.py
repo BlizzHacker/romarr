@@ -24,6 +24,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from . import payload_guard
 from .libraries import initial_library_kind, lite_install
 from .platforms import resolve, same_machine
 
@@ -331,23 +332,51 @@ def _summary(items: list[dict]) -> dict:
     }
 
 
+def _delivery_modes(capabilities: list[str] | tuple[str, ...]) -> list[str]:
+    caps = set(capabilities or ())
+    modes: list[str] = []
+    if "importer" in caps:
+        modes.extend(("direct", "jdownloader", "browser"))
+    if "torrent" in caps and "torrent" not in modes:
+        modes.append("torrent")
+    if "stream" in caps and "browser" not in modes:
+        modes.append("browser")
+    if "search" in caps and not modes:
+        modes.append("browser")
+    return modes
+
+
+def _semver_tuple(value: str) -> tuple[int, int, int] | None:
+    m = re.match(r"^v?(\d+)\.(\d+)\.(\d+)", str(value or "").strip())
+    return tuple(int(g) for g in m.groups()) if m else None
+
+
 def _entry_item(d: dict, *, origin: str, catalogue: str, inst: dict | None) -> dict:
     slug = d.get("slug")
+    caps = list(d.get("capabilities") or [])
+    plats = list(d.get("platforms") or [])
+    listed_ver = str(d.get("version") or "")
+    inst_ver = str((inst or {}).get("version") or "")
+    a, b = _semver_tuple(inst_ver), _semver_tuple(listed_ver)
     return {
         "slug": slug,
         "name": d.get("name") or slug,
         "author": d.get("author") or "",
-        "version": d.get("version") or "",
+        "version": listed_ver,
+        "installed_version": inst_ver,
+        "update_available": bool(inst is not None and a and b and b > a),
         "repository": d.get("repository") or "",
-        "capabilities": list(d.get("capabilities") or []),
+        "capabilities": caps,
         "network": list(d.get("network") or []),
         "description": d.get("description") or "",
         "key_required": bool(d.get("key_required")),
-        "platforms": list(d.get("platforms") or []),
+        "platforms": plats,
         "installed": inst is not None,
         "enabled": inst["enabled"] if inst else False,
         "origin": origin,
         "catalogue": catalogue,
+        "delivery_modes": _delivery_modes(caps),
+        "safety": payload_guard.plugin_safety_profile(str(slug or ""), caps, plats),
     }
 
 
@@ -431,7 +460,10 @@ def plugins(*, local_only: bool = False) -> dict:
         items.append(_entry_item(
             d, origin="official" if official else "catalogue",
             catalogue=str(getattr(source, "name", "") or ""),
-            inst={"enabled": bool(healthy[d["slug"]].enabled)} if d.get("slug") in healthy else None))
+            inst={
+                "enabled": bool(healthy[d["slug"]].enabled),
+                "version": str(getattr(healthy[d["slug"]].manifest, "version", "") or ""),
+            } if d.get("slug") in healthy else None))
     seen = {item["slug"] for item in items}
     items.extend(_uncatalogued(healthy, seen))
     items.extend(_entry_item({"slug": slug}, origin="local", catalogue="", inst=None)
@@ -443,6 +475,8 @@ def plugins(*, local_only: bool = False) -> dict:
     return {
         "items": items,
         "installed_count": len(healthy),
+        "updates_count": sum(1 for item in items if item.get("update_available")),
+        "safety": payload_guard.safety_status(),
         "notice": notice,
         "total": len(items),
         "sources": _summary(items),
@@ -1205,7 +1239,8 @@ def plugin_update_status():
         return pending, _plugin_update_receipts.copy(), plugins, catalogue_check_available
 
 
-def update_plugins(*, updater_reserved=None, request_id=None, verified_offers=None) -> dict:
+def update_plugins(*, updater_reserved=None, request_id=None, verified_offers=None,
+                   only_slug: str | None = None) -> dict:
     """Run one plugin batch at a time across manual and scheduled callers."""
     global _plugin_batch_running, _plugin_batch_generation
     with plugin_update_guard() as acquired:
@@ -1219,7 +1254,12 @@ def update_plugins(*, updater_reserved=None, request_id=None, verified_offers=No
             _plugin_batch_generation += 1
             _plugin_batch_running = True
         try:
-            result = _update_plugins() if verified_offers is None else _update_plugins(verified_offers)
+            if verified_offers is not None:
+                result = _update_plugins(verified_offers, only_slug=only_slug)
+            elif only_slug:
+                result = _update_plugins(only_slug=only_slug)
+            else:
+                result = _update_plugins()
             if request_id:
                 with _plugin_batch_state_lock:
                     _plugin_update_receipts.pop(request_id, None)
@@ -1232,7 +1272,7 @@ def update_plugins(*, updater_reserved=None, request_id=None, verified_offers=No
                 _plugin_batch_running = False
 
 
-def _update_plugins(verified_offers=None) -> dict:
+def _update_plugins(verified_offers=None, *, only_slug: str | None = None) -> dict:
     """Update all recorded sources or only explicitly requested verified offers.
 
     A plugin pinned to a ref updates within that ref (a branch moves, a tag
@@ -1245,6 +1285,11 @@ def _update_plugins(verified_offers=None) -> dict:
     plugin failing never stops the rest.
     """
     sources = plugin_sources()
+    if only_slug:
+        if only_slug not in sources:
+            return {"ok": False, "updated": [], "failed": {only_slug: "plugin is not installed"},
+                    "message": f"plugin {only_slug!r} is not installed"}
+        sources = {only_slug: sources[only_slug]}
     offered_revisions = {}
     if verified_offers is not None:
         checks = _plugin_check_results()
@@ -1940,20 +1985,30 @@ def fetch(row: dict, dest_dir) -> dict:
             if session_cookie and cookie_hosts:
                 dl_transport = _wrap_plugin_cookie_transport(dl_transport, session_cookie, cookie_hosts)
             plan_platform = str(getattr(plan, "platform", "") or getattr(result, "platform", "") or "")
+            allows_inst = payload_guard.allows_installers_for(slug, plan_platform)
             with HttpDownloader(allowlist=allowlist, transport=dl_transport) as downloader:
                 files = []
                 for f in plan.files:
-                    if plan_platform.lower() not in _PC_PLATFORMS and _is_blocked_exec_name(getattr(f, "filename", "")):
-                        raise RuntimeError(
-                            f"Blocked unexpected executable filename {f.filename!r} for console platform {plan_platform!r}. "
-                            f"Advisory: {_MALWARE_ADVISORY_URL}"
-                        )
+                    pre_block = payload_guard.check_delivery_target(
+                        getattr(f, "url", ""),
+                        getattr(f, "filename", ""),
+                        plan_platform,
+                        allows_installers=allows_inst,
+                        source=f"hub:{slug}",
+                    )
+                    if pre_block:
+                        raise RuntimeError(pre_block)
                     dl_kwargs = {"headers": f.headers} if getattr(f, "headers", None) else {}
                     saved = downloader.download(f.url,
                                                 dest / f.relative_path(),
                                                 f.size_bytes,
                                                 **dl_kwargs)
-                    _check_safe_plugin_download(Path(saved), plan_platform)
+                    payload_guard.inspect_downloaded_file(
+                        Path(saved),
+                        plan_platform,
+                        allows_installers=allows_inst,
+                        source=f"hub:{slug}",
+                    )
                     files.append(str(saved))
     except Exception as exc:
         return {"ok": False,
@@ -1963,12 +2018,9 @@ def fetch(row: dict, dest_dir) -> dict:
     return {"ok": True, "error": "", "files": files}
 
 
-_PC_PLATFORMS = frozenset({"win", "windows", "pc", "dos"})
-_BLOCKED_CONSOLE_EXEC_EXTS = frozenset({
-    ".exe", ".msi", ".bat", ".cmd", ".com", ".scr", ".vbs", ".vbe",
-    ".js", ".jse", ".wsf", ".ps1", ".hta", ".lnk", ".pif", ".dll",
-})
-_MALWARE_ADVISORY_URL = "https://kypwny.net/weblog/vimms-lair-setup-instaler-malware"
+_PC_PLATFORMS = payload_guard.INSTALLER_CAPABLE_PLATFORMS
+_BLOCKED_CONSOLE_EXEC_EXTS = payload_guard.BLOCKED_EXECUTABLE_EXTENSIONS
+_MALWARE_ADVISORY_URL = payload_guard.MALWARE_ADVISORY_URL
 
 
 def _is_blocked_exec_name(name: str) -> bool:
@@ -1976,29 +2028,120 @@ def _is_blocked_exec_name(name: str) -> bool:
     return any(low.endswith(ext) for ext in _BLOCKED_CONSOLE_EXEC_EXTS)
 
 
-def _check_safe_plugin_download(saved_path: Path, platform: str) -> None:
-    """Reject and delete unexpected Windows executables inside non-PC console downloads."""
-    if str(platform or "").strip().lower() in _PC_PLATFORMS:
-        return
-    if _is_blocked_exec_name(saved_path.name):
-        saved_path.unlink(missing_ok=True)
-        raise RuntimeError(
-            f"Blocked unexpected executable file {saved_path.name!r} for console platform {platform!r}. "
-            f"Advisory: {_MALWARE_ADVISORY_URL}"
-        )
-    if saved_path.is_file() and saved_path.suffix.lower() == ".zip":
-        import zipfile
+def _check_safe_plugin_download(saved_path: Path, platform: str, *,
+                                allows_installers: bool | None = None,
+                                source: str = "hub") -> None:
+    """Reject and delete unexpected executables/disguised binaries inside downloads."""
+    allow = (str(platform or "").strip().lower() in _PC_PLATFORMS) if allows_installers is None else bool(allows_installers)
+    payload_guard.inspect_downloaded_file(
+        Path(saved_path),
+        platform,
+        allows_installers=allow,
+        source=source,
+    )
+
+
+def resolve_delivery_urls(row: dict) -> dict:
+    """Resolve safe direct/browser URLs for a plugin search row without downloading."""
+    slug = str(row.get("plugin") or "").strip()
+    if not slug:
+        return {"ok": False, "error": "plugin slug is required", "urls": [], "browser_url": ""}
+    try:
+        from rom_hub import registry as _registry
+        from rom_hub.broker.fetcher import HttpxFetcher
+        from rom_hub.broker.host import PluginProcess
+        from rom_hub.types import SearchResult
+    except Exception as exc:
+        return {"ok": False, "error": f"ROM Hub is not installed: {exc}", "urls": [], "browser_url": ""}
+    try:
+        plugin = _registry.Registry(HOME).get(slug)
+    except Exception as exc:
+        return {"ok": False, "error": f"plugin {slug!r} is not installed: {exc}", "urls": [], "browser_url": ""}
+    if not getattr(plugin, "enabled", True):
+        return {"ok": False, "error": f"plugin {slug!r} is disabled", "urls": [], "browser_url": ""}
+    allowlist = list(getattr(plugin.manifest, "network", []) or [])
+    caps = set(getattr(plugin.manifest, "capabilities", None) or {})
+    urls: list[dict] = []
+    browser_url = ""
+    raw_url = str(row.get("url") or "").strip()
+    if raw_url.startswith(("https://", "http://")):
+        from urllib.parse import urlsplit
+        host = (urlsplit(raw_url).hostname or "").lower()
+        if not allowlist or _host_in_allowlist(host, allowlist):
+            browser_url = raw_url
+    source_id = str(row.get("source_id") or row.get("id") or "").strip()
+    if not source_id and not browser_url:
+        return {
+            "ok": False,
+            "error": "Item is missing plugin source_id and has no allowlisted source URL.",
+            "urls": [],
+            "browser_url": "",
+            "allowlist": allowlist,
+        }
+    result = None
+    if source_id:
+        sr_payload = {
+            "source_id": source_id,
+            "title": str(row.get("title") or source_id),
+            "platform": row.get("platform") or None,
+            "size_bytes": row.get("size_bytes"),
+            "url": raw_url or None,
+            "extra": row.get("extra") if isinstance(row.get("extra"), dict) else {},
+        }
         try:
-            with zipfile.ZipFile(saved_path, "r") as zf:
-                bad = [m for m in zf.namelist() if not m.endswith("/") and _is_blocked_exec_name(m)]
-        except zipfile.BadZipFile:
-            bad = []
-        if bad:
-            saved_path.unlink(missing_ok=True)
-            raise RuntimeError(
-                f"Blocked console ROM archive containing executable file(s) {bad[:3]!r}. "
-                f"Advisory: {_MALWARE_ADVISORY_URL}"
-            )
+            result = SearchResult(**sr_payload)
+        except Exception as exc:
+            return {
+                "ok": False,
+                "error": f"Invalid plugin search result payload: {exc}",
+                "urls": [],
+                "browser_url": "",
+                "allowlist": allowlist,
+            }
+    if result is not None and ("importer" in caps or "stream" in caps):
+        fetcher = _build_fetcher(HttpxFetcher)
+        try:
+            with PluginProcess(plugin_dir=plugin.path, manifest=plugin.manifest,
+                               config=getattr(plugin, "config", {}) or {},
+                               fetcher=fetcher,
+                               secrets=_plugin_secrets(plugin),
+                               allow_unsandboxed=_unsandboxed()) as proc:
+                if "importer" in caps:
+                    try:
+                        plan = proc.plan(result)
+                        for f in getattr(plan, "files", ()) or ():
+                            u = str(getattr(f, "url", "") or "").strip()
+                            if u:
+                                urls.append({
+                                    "url": u,
+                                    "filename": str(getattr(f, "filename", "") or ""),
+                                    "size_bytes": getattr(f, "size_bytes", None),
+                                })
+                    except Exception:
+                        pass
+                if "stream" in caps and not browser_url:
+                    try:
+                        st = proc.resolve_stream(result)
+                        su = str(getattr(st, "target", "") or "").strip()
+                        if su.startswith(("https://", "http://")):
+                            browser_url = su
+                    except Exception:
+                        pass
+        finally:
+            fetcher.close()
+    if not urls and browser_url:
+        urls.append({"url": browser_url, "filename": str(row.get("title") or ""), "size_bytes": row.get("size_bytes")})
+    if not browser_url and urls:
+        first_u = urls[0]["url"]
+        if first_u.startswith(("https://", "http://")):
+            browser_url = first_u
+    return {
+        "ok": bool(urls or browser_url),
+        "error": "" if (urls or browser_url) else "No downloadable or browser URL available for this item.",
+        "urls": urls,
+        "browser_url": browser_url,
+        "allowlist": allowlist,
+    }
 
 
 def _host_in_allowlist(host: str, allowlist: list[str]) -> bool:

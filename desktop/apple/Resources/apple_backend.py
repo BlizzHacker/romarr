@@ -41,6 +41,7 @@ def start(root: str) -> str:
             os.environ["ROMARR_APPLE_STANDALONE"] = "1"
             os.environ["ROMARR_APP_STORE_MODE"] = "1"
             os.environ["ROMARR_DISABLE_DOWNLOADS"] = "1"
+            os.environ["ROMARR_PLUGIN_DOWNLOADERS_ONLY"] = "1"
             os.environ["ROMARR_NO_BROWSER"] = "1"
 
             env = dict(os.environ)
@@ -55,6 +56,7 @@ def start(root: str) -> str:
                 ROMARR_APPLE_STANDALONE="1",
                 ROMARR_APP_STORE_MODE="1",
                 ROMARR_DISABLE_DOWNLOADS="1",
+                ROMARR_PLUGIN_DOWNLOADERS_ONLY="1",
                 ROM_HUB_HOME=str(hub_home),
             )
 

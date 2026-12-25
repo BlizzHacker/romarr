@@ -2908,17 +2908,46 @@ const pluginDashboard=async(slug,onBack)=>{
     +'empty to match on the library\'s own name and hashes.</div></div>');
   ['cores','assets','firmware'].filter(c=>caps.includes(c)).forEach(c=>tries.push(
     '<button class="mini" data-run="'+c+'">List '+c+'</button> '));
+  const safety=d.safety||{};
+  const deliv=d.delivery||{};
+  const delivSupported=deliv.supported||[];
+  const safetyTone=safety.mode==='rom_only'?'color:var(--ok)'
+    :safety.mode==='installer_verified'?'color:var(--warn)':'';
+  const delivOpt=(val,lbl)=>'<option value="'+esc(val)+'"'+(deliv.preferred===val?' selected':'')+'>'+esc(lbl)+'</option>';
+  const deliveryBox='<div class="pd-box" id="pd-safety-delivery"><h3>Delivery &amp; Payload Safety</h3>'
+    +'<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px">'
+    +'<span class="pill" style="'+safetyTone+'">'+esc(safety.label||'Strict ROM-Only Guard')+'</span>'
+    +(delivSupported.length?delivSupported.map(m=>'<span class="pill">'+esc(m==='jdownloader'?'JDownloader 2':m==='direct'?'Direct / Hub':m==='browser'?'Browser':m)+'</span>').join(''):'')
+    +'</div>'
+    +'<p class="help">'+esc(safety.summary||'Unexpected executables are blocked and deleted automatically.')+'</p>'
+    +((safety.expected_extensions||[]).length?'<p class="help">Expected file types: <code>'+esc(safety.expected_extensions.slice(0,14).join(', '))+'</code></p>':'')
+    +(delivSupported.length?'<div class="pd-field" style="margin-top:8px"><label for="pd-delivery-mode">Preferred delivery method</label>'
+      +'<div class="row" style="gap:8px;flex-wrap:wrap"><select id="pd-delivery-mode">'
+      +delivOpt('auto','Auto (choose per result)')
+      +(delivSupported.includes('direct')?delivOpt('direct','Direct / ROM Hub Import'):'')
+      +(delivSupported.includes('jdownloader')?delivOpt('jdownloader','Send to JDownloader 2'):'')
+      +(delivSupported.includes('browser')?delivOpt('browser','Open in Browser'):'')
+      +'</select>'
+      +'<span class="help" style="margin:0">'+(deliv.jdownloader_configured
+        ?'JDownloader ready: <b>'+esc(deliv.jdownloader_name)+'</b>'
+        :'Want JDownloader 2 handoffs? <a href="#clients">Add JDownloader 2</a>')+'</span></div></div>':'')
+    +((d.setup_steps||[]).length?'<details style="margin-top:8px"><summary><b>Guided setup checklist ('+d.setup_steps.length+' steps)</b></summary><ol class="help">'
+      +d.setup_steps.map(s=>'<li>'+esc(s)+'</li>').join('')+'</ol></details>':'')
+    +'</div>';
   p.innerHTML=back
     +'<div class="pd-head"><h2>'+esc(d.name)+'</h2><span class="pill">v'+esc(d.version)+'</span>'
-    +(d.update_available?'<span class="pill" title="Update it from the plugins page">Update available: v'+esc(d.catalogue_version)+'</span>':'')
+    +(d.update_available?'<button class="mini accent" id="pd-update" title="Update to v'+esc(d.catalogue_version)+'">Update to v'+esc(d.catalogue_version)+'</button>':'')
     +'<span class="'+(d.enabled?'dot-ok':'dot-off')+'"></span><span>'+(d.enabled?'Enabled':'Disabled')+'</span>'
+    +'<button class="mini" data-run="test" id="pd-test">Test plugin</button>'
     +'<button class="mini" id="pd-toggle">'+(d.enabled?'Disable':'Enable')+'</button>'
-    +(String(d.repository||'').startsWith('https://')?'<a href="'+esc(d.repository)+'" target="_blank" rel="noopener">Source and instructions</a>':'')
+    +'<button class="mini" id="pd-remove">Remove</button>'
+    +(String(d.repository||'').startsWith('https://')?'<a class="mini" href="'+esc(d.repository)+'" target="_blank" rel="noopener">Docs &amp; source ↗</a>':'')
     +'</div>'
     +(d.description?'<p>'+esc(d.description)+'</p>':'')
     +(d.needs||[]).map(n=>'<div class="panel-note panel-warn">'+esc(n)+'</div>').join('')
     +pluginStartHere(d,tries.length>0,canSync)
     +'<div class="pd-grid">'
+    +deliveryBox
     +((d.whats_new&&(d.whats_new.items||[]).length)?'<div class="pd-box"><h3>What\'s new in '+esc(d.whats_new.version)+'</h3><ul>'
       +d.whats_new.items.map(i=>'<li>'+esc(i.replace(/\*\*|`/g,''))+'</li>').join('')+'</ul></div>':'')
     +'<div class="pd-box"><h3>What it does and how to use it</h3>'
@@ -2938,11 +2967,36 @@ const pluginDashboard=async(slug,onBack)=>{
       +'<progress id="pd-sync-progress" aria-label="Source sync progress" hidden></progress>'
       +'<div id="pd-sync-results"></div></div>':'')
     +(tries.length?'<div class="pd-box" id="pd-try" tabindex="-1"><h3>Try it</h3>'+tries.join('')+'<div id="pd-out"></div></div>':'')
+    +'<div class="pd-box" id="pd-test-out" hidden></div>'
     +'</div>'
     +(d.terms?'<div class="panel-note"><b>Terms.</b> '+esc(d.terms)+'</div>':'')
     +(d.readme?'<details class="adv pd-box"><summary><b>Instructions (README)</b></summary><div class="pd-readme">'
       +mdLite(d.readme)+'</div></details>':'');
   $('#pd-back').onclick=onBack;
+  const delivSel=$('#pd-delivery-mode');
+  if(delivSel) delivSel.onchange=async()=>{
+    const mode=delivSel.value;
+    const r=await fetch('/api/v1/hub/plugin/delivery',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({slug,mode})}).then(x=>x.json()).catch(()=>({}));
+    toast(r.ok?'Saved delivery mode: '+mode:(r.error||'Could not save delivery mode'));
+  };
+  const updBtn=$('#pd-update');
+  if(updBtn) updBtn.onclick=async()=>{
+    updBtn.disabled=true; updBtn.textContent='Updating…';
+    const r=await fetch('/api/v1/hub/plugin/update-all',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({slug})}).then(x=>x.json()).catch(()=>({}));
+    toast(r.ok?(d.name+' updated'):(r.error||'Update could not complete'));
+    reopen();
+  };
+  const remBtn=$('#pd-remove');
+  if(remBtn) remBtn.onclick=async()=>{
+    if(!confirm('Uninstall plugin "'+d.name+'"?')) return;
+    remBtn.disabled=true;
+    const r=await fetch('/api/v1/hub/plugin',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({slug,action:'uninstall'})}).then(x=>x.json()).catch(()=>({}));
+    if(r.ok){ toast('Removed '+d.name); refreshDownloadPolicy(); onBack(); }
+    else{ remBtn.disabled=false; toast(r.error||'Could not uninstall '+d.name); }
+  };
   const jumpTargets={settings:'#pd-settings',try:'#pd-try',sync:'#pd-sync-section'};
   p.querySelectorAll('[data-pd-jump]').forEach(button=>button.onclick=()=>{
     if(!current())return;
@@ -3022,7 +3076,9 @@ const pluginDashboard=async(slug,onBack)=>{
     else{btn.disabled=false; toast(r.error||'Could not save the settings');}
   };
   p.querySelectorAll('button[data-run]').forEach(b=>b.onclick=async()=>{
-    const action=b.dataset.run, out=$('#pd-out');
+    const action=b.dataset.run;
+    const out=action==='test'?($('#pd-test-out')||$('#pd-out')):$('#pd-out');
+    if(action==='test'&&out) out.hidden=false;
     const payload={slug,action};
     if(action==='search'){payload.query=$('#pd-q').value; payload.platform=$('#pd-plat').value;}
     if(action==='enrich'){
@@ -3033,14 +3089,64 @@ const pluginDashboard=async(slug,onBack)=>{
     const r=await fetch('/api/v1/hub/plugin/run',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify(payload)}).then(r=>r.json()).catch(()=>({error:'ROMarr did not answer.'}));
     b.disabled=false;
-    if(r.rows) out.innerHTML=(r.error?'<div class="panel-note panel-warn">'+esc(r.error)+'</div>':'')
-      +(r.rows.length?'<table class="pd-table"><tr><th>Title</th><th>Platform</th><th>Size</th></tr>'
-        +r.rows.map(x=>'<tr><td>'+esc(x.title||'')
-          +pluginBrowserLink(x)+'</td><td>'+esc(x.platform||'')+'</td><td>'
-          +(x.size_bytes?esc((x.size_bytes/1048576).toFixed(1)+' MB'):'')+'</td></tr>').join('')+'</table>'
-        :'<p class="help">No results from this plugin for that search.</p>');
-    else out.innerHTML=(r.error?'<div class="panel-note panel-warn">'+esc(r.error)+'</div>':'')
-      +((r.lines||[]).length?'<pre class="pd-out">'+esc(r.lines.join('\n'))+'</pre>':'');
+    if(r.rows){
+      const rows=r.rows;
+      const modes=r.delivery_modes||delivSupported||[];
+      out.innerHTML=(r.error?'<div class="panel-note panel-warn">'+esc(r.error)+'</div>':'')
+        +(rows.length?'<table class="pd-table"><tr><th>Title</th><th>Platform</th><th>Size</th><th>Deliver</th></tr>'
+          +rows.map((x,idx)=>{
+            const hasUrl=String(x.url||'').startsWith('http://')||String(x.url||'').startsWith('https://');
+            const canImp=modes.includes('direct')&&!x.browser_assisted;
+            const canJd=modes.includes('jdownloader')||hasUrl;
+            const canBr=modes.includes('browser')||hasUrl;
+            const btns=[]
+              .concat(canImp?['<button class="mini accent" data-deliv="import" data-idx="'+idx+'">Import</button>']:[])
+              .concat(canJd?['<button class="mini" data-deliv="jdownloader" data-idx="'+idx+'" title="Send link to JDownloader 2">JDownloader</button>']:[])
+              .concat(canBr?['<button class="mini" data-deliv="browser" data-idx="'+idx+'" title="Validate and get browser link">Browser</button>']:[])
+              .concat(hasUrl?['<button class="mini" data-copy-idx="'+idx+'" title="Copy URL">Copy</button>']:[]);
+            return '<tr><td>'+esc(x.title||'')+pluginBrowserLink(x)+'</td><td>'+esc(x.platform||'')+'</td><td>'
+              +(x.size_bytes?esc((x.size_bytes/1048576).toFixed(1)+' MB'):'')+'</td><td><div class="row" style="gap:4px;flex-wrap:wrap">'
+              +(btns.join('')||'<span class="dim">—</span>')+'</div></td></tr>';
+          }).join('')+'</table>'
+          :'<p class="help">No results from this plugin for that search.</p>');
+      out.querySelectorAll('button[data-deliv]').forEach(db=>db.onclick=async()=>{
+        const mode=db.dataset.deliv, item=rows[+db.dataset.idx];
+        db.disabled=true;
+        const dr=await fetch('/api/v1/hub/plugin/deliver',{method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({slug,mode,item})}).then(x=>x.json()).catch(()=>({error:'ROMarr did not answer.'}));
+        db.disabled=false;
+        if(!dr.ok){
+          if(dr.partial&&dr.sent){ db.disabled=true; db.textContent='Sent '+dr.sent+' (partial)'; }
+          toast(dr.error||'Delivery failed'); return;
+        }
+        if(dr.mode==='browser'&&dr.url){
+          let safeHref='';
+          try{
+            const parsed=new URL(String(dr.url));
+            if((parsed.protocol==='https:'||parsed.protocol==='http:')&&parsed.hostname&&!parsed.username&&!parsed.password){
+              safeHref=parsed.href;
+            }
+          }catch{}
+          if(!safeHref){ toast('Blocked unsafe browser URL'); return; }
+          const a=document.createElement('a');
+          a.className='mini accent'; a.href=safeHref; a.target='_blank'; a.rel='noopener noreferrer';
+          a.textContent='Open Link ↗';
+          db.replaceWith(a);
+          toast('Link validated — click Open Link ↗');
+        }else if(dr.mode==='jdownloader'){
+          toast('Sent to '+(dr.client||'JDownloader 2')+' ('+(dr.sent||1)+' link)');
+        }else{
+          toast('Queued safe ROM Hub import for '+(item.title||slug));
+        }
+      });
+      out.querySelectorAll('button[data-copy-idx]').forEach(cb=>cb.onclick=async()=>{
+        const u=String((rows[+cb.dataset.copyIdx]||{}).url||'');
+        if(!u) return;
+        try{ await navigator.clipboard.writeText(u); toast('Copied URL'); }
+        catch(_){ window.prompt('Copy URL:',u); }
+      });
+    }else out.innerHTML=(r.error?'<div class="panel-note panel-warn">'+esc(r.error)+'</div>':'')
+      +((r.lines||[]).length?'<h3>Plugin Self-Test / Output</h3><pre class="pd-out">'+esc(r.lines.join('\n'))+'</pre>':'');
   });
 };
 
@@ -3098,6 +3204,9 @@ RENDER.hub=async()=>{
       +esc(pl.slug)+'">Repair</button>':'');
   const card=pl=>{
     const caps=(pl.capabilities||[]).map(c=>'<span class="pill">'+esc(c)+'</span>').join(' ');
+    const safety=pl.safety||{};
+    const safetyPill=safety.label?'<span class="pill" style="font-size:10.5px;'+(safety.mode==='rom_only'?'color:var(--ok)':safety.mode==='installer_verified'?'color:var(--warn)':'')+'" title="'+esc(safety.summary||'')+'">'+esc(safety.label)+'</span>':'';
+    const delivPills=(pl.delivery_modes||[]).map(m=>'<span class="pill" style="font-size:10.5px">'+esc(m==='jdownloader'?'JD2':m==='direct'?'Direct':m==='browser'?'Browser':m)+'</span>').join(' ');
     const net=(pl.network||[]).slice(0,2).join(', ');
     const action = pl.runnable===false
       ? '<span class="help" style="margin:0" title="Plugins run on a ROMarr server or desktop install.">Server or desktop only</span>'
@@ -3107,8 +3216,10 @@ RENDER.hub=async()=>{
       ? '<span class="'+(pl.enabled?'dot-ok':'dot-off')+'"></span>'
         +'<span class="help" style="margin:0">'+(pl.enabled?'Enabled':'Disabled')+'</span>'
         +'<button class="mini accent" data-open="'+esc(pl.slug)+'">Open</button>'
+        +(pl.update_available?'<button class="mini accent" data-act="update-one" data-slug="'+esc(pl.slug)+'">Update v'+esc(pl.version)+'</button>':'')
         +'<button class="mini" data-act="'+(pl.enabled?'disable':'enable')+'" '
         +'data-slug="'+esc(pl.slug)+'">'+(pl.enabled?'Disable':'Enable')+'</button>'
+        +'<button class="mini" data-act="uninstall" data-slug="'+esc(pl.slug)+'" title="Uninstall plugin">Remove</button>'
       : '<button class="mini accent" data-act="install" data-slug="'+esc(pl.slug)+'">Install'
         +(pl.key_required?' · key needed':'')+'</button>';
     const ia=hs.archive_org_auth||{};
@@ -3216,8 +3327,8 @@ RENDER.hub=async()=>{
         +'<li>Newsgroup: '+esc(((ap.hints||{}).newsgroups||[]).join(', '))+'</li></ol></details>'
         +'<p class="help">'+esc(ap.credit||'')+'</p></div>' : '';
     return '<div class="pcard'+(pl.installed&&!pl.broken?' installed':'')+'">'
-      +'<h4>'+esc(pl.name)+(pl.author?'<span class="by">by '+esc(pl.author)+'</span>':'')+'</h4>'
-      +pluginOrigin(pl)
+      +'<h4>'+esc(pl.name)+(pl.version?' <span class="pill" style="font-size:10.5px">v'+esc(pl.installed_version||pl.version)+'</span>':'')+(pl.author?'<span class="by">by '+esc(pl.author)+'</span>':'')+'</h4>'
+      +'<div class="row" style="gap:4px;flex-wrap:wrap;margin-bottom:4px">'+pluginOrigin(pl)+safetyPill+delivPills+'</div>'
       +'<div class="desc">'+esc(pl.description||'No description supplied.')+'</div>'
       +'<div class="meta">'+(caps||'<span class="help" style="margin:0">no capabilities declared</span>')+'</div>'
       +(String(pl.repository||'').startsWith('https://')
@@ -3283,11 +3394,12 @@ RENDER.hub=async()=>{
         +'confinement.</b> '+esc(hs.sandbox_detail||'')+' A plugin you install '
         +'can reach any host and read any file ROMarr can.</div>'))
     +'<div class="panel-note panel-warn" id="vimm-malware-advisory">'
-    +'<b>Active Security Advisory (Windows Users &mdash; Vimm&#39;s Lair):</b> '
-    +'Malicious fake Setup/Installer <code>.exe</code> files have been reported on Vimm&#39;s Lair downloads '
-    +'(<a href="https://kypwny.net/weblog/vimms-lair-setup-instaler-malware" target="_blank" rel="noopener noreferrer">Read Advisory &#8599;</a>). '
-    +'Never run unexpected executables from console ROM archives. ROMarr automatically blocks and deletes '
-    +'executables inside console ROM downloads; enable <b>ClamAV</b> and <b>DAT verification</b> in '
+    +'<b>Security Advisory (Dec 2026 &mdash; Vimm&#39;s Lair &amp; ROM Sites):</b> '
+    +'On Dec 21, 2026, an automated campaign served MopsStealer Windows executables (<code>setup-instaler.exe</code>) on Vimm&#39;s Lair and several other ROM sites '
+    +'(<a href="https://kypwny.net/weblog/vimms-lair-setup-instaler-malware" target="_blank" rel="noopener noreferrer">Kypwny Analysis &#8599;</a> &middot; '
+    +'<a href="https://censys.com/blog/agentic-offensive-framework-rom-game-mod-malware/" target="_blank" rel="noopener noreferrer">Censys Report &#8599;</a>). '
+    +'<b>Update (Dec 25):</b> Vimm&#39;s Lair scrubbed The Vault and restored clean downloads, though its user database (hashed passwords) was exposed &mdash; rotate any reused Vimm&#39;s Lair password. '
+    +'ROMarr&#39;s Strict Payload Guard permanently blocks and deletes unexpected executables across all console ROM downloads; enable <b>ClamAV</b> and <b>DAT verification</b> in '
     +'<a href="#media">Media Management</a>.</div>';
     const acq=hs.acquisition||'';
     const browserSources=hs.browser_search_plugins||[];
@@ -3323,7 +3435,7 @@ RENDER.hub=async()=>{
     const chips=facets.map(([name,n])=>
       '<span class="chip'+(cap===name?' on':'')+'" data-cap="'+esc(name)+'">'
       +esc(name)+'<span class="n">'+n+'</span></span>').join('');
-    const quickFilters=[['guides','Guides & FAQs'],['tutorials','Video Tutorials'],['mods','Mods & Addons'],['bots','Bots & Tools'],['github','Open-Source Repos']].map(([kw,label])=>
+    const quickFilters=[['homebrew','Homebrew'],['fantasy','Fantasy Consoles'],['patches','Patches & Hacks'],['guides','Guides & FAQs'],['tutorials','Video Tutorials'],['mods','Mods & Addons'],['bots','Bots & Tools'],['downloaders','Downloaders'],['github','Open-Source Repos']].map(([kw,label])=>
       '<button type="button" class="chip'+(q===kw?' on':'')+'" data-quick="'+esc(kw)+'" aria-pressed="'+(q===kw?'true':'false')+'">'+esc(label)+'</button>').join('');
     const starters=[
       ['archive-org','Internet Archive','Classic ROM & disc sets'],
@@ -3363,16 +3475,26 @@ RENDER.hub=async()=>{
       +(bot.webhook&&bot.webhook.state!=='disabled'?' Webhook: '+esc(bot.webhook.detail)+'.':'')+'</div>'
       +'<a class="mini" href="https://github.com/BlizzHacker/romarr/blob/main/docs/DISCORD.md" target="_blank" rel="noopener">Discord setup</a></div>':'';
 
+    const updatesAvail=d.updates_count||items.filter(x=>x.update_available).length||0;
+    const safetyInfo=d.safety||{};
     p.innerHTML='<div class="card">'
       +'<div class="row" style="justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px">'
       +'<div><h3 style="margin:0">ROM Hub &mdash; Plugins &amp; Sources</h3>'
-      +'<p class="help" style="margin:4px 0 0">Install game, mod, guide, and community plugins. ROMarr verifies and imports into your library.</p></div>'
+      +'<p class="help" style="margin:4px 0 0">Install game, homebrew, mod, guide, and downloader plugins. Every download passes ROMarr\'s Strict Payload Guard (ROM-only by default; executables blocked outside verified PC repacks).</p></div>'
       +'<div class="row" style="gap:8px;flex-wrap:wrap">'
+      +(updatesAvail?'<button class="btn" id="hub-update-all">Update All ('+updatesAvail+')</button>':'')
       +(dlOn?'<button class="btn" id="hub-connect">Set up downloads</button>'
         +'<button class="btn ghost" id="hub-search">Interactive Search</button>':'')
+      +'<a class="btn ghost" href="#clients">Downloader Plugins</a>'
       +'<a class="btn ghost" href="https://github.com/BlizzHacker/rom-hub" target="_blank" rel="noopener">Docs</a>'
       +'</div></div>'
-      +(dlOn?'':'<div class="panel-note" role="status" style="margin-top:8px"><b>Local Library Mode:</b> Built-in downloading is not included in this build. Install an external download plugin or connect to your self-hosted ROMarr server to enable remote transfers.</div>')
+      +'<div class="row" style="gap:8px;flex-wrap:wrap;margin-top:8px">'
+      +'<span class="pill" style="color:var(--ok)">Strict ROM Guard Active ('+esc(String(safetyInfo.blocked_extensions_count||35))+' exec types blocked)</span>'
+      +'<span class="pill">Installed: '+esc(String(d.installed_count||0))+'</span>'
+      +(updatesAvail?'<span class="pill" style="color:var(--warn)">Updates available: '+esc(String(updatesAvail))+'</span>':'<span class="pill">All installed up to date</span>')
+      +(safetyInfo.total_blocked?'<span class="pill" style="color:var(--bad)">Blocked payloads: '+esc(String(safetyInfo.total_blocked))+'</span>':'')
+      +'</div>'
+      +(dlOn?'':'<div class="panel-note" role="status" style="margin-top:8px"><b>Local Library Mode (Store Compliant):</b> Built-in downloading is not included in this build. Install an opt-in downloader plugin from your self-hosted forge or connect to your ROMarr server to enable remote transfers.</div>')
       +starterBar+'</div>'
       +acqNote+browserNote
       +'<div class="card"><div class="row" style="justify-content:space-between;align-items:center;margin-bottom:10px">'
@@ -3505,6 +3627,15 @@ RENDER.hub=async()=>{
 
     {const hc=$('#hub-connect'); if(hc) hc.onclick=()=>editItem('downloadclient',{type:'hub'},()=>RENDER.hub());}
     {const hsb=$('#hub-search'); if(hsb) hsb.onclick=()=>go('search');}
+    const updAll=$('#hub-update-all');
+    if(updAll) updAll.onclick=async()=>{
+      updAll.disabled=true; updAll.textContent='Updating…';
+      const r=await fetch('/api/v1/hub/plugin/update-all',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})
+        .then(x=>x.json()).catch(()=>({ok:false,error:'Could not update plugins'}));
+      toast(r.ok?'Updated installed plugins':(r.error||'Some plugins could not be updated'));
+      hs=await j('/api/v1/hub/status').catch(()=>hs);
+      render(await load());
+    };
     const unofficial=$('#hub-add-unofficial');
     if(unofficial)unofficial.onclick=async()=>{
       unofficial.disabled=true;
@@ -3939,11 +4070,14 @@ RENDER.hub=async()=>{
 
     p.querySelectorAll('button[data-act]').forEach(b=>b.onclick=async()=>{
       const slug=b.dataset.slug, action=b.dataset.act;
+      if(action==='uninstall'&&!confirm('Uninstall plugin "'+slug+'"?')) return;
       b.disabled=true; b.textContent='Working…'; actionError='';
       try{
-        const r=await fetch('/api/v1/hub/plugin',{method:'POST',
+        const endpoint=(action==='update-all'||action==='update-one')?'/api/v1/hub/plugin/update-all':'/api/v1/hub/plugin';
+        const reqBody=action==='update-all'?{}:(action==='update-one'?{slug}:{slug,action});
+        const r=await fetch(endpoint,{method:'POST',
           headers:{'Content-Type':'application/json'},
-          body:JSON.stringify({slug,action})});
+          body:JSON.stringify(reqBody)});
         let result={};
         try{result=await r.json();}catch(_){result={};}
         if(!r.ok||result.ok!==true){
@@ -3957,6 +4091,9 @@ RENDER.hub=async()=>{
       hs=await j('/api/v1/hub/status').catch(()=>hs);
       if(!actionError) refreshDownloadPolicy();
       if(action==='repair'&&!actionError) toast('Plugin repaired.');
+      if(action==='update-one'&&!actionError) toast('Updated '+slug+'.');
+      if(action==='update-all'&&!actionError) toast('Plugins updated.');
+      if(action==='uninstall'&&!actionError) toast('Uninstalled '+slug+'.');
       if(action==='install'&&!actionError){
         toast('Installed. Here is what it does and how to set it up.');
         return openDashboard(slug);
@@ -4673,7 +4810,9 @@ RENDER.search=async()=>{
           ? `<button data-grab="${esc(r.id)}" data-plat="${esc(r.platform||'')}">Grab</button>`
           : (r.protocol==='browser'&&r.info_url&&/^https:\/\//i.test(String(r.info_url))
             ? `<a class="mini accent" href="${esc(r.info_url)}" target="_blank" rel="noopener noreferrer" title="Requires your browser session on this site">Open Download ↗</a>`
-            : `<span style="color:var(--dim);font-size:12px">${esc(r.grab_refusal||'no link')}</span>`)}</div></td>
+            : `<span style="color:var(--dim);font-size:12px">${esc(r.grab_refusal||'no link')}</span>`)}${r.hub_slug&&(r.hub_source_id||/^https?:\/\//i.test(String(r.info_url||'')))
+          ? `<button class="mini ghost" data-hub-jd="${esc(r.hub_slug)}" data-sid="${esc(r.hub_source_id||'')}" data-title="${esc(r.title||'')}" data-plat="${esc(r.platform||'')}" data-url="${esc(r.info_url||'')}" title="Send safely through payload guard to JDownloader 2">JD2</button>`
+          : ''}</div></td>
         </tr>`;
     const bestBanner=best?`<div class="best-match">
       <div class="row" style="justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
@@ -4723,6 +4862,29 @@ RENDER.search=async()=>{
       if(!r.ok) b.disabled=false;
       toast(r.ok?`Grabbed ${r.release}`:(r.error||'Could not grab that release'));
       refreshCounts();
+    });
+    document.querySelectorAll('[data-hub-jd]').forEach(b=>b.onclick=async()=>{
+      b.disabled=true; b.textContent='Sending…';
+      try{
+        const res=await j('/api/v1/hub/plugin/deliver',{method:'POST',
+          headers:{'content-type':'application/json'},
+          body:JSON.stringify({
+            slug:b.dataset.hubJd,
+            mode:'jdownloader',
+            item:{
+              source_id:b.dataset.sid||b.dataset.title,
+              title:b.dataset.title,
+              platform:($('#s-plat')&&$('#s-plat').value)||b.dataset.plat||'',
+              url:b.dataset.url||'',
+            },
+          })});
+        b.textContent=res.ok?'Sent JD2':'JD2';
+        if(!res.ok) b.disabled=false;
+        toast(res.ok?(res.detail||'Sent to JDownloader 2'):(res.error||'Could not send to JDownloader 2'));
+      }catch(e){
+        b.textContent='JD2'; b.disabled=false;
+        toast(e.message||'Could not send to JDownloader 2');
+      }
     });
   };
   const renderLinked=(l)=>{
@@ -11967,13 +12129,22 @@ RENDER.clients=async()=>{
       repo:'https://git.moveweight.com/BlizzHacker/rom-hub-mdm',
       quick:[['mdm_http','+ MDM HTTP'],['mdm_torrent','+ MDM Torrent']],
     },
+    {
+      slug:'torrents',
+      name:'Torrent & Magnet Routing',
+      desc:'Modular torrent & magnet delivery plugin with tracker health and selective collection routing.',
+      repo:'https://git.moveweight.com/BlizzHacker/rom-hub-torrents',
+      quick:[['qbittorrent','+ qBittorrent'],['deluge','+ Deluge'],['rqbit','+ rqbit']],
+    },
   ];
   const dlPluginsCard=`<div class="card" id="dl-plugins-card" style="margin-bottom:14px">
     <div class="row" style="margin-bottom:8px">
       <h3 style="margin:0">Downloader Plugins</h3>
+      ${dlPlugins&&dlPlugins.plugin_only_mode?'<span class="pill" style="color:var(--ok)">Plugin-Only Mode Active</span>':''}
       <a class="btn ghost" href="#hub" style="margin-left:auto">Open Plugin Hub</a>
     </div>
     <p class="help" style="margin-bottom:10px">Install or update modular downloader packs from ROM Hub, then add any supported client in one click.</p>
+    ${dlPlugins&&dlPlugins.plugin_only_mode?'<p class="help" style="margin:-4px 0 10px">Store-compliant plugin-only mode is active: install any downloader pack below to enable download clients.</p>':''}
     <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px">
       ${dlPacks.map(pk=>{
         const isInstalled=installedDlSet.has(pk.slug);

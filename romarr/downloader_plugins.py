@@ -27,6 +27,68 @@ DOWNLOADER_PLUGIN_SLUGS: tuple[str, ...] = (
     "hosters",
     "usenet",
     "mdm",
+    "torrents",
+)
+
+#: Mapping from downloader plugin slug to the client kinds it unlocks in plugin-only mode.
+PLUGIN_CLIENT_KINDS: dict[str, frozenset[str]] = {
+    "downloaders": frozenset({
+        "qbittorrent", "transmission", "deluge", "rtorrent", "aria2", "flood",
+        "synology", "direct", "browser", "hub", "jdownloader", "pyload",
+        "gopeed", "qnap", "rqbit", "tribler", "vuze", "biglybt", "utorrent",
+        "freebox", "hadouken", "porla", "torrentblackhole",
+        "usenetblackhole", "nzbvortex",
+    }),
+    "hosters": frozenset({
+        "realdebrid", "alldebrid", "torbox", "premiumize", "debridlink",
+        "linksnappy", "offcloud", "putio", "easydebrid", "highway", "megadebrid",
+    }),
+    "usenet": frozenset({"nzbget", "sabnzbd", "builtin_nzb", "usenetblackhole", "nzbvortex"}),
+    "mdm": frozenset({"mdm_http", "mdm_torrent"}),
+    "torrents": frozenset({
+        "qbittorrent", "transmission", "deluge", "rtorrent", "aria2", "flood",
+        "rqbit", "tribler", "vuze", "biglybt", "utorrent", "freebox",
+        "hadouken", "porla", "torrentblackhole",
+    }),
+}
+
+#: Rich catalog metadata returned by `/api/v1/downloaders/plugins` for UI cards.
+DOWNLOADER_PLUGIN_CATALOG: tuple[dict, ...] = (
+    {
+        "slug": "downloaders",
+        "name": "Download Clients",
+        "summary": "External & desktop download adapters (qBittorrent, JDownloader 2, Transmission, Deluge, pyLoad, Gopeed, aria2, Direct HTTP).",
+        "repo": "https://git.moveweight.com/BlizzHacker/rom-hub-downloaders",
+        "clients": ["jdownloader", "qbittorrent", "transmission", "deluge", "pyload", "gopeed", "aria2", "direct"],
+    },
+    {
+        "slug": "hosters",
+        "name": "File Hosters & Debrid",
+        "summary": "Debrid & direct file-host routes (Real-Debrid, AllDebrid, TorBox, Premiumize, EasyDebrid, MegaDebrid).",
+        "repo": "https://git.moveweight.com/BlizzHacker/rom-hub-hosters",
+        "clients": ["realdebrid", "alldebrid", "torbox", "easydebrid", "megadebrid", "premiumize"],
+    },
+    {
+        "slug": "usenet",
+        "name": "Usenet (NNTP / NZB)",
+        "summary": "Pure-Python built-in NNTP/NZB engine plus NZBGet and SABnzbd.",
+        "repo": "https://git.moveweight.com/BlizzHacker/rom-hub-usenet",
+        "clients": ["nzbget", "sabnzbd", "builtin_nzb"],
+    },
+    {
+        "slug": "mdm",
+        "name": "Mister Download Manager",
+        "summary": "Standalone multi-connection Direct HTTP & BitTorrent engine.",
+        "repo": "https://git.moveweight.com/BlizzHacker/rom-hub-mdm",
+        "clients": ["mdm_http", "mdm_torrent"],
+    },
+    {
+        "slug": "torrents",
+        "name": "Torrent & Magnet Routing",
+        "summary": "Modular torrent & magnet delivery plugin with tracker health and selective collection routing.",
+        "repo": "https://git.moveweight.com/BlizzHacker/rom-hub-torrents",
+        "clients": ["qbittorrent", "transmission", "deluge", "rtorrent", "rqbit"],
+    },
 )
 
 #: Modular download client adapter names loaded dynamically into downloaders.CLIENT_TYPES.
@@ -47,12 +109,28 @@ APPLE_EXCLUDED_MODULES: tuple[str, ...] = CLIENT_MODULE_NAMES
 
 
 def is_app_store_build(env: Mapping[str, str] | None = None) -> bool:
-    """True when running in App Store / Apple standalone mode without built-in downloaders."""
+    """True when running in App Store / plugin-only mode without built-in downloaders."""
     src = os.environ if env is None else env
-    for key in ("ROMARR_APP_STORE_MODE", "ROMARR_APPLE_STANDALONE", "ROMARR_DISABLE_DOWNLOADS"):
+    for key in (
+        "ROMARR_APP_STORE_MODE",
+        "ROMARR_APPLE_STANDALONE",
+        "ROMARR_DISABLE_DOWNLOADS",
+        "ROMARR_PLUGIN_DOWNLOADERS_ONLY",
+    ):
         if str(src.get(key, "")).strip().lower() in ("1", "true", "yes"):
             return True
     return False
+
+
+def allowed_core_client_kinds(*, env: Mapping[str, str] | None = None) -> set[str] | None:
+    """Return allowed client kinds in plugin-only mode, or ``None`` when unrestricted."""
+    if not is_app_store_build(env):
+        return None
+    enabled = _enabled_downloader_plugins()
+    allowed: set[str] = set()
+    for slug in enabled:
+        allowed.update(PLUGIN_CLIENT_KINDS.get(slug, ()))
+    return allowed
 
 
 def _enabled_downloader_plugins() -> set[str]:
@@ -108,10 +186,11 @@ def _import_builtin_module(module_name: str) -> ModuleType | None:
 def load_client_modules(*, env: Mapping[str, str] | None = None) -> list[ModuleType]:
     """Load available ``dl_*.py`` client adapter modules.
 
-    In App Store mode without an enabled ``downloaders`` plugin, returns ``[]``.
+    In App Store / plugin-only mode without an enabled downloader plugin, returns ``[]``.
     Never executes arbitrary plugin files inside the server interpreter.
     """
-    if is_app_store_build(env) and "downloaders" not in _enabled_downloader_plugins():
+    enabled = _enabled_downloader_plugins()
+    if is_app_store_build(env) and not (enabled & {"downloaders", "hosters", "torrents"}):
         return []
     modules: list[ModuleType] = []
     for name in CLIENT_MODULE_NAMES:
@@ -128,11 +207,18 @@ def status(*, env: Mapping[str, str] | None = None) -> dict:
     missing = [slug for slug in DOWNLOADER_PLUGIN_SLUGS if slug not in enabled]
     romarr_dir = Path(__file__).resolve().parent
     builtin_engines_present = any((romarr_dir / f"{m}.py").is_file() for m in CLIENT_MODULE_NAMES)
+    plugin_only = is_app_store_build(env)
+    packs = [
+        {**pack, "installed": pack["slug"] in enabled}
+        for pack in DOWNLOADER_PLUGIN_CATALOG
+    ]
     return {
-        "app_store_mode": is_app_store_build(env),
+        "app_store_mode": plugin_only,
+        "plugin_only_mode": plugin_only,
         "builtin_engines_present": builtin_engines_present,
         "installed_plugins": installed,
         "missing_plugins": missing,
         "plugin_slugs": list(DOWNLOADER_PLUGIN_SLUGS),
+        "packs": packs,
         "plugin_backed": bool(installed),
     }

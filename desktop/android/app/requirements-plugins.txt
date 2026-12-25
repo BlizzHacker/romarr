@@ -5,7 +5,7 @@
 # scripts/build-android-wheels.sh builds it, and app/build.gradle points pip
 # at the result. rom-hub is pinned to a commit with its in-process host and
 # its installs without git (rom_hub.broker.inprocess, Registry._fetch_archive).
-rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/4846b5a39be6be34d2dab554986166a98a407527.tar.gz
+rom-hub @ https://github.com/BlizzHacker/rom-hub/archive/da5a1811bac2e477e87bdb026f311d3ff9cf834f.tar.gz
 pydantic==2.14.4
 pydantic-core==2.50.5
 annotated-types==0.8.0

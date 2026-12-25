@@ -7173,9 +7173,17 @@ def build_client(cfg: dict, *, data_dir: str = ""):
     return client
 
 
+def _all_client_specs() -> dict:
+    """Return every known client schema (including gated ones) for secret redaction/merging."""
+    specs = dict(_CORE_CLIENT_TYPES)
+    specs.update(_KNOWN_MODULE_SPECS)
+    specs.update(CLIENT_TYPES)
+    return specs
+
+
 def redact(cfg: dict) -> dict:
     """A client configuration safe to send to a browser."""
-    secrets = {f["name"] for spec in CLIENT_TYPES.values()
+    secrets = {f["name"] for spec in _all_client_specs().values()
                for f in spec.get("fields", []) if f["type"] == "secret"}
     return {
         k: (SECRET_PLACEHOLDER if k in secrets and v else v)
@@ -7192,7 +7200,7 @@ def merge_secrets(new: dict, old: dict | None) -> dict:
     """
     if not old:
         return new
-    spec = CLIENT_TYPES.get(str(new.get("type") or "").lower(), {})
+    spec = _all_client_specs().get(str(new.get("type") or "").lower(), {})
     for field in spec.get("fields", []):
         if field["type"] != "secret":
             continue
@@ -7307,19 +7315,32 @@ def _service_text(text) -> str:
 # plugin adapters dynamically so installing `rom-hub-downloaders` unlocks
 # all modular clients without a restart.
 _MODULE_BUILDERS: dict = {}
+_CORE_CLIENT_TYPES: dict = dict(CLIENT_TYPES)
+_KNOWN_MODULE_SPECS: dict = {}
 
 
 def refresh_client_modules(*, env=None) -> list[str]:
-    """Load/reload modular `dl_*.py` download client adapters and remove stale ones."""
+    """Load/reload download client adapters according to plugin policy and remove stale ones."""
     from . import downloader_plugins
+
+    allowed_core = downloader_plugins.allowed_core_client_kinds(env=env)
+    # Restore or gate core client specs depending on App Store / plugin-only policy.
+    for _kind, _spec in _CORE_CLIENT_TYPES.items():
+        if allowed_core is None or _kind in allowed_core:
+            CLIENT_TYPES[_kind] = _spec
+        else:
+            CLIENT_TYPES.pop(_kind, None)
 
     loaded_kinds: list[str] = []
     next_builders: dict = {}
     next_specs: dict = {}
     for _module in downloader_plugins.load_client_modules(env=env):
         for _kind, _spec in _module.CLIENT_TYPES.items():
-            if _kind in CLIENT_TYPES and _kind not in _MODULE_BUILDERS:
+            _KNOWN_MODULE_SPECS[_kind] = _spec
+            if _kind in _CORE_CLIENT_TYPES and _kind not in _MODULE_BUILDERS:
                 raise RuntimeError(f"download client kind {_kind!r} is defined twice")
+            if allowed_core is not None and _kind not in allowed_core:
+                continue
             next_specs[_kind] = _spec
             next_builders[_kind] = _module.build
             loaded_kinds.append(_kind)

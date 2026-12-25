@@ -926,5 +926,7 @@
   "Next titles requested": "Next titles requested",
   "Invite updated": "Invite updated",
   "Invite deleted": "Invite deleted",
-  "Reply saved": "Reply saved"
+  "Reply saved": "Reply saved",
+  "Plugin-Only Mode Active": "Plugin-Only Mode Active",
+  "Store-compliant plugin-only mode is active: install any downloader pack below to enable download clients.": "Store-compliant plugin-only mode is active: install any downloader pack below to enable download clients."
 }

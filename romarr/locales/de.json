@@ -904,5 +904,7 @@
   "Downloader Plugins": "Downloader-Plugins",
   "Install or update modular downloader packs from ROM Hub, then add any supported client in one click.": "Installiere oder aktualisiere modulare Downloader-Pakete aus dem ROM Hub und füge jeden unterstützten Client mit einem Klick hinzu.",
   "Open Plugin Hub": "Plugin-Hub öffnen",
-  "Test All": "Alle testen"
+  "Test All": "Alle testen",
+  "Plugin-Only Mode Active": "Nur-Plugin-Modus aktiv",
+  "Store-compliant plugin-only mode is active: install any downloader pack below to enable download clients.": "Der Store-konforme Nur-Plugin-Modus ist aktiv: Installiere unten ein beliebiges Downloader-Paket, um Download-Clients zu aktivieren."
 }

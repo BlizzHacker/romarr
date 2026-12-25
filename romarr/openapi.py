@@ -353,8 +353,12 @@ DESCRIPTIONS: dict[str, tuple[str, str]] = {
     "/api/v1/hub/plugin/config": ("POST", "Save an installed plugin's settings; secrets go "
                                           "to ROM Hub's secret store."),
     "/api/v1/hub/plugin/run": ("POST", "Use a plugin from its dashboard: search it alone, "
-                                       "enrich a RomM game, or list its cores, assets or "
-                                       "firmware."),
+                                       "run a self-test, enrich a RomM game, or list its cores, "
+                                       "assets or firmware."),
+    "/api/v1/hub/plugin/deliver": ("POST", "Deliver one plugin search result via ROM Hub import (full payload & archive inspection), JDownloader 2 (URL/filename validation before handoff), or allowlisted Browser handoff (URL/filename validation; browser downloads are not inspected post-download)."),
+    "/api/v1/hub/plugin/delivery": ("POST", "Save per-plugin preferred delivery mode (auto, direct, jdownloader, or browser)."),
+    "/api/v1/hub/plugin/update-all": ("POST", "Update all installed ROM Hub plugins (or one plugin when `slug` is provided) that have newer verified versions available."),
+    "/api/v1/hub/safety": ("GET", "Strict payload and executable malware guard status: blocked extensions, covered ROM platforms, magic-byte/archive inspection, and recent blocked payloads."),
     "/api/v1/hub/source/check": ("POST", "Whether a repository URL may be "
                                          "installed from."),
     "/api/v1/hub/source/install": ("POST", "Validate a repository against configured "

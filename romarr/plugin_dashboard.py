@@ -19,7 +19,9 @@ from collections import OrderedDict
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import hub
+from . import hub, payload_guard
+
+DELIVERY_MODES = ("auto", "direct", "jdownloader", "browser")
 
 log = logging.getLogger(__name__)
 
@@ -177,7 +179,51 @@ def _secret_set(slug: str, key: str, config: dict) -> bool:
     return bool(config.get(key))  # an un-migrated plaintext value
 
 
-def detail(slug: str) -> dict:
+def _supported_delivery_modes(slug: str, capabilities: list[str]) -> list[str]:
+    caps = set(capabilities or ())
+    modes: list[str] = []
+    if "importer" in caps:
+        modes.extend(("direct", "jdownloader", "browser"))
+    if "torrent" in caps and "torrent" not in modes:
+        modes.append("torrent")
+    if "stream" in caps and "browser" not in modes:
+        modes.append("browser")
+    if "search" in caps and not modes:
+        modes.append("browser")
+    return modes
+
+
+def _setup_steps(slug: str, capabilities: list[str], *,
+                 enabled: bool, needs: list[str],
+                 safety: dict, delivery_supported: list[str],
+                 jdownloader_name: str) -> list[str]:
+    steps: list[str] = []
+    if not enabled:
+        steps.append("Enable this plugin using the Enable button above.")
+    if needs:
+        steps.append("Save any required API keys, tokens, or session settings under Settings below.")
+    if "sync" in capabilities:
+        steps.append("Run Source sync to build the local index before searching.")
+    if "search" in capabilities:
+        steps.append("Use Try it below to test a title search and verify live results.")
+    if "direct" in delivery_supported or "jdownloader" in delivery_supported or "browser" in delivery_supported:
+        opts = []
+        if "direct" in delivery_supported:
+            opts.append("Import (ROM Hub safe download)")
+        if "jdownloader" in delivery_supported:
+            opts.append(f"JDownloader ({jdownloader_name or 'configure under Settings -> Download Clients'})")
+        if "browser" in delivery_supported:
+            opts.append("Browser handoff")
+        steps.append("Choose your delivery method per result or save a default below: " + ", ".join(opts) + ".")
+    if safety.get("mode") == "rom_only":
+        steps.append("Payload Guard is active: unexpected executables (.exe/.msi/scripts/disguised binaries) are automatically blocked and deleted.")
+    elif safety.get("mode") == "installer_verified":
+        steps.append("PC repack/installer guard: enable ClamAV in Media Management before unpacking installers.")
+    return steps
+
+
+def detail(slug: str, *, settings: dict | None = None,
+           jdownloader_name: str = "") -> dict:
     """Everything the dashboard shows for one installed plugin."""
     try:
         plugin = _registry().get(slug)
@@ -218,16 +264,24 @@ def detail(slug: str) -> dict:
                      "Add a GitHub token in Settings -> General to lift that.")
     version = str(getattr(manifest, "version", "") or "")
     listed = str(entry.get("version") or "")
+    platforms = entry.get("platforms") or []
+    safety = payload_guard.plugin_safety_profile(slug, capabilities, platforms)
+    delivery_supported = _supported_delivery_modes(slug, capabilities)
+    prefs = (settings or {}).get("hub_plugin_delivery") or {}
+    preferred = str(prefs.get(slug) or "auto").strip().lower()
+    if preferred not in DELIVERY_MODES:
+        preferred = "auto"
+    enabled = bool(getattr(plugin, "enabled", True))
     return {
         "ok": True,
         "slug": slug,
         "name": getattr(manifest, "name", "") or slug,
         "version": version,
-        "enabled": bool(getattr(plugin, "enabled", True)),
+        "enabled": enabled,
         "description": entry.get("description") or "",
         "repository": entry.get("repository") or "",
         "terms": entry.get("terms") or "",
-        "platforms": entry.get("platforms") or [],
+        "platforms": platforms,
         "capabilities": capabilities,
         "network": network,
         "guide": [{"capability": c, "title": guide[c][0], "steps": guide[c][1]}
@@ -239,6 +293,18 @@ def detail(slug: str) -> dict:
         "whats_new": _whats_new(readme, version),
         "catalogue_version": listed,
         "update_available": _update_available(version, listed),
+        "safety": safety,
+        "delivery": {
+            "preferred": preferred,
+            "supported": delivery_supported,
+            "jdownloader_configured": bool(jdownloader_name),
+            "jdownloader_name": jdownloader_name,
+        },
+        "setup_steps": _setup_steps(
+            slug, capabilities, enabled=enabled, needs=needs,
+            safety=safety, delivery_supported=delivery_supported,
+            jdownloader_name=jdownloader_name,
+        ),
     }
 
 
@@ -428,6 +494,26 @@ def run(slug: str, action: str, *, query: str = "", platform: str = "",
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"{slug} is not installed: {exc}"}
     caps = set(getattr(plugin.manifest, "capabilities", None) or {})
+    if action == "test":
+        info = detail(slug)
+        if not info.get("ok"):
+            return info
+        sandboxed, sb_detail = hub.sandbox_state()
+        lines = [
+            f"Plugin: {info['name']} ({slug}) v{info['version']}",
+            f"Status: {'Enabled' if info['enabled'] else 'Disabled'}",
+            f"Capabilities: {', '.join(info['capabilities']) or 'none'}",
+            f"Network allowlist: {', '.join(info['network']) or 'offline / none'}",
+            f"Confinement: {'Sandboxed' if sandboxed else 'Unconfined'} ({sb_detail or 'active'})",
+            f"Safety Guard: {info['safety']['label']} ({info['safety']['blocked_extensions_count']} executable types blocked)",
+            f"Delivery options: {', '.join(info['delivery']['supported']) or 'metadata/tools only'}",
+        ]
+        if info["needs"]:
+            lines.append("Attention needed:")
+            lines.extend(f"  - {n}" for n in info["needs"])
+        else:
+            lines.append("Configuration check: Ready")
+        return {"ok": True, "lines": lines}
     if action == "search":
         if "search" not in caps:
             return {"ok": False, "error": f"{slug} does not search"}
@@ -437,11 +523,20 @@ def run(slug: str, action: str, *, query: str = "", platform: str = "",
         results = []
         for row in rows[:TRY_LIMIT]:
             result = {key: row.get(key) for key in ("title", "platform", "size_bytes", "url")}
+            if row.get("source_id") is not None:
+                result["source_id"] = row.get("source_id")
+            elif row.get("id") is not None:
+                result["source_id"] = row.get("id")
             extra = row.get("extra")
             if isinstance(extra, dict) and extra.get("downloadable") == "browser":
                 result["browser_assisted"] = True
             results.append(result)
-        return {"ok": not error, "error": error, "rows": results}
+        return {
+            "ok": not error,
+            "error": error,
+            "rows": results,
+            "delivery_modes": _supported_delivery_modes(slug, sorted(caps)),
+        }
     if action == "enrich":
         if "metadata" not in caps:
             return {"ok": False, "error": f"{slug} does not add metadata"}
@@ -463,3 +558,155 @@ def run(slug: str, action: str, *, query: str = "", platform: str = "",
         result = hub._run_cli(action, "list", slug, timeout=300)
         return {"ok": bool(result.get("ok")), "lines": _lines(result, 400)}
     return {"ok": False, "error": f"unknown action {action!r}"}
+
+
+def _find_jdownloader_client(service):
+    """Locate a configured live JDownloader 2 client object on ``service.clients``."""
+    for entry in getattr(service, "clients", ()) or ():
+        # Support production client objects (as stored by reload_clients()).
+        client = entry
+        if isinstance(client, tuple) and len(client) == 2:
+            cfg, cli = client
+            if isinstance(cfg, dict) and str(cfg.get("type") or "").lower() == "jdownloader" and cli is not None:
+                return cli, str(cfg.get("name") or getattr(cli, "romarr_name", "") or "JDownloader 2")
+            continue
+        if client is None:
+            continue
+        kind = str(
+            getattr(client, "romarr_type", "")
+            or getattr(client, "client_type", "")
+            or type(client).__name__
+        ).strip().lower()
+        if "jdownloader" in kind:
+            name = str(
+                getattr(client, "romarr_name", "")
+                or getattr(client, "display_name", "")
+                or getattr(client, "name", "")
+                or "JDownloader 2"
+            )
+            return client, name
+    return None, ""
+
+
+def deliver(service, slug: str, mode: str, item: dict) -> dict:
+    """Deliver one plugin search item via safe ROM Hub import, JDownloader 2, or Browser."""
+    mode = str(mode or "").strip().lower()
+    if mode not in ("import", "jdownloader", "browser"):
+        return {"ok": False, "error": "delivery mode must be import, jdownloader, or browser"}
+    if not isinstance(item, dict):
+        return {"ok": False, "error": "item payload is required"}
+    source_id = str(item.get("source_id") or item.get("id") or "").strip()
+    row = {
+        "plugin": slug,
+        "source_id": source_id,
+        "title": str(item.get("title") or "").strip(),
+        "platform": str(item.get("platform") or "").strip(),
+        "url": str(item.get("url") or "").strip(),
+        "size_bytes": item.get("size_bytes"),
+    }
+    if isinstance(item.get("extra"), dict):
+        row["extra"] = item["extra"]
+    title = row["title"] or source_id or slug
+    plat = row["platform"]
+    allows_inst = payload_guard.allows_installers_for(slug, plat)
+
+    # Pre-check raw title/url before touching any client or browser handoff.
+    pre_err = payload_guard.check_delivery_target(
+        row["url"], title, plat, allows_installers=allows_inst, source=f"hub:{slug}")
+    if pre_err:
+        return {"ok": False, "blocked": True, "error": pre_err}
+
+    if mode in ("import", "jdownloader") and not service.downloads_allowed():
+        return {
+            "ok": False,
+            "code": "download_plugin_required",
+            "error": "Install and enable a downloader plugin in ROM Hub to transfer files.",
+        }
+
+    if mode == "browser":
+        resolved = hub.resolve_delivery_urls(row)
+        target_url = str(resolved.get("browser_url") or "").strip()
+        if not target_url.startswith(("https://", "http://")):
+            return {"ok": False, "error": resolved.get("error") or "No browser link is available for this item."}
+        err = payload_guard.check_delivery_target(
+            target_url, title, plat, allows_installers=allows_inst, source=f"hub:{slug}")
+        if err:
+            return {"ok": False, "blocked": True, "error": err}
+        safety = payload_guard.plugin_safety_profile(slug, ["stream"], [plat] if plat else [])
+        return {
+            "ok": True,
+            "mode": "browser",
+            "url": target_url,
+            "safety_notice": safety["summary"],
+        }
+
+    if mode == "jdownloader":
+        resolved = hub.resolve_delivery_urls(row)
+        urls = resolved.get("urls") or []
+        if not urls:
+            return {"ok": False, "error": resolved.get("error") or "No downloadable URL found for JDownloader."}
+        jd_client, jd_name = _find_jdownloader_client(service)
+        if jd_client is None:
+            return {
+                "ok": False,
+                "error": "No JDownloader 2 client configured. Add JDownloader 2 under Settings -> Download Clients first.",
+            }
+        validated_urls: list[str] = []
+        for entry in urls[:16]:
+            u = str(entry.get("url") or "").strip()
+            fn = str(entry.get("filename") or title).strip()
+            err = payload_guard.check_delivery_target(
+                u, fn, plat, allows_installers=allows_inst, source=f"hub:{slug}")
+            if err:
+                return {"ok": False, "blocked": True, "error": err}
+            validated_urls.append(u)
+        accepted: list[str] = []
+        for idx, u in enumerate(validated_urls, 1):
+            if not jd_client.add(u, name=title):
+                suffix = f" ({len(accepted)} already queued)" if accepted else ""
+                return {
+                    "ok": False,
+                    "partial": bool(accepted),
+                    "sent": len(accepted),
+                    "accepted_urls": accepted,
+                    "failed_url": u,
+                    "error": f"JDownloader ({jd_name}) rejected link {idx}/{len(validated_urls)}{suffix}.",
+                }
+            accepted.append(u)
+        return {
+            "ok": True,
+            "mode": "jdownloader",
+            "client": jd_name,
+            "sent": len(accepted),
+            "accepted_urls": accepted,
+            "url": validated_urls[0],
+        }
+
+    # mode == "import": hand to ROMarr's grab pipeline when platform & source_id are present.
+    from .selection import Release
+    if not source_id:
+        return {
+            "ok": False,
+            "mode": "import",
+            "error": "Item is missing plugin source_id and cannot be queued for direct ROM Hub import.",
+        }
+    if plat:
+        pick = Release(
+            title=title,
+            protocol="hub",
+            download_url=hub.encode_result(row),
+            size=int(row["size_bytes"] or 0),
+            seeders=0,
+            categories=[],
+            indexer=f"hub:{slug}",
+            info_url=row["url"],
+        )
+        grab_res = service.grab(pick, title, plat, manual=True)
+        if grab_res.get("ok"):
+            return {"ok": True, "mode": "import", "grab": grab_res}
+        return {"ok": False, "mode": "import", "error": grab_res.get("error") or "Could not queue ROM Hub import."}
+    return {
+        "ok": False,
+        "mode": "import",
+        "error": "Select or enter a platform (e.g. gba, snes, wii) to import into your library, or use JDownloader / Browser.",
+    }
