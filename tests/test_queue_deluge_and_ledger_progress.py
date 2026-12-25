@@ -95,6 +95,10 @@ def test_signing_in_to_deluge_shares_the_queues_deadline(monkeypatch):
     ("refused '/dl?SECRET'", "refused '/dl'"),
     ("request?url=/file?apikey=SECRET", "request?url=/file"),
     ("a?b/file?SECRET", "a?b/file"),
+    ("404 for url: https://h.example/a?token='SECRET'", "404 for url: https://h.example/a'"),
+    ("404 for url: https://h.example/a?token=x'SECRET&y=1", "404 for url: https://h.example/a"),
+    ("404 for url: https://u:x'SECRET@h.example/a", "404 for url: https://h.example/a"),
+    ('refused "/dl?SECRET"', 'refused "/dl"'),
     ("Is the disk full? Check it", "Is the disk full? Check it"),
 ])
 def test_a_failure_shows_no_url_secrets(text, left):

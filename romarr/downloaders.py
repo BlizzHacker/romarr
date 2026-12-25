@@ -5366,11 +5366,15 @@ def _without_url_secrets(text: str) -> str:
         if slash == -1:
             return token
         mark = token.find("?", slash + 1)
-        return token[:mark] if mark != -1 and mark + 1 < len(token) else token
+        if mark == -1:
+            return token
+        # A quote can be part of the query, so only one that ends the word is kept.
+        ends = len(token.rstrip("'\""))
+        return token[:mark] + token[ends:] if mark + 1 < ends else token
 
-    text = re.sub(r"(?i)(https?://)[^/\s'\"@]*@", r"\1", text)
+    text = re.sub(r"(?i)(https?://)[^/\s]*@", r"\1", text)
     # Each word is read once, so a hostile message cannot make this slow.
-    return re.sub(r"[^\s'\"]+", without_query, text)
+    return re.sub(r"\S+", without_query, text)
 
 
 def _ledger_key(row: dict) -> tuple:
