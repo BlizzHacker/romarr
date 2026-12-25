@@ -8572,7 +8572,10 @@ class ROMarr:
         # Prefer completed downloads first so an already-finished transfer can
         # be re-queued and imported immediately.
         for client in self.clients:
-            cid = str(getattr(client, "client_id", "") or getattr(client, "name", "") or "")
+            # A block records the configured client's own id; a client that
+            # came from the environment has only a name.
+            cid = str(getattr(client, "romarr_id", "") or getattr(client, "config_id", "")
+                      or getattr(client, "client_id", "") or getattr(client, "name", "") or "")
             if preferred_client and cid and cid != preferred_client:
                 continue
             try:
@@ -8585,7 +8588,8 @@ class ROMarr:
             except Exception as exc:  # noqa: BLE001 - best-effort recovery lookup
                 log.debug("unblock completed lookup failed on %s: %s", cid, exc)
             try:
-                active_fn = getattr(client, "torrents", None)
+                active_fn = (getattr(client, "active_downloads", None)
+                             or getattr(client, "torrents", None))
                 if callable(active_fn):
                     for item in active_fn() or []:
                         if isinstance(item, dict) and _matches(item):

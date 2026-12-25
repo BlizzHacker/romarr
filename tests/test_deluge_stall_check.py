@@ -84,3 +84,19 @@ def test_a_dead_deluge_torrent_is_still_retired(tmp_path, torrents):
 def test_an_unreadable_deluge_says_nothing(tmp_path, client):
     """A failed read is not proof that the torrent is gone."""
     assert _sweep(tmp_path, client).state == "grabbed"
+
+
+def test_unblocking_finds_the_torrent_still_downloading(tmp_path):
+    """Unblock goes back to the running torrent, not to another search."""
+    client = _Deluge({HASH: _torrent(progress=40.0, rate=1000, seeds=1)})
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    service.clients = [client]
+    service.block_id(f"btih:{HASH}", title="Hitman Absolution XBOX360 SWAG",
+                     reason="stalled: no import after 184 minutes", game="Hitman: Absolution",
+                     platform="xbox360", download_client=client.romarr_id, download_id=HASH)
+
+    outcome = service.unblock_and_recover(f"btih:{HASH}")
+
+    assert outcome["requeued"] and not outcome["wanted"]
+    [row] = service.queue
+    assert (row.state, row.download_id, row.download_client) == ("grabbed", HASH, "deluge-1")
