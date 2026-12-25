@@ -8,8 +8,12 @@ Open **Games → Add New**. Enter a title and choose **Find games** to search yo
 
 In **Wanted → Missing**, use All, Monitored or Wishlist to find your entries. The monitoring button changes one game at a time. Search All searches monitored entries; it leaves wishlist entries alone.
 
+To search only some of them, **Search N failed** takes every monitored game with a failed attempt, and ticking games shows **Search selected**, which also searches any wishlist entries you ticked. Both run in the background, one game at a time with a five-second pause between searches, so a long list does not flood your indexers. The page shows progress and a **Stop** button, and games already downloading are skipped.
+
 Select a game in your library to see its downloads and history, edit your personal status, rating and notes, or run an interactive search. The existing interactive search page still shows release scores and explanations before you choose a grab.
 
-**Queue** also shows qBittorrent progress, speed and an estimated time when the client supplies them. Missing estimates stay unknown. ROMarr matches progress to the recorded client and torrent identity; similarly named downloads are not treated as the same job. Older queue entries without that identity may have no progress until a new download is started.
+**Retry N failed** in **Queue** does the same for every failed download: each game is searched once, however many failed rows it has, and failed imports are tried again without a new search. If the release itself was at fault it is blocklisted first, so the search picks another one (unless you turned off **Blocklist failed downloads**). By default ROMarr moves dead downloads from Queue back to Wanted by itself, so look for those under **Search N failed**.
+
+**Queue** also shows progress, speed and an estimated time for qBittorrent, Transmission, Deluge and other clients that supply them. Direct and ROM Hub downloads show whether they are waiting, downloading, downloaded or failed, with the reason, but no percentage. One that failed is marked **failed** by the next import sweep, so **Retry** works on it. Missing estimates stay unknown. ROMarr matches progress to the recorded client and torrent identity; similarly named downloads are not treated as the same job. Older queue entries without that identity may have no progress until a new download is started.
 
 For an externally accessible RomM address, set `romm_public_url` in your ROMarr configuration. Only HTTP and HTTPS links are offered by the app.

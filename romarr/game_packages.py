@@ -310,6 +310,12 @@ _SERIAL_PLATFORMS = {
 _TITLE_ID_RE = re.compile(
     r"(?<![A-Za-z0-9])(?P<tid>(?:" + "|".join(_SERIAL_PLATFORMS) + r")[-_]?\d{5})(?![0-9])",
     re.IGNORECASE)
+#: Serials of PS1 and PS2 discs. Which of the two consoles is not in the serial.
+_DISC_SERIALS = frozenset(("SLUS", "SLES", "SLED", "SLPS", "SLPM", "SLAJ", "SLKA",
+                           "SCUS", "SCES", "SCED", "SCPS", "SCAJ", "SCKA"))
+_SERIAL_WORD_RE = re.compile(
+    "(?:" + "|".join((*_SERIAL_PLATFORMS, *sorted(_DISC_SERIALS))) + r")(?P<number>\d{5})?",
+    re.IGNORECASE)
 _SWITCH_TID_RE = re.compile(r"\[([0-9a-fA-F]{16})\]")
 _HIGH_WORD_TID_RE = re.compile(r"(?<![0-9a-fA-F])(000[45][0-9a-fA-F]{4})([0-9a-fA-F]{8})(?![0-9a-fA-F])")
 
@@ -335,6 +341,17 @@ class PackageHeader:
         if self.content_type == _TYPE_GAME:
             return UPDATE if self.content_flags & _PATCH_FLAGS else BASE
         return ""
+
+
+def starts_with_serial(words: list[str]) -> bool:
+    """Whether `words` begin with a PlayStation serial: "cusa00900", "slus 200 62"."""
+    found = _SERIAL_WORD_RE.fullmatch(words[0]) if words else None
+    if found is None:
+        return False
+    # Split, the number is one word ("CUSA-00900") or two ("SLUS_211.15").
+    return (bool(found["number"])
+            or re.fullmatch(r"\d{5}", "".join(words[1:2])) is not None
+            or re.fullmatch(r"\d{3} \d{2}", " ".join(words[1:3])) is not None)
 
 
 def parse_header(data: bytes | None) -> PackageHeader | None:

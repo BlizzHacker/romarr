@@ -40,6 +40,7 @@ import inspect
 import dataclasses
 import json
 from collections import OrderedDict
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, suppress
 from copy import copy, deepcopy
@@ -57,7 +58,7 @@ import subprocess
 import tempfile
 import uuid
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from http import client as http_client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -98,6 +99,7 @@ from .discord_bot import DiscordBot
 from . import clamav, scanners, nup, mdm
 from . import downloader_plugins
 from . import repack_unpack
+from .bulk_search import BulkSearch
 from . import builtin_plugins  # add-on connections switch on here
 from .emulators import EmulatorHub
 from .libretro import CoreHub
@@ -1282,6 +1284,8 @@ class ROMarr:
         # exists. Reserve a game during that gap, then let the queue row take
         # over after the handoff.
         self._automatic_grab_reservations: set[tuple[str, str]] = set()
+        # Retry failed / Search failed / Search selected, one job at a time.
+        self.bulk_search = BulkSearch()
         # Indexers backing off after refusing a grab, left out of automatic picks.
         # Restored from the saved state once the Store is loaded, below.
         self.indexer_status = IndexerStatus(on_change=self._save_indexer_backoff)
@@ -2161,6 +2165,9 @@ class ROMarr:
         closed = getattr(self, "_closed", None)
         if closed is not None:
             closed.set()
+        bulk = getattr(self, "bulk_search", None)
+        if bulk is not None:
+            bulk.cancel()
         with self._COVER_WORKER_LOCK:
             worker = getattr(self, "_cover_lookups", None)
         if worker is not None:
@@ -4791,7 +4798,8 @@ class ROMarr:
                                     detail=item.detail))
             if external_request_id:
                 self.store.update_seerr_request(external_request_id,
-                                                error=item.detail, status="failed")
+                                                error=item.detail, status="failed",
+                                                only_if_not_cancelled=True)
             return {"ok": False, "error": item.detail}
 
         if not pick.download_url:
@@ -4812,7 +4820,8 @@ class ROMarr:
                                     release=pick.title, detail=item.detail))
             if external_request_id:
                 self.store.update_seerr_request(external_request_id,
-                                                error=item.detail, status="failed")
+                                                error=item.detail, status="failed",
+                                                only_if_not_cancelled=True)
             return {"ok": False, "error": item.detail}
 
         tried = {release_id(pick)}
@@ -5423,7 +5432,8 @@ class ROMarr:
                                         detail=f"blocklisted -- {failure_detail}"))
             if external_request_id and not settled_by_caller:
                 self.store.update_seerr_request(external_request_id,
-                                                error=item.detail, status="failed")
+                                                error=item.detail, status="failed",
+                                                only_if_not_cancelled=True)
         result = {"ok": ok, "release": pick.title, "seeders": pick.seeders}
         if not ok:
             result["error"] = failure_detail
@@ -5600,7 +5610,8 @@ class ROMarr:
                                  parts=parts_for[slug],
                                  preferred_group=group_for[slug],
                                  dat_entry=self._dat_entry_for(inferred),
-                                 aliases=aliases_for[slug], owned=owned_for[slug]), r,
+                                 aliases=aliases_for[slug], owned=owned_for[slug],
+                                 browsing=platform is None), r,
                            protocol_rank(r, plat_prof)))
         want_kind = release_classifier.wanted_kind(game)
         judged.sort(key=lambda row: (not row[0].accepted, row[2], -row[0].points,
@@ -6163,13 +6174,199 @@ class ROMarr:
                 return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
             if resolve(item.platform) is None:
                 return {"ok": False, "error": f"unknown platform: {item.platform!r}"}
-            # Drop the stale row first so the retry's outcome is the only
-            # one for this game, then run the same request a person would.
-            # Already gone means another click or a sweep has dealt with it.
-            if not self.store.remove_queue_rows(lambda row: row.id == item.id):
-                return {"ok": False, "error": "no such queue item"}
-            return self.request(item.game, item.platform)
+            return self._retry_failed_rows([item])
         return {"ok": False, "error": f"unknown action {action!r}"}
+
+    def _live_request_id(self, row: QueueItem) -> str:
+        """The outside request this row answers, or "" when it is over or unknown."""
+        request = (self.store.get_seerr_request(row.external_request_id)
+                   if row.external_request_id else None)
+        return ("" if request is None or request.status in ("cancelled", "available")
+                else row.external_request_id)
+
+    def _retry_failed_rows(self, rows: list[QueueItem]) -> dict:
+        """Search again for the one game these failed rows are about.
+
+        The stale rows go first so the retry's outcome is the only one for
+        the game. None left means another click or a sweep has dealt with
+        them. A release that was itself at fault is blocklisted before the
+        search, or the search could pick it again, and an outside request the
+        rows answered follows the retry. When the retry leaves no row of its
+        own, the first old one returns with the reason, so no failure is lost.
+        """
+        ids = {row.id for row in rows}
+        if not self.store.remove_queue_rows(lambda row: row.id in ids):
+            return {"ok": False, "error": "no such queue item"}
+        first = rows[0]
+        if self.store.settings.get("blocklist_failed_downloads", True):
+            for row in rows:
+                if row.release_fault and row.release_id and not row.blocklisted:
+                    self._blocklist_row(row, row.detail or f"download {row.state}")
+        request_id = next(filter(None, map(self._live_request_id, rows)), "")
+        extra = {}
+        if request_id:
+            extra["external_request_id"] = request_id
+            self.store.restart_seerr_request(request_id)
+        with self._lock:
+            before = list(self.queue)
+        result = {"ok": False, "error": "the search stopped unexpectedly"}
+        try:
+            result = self.request(first.game, first.platform, **extra)
+        finally:
+            if not result.get("ok"):
+                self._keep_failure(first, request_id, str(result.get("error") or first.detail), before)
+        return result
+
+    def _keep_failure(self, row: QueueItem, request_id: str, error: str,
+                      before: list[QueueItem]) -> None:
+        """Put a failed row back, and fail its request, if its retry recorded neither.
+
+        `before` is the queue as the search began. A failed row already there
+        is an older failure, and a row answering another outside request says
+        nothing about this one, so neither counts as this retry's outcome.
+        """
+        key = (row.game.casefold(), row.platform)
+
+        def is_outcome(q: QueueItem) -> bool:
+            """Whether this queue row already says how the retry ended."""
+            if (q.game.casefold(), q.platform) != key or q.state == "imported":
+                return False
+            if request_id and q.external_request_id != request_id:
+                return False
+            # By object: a new failure can take over an older row's id.
+            return q.state != "failed" or not any(q is old for old in before)
+
+        with self._lock:
+            recorded = any(map(is_outcome, self.queue))
+        if not recorded:
+            row.detail = error
+            if request_id:
+                # The next retry must still answer the request this one carried.
+                row.external_request_id = request_id
+            self.store.enqueue(row)
+        if request_id:
+            request = self.store.get_seerr_request(request_id)
+            if request is not None and request.status == "searching":
+                self.store.update_seerr_request(request_id, status="failed", error=error,
+                                                only_if_not_cancelled=True)
+
+    # -- many games at once ---------------------------------------------------
+
+    BULK_SEARCH_SCOPES = ("queue-failed", "wanted-failed", "wanted-selected")
+
+    def start_bulk_search(self, scope: str, items: list | None = None) -> dict:
+        """Search many games again in the background, one at a time.
+
+        `queue-failed` is every failed Queue row: a failed import is imported
+        again by the next sweep, as its own Retry does, and the rest are
+        searched once per game. `wanted-failed` is every monitored Wanted game
+        with a failed attempt. `wanted-selected` is the Wanted entries named
+        in `items`, wishlist ones included: ticking them is asking.
+        """
+        if scope not in self.BULK_SEARCH_SCOPES:
+            return {"ok": False, "error": f"unknown scope: {scope!r}"}
+        if not self.downloads_allowed():
+            return {"ok": False, "error": DOWNLOAD_PLUGIN_REQUIRED}
+        busy = {"ok": False, "error": "A bulk search is already running."}
+        if self.bulk_search.status()["running"]:
+            return busy
+        failed_import = False
+        if scope == "queue-failed":
+            with self._lock:
+                failed_import = any(map(self._is_failed_import, self.queue))
+                found = [(row.game, row.platform) for row in self.queue
+                         if row.state == "failed" and not self._is_failed_import(row)]
+            step = self._bulk_retry_queue_game
+        else:
+            chosen = {(str(entry.get("game") or "").strip().lower(),
+                       str(entry.get("platform") or "").strip())
+                      for entry in items or [] if isinstance(entry, dict)}
+            with self.store._lock:
+                found = [(w.game, w.platform) for w in self.store.wanted
+                         if ((w.game.lower(), w.platform) in chosen
+                             if scope == "wanted-selected" else w.monitored and w.attempts > 0)]
+            step = self._bulk_search_wanted_game
+        games = list({(game.strip().casefold(), platform): {"game": game, "platform": platform}
+                      for game, platform in reversed(found)}.values())[::-1]
+        if not games and not failed_import:
+            return {"ok": False, "error": "Nothing failed to retry." if scope != "wanted-selected"
+                    else "None of the selected games are on Wanted."}
+        if games and not self.bulk_search.start(scope, games, step):
+            return busy
+        # Only once the job is ours: a refused start must change nothing.
+        imports = self._retry_failed_imports() if failed_import else 0
+        parts = []
+        if games:
+            parts.append(f"Searching {len(games)} game(s) in the background")
+        if imports:
+            parts.append(f"{imports} import(s) will be tried again")
+        return {"ok": True, "searching": len(games), "imports_retried": imports,
+                "message": "; ".join(parts)}
+
+    @staticmethod
+    def _is_failed_import(row: QueueItem) -> bool:
+        """Whether the row's download is here and only its import failed."""
+        return row.state == "import-failed" or (row.state == "failed" and bool(row.import_intent))
+
+    def _retry_failed_imports(self) -> int:
+        """Hand every failed import back to the import sweep; how many there were."""
+        with self.store._lock:
+            rows = [row for row in self.queue if self._is_failed_import(row)]
+            for row in rows:
+                row.state = "grabbed"
+            if rows:
+                self.store.save()
+        return len(rows)
+
+    def _bulk_retry_queue_game(self, item: dict) -> str:
+        """Retry one game's failed Queue rows, as they are now.
+
+        A row answering a second outside request stays: one search can only
+        report to one request.
+        """
+        game, platform = item["game"], item["platform"]
+        key = game.strip().casefold()
+        with self._lock:
+            rows = [row for row in self.queue if row.state == "failed"
+                    and not self._is_failed_import(row) and row.platform == platform and row.game.strip().casefold() == key]
+        if not rows or not self.downloads_allowed():
+            return "skipped"
+        if resolve(platform) is None:
+            return "not_found"
+        request_id = next(filter(None, map(self._live_request_id, rows)), "")
+        rows = [row for row in rows if self._live_request_id(row) in ("", request_id)]
+        return self._bulk_search_once(game, platform, lambda: self._retry_failed_rows(rows))
+
+    def _bulk_search_wanted_game(self, item: dict) -> str:
+        """Search one Wanted entry, unless it has left the list meanwhile."""
+        game, name = item["game"], item["platform"]
+        if self._wanted_item(game, name) is None or not self.downloads_allowed():
+            return "skipped"
+        platform = resolve(name)
+        if platform is None:
+            return "not_found"
+
+        def search() -> dict:
+            """Search as the Wanted sweep does, and start the backoff clock."""
+            waiting = self._waiting_request_id(game, platform.slug)
+            extra = {"external_request_id": waiting} if waiting else {}
+            try:
+                return self.request(game, platform.slug, **extra)
+            finally:
+                self.store.mark_searched(game, name)
+
+        return self._bulk_search_once(game, platform.slug, search)
+
+    def _bulk_search_once(self, game: str, platform_slug: str, search: Callable[[], dict]) -> str:
+        """Run one game's search unless it is already downloading or being searched."""
+        key = self._reserve_automatic_grab(game, platform_slug)
+        if key is None:
+            return "skipped"
+        try:
+            return "grabbed" if search().get("ok") else "not_found"
+        finally:
+            with self._lock:
+                self._automatic_grab_reservations.discard(key)
 
     def clear_queue(self, state: str = "") -> dict:
         """Empty the queue, or just the rows in one state.
@@ -7904,6 +8101,38 @@ class ROMarr:
 
         return self.store.remove_queue_rows(lambda row: row.state == "imported" and old(row))
 
+    def _blocklist_row(self, row: QueueItem, reason: str) -> bool:
+        """Blocklist a failed row's release and drop it from its client.
+
+        False when the row is one file of a collection and which file failed
+        is not known: nothing is blocked then.
+        """
+        # A collection error without an exact file identity must never
+        # poison the infohash shared by every member.
+        scope = scoped_path(row.failure_scope)
+        if row.file_selection_required or row.selected_file or self._is_qbit_collection(row):
+            scope = scope or scoped_path(row.selected_file.get("path", ""))
+            if not scope:
+                row.release_fault = False
+                row.detail = f"{reason}; selected file could not be identified. Review required."
+                return False
+            row.failure_scope = scope
+        if not self._keeps_seeding(row):
+            self._remove_dead_from_client(row)
+        block_as = f"{row.release_id}#{scope}" if scope else row.release_id
+        self.block_id(block_as, title=row.release,
+                      indexer=row.indexer, size=row.size,
+                      reason=reason, game=row.game, platform=row.platform,
+                      download_client=row.download_client,
+                      download_id=row.download_id,
+                      manual=bool(getattr(row, "manual", False)))
+        row.blocklisted = True
+        self.store.record(Event(kind="ignored", game=row.game,
+                                platform=row.platform, release=row.release,
+                                indexer=row.indexer,
+                                detail=f"blocklisted -- {reason}"))
+        return True
+
     def _retire_dead_downloads(self) -> dict:
         """Blocklist downloads that died, then grab the next best release.
 
@@ -8019,31 +8248,9 @@ class ROMarr:
         candidates: list[tuple[QueueItem, str]] = []
         for row in dead:
             reason = row.detail or f"download {row.state}"
-            # A collection error without an exact file identity must never
-            # poison the infohash shared by every member.
-            scope = scoped_path(row.failure_scope)
-            if row.file_selection_required or row.selected_file or self._is_qbit_collection(row):
-                scope = scope or scoped_path(row.selected_file.get("path", ""))
-                if not scope:
-                    row.release_fault = False
-                    row.detail = f"{reason}; selected file could not be identified. Review required."
-                    continue
-                row.failure_scope = scope
-            if not self._keeps_seeding(row):
-                self._remove_dead_from_client(row)
-            block_as = f"{row.release_id}#{scope}" if scope else row.release_id
-            self.block_id(block_as, title=row.release,
-                          indexer=row.indexer, size=row.size,
-                          reason=reason, game=row.game, platform=row.platform,
-                          download_client=row.download_client,
-                          download_id=row.download_id,
-                          manual=bool(getattr(row, "manual", False)))
-            row.blocklisted = True
+            if not self._blocklist_row(row, reason):
+                continue
             blocklisted += 1
-            self.store.record(Event(kind="ignored", game=row.game,
-                                    platform=row.platform, release=row.release,
-                                    indexer=row.indexer,
-                                    detail=f"blocklisted -- {reason}"))
             if self.store.settings.get("auto_clear_failed_queue", True):
                 with self.store._lock:
                     self.queue[:] = [q for q in self.queue if q is not row]
@@ -17172,6 +17379,69 @@ class ROMarr:
                     if group:
                         self.notify(import_digest(group))
 
+    def _fail_dead_ledger_rows(self) -> int:
+        """Mark grabbed rows failed when their Direct or ROM Hub job failed.
+
+        Those lanes fetch inside the import sweep and only note a failure in
+        their own job list, so the row went on saying "grabbed": it had no
+        Retry and kept the game from being searched. The release is not
+        blamed, as the cause is as often a plugin's settings as a dead link:
+        the game stays on Wanted, whose backoff decides the next search.
+        """
+        # Read before the job lists: a grab records its job first and its row
+        # second, so the lists below know the job of every row in here. A row
+        # that appears later may belong to a job they do not show.
+        with self._lock:
+            known = {row.id for row in self.queue if row.state == "grabbed"}
+        failures = {}
+        for client in self.clients:
+            report = getattr(client, "failed_titles", None)
+            client_id = str(getattr(client, "romarr_id", "") or "")
+            if report is None or not client_id or not getattr(client, "configured", True):
+                continue
+            try:
+                failures.update({(client_id, title): job for title, job in report().items()})
+            except Exception as err:  # noqa: BLE001 - one unreadable list must not stop the sweep
+                log.warning("%s failed_titles() failed: %s", getattr(client, "name", client), err)
+        if not failures:
+            return 0
+
+        def queued_before(row: QueueItem, job: dict) -> bool:
+            """Whether the job is older than the row's grab, so another grab's."""
+            try:
+                return (datetime.fromisoformat(job["at"])
+                        < datetime.fromisoformat(row.at) - timedelta(minutes=5))
+            except (ValueError, TypeError):
+                return False
+
+        dead = []
+        with self.store._lock:
+            grabbed = [row for row in self.queue if row.state == "grabbed" and not row.download_id]
+            for row in grabbed:
+                job = failures.get((row.download_client, row.release))
+                same = sum(1 for other in grabbed if (other.download_client, other.release)
+                           == (row.download_client, row.release))
+                if job is None or row.id not in known or same != 1 or queued_before(row, job):
+                    continue
+                dead.append((row, job["detail"] or "the download failed"))
+            for row, detail in dead:
+                row.state, row.detail = "failed", detail
+                if row.external_request_id:
+                    # Under the store's lock, so one save holds both outcomes and
+                    # a restart cannot leave the peer waiting on a failed row.
+                    self.store.update_seerr_request(row.external_request_id, status="failed",
+                                                    error=detail, only_if_not_cancelled=True)
+            if dead:
+                self.store.save()
+        for row, detail in dead:
+            if not row.manual:
+                # A release picked by hand does not put its search text on Wanted (#119).
+                self.store.want(row.game, row.platform, parts_if_new=row.parts)
+            self.store.note_failure(row.game, row.platform, detail)
+            self.store.record(Event(kind="failed", game=row.game, platform=row.platform,
+                                    release=row.release, indexer=row.indexer, detail=detail))
+        return len(dead)
+
     def _import_finished(self, *, retry_failed: bool = True,
                          messages: list[Message] | None = None) -> list[dict]:
         """Import anything the download client has completed.
@@ -17213,6 +17483,7 @@ class ROMarr:
             except Exception as err:
                 # One unreachable client must not stop the others importing.
                 log.warning("%s completed() failed: %s", getattr(client, "name", client), err)
+        self._fail_dead_ledger_rows()
         for torrent in finished:
             if self._is_source_torrent(torrent.get("_romarr_client"), torrent):
                 continue
@@ -19206,6 +19477,8 @@ def make_handler(service: ROMarr):
                 if not service.downloads_allowed():
                     return self._json(200, {"items": []})
                 return self._json(200, {"items": service.store.missing()})
+            if route.path == "/api/v1/search/bulk":
+                return self._json(200, service.bulk_search.status())
             if route.path == "/api/v1/queue/import-plan":
                 if not service.downloads_allowed():
                     return self._downloads_blocked_error()
@@ -21038,6 +21311,7 @@ def make_handler(service: ROMarr):
                 "/api/v1/hub/starter-pack",
                 "/api/v1/soundtracks/torrents/cancel",
                 "/api/v1/queue/clear",
+                "/api/v1/search/bulk",
                 "/api/request",
                 "/api/v1/integration/requests",
                 "/api/v1/arcade-punks/grab",
@@ -22067,6 +22341,18 @@ def make_handler(service: ROMarr):
                 index = -1 if row_id else int(body.get("index", -1))
                 return self._json(200, service.queue_action(
                     index, str(body.get("action") or ""), row_id))
+            if route.path == "/api/v1/search/bulk":
+                scope = str(body.get("scope") or "")
+                items = body.get("items")
+                if scope not in service.BULK_SEARCH_SCOPES:
+                    return self._json(400, {"error": "scope must be one of "
+                                                     + ", ".join(service.BULK_SEARCH_SCOPES)})
+                if scope == "wanted-selected" and (
+                        not isinstance(items, list) or not 0 < len(items) <= 5000):
+                    return self._json(400, {"error": "items must be a list of 1 to 5000 games"})
+                return self._json(200, service.start_bulk_search(scope, items))
+            if route.path == "/api/v1/search/bulk/cancel":
+                return self._json(200, {"ok": True, "stopping": service.bulk_search.cancel()})
             if route.path == "/api/v1/queue/clear":
                 return self._json(200, service.clear_queue(
                     str(body.get("state") or "")))

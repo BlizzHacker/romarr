@@ -20,7 +20,7 @@ from .release_guards import demo_refusal, executable_refusal, release_age_minute
 from .platforms import DISC, PLATFORMS, Platform, all_extensions, by_slug, resolve, same_machine
 from .game_packages import (BASE, DLC, PACKAGE_PLATFORMS, UPDATE, describe_parts,
                            PLATFORM_CATEGORIES, extras_are_parts, held_parts, names_platform,
-                           normalise_parts, real_name, title_before_parts)
+                           normalise_parts, real_name, release_parts, starts_with_serial, title_before_parts)
 from . import update_versions
 
 log = logging.getLogger(__name__)
@@ -180,7 +180,7 @@ _DUMP_PROJECT_FOR_MEDIUM = {DISC: ("redump",)}
 _DUMP_PROJECT_BONUS = 40
 
 # Words that mean "this is not a plain cartridge dump". Matched where a word
-# starts (see `_junk_marker_in`), so a stem such as "translat" catches
+# starts (see `_junk_beyond_title`), so a stem such as "translat" catches
 # "translated" and "translation"; it is also matched inside a word, to catch
 # "retranslated" and "retranslation", because RetroWithin
 # publishes "Chrono Trigger (Retranslated)" -- a hack the exact word missed.
@@ -195,11 +195,15 @@ _JUNK_MARKERS = (
 _JUNK_MID_WORD = frozenset({"translat"})
 
 
-def _junk_marker_in(marker: str, lowered: str) -> bool:
-    """Whether a junk marker appears in a lowercased release title."""
-    if marker in _JUNK_MID_WORD:
-        return marker in lowered
-    return re.search(r"(?<![a-z0-9])" + re.escape(marker), lowered) is not None
+def _junk_beyond_title(marker: str, lowered: str, wanted: str) -> bool:
+    """Whether a release uses a junk marker more often than the asked title does.
+
+    "Prototype" is a game. Read as the tag "proto", its name cost every real
+    dump of it 120 points, more than any of them could earn back.
+    """
+    pattern = re.escape(marker) if marker in _JUNK_MID_WORD else (
+        r"(?<![a-z0-9])" + re.escape(marker))
+    return len(re.findall(pattern, lowered)) > len(re.findall(pattern, wanted.lower()))
 
 
 def _scene_repack(lowered: str, platform) -> bool:
@@ -436,6 +440,11 @@ _GOOD_DUMP_BONUS = 50
 # still taken when nothing else exists.
 _NUP_PENALTY = 45
 
+#: How far a title that may name another version of the game ranks below one
+#: that names it exactly: more than seeders (40) and naming the platform can
+#: make up.
+_VARIANT_PENALTY = 60
+
 # GoodTools "verified good dump": the strongest quality signal a ROM title
 # carries, and worth more than any region preference.
 _GOOD_DUMP_MARKER = "[!]"
@@ -568,7 +577,7 @@ def other_has_rom_evidence(release: Release, platform) -> bool:
         return bool(any(_mentions(spaced, m) for m in _PC_GAME_EVIDENCE)
                     or _VERSION_STRING.search(lowered)
                     or _has_extension(lowered, platform.extensions))
-    if _has_extension(lowered, platform.extensions):
+    if _has_extension(lowered, _evidence_extensions(platform)):
         return True
     if _mentions(lowered, platform.slug.lower()) or _mentions(lowered, platform.name.lower()):
         return True
@@ -707,11 +716,17 @@ def _strip_extensions(text: str, *, min_len: int = 3) -> tuple[str, bool]:
         removed = True
 
 
-def _strip_brackets(text: str) -> str:
+#: Stands in a title core where a bracketed tag was removed. It is whitespace
+#: to `str.split` and to a regex `\s`, so only `_read_tail` tells it apart.
+_TAG_MARK = "\x1f"
+
+
+def _strip_brackets(text: str, mark: str = " ") -> str:
     """Strip parenthetical and bracketed metadata in O(n) time unless doing so empties the text.
 
     Preserves 4-digit release years like ``(1998)`` or ``[2016]`` so remakes remain
     distinguishable, matching ``_BRACKET_GROUP_RE`` without quadratic regex looping.
+    ``mark`` is what is left where a group was.
     """
     out: list[str] = []
     stacks: dict[str, list[int]] = {"(": [], "[": [], "{": []}
@@ -736,7 +751,7 @@ def _strip_brackets(text: str) -> str:
                     while other_stack and other_stack[-1] > start_idx:
                         other_stack.pop()
                 del out[start_idx:]
-                out.append(" ")
+                out.append(mark)
             else:
                 out.append(ch)
         else:
@@ -779,7 +794,7 @@ def _canonical_tokens(raw_tokens: list[str]) -> list[str]:
 def _prepare_core(text: str) -> str:
     """Return title core after extension, bracket, and article normalisation."""
     without_ext, removed = _strip_extensions(text or "")
-    stripped = _strip_brackets(without_ext)
+    stripped = _strip_brackets(without_ext, _TAG_MARK)
     if not removed:
         stripped, _ = _strip_extensions(stripped, min_len=4)
     return _strip_articles(stripped)
@@ -827,8 +842,158 @@ def _within_single_crossover_part(core: str, start: int, end: int) -> bool:
     return False
 
 
+#: How a release title reads against the wanted one. NO_MATCH is another
+#: title; VARIANT has words after the name that may mean another version of
+#: the game, so it ranks below EXACT.
+NO_MATCH, VARIANT, EXACT = 0, 1, 2
+
+#: Words that name an edition when "edition" follows them, in any order:
+#: "The Complete Edition", "Limited Collector's Edition".
+_EDITION_WORDS = frozenset("""
+    the game of year goty complete ultimate definitive deluxe digital gold
+    platinum premium limited special collector collectors s enhanced extended
+    anniversary legendary standard launch day one first arcade full steelbook
+""".split())
+_ORDINAL_RE = re.compile(r"\d+(?:st|nd|rd|th)")
+#: Phrases that name an edition, or nothing at all, without that word.
+_EDITION_PHRASES = tuple(tuple(phrase.split()) for phrase in (
+    "game of the year", "goty", "complete", "platinum hits", "greatest hits",
+    "players choice", "player s choice", "edition",
+))
+#: Words that can name another version of the game or a different game
+#: altogether: Fable HD, Mortal Kombat Gold, BioShock Remastered. The title
+#: alone cannot say which, so these are taken but ranked below the exact name.
+_VARIANT_PHRASES = tuple(tuple(phrase.split()) for phrase in (
+    "remastered", "remaster", "remake", "hd", "redux", "uncut", "uncensored",
+    "enhanced", "definitive", "ultimate", "deluxe", "gold", "platinum", "premium",
+    "directors cut", "director s cut",
+))
+#: Metadata words that are ordinary words too, so they do not show that the
+#: name is over: "It Takes Two" does not start with an Italian tag. The words
+#: after them decide.
+_WEAK_METADATA_TOKENS = frozenset({
+    *(tok for tok in _TRAILING_METADATA_TOKENS if len(tok) <= 2 and tok != "pc"),
+    "part", "side", "multi", "console", "virtual", "version", "intro", "disc", "disk", "dvd",
+    "for", "game", "full", "playable", "torrent", "kinect", "united", "states", "dan", "fin", "ned", "nor", "spa", "arcade", "god", "codex",
+    # Release groups whose names are words games use as well.
+    "reloaded", "prophet", "empress", "rune", "plaza", "masquerade", "darksiders",
+    "kaos", "doge",
+})
+#: Region words only a bracketed tag can be trusted with: a bare "World" is
+#: Super Mario World far more often than a region.
+_TITLE_REGION_WORDS = frozenset({"world", "global", "america"})
+#: Words that end the name in a release title and are not in the metadata list.
+_NAME_END_TOKENS = frozenset({
+    # Scene tags.
+    "proper", "readnfo", "internal", "int", "rf", "region", "retail", "rerip", "dirfix",
+    "nfofix", "scrubbed", "undub", "jtag", "rgh", "xex", "asia", "psn", "usenet",
+    # Systems a PC release names.
+    "linux", "macos", "osx", "android", "x64", "x86", "win32", "win64", "build",
+    # What comes with the game, and who made the release.
+    "dlc", "dlcs", "update", "updates", "patch", "hotfix", "addon", "addons",
+    "incl", "including", "includes", "with", "plus", "by",
+    # Judged by their own rules, which give the better reason.
+    "beta", "alpha", "proto", "prototype", "demo", "trial", "kiosk", "sample", "hack",
+    "patched", "trainer", "translated", "translation", "retranslated", "crack",
+    "cracked", "crackfix", "denuvo", "ost", "soundtrack", "flac",
+    *(marker for marker in COMPILATION_MARKERS if marker.isalpha()),
+    *(tok for marker in _NON_ENGLISH_MARKERS for tok in marker.split() if len(tok) > 2),
+    "english", "japanese",
+})
+_NAME_END_RE = re.compile(
+    r"v\d+[a-z]?|(?:cd|dvd|disc|disk)\d+|multi\d+|tu\d+|xgd\d|\d+(?:gb|mb|kb)")
+_STRONG_METADATA_TOKENS = ((_TRAILING_METADATA_TOKENS | _NAME_END_TOKENS)
+                           - _WEAK_METADATA_TOKENS - _TITLE_REGION_WORDS)
+_PLATFORM_NAMES = frozenset(
+    tuple(_normalise(label).split())
+    for plat in PLATFORMS
+    for label in (plat.name, plat.slug, *plat.aliases, *plat.native_markers)
+) - {(), ("arcade",), ("codex",)}
+_LONGEST_PLATFORM_NAME = max(map(len, _PLATFORM_NAMES))
+_GROUP_SUFFIX_RE = re.compile(r"-([A-Za-z0-9]{2,})$")
+#: No game's name and edition take more words than this. Reading stops there,
+#: so a hostile title cannot make the reader slow.
+_MAX_TAIL_WORDS = 64
+
+
+def _without_group(tail: str, title: str) -> str:
+    """`tail` without a scene group's "-GROUP" ending.
+
+    Only where the title is written as a scene name (dots, no spaces) or the
+    ending is not spelled like a word ("-COMPLEX", "-iMARS"), so "Spider-Man"
+    keeps its "Man".
+    """
+    tail = tail.rstrip()
+    found = _GROUP_SUFFIX_RE.search(tail, max(0, len(tail) - 40))
+    if found is None:
+        return tail
+    scene_name = re.search(r"\s", title.strip()) is None and re.search(r"[._]", title) is not None
+    if scene_name or sum(ch.isupper() or ch.isdigit() for ch in found.group(1)) >= 2:
+        return tail[:found.start()]
+    return tail
+
+
+def _edition_length(tokens: list[str]) -> int:
+    """How many leading tokens name an edition of the same game."""
+    run = 0
+    while run < len(tokens) and (tokens[run] in _EDITION_WORDS or _ORDINAL_RE.fullmatch(tokens[run])):
+        run += 1
+    if run < len(tokens) and tokens[run] in ("edition", "editions"):
+        return run + 1
+    return _phrase_length(tokens, _EDITION_PHRASES)
+
+
+def _phrase_length(tokens: list[str], phrases) -> int:
+    """The length of the first of `phrases` that `tokens` starts with, or 0."""
+    return next((len(p) for p in phrases if tuple(tokens[:len(p)]) == p), 0)
+
+
+def _read_tail(tail: str, title: str) -> tuple[int, str]:
+    """What the text after the wanted name in `title` makes the release.
+
+    Returns EXACT, VARIANT or NO_MATCH, and for NO_MATCH the first word that
+    is not release metadata. A release title puts the whole name first, so
+    the words up to the first platform, region, group or bracketed tag belong
+    to it: in "BioShock.Infinite.XBOX360-COMPLEX" that is "infinite".
+    What follows such a tag is not read. A word nobody listed counts as part
+    of the name, because taking the wrong game marks the wanted one as found,
+    while a refused release can still be grabbed by hand.
+    """
+    tail = tail.split(_TAG_MARK, 1)[0]
+    # As written first: the ending of "NEC PC-FX" is no group.
+    found = _read_name_words(_ALPHA_NUM_TOKEN_RE.findall(tail.lower()))
+    without_group = _without_group(tail, title)
+    if found[0] == NO_MATCH and without_group != tail:
+        found = _read_name_words(_ALPHA_NUM_TOKEN_RE.findall(without_group.lower()))
+    return found
+
+
+def _read_name_words(tokens: list[str]) -> tuple[int, str]:
+    """`_read_tail` for the words themselves."""
+    tokens = tokens[:_MAX_TAIL_WORDS]
+    reading, at = EXACT, 0
+    while at < len(tokens):
+        rest = tokens[at:]
+        if (rest[0] in _STRONG_METADATA_TOKENS or _NAME_END_RE.fullmatch(rest[0])
+                or rest[:2] == ["early", "access"]
+                or starts_with_serial(rest)
+                or any(tuple(rest[:n]) in _PLATFORM_NAMES
+                       for n in range(1, _LONGEST_PLATFORM_NAME + 1))):
+            break
+        if length := _edition_length(rest):
+            at += length
+        elif length := _phrase_length(rest, _VARIANT_PHRASES):
+            reading = VARIANT
+            at += length
+        elif rest[0] in _WEAK_METADATA_TOKENS or rest[0].isdigit():
+            at += 1
+        else:
+            return NO_MATCH, rest[0]
+    return reading, ""
+
+
 def _trailing_subtitle_is_allowed(folded_core: str, spans: list[re.Match[str]], end: int) -> bool:
-    """Reject unmatched `: <subtitle>` or ` - <subtitle>` extensions unless platform/metadata."""
+    """Reject unmatched `: <subtitle>` or ` - <subtitle>` extensions unless platform/metadata/edition."""
     if not spans or end <= 0 or end > len(spans):
         return True
     tail = folded_core[spans[end - 1].end():]
@@ -841,6 +1006,9 @@ def _trailing_subtitle_is_allowed(folded_core: str, spans: list[re.Match[str]], 
     chunks = [c.strip() for c in _TRAILING_CHUNK_SPLIT_RE.split(after_sep) if _normalise(c)]
 
     def is_metadata(tokens: list[str]) -> bool:
+        while len(tokens) <= _MAX_TAIL_WORDS and (length := _edition_length(tokens)
+                                                  or _phrase_length(tokens, _VARIANT_PHRASES)):
+            tokens = tokens[length:]
         return all(
             tok in _TRAILING_METADATA_TOKENS or tok.isdigit() or re.fullmatch(r"v\d+", tok)
             for tok in tokens
@@ -863,18 +1031,26 @@ def _trailing_subtitle_is_allowed(folded_core: str, spans: list[re.Match[str]], 
     return True
 
 
-def title_matches(release_title: str, wanted: str) -> bool:
-    """Whether a release plausibly IS the requested game.
+def _title_reading(release_title: str, wanted: str) -> int:
+    """How a release title reads against the wanted one: EXACT, VARIANT or NO_MATCH.
 
     Tries the release title as written first. If that fails and the title
     starts with a set-list number (``1456 - Game (Germany)``), it tries again
     with the number removed, so titles like ``1942 - The Battle of Midway``
     keep their raw reading and the number cannot shift other rules.
     """
-    if _title_matches_raw(release_title, wanted):
-        return True
+    reading = _read_title(release_title, wanted)[0]
+    if reading:
+        return reading
     stripped = _RELEASE_NUMBER_PREFIX_RE.sub("", release_title, count=1)
-    return stripped != release_title and bool(stripped.strip()) and _title_matches_raw(stripped, wanted)
+    if stripped == release_title or not stripped.strip():
+        return NO_MATCH
+    return _read_title(stripped, wanted)[0]
+
+
+def title_matches(release_title: str, wanted: str) -> bool:
+    """Whether a release plausibly IS the requested game."""
+    return _title_reading(release_title, wanted) != NO_MATCH
 
 
 #: Most alias titles (#744) one judgement weighs. A game's manual and
@@ -926,12 +1102,10 @@ def matched_title(release_title: str, wanted: str, aliases=None, *,
     the same `title_matches` rules (sequel numbers, crossovers, subtitles),
     so an alias widens *which name* is accepted, never *how loosely*.
     """
-    if title_matches(release_title, wanted) or (
-            packaged and _package_title_matches(release_title, wanted)):
+    if _reading_of(release_title, wanted, packaged):
         return wanted
     for title in clean_aliases(wanted, aliases):
-        if (title_matches(release_title, title) or (
-                packaged and _package_title_matches(release_title, title))) \
+        if _reading_of(release_title, title, packaged) \
                 and _alias_tail_has_no_sequel(release_title, title):
             return title
     return ""
@@ -977,20 +1151,23 @@ def _alias_tail_has_no_sequel(release_title: str, alias: str) -> bool:
     return False
 
 
-def _title_matches_raw(release_title: str, wanted: str) -> bool:
-    """Whether a release plausibly IS the requested game.
+def _read_title(release_title: str, wanted: str) -> tuple[int, str]:
+    """How a release title reads, and the word that made it another title.
 
     Compares contiguous token sequences after stripping known file extensions,
     bracketed release metadata (preserving year qualifiers like ``(2016)``),
     and leading/comma-inverted articles, while canonicalising unambiguous
     Roman numerals. Rejects differing sequel numbers, non-platform title
     prefixes (``New ...``, ``Dr. ...``, ``Paper ...``), unmatched colon/dash
-    subtitles, and single halves of ``A + B`` compilations/crossovers.
+    subtitles, single halves of ``A + B`` compilations/crossovers, and further
+    name words after the wanted ones (see ``_read_tail``).
+
+    The word is "" unless only such a further word stood in the way.
     """
     w_core = _prepare_core(wanted)
     w_tokens = _canonical_tokens(_normalise(w_core).split())
     if not w_tokens:
-        return False
+        return NO_MATCH, ""
 
     r_core = _prepare_core(release_title)
     r_folded = unicodedata.normalize("NFKD", r_core).encode("ascii", "ignore").decode("ascii")
@@ -998,8 +1175,9 @@ def _title_matches_raw(release_title: str, wanted: str) -> bool:
     r_tokens = _canonical_tokens([m.group(0) for m in r_spans])
     w_len = len(w_tokens)
     if len(r_tokens) < w_len:
-        return False
+        return NO_MATCH, ""
 
+    best, extra = NO_MATCH, ""
     want_has_plus = "+" in w_core
     for start in range(len(r_tokens) - w_len + 1):
         end = start + w_len
@@ -1013,8 +1191,10 @@ def _title_matches_raw(release_title: str, wanted: str) -> bool:
             continue
         if not _trailing_subtitle_is_allowed(r_folded, r_spans, end):
             continue
-        return True
-    return False
+        reading, word = _read_tail(r_folded[r_spans[end - 1].end():], release_title)
+        best = max(best, reading)
+        extra = extra or word
+    return best, "" if best else extra
 
 
 @dataclass(frozen=True)
@@ -1068,18 +1248,51 @@ def _scene_spaced(title: str) -> str:
 
 
 
-def _package_title_matches(title: str, wanted: str) -> bool:
-    """Title match for a package release: the name before its package words.
+def _package_title_reading(title: str, wanted: str) -> int:
+    """How a package release's title reads: the name before its package words.
 
     "Game + Update 1.05 + 3 DLC" and "Game.Update.v1.05.PS4-DUPLEX" name
     "Game". Console scene releases are dot-separated, so the spaced reading of
     the title is tried as well.
+
+    A DLC on its own is named after itself ("Fallout 3 Broken Steel DLC"), so
+    further words before "DLC" cannot tell it from another game's DLC. Such a
+    release is a VARIANT: usable for a request for DLC (`_package_step`
+    refuses it for the game), and ranked below one with the exact name.
     """
     if not extras_are_parts(title):
-        return False   # "+ Another Game" is a compilation, never truncated away
-    spaced = _scene_spaced(title)
-    candidates = {spaced, title_before_parts(title, wanted), title_before_parts(spaced, wanted)}
-    return any(title_matches(candidate, wanted) for candidate in candidates if candidate.strip())
+        return NO_MATCH   # "+ Another Game" is a compilation, never truncated away
+    # Without the extension first: once the dots are spaces, "pkg" reads as a word.
+    spaced = _scene_spaced(_strip_extensions(title)[0])
+    candidates = [c for c in (spaced, title_before_parts(title, wanted),
+                              title_before_parts(spaced, wanted)) if c.strip()]
+    reading = max((_title_reading(c, wanted) for c in candidates), default=NO_MATCH)
+    if reading == NO_MATCH and release_parts(title, wanted) == {DLC} and any(
+            _read_title(c, wanted)[1] for c in candidates):
+        return VARIANT
+    return reading
+
+
+def _reading_of(title: str, wanted: str, packaged: bool) -> int:
+    """The best reading of a release title, as a package too where games have parts."""
+    reading = _title_reading(title, wanted)
+    return max(reading, _package_title_reading(title, wanted)) if packaged else reading
+
+
+def _extra_word(title: str, wanted: str) -> str:
+    """The word after the wanted name that alone makes `title` another title, or ""."""
+    readings = (_read_title(t, wanted)[1] for t in (
+        title, title_before_parts(title, wanted), _RELEASE_NUMBER_PREFIX_RE.sub("", title, count=1)))
+    return next(filter(None, readings), "")
+
+
+def _title_refusal(title: str, wanted: str) -> str:
+    """Why a title does not match, naming the word that makes it another one."""
+    refusal = f"title does not match {wanted!r}"
+    if word := _extra_word(title, wanted):
+        refusal += (f": {word!r} after the name looks like another game. If it is this one, "
+                    "grab it by hand or add its name under Additional titles")
+    return refusal
 
 
 def _package_step(release: Release, wanted: str, platform: Platform,
@@ -1143,6 +1356,19 @@ _TITLE_EXTENSION = re.compile(r"\.[A-Za-z0-9]{1,5}$")
 _NEUTRAL_CONTAINERS = frozenset({".zip", ".7z", ".rar"})
 
 
+def _evidence_extensions(platform: Platform) -> tuple[str, ...]:
+    """The extensions that say a file is for `platform`.
+
+    Many platforms list `.zip` or `.7z` because their games arrive in one, but
+    an archive can hold anything: "Prototype release.7z" was CAD files, and its
+    extension alone made it an Xbox 360 game. An archive is evidence only
+    where the archive itself is the ROM, as on an arcade board.
+    """
+    if platform.archive_is_the_rom:
+        return platform.extensions
+    return tuple(ext for ext in platform.extensions if ext not in _NEUTRAL_CONTAINERS)
+
+
 def _foreign_container(title: str, platform: Platform | None) -> bool:
     """True when `title` ends in another platform's ROM or container extension.
 
@@ -1181,7 +1407,7 @@ def judge(release: Release, wanted: str,
           platform: Platform | None = None, *,
           profile=None, blocklist=None, parts=None,
           preferred_group: str = "", dat_entry=None, aliases=None,
-          owned=None) -> Judgement:
+          owned=None, browsing: bool = False) -> Judgement:
     """Rank a release and record why. Higher is better; negative means no.
 
     `profile` and `blocklist` are operator policy and are applied before any
@@ -1212,6 +1438,11 @@ def judge(release: Release, wanted: str,
     `owned` answers what the library has of the game's updates
     (`update_versions.OwnedUpdates`). A release that is only an update is
     refused when it is no newer, or is for another title ID.
+
+    `browsing` is a search over every platform for a person to choose from,
+    where "super mario" is a question, not one game's name. Further words
+    after the title then rank a release lower instead of refusing it. Nothing
+    may be grabbed automatically on such a judgement.
     """
     content_refusal = collection_content_refusal(release)
     if content_refusal:
@@ -1235,8 +1466,11 @@ def judge(release: Release, wanted: str,
             return Judgement(-300, verdict="a PC release (PC categories)")
     packaged = platform is not None and platform.slug in PACKAGE_PLATFORMS
     named = matched_title(release.title, wanted, aliases, packaged=packaged)
+    longer_name = not named and browsing and bool(_extra_word(release.title, wanted))
+    if longer_name:
+        named = wanted
     if not named:
-        return Judgement(-500, verdict=f"title does not match {wanted!r}")
+        return Judgement(-500, verdict=_title_refusal(release.title, wanted))
     # The release names an alias: every later rule (demo, foreign markers,
     # package parts) reads it against that alias, the title it actually uses.
     wanted = named
@@ -1339,7 +1573,7 @@ def judge(release: Release, wanted: str,
     else:
         junk = _JUNK_MARKERS_DIGITAL if _digital else _JUNK_MARKERS
     scene_repack = _scene_repack(lowered, platform)
-    hit = next((m for m in junk if _junk_marker_in(m, lowered)
+    hit = next((m for m in junk if _junk_beyond_title(m, lowered, wanted)
                 and not (m == "repack" and scene_repack)), "")
     if hit:
         add(-120, f"looks like a hack, beta or repack ({hit!r})")
@@ -1515,7 +1749,7 @@ def judge(release: Release, wanted: str,
             else:
                 return Judgement(-300, verdict=f"collection path names another platform ({found_plat.slug})")
         else:
-            has_ext = any(lowered.endswith(ext) for ext in platform.extensions)
+            has_ext = any(lowered.endswith(ext) for ext in _evidence_extensions(platform))
             if not has_ext:
                 return Judgement(-300, verdict="collection path has no platform evidence")
 
@@ -1531,7 +1765,7 @@ def judge(release: Release, wanted: str,
     if platform is not None:
         scoring_aliases = [a for a in platform.aliases
                            if a.lower() not in _NON_SCORING_ALIASES]
-        has_ext = _has_extension(lowered, platform.extensions)
+        has_ext = _has_extension(lowered, _evidence_extensions(platform))
         if platform.slug in ("switch", "switch-2") and any(
                 _mentions(lowered, marker) for marker in ("nsp", "xci", "nsz", "xcz")):
             has_ext = True
@@ -1646,6 +1880,11 @@ def judge(release: Release, wanted: str,
             _has_extension(lowered, (".nup",)) or _mentions(lowered, "nup")):
         add(-min(_NUP_PENALTY, points - 1),
             "NUP container: installable formats are preferred")
+
+    # Never below 1, like the NUP rule: it ranks, and is not a refusal.
+    if points > 1 and (longer_name or _reading_of(release.title, wanted, packaged) == VARIANT):
+        add(-min(_VARIANT_PENALTY, points - 1),
+            f"may not be exactly {wanted!r}: ranked below the exact title")
 
     return Judgement(points, tuple(reasons))
 

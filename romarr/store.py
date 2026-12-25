@@ -2355,6 +2355,28 @@ class Store:
         self.save()
         return True
 
+    def restart_seerr_request(self, external_request_id: str) -> None:
+        """Mark a request as searching again for a retry, unless it was cancelled.
+
+        Its rows so far are remembered as `mark_seerr_dispatching` does, so
+        `recover_seerr_dispatches` fails the request if ROMarr stops before
+        the search ends. Otherwise the peer would wait on it for ever.
+        """
+        with self._lock:
+            for item in self.settings.setdefault("integration_requests", []):
+                if item.get("id") != external_request_id:
+                    continue
+                if item.get("status") == "cancelled":
+                    return
+                item.pop(self.WAITING_FOR_BACKOFF, None)
+                item.update(status="searching", error="", updated_at=now_iso(),
+                            rows_before_handoff=[[q.release_id, q.at] for q in self.queue
+                                                 if q.external_request_id == external_request_id])
+                break
+            else:
+                return
+        self.save()
+
     def cancel_seerr_request(
         self, external_request_id: str, confirm_no_existing_download: bool = False
     ) -> str:

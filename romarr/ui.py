@@ -5210,21 +5210,24 @@ RENDER.missing=async()=>{
   const version=pageVersion;
   const all=await j('/api/v1/wanted/missing');
   if(version!==pageVersion||activePage!=='missing')return;
+  const nFailed=all.items.filter(w=>w.monitored!==false&&w.attempts>0).length;
   const nMon=all.items.filter(w=>w.monitored!==false).length, nWish=all.items.length-nMon;
   const d={items:all.items.filter(w=>MISSING_VIEW==='all'||(MISSING_VIEW==='wishlist')===(w.monitored===false))};
   const seg=(k,l,n)=>`<button class="btn ${MISSING_VIEW===k?'':'ghost'}" data-mview="${k}" style="padding:4px 12px;font-size:12.5px">${l} ${n}</button>`;
   $('#page').innerHTML=`<div class="row" style="margin-bottom:10px">
       ${seg('all','All',all.items.length)}${seg('monitored','Monitored',nMon)}${seg('wishlist','Wishlist',nWish)}
-      <span class="help" style="margin:0">Wishlist = on your list but not monitored, so ROMarr never searches for it.</span></div>
+      <span class="help" style="margin:0">Wishlist = on your list but not monitored, so ROMarr never searches for it on its own.</span></div>
     <div class="row" style="margin-bottom:14px;flex-wrap:wrap;gap:8px">
-      <button class="btn" id="w-all">Search All</button>
+      <button class="btn" id="w-all" data-bulkstart>Search All</button>
+      ${nFailed?`<button class="btn ghost" id="w-failed" data-bulkstart title="Search again for every monitored game with a failed attempt, one at a time">Search ${nFailed} failed</button>`:''}
       <span style="color:var(--dim);font-size:12.5px">
         ${d.items.length} game(s) requested but not yet imported</span>
       <span id="w-bulk" style="display:none;align-items:center;gap:8px;margin-left:auto">
         <span id="w-bulk-count" style="color:var(--dim);font-size:12.5px"></span>
+        <button class="btn ghost" id="w-bulk-search" data-bulkstart>Search selected</button>
         <button class="btn ghost" id="w-bulk-drop" style="border-color:var(--err,#e5534b);color:var(--err,#e5534b)">Remove selected</button>
         <button class="btn ghost" id="w-bulk-clear">Clear</button>
-      </span></div>
+      </span></div><div id="bulk-search"></div>
     ${d.items.length?`<div class="tablewrap"><table><thead><tr>
       <th style="width:28px"><input type="checkbox" id="w-sel-all" aria-label="Select all visible"></th>
       <th>Game</th><th>Platform</th>
@@ -5284,6 +5287,18 @@ RENDER.missing=async()=>{
     lastSelIdx=null;
     syncSel();
   };
+  const searchFailed=$('#w-failed'), searchPicked=$('#w-bulk-search');
+  if(searchFailed) searchFailed.onclick=()=>startBulkSearch('missing',{scope:'wanted-failed'});
+  if(searchPicked) searchPicked.onclick=()=>{
+    const items=selBoxes.filter(cb=>cb.checked).map(cb=>({game:cb.dataset.game,platform:cb.dataset.platform||''}));
+    if(!items.length) return;
+    const picked=selBoxes.filter(cb=>cb.checked);
+    // Kept until ROMarr takes the job, so a refusal costs nobody their ticks.
+    return startBulkSearch('missing',{scope:'wanted-selected',items},()=>{
+      picked.forEach(cb=>{cb.checked=false;}); lastSelIdx=null; syncSel();
+    });
+  };
+  if(typeof showBulkSearch==='function') showBulkSearch('missing');
   if(bulkDrop) bulkDrop.onclick=async()=>{
     const picked=selBoxes.filter(cb=>cb.checked);
     if(!picked.length) return;
@@ -5303,10 +5318,14 @@ RENDER.missing=async()=>{
     else { bulkDrop.disabled=false; syncSel(); toast((r&&r.error)||'Could not remove selected items'); }
   };
   const b=$('#w-all'); if(b) b.onclick=async()=>{
-    b.disabled=true; b.textContent='Searching…';
-    const r=await j('/api/v1/command',{method:'POST',
-      headers:{'content-type':'application/json'},
-      body:JSON.stringify({name:'MissingGameSearch'})});
+    // The bulk search's status must not enable this again while it runs.
+    b.disabled=true; b.dataset.pending='1'; b.textContent='Searching…';
+    let r;
+    try{
+      r=await j('/api/v1/command',{method:'POST',
+        headers:{'content-type':'application/json'},
+        body:JSON.stringify({name:'MissingGameSearch'})});
+    }finally{ delete b.dataset.pending; }
     if(version!==pageVersion||activePage!=='missing')return;
     toast(r.error||`Searched ${r.searched??0}, grabbed ${r.grabbed??0}`);
     go('missing'); refreshCounts();
@@ -10575,6 +10594,64 @@ RENDER.soundtracks=async()=>{
   fill();if(filter.value.trim())refreshGames();soundtrackDuplicates(epoch,lib.value);
 };
 
+// "Retry failed", "Search failed" and "Search selected" share one background
+// job. Its progress shows on both the Queue and Wanted pages.
+let bulkSearchRun=0, bulkSearchTimer=null;
+async function startBulkSearch(page,body,started=()=>{}){
+  const here=samePage();
+  const r=await outcome(j('/api/v1/search/bulk',{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify(body)}),r=>r.message,'The search did not start.');
+  if(!r||!here()) return;
+  started();
+  if(r.searching) showBulkSearch(page,true); else go(page);
+}
+async function showBulkSearch(page,started=false){
+  const run=++bulkSearchRun, version=pageVersion;
+  let seen=started;
+  clearTimeout(bulkSearchTimer);
+  const tick=async()=>{
+    const s=await j('/api/v1/search/bulk').catch(()=>null);
+    const box=$('#bulk-search');
+    if(run!==bulkSearchRun||version!==pageVersion||activePage!==page||!box) return;
+    if(s){
+      document.querySelectorAll('[data-bulkstart]').forEach(b=>{b.disabled=!!s.running||!!b.dataset.pending;});
+      if(!s.running){
+        box.innerHTML='';
+        if(!seen) return;
+        toast(s.message); refreshCounts();
+        // Ticked boxes are work in progress; leave them alone.
+        if(!document.querySelectorAll('input.w-sel:checked').length) go(page);
+        return;
+      }
+      seen=true;
+      const now=s.current?`${Math.min(s.done+1,s.total)} of ${s.total}: ${esc(s.current.game)} (${esc(s.current.platform)})`
+        :`${s.done} of ${s.total} done, waiting before the next`;
+      box.innerHTML=`<div class="row" style="margin-bottom:12px"><span class="help" role="status" style="margin:0">Searching ${now} · ${s.grabbed} grabbed · ${s.not_found} not found${s.skipped?` · ${s.skipped} skipped`:''}</span>
+        <button class="btn ghost" id="bulk-stop"${s.cancelled?' disabled':''}>${s.cancelled?'Stopping…':'Stop'}</button></div>`;
+      const stop=$('#bulk-stop');
+      if(stop) stop.onclick=async()=>{ stop.disabled=true; stop.textContent='Stopping…';
+        const r=await outcome(j('/api/v1/search/bulk/cancel',{method:'POST',headers:{'content-type':'application/json'},body:'{}'}));
+        if(!r){ stop.disabled=false; stop.textContent='Stop'; } };
+    }
+    bulkSearchTimer=setTimeout(tick,2000);
+  };
+  await tick();
+}
+
+// What a download client says about a row, where its state alone would not.
+function queueDownload(i){
+  const word={queuedDL:'Waiting to start',pausedDL:'Paused in the download client',checkingDL:'Checking files',
+    downloading:'Downloading',downloaded:'Downloaded, waiting for import',error:'Download failed'}[i.dl_state]||'';
+  const parts=[];
+  if(Number.isFinite(i.progress)){
+    parts.push(i.progress.toFixed(1)+'%');
+    if(word&&i.dl_state!=='downloading') parts.push(word);
+    else parts.push(i.eta==null?'ETA unknown':Math.ceil(i.eta/60)+' min left',((i.speed||0)/1048576).toFixed(1)+' MB/s');
+  }else if(word) parts.push(word);
+  if(!parts.length) return '';
+  return `<div class="help"${i.dl_state==='error'?' style="color:var(--bad)"':''}>${parts.join(' · ')}${i.dl_detail?': '+esc(i.dl_detail):''}</div>`;
+}
+
 RENDER.queue=async()=>{
   clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
   const ver=typeof pageVersion==='number'?pageVersion:0;
@@ -10582,19 +10659,21 @@ RENDER.queue=async()=>{
   const d=await j('/api/v1/queue');
   if((typeof activePage!=='undefined'&&activePage!=='queue')||(typeof pageVersion==='number'&&pageVersion!==ver)||(RENDER._qVer||0)!==qv) return;
   const failed=(d.items||[]).filter(i=>i.state==='failed').length;
+  const retryable=(d.items||[]).filter(i=>['failed','import-failed'].includes(i.state)).length;
   const done=(d.items||[]).filter(i=>i.state==='imported').length;
   $('#page').innerHTML=`<div class="row" style="margin-bottom:12px">
       <button class="btn ghost" id="q-import">Import completed now</button>
       <button class="btn ghost" id="q-refresh">Refresh</button>
+      ${retryable?`<button class="btn ghost" id="q-retryfail" data-bulkstart title="Search again for every failed game, one at a time, and retry failed imports">Retry ${retryable} failed</button>`:''}
       ${failed?`<button class="btn ghost" id="q-clearfail">Clear ${failed} failed</button>`:''}
       ${done?`<button class="btn ghost" id="q-cleardone">Clear ${done} imported</button>`:''}
       <span class="help" style="margin:0">${(d.items||[]).length}${d.max_queue?' / '+d.max_queue:(typeof SETTINGS!=='undefined'&&SETTINGS&&SETTINGS.max_queue?' / '+SETTINGS.max_queue:'')} in flight</span>
-    </div>`+(d.items.length?`<table><thead><tr><th>Game</th>
+    </div><div id="bulk-search"></div>`+(d.items.length?`<table><thead><tr><th>Game</th>
     <th>Platform</th><th>Release</th><th>Seeders</th><th>State</th><th></th></tr></thead><tbody>
     ${d.items.map(i=>`<tr><td>${esc(i.game)}</td><td>${esc(i.platform)}</td>
       <td>${esc(i.release||'—')}</td><td>${i.seeders||'—'}</td>
       <td><span class="pill ${esc(i.state)}">${esc(i.state)}</span>
-      ${Number.isFinite(i.progress)?`<div class="help">${i.progress.toFixed(1)}% · ${i.eta===null?'ETA unknown':Math.ceil(i.eta/60)+' min left'} · ${(i.speed/1048576).toFixed(1)} MB/s</div>`:''}
+      ${typeof queueDownload==='function'?queueDownload(i):''}
       ${i.detail?`<div style="color:var(--dim);font-size:11.5px">${esc(i.detail)}</div>`:''}
       </td><td style="text-align:right"><div class="rowact">
         ${['failed','import-failed'].includes(i.state)?`<button data-qretry="${esc(i.id)}">Retry</button>`:''}
@@ -10615,6 +10694,9 @@ RENDER.queue=async()=>{
   };
   const qr=$('#q-refresh');
   if(qr) qr.onclick=()=>{qr.disabled=true; go('queue');};
+  const rf=$('#q-retryfail');
+  if(rf) rf.onclick=()=>startBulkSearch('queue',{scope:'queue-failed'});
+  if(typeof showBulkSearch==='function') showBulkSearch('queue');
   const cf=$('#q-clearfail');
   if(cf) cf.onclick=async()=>{
     clearInterval(RENDER._queueTimer); RENDER._queueTimer=null;
