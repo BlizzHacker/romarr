@@ -164,6 +164,10 @@ def test_the_page_words_each_status():
              ({"progress": 3, "eta": None, "speed": 0, "dl_state": "stalledDL"}, "3.0% · ETA unknown · 0.0 MB/s"),
              ({"progress": 0, "eta": None, "speed": 0, "dl_state": "queuedDL"}, "0.0% · Waiting to start"),
              ({"dl_state": "downloading"}, ">Downloading<"),
+             ({"progress": 100, "eta": None, "speed": 0, "dl_state": "unpacking", "dl_detail": "Repair: 12%"},
+              "100.0% · Checking and unpacking: Repair: 12%"),
+             ({"progress": 100, "eta": None, "speed": 0, "dl_state": "queuedPP"},
+              "100.0% · Downloaded, waiting to be unpacked"),
              ({"dl_state": "error", "dl_detail": "<b>"}, "Download failed: &lt;b>")]
     script = ("const esc=s=>String(s).replace(/</g,'&lt;');" + helper
               + f"console.log(JSON.stringify([...{json.dumps([c[0] for c in cases])},{{}}].map(queueDownload)))")
