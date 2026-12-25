@@ -315,7 +315,7 @@ def test_review_hardening_slug_validation_batch_delivery_and_bsdtar_fail_closed(
     #    as well as member count limits and Popen failures.
     dummy_7z = tmp_path / "pack.7z"
     dummy_7z.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
-    monkeypatch.setattr(pg.shutil, "which", lambda _cmd: None)
+    monkeypatch.setattr(pg, "_resolve_bsdtar", lambda: None)
     with pytest.raises(RuntimeError, match="bsdtar is unavailable"):
         pg.inspect_downloaded_file(dummy_7z, "gba", allows_installers=False, source="hub:test")
     assert not dummy_7z.exists()
@@ -346,7 +346,7 @@ def test_review_hardening_slug_validation_batch_delivery_and_bsdtar_fail_closed(
     assert out.get("failed_url") == "https://example.org/disc2.zip"
 
     dummy_7z.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
-    monkeypatch.setattr(pg.shutil, "which", lambda _cmd: "/usr/bin/bsdtar")
+    monkeypatch.setattr(pg, "_resolve_bsdtar", lambda: "/usr/bin/bsdtar")
     too_many = [f"f{i}.gba" for i in range(pg._BSDTAR_MAX_MEMBERS + 1)]
     err, _ = pg._inspect_bsdtar_member_magic(dummy_7z, too_many, "gba", allows_installers=False)
     assert "inspection limit" in err

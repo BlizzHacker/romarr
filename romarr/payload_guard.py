@@ -286,6 +286,13 @@ def _magic_refusal(header: bytes, name: str, platform: str, *, allows_installers
     return ""
 
 
+def _resolve_bsdtar() -> str | None:
+    """Resolve a verified libarchive bsdtar/tar executable (including Windows System32\\tar.exe)."""
+    from .library import bsdtar_path
+
+    return bsdtar_path()
+
+
 def _list_archive_members(path: Path) -> tuple[list[str], str]:
     """List archive member paths safely without executing or extracting anything.
 
@@ -307,7 +314,7 @@ def _list_archive_members(path: Path) -> tuple[list[str], str]:
         except (tarfile.TarError, OSError, EOFError, ValueError) as exc:
             return [], f"unreadable or corrupted TAR archive {path.name!r}: {exc}"
     if suf in (".7z", ".rar"):
-        bsdtar = shutil.which("bsdtar")
+        bsdtar = _resolve_bsdtar()
         if not bsdtar:
             return [], f"cannot inspect {suf.upper()} archive {path.name!r}: bsdtar is unavailable"
         try:
@@ -340,7 +347,7 @@ def _inspect_bsdtar_member_magic(path: Path, members: list[str], platform: str, 
     """
     if not members:
         return "", ""
-    bsdtar = shutil.which("bsdtar")
+    bsdtar = _resolve_bsdtar()
     if not bsdtar:
         return (
             f"Blocked {path.suffix.upper()} archive {path.name!r}: bsdtar is unavailable to inspect archive members.",
