@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "seasonal-summer",
+  "name": "Summer Solstice",
+  "author": "ROMarr",
+  "description": "Warm coastal dusk navy and sunlit golden-coral accents for long summer evenings.",
+  "base": "dark",
+  "radius": "default",
+  "texture": "glow",
+  "colors": {
+    "bg": "#101520",
+    "surface": "#171f2f",
+    "surface-2": "#212c41",
+    "surface-3": "#2c3a54",
+    "rail": "#131926",
+    "rail-2": "#1f2a3e",
+    "line": "#435578",
+    "line-soft": "#293750",
+    "fg": "#f5f2eb",
+    "fg-2": "#cdd4e2",
+    "dim": "#94a2bc",
+    "ok": "#79d6a5",
+    "warn": "#f4c564",
+    "bad": "#f2857e",
+    "info": "#7cc6fa",
+    "art": "#0b0f18",
+    "accent": "#f29f46"
+  }
+}

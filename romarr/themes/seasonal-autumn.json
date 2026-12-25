@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "seasonal-autumn",
+  "name": "Autumn Harvest",
+  "author": "ROMarr",
+  "description": "Warm cedar charcoal, hearth-brown cards and maple-copper accents for autumn.",
+  "base": "dark",
+  "radius": "default",
+  "texture": "glow",
+  "colors": {
+    "bg": "#171210",
+    "surface": "#221b18",
+    "surface-2": "#2e2520",
+    "surface-3": "#3c302a",
+    "rail": "#1c1613",
+    "rail-2": "#2c231e",
+    "line": "#59483f",
+    "line-soft": "#392e28",
+    "fg": "#f4efe9",
+    "fg-2": "#d8ccc3",
+    "dim": "#ac9c90",
+    "ok": "#88cf96",
+    "warn": "#f0bf62",
+    "bad": "#f08478",
+    "info": "#8fc1ee",
+    "art": "#110d0b",
+    "accent": "#e07e3c"
+  }
+}

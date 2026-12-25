@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "seasonal-christmas",
+  "name": "Christmas Hearth",
+  "author": "ROMarr",
+  "description": "Evergreen pine slate, holly crimson accent and candlelight gold for Christmas.",
+  "base": "dark",
+  "radius": "default",
+  "texture": "glow",
+  "colors": {
+    "bg": "#0c1510",
+    "surface": "#132019",
+    "surface-2": "#1b2c23",
+    "surface-3": "#253a2f",
+    "rail": "#0f1a14",
+    "rail-2": "#1c2d24",
+    "line": "#395445",
+    "line-soft": "#24382d",
+    "fg": "#f4f1ea",
+    "fg-2": "#cdd8ce",
+    "dim": "#93ab9a",
+    "ok": "#78d69a",
+    "warn": "#f2c66d",
+    "bad": "#f27c7c",
+    "info": "#8ec8f6",
+    "art": "#09110c",
+    "accent": "#d94848"
+  }
+}

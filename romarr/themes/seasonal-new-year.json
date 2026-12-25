@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "seasonal-new-year",
+  "name": "New Year Midnight",
+  "author": "ROMarr",
+  "description": "Midnight indigo, celebratory champagne gold and firework cyan for the New Year.",
+  "base": "dark",
+  "radius": "default",
+  "texture": "glow",
+  "colors": {
+    "bg": "#0c101b",
+    "surface": "#141a2b",
+    "surface-2": "#1d253b",
+    "surface-3": "#28324e",
+    "rail": "#0f1422",
+    "rail-2": "#1c2438",
+    "line": "#3d4a6b",
+    "line-soft": "#25304a",
+    "fg": "#f3f1eb",
+    "fg-2": "#cbd2e3",
+    "dim": "#94a0bc",
+    "ok": "#7ad4a8",
+    "warn": "#f2c86b",
+    "bad": "#f18389",
+    "info": "#7dc7ff",
+    "art": "#080b14",
+    "accent": "#e8bf5a"
+  }
+}

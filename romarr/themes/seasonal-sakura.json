@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "seasonal-sakura",
+  "name": "Sakura Bloom",
+  "author": "ROMarr",
+  "description": "Evening plum-indigo and soft cherry-blossom pink for spring sakura season.",
+  "base": "dark",
+  "radius": "round",
+  "texture": "glow",
+  "colors": {
+    "bg": "#14101a",
+    "surface": "#1e1827",
+    "surface-2": "#292135",
+    "surface-3": "#362c45",
+    "rail": "#181320",
+    "rail-2": "#272033",
+    "line": "#504266",
+    "line-soft": "#332a42",
+    "fg": "#f5eff4",
+    "fg-2": "#d6c8dc",
+    "dim": "#a996b5",
+    "ok": "#82d4a7",
+    "warn": "#f0c474",
+    "bad": "#f28894",
+    "info": "#92c4f6",
+    "art": "#0f0c14",
+    "accent": "#ed91b2"
+  }
+}

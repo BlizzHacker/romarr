@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "seasonal-spring",
+  "name": "Spring Equinox",
+  "author": "ROMarr",
+  "description": "Botanical twilight slate with fresh meadow-sprout green accents for spring.",
+  "base": "dark",
+  "radius": "round",
+  "texture": "glow",
+  "colors": {
+    "bg": "#0e1714",
+    "surface": "#15221e",
+    "surface-2": "#1e302a",
+    "surface-3": "#283f37",
+    "rail": "#111c18",
+    "rail-2": "#1c2d27",
+    "line": "#3d5c51",
+    "line-soft": "#263c34",
+    "fg": "#eff5f1",
+    "fg-2": "#c7dad0",
+    "dim": "#8faea0",
+    "ok": "#76db9d",
+    "warn": "#ecc672",
+    "bad": "#f18987",
+    "info": "#83cbf5",
+    "art": "#0a110f",
+    "accent": "#5ed19a"
+  }
+}

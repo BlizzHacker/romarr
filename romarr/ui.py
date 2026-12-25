@@ -1452,8 +1452,10 @@ THEME_BOOT = r"""
 (function(){
   var MODES=['dark','light','sepia'], KEY='romarr.theme', AKEY='romarr.accent',
       FALLBACK='ACCENT_FALLBACK', root=document.documentElement,
-      PKEY='romarr.themePack', TOKENS=THEME_TOKENS, RADII=THEME_RADII,
-      CHOICES=THEME_CHOICES, shippedDefault=THEME_FRESH_DEFAULT;
+      PKEY='romarr.themePack', SKEY='romarr.seasonRegion',
+      TOKENS=THEME_TOKENS, RADII=THEME_RADII,
+      CHOICES=THEME_CHOICES, shippedDefault=THEME_FRESH_DEFAULT,
+      SEASONAL=THEME_SEASONAL_DATA;
 
   function store(k,v){ try{ localStorage.setItem(k,v); }catch(e){} }
   function recall(k){ try{ return localStorage.getItem(k); }catch(e){ return null; } }
@@ -1580,9 +1582,154 @@ THEME_BOOT = r"""
     try{ root.dispatchEvent(new CustomEvent('themechange')); }catch(e){}
   }
 
-  // Only browsers without any prior appearance choice get the new default.
-  // The implicit choice never writes storage just by rendering.
-  var defaultPack=cleanPack(shippedDefault);
+  // Location-aware seasonal default: resolved strictly offline from the local
+  // clock, browser timezone, DST polarity and locale, never touching the network
+  // or writing storage until the user makes a manual choice.
+  var fallbackDefault=cleanPack(shippedDefault);
+  function readSeasonRegion(){
+    var r=recall(SKEY);
+    return (r==='northern'||r==='southern')?r:'auto';
+  }
+  function currentDate(){
+    var raw=window.__ROMARR_NOW__;
+    if(raw instanceof Date && !isNaN(raw.getTime())) return raw;
+    if(typeof raw==='string'){
+      var m=/^(\d{4})-(\d{2})-(\d{2})$/.exec(raw.trim());
+      if(m) return new Date(Number(m[1]),Number(m[2])-1,Number(m[3]),12,0,0);
+      var parsed=new Date(raw);
+      if(!isNaN(parsed.getTime())) return parsed;
+    }
+    if(typeof raw==='number'){
+      var dt=new Date(raw);
+      if(!isNaN(dt.getTime())) return dt;
+    }
+    return new Date();
+  }
+  function currentTz(){
+    if(typeof window.__ROMARR_TZ__==='string') return window.__ROMARR_TZ__.trim();
+    try{
+      if(typeof Intl!=='undefined'&&Intl.DateTimeFormat){
+        return String(Intl.DateTimeFormat().resolvedOptions().timeZone||'').trim();
+      }
+    }catch(e){}
+    return '';
+  }
+  function currentLocale(){
+    if(typeof window.__ROMARR_LOCALE__==='string') return window.__ROMARR_LOCALE__.trim();
+    try{
+      if(typeof navigator!=='undefined'&&navigator){
+        return String(navigator.language||(navigator.languages&&navigator.languages[0])||'').trim();
+      }
+    }catch(e){}
+    return '';
+  }
+  function localeParts(loc){
+    var raw=String(loc||'').trim().replace(/_/g,'-');
+    if(!raw) return ['',''];
+    var parts=raw.split('-').filter(Boolean), lang=(parts[0]||'').toLowerCase(), country='';
+    for(var i=1;i<parts.length;i++){
+      if(/^[A-Za-z]{2}$/.test(parts[i])){ country=parts[i].toUpperCase(); break; }
+    }
+    return [lang,country];
+  }
+  function isUtcTz(tz){
+    var s=String(tz||'').trim().toLowerCase();
+    return !s||s==='utc'||s==='etc/utc'||s==='etc/gmt'||s==='gmt'||s==='z';
+  }
+  function hasIn(list,val){ return Array.isArray(list)&&list.indexOf(val)>=0; }
+  function detectDstSouth(year){
+    if(typeof window.__ROMARR_DST_SOUTH__==='boolean') return window.__ROMARR_DST_SOUTH__;
+    if(typeof window.__ROMARR_TZ__==='string') return false;
+    try{ return new Date(year,0,1).getTimezoneOffset() < new Date(year,6,1).getTimezoneOffset(); }
+    catch(e){ return false; }
+  }
+  function detectHemisphere(tz,loc,year){
+    var rules=(SEASONAL&&SEASONAL.rules)||{};
+    var dstSouth=detectDstSouth(year);
+    if(!isUtcTz(tz)){
+      var prefs=rules.southPrefixes||[];
+      for(var i=0;i<prefs.length;i++){
+        if(tz.indexOf(prefs[i])===0) return 'southern';
+      }
+      if(hasIn(rules.southTz,tz)||dstSouth) return 'southern';
+      return 'northern';
+    }
+    if(dstSouth) return 'southern';
+    var lp=localeParts(loc);
+    return hasIn(rules.southCountries,lp[1])?'southern':'northern';
+  }
+  function detectFestivals(tz,loc){
+    var rules=(SEASONAL&&SEASONAL.rules)||{}, out={};
+    if(!isUtcTz(tz)){
+      if(hasIn(rules.eastAsiaTz,tz)){ out.lny=true; out.sakura=true; }
+      if(hasIn(rules.seAsiaTz,tz)) out.lny=true;
+      if(hasIn(rules.southAsiaTz,tz)) out.diwali=true;
+      return out;
+    }
+    var lp=localeParts(loc), lang=lp[0], country=lp[1];
+    if(hasIn(rules.eastAsiaCountries,country)||(!country&&hasIn(rules.eastAsiaLangs,lang))){
+      out.lny=true; out.sakura=true;
+    }
+    if(hasIn(rules.seAsiaCountries,country)||(!country&&hasIn(rules.seAsiaLangs,lang))) out.lny=true;
+    if(hasIn(rules.southAsiaCountries,country)||(!country&&hasIn(rules.southAsiaLangs,lang))) out.diwali=true;
+    return out;
+  }
+  function dayNum(y,m,d){ return Math.floor(Date.UTC(y,m-1,d)/86400000); }
+  function inDateWindow(y,m,d,table,before,after){
+    if(!table) return false;
+    var cur=dayNum(y,m,d), yrs=[y-1,y,y+1];
+    for(var i=0;i<yrs.length;i++){
+      var md=table[String(yrs[i])];
+      if(!md||md.length<2) continue;
+      var delta=cur-dayNum(yrs[i],md[0],md[1]);
+      if(delta>=-before&&delta<=after) return true;
+    }
+    return false;
+  }
+  function computeSeasonal(){
+    var now=currentDate(), y=now.getFullYear(), m=now.getMonth()+1, d=now.getDate(),
+        tz=currentTz(), loc=currentLocale(), region=readSeasonRegion(),
+        detected=detectHemisphere(tz,loc,y), hemi=region==='auto'?detected:region,
+        fest=detectFestivals(tz,loc), rules=(SEASONAL&&SEASONAL.rules)||{},
+        id, occasion, scope;
+    if(m===12&&d>=18&&d<=26){
+      id='seasonal-christmas'; occasion='Christmas'; scope='global';
+    }else if((m===12&&d>=30)||(m===1&&d<=2)){
+      id='seasonal-new-year'; occasion='New Year'; scope='global';
+    }else if(fest.lny&&inDateWindow(y,m,d,rules.lunarNewYear,1,5)){
+      id='seasonal-lunar-new-year'; occasion='Lunar New Year'; scope='regional';
+    }else if(fest.sakura&&((m===3&&d>=20)||(m===4&&d<=15))){
+      id='seasonal-sakura'; occasion='Sakura Season'; scope='regional';
+    }else if(fest.diwali&&inDateWindow(y,m,d,rules.diwali,1,2)){
+      id='seasonal-diwali'; occasion='Diwali'; scope='regional';
+    }else if((m===10&&d>=24)||(m===11&&d===1)){
+      id='seasonal-halloween'; occasion='Halloween'; scope='global';
+    }else{
+      var north=(m===12||m<=2)?['seasonal-winter','Winter']
+               :(m<=5)?['seasonal-spring','Spring']
+               :(m<=8)?['seasonal-summer','Summer']:['seasonal-autumn','Autumn'];
+      var south=(m===12||m<=2)?['seasonal-summer','Summer']
+               :(m<=5)?['seasonal-autumn','Autumn']
+               :(m<=8)?['seasonal-winter','Winter']:['seasonal-spring','Spring'];
+      var pick=hemi==='southern'?south:north;
+      id=pick[0]; occasion=pick[1]; scope='hemisphere';
+    }
+    var rawPack=(SEASONAL&&SEASONAL.packs&&Object.prototype.hasOwnProperty.call(SEASONAL.packs,id))
+      ?SEASONAL.packs[id]:null;
+    var resolved=cleanPack(rawPack)||fallbackDefault;
+    return {
+      id:resolved?resolved.id:id,
+      name:resolved?resolved.name:occasion,
+      occasion:occasion,
+      scope:scope,
+      hemisphere:hemi,
+      detectedHemisphere:detected,
+      region:region,
+      pack:resolved
+    };
+  }
+  var seasonalState=computeSeasonal();
+  var defaultPack=seasonalState.pack||fallbackDefault;
   var useDefault=!!defaultPack && recall(KEY)===null && recall(AKEY)===null && recall(PKEY)===null;
   function selectedPack(){ return readPack() || (useDefault?defaultPack:null); }
   var mode=recall(KEY);
@@ -1664,6 +1811,37 @@ THEME_BOOT = r"""
       apply(m,a); store(KEY,m); store(AKEY,a);
     },
     pack:function(){ return selectedPack(); },
+    isSeasonal:function(){ return !!useDefault && !!defaultPack; },
+    seasonal:function(){
+      var s=computeSeasonal();
+      return {
+        id:s.id, name:s.name, occasion:s.occasion, scope:s.scope,
+        hemisphere:s.hemisphere, detectedHemisphere:s.detectedHemisphere,
+        region:s.region, active:!!useDefault && !!defaultPack
+      };
+    },
+    seasonRegion:function(){ return readSeasonRegion(); },
+    setSeasonRegion:function(r){
+      var v=(r==='northern'||r==='southern')?r:'auto';
+      if(v==='auto') forget(SKEY); else store(SKEY,v);
+      seasonalState=computeSeasonal();
+      defaultPack=seasonalState.pack||fallbackDefault;
+      if(useDefault && defaultPack){
+        paintPack(defaultPack); apply(defaultPack.base,defaultPack.colors.accent);
+      }else{
+        try{ root.dispatchEvent(new CustomEvent('themechange')); }catch(e){}
+      }
+      return v;
+    },
+    useSeasonal:function(){
+      forget(KEY); forget(AKEY); forget(PKEY);
+      seasonalState=computeSeasonal();
+      defaultPack=seasonalState.pack||fallbackDefault;
+      useDefault=!!defaultPack;
+      if(!defaultPack){ paintPack(null); apply(this.mode(),FALLBACK); return false; }
+      paintPack(defaultPack); apply(defaultPack.base,defaultPack.colors.accent);
+      return true;
+    },
     // Applies a theme and remembers it in this browser; null goes back to
     // the plain mode underneath. False when the pack does not validate.
     setPack:function(p){
@@ -1698,7 +1876,8 @@ THEME_BOOT = r"""
     "THEME_TOKENS", json.dumps(list(ui_themes.TOKENS))).replace(
     "THEME_RADII", json.dumps(ui_themes.RADII)).replace(
     "THEME_CHOICES", json.dumps(ui_themes.CHOICES)).replace(
-    "THEME_FRESH_DEFAULT", json.dumps(ui_themes.fresh_default()))
+    "THEME_FRESH_DEFAULT", json.dumps(ui_themes.fresh_default())).replace(
+    "THEME_SEASONAL_DATA", json.dumps(ui_themes.seasonal_bundle()))
 
 
 def _theme_control_html() -> str:
@@ -18718,6 +18897,7 @@ function themePreviewHtml(t){
 function themeTags(t){
   const base={dark:'Dark',light:'Light',sepia:'Warm'}[t.base]||t.base;
   const tags=[base];
+  if(t.seasonal) tags.push('Seasonal');
   THEME_FIELDS.forEach(f=>{
     const v=themeWord(t,f);
     if(v!==themeDefault(f)){
@@ -18812,10 +18992,44 @@ function themeShare(t){
   box.scrollIntoView({behavior:'smooth'});
 }
 function themeMatches(t,filter){
+  if(filter==='seasonal') return !!t.seasonal;
   if(filter==='dark') return t.base==='dark';
   if(filter==='light') return t.base!=='dark';
   if(filter==='yours') return t.source==='custom';
   return true;
+}
+function themeSeasonalBanner(d){
+  const info=(typeof ROMTHEME!=='undefined'&&typeof ROMTHEME.seasonal==='function')
+    ?ROMTHEME.seasonal()
+    :(d.seasonal&&d.seasonal.current?Object.assign({
+      detectedHemisphere:d.seasonal.current.detected_hemisphere||'northern',
+      active:false
+    },d.seasonal.current):null);
+  if(!info) return '';
+  const isAuto=typeof ROMTHEME!=='undefined'&&typeof ROMTHEME.isSeasonal==='function'&&ROMTHEME.isSeasonal();
+  const region=typeof ROMTHEME!=='undefined'&&typeof ROMTHEME.seasonRegion==='function'
+    ?ROMTHEME.seasonRegion():(info.region||'auto');
+  const hemiLabel=h=>h==='southern'?'Southern Hemisphere':'Northern Hemisphere';
+  const detShort=info.detectedHemisphere==='southern'?'Southern':'Northern';
+  const opt=(v,label)=>'<option value="'+esc(v)+'"'+(region===v?' selected':'')+'>'+esc(label)+'</option>';
+  return '<div class="theme-seasonal" id="t-seasonal">'
+    +'<div class="theme-seasonal-copy">'
+    +'<div class="theme-seasonal-head"><strong>Seasonal calendar</strong> '
+    +'<span class="pill'+(isAuto?' imported':'')+'">'+(isAuto?'Automatic':'Custom theme')+'</span></div>'
+    +'<div class="desc">Today: <strong>'+esc(info.name||info.id)+'</strong> ('
+    +esc(info.occasion||'Seasonal')+' · '+esc(hemiLabel(info.hemisphere))+'). '
+    +(isAuto?'Updates automatically with your local calendar until you pick your own theme.'
+      :'Keeping your chosen theme. Switch back any time to follow the global calendar.')+'</div></div>'
+    +'<div class="theme-seasonal-ctrl">'
+    +'<label class="theme-season-label">Hemisphere '
+    +'<select id="t-season-region" aria-label="Seasonal hemisphere">'
+    +opt('auto','Auto ('+detShort+')')
+    +opt('northern','Northern')
+    +opt('southern','Southern')
+    +'</select></label>'
+    +(isAuto?'<span class="mini" aria-live="polite">Following calendar</span>'
+      :'<button class="mini accent" id="t-season-use" type="button">Use seasonal default</button>')
+    +'</div></div>';
 }
 RENDER.themes=async()=>{
   const version=pageVersion;
@@ -18829,12 +19043,14 @@ RENDER.themes=async()=>{
   THEME_ED.meta=d;
   const active=ROMTHEME.pack();
   const activeId=active?active.id:ROMTHEME.mode();
+  const isSeasonal=typeof ROMTHEME.isSeasonal==='function'&&ROMTHEME.isSeasonal();
   const all=[...d.builtin,...d.custom];
   if(THEME_ED.filter==='yours'&&!d.custom.length) THEME_ED.filter='all';
   const filter=THEME_ED.filter;
   const card=(t,i)=>{
     if(!themeMatches(t,filter)) return '';
     const on=t.id===activeId&&(!!active===!t.plain);
+    const pinSeasonal=on&&isSeasonal&&!!t.seasonal;
     return '<div class="pcard theme-card'+(on?' on':'')+'">'
       +themePreviewHtml(t)
       +'<h4>'+esc(t.name)+(on?' <span class="pill imported">Active</span>':'')
@@ -18843,7 +19059,8 @@ RENDER.themes=async()=>{
       +(t.description?'<div class="desc">'+esc(t.description)+'</div>':'')
       +themeTags(t)
       +'<div class="meta">'
-      +'<button class="mini accent" data-tapply="'+i+'"'+(on?' disabled':'')+'>'+(on?'Applied':'Apply')+'</button>'
+      +'<button class="mini accent" data-tapply="'+i+'"'+(on&&!pinSeasonal?' disabled':'')+'>'
+      +(pinSeasonal?'Pin theme':(on?'Applied':'Apply'))+'</button>'
       +'<button class="mini" data-tedit="'+i+'">'+(t.source==='custom'?'Edit':'Edit a copy')+'</button>'
       +'<button class="mini" data-tshare="'+i+'">Share</button>'
       +(t.source==='custom'?'<button class="mini" data-tdel="'+i+'">Delete</button>':'')
@@ -18851,12 +19068,13 @@ RENDER.themes=async()=>{
   };
   const chip=(id,label)=>'<button class="mini" data-tfilter="'+id+'" aria-pressed="'+(filter===id)+'">'+label+'</button>';
   $('#page').innerHTML='<div class="card"><h3>Themes</h3>'
-    +'<p class="help">Pick how ROMarr looks in this browser. A theme changes colours, and can add a font, '
-    +'a look (bevelled, glass or neon) and a background texture, so it can never break a page or run code. '
+    +'<p class="help">Pick how ROMarr looks in this browser. Unless you choose your own theme, ROMarr automatically '
+    +'rotates through global seasonal themes using your local calendar and hemisphere — completely offline. '
     +'Dark, Light and Warm in the sidebar are themes too, and an accent you pick there sits on top of any theme.</p>'
+    +themeSeasonalBanner(d)
     +'<div class="row" style="margin:0 0 12px"><button class="btn" id="t-new">New theme</button>'
     +'<button class="btn ghost" id="t-import-open">Import a theme</button></div>'
-    +'<div class="theme-filter" role="group" aria-label="Show">'+chip('all','All')+chip('dark','Dark')+chip('light','Light')
+    +'<div class="theme-filter" role="group" aria-label="Show">'+chip('all','All')+chip('seasonal','Seasonal')+chip('dark','Dark')+chip('light','Light')
     +(d.custom.length?chip('yours','Yours'):'')+'</div>'
     +'<div class="pgrid theme-grid">'+all.map(card).join('')+'</div></div>'
     +'<div class="card" id="t-import" hidden><h3>Import a theme</h3>'
@@ -18877,6 +19095,24 @@ RENDER.themes=async()=>{
     +'<a href="'+THEMES_GUIDE+'" target="_blank" rel="noopener noreferrer">theme guide</a> '
     +'explains every field. Accepted themes ship to every ROMarr install.</p></div>';
   const page=$('#page');
+  const sRegion=$('#t-season-region');
+  if(sRegion&&typeof ROMTHEME.setSeasonRegion==='function'){
+    sRegion.onchange=()=>{
+      ROMTHEME.setSeasonRegion(sRegion.value);
+      const info=typeof ROMTHEME.seasonal==='function'?ROMTHEME.seasonal():null;
+      toast(info?'Seasonal calendar: '+info.name+' ('+(info.hemisphere==='southern'?'Southern':'Northern')+')':'Seasonal hemisphere updated');
+      RENDER.themes();
+    };
+  }
+  const sUse=$('#t-season-use');
+  if(sUse&&typeof ROMTHEME.useSeasonal==='function'){
+    sUse.onclick=()=>{
+      ROMTHEME.useSeasonal();
+      const info=typeof ROMTHEME.seasonal==='function'?ROMTHEME.seasonal():null;
+      toast(info?'Theme: '+info.name+' (seasonal default)':'Using seasonal default');
+      RENDER.themes();
+    };
+  }
   page.querySelectorAll('[data-tfilter]').forEach(b=>b.onclick=()=>{THEME_ED.filter=b.dataset.tfilter;RENDER.themes();});
   page.querySelectorAll('[data-tapply]').forEach(b=>b.onclick=()=>themeApply(all[+b.dataset.tapply]));
   page.querySelectorAll('[data-tshare]').forEach(b=>b.onclick=()=>themeShare(all[+b.dataset.tshare]));
@@ -19022,8 +19258,9 @@ function paintTheme(){
   // With a theme on, the mode buttons show nothing pressed and the rail names
   // the theme instead: pressing a mode is how you leave it.
   const pack=typeof ROMTHEME.pack==='function'?ROMTHEME.pack():null;
+  const seasonal=typeof ROMTHEME.isSeasonal==='function'&&ROMTHEME.isSeasonal();
   const named=$('#theme-pack-name');
-  if(named){named.textContent=pack?pack.name:'';named.hidden=!pack;}
+  if(named){named.textContent=pack?(seasonal?pack.name+' · Seasonal':pack.name):'';named.hidden=!pack;}
   document.querySelectorAll('[data-theme-set]').forEach(b=>{
     const active=!pack&&b.dataset.themeSet===mode;
     b.classList.toggle('on',active);
@@ -20033,6 +20270,16 @@ CSS += """
 .theme-filter{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
 .theme-filter button[aria-pressed="true"]{border-color:var(--accent-line);color:var(--accent-text);
   background:var(--accent-soft)}
+.theme-seasonal{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;
+  gap:12px;padding:12px 14px;margin:0 0 14px;background:var(--surface-2);
+  border:1px solid var(--line);border-radius:var(--r-md)}
+.theme-seasonal-copy{flex:1 1 280px;min-width:0}
+.theme-seasonal-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px;font-size:13.5px}
+.theme-seasonal-copy .desc{font-size:12.5px;color:var(--fg-2);line-height:1.45}
+.theme-seasonal-ctrl{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.theme-season-label{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--dim)}
+.theme-season-label select{font-size:12px;padding:4px 8px;background:var(--bg);color:var(--fg);
+  border:1px solid var(--line);border-radius:var(--r-sm)}
 .theme-share textarea{width:100%;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px}
 .theme-steps{margin:6px 0 10px 18px;line-height:1.7;color:var(--fg-2);font-size:13px}
 """

@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "seasonal-diwali",
+  "name": "Diwali Diya",
+  "author": "ROMarr",
+  "description": "Royal aubergine night lit by marigold amber and warm clay-lamp gold for Diwali.",
+  "base": "dark",
+  "radius": "default",
+  "texture": "glow",
+  "colors": {
+    "bg": "#160f1d",
+    "surface": "#21172b",
+    "surface-2": "#2d203a",
+    "surface-3": "#3b2a4c",
+    "rail": "#1a1223",
+    "rail-2": "#2a1e37",
+    "line": "#57416e",
+    "line-soft": "#382849",
+    "fg": "#f7f1e8",
+    "fg-2": "#dacbe4",
+    "dim": "#ad98bc",
+    "ok": "#7fd4a1",
+    "warn": "#f6c453",
+    "bad": "#f4858c",
+    "info": "#93c3f8",
+    "art": "#100a16",
+    "accent": "#f2a93b"
+  }
+}
