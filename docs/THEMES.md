@@ -19,6 +19,28 @@ Themes you save or import are kept in ROMarr's settings, so they follow you to
 every browser that signs in. Pressing Dark, Light or Warm in the sidebar leaves
 a theme; an accent swatch picked on top of a theme keeps it.
 
+## Global seasonal default
+
+Until you pick your own mode, accent or theme in a browser, ROMarr automatically
+rotates through a set of seasonal themes driven by your device's local calendar,
+timezone and locale — completely offline, with no network requests or location
+tracking:
+
+- **Global holidays:** **Christmas Hearth** (December 18–26), **New Year Midnight**
+  (December 30–January 2) and **Harvest Moon** (October 24–November 1).
+- **Regional festivals:** **Lunar Lantern** during Lunar New Year in East and
+  Southeast Asia, **Sakura Bloom** during cherry blossom season (March 20–April 15)
+  in East Asia, and **Diwali Diya** during Diwali in South Asia and regions where
+  Diwali is observed.
+- **Hemisphere seasons:** **Winter Solstice**, **Spring Equinox**, **Summer Solstice**
+  and **Autumn Harvest** follow meteorological seasons and invert automatically
+  between the Northern and Southern Hemispheres.
+
+Anyone who already chose their own theme keeps it untouched. Under **Settings →
+Themes**, you can override your hemisphere (**Auto**, **Northern** or **Southern**),
+pin any seasonal theme year-round, or switch back to **Use seasonal default** at
+any time.
+
 ## The gallery
 
 | Theme | Kind | What it looks like |
@@ -44,6 +66,16 @@ a theme; an accent swatch picked on top of a theme keeps it.
 | Pocket Green | Light | Four shades of green, like an old handheld's screen. |
 | Spectrum Analyzer | Dark, Monospace, Neon glow, Grid | Black glass and neon bars from green to red, like a music visualizer. |
 | Velvet Lounge | Dark, Frosted glass, Colour glow | Plum velvet and rose under a soft glow, like a late-night screening room. |
+| Autumn Harvest | Dark, Colour glow | Seasonal: warm cedar charcoal, hearth-brown cards and maple-copper accents for autumn. |
+| Christmas Hearth | Dark, Colour glow | Seasonal (Dec 18–26): evergreen pine slate, holly crimson accent and candlelight gold for Christmas. |
+| Diwali Diya | Dark, Colour glow | Seasonal (South Asia, Diwali): royal aubergine night lit by marigold amber and warm clay-lamp gold for Diwali. |
+| Harvest Moon | Dark, Colour glow | Seasonal (Oct 24–Nov 1): twilight charcoal-violet, pumpkin ember orange and spectral jade for autumn nights. |
+| Lunar Lantern | Dark, Colour glow | Seasonal (East & SE Asia, Lunar New Year): lacquer obsidian, vermilion lantern glow and imperial gold for Lunar New Year. |
+| New Year Midnight | Dark, Colour glow | Seasonal (Dec 30–Jan 2): midnight indigo, celebratory champagne gold and firework cyan for the New Year. |
+| Sakura Bloom | Dark, Colour glow | Seasonal (East Asia, Mar 20–Apr 15): evening plum-indigo and soft cherry-blossom pink for spring sakura season. |
+| Spring Equinox | Dark, Colour glow | Seasonal: botanical twilight slate with fresh meadow-sprout green accents for spring. |
+| Summer Solstice | Dark, Colour glow | Seasonal: warm coastal dusk navy and sunlit golden-coral accents for long summer evenings. |
+| Winter Solstice | Dark, Colour glow | Seasonal: crisp polar slate, deep twilight panels and clear frost-cyan accents for winter. |
 
 Cinema Night, Aurora Glass, Graphite and Velvet Lounge take their cue from
 popular community skins for home media servers; Cassette Deck, Modern Deck and

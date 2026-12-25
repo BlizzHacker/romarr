@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "seasonal-winter",
+  "name": "Winter Solstice",
+  "author": "ROMarr",
+  "description": "Crisp polar slate, deep twilight panels and clear frost-cyan accents for winter.",
+  "base": "dark",
+  "radius": "default",
+  "texture": "glow",
+  "colors": {
+    "bg": "#0d141d",
+    "surface": "#141e2b",
+    "surface-2": "#1d2a3c",
+    "surface-3": "#27374e",
+    "rail": "#101822",
+    "rail-2": "#1b2738",
+    "line": "#3d5370",
+    "line-soft": "#25364c",
+    "fg": "#eef3f8",
+    "fg-2": "#c6d4e3",
+    "dim": "#8fa5bc",
+    "ok": "#7ad4ab",
+    "warn": "#edc474",
+    "bad": "#f08989",
+    "info": "#88ccfa",
+    "art": "#090e16",
+    "accent": "#6ec3f5"
+  }
+}

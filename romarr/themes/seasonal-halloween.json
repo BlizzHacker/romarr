@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "seasonal-halloween",
+  "name": "Harvest Moon",
+  "author": "ROMarr",
+  "description": "Twilight charcoal-violet, pumpkin ember orange and spectral jade for autumn nights.",
+  "base": "dark",
+  "radius": "sharp",
+  "texture": "glow",
+  "colors": {
+    "bg": "#130f18",
+    "surface": "#1c1624",
+    "surface-2": "#261f31",
+    "surface-3": "#332a42",
+    "rail": "#17121e",
+    "rail-2": "#251e30",
+    "line": "#4e4063",
+    "line-soft": "#322840",
+    "fg": "#f3eee8",
+    "fg-2": "#d3c8dc",
+    "dim": "#a597b4",
+    "ok": "#74d6a8",
+    "warn": "#f2ba5c",
+    "bad": "#f27c7c",
+    "info": "#b39ef6",
+    "art": "#0d0a12",
+    "accent": "#f08030"
+  }
+}

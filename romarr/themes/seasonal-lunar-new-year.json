@@ -1,0 +1,29 @@
+{
+  "romarr_theme": 1,
+  "id": "seasonal-lunar-new-year",
+  "name": "Lunar Lantern",
+  "author": "ROMarr",
+  "description": "Lacquer obsidian, vermilion lantern glow and imperial gold for Lunar New Year.",
+  "base": "dark",
+  "radius": "default",
+  "texture": "glow",
+  "colors": {
+    "bg": "#170d0f",
+    "surface": "#221417",
+    "surface-2": "#2e1b20",
+    "surface-3": "#3c242a",
+    "rail": "#1c1013",
+    "rail-2": "#2d1a1f",
+    "line": "#5c3840",
+    "line-soft": "#3b2228",
+    "fg": "#f6efe8",
+    "fg-2": "#dfc8c4",
+    "dim": "#b69590",
+    "ok": "#7cd49c",
+    "warn": "#f4c35d",
+    "bad": "#f58278",
+    "info": "#8bc5f5",
+    "art": "#11090b",
+    "accent": "#e84c3d"
+  }
+}

@@ -15,6 +15,7 @@ import sys
 import threading
 import urllib.error
 import urllib.request
+from datetime import date
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -337,15 +338,21 @@ assert.equal(props['--r-md'],undefined);
 @pytest.mark.skipif(NODE is None, reason="node is not installed")
 def test_preview_paints_without_storing_and_end_preview_restores():
     run_node(r"""
+globalThis.__ROMARR_NOW__='2026-12-25';
+globalThis.__ROMARR_TZ__='America/New_York';
 boot();
+assert.equal(ROMTHEME.isSeasonal(),true);
+assert.equal(attrs['data-theme-pack'],'seasonal-christmas');
+const initial=ROMTHEME.pack();
 assert.equal(ROMTHEME.preview(PACK),true);
 assert.equal(props['--bg'],'#000000');
 assert.equal(store['romarr.themePack'],undefined);
 ROMTHEME.endPreview();
-assert.equal(attrs['data-theme-pack'],'sauron');
-assert.equal(props['--bg'],'#101319');
+assert.equal(attrs['data-theme-pack'],initial.id);
+assert.equal(props['--bg'],initial.colors.bg);
 const round=JSON.parse(JSON.stringify(PACK)); round.radius='round';
 ROMTHEME.setPack(round);
+assert.equal(ROMTHEME.isSeasonal(),false);
 assert.equal(props['--r-md'],'16px');
 assert.equal(JSON.parse(store['romarr.themePack']).id,'night');
 ROMTHEME.setPack(null);
@@ -756,3 +763,258 @@ def test_issue_check_reads_a_fenced_theme_with_backticks_inside():
     body = ("### Theme name\n\nX\n\n### Theme file\n\n```json\n"
             '{"romarr_theme": 1, "a```b": 1}\n```\n\n### Notes\n\n_No response_\n')
     assert check.theme_text(body) == '{"romarr_theme": 1, "a```b": 1}'
+
+
+# ---- global location-aware seasonal themes ----
+
+def test_seasonal_themes_are_all_shipped_and_marked_in_listing():
+    packs = th.seasonal_packs()
+    assert set(packs) == set(th.SEASONAL_IDS)
+    out = th.listing({})
+    seasonal_in_listing = [t["id"] for t in out["builtin"] if t["seasonal"]]
+    assert set(seasonal_in_listing) == set(th.SEASONAL_IDS)
+    assert not any(t["seasonal"] for t in out["builtin"] if t["id"] in ("sauron", "dark", "light", "sepia"))
+    assert out["seasonal"]["ids"] == list(th.SEASONAL_IDS)
+    assert out["seasonal"]["regions"] == list(th.SEASON_REGIONS)
+    assert out["seasonal"]["current"]["id"] in th.SEASONAL_IDS
+    bundle = th.seasonal_bundle()
+    assert set(bundle["packs"]) == set(th.SEASONAL_IDS)
+
+
+def test_seasonal_calendar_global_holidays_and_hemisphere_inversion():
+    # Christmas applies globally across both hemispheres on Dec 25.
+    for tz in ("America/New_York", "Australia/Sydney", "Asia/Tokyo",
+               "Asia/Kolkata", "Africa/Johannesburg", "UTC"):
+        info = th.seasonal_info(date(2026, 12, 25), tz_name=tz)
+        assert info["id"] == "seasonal-christmas", tz
+        assert info["occasion"] == "Christmas"
+        assert info["scope"] == "global"
+
+    # New Year wraps across year boundary globally.
+    assert th.seasonal_info(date(2026, 12, 31), tz_name="America/Chicago")["id"] == "seasonal-new-year"
+    assert th.seasonal_info(date(2027, 1, 1), tz_name="Australia/Sydney")["id"] == "seasonal-new-year"
+
+    # Halloween applies globally Oct 24 - Nov 1 (outside South Asian Diwali overlap).
+    assert th.seasonal_info(date(2026, 10, 31), tz_name="America/New_York")["id"] == "seasonal-halloween"
+    assert th.seasonal_info(date(2026, 10, 31), tz_name="Australia/Sydney")["id"] == "seasonal-halloween"
+
+    # Meteorological seasons invert between Northern and Southern Hemispheres.
+    assert th.seasonal_info(date(2026, 1, 15), tz_name="America/New_York")["id"] == "seasonal-winter"
+    assert th.seasonal_info(date(2026, 1, 15), tz_name="Australia/Sydney")["id"] == "seasonal-summer"
+    assert th.seasonal_info(date(2026, 1, 15), tz_name="America/Sao_Paulo")["id"] == "seasonal-summer"
+    assert th.seasonal_info(date(2026, 1, 15), tz_name="Africa/Johannesburg")["id"] == "seasonal-summer"
+    for south_tz in ("America/Coyhaique", "America/Eirunepe", "Asia/Pontianak", "Pacific/Enderbury"):
+        assert th.seasonal_info(date(2026, 1, 15), tz_name=south_tz)["id"] == "seasonal-summer", south_tz
+    assert th.seasonal_info(date(2026, 1, 15), tz_name="UTC", locale="en-AU")["id"] == "seasonal-summer"
+    assert th.seasonal_info(date(2026, 7, 15), tz_name="Europe/London")["id"] == "seasonal-summer"
+    assert th.seasonal_info(date(2026, 7, 15), tz_name="Pacific/Auckland")["id"] == "seasonal-winter"
+    assert th.seasonal_info(date(2026, 7, 15), tz_name="UTC", dst_south=True)["id"] == "seasonal-winter"
+    assert th.seasonal_info(date(2026, 4, 20), tz_name="America/Chicago")["id"] == "seasonal-spring"
+    assert th.seasonal_info(date(2026, 4, 20), tz_name="Australia/Melbourne")["id"] == "seasonal-autumn"
+    assert th.seasonal_info(date(2026, 10, 10), tz_name="Europe/Berlin")["id"] == "seasonal-autumn"
+    assert th.seasonal_info(date(2026, 10, 10), tz_name="America/Argentina/Buenos_Aires")["id"] == "seasonal-spring"
+
+    # Explicit hemisphere override wins over auto-detection.
+    over = th.seasonal_info(date(2026, 7, 15), tz_name="America/New_York", region="southern")
+    assert over["id"] == "seasonal-winter" and over["hemisphere"] == "southern"
+    assert over["detected_hemisphere"] == "northern"
+
+
+def test_seasonal_calendar_regional_festivals():
+    # Lunar New Year 2026-02-17 in East & SE Asia, regular season elsewhere.
+    for tz in ("Asia/Tokyo", "Asia/Shanghai", "Asia/Seoul", "Asia/Hovd",
+               "Asia/Singapore", "Asia/Ho_Chi_Minh", "Asia/Pontianak"):
+        assert th.seasonal_info(date(2026, 2, 17), tz_name=tz)["id"] == "seasonal-lunar-new-year", tz
+    assert th.seasonal_info(date(2026, 2, 16), tz_name="Asia/Taipei")["id"] == "seasonal-lunar-new-year"
+    assert th.seasonal_info(date(2026, 2, 22), tz_name="UTC", locale="zh-TW")["id"] == "seasonal-lunar-new-year"
+    assert th.seasonal_info(date(2026, 2, 17), tz_name="America/New_York")["id"] == "seasonal-winter"
+    assert th.seasonal_info(date(2026, 2, 17), tz_name="Australia/Sydney")["id"] == "seasonal-summer"
+
+    # Sakura bloom Mar 20 - Apr 15 in East Asia (including BCP-47 extension tags).
+    assert th.seasonal_info(date(2026, 4, 2), tz_name="Asia/Tokyo")["id"] == "seasonal-sakura"
+    assert th.seasonal_info(date(2026, 4, 2), tz_name="Asia/Seoul")["id"] == "seasonal-sakura"
+    assert th.seasonal_info(date(2026, 4, 2), tz_name="UTC", locale="ja-JP")["id"] == "seasonal-sakura"
+    assert th.seasonal_info(date(2026, 4, 2), tz_name="UTC", locale="ja-u-ca-japanese")["id"] == "seasonal-sakura"
+    assert th.seasonal_info(date(2026, 4, 2), tz_name="America/New_York")["id"] == "seasonal-spring"
+
+    # Diwali in South Asia (2026-11-08, 2027-10-29 overriding Halloween, 2039-11-15 Adhika Masa year).
+    assert th.seasonal_info(date(2026, 11, 8), tz_name="Asia/Kolkata")["id"] == "seasonal-diwali"
+    assert th.seasonal_info(date(2026, 11, 8), tz_name="Asia/Singapore")["id"] == "seasonal-diwali"
+    assert th.seasonal_info(date(2026, 11, 8), tz_name="UTC", locale="hi-IN")["id"] == "seasonal-diwali"
+    assert th.seasonal_info(date(2027, 10, 29), tz_name="Asia/Kolkata")["id"] == "seasonal-diwali"
+    assert th.seasonal_info(date(2027, 10, 29), tz_name="America/New_York")["id"] == "seasonal-halloween"
+    assert th.seasonal_info(date(2039, 11, 15), tz_name="Asia/Kolkata")["id"] == "seasonal-diwali"
+    assert th.seasonal_info(date(2039, 10, 17), tz_name="Asia/Kolkata")["id"] == "seasonal-autumn"
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_boot_applies_christmas_on_dec_25_and_rotates_by_location():
+    run_node(r"""
+// Verify offline privacy: seasonal resolution must never call network or geolocation APIs.
+let netCalls=0, geoCalls=0;
+globalThis.fetch=()=>{ netCalls++; throw new Error('unexpected fetch'); };
+globalThis.XMLHttpRequest=function(){ netCalls++; throw new Error('unexpected xhr'); };
+Object.defineProperty(globalThis,'navigator',{configurable:true,value:{
+  language:'en-US',
+  geolocation:{
+    getCurrentPosition(){ geoCalls++; throw new Error('unexpected geolocation'); },
+    watchPosition(){ geoCalls++; throw new Error('unexpected geolocation'); }
+  }
+}});
+const docListeners={};
+globalThis.document.hidden=false;
+globalThis.document.addEventListener=(ev,fn)=>{ (docListeners[ev]||(docListeners[ev]=[])).push(fn); };
+
+// 1. Dec 25 defaults to Christmas Hearth everywhere without writing storage.
+globalThis.__ROMARR_NOW__='2026-12-25';
+globalThis.__ROMARR_TZ__='America/New_York';
+boot();
+assert.equal(ROMTHEME.isSeasonal(),true);
+assert.equal(attrs['data-theme-pack'],'seasonal-christmas');
+assert.equal(ROMTHEME.pack().name,'Christmas Hearth');
+assert.equal(ROMTHEME.seasonal().occasion,'Christmas');
+assert.equal(store['romarr.theme'],undefined);
+assert.equal(store['romarr.accent'],undefined);
+assert.equal(store['romarr.themePack'],undefined);
+
+// 1b. Calendar rollover on an open implicit-default tab refreshes the active pack,
+//     while keeping an active editor preview intact until endPreview().
+globalThis.__ROMARR_NOW__='2026-12-27';
+assert.equal(ROMTHEME.seasonal().id,'seasonal-winter');
+assert.equal(attrs['data-theme-pack'],'seasonal-winter');
+assert.equal(ROMTHEME.preview(PACK),true);
+assert.equal(attrs['data-theme-pack'],'night');
+globalThis.__ROMARR_NOW__='2026-12-31';
+(docListeners.visibilitychange||[]).forEach(fn=>fn());
+assert.equal(attrs['data-theme-pack'],'night');
+ROMTHEME.endPreview();
+assert.equal(attrs['data-theme-pack'],'seasonal-new-year');
+// Cross-tab storage write disables implicit seasonal repaints immediately.
+store['romarr.theme']='light';
+globalThis.__ROMARR_NOW__='2026-07-15';
+(docListeners.visibilitychange||[]).forEach(fn=>fn());
+assert.equal(ROMTHEME.isSeasonal(),false);
+assert.equal(attrs['data-theme-pack'],'seasonal-new-year');
+ROMTHEME.setSeasonRegion('southern');
+assert.equal(attrs['data-theme-pack'],'seasonal-new-year');
+ROMTHEME.setSeasonRegion('auto');
+delete store['romarr.theme'];
+globalThis.__ROMARR_NOW__='2026-12-25';
+boot();
+assert.equal(attrs['data-theme-pack'],'seasonal-christmas');
+
+// 2. Southern Hemisphere gets Christmas on Dec 25, Winter on Jul 15.
+globalThis.__ROMARR_TZ__='Australia/Sydney';
+boot();
+assert.equal(attrs['data-theme-pack'],'seasonal-christmas');
+assert.equal(ROMTHEME.seasonal().hemisphere,'southern');
+
+globalThis.__ROMARR_NOW__='2026-07-15';
+boot();
+assert.equal(attrs['data-theme-pack'],'seasonal-winter');
+assert.equal(ROMTHEME.seasonal().occasion,'Winter');
+
+// 3. Northern Hemisphere gets Summer on Jul 15, and hemisphere override flips live.
+globalThis.__ROMARR_TZ__='America/New_York';
+boot();
+assert.equal(attrs['data-theme-pack'],'seasonal-summer');
+assert.equal(ROMTHEME.setSeasonRegion('southern'),'southern');
+assert.equal(store['romarr.seasonRegion'],'southern');
+assert.equal(attrs['data-theme-pack'],'seasonal-winter');
+assert.equal(ROMTHEME.isSeasonal(),true);
+assert.equal(store['romarr.themePack'],undefined);
+// Unknown region values reset cleanly to auto.
+assert.equal(ROMTHEME.setSeasonRegion('mars'),'auto');
+assert.equal(store['romarr.seasonRegion'],undefined);
+assert.equal(attrs['data-theme-pack'],'seasonal-summer');
+
+// 4. Regional festivals in East & South Asia.
+globalThis.__ROMARR_NOW__='2026-02-17';
+globalThis.__ROMARR_TZ__='Asia/Tokyo';
+boot();
+assert.equal(attrs['data-theme-pack'],'seasonal-lunar-new-year');
+
+globalThis.__ROMARR_NOW__='2026-04-02';
+boot();
+assert.equal(attrs['data-theme-pack'],'seasonal-sakura');
+
+globalThis.__ROMARR_NOW__='2026-11-08';
+globalThis.__ROMARR_TZ__='Asia/Kolkata';
+boot();
+assert.equal(attrs['data-theme-pack'],'seasonal-diwali');
+
+// 5. Locale fallback when timezone is UTC (including BCP-47 extension tags).
+globalThis.__ROMARR_NOW__='2026-01-15';
+globalThis.__ROMARR_TZ__='UTC';
+globalThis.__ROMARR_LOCALE__='en-NZ';
+boot();
+assert.equal(attrs['data-theme-pack'],'seasonal-summer');
+
+globalThis.__ROMARR_NOW__='2026-04-02';
+globalThis.__ROMARR_LOCALE__='ja-u-ca-japanese';
+boot();
+assert.equal(attrs['data-theme-pack'],'seasonal-sakura');
+
+// 6. Explicit user theme stays untouched on Christmas, and useSeasonal() restores it.
+globalThis.__ROMARR_NOW__='2026-12-25';
+globalThis.__ROMARR_TZ__='America/New_York';
+store['romarr.theme']='light';
+store['romarr.accent']='#5aa2f0';
+boot();
+assert.equal(ROMTHEME.isSeasonal(),false);
+assert.equal(attrs['data-theme'],'light');
+assert.equal(attrs['data-theme-pack'],undefined);
+assert.equal(ROMTHEME.useSeasonal(),true);
+assert.equal(ROMTHEME.isSeasonal(),true);
+assert.equal(attrs['data-theme-pack'],'seasonal-christmas');
+assert.equal(store['romarr.theme'],undefined);
+assert.equal(store['romarr.themePack'],undefined);
+assert.equal(netCalls,0);
+assert.equal(geoCalls,0);
+""")
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_themes_page_shows_seasonal_controls_and_seasonal_filter():
+    run_page(r"""
+(async()=>{
+  let region='auto', seasonalOn=true;
+  ROMTHEME.isSeasonal=()=>seasonalOn;
+  ROMTHEME.seasonRegion=()=>region;
+  ROMTHEME.seasonal=()=>({id:'seasonal-christmas',name:'Christmas Hearth',
+    occasion:'Christmas',scope:'global',hemisphere:region==='southern'?'southern':'northern',
+    detectedHemisphere:'northern',region,active:seasonalOn});
+  ROMTHEME.setSeasonRegion=r=>{region=r;calls.push(['region',r]);return r;};
+  ROMTHEME.useSeasonal=()=>{seasonalOn=true;calls.push(['useSeasonal']);return true;};
+  PACK=LISTING.builtin.find(t=>t.id==='seasonal-christmas');
+
+  await RENDER.themes();
+  let html=$('#page').innerHTML;
+  assert.ok(html.includes('id="t-seasonal"'));
+  assert.ok(html.includes('Christmas Hearth'));
+  assert.ok(html.includes('data-tfilter="seasonal"'));
+  assert.ok(html.includes('Pin theme'));
+  assert.equal((html.match(/>Active</g)||[]).length,1);
+
+  // Filter to seasonal themes only.
+  THEME_ED.filter='seasonal';
+  await RENDER.themes();
+  html=$('#page').innerHTML;
+  assert.equal((html.match(/class="pcard theme-card/g)||[]).length,10);
+  assert.ok(html.includes('<h4>Christmas Hearth'));
+  assert.ok(!html.includes('<h4>Midnight'));
+
+  // When a manual theme is active, the Use seasonal default button appears.
+  seasonalOn=false;
+  PACK=LISTING.builtin.find(t=>t.id==='midnight');
+  THEME_ED.filter='all';
+  await RENDER.themes();
+  html=$('#page').innerHTML;
+  assert.ok(html.includes('id="t-season-use"'));
+  $('#t-season-use').onclick();
+  assert.ok(calls.some(c=>Array.isArray(c)&&c[0]==='useSeasonal'));
+  $('#t-season-region').value='southern';
+  $('#t-season-region').onchange();
+  assert.ok(calls.some(c=>Array.isArray(c)&&c[0]==='region'&&c[1]==='southern'));
+})().catch(e=>{console.error(e);process.exit(1);});
+""")

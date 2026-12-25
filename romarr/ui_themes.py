@@ -31,6 +31,7 @@ the mode and accent already are.
 from __future__ import annotations
 
 import colorsys
+from datetime import date, datetime
 import json
 import re
 from html import escape
@@ -91,6 +92,15 @@ CHOICES = {"font": FONTS, "style": STYLES, "texture": TEXTURES}
 FIELDS = ("romarr_theme", "id", "name", "author", "description", "base",
           "radius", "font", "style", "texture", "colors")
 REQUIRED = ("romarr_theme", "id", "name", "base", "colors")
+
+from .ui_themes_seasonal import (
+    SEASON_REGIONS,
+    SEASONAL_IDS,
+    build_seasonal_info,
+    detect_festivals,
+    detect_hemisphere,
+    seasonal_rules_payload,
+)
 
 # Text and the surface it sits on, with the contrast each must clear. Body text
 # gets WCAG AA (4.5:1); muted text and status colours, which are never the only
@@ -334,12 +344,68 @@ def dumps(theme: dict[str, Any]) -> str:
 
 
 def fresh_default() -> dict[str, Any] | None:
-    """The shipped default, absent if the local pack cannot validate."""
+    """The shipped fallback default, absent if the local pack cannot validate."""
     try:
         theme = parse((THEME_DIR / "sauron.json").read_bytes())
     except (OSError, ThemeError):
         return None
     return theme if theme["id"] == "sauron" else None
+
+
+def seasonal_packs() -> dict[str, dict[str, Any]]:
+    """Every validated seasonal theme shipped in ``romarr/themes``."""
+    out: dict[str, dict[str, Any]] = {}
+    for ident in SEASONAL_IDS:
+        try:
+            theme = parse((THEME_DIR / f"{ident}.json").read_bytes())
+        except (OSError, ThemeError):
+            continue
+        if theme["id"] == ident:
+            out[ident] = theme
+    return out
+
+
+def seasonal_info(when: date | datetime | None = None, *,
+                  tz_name: str = "", locale: str = "",
+                  region: str = "auto", dst_south: bool = False) -> dict[str, Any]:
+    """Which seasonal theme applies for ``when`` and location metadata."""
+    return build_seasonal_info(
+        when, tz_name=tz_name, locale=locale, region=region,
+        dst_south=dst_south, load_packs=seasonal_packs,
+        load_fallback=fresh_default,
+    )
+
+
+def seasonal_default(when: date | datetime | None = None, *,
+                     tz_name: str = "", locale: str = "",
+                     region: str = "auto", dst_south: bool = False) -> dict[str, Any] | None:
+    """The validated seasonal theme pack for ``when`` and location, or Sauron."""
+    info = seasonal_info(when, tz_name=tz_name, locale=locale,
+                         region=region, dst_south=dst_south)
+    return seasonal_packs().get(info["id"]) or fresh_default()
+
+
+def _compact_pack(theme: dict[str, Any]) -> dict[str, Any]:
+    """Minimal validated pack fields needed by the head boot script."""
+    out: dict[str, Any] = {
+        "id": theme["id"],
+        "name": theme["name"],
+        "base": theme["base"],
+        "radius": theme.get("radius", "default"),
+        "colors": dict(theme["colors"]),
+    }
+    for field in CHOICES:
+        if field in theme:
+            out[field] = theme[field]
+    return out
+
+
+def seasonal_bundle() -> dict[str, Any]:
+    """Compact seasonal packs and location rules embedded in the head script."""
+    return {
+        "packs": {tid: _compact_pack(pack) for tid, pack in seasonal_packs().items()},
+        "rules": seasonal_rules_payload(),
+    }
 
 
 def builtin() -> list[dict[str, Any]]:
@@ -381,6 +447,7 @@ def custom(settings: dict[str, Any]) -> list[dict[str, Any]]:
 def listing(settings: dict[str, Any]) -> dict[str, Any]:
     """What the Themes page shows: both lists, and the format's vocabulary."""
     plain = set(BASES)
+    seasonal = set(SEASONAL_IDS)
     return {
         "schema": SCHEMA,
         "tokens": [{"id": t, "label": TOKEN_LABELS[t]} for t in TOKENS],
@@ -391,11 +458,17 @@ def listing(settings: dict[str, Any]) -> dict[str, Any]:
                         CHOICES.items(),
                         (FONT_LABELS, STYLE_LABELS, TEXTURE_LABELS))},
         "max_custom": MAX_CUSTOM,
+        "seasonal": {
+            "ids": list(SEASONAL_IDS),
+            "regions": list(SEASON_REGIONS),
+            "current": seasonal_info(),
+        },
         # "plain" marks the stylesheet's own modes: applying one clears any
         # theme rather than writing its colours inline.
-        "builtin": [dict(t, source="builtin", plain=t["id"] in plain)
+        "builtin": [dict(t, source="builtin", plain=t["id"] in plain,
+                         seasonal=t["id"] in seasonal)
                     for t in builtin()],
-        "custom": [dict(t, source="custom", plain=False)
+        "custom": [dict(t, source="custom", plain=False, seasonal=False)
                    for t in custom(settings)],
     }
 
