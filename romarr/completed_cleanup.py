@@ -16,22 +16,25 @@ from collections.abc import Iterable
 from pathlib import Path
 
 _MOUNTINFO_PATH = Path("/proc/self/mountinfo")
-_OCTAL_ESCAPE_RE = re.compile(r"\\([0-7]{3})")
+_OCTAL_ESCAPE_BYTES_RE = re.compile(rb"\\([0-7]{3})")
 
 
-def _unescape_mount_path(raw: str) -> str:
-    return _OCTAL_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 8)), raw)
+def _unescape_mount_path(raw: bytes) -> str:
+    unescaped = _OCTAL_ESCAPE_BYTES_RE.sub(lambda m: bytes([int(m.group(1), 8)]), raw)
+    return os.fsdecode(unescaped)
 
 
 def _linux_mount_points() -> list[Path] | None:
     """Return all active mount targets from /proc/self/mountinfo, or None if unreadable."""
     try:
-        lines = _MOUNTINFO_PATH.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+        raw = _MOUNTINFO_PATH.read_bytes()
     except OSError:
         return None
     mounts: list[Path] = []
-    for line in lines:
-        fields = line.split(" ")
+    for line in raw.split(b"\n"):
+        if not line:
+            continue
+        fields = line.split(b" ")
         if len(fields) >= 5:
             mounts.append(Path(_unescape_mount_path(fields[4])).resolve())
     return mounts
