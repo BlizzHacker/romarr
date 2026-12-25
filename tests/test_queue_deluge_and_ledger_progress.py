@@ -7,10 +7,11 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+import requests
 
-from romarr import ui
+from romarr import downloaders, ui
 from romarr.app import QueueItem, ROMarr
-from romarr.downloaders import Deluge, DelugeConfig, HubConfig, HubDownloader
+from romarr.downloaders import Deluge, DelugeConfig, HubConfig, HubDownloader, _without_url_secrets
 from romarr.queue_progress import annotate
 from romarr.store import SeerrRequest, now_iso
 
@@ -65,6 +66,36 @@ def test_deluge_reports_progress_and_signs_in_once():
 
 def test_deluge_with_a_wrong_password_reports_nothing():
     assert deluge(FakeDeluge({A: {"progress": 1}}, password="other")).progress() == {}
+
+
+def test_signing_in_to_deluge_shares_the_queues_deadline(monkeypatch):
+    """Each call gets only the time the ones before it left."""
+    now, given = [100.0], []
+    monkeypatch.setattr(downloaders, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    session = FakeDeluge({A: {"progress": 1}})
+    answer = session.post
+
+    def slow(url, data, headers, timeout):
+        """Take 0.8 seconds over every call."""
+        given.append(round(timeout, 1))
+        now[0] += 0.8
+        return answer(url, data, headers, timeout)
+
+    session.post = slow
+    with pytest.raises(requests.Timeout):
+        deluge(session).progress(deadline=102.0)
+    assert given == [2.0, 1.2, 0.4]
+
+
+@pytest.mark.parametrize("text, left", [
+    ("HTTPConnectionPool(host='h', port=1): Max retries exceeded with url: /file?apikey=SECRET (Caused by X)",
+     "HTTPConnectionPool(host='h', port=1): Max retries exceeded with url: /file (Caused by X)"),
+    ("404 for url: https://u:SECRET@h.example/a/b?token=SECRET&x=1", "404 for url: https://h.example/a/b"),
+    ("refused '/dl?SECRET'", "refused '/dl'"),
+    ("Is the disk full? Check it", "Is the disk full? Check it"),
+])
+def test_a_failure_shows_no_url_secrets(text, left):
+    assert _without_url_secrets(text) == left
 
 
 def hub_client(tmp_path, *jobs):

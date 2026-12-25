@@ -1666,7 +1666,14 @@ class Deluge:
     def configured(self) -> bool:
         return bool(self._config.base_url)
 
-    def _call(self, method: str, params: list, *, _timeout: float | None = None) -> dict:
+    def _call(self, method: str, params: list, *, _timeout: float | None = None,
+              _deadline: float | None = None) -> dict:
+        """One RPC. `_deadline` is a monotonic time that several calls share;
+        once it has passed nothing is sent and `requests.Timeout` is raised."""
+        if _deadline is not None:
+            _timeout = _deadline - time.monotonic()
+            if _timeout <= 0:
+                raise requests.Timeout("out of time for Deluge")
         self._id += 1
         url = self._config.base_url.rstrip("/") + self.RPC_PATH
         req_timeout = (self._config.timeout if _timeout is None
@@ -1681,20 +1688,21 @@ class Deluge:
         except Exception:
             return {}
 
-    def _ready(self, *, _timeout: float | None = None) -> bool:
-        if not self._call("auth.login", [self._config.password], _timeout=_timeout).get("result"):
+    def _ready(self, *, _timeout: float | None = None, _deadline: float | None = None) -> bool:
+        limit = {"_timeout": _timeout} if _deadline is None else {"_deadline": _deadline}
+        if not self._call("auth.login", [self._config.password], **limit).get("result"):
             self.last_error = "Deluge rejected the WebUI password"
             log.warning("Deluge rejected the WebUI password")
             return False
-        if self._call("web.connected", [], _timeout=_timeout).get("result"):
+        if self._call("web.connected", [], **limit).get("result"):
             return True
-        hosts = self._call("web.get_hosts", [], _timeout=_timeout).get("result") or []
+        hosts = self._call("web.get_hosts", [], **limit).get("result") or []
         if not hosts:
             self.last_error = "Deluge WebUI is not attached to a daemon"
             log.warning("Deluge WebUI is not attached to a daemon and knows "
                         "no hosts to attach to")
             return False
-        return bool(self._call("web.connect", [hosts[0][0]], _timeout=_timeout).get("result", True))
+        return bool(self._call("web.connect", [hosts[0][0]], **limit).get("result", True))
 
     def reachable(self) -> bool:
         try:
@@ -1800,7 +1808,10 @@ class Deluge:
                      "moving": "downloaded", "seeding": "downloaded", "error": "error"}
 
     def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
-        """Read progress of our torrents within the queue's shared deadline."""
+        """Read progress of our torrents within the queue's shared deadline.
+
+        Raises `requests.Timeout` when the time runs out between two calls.
+        """
         import math
 
         if not self.configured:
@@ -1813,13 +1824,13 @@ class Deluge:
             result = self._call(
                 "core.get_torrents_status",
                 [{}, ["state", "progress", "eta", "download_payload_rate", "label", "message"]],
-                _timeout=deadline - time.monotonic()).get("result")
+                _deadline=deadline).get("result")
             return result if isinstance(result, dict) else None
 
         # The login lasts, so sign in again only when Deluge wants it.
         torrents = read()
         if torrents is None:
-            if not self._ready(_timeout=deadline - time.monotonic()):
+            if not self._ready(_deadline=deadline):
                 return {}
             torrents = read() or {}
         category = (self._config.category or "").strip()
@@ -5343,9 +5354,13 @@ _LEDGER_FETCHING: set[tuple] = set()
 
 
 def _without_url_secrets(text: str) -> str:
-    """`text` with the login and query string cut from every URL in it."""
+    """`text` with the login and query string cut from every URL in it.
+
+    A refused connection names only the path ("with url: /file?apikey=..."),
+    so a query is cut after any path, not only after a whole address.
+    """
     text = re.sub(r"(?i)(https?://)[^/\s'\"@]*@", r"\1", text)
-    return re.sub(r"(?i)(https?://[^\s'\"?]*)\?[^\s'\"]*", r"\1", text)
+    return re.sub(r"(/[^\s'\"?]*)\?[^\s'\"]+", r"\1", text)
 
 
 def _ledger_key(row: dict) -> tuple:

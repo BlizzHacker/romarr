@@ -6205,22 +6205,42 @@ class ROMarr:
             extra["external_request_id"] = request_id
             self.store.update_seerr_request(request_id, status="searching",
                                             only_if_not_cancelled=True)
+        with self._lock:
+            before = list(self.queue)
         result = {"ok": False, "error": "the search stopped unexpectedly"}
         try:
             result = self.request(first.game, first.platform, **extra)
         finally:
             if not result.get("ok"):
-                self._keep_failure(first, request_id, str(result.get("error") or first.detail))
+                self._keep_failure(first, request_id, str(result.get("error") or first.detail), before)
         return result
 
-    def _keep_failure(self, row: QueueItem, request_id: str, error: str) -> None:
-        """Put a failed row back, and fail its request, if its retry recorded neither."""
+    def _keep_failure(self, row: QueueItem, request_id: str, error: str,
+                      before: list[QueueItem]) -> None:
+        """Put a failed row back, and fail its request, if its retry recorded neither.
+
+        `before` is the queue as the search began. A failed row already there
+        is an older failure, and a row answering another outside request says
+        nothing about this one, so neither counts as this retry's outcome.
+        """
         key = (row.game.casefold(), row.platform)
+
+        def is_outcome(q: QueueItem) -> bool:
+            """Whether this queue row already says how the retry ended."""
+            if (q.game.casefold(), q.platform) != key or q.state == "imported":
+                return False
+            if request_id and q.external_request_id != request_id:
+                return False
+            # By object: a new failure can take over an older row's id.
+            return q.state != "failed" or not any(q is old for old in before)
+
         with self._lock:
-            recorded = any((q.game.casefold(), q.platform) == key and q.state != "imported"
-                           for q in self.queue)
+            recorded = any(map(is_outcome, self.queue))
         if not recorded:
             row.detail = error
+            if request_id:
+                # The next retry must still answer the request this one carried.
+                row.external_request_id = request_id
             self.store.enqueue(row)
         if request_id:
             request = self.store.get_seerr_request(request_id)

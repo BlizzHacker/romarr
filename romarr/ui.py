@@ -5292,8 +5292,11 @@ RENDER.missing=async()=>{
   if(searchPicked) searchPicked.onclick=()=>{
     const items=selBoxes.filter(cb=>cb.checked).map(cb=>({game:cb.dataset.game,platform:cb.dataset.platform||''}));
     if(!items.length) return;
-    selBoxes.forEach(cb=>{cb.checked=false;}); lastSelIdx=null; syncSel();
-    return startBulkSearch('missing',{scope:'wanted-selected',items});
+    const picked=selBoxes.filter(cb=>cb.checked);
+    // Kept until ROMarr takes the job, so a refusal costs nobody their ticks.
+    return startBulkSearch('missing',{scope:'wanted-selected',items},()=>{
+      picked.forEach(cb=>{cb.checked=false;}); lastSelIdx=null; syncSel();
+    });
   };
   if(typeof showBulkSearch==='function') showBulkSearch('missing');
   if(bulkDrop) bulkDrop.onclick=async()=>{
@@ -5315,10 +5318,14 @@ RENDER.missing=async()=>{
     else { bulkDrop.disabled=false; syncSel(); toast((r&&r.error)||'Could not remove selected items'); }
   };
   const b=$('#w-all'); if(b) b.onclick=async()=>{
-    b.disabled=true; b.textContent='Searching…';
-    const r=await j('/api/v1/command',{method:'POST',
-      headers:{'content-type':'application/json'},
-      body:JSON.stringify({name:'MissingGameSearch'})});
+    // The bulk search's status must not enable this again while it runs.
+    b.disabled=true; b.dataset.pending='1'; b.textContent='Searching…';
+    let r;
+    try{
+      r=await j('/api/v1/command',{method:'POST',
+        headers:{'content-type':'application/json'},
+        body:JSON.stringify({name:'MissingGameSearch'})});
+    }finally{ delete b.dataset.pending; }
     if(version!==pageVersion||activePage!=='missing')return;
     toast(r.error||`Searched ${r.searched??0}, grabbed ${r.grabbed??0}`);
     go('missing'); refreshCounts();
@@ -10590,11 +10597,12 @@ RENDER.soundtracks=async()=>{
 // "Retry failed", "Search failed" and "Search selected" share one background
 // job. Its progress shows on both the Queue and Wanted pages.
 let bulkSearchRun=0, bulkSearchTimer=null;
-async function startBulkSearch(page,body){
+async function startBulkSearch(page,body,started=()=>{}){
   const here=samePage();
   const r=await outcome(j('/api/v1/search/bulk',{method:'POST',headers:{'content-type':'application/json'},
     body:JSON.stringify(body)}),r=>r.message,'The search did not start.');
   if(!r||!here()) return;
+  started();
   if(r.searching) showBulkSearch(page,true); else go(page);
 }
 async function showBulkSearch(page,started=false){
@@ -10606,7 +10614,7 @@ async function showBulkSearch(page,started=false){
     const box=$('#bulk-search');
     if(run!==bulkSearchRun||version!==pageVersion||activePage!==page||!box) return;
     if(s){
-      document.querySelectorAll('[data-bulkstart]').forEach(b=>{b.disabled=!!s.running;});
+      document.querySelectorAll('[data-bulkstart]').forEach(b=>{b.disabled=!!s.running||!!b.dataset.pending;});
       if(!s.running){
         box.innerHTML='';
         if(!seen) return;

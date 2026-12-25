@@ -213,6 +213,51 @@ def test_a_refusal_that_left_no_row_puts_the_old_one_back(service, monkeypatch, 
         (row.id, "failed", "Torrent privacy is unknown.")]
 
 
+def outside_request(service, name):
+    """An outside request for Chrono Trigger that failed."""
+    service.store.put_seerr_request(SeerrRequest(
+        external_request_id=name, name="Chrono Trigger", game="Chrono Trigger",
+        platform="snes", status="failed"))
+
+
+def test_a_refused_retry_keeps_its_row_beside_another_requests_row(service, monkeypatch):
+    record_requests(monkeypatch, service, {"ok": False, "error": "busy"})
+    for name in ("req-a", "req-b"):
+        outside_request(service, name)
+    service.queue = [failed("Chrono Trigger", external_request_id="req-a"),
+                     failed("Chrono Trigger", external_request_id="req-b")]
+    service.start_bulk_search("queue-failed")
+    finish(service)
+    assert sorted(q.external_request_id for q in service.queue) == ["req-a", "req-b"]
+
+
+def test_a_restored_row_still_answers_the_request_its_retry_carried(service, monkeypatch):
+    asked = record_requests(monkeypatch, service, {"ok": False, "error": "busy"})
+    outside_request(service, "req-a")
+    service.queue = [failed("Chrono Trigger"),
+                     failed("Chrono Trigger", external_request_id="req-a")]
+    service.start_bulk_search("queue-failed")
+    finish(service)
+    assert [q.external_request_id for q in service.queue] == ["req-a"]
+    service.start_bulk_search("queue-failed")
+    finish(service)
+    assert [request for _game, _platform, request in asked] == ["req-a", "req-a"]
+
+
+def test_a_new_failure_under_an_older_rows_id_is_not_doubled(service, monkeypatch):
+    old, retried = failed("Chrono Trigger"), failed("Chrono Trigger", release="CT (Bad)")
+    service.queue = [old, retried]
+
+    def request(game, platform, external_request_id=""):
+        """Find nothing, and record it as the real search does."""
+        service.store.enqueue_search_failure(failed(game, platform))
+        return {"ok": False, "error": "no usable release"}
+
+    monkeypatch.setattr(service, "request", request)
+    service.queue_action(-1, "retry", retried.id)
+    assert [q.id for q in service.queue] == [old.id]
+
+
 def test_a_crashed_search_keeps_the_row(service, monkeypatch):
     def boom(*_a, **_kw):
         raise RuntimeError("indexer exploded")
@@ -311,7 +356,7 @@ def test_progress_is_drawn_escaped_and_the_page_redrawn_at_the_end():
     script = r"""
       const assert=require('node:assert/strict');
       let activePage='queue',pageVersion=1; const toasts=[],went=[],later=[];
-      const box={innerHTML:''},stop={},start={disabled:false};
+      const box={innerHTML:''},stop={},start={disabled:false,dataset:{}};
       const $=s=>s==='#bulk-search'?box:s==='#bulk-stop'?stop:null;
       const document={querySelectorAll:s=>s==='[data-bulkstart]'?[start]:[]};
       const esc=s=>String(s).replace(/</g,'&lt;'), toast=m=>toasts.push(m), go=p=>went.push(p);
@@ -327,6 +372,39 @@ def test_progress_is_drawn_escaped_and_the_page_redrawn_at_the_end():
         await later.shift()();
         assert.deepEqual(toasts,['Searched 3']); assert.deepEqual(went,['queue']);
         assert.equal(start.disabled,false); assert.equal(later.length,0);
+        // Search All is still running its own command: idle status leaves it off.
+        start.disabled=true; start.dataset.pending='1'; answers.push({running:false});
+        await showBulkSearch('queue');
+        assert.equal(start.disabled,true);
+        console.log('checks finished');
+      })().catch(e=>{console.error(e);process.exit(1);});
+    """
+    result = subprocess.run([node, "-e", script], capture_output=True, text=True,
+                            encoding="utf-8", timeout=20, check=False)
+    assert result.returncode == 0 and "checks finished" in result.stdout, result.stderr
+
+
+def test_ticks_are_cleared_only_once_the_search_has_started():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node is needed to drive the button")
+    js = ui.JS
+    start = js[js.index("async function startBulkSearch("):js.index("async function showBulkSearch(")]
+    handler = js[js.index("if(searchPicked) searchPicked.onclick"):js.index(
+        "if(typeof showBulkSearch==='function') showBulkSearch('missing');")]
+    script = r"""
+      const assert=require('node:assert/strict');
+      const box=game=>({checked:true,dataset:{game,platform:'snes'}});
+      const selBoxes=[box('A'),box('B')], searchPicked={}; let lastSelIdx=0, shown=0;
+      const syncSel=()=>{}, samePage=()=>()=>true, showBulkSearch=()=>{shown++;}, go=()=>{};
+      const j=async()=>answers.shift(), outcome=async p=>{const r=await p; return r&&r.ok?r:null;};
+      const answers=[{ok:false,error:'A bulk search is already running.'},{ok:true,searching:2}];
+    """ + start + handler + r"""
+      (async()=>{
+        await searchPicked.onclick();
+        assert.ok(selBoxes.every(b=>b.checked)); assert.equal(shown,0);
+        await searchPicked.onclick();
+        assert.ok(selBoxes.every(b=>!b.checked)); assert.equal(shown,1);
         console.log('checks finished');
       })().catch(e=>{console.error(e);process.exit(1);});
     """
