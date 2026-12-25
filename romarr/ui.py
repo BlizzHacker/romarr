@@ -10641,7 +10641,8 @@ async function showBulkSearch(page,started=false){
 // What a download client says about a row, where its state alone would not.
 function queueDownload(i){
   const word={queuedDL:'Waiting to start',pausedDL:'Paused in the download client',checkingDL:'Checking files',
-    downloading:'Downloading',downloaded:'Downloaded, waiting for import',error:'Download failed'}[i.dl_state]||'';
+    downloading:'Downloading',queuedPP:'Downloaded, waiting to be unpacked',unpacking:'Checking and unpacking',
+    downloaded:'Downloaded, waiting for import',error:'Download failed'}[i.dl_state]||'';
   const parts=[];
   if(Number.isFinite(i.progress)){
     parts.push(i.progress.toFixed(1)+'%');

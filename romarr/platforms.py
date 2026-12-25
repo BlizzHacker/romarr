@@ -61,10 +61,19 @@ class Platform:
     # same rule in `archives.py` under the same reasoning -- extraction is
     # opt-in per platform, never "expand anything compressed".
     archive_is_the_rom: bool = False
+    # The largest release where one release holds every disc of the game, or 0
+    # where `max_size` covers it. It applies only to a release that names the
+    # system; for any other, one disc stays the most it can plausibly be.
+    max_set_size: int = 0
 
     @property
     def is_disc(self) -> bool:
         return self.media == DISC
+
+    @property
+    def max_release_size(self) -> int:
+        """The largest plausible release of one game, all its discs together."""
+        return max(self.max_size, self.max_set_size)
 
 
 MB = 1024 * 1024
@@ -287,10 +296,13 @@ PLATFORMS: tuple[Platform, ...] = (
     # half of the same console -- 3,406 titles that run on the same hardware
     # and have no folder of their own in RomM. It is claimed here rather than
     # left unresolvable, because the alternative routes it nowhere at all.
+    #
+    # Two-disc games are common (Battlefield 4, 16.8GB), and the longest ones
+    # shipped on four XGD3 discs of 8.7GB each.
     Platform("xbox360", "Xbox 360", (".iso", ".zip", ".7z"),
-             ("xbox360", "x360", "microsoft xbox 360", "xbox 360 digital",
+             ("xbox360", "x360", "xbx360", "microsoft xbox 360", "xbox 360 digital",
               "xbla", "xbox live arcade", "games on demand"),
-             max_size=12 * GB, media=DISC,
+             max_size=12 * GB, max_set_size=36 * GB, media=DISC,
              native_markers=("x360", "xbla")),
     Platform("3do", "3DO Interactive Multiplayer",
              (".chd", ".cue", ".bin", ".iso"),

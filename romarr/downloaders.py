@@ -88,6 +88,59 @@ def _bounded_timeout(base: float, deadline: float | None) -> float | None:
     return max(0.01, min(base_val, remaining))
 
 
+def _finite(value) -> float | None:
+    """`value` as a number, or None when it is not a finite one."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _usenet_job(name: str, state: str, percent: float, *, speed: float = 0,
+                eta: float | None = None, detail: str = "") -> dict:
+    """One Usenet job as the queue page reads it, with its name."""
+    return {"name": name, "progress": round(max(0.0, min(100.0, percent)), 1),
+            "eta": int(eta) if eta and 0 < eta < 8640000 else None,
+            "speed": max(0, int(speed)), "dl_state": state,
+            "dl_detail": _without_url_secrets(detail)[:300]}
+
+
+class _UsenetJobs:
+    """Queue progress and the stall check, for a client that lists its jobs.
+
+    `_jobs` returns every job by id as `_usenet_job` makes it, and raises when
+    the client does not answer.
+    """
+
+    def _jobs(self, deadline: float) -> dict[str, dict]:
+        raise NotImplementedError
+
+    def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
+        """Read progress of our jobs within the queue's shared deadline."""
+        if not self.configured:
+            return {}
+        try:
+            jobs = self._jobs(time.monotonic() + 2 if deadline is None else deadline)
+        except RuntimeError:
+            return {}
+        return {job_id: {key: value for key, value in job.items() if key != "name"}
+                for job_id, job in jobs.items()}
+
+    def active_downloads(self) -> list[dict]:
+        """Every job as the stall check reads it; raises when there is no answer.
+
+        A Usenet job has no seeds to wait for: it runs, waits its turn or
+        fails, and the client says which. So a job that has not failed is
+        alive, whatever its speed.
+        """
+        jobs = self._jobs(time.monotonic() + self._config.timeout)
+        return [{"id": job_id, "name": job["name"], "state": job["dl_state"],
+                 "progress": 0.0 if job["dl_state"] == "error" else job["progress"] / 100,
+                 "worker_active": job["dl_state"] != "error"}
+                for job_id, job in jobs.items()]
+
+
 @dataclass(frozen=True)
 class SabConfig:
     base_url: str
@@ -466,7 +519,7 @@ def _fetch_nzb_for_upload(
     return data
 
 
-class SABnzbd:
+class SABnzbd(_UsenetJobs):
     """SABnzbd, via its api endpoint."""
 
     protocol = "usenet"
@@ -618,6 +671,64 @@ class SABnzbd:
             if str(s.get("status", "")).lower() == "completed"
         ]
 
+    #: SABnzbd's queue states in the words the queue page knows.
+    _QUEUE_STATES = {"downloading": "downloading", "fetching": "downloading",
+                     "queued": "queuedDL", "propagating": "queuedDL", "grabbing": "queuedDL",
+                     "checking": "checkingDL", "paused": "pausedDL"}
+    #: And its history states. Any other one there is a step of unpacking.
+    _HISTORY_STATES = {"queued": "queuedPP", "completed": "downloaded", "failed": "error"}
+
+    @staticmethod
+    def _seconds_left(text) -> int | None:
+        """SABnzbd's "H:MM:SS" or "D:HH:MM:SS" in seconds."""
+        parts = str(text or "").split(":")
+        if not 3 <= len(parts) <= 4 or not all(part.isdecimal() for part in parts):
+            return None
+        days, hours, minutes, seconds = ([0] * (4 - len(parts))) + [int(part) for part in parts]
+        return ((days * 24 + hours) * 60 + minutes) * 60 + seconds
+
+    def _jobs(self, deadline: float) -> dict[str, dict]:
+        """Every job in our category, waiting, running, unpacking or finished.
+
+        SABnzbd moves a job from its queue to its history when the download
+        ends, before it repairs and unpacks it. The queue is read first, so a
+        job that moves between the two reads is still found.
+        """
+        def read(mode: str, **params) -> dict:
+            out = self._call(mode, _timeout=deadline - time.monotonic(),
+                             category=self._config.category, **params)
+            body = (out or {}).get(mode)
+            if not isinstance(body, dict):
+                raise RuntimeError(f"SABnzbd did not give its {mode}")
+            return body
+
+        queue, history = read("queue"), read("history", limit=100)
+        jobs = {}
+        speed = _finite(queue.get("kbpersec")) or 0
+        for slot in queue.get("slots") or []:
+            size = _finite(slot.get("mb")) if isinstance(slot, dict) else None
+            left = _finite(slot.get("mbleft")) if size is not None else None
+            if left is None or not slot.get("nzo_id"):
+                continue
+            state = self._QUEUE_STATES.get(str(slot.get("status") or "").lower(), "unknown")
+            if state == "queuedDL" and queue.get("paused") is True:
+                state = "pausedDL"
+            running = state == "downloading"
+            jobs[str(slot["nzo_id"])] = _usenet_job(
+                str(slot.get("filename") or ""), state, 100 * (size - left) / size if size > 0 else 0,
+                speed=speed * 1024 if running else 0,
+                eta=self._seconds_left(slot.get("timeleft")) if running else None)
+            if running:
+                speed = 0   # One speed for all of SABnzbd, so it is given once.
+        for slot in history.get("slots") or []:
+            if not isinstance(slot, dict) or not slot.get("nzo_id"):
+                continue
+            state = self._HISTORY_STATES.get(str(slot.get("status") or "").lower(), "unpacking")
+            detail = {"unpacking": "action_line", "error": "fail_message"}.get(state, "")
+            jobs[str(slot["nzo_id"])] = _usenet_job(
+                str(slot.get("name") or ""), state, 100, detail=str(slot.get(detail) or ""))
+        return jobs
+
     #: Every missing-articles failure SABnzbd has written since at least 2.3
     #: ("Aborted, cannot be completed", "Download failed - Not on your
     #: server(s)", "Download might fail, only ... available") ends in this
@@ -716,7 +827,7 @@ class NzbgetConfig:
     timeout: int = 30
 
 
-class NZBGet:
+class NZBGet(_UsenetJobs):
     """NZBGet, via its JSON-RPC endpoint."""
 
     protocol = "usenet"
@@ -868,6 +979,65 @@ class NZBGet:
             return False
         self._added.job_id = str(result) if is_int else ""
         return True
+
+    #: NZBGet's group states in the words the queue page knows. Every other
+    #: one is a step of checking and unpacking.
+    _GROUP_STATES = {"QUEUED": "queuedDL", "FETCHING": "queuedDL", "PAUSED": "pausedDL",
+                     "DOWNLOADING": "downloading", "PP_QUEUED": "queuedPP"}
+
+    @staticmethod
+    def _whole(row: dict, field: str) -> int:
+        """A 64-bit value NZBGet splits in two 32-bit halves."""
+        high, low = (int(_finite(row.get(field + half)) or 0) for half in ("Hi", "Lo"))
+        return ((high & 0xFFFFFFFF) << 32) | (low & 0xFFFFFFFF)
+
+    def _jobs(self, deadline: float) -> dict[str, dict]:
+        """Every job, waiting, running, unpacking or finished.
+
+        The history is read last, so a job that finishes between the reads is
+        still found.
+        """
+        def read(method: str, params: list, kind: type):
+            out = self._rpc(method, params, _timeout=deadline - time.monotonic())
+            if not isinstance(out, kind):
+                raise RuntimeError(f"NZBGet did not answer {method}")
+            return out
+
+        status = read("status", [], dict)
+        groups = [row for row in read("listgroups", [0], list) if isinstance(row, dict) and row.get("NZBID")]
+        history = read("history", [False], list)
+        # The 64-bit rate is new in 24.2; older versions give only the other.
+        rate = self._whole(status, "DownloadRate") or _finite(status.get("DownloadRate")) or 0
+        connections = sum(int(_finite(row.get("ActiveDownloads")) or 0) for row in groups)
+        jobs = {}
+        for row in groups:
+            state = self._GROUP_STATES.get(str(row.get("Status") or "").upper(), "unpacking")
+            if state == "queuedDL" and status.get("DownloadPaused") is True:
+                state = "pausedDL"
+            size, left = self._whole(row, "FileSize"), self._whole(row, "RemainingSize")
+            # Files paused inside a job, such as spare par2 files, are not going
+            # to be downloaded. When all that is left is paused, the job is.
+            paused = self._whole(row, "PausedSize")
+            if paused < left:
+                size, left = size - paused, left - paused
+            percent = 100 * (size - left) / size if size > 0 else 0
+            speed = 0
+            if state == "downloading" and connections:
+                speed = rate * int(_finite(row.get("ActiveDownloads")) or 0) / connections
+            elif state in ("queuedPP", "unpacking"):
+                percent = 100
+            jobs[str(row["NZBID"])] = _usenet_job(
+                str(row.get("NZBName") or ""), state, percent, speed=speed,
+                eta=left / speed if speed else None,
+                detail=str(row.get("PostInfoText") or "") if state == "unpacking" else "")
+        for row in history:
+            if isinstance(row, dict) and row.get("NZBID"):
+                result = str(row.get("Status") or "")
+                good = result.upper().startswith("SUCCESS")
+                jobs[str(row["NZBID"])] = _usenet_job(
+                    str(row.get("NZBName") or ""), "downloaded" if good else "error", 100,
+                    detail="" if good else result)
+        return jobs
 
     def completed(self, timeout: float | None = None) -> list[dict]:
         """Finished NZBGet items, shaped like qBittorrent's."""
@@ -1806,6 +1976,29 @@ class Deluge:
     _QUEUE_STATES = {"downloading": "downloading", "allocating": "downloading",
                      "queued": "queuedDL", "paused": "pausedDL", "checking": "checkingDL",
                      "moving": "downloaded", "seeding": "downloaded", "error": "error"}
+
+    def active_downloads(self) -> list[dict]:
+        """Every torrent as the stall check reads it, in qBittorrent's words.
+
+        Raises when Deluge does not answer: an empty list would say that none
+        of its torrents exist, and each one past the stall timeout would be
+        blocklisted while it was still downloading.
+        """
+        if not self._ready():
+            raise RuntimeError(self.last_error or "Deluge is not ready")
+        torrents = self._call("core.get_torrents_status", [
+            {}, ["name", "state", "progress", "download_payload_rate", "num_seeds"]]).get("result")
+        if not isinstance(torrents, dict):
+            raise RuntimeError("Deluge did not list its torrents")
+        return [{
+            "id": str(raw_hash).strip().lower(), "hash": str(raw_hash).strip().lower(),
+            "name": str(row.get("name") or ""),
+            "progress": float(row.get("progress") or 0) / 100,
+            "dlspeed": int(row.get("download_payload_rate") or 0),
+            # Connected seeds, and never the -1 Deluge gives for "not known".
+            "num_seeds": max(0, int(row.get("num_seeds") or 0)),
+            "state": self._QUEUE_STATES.get(str(row.get("state") or "").lower(), "unknown"),
+        } for raw_hash, row in torrents.items() if isinstance(row, dict)]
 
     def progress(self, *, deadline: float | None = None) -> dict[str, dict]:
         """Read progress of our torrents within the queue's shared deadline.

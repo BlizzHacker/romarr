@@ -791,13 +791,33 @@ def _canonical_tokens(raw_tokens: list[str]) -> list[str]:
     return out
 
 
+#: The apostrophe of a possessive or a "n't": "Assassin's", "Don't".
+_APOSTROPHE_RE = re.compile(
+    r"(?<=[A-Za-z])['\u2019\u2018\u00b4`](?=[sStT](?![A-Za-z0-9]))")
+#: A word and the "s" or "t" that a separator parts from it: "Assassin s".
+_PARTED_ENDING_RE = re.compile(r"([^\W_]+)[ ._-]([sStT])(?![A-Za-z0-9])")
+
+
+def _join_parted_endings(core: str, wanted_tokens: list[str]) -> str:
+    """Join "Assassin s" when the wanted name has the word "assassins".
+
+    Release names may put a separator in an apostrophe's place. Only the
+    wanted name tells that from a region letter: "Tetris S" is Tetris, Spain.
+    """
+    return _PARTED_ENDING_RE.sub(
+        lambda m: m[1] + m[2] if _normalise(m[1] + m[2]) in wanted_tokens else m[0], core)
+
+
 def _prepare_core(text: str) -> str:
-    """Return title core after extension, bracket, and article normalisation."""
+    """Return title core after extension, bracket, article and apostrophe normalisation.
+
+    "Assassin's" becomes "Assassins". See `_join_parted_endings` for "Assassin s".
+    """
     without_ext, removed = _strip_extensions(text or "")
     stripped = _strip_brackets(without_ext, _TAG_MARK)
     if not removed:
         stripped, _ = _strip_extensions(stripped, min_len=4)
-    return _strip_articles(stripped)
+    return _APOSTROPHE_RE.sub("", _strip_articles(stripped))
 
 
 _RELEASE_NUMBER_PREFIX_RE = re.compile(r"^\s*\d{1,5}\s+-\s+")
@@ -1136,7 +1156,7 @@ def _alias_tail_has_no_sequel(release_title: str, alias: str) -> bool:
         readings.append(stripped)
     n = len(a_tokens)
     for reading in readings:
-        core = _prepare_core(reading)
+        core = _join_parted_endings(_prepare_core(reading), a_tokens)
         folded = unicodedata.normalize("NFKD", core).encode("ascii", "ignore").decode("ascii")
         r_tokens = _canonical_tokens(_ALPHA_NUM_TOKEN_RE.findall(folded.lower()))
         for start in range(len(r_tokens) - n + 1):
@@ -1169,7 +1189,7 @@ def _read_title(release_title: str, wanted: str) -> tuple[int, str]:
     if not w_tokens:
         return NO_MATCH, ""
 
-    r_core = _prepare_core(release_title)
+    r_core = _join_parted_endings(_prepare_core(release_title), w_tokens)
     r_folded = unicodedata.normalize("NFKD", r_core).encode("ascii", "ignore").decode("ascii")
     r_spans = list(_ALPHA_NUM_TOKEN_RE.finditer(r_folded.lower()))
     r_tokens = _canonical_tokens([m.group(0) for m in r_spans])
@@ -1825,11 +1845,18 @@ def judge(release: Release, wanted: str,
         prof_max = getattr(profile, "max_size_bytes", 0) if profile else 0
         if prof_max > 0:
             if getattr(profile, "_max_size_is_global", False):
-                ceiling = min(platform.max_size, prof_max)
+                ceiling = min(platform.max_release_size, prof_max)
             else:
                 ceiling = prof_max
         else:
-            ceiling = platform.max_size
+            ceiling = platform.max_release_size
+        if platform.max_set_size and not (
+                names_plat or path_confirms_platform
+                or names_platform(release.title, platform.slug)
+                or set(PLATFORM_CATEGORIES.get(platform.slug, ())) & set(release.categories)):
+            # More than one disc has to say which console it is for: a lone
+            # ".iso" is one disc, and a bigger one is usually the PC game.
+            ceiling = min(ceiling, platform.max_size)
         if release.size > ceiling:
             return Judgement(
                 -400,

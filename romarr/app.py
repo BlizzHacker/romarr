@@ -8572,7 +8572,10 @@ class ROMarr:
         # Prefer completed downloads first so an already-finished transfer can
         # be re-queued and imported immediately.
         for client in self.clients:
-            cid = str(getattr(client, "client_id", "") or getattr(client, "name", "") or "")
+            # A block records the configured client's own id; a client that
+            # came from the environment has only a name.
+            cid = str(getattr(client, "romarr_id", "") or getattr(client, "config_id", "")
+                      or getattr(client, "client_id", "") or getattr(client, "name", "") or "")
             if preferred_client and cid and cid != preferred_client:
                 continue
             try:
@@ -8585,9 +8588,14 @@ class ROMarr:
             except Exception as exc:  # noqa: BLE001 - best-effort recovery lookup
                 log.debug("unblock completed lookup failed on %s: %s", cid, exc)
             try:
-                active_fn = getattr(client, "torrents", None)
+                active_fn = (getattr(client, "active_downloads", None)
+                             or getattr(client, "torrents", None))
                 if callable(active_fn):
                     for item in active_fn() or []:
+                        # A failed Usenet job does not start again by itself.
+                        if (isinstance(item, dict) and item.get("state") == "error"
+                                and item.get("worker_active") is False):
+                            continue
                         if isinstance(item, dict) and _matches(item):
                             rid = str(item.get("id") or item.get("hash") or wanted_id or btih).lower()
                             return cid or preferred_client, rid, False
@@ -8613,8 +8621,24 @@ class ROMarr:
             client_id, dl_id, is_completed = self._find_client_download_for_block(entry)
             if client_id and dl_id:
                 with self.store._lock:
+                    def _same_job(q: QueueItem) -> bool:
+                        return (bool(q.download_id) and q.download_id.lower() == dl_id
+                                and (not q.download_client or q.download_client == client_id))
+
+                    # A failed row that was kept in the queue runs again for its own client.
+                    restored = False
+                    for q in self.queue:
+                        if q.state == "failed" and _same_job(q):
+                            q.state, q.detail, q.at = "grabbed", "re-queued after unblock", now_iso()
+                            q.waited_at = q.failure_scope = ""
+                            q.release_fault = q.blocklisted = False
+                            if not q.download_client:
+                                q.download_client = client_id
+                            restored = True
+                    if restored:
+                        self.store.save()
                     already = any(
-                        (q.download_id and q.download_id.lower() == dl_id)
+                        _same_job(q)
                         or (q.release_id and q.release_id == str(entry_id)
                             and q.state in ("queued", "grabbed", "import-review"))
                         for q in self.queue
@@ -10915,7 +10939,7 @@ class ROMarr:
                 # Games here ship as base game, update and DLC packages.
                 "parts": platform.slug in PACKAGE_PLATFORMS,
                 "extensions": list(platform.extensions),
-                "max_size_mb": platform.max_size // (1024 * 1024),
+                "max_size_mb": platform.max_release_size // (1024 * 1024),
                 "play_routes": list(routes.kinds),
                 "players": list(routes.players),
                 "plays": routes.plays_without_downloading,
