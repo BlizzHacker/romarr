@@ -8592,6 +8592,10 @@ class ROMarr:
                              or getattr(client, "torrents", None))
                 if callable(active_fn):
                     for item in active_fn() or []:
+                        # A failed Usenet job does not start again by itself.
+                        if (isinstance(item, dict) and item.get("state") == "error"
+                                and item.get("worker_active") is False):
+                            continue
                         if isinstance(item, dict) and _matches(item):
                             rid = str(item.get("id") or item.get("hash") or wanted_id or btih).lower()
                             return cid or preferred_client, rid, False
@@ -8617,6 +8621,13 @@ class ROMarr:
             client_id, dl_id, is_completed = self._find_client_download_for_block(entry)
             if client_id and dl_id:
                 with self.store._lock:
+                    # A failed row that was kept in the queue runs again.
+                    for q in self.queue:
+                        if q.state == "failed" and q.download_id and q.download_id.lower() == dl_id:
+                            q.state, q.detail, q.at = "grabbed", "re-queued after unblock", now_iso()
+                            q.waited_at = q.failure_scope = ""
+                            q.release_fault = q.blocklisted = False
+                            self.store.save()
                     already = any(
                         (q.download_id and q.download_id.lower() == dl_id)
                         or (q.release_id and q.release_id == str(entry_id)

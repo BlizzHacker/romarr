@@ -95,7 +95,7 @@ def test_sabnzbd_time_left(timeleft, eta):
 
 @pytest.mark.parametrize(("status", "paused", "state"), [
     ("Paused", False, "pausedDL"), ("Queued", True, "pausedDL"), ("Propagating", False, "queuedDL"),
-    ("Fetching", False, "downloading"), ("Something new", False, "unknown")])
+    ("Fetching", False, "downloading"), ("Checking", False, "checkingDL"), ("Something new", False, "unknown")])
 def test_sabnzbd_queue_states(status, paused, state):
     """A paused SABnzbd pauses the jobs waiting in it."""
     assert _sab([_slot(status=status)], paused=paused).progress()["a"]["dl_state"] == state
@@ -127,6 +127,18 @@ def test_nzbget_reports_the_running_job():
     client = _nzbget(listgroups=[_group()], status={"DownloadRateHi": 0, "DownloadRateLo": 10 << 20})
     assert client.progress() == {"7": {"progress": 50.0, "eta": 512, "speed": 10 << 20,
                                        "dl_state": "downloading", "dl_detail": ""}}
+
+
+@pytest.mark.parametrize(("status", "paused", "percent", "eta"), [
+    ("DOWNLOADING", 2 * GB, 50.0, 512),   # Extra par2 files wait, paused, until they are needed.
+    ("PAUSED", 7 * GB, 41.7, None),       # All that is left is paused: not 100 percent.
+])
+def test_nzbget_leaves_out_files_it_has_paused(status, paused, percent, eta):
+    """Percent and time left are about what NZBGet is going to download."""
+    group = _group(status=status, size=12 * GB, left=7 * GB, active=int(status == "DOWNLOADING"),
+                   PausedSizeHi=paused >> 32, PausedSizeLo=paused & 0xFFFFFFFF)
+    job = _nzbget(listgroups=[group], status={"DownloadRate": 10 << 20}).progress()["7"]
+    assert (job["progress"], job["eta"]) == (percent, eta)
 
 
 def test_nzbget_splits_its_speed_between_running_jobs():
@@ -203,3 +215,44 @@ def test_a_long_usenet_job_is_not_stalled(tmp_path, client):
 def test_a_lost_or_failed_usenet_job_still_stalls_out(tmp_path, client):
     """The stall timeout stays the fallback for jobs that are gone."""
     assert _sweep(tmp_path, client).state == "failed"
+
+
+def _unblock(tmp_path, client, rows=()) -> tuple[dict, list[QueueItem]]:
+    """Unblock job 7 and return the outcome and the queue."""
+    service = ROMarr({"ROMARR_DATA": str(tmp_path / "state.json")})
+    service.clients, service.queue = [client], list(rows)
+    service.block_id("nzbgeek|forza|1", title="Forza", reason="stalled", game="Forza",
+                     platform="xbox360", download_client="nzb", download_id="7")
+    return service.unblock_and_recover("nzbgeek|forza|1"), service.queue
+
+
+@pytest.mark.parametrize("client", [
+    _sab([], [{"nzo_id": "7", "status": "Failed", "fail_message": "disk full"}]),
+    _nzbget(listgroups=[], history=[{"NZBID": 7, "Status": "FAILURE/PAR"}]),
+], ids=["sab", "nzbget"])
+def test_unblocking_a_failed_usenet_job_searches_again(tmp_path, client):
+    """A failed job does not start again by itself, so there is nothing to go back to."""
+    outcome, queue = _unblock(tmp_path, client)
+    assert outcome["wanted"] and not outcome["requeued"]
+    assert queue == []
+
+
+def test_unblocking_restores_the_failed_row_that_was_kept(tmp_path):
+    """With failed rows kept in the queue, the one for this download runs again."""
+    old = "2026-01-01T00:00:00+00:00"
+    row = QueueItem(game="Forza", platform="xbox360", release="Forza", seeders=0, state="failed",
+                    at=old, waited_at=old, detail="stalled", release_id="nzbgeek|forza|1", release_fault=True,
+                    blocklisted=True, download_id="7", download_client="nzb")
+    outcome, queue = _unblock(tmp_path, _sab([_slot("7")]), [row])
+    assert outcome["requeued"]
+    [row] = queue
+    assert (row.state, row.release_fault, row.blocklisted) == ("grabbed", False, False)
+    assert row.at > old and not row.waited_at
+
+
+def test_unblocking_leaves_a_running_row_alone(tmp_path):
+    """A row that is already active is neither changed nor doubled."""
+    row = QueueItem(game="Forza", platform="xbox360", release="Forza", seeders=0, state="grabbed",
+                    detail="as it was", download_id="7", download_client="nzb")
+    _, queue = _unblock(tmp_path, _sab([_slot("7")]), [row])
+    assert [r.detail for r in queue] == ["as it was"]

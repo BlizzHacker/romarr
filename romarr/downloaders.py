@@ -94,7 +94,7 @@ def _finite(value) -> float | None:
         number = float(value)
     except (TypeError, ValueError, OverflowError):
         return None
-    return number if number - number == 0 else None
+    return number if math.isfinite(number) else None
 
 
 def _usenet_job(name: str, state: str, percent: float, *, speed: float = 0,
@@ -674,7 +674,7 @@ class SABnzbd(_UsenetJobs):
     #: SABnzbd's queue states in the words the queue page knows.
     _QUEUE_STATES = {"downloading": "downloading", "fetching": "downloading",
                      "queued": "queuedDL", "propagating": "queuedDL", "grabbing": "queuedDL",
-                     "paused": "pausedDL"}
+                     "checking": "checkingDL", "paused": "pausedDL"}
     #: And its history states. Any other one there is a step of unpacking.
     _HISTORY_STATES = {"queued": "queuedPP", "completed": "downloaded", "failed": "error"}
 
@@ -1015,7 +1015,12 @@ class NZBGet(_UsenetJobs):
             if state == "queuedDL" and status.get("DownloadPaused") is True:
                 state = "pausedDL"
             size, left = self._whole(row, "FileSize"), self._whole(row, "RemainingSize")
-            percent = 100 * (size - left) / size if size else 0
+            # Files paused inside a job, such as spare par2 files, are not going
+            # to be downloaded. When all that is left is paused, the job is.
+            paused = self._whole(row, "PausedSize")
+            if paused < left:
+                size, left = size - paused, left - paused
+            percent = 100 * (size - left) / size if size > 0 else 0
             speed = 0
             if state == "downloading" and connections:
                 speed = rate * int(_finite(row.get("ActiveDownloads")) or 0) / connections
