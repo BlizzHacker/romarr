@@ -207,6 +207,7 @@ def fetch_pc_compatibility(
         result["steam_appid"] = appid
         result["protondb_url"] = f"https://www.protondb.com/app/{appid}"
 
+        proton_ok = False
         try:
             p_resp = http.get(
                 _PROTONDB_API.format(appid=appid),
@@ -214,7 +215,8 @@ def fetch_pc_compatibility(
                 timeout=timeout,
                 allow_redirects=False,
             )
-            if getattr(p_resp, "status_code", 0) == 200:
+            p_status = getattr(p_resp, "status_code", 0)
+            if p_status == 200:
                 pdata = p_resp.json() or {}
                 tier = str(pdata.get("tier") or pdata.get("bestReportedTier") or "").strip().lower()
                 if tier in PROTONDB_TIERS:
@@ -225,9 +227,14 @@ def fetch_pc_compatibility(
                 total = pdata.get("total")
                 if isinstance(total, int) and total >= 0:
                     result["protondb_reports"] = total
+                proton_ok = True
+            elif p_status == 404:
+                # 404 means ProtonDB genuinely has no reports for this AppID yet.
+                proton_ok = True
         except Exception:
             pass
 
+        deck_ok = False
         try:
             d_resp = http.get(
                 _STEAM_DECK_API,
@@ -243,6 +250,9 @@ def fetch_pc_compatibility(
                 if isinstance(cat, int) and cat in STEAM_DECK_CATEGORIES:
                     result["steam_deck_category"] = cat
                     result["steam_deck_status"] = STEAM_DECK_CATEGORIES[cat]
+                    deck_ok = True
+                elif isinstance(ddata, Mapping) and ddata.get("success") == 1:
+                    deck_ok = True
         except Exception:
             pass
 
@@ -250,7 +260,8 @@ def fetch_pc_compatibility(
             result["steam_deck_status"] in ("verified", "playable")
             or result["protondb_tier"] in ("native", "platinum", "gold", "silver")
         )
-        if use_cache:
+        # Only cache when both upstream lookups answered cleanly (never pin transient failures for 6h).
+        if use_cache and proton_ok and deck_ok:
             with _PC_COMPAT_LOCK:
                 _PC_COMPAT_CACHE[cache_key] = (now, dict(result))
                 _PC_COMPAT_CACHE.move_to_end(cache_key)
@@ -674,6 +685,17 @@ class BacklogStore:
             streak_days += 1
             cursor -= dt.timedelta(days=1)
 
+        def _resolve_status_entry(gid: str, title: str, plat: str) -> BacklogEntry | None:
+            pt = normalize_key(title=title, platform=plat)
+            key = normalize_key(gid, title=title, platform=plat)
+            by_id = statuses.get(key)
+            if by_id is not None:
+                entry_pt = normalize_key(title=by_id.title, platform=by_id.platform)
+                # Only trust an unscoped ID match when it names the same game (or has no title).
+                if not entry_pt or entry_pt == pt:
+                    return by_id
+            return statuses.get(pt) or by_pt.get(pt)
+
         # Infer favorite genres from rated/completed/playing games present in library.
         fav_genres: dict[str, float] = {}
         shelf_list = list(library_games)
@@ -681,9 +703,7 @@ class BacklogStore:
             title = str(g.get("name") or g.get("title") or "").strip()
             plat = str(g.get("platform") or "").strip().lower()
             gid = str(g.get("id") or "")
-            key = normalize_key(gid, title=title, platform=plat)
-            pt = normalize_key(title=title, platform=plat)
-            entry = statuses.get(key) or statuses.get(pt) or by_pt.get(pt)
+            entry = _resolve_status_entry(gid, title, plat)
             if entry is not None and (entry.rating >= 7 or entry.status in ("completed", "playing")):
                 weight = float(entry.rating) / 5.0 if entry.rating >= 7 else 1.0
                 for gx in (g.get("genres") or ()):
@@ -706,7 +726,7 @@ class BacklogStore:
             if not title or not key or dedupe_key in seen:
                 continue
             seen.add(dedupe_key)
-            entry = statuses.get(key) or statuses.get(pt) or by_pt.get(pt)
+            entry = _resolve_status_entry(gid, title, plat)
             status = entry.status if entry else "unplayed"
             if status in ("completed", "shelved", "playing"):
                 continue

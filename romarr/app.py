@@ -22549,7 +22549,7 @@ def make_handler(service: ROMarr):
                 provider = str(cfg.get("provider") or "")
                 cfg["provider"] = provider if cfg["type"] == "paste" and provider in OWNED_PROVIDERS else ""
                 if cfg["type"] == "gog":
-                    raw_gog_src = str(cfg.get("gog_source") or "owned").strip().lower()
+                    raw_gog_src = str(cfg.get("gog_source") or cfg.get("source") or "owned").strip().lower()
                     cfg["gog_source"] = "wishlist" if raw_gog_src == "wishlist" else "owned"
                 else:
                     cfg["gog_source"] = ""

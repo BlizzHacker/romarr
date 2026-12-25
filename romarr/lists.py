@@ -98,11 +98,18 @@ def parse_csv_list(text: str) -> list[ListEntry] | None:
     game-export column so ordinary comma titles like ``Game, Net & Match!`` or
     ``Legend of Zelda, The`` fall through to the line-based parser untouched).
     """
-    lines = [ln for ln in (text or "").splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
-    if len(lines) < 2 or "," not in lines[0]:
+    raw_lines = (text or "").splitlines(keepends=True)
+    header_idx = None
+    for idx, raw_line in enumerate(raw_lines):
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        header_idx = idx
+        break
+    if header_idx is None or header_idx + 1 >= len(raw_lines) or "," not in raw_lines[header_idx]:
         return None
     try:
-        header_row = next(csv.reader([lines[0]]))
+        header_row = next(csv.reader([raw_lines[header_idx]]))
     except csv.Error:
         return None
     if len(header_row) < 2:
@@ -122,8 +129,14 @@ def parse_csv_list(text: str) -> list[ListEntry] | None:
 
     entries: list[ListEntry] = []
     seen: set[str] = set()
-    reader = csv.reader(io.StringIO("\n".join(lines[1:])))
+    # Keep the original post-header CSV stream intact so multi-line quoted fields
+    # containing '#' are parsed by csv.reader instead of stripping closing quotes.
+    reader = csv.reader(io.StringIO("".join(raw_lines[header_idx + 1:])))
     for row in reader:
+        if not row or (len(row) == 1 and not row[0].strip()):
+            continue
+        if row[0].lstrip().startswith("#") and len(row) == 1:
+            continue
         if title_idx >= len(row):
             continue
         title = clean_title(row[title_idx])

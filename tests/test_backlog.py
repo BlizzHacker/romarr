@@ -138,7 +138,7 @@ def test_fetch_pc_compatibility_resolves_protondb_and_steam_deck_and_caches():
     assert len(calls) == 3
 
 
-def test_fetch_pc_compatibility_fails_soft_on_upstream_errors():
+def test_fetch_pc_compatibility_fails_soft_and_does_not_cache_failures():
     from romarr.backlog import clear_pc_compat_cache, fetch_pc_compatibility
 
     clear_pc_compat_cache()
@@ -153,6 +153,23 @@ def test_fetch_pc_compatibility_fails_soft_on_upstream_errors():
     assert res["protondb_tier"] == ""
     assert res["steam_deck_status"] == "unknown"
     assert res["linux_playable"] is False
+
+    # A subsequent call once upstream recovers must NOT be stuck on the cached failure.
+    class HealthySession:
+        def get(self, url, **kwargs):
+            class R:
+                status_code = 200
+
+                def json(self):
+                    if "protondb" in url:
+                        return {"tier": "platinum", "total": 50}
+                    return {"success": 1, "results": {"appid": 1145360, "resolved_category": 3}}
+            return R()
+
+    recovered = fetch_pc_compatibility("Hades", platform="pc", steam_appid="1145360", session=HealthySession())
+    assert recovered["cached"] is False
+    assert recovered["protondb_tier"] == "platinum"
+    assert recovered["steam_deck_status"] == "verified"
 
 
 def test_fetch_pc_compatibility_ignores_ambiguous_sequel_prefix():
@@ -208,7 +225,8 @@ def test_backlog_insights_burndown_streak_and_recommendations(tmp_path):
         {"id": "2", "source": "romm", "library_id": "lib-a", "name": "Final Fantasy VI", "platform": "snes", "genres": ("RPG",), "cover": "ff6.jpg"},
         {"id": "3", "source": "folder", "library_id": "lib-b", "name": "Doom", "platform": "pc", "genres": ("Shooter",)},
         {"id": "4", "source": "romm", "library_id": "lib-a", "name": "Super Mario World", "platform": "snes", "genres": ("Platformer",)},
-        {"id": "5", "source": "romm", "library_id": "lib-a", "name": "EarthBound", "platform": "snes", "genres": ("RPG",)},
+        # Reuses id "2" in a second library — must not inherit Final Fantasy VI's "owned" status over its own completed game_meta.
+        {"id": "2", "source": "romm", "library_id": "lib-b", "name": "EarthBound", "platform": "snes", "genres": ("RPG",)},
     ]
     # Normal game_meta completed status excludes EarthBound from recommendations and counts toward totals.
     game_meta = [{"game": "EarthBound", "platform": "snes", "status": "completed", "rating": 9}]

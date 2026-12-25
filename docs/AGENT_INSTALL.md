@@ -36,7 +36,7 @@ Before writing anything, confirm with the user:
 - Downloads directory (must match the download client's container path, e.g. `/downloads` -> `/downloads`)
 - `PUID` / `PGID` on Linux (`id -u` / `id -g`)
 - Port (default `6868`)
-- Optional database backend (default keeps state in `romarr.json` with SQLite for backlog/journal; set `ROMARR_DATABASE_URL` to use PostgreSQL or MariaDB)
+- Optional database backend (default keeps state in `romarr.json` with SQLite for backlog/journal; set `ROMARR_DATABASE_URL` to use PostgreSQL or MariaDB — note that armv7 Docker images omit the PostgreSQL driver, so use default/SQLite or MariaDB on armv7)
 
 ### 3. Deploy ROMarr
 
@@ -85,7 +85,7 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/BlizzHacker/romarr/main/
 
 ### 4. Verify the running instance
 
-Check the unauthenticated HTTP health endpoint on the operator's chosen port (do not print or log passwords or API keys):
+Check the unauthenticated HTTP health endpoint on the operator's chosen port (do not print or log passwords or API keys). For Proxmox VE LXC installs, query the container IP printed by the installer (or run inside the container with `pct exec <ctid> -- curl -fsS http://127.0.0.1:6868/api/health`):
 
 ```bash
 curl -fsS http://127.0.0.1:6868/api/health
@@ -96,7 +96,7 @@ curl -fsS http://127.0.0.1:6868/api/health
 Report to the user:
 1. The exact URL to open (`http://localhost:6868` or `http://<host-ip>:6868`) to set their password and run **Settings -> Setup Guide**.
 2. Suggested next clicks:
-   - **Hub -> Plugins** to install any of the 171+ ROM Hub plugins (subprocess-isolated; OS-confined on Linux unless opted out, unconfined subprocesses on Windows/macOS).
-   - **Settings -> Media Management -> Advanced: Antivirus & hash reputation scanners** to optionally configure ClamAV or VirusTotal (Strict Payload Guard inspects archives automatically on import).
+   - **Hub -> Plugins** to install any of the 171+ ROM Hub plugins (OS-confined subprocesses on Linux unless opted out; unconfined subprocesses on Windows/macOS; in-process threads on Android).
+   - **Settings -> Media Management -> Advanced: Antivirus & hash reputation scanners** to optionally configure ClamAV or VirusTotal for download-client imports (Strict Payload Guard inspects ROM Hub plugin downloads automatically).
    - **Wanted -> Lists** to sync Steam, GOG (owned or public wishlist), Epic, PlayStation, Xbox, itch.io, or paste a CSV wishlist.
 3. Optional: how to connect the agent itself to ROMarr's built-in **MCP server** (see [docs/MCP.md](MCP.md)) once the user generates an API key in **Settings -> General**.
