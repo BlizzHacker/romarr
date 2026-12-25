@@ -890,3 +890,45 @@ def test_tracked_ignore_rules_allow_source_build_identity_publication(tmp_path):
     (repo/".gitignore").write_bytes((project/".gitignore").read_bytes())
     for name in ("romarr/_version.py","romarr/_build_info.py"):
         subprocess.run(["git","check-ignore","-q",name],cwd=repo,env=safety._safe_git_env(),check=True)
+
+
+def test_tracked_ignore_rules_keep_runtime_state_out_of_update_preflight(tmp_path):
+    """Live runtime files written beside romarr.json must not block git/LXC self-updates."""
+    project = Path(__file__).resolve().parents[1]
+    repo = tmp_path / "runtime-ignore-check"
+    repo.mkdir()
+    git("init", "-q", str(repo))
+    (repo / ".gitignore").write_bytes((project / ".gitignore").read_bytes())
+    git("add", ".gitignore", cwd=repo)
+    git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init", cwd=repo)
+
+    runtime_files = (
+        "romarr.json",
+        "romarr.json.bak",
+        ".romarr-abc123.tmp",
+        ".romarr-selfupdate.sh",
+        "backlog.db",
+        "backlog.db-wal",
+        "backlog.db-shm",
+        "romarr-soundtracks-086898a2.db",
+        "romarr-soundtracks-086898a2.db-wal",
+        "romarr-hashes.json",
+        "netplay_invites.json",
+        "rclone.conf",
+        "backups/romarr-backup-20261225.json",
+        "cache/dats/sample.bin",
+        "chat/history.json",
+        "dats/nointro.dat",
+        "metadata-cache/igdb.json",
+        "screenshots/shot.png",
+        "storefronts/vault.json",
+        "titledb/versions.json",
+        "tools/mdm/misterdownloadmanager",
+    )
+    for rel in runtime_files:
+        target = repo / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("runtime", encoding="utf-8")
+
+    status = git("status", "--porcelain", "--untracked-files=all", cwd=repo)
+    assert status == ""
