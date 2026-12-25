@@ -11,8 +11,30 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
 from collections.abc import Iterable
 from pathlib import Path
+
+_MOUNTINFO_PATH = Path("/proc/self/mountinfo")
+_OCTAL_ESCAPE_RE = re.compile(r"\\([0-7]{3})")
+
+
+def _unescape_mount_path(raw: str) -> str:
+    return _OCTAL_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 8)), raw)
+
+
+def _linux_mount_points() -> list[Path] | None:
+    """Return all active mount targets from /proc/self/mountinfo, or None if unreadable."""
+    try:
+        lines = _MOUNTINFO_PATH.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+    except OSError:
+        return None
+    mounts: list[Path] = []
+    for line in lines:
+        fields = line.split(" ")
+        if len(fields) >= 5:
+            mounts.append(Path(_unescape_mount_path(fields[4])).resolve())
+    return mounts
 
 
 def _parts(path: str) -> list[str]:
@@ -66,6 +88,12 @@ def job_folder(reported: str, local: Path, job: str, *, keep: Iterable = (),
     if any(_parts(other)[:len(own)] == own for other in others):
         return None, "another job uses the same folder"
     real = folder.resolve()
+    if sys.platform.startswith("linux"):
+        mounts = _linux_mount_points()
+        if mounts is None:
+            return None, "cannot verify active mount points before deletion"
+        if any(_inside(mp, real) for mp in mounts):
+            return None, "its folder is or contains a mount point"
     for place in keep:
         place = Path(place).resolve()
         if _inside(place, real) or _inside(real, place):

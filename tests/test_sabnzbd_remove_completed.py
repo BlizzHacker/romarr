@@ -256,6 +256,8 @@ def test_only_a_single_job_id_is_ever_sent(job_id):
 
 def test_mounted_descendant_directory_refuses_cleanup(tmp_path, monkeypatch):
     from pathlib import Path
+    import romarr.completed_cleanup as cc
+
     where = download(tmp_path)
     mounted_sub = where / "mounted_sub"
     mounted_sub.mkdir()
@@ -263,6 +265,18 @@ def test_mounted_descendant_directory_refuses_cleanup(tmp_path, monkeypatch):
     monkeypatch.setattr(os.path, "ismount", lambda p: Path(p) == mounted_sub or real_ismount(p))
     folder, why = job_folder(str(where), where, NAME)
     assert folder is None and "mounted" in why
+
+    # Same-device Linux bind mount detected via /proc/self/mountinfo even when os.path.ismount returns False.
+    monkeypatch.setattr(os.path, "ismount", lambda _p: False)
+    monkeypatch.setattr(cc.sys, "platform", "linux")
+    monkeypatch.setattr(cc, "_linux_mount_points", lambda: [mounted_sub.resolve()])
+    folder2, why2 = job_folder(str(where), where, NAME)
+    assert folder2 is None and "mount" in why2
+
+    # Unreadable mount table on Linux fails closed.
+    monkeypatch.setattr(cc, "_linux_mount_points", lambda: None)
+    folder3, why3 = job_folder(str(where), where, NAME)
+    assert folder3 is None and "mount" in why3
 
 
 def test_legacy_unassigned_queue_row_and_secondary_library_keep_download(tmp_path):
