@@ -16,16 +16,15 @@ log = logging.getLogger("romarr")
 
 #: What `step` may answer. A skipped game cost no search.
 OUTCOMES = ("grabbed", "not_found", "skipped")
+#: Seconds between two searches, so a long list does not hammer indexers.
+SEARCH_PAUSE = 5.0
 
 
 class BulkSearch:
     """Runs at most one job at a time and remembers how the last one went."""
 
-    #: Seconds between two searches, so a long list does not hammer indexers.
-    PAUSE = 5.0
-
-    def __init__(self, pause: float | None = None):
-        self.pause = self.PAUSE if pause is None else pause
+    def __init__(self, pause: float = SEARCH_PAUSE):
+        self.pause = pause
         self._lock = threading.Lock()
         self._thread: threading.Thread | None = None
         self._stop: threading.Event | None = None
