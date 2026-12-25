@@ -308,21 +308,22 @@ def _list_archive_members(path: Path) -> tuple[list[str], str]:
             return [], f"unreadable or corrupted TAR archive {path.name!r}: {exc}"
     if suf in (".7z", ".rar"):
         bsdtar = shutil.which("bsdtar")
-        if bsdtar:
-            try:
-                abs_path = str(path.resolve())
-                proc = subprocess.run(
-                    [bsdtar, "-tf", abs_path],
-                    capture_output=True, text=True, timeout=20, check=False,
-                )
-                if proc.returncode == 0:
-                    return [line.strip() for line in proc.stdout.splitlines()
-                            if line.strip() and not line.endswith("/")], ""
-                err_tail = (proc.stderr or proc.stdout or "").strip().splitlines()
-                detail = err_tail[-1] if err_tail else f"exit code {proc.returncode}"
-                return [], f"unreadable or corrupted {suf.upper()} archive {path.name!r}: {detail}"
-            except (OSError, subprocess.SubprocessError) as exc:
-                return [], f"failed to inspect {suf.upper()} archive {path.name!r}: {exc}"
+        if not bsdtar:
+            return [], f"cannot inspect {suf.upper()} archive {path.name!r}: bsdtar is unavailable"
+        try:
+            abs_path = str(path.resolve())
+            proc = subprocess.run(
+                [bsdtar, "-tf", abs_path],
+                capture_output=True, text=True, timeout=20, check=False,
+            )
+            if proc.returncode == 0:
+                return [line.strip() for line in proc.stdout.splitlines()
+                        if line.strip() and not line.endswith("/")], ""
+            err_tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+            detail = err_tail[-1] if err_tail else f"exit code {proc.returncode}"
+            return [], f"unreadable or corrupted {suf.upper()} archive {path.name!r}: {detail}"
+        except (OSError, subprocess.SubprocessError) as exc:
+            return [], f"failed to inspect {suf.upper()} archive {path.name!r}: {exc}"
     return [], ""
 
 

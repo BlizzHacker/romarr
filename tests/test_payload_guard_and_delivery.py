@@ -311,13 +311,41 @@ def test_review_hardening_slug_validation_batch_delivery_and_bsdtar_fail_closed(
     assert code == 400 and out.get("blocked") is True
     assert added == []
 
-    # 4. bsdtar member inspection fails closed when bsdtar is absent, member count exceeds limit, or Popen raises.
+    # 4. Full inspect_downloaded_file path fails closed on .7z when bsdtar is unavailable,
+    #    as well as member count limits and Popen failures.
     dummy_7z = tmp_path / "pack.7z"
     dummy_7z.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
     monkeypatch.setattr(pg.shutil, "which", lambda _cmd: None)
-    err, _ = pg._inspect_bsdtar_member_magic(dummy_7z, ["game.gba"], "gba", allows_installers=False)
-    assert "bsdtar is unavailable" in err
+    with pytest.raises(RuntimeError, match="bsdtar is unavailable"):
+        pg.inspect_downloaded_file(dummy_7z, "gba", allows_installers=False, source="hub:test")
+    assert not dummy_7z.exists()
 
+    # Partial JDownloader batch failure reports already-queued URLs without losing progress.
+    monkeypatch.setattr(hub, "resolve_delivery_urls", lambda row: {
+        "ok": True,
+        "urls": [
+            {"url": "https://example.org/disc1.zip", "filename": "disc1.zip"},
+            {"url": "https://example.org/disc2.zip", "filename": "disc2.zip"},
+        ],
+        "browser_url": "https://example.org/game",
+    })
+    class _PartialJDownloader:
+        romarr_name = "Partial JD2"
+        def __init__(self):
+            self.calls = 0
+        def add(self, url, **kw):
+            self.calls += 1
+            return self.calls == 1
+    service.clients = [_PartialJDownloader()]
+    code, out = _req(base, "/api/v1/hub/plugin/deliver", {
+        "slug": "homebrew", "mode": "jdownloader",
+        "item": {"source_id": "part-1", "title": "Two Discs", "platform": "psx"},
+    })
+    assert code == 400 and out.get("partial") is True and out.get("sent") == 1
+    assert out.get("accepted_urls") == ["https://example.org/disc1.zip"]
+    assert out.get("failed_url") == "https://example.org/disc2.zip"
+
+    dummy_7z.write_bytes(b"7z\xbc\xaf\x27\x1c" + b"\x00" * 32)
     monkeypatch.setattr(pg.shutil, "which", lambda _cmd: "/usr/bin/bsdtar")
     too_many = [f"f{i}.gba" for i in range(pg._BSDTAR_MAX_MEMBERS + 1)]
     err, _ = pg._inspect_bsdtar_member_magic(dummy_7z, too_many, "gba", allows_installers=False)

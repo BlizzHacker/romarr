@@ -2,7 +2,7 @@
 
 The native desktop is a self-contained .NET 10 WinForms application with its own
 WebView2 interface. The release ZIP includes Python 3.13.17, ROM Hub pinned to
-`ade3a16994a3ce174bbb634ca3e2732a669d83ea`, MinGit 2.56.0.3, and the fixed
+`da5a1811bac2e477e87bdb026f311d3ff9cf834f`, MinGit 2.56.0.3, and the fixed
 Microsoft WebView2 156.0.4314.42 x64 runtime. Running the ZIP needs no separate
 Python, Git, Docker, .NET, PowerShell, or browser installation.
 

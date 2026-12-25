@@ -660,16 +660,25 @@ def deliver(service, slug: str, mode: str, item: dict) -> dict:
             if err:
                 return {"ok": False, "blocked": True, "error": err}
             validated_urls.append(u)
-        sent = 0
-        for u in validated_urls:
+        accepted: list[str] = []
+        for idx, u in enumerate(validated_urls, 1):
             if not jd_client.add(u, name=title):
-                return {"ok": False, "error": f"JDownloader ({jd_name}) rejected the link."}
-            sent += 1
+                suffix = f" ({len(accepted)} already queued)" if accepted else ""
+                return {
+                    "ok": False,
+                    "partial": bool(accepted),
+                    "sent": len(accepted),
+                    "accepted_urls": accepted,
+                    "failed_url": u,
+                    "error": f"JDownloader ({jd_name}) rejected link {idx}/{len(validated_urls)}{suffix}.",
+                }
+            accepted.append(u)
         return {
             "ok": True,
             "mode": "jdownloader",
             "client": jd_name,
-            "sent": sent,
+            "sent": len(accepted),
+            "accepted_urls": accepted,
             "url": validated_urls[0],
         }
 

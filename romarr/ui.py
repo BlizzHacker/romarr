@@ -3115,7 +3115,10 @@ const pluginDashboard=async(slug,onBack)=>{
         const dr=await fetch('/api/v1/hub/plugin/deliver',{method:'POST',headers:{'Content-Type':'application/json'},
           body:JSON.stringify({slug,mode,item})}).then(x=>x.json()).catch(()=>({error:'ROMarr did not answer.'}));
         db.disabled=false;
-        if(!dr.ok){ toast(dr.error||'Delivery failed'); return; }
+        if(!dr.ok){
+          if(dr.partial&&dr.sent){ db.disabled=true; db.textContent='Sent '+dr.sent+' (partial)'; }
+          toast(dr.error||'Delivery failed'); return;
+        }
         if(dr.mode==='browser'&&dr.url){
           let safeHref='';
           try{
@@ -3391,11 +3394,12 @@ RENDER.hub=async()=>{
         +'confinement.</b> '+esc(hs.sandbox_detail||'')+' A plugin you install '
         +'can reach any host and read any file ROMarr can.</div>'))
     +'<div class="panel-note panel-warn" id="vimm-malware-advisory">'
-    +'<b>Active Security Advisory (Windows Users &mdash; Vimm&#39;s Lair):</b> '
-    +'Malicious fake Setup/Installer <code>.exe</code> files have been reported on Vimm&#39;s Lair downloads '
-    +'(<a href="https://kypwny.net/weblog/vimms-lair-setup-instaler-malware" target="_blank" rel="noopener noreferrer">Read Advisory &#8599;</a>). '
-    +'Never run unexpected executables from console ROM archives. ROMarr automatically blocks and deletes '
-    +'executables inside console ROM downloads; enable <b>ClamAV</b> and <b>DAT verification</b> in '
+    +'<b>Security Advisory (Dec 2026 &mdash; Vimm&#39;s Lair &amp; ROM Sites):</b> '
+    +'On Dec 21, 2026, an automated campaign served MopsStealer Windows executables (<code>setup-instaler.exe</code>) on Vimm&#39;s Lair and several other ROM sites '
+    +'(<a href="https://kypwny.net/weblog/vimms-lair-setup-instaler-malware" target="_blank" rel="noopener noreferrer">Kypwny Analysis &#8599;</a> &middot; '
+    +'<a href="https://censys.com/blog/agentic-offensive-framework-rom-game-mod-malware/" target="_blank" rel="noopener noreferrer">Censys Report &#8599;</a>). '
+    +'<b>Update (Dec 25):</b> Vimm&#39;s Lair scrubbed The Vault and restored clean downloads, though its user database (hashed passwords) was exposed &mdash; rotate any reused Vimm&#39;s Lair password. '
+    +'ROMarr&#39;s Strict Payload Guard permanently blocks and deletes unexpected executables across all console ROM downloads; enable <b>ClamAV</b> and <b>DAT verification</b> in '
     +'<a href="#media">Media Management</a>.</div>';
     const acq=hs.acquisition||'';
     const browserSources=hs.browser_search_plugins||[];
