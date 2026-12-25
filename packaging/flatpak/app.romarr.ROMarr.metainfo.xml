@@ -87,6 +87,21 @@
   </keywords>
 
   <releases>
+    <release version="1.31.0" date="2026-12-25">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.31.0</url>
+      <description>
+        <ul>
+          <li>Holiday &amp; Seasonal Default Themes (Christmas Hearth Live Today!): Location-aware global seasonal themes now serve as the automatic default for users who haven't chosen a custom theme — users updating today (Dec 25) immediately see Christmas Hearth out of the box.</li>
+          <li>171 Modular ROM Hub Plugins (rom-hub @ da5a1811):</li>
+          <li>110 Official Plugins hosted on https://git.romarr.app/romarr/ (including 60 newly added &amp; live-verified plugins across homebrew catalogs, freeware, Doom/Quake/Factorio/Minecraft mods, chiptunes &amp; VGM archives, Speedrun.com/Steam/GOG/CheapShark/ProtonDB/GameTDB metadata, 21 rate-limit-free GitHub Atom emulator/CFW release trackers, and compatibility wikis).</li>
+          <li>61 Unofficial &amp; Community Plugins hosted on https://git.moveweight.com/ (including 40 newly added &amp; live-verified plugins across 25 Internet Archive preservation collections, 10 retro/indie RSS &amp; DOS feeds, and 5 operator-configured BYO source adapters using permissions.network_from_env = true for HTTP directories, OPDS catalogs, RSS/Atom feeds, Gitea/Forgejo forges, and Hydra-JSON catalogs).</li>
+          <li>Strict Payload Safety Guard (romarr/payload_guard.py):</li>
+          <li>Automatically blocks and deletes unexpected executables (.exe, .msi, scripts, .lnk, etc.), disguised double extensions (e.g. Game.gba.exe), and disguised PE/ELF/Mach-O magic headers inside console ROM downloads and ZIP/TAR/7z/RAR archives (using validated libarchive bsdtar/tar.exe with bounded member/time budgets and fail-closed inspection).</li>
+          <li>Executables are only permitted on explicit PC repack/installer platforms when declared by the source.</li>
+          <li>Updated the Dec 2026 Vimm's Lair / multi-site MopsStealer advisory with Vimm's Dec 25 Vault restoration and database password-rotation notice (linking both Kypwny and Censys analyses).</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.30.10" date="2026-12-25">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.30.10</url>
       <description>

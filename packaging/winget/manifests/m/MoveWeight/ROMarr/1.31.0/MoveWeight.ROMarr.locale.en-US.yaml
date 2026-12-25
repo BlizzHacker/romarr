@@ -1,0 +1,45 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
+
+PackageIdentifier: MoveWeight.ROMarr
+PackageVersion: 1.31.0
+PackageLocale: en-US
+Publisher: Move Weight
+PublisherUrl: https://romarr.app
+PublisherSupportUrl: https://github.com/BlizzHacker/romarr/issues
+PrivacyUrl: https://romarr.app/privacy/
+Author: Move Weight
+PackageName: ROMarr
+PackageUrl: https://github.com/BlizzHacker/romarr
+License: MIT
+LicenseUrl: https://github.com/BlizzHacker/romarr/blob/main/LICENSE
+Copyright: Copyright (c) 2026 MOVE WEIGHT
+ShortDescription: The *arr for games. Request a title and ROMarr finds, downloads, verifies and files it into your game library.
+Description: |-
+  ROMarr searches the indexers you configure through Prowlarr, hands the best release to qBittorrent, SABnzbd or NZBGet, verifies what arrived against No-Intro and Redump, and files the game into RomM, Gaseous, Retrom or a plain folder tree for LaunchBox, Playnite, RetroArch and ES-DE.
+  The Windows app bundles its own Python backend and WebView2 runtime. It runs ROMarr on this PC (loopback only) or connects to a ROMarr server elsewhere on your network.
+  ROMarr includes no games or BIOS files.
+Moniker: romarr
+Tags:
+- arr
+- emulation
+- games
+- launchbox
+- playnite
+- prowlarr
+- retro
+- roms
+ReleaseNotes: |-
+  - Holiday & Seasonal Default Themes (Christmas Hearth Live Today!): Location-aware global seasonal themes now serve as the automatic default for users who haven't chosen a custom theme — users updating today (Dec 25) immediately see Christmas Hearth out of the box.
+  - 171 Modular ROM Hub Plugins (rom-hub @ da5a1811):
+  - 110 Official Plugins hosted on https://git.romarr.app/romarr/ (including 60 newly added & live-verified plugins across homebrew catalogs, freeware, Doom/Quake/Factorio/Minecraft mods, chiptunes & VGM archives, Speedrun.com/Steam/GOG/CheapShark/ProtonDB/GameTDB metadata, 21 rate-limit-free GitHub Atom emulator/CFW release trackers, and compatibility wikis).
+  - 61 Unofficial & Community Plugins hosted on https://git.moveweight.com/ (including 40 newly added & live-verified plugins across 25 Internet Archive preservation collections, 10 retro/indie RSS & DOS feeds, and 5 operator-configured BYO source adapters using permissions.network_from_env = true for HTTP directories, OPDS catalogs, RSS/Atom feeds, Gitea/Forgejo forges, and Hydra-JSON catalogs).
+  - Strict Payload Safety Guard (romarr/payload_guard.py):
+  - Automatically blocks and deletes unexpected executables (.exe, .msi, scripts, .lnk, etc.), disguised double extensions (e.g. Game.gba.exe), and disguised PE/ELF/Mach-O magic headers inside console ROM downloads and ZIP/TAR/7z/RAR archives (using validated libarchive bsdtar/tar.exe with bounded member/time budgets and fail-closed inspection).
+  - Executables are only permitted on explicit PC repack/installer platforms when declared by the source.
+  - Updated the Dec 2026 Vimm's Lair / multi-site MopsStealer advisory with Vimm's Dec 25 Vault restoration and database password-rotation notice (linking both Kypwny and Censys analyses).
+ReleaseNotesUrl: https://github.com/BlizzHacker/romarr/releases/tag/v1.31.0
+Documentations:
+- DocumentLabel: Getting started
+  DocumentUrl: https://github.com/BlizzHacker/romarr/blob/main/docs/GETTING-STARTED.md
+ManifestType: defaultLocale
+ManifestVersion: 1.28.0
