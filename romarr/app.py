@@ -17995,6 +17995,65 @@ class ROMarr:
                             except Exception as err:
                                 log.warning("could not clean up collection torrent %r: %s",
                                             queue_item.download_id, err)
+                # Per-client "Remove Completed" for Usenet clients (#818): after a
+                # fully successful import, delete the history entry and completed
+                # download folder so games are not stored twice on disk. Torrents
+                # are intentionally excluded.
+                if (not shared_collection and not queue_item.import_intent
+                        and outcomes and all(o.ok for o in outcomes)):
+                    usenet_candidates = (
+                        [source_client] if source_client is not None
+                        else [
+                            c for c in self.clients
+                            if queue_item.download_client and str(
+                                getattr(c, "romarr_id", "") or getattr(c, "config_id", "")
+                            ) == str(queue_item.download_client)
+                        ]
+                    )
+                    done_id = str(queue_item.download_id or torrent.get("id") or "").strip()
+                    imported_dests = [
+                        Path(str(o.destination)).resolve()
+                        for o in outcomes if o.ok and getattr(o, "destination", None)
+                    ]
+                    for uclient in usenet_candidates:
+                        if getattr(uclient, "protocol", "") != "usenet":
+                            continue
+                        if not getattr(uclient, "remove_completed", False):
+                            continue
+                        remover = getattr(uclient, "remove_download", None)
+                        removed_ok = False
+                        if callable(remover) and done_id:
+                            try:
+                                removed_ok = bool(remover(done_id, delete_files=True))
+                            except Exception as err:
+                                log.warning("could not remove completed Usenet job %r from %s: %s",
+                                            done_id, getattr(uclient, "name", uclient), err)
+                        # NZBGet's HistoryFinalDelete removes the history entry without
+                        # always purging already-unpacked DestDir files; safely remove the
+                        # completed download path only when it is strictly distinct from
+                        # every imported library destination.
+                        if removed_ok and isinstance(uclient, NZBGet) and path.exists() and not path.is_symlink():
+                            import shutil
+                            try:
+                                src_res = path.resolve()
+                                lib_res = self.library.resolve()
+                                overlaps = (
+                                    src_res == Path(src_res.anchor)
+                                    or src_res == lib_res
+                                    or lib_res in src_res.parents
+                                    or src_res in lib_res.parents
+                                    or any(
+                                        src_res == d or src_res in d.parents or d in src_res.parents
+                                        for d in imported_dests
+                                    )
+                                )
+                                if not overlaps:
+                                    if src_res.is_dir():
+                                        shutil.rmtree(src_res)
+                                    elif src_res.is_file():
+                                        src_res.unlink()
+                            except OSError as err:
+                                log.warning("could not remove completed NZBGet folder %s: %s", path, err)
             if all_ok:
                 kind = "romm_import" if isinstance(target_lib, Romm) else "import"
                 self.discord_bot.publish(kind, game_title, platform.slug)

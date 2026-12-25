@@ -147,6 +147,7 @@ class SabConfig:
     api_key: str = ""
     category: str = "romarr"
     timeout: int = 30
+    remove_completed: bool = False
 
 
 _MAX_NZB_UPLOAD_BYTES = 32 * 1024 * 1024
@@ -817,6 +818,23 @@ class SABnzbd(_UsenetJobs):
             start += len(slots)
         return jobs
 
+    @property
+    def remove_completed(self) -> bool:
+        return bool(self._config.remove_completed)
+
+    def remove_download(self, download_id: str, *, delete_files: bool = False) -> bool:
+        """Delete a finished history entry (and optionally its completed files) from SABnzbd."""
+        job_id = str(download_id or "").strip()
+        if not self.configured or not job_id:
+            return False
+        out = self._call(
+            "history",
+            name="delete",
+            value=job_id,
+            del_files=1 if delete_files else 0,
+        )
+        return bool(out and out.get("status"))
+
 
 @dataclass(frozen=True)
 class NzbgetConfig:
@@ -825,6 +843,7 @@ class NzbgetConfig:
     password: str = ""
     category: str = "romarr"
     timeout: int = 30
+    remove_completed: bool = False
 
 
 class NZBGet(_UsenetJobs):
@@ -1059,6 +1078,22 @@ class NZBGet(_UsenetJobs):
                     "state": row.get("Status", ""),
                 })
         return out
+
+    @property
+    def remove_completed(self) -> bool:
+        return bool(self._config.remove_completed)
+
+    def remove_download(self, download_id: str, *, delete_files: bool = False) -> bool:
+        """Delete a finished history entry from NZBGet (final delete when delete_files=True)."""
+        raw = str(download_id or "").strip()
+        if not self.configured or not raw:
+            return False
+        try:
+            nzb_id = int(raw)
+        except ValueError:
+            return False
+        command = "HistoryFinalDelete" if delete_files else "HistoryDelete"
+        return bool(self._rpc("editqueue", [command, "", [nzb_id]]))
 
 
 @dataclass(frozen=True)
@@ -6775,6 +6810,8 @@ CLIENT_TYPES = {
         "fields": _COMMON + [
             FIELD("api_key", "API Key", "secret"),
             FIELD("category", "Category", default="romarr"),
+            FIELD("remove_completed", "Remove Completed", "bool", False,
+                  help="Delete the completed download folder and history entry from SABnzbd after a successful import."),
         ] + _PATH_MAPPING_FIELDS,
     },
     "nzbget": {
@@ -6785,6 +6822,8 @@ CLIENT_TYPES = {
             FIELD("username", "Username", default="nzbget"),
             FIELD("password", "Password", "secret"),
             FIELD("category", "Category", default="romarr"),
+            FIELD("remove_completed", "Remove Completed", "bool", False,
+                  help="Remove the finished history entry and completed download folder after a successful import."),
         ] + _PATH_MAPPING_FIELDS,
     },
     "nzbvortex": {
@@ -7092,11 +7131,13 @@ def build_client(cfg: dict, *, data_dir: str = ""):
             verify_tls=bool(cfg.get("verify_tls", False))))
     elif kind == "sabnzbd":
         client = SABnzbd(SabConfig(
-            base_url=url, api_key=cfg.get("api_key", ""), category=category))
+            base_url=url, api_key=cfg.get("api_key", ""), category=category,
+            remove_completed=bool(cfg.get("remove_completed", False))))
     elif kind == "nzbget":
         client = NZBGet(NzbgetConfig(
             base_url=url, username=cfg.get("username", ""),
-            password=cfg.get("password", ""), category=category))
+            password=cfg.get("password", ""), category=category,
+            remove_completed=bool(cfg.get("remove_completed", False))))
     elif kind == "hub":
         client = HubDownloader(HubConfig(
             save_path=cfg.get("save_path", "")))

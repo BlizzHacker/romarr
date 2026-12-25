@@ -87,17 +87,17 @@ More choices, Docker Compose and first-run steps are under [Install](#install) b
 
 ## Why ROMarr?
 
-If you already run Radarr or Sonarr, you know the loop: add what you want, let it search, grab the best release and file it with the right name. ROMarr runs that loop for games, plus the checks a ROM collection needs:
+If you already run Radarr or Sonarr, you know the loop: add what you want, let it search, grab the best release and file it with the right name. ROMarr runs that loop for games — across **80+ platforms**, **171 live-verified modular ROM Hub plugins**, native desktop & mobile apps (Windows, iOS, macOS, Android, Chrome, Docker, Proxmox, Unraid, TrueNAS, Synology, QNAP), and strict ROM-only executable security:
 
 | In Radarr / Sonarr | In ROMarr |
 |---|---|
-| Movies / Series | Games across 70+ platforms, from Atari 2600 to Switch, PS3 and PC |
+| Movies / Series | Games across **80+ platforms**, from Atari 2600 to Switch, PS3, PS4 and PC |
 | Quality profiles | Profiles with preferred regions (or region-strict), NTSC/PAL, size limits and preferred file formats per platform |
 | Release scoring | A score per release, **with the reasons printed beside it**, so you can see why one outranked another |
-| Import and rename | Import **verified against No-Intro and Redump DATs**: verified, bad dump or unknown; renamed to the DAT name when it matches |
-| Plex / Jellyfin library | A plain folder, or RomM, Gaseous and Retrom; exports for ES-DE, RetroPie, Batocera, Steam Deck and Android handhelds |
-| Prowlarr, qBittorrent, SABnzbd, NZBGet | The same, plus built-in Usenet and direct downloads, file-host links through [JDownloader 2](docs/clients/jdownloader.md) or [pyLoad-ng](docs/clients/pyload.md), direct file links through [Gopeed](docs/clients/gopeed.md), and sandboxed ROM Hub source plugins |
-| Collections | DAT set comparison with 1G1R: what a set has that your library is missing, with staged downloads from a set torrent |
+| Import and rename | Import **verified against No-Intro and Redump DATs** with **Strict Payload Guard** (blocks unexpected `.exe`/`.msi`/scripts and disguised archive binaries) plus optional **ClamAV** scanning |
+| Plex / Jellyfin library | Plain folder, **RomM**, Gaseous, Retrom, Jellyfin/JellyEmu, Komga, Plex, and exports for ES-DE, RetroPie, Batocera, Steam Deck & Android handhelds |
+| Prowlarr, qBittorrent, SABnzbd, NZBGet | The same (including per-client Usenet **Remove Completed** after import), plus built-in Usenet/HTTP/JDownloader 2/pyLoad-ng/Gopeed, **171 sandboxed ROM Hub plugins** (110 official + 61 community/BYO adapters), and **Backlog Roulette** |
+| Collections | DAT set comparison with 1G1R, selective collection-torrent grabbing (MiNERVA), CHD/RVZ/NSZ compression, Friends library sharing, and location-aware seasonal themes |
 
 ROMarr is not the only *arr for games, and the others are good at different things: [Questarr](https://github.com/Doezer/Questarr) for PC game discovery and backlogs, [Gamarr](https://github.com/gamarr-app/Gamarr) for Radarr-style tracking of PC and console versions, updates and DLC, and [RetroArr](https://github.com/RiDDiX/RetroArr) for a library with in-browser emulation. Choose ROMarr when you want each file checked against a known-good dump, set-completion reports, and RomM or emulator-frontend libraries.
 
