@@ -20,7 +20,7 @@ from .release_guards import demo_refusal, executable_refusal, release_age_minute
 from .platforms import DISC, PLATFORMS, Platform, all_extensions, by_slug, resolve, same_machine
 from .game_packages import (BASE, DLC, PACKAGE_PLATFORMS, UPDATE, describe_parts,
                            PLATFORM_CATEGORIES, extras_are_parts, held_parts, names_platform,
-                           normalise_parts, real_name, release_parts, title_before_parts)
+                           normalise_parts, real_name, release_parts, starts_with_serial, title_before_parts)
 from . import update_versions
 
 log = logging.getLogger(__name__)
@@ -976,6 +976,7 @@ def _read_name_words(tokens: list[str]) -> tuple[int, str]:
         rest = tokens[at:]
         if (rest[0] in _STRONG_METADATA_TOKENS or _NAME_END_RE.fullmatch(rest[0])
                 or rest[:2] == ["early", "access"]
+                or starts_with_serial(rest)
                 or any(tuple(rest[:n]) in _PLATFORM_NAMES
                        for n in range(1, _LONGEST_PLATFORM_NAME + 1))):
             break
@@ -1261,7 +1262,8 @@ def _package_title_reading(title: str, wanted: str) -> int:
     """
     if not extras_are_parts(title):
         return NO_MATCH   # "+ Another Game" is a compilation, never truncated away
-    spaced = _scene_spaced(title)
+    # Without the extension first: once the dots are spaces, "pkg" reads as a word.
+    spaced = _scene_spaced(_strip_extensions(title)[0])
     candidates = [c for c in (spaced, title_before_parts(title, wanted),
                               title_before_parts(spaced, wanted)) if c.strip()]
     reading = max((_title_reading(c, wanted) for c in candidates), default=NO_MATCH)

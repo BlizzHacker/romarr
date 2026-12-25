@@ -249,3 +249,29 @@ def test_named_dlc_is_accepted_only_for_a_dlc_request():
     assert not judge(named, "Fallout 3", XBOX360).accepted
     assert judge(named, "Fallout 3", XBOX360, parts=["dlc"]).accepted
     assert best_release([named, plain], "Fallout 3", XBOX360, parts=["dlc"]) is plain
+
+
+@pytest.mark.parametrize("title, wanted, slug", [
+    ("Bloodborne CUSA00900.pkg", "Bloodborne", "ps4"),
+    ("Bloodborne CUSA-00900.pkg", "Bloodborne", "ps4"),
+    ("Returnal PPSA01284.pkg", "Returnal", "ps5"),
+    ("Demons Souls BLUS30443.iso", "Demons Souls", "ps3"),
+    ("Gravity Rush PCSA00011.vpk", "Gravity Rush", "psvita"),
+    ("Patapon UCUS98711.iso", "Patapon", "psp"),
+    ("Okami SLUS_211.15.iso", "Okami", "ps2"),
+    ("The.Last.of.Us.Remastered.pkg", "The Last of Us Remastered", "ps4"),
+])
+def test_a_serial_or_an_extension_is_not_part_of_the_name(title: str, wanted: str, slug: str):
+    """A package's serial and its file type follow the name; they do not extend it."""
+    found = judge(_release(title, size=GB), wanted, by_slug(slug))
+    assert found.accepted, found.verdict
+
+
+@pytest.mark.parametrize("title", [
+    "Bloodborne The Old Hunters CUSA00900.pkg",
+    "Bloodborne CUSA Stories.pkg",
+    "Bloodborne.Kart.pkg",
+])
+def test_a_serial_or_an_extension_does_not_excuse_other_words(title: str):
+    """Words before a serial, or one that only looks like it, still name another game."""
+    assert not judge(_release(title), "Bloodborne", by_slug("ps4")).accepted
