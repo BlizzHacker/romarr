@@ -8621,15 +8621,24 @@ class ROMarr:
             client_id, dl_id, is_completed = self._find_client_download_for_block(entry)
             if client_id and dl_id:
                 with self.store._lock:
-                    # A failed row that was kept in the queue runs again.
+                    def _same_job(q: QueueItem) -> bool:
+                        return (bool(q.download_id) and q.download_id.lower() == dl_id
+                                and (not q.download_client or q.download_client == client_id))
+
+                    # A failed row that was kept in the queue runs again for its own client.
+                    restored = False
                     for q in self.queue:
-                        if q.state == "failed" and q.download_id and q.download_id.lower() == dl_id:
+                        if q.state == "failed" and _same_job(q):
                             q.state, q.detail, q.at = "grabbed", "re-queued after unblock", now_iso()
                             q.waited_at = q.failure_scope = ""
                             q.release_fault = q.blocklisted = False
-                            self.store.save()
+                            if not q.download_client:
+                                q.download_client = client_id
+                            restored = True
+                    if restored:
+                        self.store.save()
                     already = any(
-                        (q.download_id and q.download_id.lower() == dl_id)
+                        _same_job(q)
                         or (q.release_id and q.release_id == str(entry_id)
                             and q.state in ("queued", "grabbed", "import-review"))
                         for q in self.queue

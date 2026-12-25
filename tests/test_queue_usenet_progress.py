@@ -256,3 +256,37 @@ def test_unblocking_leaves_a_running_row_alone(tmp_path):
                     detail="as it was", download_id="7", download_client="nzb")
     _, queue = _unblock(tmp_path, _sab([_slot("7")]), [row])
     assert [r.detail for r in queue] == ["as it was"]
+
+
+def test_unblocking_restores_only_the_matching_clients_failed_row(tmp_path):
+    """A failed row on another client with the same job id is left alone."""
+    other_failed = QueueItem(
+        game="Halo", platform="xbox360", release="Halo", seeders=0, state="failed",
+        detail="other client failed", release_id="other|halo|7", release_fault=True,
+        blocklisted=True, download_id="7", download_client="other-nzb",
+    )
+    own_failed = QueueItem(
+        game="Forza", platform="xbox360", release="Forza", seeders=0, state="failed",
+        detail="stalled", release_id="nzbgeek|forza|1", release_fault=True,
+        blocklisted=True, download_id="7", download_client="nzb",
+    )
+    outcome, queue = _unblock(tmp_path / "both", _sab([_slot("7")]), [other_failed, own_failed])
+    assert outcome["requeued"]
+    by_client = {r.download_client: r for r in queue}
+    assert (by_client["nzb"].state, by_client["nzb"].release_fault, by_client["nzb"].blocklisted) == (
+        "grabbed", False, False
+    )
+    assert (by_client["other-nzb"].state, by_client["other-nzb"].release_fault,
+            by_client["other-nzb"].blocklisted) == ("failed", True, True)
+
+    other_only = QueueItem(
+        game="Halo", platform="xbox360", release="Halo", seeders=0, state="failed",
+        detail="other client failed", release_id="other|halo|7", release_fault=True,
+        blocklisted=True, download_id="7", download_client="other-nzb",
+    )
+    outcome2, queue2 = _unblock(tmp_path / "other", _sab([_slot("7")]), [other_only])
+    assert outcome2["requeued"]
+    by_client2 = {r.download_client: r for r in queue2}
+    assert set(by_client2) == {"nzb", "other-nzb"}
+    assert by_client2["nzb"].state == "grabbed"
+    assert (by_client2["other-nzb"].state, by_client2["other-nzb"].blocklisted) == ("failed", True)

@@ -116,6 +116,43 @@ def test_a_region_letter_is_not_the_end_of_the_name(title: str):
     assert title_matches(title, "Tetris")
 
 
+def test_separated_endings_keep_exact_ranking_without_variant_penalty():
+    """Frozen candidate pools prove separated endings and region letters rank cleanly."""
+    gb = by_slug("gb")
+    usa = Release("Tetris (USA).gb", size=65_536, seeders=10, categories=(1000,),
+                  download_url="magnet:?xt=urn:btih:" + "11" * 20, protocol="torrent", indexer="T")
+    japan = Release("Tetris (Japan).gb", size=65_536, seeders=10, categories=(1000,),
+                    download_url="magnet:?xt=urn:btih:" + "22" * 20, protocol="torrent", indexer="T")
+    spain = Release("Tetris S.gb", size=65_536, seeders=10, categories=(1000,),
+                    download_url="magnet:?xt=urn:btih:" + "33" * 20, protocol="torrent", indexer="T")
+    variant = Release("Tetris Remastered.gb", size=65_536, seeders=50, categories=(1000,),
+                      download_url="magnet:?xt=urn:btih:" + "44" * 20, protocol="torrent", indexer="T")
+    sequel = Release("Tetris 2 (USA).gb", size=131_072, seeders=50, categories=(1000,),
+                     download_url="magnet:?xt=urn:btih:" + "55" * 20, protocol="torrent", indexer="T")
+    spain_verdict = judge(spain, "Tetris", gb)
+    assert spain_verdict.accepted, spain_verdict.why()
+    assert not any("may not be exactly" in line for line in spain_verdict.why())
+    gb_pool = [sequel, variant, spain, japan, usa]
+    gb_ranked = sorted(gb_pool, key=lambda r: -judge(r, "Tetris", gb).points)
+    assert gb_ranked == [usa, japan, spain, variant, sequel]
+    assert best_release([sequel, variant, spain], "Tetris", gb) is spain
+    assert not judge(sequel, "Tetris", gb).accepted
+
+    parted = _release("Assassin s Creed III XBOX360-COMPLEX", 16117, seeders=20)
+    joined = _release("Assassins Creed III XBOX360-COMPLEX", 16117, seeders=3)
+    remaster = _release("Assassin s Creed III Remastered XBOX360", 16117, seeders=50)
+    wrong = _release("Assassins Creed III Liberation XBOX360-COMPLEX", 7000, seeders=200)
+    parted_verdict = judge(parted, "Assassin's Creed III", XBOX360)
+    assert parted_verdict.accepted, parted_verdict.why()
+    assert not any("may not be exactly" in line for line in parted_verdict.why())
+    x360_pool = [wrong, remaster, joined, parted]
+    x360_ranked = sorted(x360_pool, key=lambda r: -judge(r, "Assassin's Creed III", XBOX360).points)
+    assert x360_ranked == [parted, joined, remaster, wrong]
+    assert judge(remaster, "Assassin's Creed III", XBOX360).accepted
+    assert not judge(wrong, "Assassin's Creed III", XBOX360).accepted
+    assert best_release(x360_pool, "Assassin's Creed III", XBOX360) is parted
+
+
 # --- another spelling of the console ----------------------------------------
 
 def test_xbx360_names_the_console():
