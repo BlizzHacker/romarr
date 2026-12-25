@@ -99,6 +99,7 @@ from .discord_bot import DiscordBot
 from . import clamav, scanners, nup, mdm
 from . import downloader_plugins
 from . import repack_unpack
+from .completed_cleanup import delete_folder, job_folder
 from .bulk_search import BulkSearch
 from . import builtin_plugins  # add-on connections switch on here
 from .emulators import EmulatorHub
@@ -17481,6 +17482,50 @@ class ROMarr:
                                     release=row.release, indexer=row.indexer, detail=detail))
         return len(dead)
 
+    def _remove_imported_job(self, row: QueueItem, job: dict, path: Path,
+                             keep: list, finished: list[dict]) -> bool:
+        """Delete an imported Usenet job's folder, then its history entry.
+
+        Anything in doubt keeps both, so a job that is still listed in the
+        client still has its files.
+        """
+        client = job.get("_romarr_client")
+        name, job_id = str(job.get("name") or ""), str(job.get("id") or "")
+        with self._lock:
+            waiting = any(
+                q is not row
+                and (not q.download_client or not row.download_client
+                     or q.download_client == row.download_client)
+                and str(q.download_id or "") == job_id
+                and q.state != "imported"
+                for q in self.queue
+            )
+        if not job_id or job_id != str(row.download_id or ""):
+            folder, why = None, "it was not matched by its id"
+        elif waiting:
+            folder, why = None, "another request still needs it"
+        else:
+            try:
+                # An entry of the same name is an earlier grab whose folder is
+                # gone: SABnzbd names a second folder "<name>.1" otherwise.
+                folder, why = job_folder(
+                    str(job.get("content_path") or ""), path, name, keep=keep,
+                    others=[str(other.get("content_path") or "") for other in finished
+                            if other.get("_romarr_client") is client and other.get("name") != name])
+                if folder is not None:
+                    delete_folder(folder)
+            except OSError as err:
+                folder, why = None, f"its folder could not be deleted: {err}"
+        if folder is None:
+            log.warning("kept the imported download %r: %s", name, why)
+            return False
+        if not client.forget_completed(job_id):
+            log.warning("deleted the imported download %r, but %s still lists it",
+                        name, getattr(client, "display_name", "") or client.name)
+            return False
+        log.info("removed the imported download %r", name)
+        return True
+
     def _import_finished(self, *, retry_failed: bool = True,
                          messages: list[Message] | None = None) -> list[dict]:
         """Import anything the download client has completed.
@@ -17509,6 +17554,7 @@ class ROMarr:
 
         results = []
         compression_candidates = []
+        imported_jobs = []
         finished = []
         for client in self.clients:
             if not getattr(client, "configured", True):
@@ -17608,6 +17654,7 @@ class ROMarr:
             raw_download_path = str(torrent.get("content_path") or torrent.get("save_path") or "")
             client_maps = self._path_mappings_for(source_client, raw_download_path)
             path = map_remote_path(raw_download_path, client_maps)
+            download_path = path
             members = None
             if (queue_item is not None and (
                     queue_item.file_selection_required
@@ -18010,6 +18057,19 @@ class ROMarr:
                             except Exception as err:
                                 log.warning("could not clean up collection torrent %r: %s",
                                             queue_item.download_id, err)
+            if (all_ok and queue_item is not None and queue_item.state == "imported"
+                    and getattr(source_client, "remove_completed", False) is True
+                    and not queue_item.import_intent):
+                keep_roots = [self.library_root(target_cfg), self.library]
+                for lib_cfg in (self.store.list_items("libraries") or []):
+                    try:
+                        root_p = self.library_root(lib_cfg)
+                        if root_p:
+                            keep_roots.append(root_p)
+                    except Exception:
+                        pass
+                keep_roots.extend(o.destination for o in outcomes if getattr(o, "destination", None))
+                imported_jobs.append((queue_item, torrent, download_path, keep_roots))
             if all_ok:
                 kind = "romm_import" if isinstance(target_lib, Romm) else "import"
                 self.discord_bot.publish(kind, game_title, platform.slug)
@@ -18072,10 +18132,12 @@ class ROMarr:
         # Save the import paths before a worker can replace their files. A
         # partial queue-backed import publishes no paths, so it waits for retry.
         try:
-            self.store.save(raise_on_error=bool(compression_candidates))
+            self.store.save(raise_on_error=bool(compression_candidates or imported_jobs))
         except OSError:
-            log.warning("compress: import state could not be saved; keeping originals")
+            log.warning("import state could not be saved; keeping originals and downloads")
         else:
+            for job in imported_jobs:
+                self._remove_imported_job(*job, finished)
             for candidate in compression_candidates:
                 self._compress_after_import(*candidate)
         return results

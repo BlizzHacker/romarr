@@ -32,6 +32,19 @@ If you already run SABnzbd or NZBGet, choose **Connect an existing client** inst
 
 The guide also offers standalone MDM torrents and direct HTTP, plus the ROM Hub client. MDM needs its engine installed from **Download Clients**. These are separate acquisition paths; they do not create a Usenet indexer.
 
+### Remove finished SABnzbd downloads
+
+ROMarr copies or extracts a game into the library, so its download stays behind and uses the space twice. Turn on **Remove Completed** on the SABnzbd client to have ROMarr clean up as Sonarr and Radarr do. It is off by default.
+
+After a fully successful import, ROMarr deletes that download's own folder and moves the job from SABnzbd's history to its archive. ROMarr deletes the files itself, because SABnzbd keeps those of a completed job, so it needs write access to the download folder. Torrents are never affected.
+
+The download is kept, with the reason in the log, when:
+
+- the import failed or was only partial, or another request still needs the download;
+- you chose its files under **Preview import**;
+- it is not in a folder named after the job, which is what a SABnzbd category folder ending in `*` does;
+- its folder is a link, overlaps the library, or is used by another job.
+
 ## Connect the search side
 
 In **Search sources**, choose **Add a Usenet indexer**. Enter the Newznab indexer's API URL and API key, enable it and use **Test**. Use the indexer's credentials here, not the provider's NNTP login.
