@@ -87,6 +87,19 @@
   </keywords>
 
   <releases>
+    <release version="1.30.10" date="2026-12-25">
+      <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.30.10</url>
+      <description>
+        <ul>
+          <li>Ships 10 WCAG-AA-validated seasonal themes that rotate automatically by local calendar, hemisphere, and regional cultural festivals — completely offline with zero network calls or location tracking:</li>
+          <li>Global holidays: Christmas Hearth (Dec 18–26, active today!), New Year Midnight (Dec 30–Jan 2), and Harvest Moon (Oct 24–Nov 1)</li>
+          <li>Regional festivals: Lunar Lantern (Lunar New Year in East &amp; SE Asia), Sakura Bloom (Mar 20–Apr 15 in East Asia), and Diwali Diya (Diwali in South Asia &amp; observing regions)</li>
+          <li>Hemisphere seasons: Winter Solstice, Spring Equinox, Summer Solstice, and Autumn Harvest (automatically inverted between Northern and Southern Hemispheres)</li>
+          <li>Browsers that kept the default theme immediately display today's seasonal theme before first paint (including on the sign-in screen). Any user-selected mode, accent, or theme pack stays untouched.</li>
+          <li>Adds a Seasonal calendar banner (with Auto / Northern / Southern hemisphere selector, Use seasonal default, and Pin theme) and a Seasonal filter chip under Settings → Themes.</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.30.9" date="2026-12-24">
       <url type="details">https://github.com/BlizzHacker/romarr/releases/tag/v1.30.9</url>
       <description>
